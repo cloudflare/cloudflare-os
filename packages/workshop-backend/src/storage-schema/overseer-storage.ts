@@ -374,6 +374,11 @@ export type WorktreeRecord = {
   snapshotOfGadgetId?: WorkpieceId;
 
   /**
+   * Granted env binding name under which this read-only code snapshot was mounted on its chat.
+   */
+  snapshotBindingName?: string;
+
+  /**
    * Never set: a worktree has no workspace-level binding name -- the name it was created under
    * lives only in its chat's binding map, so two chats can each have a worktree named `REPO`.
    * Declared (as optional-and-undefined) so the unified byBindingName index function can read
@@ -846,19 +851,27 @@ export type AiChatAgentContext = {
   pendingSpawnedTasks?: TrackedSpawnedTaskRecord[];
 
   /**
-   * Outcome frozen before a human sent an unrelated direct prompt to this spawned chat, preventing
-   * an earlier `SpawnedAgent.getOutcome()` handle from reading later human conversation.
+   * Permanent outcome boundary captured at the first human prompt or steer on a spawned chat so
+   * persistent `SpawnedAgent.getOutcome()` handles never expose subsequent human conversation.
    */
-  frozenTaskOutcome?: {
+  humanTakeoverOutcome?: {
     frozenAtSeq: number;
     outcome: SpawnedAgentOutcome;
   };
+
+  /**
+   * True once a chat-delegated worker has been stopped or had its pending decision denied by a
+   * user. Blocks queued or late-arriving automated peer messages from auto-restarting the lane
+   * while still allowing explicit human prompts.
+   */
+  delegationClosed?: true;
 
   /**
    * Sequence of the most recent automated task submission (spawn prompt, callback, or text
    * delivery) on this spawned chat, anchoring task-scoped `getOutcome()` queries.
    */
   lastAutomatedTaskSeq?: number;
+
 
   /**
    * Initial `env` binding set gathered when this chat was started, typically including all gadgets

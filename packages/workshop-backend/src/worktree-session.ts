@@ -68,6 +68,8 @@ export interface WorktreeSessionHost {
 export interface WorktreeRecordView {
   /** The last explicit commit -- what the API reports as HEAD and what commit() parents on. */
   headCommit: string;
+  /** True for immutable code-snapshot worktrees; all mutating worktree methods reject. */
+  readOnly?: true;
 }
 
 /**
@@ -100,6 +102,12 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
   #head(): string {
     return this.turn.getBufferedHead(this.worktreeId)
         ?? this.host.getWorktreeRecord(this.worktreeId).headCommit;
+  }
+
+  #assertWritable(): void {
+    if (this.host.getWorktreeRecord(this.worktreeId).readOnly === true) {
+      throw new Error("Cannot modify a read-only snapshot worktree.");
+    }
   }
 
   async listFiles(path?: string, options?: { recursive?: boolean })
@@ -213,6 +221,12 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
     return blobByteStream(reader, checkByteRange(range, reader.size), () => this.#pinBase());
   }
   async writeBytes(path: string, content: Uint8Array | ReadableStream<Uint8Array>): Promise<void> {
+    try {
+      this.#assertWritable();
+    } catch (err) {
+      if (!(content instanceof Uint8Array)) await content.cancel(err).catch(() => {});
+      throw err;
+    }
     let base = this.#pinBase();
     try {
       // Same base-entry rule as writeFile: only a still-live base entry is checked.
@@ -244,6 +258,7 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
     this.turn.appendChange(this.worktreeId, path, change);
   }
   async writeFile(path: string, text: string): Promise<void> {
+    this.#assertWritable();
     let base = this.#pinBase();
     let overlay = this.turn.getOverlayFiles(this.worktreeId);
     let before: string | undefined;
@@ -281,6 +296,7 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
   }
 
   async deleteFile(path: string): Promise<void> {
+    this.#assertWritable();
     let base = this.#pinBase();
     let overlay = this.turn.getOverlayFiles(this.worktreeId);
     assertNotGitlink(path, overlay.get(path));
@@ -342,6 +358,7 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
   }
 
   async setSubmodule(path: string, commitId: string): Promise<void> {
+    this.#assertWritable();
     // A child's commit belongs to another repository, so unlike a commit this workspace diffs or
     // builds on, it is checked for its shape alone and never looked up.
     validateCodeChangeSchema({ [this.worktreeId]: [[path, { setGitlink: { commitId } }]] });
@@ -362,7 +379,9 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
   }
 
   async deleteSubmodule(path: string): Promise<void> {
+    this.#assertWritable();
     await this.#atGitlink(path, current => {
+
       if (typeof current !== "string") throw new Error(`${path}: no such submodule`);
       this.turn.appendChange(this.worktreeId, path, { remove: true });
     });
@@ -396,6 +415,7 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
   }
 
   async commit(message: string): Promise<string> {
+    this.#assertWritable();
     // Resolved first: it may be an RPC, and the worktree state read below shouldn't go stale
     // across it.
     let author = commitIdentityForAuthor(await this.author());
@@ -578,9 +598,11 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
    */
   @skipRpcValidation()
   async getReplicator(): Promise<WorktreeReplicator> {
+    this.#assertWritable();
     if (!this.host.getWorktreeReplicator) throw new Error("This worktree can't be replicated.");
     return this.host.getWorktreeReplicator(this.worktreeId);
   }
+
 }
 
 /**

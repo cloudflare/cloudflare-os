@@ -33,8 +33,10 @@ describe("chat-delegation pure helpers", () => {
     expect(() => validateGrantBindingName("vault_code_1")).not.toThrow();
     expect(() => validateGrantBindingName("GIT")).toThrow(/reserved/i);
     expect(() => validateGrantBindingName("AGENTS")).toThrow(/reserved/i);
-    expect(() => validateGrantBindingName("1bad")).toThrow(/Invalid grant binding name/i);
-    expect(() => validateGrantBindingName("bad-name")).toThrow(/Invalid grant binding name/i);
+    expect(() => validateGrantBindingName("constructor")).toThrow(/collides with a built-in/i);
+    expect(() => validateGrantBindingName("prototype")).toThrow(/collides with a built-in/i);
+    expect(() => validateGrantBindingName("1bad")).toThrow(/Invalid binding name/i);
+    expect(() => validateGrantBindingName("bad-name")).toThrow(/Invalid binding name/i);
   });
 
   it("formats peer messages consistently and truncates admin summaries", () => {
@@ -116,8 +118,8 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
         }],
       ]);
 
-      // Reject self-sender wiring before staging.
-      expect(() => impl.stageDelegationBatchFromExecution(parentChatId, liveGrants, true, {
+      // Reject self-sender wiring and duplicate provisionalIds before staging.
+      expect(() => impl.resolveDelegationBatchFromExecution(parentChatId, liveGrants, true, {
         spawns: [{
           provisionalId: 1,
           title: "Self",
@@ -127,8 +129,16 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
         sends: [],
       })).toThrow(/cannot pass its own peer sender/i);
 
+      expect(() => impl.resolveDelegationBatchFromExecution(parentChatId, liveGrants, true, {
+        spawns: [
+          { provisionalId: 1, title: "A", prompt: "Work A", grants: {} },
+          { provisionalId: 1, title: "B", prompt: "Work B", grants: {} },
+        ],
+        sends: [],
+      })).toThrow(/Duplicate provisionalId/i);
+
       // Stage two mutually wired peers + read-only code snapshot.
-      const summary = impl.stageDelegationBatchFromExecution(parentChatId, liveGrants, true, {
+      const { batch, summary } = impl.resolveDelegationBatchFromExecution(parentChatId, liveGrants, true, {
         spawns: [
           {
             provisionalId: 1,
@@ -150,6 +160,7 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
         ],
         sends: [],
       });
+      impl.mergeStagedDelegationBatch(parentChatId, batch);
       expect(summary).toContain("Queued 2 spawned agent(s)");
       expect(impl.hasUncommittedDelegationBatch(parentChatId)).toBe(true);
 
@@ -192,6 +203,10 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
       expect(impl.isReadOnlyWorktree(snapWorktreeId!)).toBe(true);
       const snapRecord = impl.storage.gadgets.get(snapWorktreeId!);
       expect(snapRecord?.type === "worktree" && snapRecord.snapshotOfGadgetId).toBe(gadgetId);
+      expect(snapRecord?.type === "worktree" && snapRecord.snapshotBindingName).toBe("VAULT_CODE");
+
+      // Delegated activeAgents record preserves the real human execution principal for reauth.
+      expect(impl.storage.activeAgents.get(gwMeta.id)?.initiator.type).toBe("user");
 
       // Delegated workers cannot edit Gadgets.
       expect(() => impl.assertChatMayChangeGadget(gwMeta.id)).toThrow(/cannot|can't/i);
@@ -200,12 +215,20 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
       const parentCtx = impl.getChatAgentContext(parentChatId);
       expect(parentCtx.pendingSpawnedTasks).toHaveLength(2);
 
-      // Stopping parent cascades to children and clears queued text calls.
+      // Stopping parent cascades to children, closes them to late peer wakes, and clears activeAgent.
       impl.cancelAgent(parentChatId);
       await impl.waitForAgentIdle(gwMeta.id);
       await impl.waitForAgentIdle(bilMeta.id);
       expect(impl.storage.chatMeta.get(gwMeta.id)?.activeAgent).toBeUndefined();
       expect(impl.storage.chatMeta.get(bilMeta.id)?.activeAgent).toBeUndefined();
+      expect(impl.getChatAgentContext(gwMeta.id).delegationClosed).toBe(true);
+      expect(() => impl.deliverAgentTextMessage(gwMeta.id, "late peer msg", {
+        senderKind: "agent",
+        senderChatId: bilMeta.id,
+        senderLabel: "Billing",
+        initiatorUserId: impl.users.idFromName(USER.id).toString(),
+        initiatorModelId: AGENT.id,
+      })).toThrow(/stopped/i);
     });
   });
 
@@ -294,12 +317,26 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
       const preHandoff = deriveSpawnedAgentOutcome(impl.storage, chatId, undefined);
       expect(preHandoff.outcome).toEqual({ status: "idle", lastReply: "Automated task answer: $4,190.50" });
 
-      // Freeze outcome as sendChatMessage does before recording a human prompt and later secret reply.
-      const freezeSeq = impl.nextChatSequencePeek(chatId);
-      impl.storage.chatContext.put({
-        ...impl.getChatAgentContext(chatId),
-        frozenTaskOutcome: { frozenAtSeq: freezeSeq, outcome: preHandoff.outcome },
+      // Verify an earlier error followed by a retry and newer successful reply reports "idle", not "failed".
+      const retryChatId = impl.nextChatId();
+      impl.storage.chatMeta.put({ id: retryChatId, title: "Retried", started: now, lastActive: now, mode: "review" });
+      impl.storage.chats.put({
+        chatId: retryChatId, sequence: impl.nextChatSequence(retryChatId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "error", message: "Transient 503",
       });
+      impl.storage.chats.put({
+        chatId: retryChatId, sequence: impl.nextChatSequence(retryChatId), timestamp: impl.getChatTimestamp(),
+        author: USER, type: "agentNudge",
+      });
+      impl.storage.chats.put({
+        chatId: retryChatId, sequence: impl.nextChatSequence(retryChatId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "message", message: "Recovered answer",
+      });
+      expect(deriveSpawnedAgentOutcome(impl.storage, retryChatId, undefined).outcome)
+          .toEqual({ status: "idle", lastReply: "Recovered answer" });
+
+      // Freeze outcome permanently on human takeover before recording a human prompt and secret reply.
+      impl.freezeOutcomeForHumanTakeover(chatId);
       impl.storage.chats.put({
         chatId,
         sequence: impl.nextChatSequence(chatId),
@@ -346,10 +383,12 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
         callbackInitiated: false,
       });
 
-      impl.stageDelegationBatchFromExecution(parentChatId, new Map(), true, {
+      const { batch } = impl.resolveDelegationBatchFromExecution(parentChatId, new Map(), true, {
         spawns: [{ provisionalId: 1, title: "Should Not Spawn", prompt: "Work", grants: {} }],
         sends: [],
       });
+      impl.mergeStagedDelegationBatch(parentChatId, batch);
+
       impl.cancelAgent(parentChatId);
 
       // Committing the interrupted step must keep the message but create zero children.

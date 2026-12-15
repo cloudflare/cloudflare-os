@@ -1915,7 +1915,8 @@ describe("subagent-lane-interaction verifier", () => {
     const gw = summarizeSubagentLane(chatMeta(10, "Gateway Lane", 1000, 4000), [
       userMsg(10, 1, 1000, "Inspect gateway"),
       agentMsg(10, 2, 1500, "Sent update", [
-        execCall("gw-send", "const p = parse(doc); await env.billing.sendMessage(p);", "ok"),
+        // Bracket notation proves server-authenticated fromAgent.chatId does not depend on JS regex heuristics.
+        execCall("gw-send", 'const p = parse(doc); await env["billing"].sendMessage(p);', "ok"),
       ]),
     ]);
     const bilGood = summarizeSubagentLane(chatMeta(11, "Billing Lane", 1000, 4500), [

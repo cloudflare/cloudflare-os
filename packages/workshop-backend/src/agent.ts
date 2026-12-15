@@ -6,8 +6,8 @@ import { PDF_MIME_TYPE, modelApiSupportsPdfAttachments } from './chat-attachment
 import { snapshotChatEmbeds } from './chat-embeds';
 import type { AgentMessageOrigin, ChatEmbeds } from '@gadgets/workshop-shared/api';
 import {
-  CHAT_AGENTS_EXECUTE_CODE_DOCS, formatFromAgentMessage, formatPeerSendersPrompt,
-  type WaitForAgentsObservation, type WaitForAgentsOutput,
+  AGENTS_BINDING_NAME, CHAT_AGENTS_EXECUTE_CODE_DOCS, formatFromAgentMessage,
+  formatPeerSendersPrompt, type WaitForAgentsObservation, type WaitForAgentsOutput,
 } from "./chat-delegation";
 import { canInlineChatAttachmentImage, decodeChatAttachmentText, isAllowedChatAttachmentImageMimeType, MAX_INLINE_ATTACHMENT_BYTES, MAX_INLINE_ATTACHMENTS, MAX_INLINE_ATTACHMENTS_TOTAL_BYTES, MAX_INLINE_MESSAGE_BYTES, MAX_INLINE_REPLAY_BYTES } from './chat-attachment-validation';
 import { AgentCatalog } from '@gadgets/workshop-shared/gatekeeper';
@@ -440,22 +440,6 @@ export interface AgentHooks {
    * authoritative cost is fetched asynchronously from the AI Gateway log; otherwise the estimate
    * is applied.
    */
-  /** Whether `workpieceId` is an immutable read-only code-snapshot worktree. */
-  isReadOnlyWorktree(id: WorkpieceId): boolean;
-
-  /** Whether this step already staged chat-delegated spawns or peer sends awaiting commitAgentStep. */
-  hasUncommittedDelegationBatch(chatId: number): boolean;
-
-  /** Wait on agents spawned by this chat via `env.AGENTS`. */
-  waitForAgents(
-      chatId: number,
-      tokens: readonly string[] | undefined,
-      mode: "any" | "all",
-      abortSignal: AbortSignal): Promise<{
-        output: WaitForAgentsOutput;
-        observations: WaitForAgentsObservation[];
-      }>;
-
   commitAgentStep(chatId: number, author: AiChatAuthorInfo,
       msgs: AiChatMessageBodyWithModelData[],
       step: {
@@ -476,6 +460,23 @@ export interface AgentHooks {
    * pass can compact or persist steps.
    */
   loadChatHistory(chatId: number): ChatHistory;
+
+  /** Whether `workpieceId` is an immutable read-only code-snapshot worktree. */
+  isReadOnlyWorktree(id: WorkpieceId): boolean;
+
+  /** Whether this step already staged chat-delegated spawns or peer sends awaiting commitAgentStep. */
+  hasUncommittedDelegationBatch(chatId: number): boolean;
+
+  /** Wait on agents spawned by this chat via `env.AGENTS`. */
+  waitForAgents(
+      chatId: number,
+      tokens: readonly string[] | undefined,
+      mode: "any" | "all",
+      abortSignal: AbortSignal): Promise<{
+        output: WaitForAgentsOutput;
+        observations: WaitForAgentsObservation[];
+      }>;
+
 
   /** Publish a compaction checkpoint: later history loads start from it. */
   commitChatCompaction(chatId: number, checkpoint: CompactionCheckpoint): void;
@@ -2066,7 +2067,12 @@ async function runAgentPass(
   // because the automatic env.GIT occupies it; only new bindings are refused -- a chat binding
   // that already took the name (from before env.GIT existed) keeps resolving as it did.
   let isNameInScope = (name: string) =>
-      name === GIT_BINDING_NAME || chatBindings.has(name) || claimedNames.has(name);
+      name === GIT_BINDING_NAME ||
+      (!agentContext.spawnerConfig && !agentContext.delegation && name === AGENTS_BINDING_NAME) ||
+      (agentContext.peerSenders !== undefined && name in agentContext.peerSenders) ||
+      chatBindings.has(name) ||
+      claimedNames.has(name);
+
 
   // Reverse lookup: the chat env name for a workpiece, if the agent holds one.
   let chatNameFor = (id: WorkpieceId): string | undefined => {
@@ -3050,12 +3056,17 @@ async function runAgentPass(
                       {type: "workpiece", id: toolCall.output.gatekeeperId});
                   toolOutput = {text: jsonToolResultText(toolCall.output)};
                   break;
-                case "waitForAgents":
+                case "waitForAgents": {
                   if (toolCall.output === undefined) {
                     throw new Error("waitForAgents tool call in log is missing its result");
                   }
-                  toolOutput = {text: jsonToolResultText(toolCall.output)};
+                  let modelView = {
+                    reason: toolCall.output.reason,
+                    agents: toolCall.output.agents.map(({ chatId: _chatId, ...rest }) => rest),
+                  };
+                  toolOutput = {text: jsonToolResultText(modelView)};
                   break;
+                }
                 default:
                   toolCall satisfies never;
                   throw new Error("Unknown tool.");
@@ -4403,20 +4414,25 @@ async function runAgentPass(
               : EXECUTE_CODE_TOOL_DESCRIPTION,
       parameters: Type.Object({
         code: Type.String({
-          description:
-              "Code to execute. This must be a complete self-contained JavaScript module " +
-              "which exports a single async function, like so:\n" +
-              "\n" +
-              "```\n" +
-              "export default async function(self, env, ctx) {\n" +
-              "  // ... code to execute ...\n" +
-              "}\n" +
-              "```\n" +
-              "\n" +
-              "`env` and `ctx` are the usual objects passed to Cloudflare Workers event " +
-              "handlers. `env` contains the bindings, and `ctx` contains various functions " +
-              "and information related to the execution context. `self` is a magic object " +
-              "that points back to this chat thread.",
+          description: agentContext.delegation
+              ? "Code to execute. This must be a complete self-contained JavaScript module " +
+                "which exports a single async function:\n\n```\n" +
+                "export default async function(_self, env, ctx) {\n  // ... code to execute ...\n}\n```\n\n" +
+                "`env` contains your granted bindings, peer message senders, worktrees, and `env.GIT`. " +
+                "`self` is undefined for chat-delegated workers."
+              : "Code to execute. This must be a complete self-contained JavaScript module " +
+                "which exports a single async function, like so:\n" +
+                "\n" +
+                "```\n" +
+                "export default async function(self, env, ctx) {\n" +
+                "  // ... code to execute ...\n" +
+                "}\n" +
+                "```\n" +
+                "\n" +
+                "`env` and `ctx` are the usual objects passed to Cloudflare Workers event " +
+                "handlers. `env` contains the bindings, and `ctx` contains various functions " +
+                "and information related to the execution context. `self` is a magic object " +
+                "that points back to this chat thread.",
         }),
       }),
       execute: async (toolCallId, {code}) => {
@@ -4614,7 +4630,13 @@ async function runAgentPass(
           let { output, observations } = await hooks.waitForAgents(
               chatId, tokens, mode ?? "any", abortSignal);
           pendingWaitObservations.push(...observations);
-          return toolResult(jsonToolResultText(output), { output } as Partial<AiToolCall>);
+          // Omit sequential chatIds from model-visible tool text (keep chatId on recorded output
+          // for UI overlay links, matching #1148 opaque-token rules).
+          let modelView = {
+            reason: output.reason,
+            agents: output.agents.map(({ chatId: _chatId, ...rest }) => rest),
+          };
+          return toolResult(jsonToolResultText(modelView), { output } as Partial<AiToolCall>);
         } catch (error) {
           toolCallNotes.set(toolCallId, { error: toolErrorText(error) });
           throw error;

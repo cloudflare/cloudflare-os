@@ -4268,7 +4268,7 @@ export type AdminWorkspaceDiagnostics = {
 export type AdminQueuedAgentCall = {
   /** Its id, unique in the workspace. A chat's calls reach it in id order. */
   callId: number;
-  /** Entry kind; absent on legacy RPC records (treated as `"rpc"`). */
+  /** Entry kind; absent on RPC records (treated as `"rpc"`). */
   kind?: "rpc" | "text";
   /** The method called on the agent (or `"sendMessage"` for queued text messages). */
   methodName: string;
@@ -8897,8 +8897,13 @@ export type AiToolCall = {
   };
   /** Recorded snapshot returned when the wait completed; replay returns it without re-waiting. */
   output?: {
-    /** Why the wait returned. */
-    reason: "settled" | "message" | "steered" | "status";
+    /**
+     * Why the wait returned: `"settled"` when the waited agents reached a new settled or decision
+     * state, `"steered"` when interrupted by a user steer or stop, or `"status"` when all selected
+     * agents were already settled with no new transitions.
+     */
+    reason: "settled" | "steered" | "status";
+
     /** Outcomes of each tracked agent included in the wait. */
     agents: Array<{
       /** Opaque chat token of the spawned agent. */
@@ -9560,7 +9565,11 @@ export type WorktreeSummary = {
 
   /** If this worktree is a read-only code snapshot of a gadget, that gadget's workpiece ID. */
   snapshotOfGadgetId?: WorkpieceId;
+
+  /** If this worktree is a read-only code snapshot granted to a chat, its granted env binding name. */
+  snapshotBindingName?: string;
 };
+
 
 
 /** Callback interface used to receive workpiece-list updates. See Overseer.subscribeToWorkpieces(). */

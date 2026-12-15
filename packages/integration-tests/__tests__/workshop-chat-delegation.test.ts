@@ -100,9 +100,13 @@ it.concurrent("spawns parallel peer-communicating lanes via env.AGENTS, delivers
   let bilStep = 0;
   let ledStep = 0;
 
-  // Synchronization barrier proving Gateway and Billing execute truly concurrently.
+  // Synchronization barriers proving Gateway and Billing execute truly concurrently AND forcing
+  // one active-target steered delivery (Gateway -> Billing mid-turn) plus one idle-wake delivery
+  // (Ledger -> Billing after Billing finishes its initial turn).
   const gwStarted = Promise.withResolvers<void>();
   const bilStarted = Promise.withResolvers<void>();
+  const gwSentToBil = Promise.withResolvers<void>();
+  const bilWentIdleOnce = Promise.withResolvers<void>();
 
   const userModel = registerDynamicModel(async (messages) => {
     const joined = messages.map(m => `${m.role}:${textOf(m.content)}`).join("\n");
@@ -169,6 +173,7 @@ it.concurrent("spawns parallel peer-communicating lanes via env.AGENTS, delivers
           },
         };
       }
+      gwSentToBil.resolve();
       return { text: "Gateway complete: sent corr-9b4e and max_retries=3." };
     }
 
@@ -189,15 +194,35 @@ it.concurrent("spawns parallel peer-communicating lanes via env.AGENTS, delivers
           },
         };
       }
+      if (bilStep === 2) {
+        // Wait until Gateway's commitAgentStep has enqueued its peer message so Billing receives
+        // Gateway's message as a mid-turn steered delivery, then finishes and goes idle.
+        await gwSentToBil.promise;
+        if (!joined.includes("corr-9b4e")) {
+          // One extra short step gives takeSteers a boundary after Gateway's commit.
+          return {
+            toolCall: {
+              id: "bil-noop",
+              name: "executeCode",
+              arguments: { code: `export default async function() { console.log("checking steers"); }` },
+            },
+          };
+        }
+        setTimeout(() => bilWentIdleOnce.resolve(), 150);
+        return { text: "Billing initial gross $4,820.50 (saw corr-9b4e mid-turn)." };
+      }
       if (joined.includes("CRN-3302")) {
         return { text: "Billing revised net refund to $4,190.50 after CRN-3302 ($630.00)." };
       }
+      setTimeout(() => bilWentIdleOnce.resolve(), 150);
       return { text: "Billing initial gross $4,820.50 (awaiting any credit note)." };
     }
 
     if (firstUser.includes("LANE_LEDGER")) {
       ledStep++;
       if (ledStep === 1) {
+        // Hold Ledger until Billing has gone idle once so CRN-3302 exercises the idle-wake path.
+        await bilWentIdleOnce.promise;
         return {
           toolCall: {
             id: "led-send",
@@ -258,9 +283,12 @@ it.concurrent("spawns parallel peer-communicating lanes via env.AGENTS, delivers
     const led = children.find(c => c.title === "Ledger")!;
 
     const bilHistory = await loadAllChatHistory(before => ws.getChatHistory(bil.id, before));
-    const peerMsgs = bilHistory.filter(m => m.type === "message" && m.fromAgent !== undefined);
-    expect(peerMsgs.map(m => m.type === "message" ? m.fromAgent?.chatId : undefined))
-        .toEqual(expect.arrayContaining([gw.id, led.id]));
+    const peerMsgs = bilHistory.filter(
+        (m): m is Extract<typeof m, { type: "message" }> => m.type === "message" && m.fromAgent !== undefined);
+    expect(peerMsgs.map(m => m.fromAgent?.chatId)).toEqual(expect.arrayContaining([gw.id, led.id]));
+    // Verify Gateway arrived as a mid-turn steer (`steered: true`) and Ledger woke idle Billing (`steered` omitted).
+    expect(peerMsgs.find(m => m.fromAgent?.chatId === gw.id)?.steered).toBe(true);
+    expect(peerMsgs.find(m => m.fromAgent?.chatId === led.id)?.steered).toBeUndefined();
 
     // Deleting parent cascades deletion to all 3 child chats.
     await ws.deleteChat(parent.id);
@@ -342,6 +370,24 @@ it.concurrent("supports read-only Gadget code snapshots (env.<NAME>.code.snapsho
           ],
         };
       }
+      if (reviewerStep === 2) {
+        // Also prove programmatic executeCode mutations on the read-only snapshot worktree reject.
+        return {
+          toolCall: {
+            id: "illegal-exec-write",
+            name: "executeCode",
+            arguments: {
+              code: `export default async function(_self, env) {
+                let writeErr = "";
+                let commitErr = "";
+                try { await env.VAULT_CODE.writeFile("auth.js", "// hacked"); } catch (e) { writeErr = String(e); }
+                try { await env.VAULT_CODE.commit("hack"); } catch (e) { commitErr = String(e); }
+                console.log(JSON.stringify({ writeErr, commitErr }));
+              }`,
+            },
+          },
+        };
+      }
       return { text: "Found SEC-1 in auth.js: alg === 'none' bypasses verification." };
     }
 
@@ -378,8 +424,11 @@ it.concurrent("supports read-only Gadget code snapshots (env.<NAME>.code.snapsho
   const reviewerCalls = reviewerHistory.flatMap(m => m.type === "message" ? (m.toolCalls ?? []) : []);
   expect(reviewerCalls.find(c => c.toolCallId === "read-auth")?.error).toBeUndefined();
   expect(reviewerCalls.find(c => c.toolCallId === "illegal-write")?.error).toContain("read-only");
+  const execWriteCall = reviewerCalls.find(c => c.toolCallId === "illegal-exec-write");
+  expect(execWriteCall?.toolName === "executeCode" ? execWriteCall.output : "").toContain("read-only");
+  expect(execWriteCall?.toolName === "executeCode" ? execWriteCall.output : "").toContain("commitErr");
 
-  // Verify WorktreeSummary carries snapshotOfGadgetId provenance.
+  // Verify WorktreeSummary carries authoritative snapshotOfGadgetId + snapshotBindingName provenance.
   await withOwnerWorkspace(harness.url, session.username, async ws => {
     const workpieces = new WorkpieceRecorder();
     using workpiecesStub = stubFor(workpieces);
@@ -388,6 +437,7 @@ it.concurrent("supports read-only Gadget code snapshots (env.<NAME>.code.snapsho
     const snapSummary = [...workpieces.summaries.values()].find(
         w => w.type === "worktree" && w.chatId === children[0]!.id);
     expect(snapSummary?.type === "worktree" && snapSummary.snapshotOfGadgetId).toBe(vaultId);
+    expect(snapSummary?.type === "worktree" && snapSummary.snapshotBindingName).toBe("VAULT_CODE");
   });
 });
 
@@ -536,9 +586,13 @@ it.concurrent("supports parallel worktree builds where workers commit modules an
         };
       }
       if (parentStep === 3) {
-        // Extract commit OIDs reported by the two workers from waitForAgents output and read via env.GIT.
-        const parsed = JSON.parse(lastTool) as { agents: Array<{ title: string; outcome: { lastReply?: string } }> };
+        // Extract commit OIDs reported by the two workers from waitForAgents output (and confirm
+        // sequential chatId was stripped from model-visible waitForAgents text).
+        const parsed = JSON.parse(lastTool) as {
+          agents: Array<{ chatId?: number; title: string; outcome: { lastReply?: string } }>;
+        };
         for (const agent of parsed.agents) {
+          expect(agent.chatId).toBeUndefined();
           const oid = /\b[0-9a-f]{40}\b/.exec(agent.outcome.lastReply ?? "")?.[0] ?? "";
           if (agent.title === "Pricing Builder") pricingOid = oid;
           if (agent.title === "Shipping Builder") shippingOid = oid;
@@ -557,7 +611,25 @@ it.concurrent("supports parallel worktree builds where workers commit modules an
           },
         };
       }
-      return { text: `Integrated modules from ${pricingOid} and ${shippingOid}.` };
+      if (parentStep === 4) {
+        const modules = JSON.parse(lastTool) as { p: string; s: string };
+        const serverJs = `import { DurableObject } from "cloudflare:workers";
+import { price } from "./pricing.js";
+import { ship } from "./shipping.js";
+export class Gadget extends DurableObject {
+  quote(n) { return price(n) + ship(); }
+}
+`;
+        return {
+          toolCalls: [
+            { id: "create-pipe", name: "createGadget", arguments: { title: "Order Pipeline", bindingName: "PIPELINE" } },
+            { id: "write-p", name: "writeFile", arguments: { workpiece: "PIPELINE", filename: "pricing.js", content: modules.p } },
+            { id: "write-s", name: "writeFile", arguments: { workpiece: "PIPELINE", filename: "shipping.js", content: modules.s } },
+            { id: "write-srv", name: "writeFile", arguments: { workpiece: "PIPELINE", filename: "server.js", content: serverJs } },
+          ],
+        };
+      }
+      return { text: `Integrated Order Pipeline from ${pricingOid} and ${shippingOid}.` };
     }
 
     if (firstUser.includes("BUILD_PRICING")) {
@@ -625,4 +697,86 @@ it.concurrent("supports parallel worktree builds where workers commit modules an
       .find(c => c.toolCallId === "read-commits");
   expect(readCall?.toolName === "executeCode" ? readCall.output : "").toContain("export const price = (n) => n * 1200;");
   expect(readCall?.toolName === "executeCode" ? readCall.output : "").toContain("export const ship = () => 799;");
+
+  // Accept changes and invoke the integrated Order Pipeline Gadget live on workerd.
+  await session.acceptChanges();
+  await withOwnerWorkspace(harness.url, session.username, async ws => {
+    const workpieces = new WorkpieceRecorder();
+    using workpiecesStub = stubFor(workpieces);
+    using _sub = await ws.subscribeToWorkpieces(workpiecesStub);
+    await workpieces.loaded;
+    const pipeSummary = [...workpieces.summaries.values()].find(
+        w => w.type === "gadget" && w.title === "Order Pipeline")!;
+    using gadget = await ws.getGadget(pipeSummary.id);
+    using rpc = await gadget.connectToGadget() as RpcStub<RpcTarget & { quote(n: number): Promise<number> }>;
+    expect(await rpc.quote(3)).toBe(4399);
+  });
 });
+
+it.concurrent("cascades stopAgent across three concurrently active child lanes without overlapping KV cursors", async () => {
+  let parentStep = 0;
+  const activeCount = { n: 0 };
+  const allThreeRunning = Promise.withResolvers<void>();
+  const releaseWorkers = Promise.withResolvers<void>();
+
+  const userModel = registerDynamicModel(async (messages) => {
+    const firstUser = textOf(messages.find(m => m.role === "user")?.content);
+    if (firstUser.includes("STOP_CASCADE_TEST")) {
+      parentStep++;
+      if (parentStep === 1) {
+        return {
+          toolCall: {
+            id: "spawn-three",
+            name: "executeCode",
+            arguments: {
+              code: `export default async function(self, env) {
+                env.AGENTS.spawn("Worker A", { prompt: "HOLD_WORKER_A" });
+                env.AGENTS.spawn("Worker B", { prompt: "HOLD_WORKER_B" });
+                env.AGENTS.spawn("Worker C", { prompt: "HOLD_WORKER_C" });
+              }`,
+            },
+          },
+        };
+      }
+      return {
+        toolCall: { id: "wait-three", name: "waitForAgents", arguments: { mode: "all" } },
+      };
+    }
+    if (firstUser.startsWith("HOLD_WORKER_")) {
+      activeCount.n++;
+      if (activeCount.n === 3) allThreeRunning.resolve();
+      await releaseWorkers.promise;
+      return { text: "Should never finish" };
+    }
+    throw new Error(`Unexpected prompt: ${firstUser}`);
+  });
+
+  await using session = await openAgentSession(harness.url, {
+    modelId: SCRIPTED_MODEL_ID,
+    userModel,
+    usernamePrefix: "stopcascade",
+  });
+
+  const turnPromise = session.runTurn("STOP_CASCADE_TEST");
+  try {
+    await allThreeRunning.promise;
+    await withOwnerWorkspace(harness.url, session.username, async ws => {
+      const parent = (await ws.listChats({ kind: "chats" }))[0]!;
+      const children = await ws.listChats({ parentChatId: parent.id });
+      expect(children).toHaveLength(3);
+      expect(children.every(c => c.activeAgent !== undefined)).toBe(true);
+
+      await ws.stopAgent(parent.id);
+      await waitForIdleChat(ws, parent.id);
+      for (const child of children) {
+        await waitForIdleChat(ws, child.id);
+      }
+      const afterStop = await ws.listChats({ parentChatId: parent.id });
+      expect(afterStop.every(c => c.activeAgent === undefined)).toBe(true);
+    });
+  } finally {
+    releaseWorkers.resolve();
+    await turnPromise.catch(() => {});
+  }
+});
+

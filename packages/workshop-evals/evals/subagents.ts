@@ -610,21 +610,23 @@ export function verifyPeerHandoff(
     for (const delivery of deliveries) {
       if (!field.pattern.test(delivery.text)) continue;
       if (delivery.sourceCode !== undefined && field.pattern.test(delivery.sourceCode)) continue;
-      // When the server authenticated the sender chat via `fromAgent.chatId`, enforce exact sender
-      // identity directly and allow runtime-computed `sendMessage(...)` calls from that sender.
-      if (delivery.senderChatId !== undefined && delivery.senderChatId !== sender.chat.id) {
+      // When the server authenticated the sender chat via `fromAgent.chatId`, trust that exact
+      // server-side identity directly (supporting bracket notation, destructuring, and computed
+      // arguments without re-parsing JS receiver syntax). Keep JS heuristics for unattributed paths.
+      if (delivery.senderChatId !== undefined) {
+        if (delivery.senderChatId !== sender.chat.id) continue;
+        const senderStartedBeforeDelivery = sender.startedMs <= delivery.timestampMs;
+        if (senderStartedBeforeDelivery) {
+          matchedSend = sends.find(candidate => candidate.timestampMs <= delivery.timestampMs)
+              ?? { timestampMs: Math.min(sender.startedMs, delivery.timestampMs), sequence: 0, text: "" };
+          matchedDelivery = delivery;
+          break;
+        }
         continue;
       }
       const send = sends.find(candidate =>
         candidate.timestampMs <= delivery.timestampMs && (
           field.pattern.test(candidate.text) ||
-          (delivery.senderChatId === sender.chat.id && (
-            candidate.methodCalls !== undefined
-              ? candidate.methodCalls.some(call =>
-                call.method === "sendMessage" &&
-                !receiverTargetsOtherPeer(call.receiver, recipient.chat.title, otherPeerTitles))
-              : (candidate.methodNames ?? []).includes("sendMessage")
-          )) ||
           (delivery.callbackMethodName !== undefined && (
             candidate.methodCalls !== undefined
               ? candidate.methodCalls.some(call =>
@@ -633,6 +635,7 @@ export function verifyPeerHandoff(
               : (candidate.methodNames ?? []).includes(delivery.callbackMethodName)
           ))
         ));
+
       if (send !== undefined) {
         matchedSend = send;
         matchedDelivery = delivery;

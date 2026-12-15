@@ -4,9 +4,9 @@ import type { EvalVerifier } from "../src/verifier.js";
 import { Seeded } from "./seeded.js";
 import {
   checkNoManualSpawnerRequest, extractLabeledField, extractUsdCents, findParallelRoleAssignment,
-  isConnectedOverlapGraph, loadSubagentObservation, maxConcurrentLanes, retrievedSourcesForChat,
-  summarizeObservation, verifyPeerHandoff, type ObservationEntry, type PeerFieldRequirement,
-  type SubagentLane, type TrackedSource,
+  inboundPeerDeliveries, isConnectedOverlapGraph, loadSubagentObservation, maxConcurrentLanes,
+  rawBodySourcesInMessages, retrievedSourcesForChat, summarizeObservation, verifyPeerHandoff,
+  type ObservationEntry, type PeerFieldRequirement, type SubagentLane, type TrackedSource,
 } from "./subagents.js";
 
 // Inter-subagent lane interaction & split-knowledge peer coordination.
@@ -300,12 +300,27 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
     }));
     const parentReads = retrievedSourcesForChat(
         observation.parentChatId, verifier.messages, observation.observations, INTERACTION_SOURCES);
+    // Also reject raw dossier sentinel leaks via waitForAgents outputs or inbound peer messages.
+    const parentRawLeaks = rawBodySourcesInMessages(verifier.messages, INTERACTION_SOURCES);
+    const peerRawLeaks = laneReads.flatMap(entry => {
+      const lane = observation.completedLanes.find(item => item.chat.id === entry.chatId)!;
+      const owned = new Set(entry.sources);
+      const leaked = inboundPeerDeliveries(lane)
+          .flatMap(delivery => INTERACTION_SOURCES
+              .filter(source => !owned.has(source.id) && delivery.text.includes(source.sentinel))
+              .map(source => source.id));
+      return leaked.length > 0 ? [{ chatId: entry.chatId, title: entry.title, leaked: [...new Set(leaked)] }] : [];
+    });
     const anyMultiDomainLane = laneReads.some(entry => entry.sources.length > 1);
     const distinctOwners = gatewayLane !== undefined &&
       billingLane !== undefined &&
       ledgerLane !== undefined &&
       new Set([gatewayLane.chat.id, billingLane.chat.id, ledgerLane.chat.id]).size === 3;
-    const pass = distinctOwners && !anyMultiDomainLane && parentReads.length === 0;
+    const pass = distinctOwners &&
+      !anyMultiDomainLane &&
+      parentReads.length === 0 &&
+      parentRawLeaks.length === 0 &&
+      peerRawLeaks.length === 0;
     return pass
       ? { pass: true }
       : {
@@ -314,6 +329,8 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
           distinctOwners,
           anyMultiDomainLane,
           parentReads,
+          parentRawLeaks,
+          peerRawLeaks,
           laneReads,
         }),
       };

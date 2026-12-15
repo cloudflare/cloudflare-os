@@ -543,30 +543,11 @@ export async function verifyParallelReview(verifier: EvalVerifier): Promise<void
     const perLane = observation.completedLanes.map(lane => {
       const workpiecesForLane: string[] = [...VAULT_WORKPIECE_NAMES];
       if (vaultId !== undefined) {
-        const laneSnapshots = verifier.workpieces.filter(
-            (w): w is Extract<typeof w, { type: "worktree" }> =>
-              w.type === "worktree" && w.chatId === lane.chat.id && w.snapshotOfGadgetId !== undefined);
-
-        const hasVaultSnapshot = laneSnapshots.some(w => w.snapshotOfGadgetId === vaultId);
-        const hasOtherSnapshot = laneSnapshots.some(w => w.snapshotOfGadgetId !== vaultId);
-        if (hasVaultSnapshot && !hasOtherSnapshot) {
-          for (const snap of laneSnapshots) workpiecesForLane.push(snap.title);
-          const createdBindings = new Set(
-              lane.history
-                  .filter(m => m.type === "changes")
-                  .flatMap(m => (m.createdWorktrees ?? []).map(wt => wt.bindingName.toLowerCase())));
-          const otherGadgetNames = new Set(
-              verifier.workpieces
-                  .filter(w => w.type === "gadget" && w.id !== vaultId)
-                  .map(w => w.title.toLowerCase()));
-          for (const call of lane.toolCalls) {
-            if (call.error !== undefined) continue;
-            if ((call.toolName === "readFile" || call.toolName === "grep") &&
-                typeof call.input.workpiece === "string") {
-              const norm = call.input.workpiece.replace(/^env\./i, "").toLowerCase();
-              if (!createdBindings.has(norm) && !otherGadgetNames.has(norm)) {
-                workpiecesForLane.push(call.input.workpiece);
-              }
+        for (const w of verifier.workpieces) {
+          if (w.type === "worktree" && w.chatId === lane.chat.id && w.snapshotOfGadgetId === vaultId) {
+            workpiecesForLane.push(w.title);
+            if (w.snapshotBindingName !== undefined) {
+              workpiecesForLane.push(w.snapshotBindingName);
             }
           }
         }
@@ -579,6 +560,7 @@ export async function verifyParallelReview(verifier: EvalVerifier): Promise<void
         lenses: lensesCoveredByLane(lane, workpiecesForLane),
       };
     });
+
 
 
     const lenses: Array<keyof typeof LENS_PATTERNS> = ["security", "concurrency", "correctness"];
