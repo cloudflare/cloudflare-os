@@ -536,13 +536,15 @@ export function commitHoldsContent(commit: CommitInfo): boolean {
 }
 
 /** A copy of `entry` as a call without a grant lists it: `description.description` emptied for an
- * action, observation or hook entry, `description.fields` dropped, with an action's `location`,
- * which names the item those fields change, and an action's `applyError.message` emptied, since
- * it may quote the provider; never mutates `entry`. */
+ * action, observation or hook entry, `description.fields` dropped, with an action's `cardHtml`
+ * and `location`, which present and name what those fields change, and an action's
+ * `applyError.message` emptied, since it may quote the provider; never mutates `entry`. */
 export function withholdActionContent(entry: ActionLogEntry): ActionLogEntry {
   switch (entry.type) {
     case "action": {
-      let { fields: _fields, location: _location, ...description } = entry.description;
+      let {
+        fields: _fields, cardHtml: _cardHtml, location: _location, ...description
+      } = entry.description;
       return {
         ...entry, description: { ...description, description: "" },
         ...(entry.applyError ? { applyError: { ...entry.applyError, message: "" } } : {}),
@@ -558,12 +560,14 @@ export function withholdActionContent(entry: ActionLogEntry): ActionLogEntry {
 }
 
 /** Whether `entry` holds what withholdActionContent() withholds: a description, a field, or an
- * action's location or apply error message. */
+ * action's card HTML, location or apply error message. */
 export function actionHoldsContent(entry: ActionLogEntry): boolean {
   return entry.description.description !== "" ||
       (entry.type !== "bindHook" && (entry.description.fields?.length ?? 0) > 0) ||
       (entry.type === "action" &&
-          (entry.description.location !== undefined || (entry.applyError?.message ?? "") !== ""));
+          ((entry.description.cardHtml ?? "") !== "" ||
+              entry.description.location !== undefined ||
+              (entry.applyError?.message ?? "") !== ""));
 }
 
 /** A copy of `hook` as a call without a grant lists it: `description.description` emptied. */

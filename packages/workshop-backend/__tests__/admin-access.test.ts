@@ -579,6 +579,7 @@ describe("withholding content", () => {
       id: 1, resourceTitle: "r", createdAt: new Date(0), state: "pending", type: "action",
       description: {
         title: "Send", description: "body", fields,
+        cardHtml: "<div>secret preview</div>",
         location: { anchor: "docs:folder/file", label: "Plan" },
       },
       applyError: { message: "provider said: secret", retryable: false },
@@ -598,7 +599,8 @@ describe("withholding content", () => {
       expect(withheld.description.title).toBe(entry.description.title);
       expect(withheld.description.description).toBe("");
       expect(withheld.description).not.toHaveProperty("fields");
-      // The item an action changes is named by its fields, and is withheld with them.
+      // The card preview and item location present what the fields change, and are withheld too.
+      expect(withheld.description).not.toHaveProperty("cardHtml");
       expect(withheld.description).not.toHaveProperty("location");
       expect(entry).toEqual(before);
     }
@@ -741,6 +743,11 @@ describe("whether an answer holds content", () => {
           .toBe(false);
       expect(actionHoldsContent(withholdActionContent(full))).toBe(false);
     }
+    let cardOnly = logEntry("action", { title: "T", description: "", cardHtml: "<div>preview</div>" });
+    expect(actionHoldsContent(cardOnly)).toBe(true);
+    expect(actionHoldsContent(logEntry("action", { title: "T", description: "", cardHtml: "" })))
+        .toBe(false);
+    expect(actionHoldsContent(withholdActionContent(cardOnly))).toBe(false);
     let bound = logEntry("bindHook", { title: "Hook", description: "what it does" });
     expect(actionHoldsContent(bound)).toBe(true);
     expect(actionHoldsContent(logEntry("bindHook", { title: "Hook", description: "" })))

@@ -4491,7 +4491,8 @@ export interface AdminWorkspaceView extends RpcTarget {
    * One page of the workspace's action log, as Overseer.listActions() pages it. Admin access is
    * never in it (see AdminAccessRecord). Unless the call runs under a grant, every action,
    * observation and hook entry has an empty `description.description` and no
-   * `description.fields` or `description.location`: titles, states, resources and times remain.
+   * `description.fields`, `description.cardHtml` or `description.location`: titles, states,
+   * resources and times remain.
    */
   listActions(options?: { beforeId?: number; filter?: ActionHistoryFilter })
       : Promise<ActionHistoryPage>;

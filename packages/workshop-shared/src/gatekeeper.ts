@@ -2011,57 +2011,9 @@ export type ObservationDescription = {
 /** The language a `text` action field is written in, named so the approver knows how it is read. */
 export type ActionFieldSyntax = "markdown" | "html" | "sql";
 
-/** Semantic tone a surface maps to status colors when rendering an action field badge. */
-export type ActionFieldTone = "neutral" | "info" | "success" | "warning" | "danger";
-
-/**
- * Slot an action field fills inside a glanceable resource card:
- * - `"key"`: short identifier in the card's top bar (e.g. a ticket key).
- * - `"status"`: lozenge at the end of the top bar, styled with `tone`.
- * - `"title"`: item headline shown in both expanded and compact card states.
- * - `"body"`: clamped plain-text summary below the title.
- * - `"detail"`: explicit opt-in attribute row shown in the card's attribute grid.
- * - `"audit"`: technical identifier (e.g. UUID or provisional ID) omitted from the glanceable card
- *   and shown only in the exact request and restricted review.
- */
-export type ActionFieldRole = "key" | "status" | "title" | "body" | "detail" | "audit";
-
-/** Pairs a prior value and its replacement across two existing fields of one edit action. */
-export type ActionFieldDiff = {
-  /** Stable identifier shared by the `"before"` and `"after"` fields of one edit. */
-  id: string;
-  /** Whether this field holds the value before or after the edit. */
-  side: "before" | "after";
-};
-
-/**
- * Optional advisory presentation hints for rendering an `ActionField` inside a glanceable resource
- * card. Purely display metadata: the field's value remains the literal audit payload, observations
- * ignore it, and exact/restricted review always shows every field verbatim.
- *
- * Opt-in rule: an action renders as a resource card when at least one non-JSON, non-file,
- * non-omitted field carries a `display` hint other than `{ role: "audit" }` alone. Actions with no
- * hints — or only `"audit"` hints — stay on the default Request card.
- */
-export type ActionFieldDisplay = {
-  /** Card slot this field fills; omitted means an ordinary attribute row when the card opts in. */
-  role?: ActionFieldRole;
-  /** Semantic tone when rendered as a status lozenge or badge. */
-  tone?: ActionFieldTone;
-  /**
-   * Decorative inline `data:image/*` glyph for the card (`<img>` only). May be attached to any
-   * leading field (`key`, `title`, `status`, `body`, or `detail`); the first valid icon across the
-   * action's fields supplies the card's glyph.
-   */
-  icon?: AvatarImage;
-  /** Pairs this field with its counterpart to render as `before → after`. */
-  diff?: ActionFieldDiff;
-};
-
 /**
  * One value an approver reviews, carried as data so surfaces show it literally. `label` is the
- * gatekeeper's own name for the value; `truncated` and `display` are presentation metadata; the
- * payload members carry the literal value.
+ * gatekeeper's own name for the value; everything else is the value as the action will send it.
  */
 export type ActionField = {
   /** The gatekeeper's name for the value, such as "Body" or "To". Plain text. */
@@ -2072,12 +2024,6 @@ export type ActionField = {
    * the whole value has. `shownBytes` of 0 means the field was omitted for lack of room.
    */
   truncated?: { shownBytes: number; totalBytes: number };
-
-  /**
-   * Optional advisory hints for resource-card rendering on action descriptions. Literal review
-   * surfaces and observations ignore it, and values stay verbatim.
-   */
-  display?: ActionFieldDisplay;
 } & (
   /** A short single-line value, such as an ID or an address. */
   | { kind: "inline"; value: string }
@@ -2139,6 +2085,22 @@ export type ActionDescription = {
    * rendered as Markdown, so a value needs no escaping to display as exactly itself.
    */
   fields?: ActionField[];
+
+  /**
+   * Optional static HTML fragment for rendering a resource-native preview of the action (such as a
+   * ticket, email envelope, or calendar invite) inside a sandboxed host frame.
+   *
+   * Purely presentational: `description` and `fields` remain the verbatim audit payload, and admin
+   * metadata views withhold `cardHtml` alongside `fields`. Gatekeeper scripts, network requests,
+   * popups, and link navigation are blocked by frame policy, so emit plain text rather than
+   * `<a href>`.
+   *
+   * Like `location`, it is stored and sent with the description to everyone who sees the
+   * workspace's action log before any read is authorized, so it must hold nothing `description`
+   * and `fields` may not show them. Escape all untrusted values before interpolating them (see
+   * `@gadgets/gatekeeper-kit/action-card`).
+   */
+  cardHtml?: string;
 
   /**
    * Where this action's change shows in the connection's UI (`Gatekeeper.getGadgetUi()`): the one
