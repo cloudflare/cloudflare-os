@@ -526,9 +526,13 @@ function summarizeFailedAttempts(failedCalls: readonly AiToolCall[]): string {
 }
 
 /** Label for a single live provisional tool call while it is streaming/running. */
-export function describeProvisionalCallLabel(call: ProvisionalToolCallLike): string {
+export function describeProvisionalCallLabel(
+  call: ProvisionalToolCallLike,
+  options?: { includeCodeIntent?: boolean },
+): string {
   if (call.outputFormat) return `Creating ${call.outputFormat.noun}`;
   if (call.toolName === "executeCode") {
+    if (options?.includeCodeIntent === false) return "Running code";
     return extractCodeIntent(call.code, { streaming: true }) ?? "Running code";
   }
   const target = call.target ?? undefined;
@@ -572,10 +576,13 @@ export function describeProvisionalCallLabel(call: ProvisionalToolCallLike): str
   }
 }
 
-/** Compact live summary for a batch of streaming provisional tool calls (used in sidebar & active phase). */
-export function describeProvisionalBatch(calls: readonly ProvisionalToolCallLike[]): string {
+/** Compact live summary for a batch of streaming provisional tool calls. */
+export function describeProvisionalBatch(
+  calls: readonly ProvisionalToolCallLike[],
+  options?: { includeCodeIntent?: boolean },
+): string {
   if (calls.length === 0) return "Working";
-  if (calls.length === 1) return describeProvisionalCallLabel(calls[0]);
+  if (calls.length === 1) return describeProvisionalCallLabel(calls[0], options);
 
   if (calls.every((call) => call.toolName === "readFile")) {
     return `Reading ${calls.length} files`;
@@ -587,7 +594,7 @@ export function describeProvisionalBatch(calls: readonly ProvisionalToolCallLike
   const labels: string[] = [];
   const seenLabels = new Set<string>();
   for (const call of calls) {
-    addUnique(labels, seenLabels, describeProvisionalCallLabel(call));
+    addUnique(labels, seenLabels, describeProvisionalCallLabel(call, options));
     if (labels.length === 2) break;
   }
   return joinClauses(labels);

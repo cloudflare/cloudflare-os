@@ -1246,7 +1246,7 @@ type ChatDisplayEntry =
       key: string;
       chatId: number;
       firstSequence: number;
-      leadingThought?: { sequence: number; reasoning: string };
+      leadingThought?: { key: string; sequence: number; reasoning: string };
       toolCalls: AiToolCall[];
       workItems: WorkActivityItem[];
       workSummary: WorkActivitySummary | null;
@@ -1297,7 +1297,7 @@ function isAgentObservationMessage(msg: AiChatMessage): msg is ObservationChatMe
 type WorkMessageParts = {
   toolCalls: AiToolCall[];
   items: WorkActivityItem[];
-  leadingThought?: { sequence: number; reasoning: string };
+  leadingThought?: { key: string; sequence: number; reasoning: string };
   lastAgentMessageSequence: number | null;
   lastWorkSequence: number;
   lastWorkTimestamp: Date;
@@ -1316,7 +1316,11 @@ function isEmptyAssistantMessage(msg: AiChatMessage): boolean {
 
 // Assistant steps with tool calls (even when accompanied by reasoning), observation actions, and
 // gadget uses belong to a collapsible work run rather than separate transcript rows.
-function getWorkOnlyMessageParts(msg: AiChatMessage, isStartOfRun: boolean): WorkMessageParts | null {
+function getWorkOnlyMessageParts(
+  msg: AiChatMessage,
+  isStartOfRun: boolean,
+  rowKey?: string,
+): WorkMessageParts | null {
   if (isAgentObservationMessage(msg)) {
     return {
       toolCalls: [],
@@ -1347,11 +1351,15 @@ function getWorkOnlyMessageParts(msg: AiChatMessage, isStartOfRun: boolean): Wor
     const visibleCalls = transcriptToolCalls(msg.toolCalls);
     const reasoning = msg.reasoning?.trim();
     const items: WorkActivityItem[] = [];
-    let leadingThought: { sequence: number; reasoning: string } | undefined;
+    let leadingThought: { key: string; sequence: number; reasoning: string } | undefined;
 
     if (reasoning) {
       if (isStartOfRun) {
-        leadingThought = { sequence: msg.sequence, reasoning };
+        leadingThought = {
+          key: `thought-${rowKey ?? `msg-${msg.chatId}-${msg.sequence}`}`,
+          sequence: msg.sequence,
+          reasoning,
+        };
       } else {
         items.push(makeThoughtActivityItem(msg.chatId, msg.sequence, reasoning));
       }
@@ -1526,19 +1534,32 @@ function rollUpDisplayEntries(
         }
       }
     } else {
-      const last = run[run.length - 1];
-      // Keep any trailing prose message outside the rollup even if it also carries a trailing
-      // tool call (e.g. an explanation right before a connectionRequest or approval pause).
-      const endsWithFinalProse =
-        last.type === "message" &&
-        last.message.type === "message" &&
-        last.message.message.trim().length > 0;
+      // Walk past any trailing reasoning-only agent records so the last visible reply (even one
+      // that also made a final tool call) stays outside the closed rollup.
+      let tailCursor = run.length - 1;
+      while (tailCursor >= 0) {
+        const tailEntry = run[tailCursor];
+        const isTrailingReasoningOnly =
+          tailEntry.type === "message" &&
+          tailEntry.message.type === "message" &&
+          tailEntry.message.message.trim().length === 0 &&
+          entryWorkGroupCount(tailEntry) === 0;
+        if (!isTrailingReasoningOnly) break;
+        tailCursor--;
+      }
+      const tailEntry = tailCursor >= 0 ? run[tailCursor] : undefined;
+      const finalProseIndex =
+        tailEntry?.type === "message" &&
+        tailEntry.message.type === "message" &&
+        tailEntry.message.message.trim().length > 0
+          ? tailCursor
+          : -1;
 
-      const candidate = endsWithFinalProse ? run.slice(0, -1) : run;
+      const candidate = finalProseIndex >= 0 ? run.slice(0, finalProseIndex) : run;
       const candidateWorkGroups = candidate.reduce((sum, item) => sum + entryWorkGroupCount(item), 0);
       if (candidateWorkGroups >= ROLLUP_MIN_WORK_GROUPS) {
         out.push(makeTurnRollup(candidate, options.outputOf));
-        if (endsWithFinalProse) out.push(last);
+        if (finalProseIndex >= 0) out.push(...run.slice(finalProseIndex));
       } else {
         out.push(...run);
       }
@@ -1844,7 +1865,7 @@ export function buildChatDisplayEntries(
       continue;
     }
 
-    const initialWorkParts = getWorkOnlyMessageParts(msg, true);
+    const initialWorkParts = getWorkOnlyMessageParts(msg, true, messageKey(msg));
     if (initialWorkParts) {
       const workParts: WorkMessageParts = {
         toolCalls: [...initialWorkParts.toolCalls],
@@ -2833,7 +2854,8 @@ function ChatInterface({
     if (!provisional) return undefined;
     if (provisional.compacting) return "Summarizing earlier messages";
     if (provisional.toolCalls.length > 0) {
-      return describeProvisionalBatch(provisional.toolCalls);
+      // Keep chat-list status generic so free-form executeCode comments stay inside the chat.
+      return describeProvisionalBatch(provisional.toolCalls, { includeCodeIntent: false });
     }
     return provisional.reasoning ? "Thinking" : undefined;
   };
@@ -6241,9 +6263,7 @@ function ChatInterface({
                             >
                               {entry.entries.map((inner) => {
                                 if (inner.type === "workRun") {
-                                  const thoughtKey = inner.leadingThought
-                                    ? `thought-${inner.chatId}-${inner.leadingThought.sequence}`
-                                    : null;
+                                  const thoughtKey = inner.leadingThought?.key ?? null;
                                   return (
                                     <div key={inner.key} className="space-y-1">
                                       {showThinkingTraces && inner.leadingThought && thoughtKey && (
@@ -6276,7 +6296,7 @@ function ChatInterface({
 
                                 const innerMsg = inner.message;
                                 if (innerMsg.type !== "message") return null;
-                                const innerThoughtKey = `thought-${innerMsg.chatId}-${innerMsg.sequence}`;
+                                const innerThoughtKey = `thought-${inner.key}`;
                                 const innerHasText = innerMsg.message.trim().length > 0;
                                 return (
                                   <div key={inner.key} className="space-y-1.5">
@@ -6350,9 +6370,7 @@ function ChatInterface({
                           entryIndex === displayEntries.length - 1;
                         const mergedLiveCalls: readonly ProvisionalToolCallLike[] | undefined =
                           isMergedLiveWorkRun ? provisionalToolCalls : undefined;
-                        const leadingThoughtKey = entry.leadingThought
-                          ? `thought-${entry.chatId}-${entry.leadingThought.sequence}`
-                          : null;
+                        const leadingThoughtKey = entry.leadingThought?.key ?? null;
                         const effectiveSummary = entry.workSummary ?? (mergedLiveCalls
                           ? {
                               phaseKey: phaseKeyForProvisional(mergedLiveCalls),
@@ -6543,9 +6561,9 @@ function ChatInterface({
                             const hasMessageText = msg.message.trim().length > 0;
                             const reasoningText = msg.reasoning?.trim() ? msg.reasoning : null;
                             const showReasoning = showThinkingTraces && reasoningText !== null;
-                            const thinkingKey = entry.streaming
-                              ? `thought-streaming-${entry.key}`
-                              : `thought-${msg.chatId}-${msg.sequence}`;
+                            // Derive from entry.key (retained across streaming -> stored via
+                            // answerKeysRef) so an open live thought stays open and keeps focus.
+                            const thinkingKey = `thought-${entry.key}`;
                             const isLiveThinking =
                               entry.streaming === true &&
                               !hasMessageText &&

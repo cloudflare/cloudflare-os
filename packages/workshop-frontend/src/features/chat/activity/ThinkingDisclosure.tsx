@@ -21,8 +21,8 @@ export type ThinkingDisclosureProps = {
  * Collapsible thinking trace row.
  *
  * Settled: single quiet line (`Thought · <summary>`).
- * Live: shimmering header (`Thinking…` or `Thinking · <latest heading>…`) with a compact
- * auto-scrolling preview viewport that expands on click.
+ * Live: shimmering header (`Thinking…`) with a compact auto-scrolling preview viewport that
+ * expands on click.
  */
 export const ThinkingDisclosure = memo(function ThinkingDisclosure({
   reasoning,

@@ -152,11 +152,16 @@ describe("extractCodeIntent", () => {
     expect(extractCodeIntent({ broken: true })).toBeNull();
   });
 
-  it("redacts secret-like tokens accidentally written in a leading comment", () => {
-    expect(extractCodeIntent("// Fetch data with ghp_1234567890abcdef\nreturn 1;")).toBe(
-      "Fetch data with [redacted]",
-    );
+  it("falls back to null for credential-bearing comments, including quoted JSON assignments", () => {
+    expect(extractCodeIntent("// Fetch data with ghp_1234567890abcdef\nreturn 1;")).toBeNull();
     expect(extractCodeIntent("// sk-proj-secretvalue123456\nreturn 1;")).toBeNull();
+    expect(extractCodeIntent('// Use {"apiKey": "mockcredential000"}\nreturn 1;')).toBeNull();
+    expect(extractCodeIntent("// 'password': 'mockpassword123'\nreturn 1;")).toBeNull();
+  });
+
+  it("handles pathological trailing dots in linear time", () => {
+    const longDots = `// Check status${".".repeat(20_000)}\nreturn 1;`;
+    expect(extractCodeIntent(longDots)).toBe("Check status");
   });
 });
 
@@ -178,17 +183,20 @@ describe("extractThoughtSummary", () => {
     );
   });
 
-  it("redacts both underscore tokens and Markdown-formatted secret assignments", () => {
-    expect(extractThoughtSummary("**Using ghp_1234567890abcdef to authenticate**")).toBe(
-      "Using [redacted] to authenticate",
-    );
-    expect(extractThoughtSummary("Checking token ghp_1234567890abcdef now.")).toBe(
-      "Checking token [redacted] now",
-    );
+  it("falls back to null for credential-bearing thoughts, including quoted keys and Markdown keys", () => {
+    expect(extractThoughtSummary("**Using ghp_1234567890abcdef to authenticate**\nSafe second line.")).toBeNull();
+    expect(extractThoughtSummary("Checking token ghp_1234567890abcdef now.")).toBeNull();
     expect(extractThoughtSummary("**password**: exampleSecret123")).toBeNull();
-    expect(extractThoughtSummary("Checking **api_key**: secretValue9999 now.")).toBe(
-      "Checking [redacted] now",
+    expect(extractThoughtSummary("Checking **api_key**: secretValue9999 now.")).toBeNull();
+    expect(extractThoughtSummary('Inspecting {"apiKey": "mockcredential000"} payload.')).toBeNull();
+    expect(extractThoughtSummary('**Checking "apiKey": "mockcredential000"**')).toBeNull();
+  });
+
+  it("strips Markdown links linearly without backtracking on repeated brackets", () => {
+    expect(extractThoughtSummary("Read [the review guide](https://example.com/guide) first.")).toBe(
+      "Read the review guide first",
     );
+    expect(extractThoughtSummary(`${"[".repeat(5_000)}[a](${"(".repeat(5_000)}`)).not.toBeNull();
   });
 });
 
@@ -346,6 +354,18 @@ describe("summarizeWorkItems", () => {
         { toolCallId: "x2", toolName: "readFile", target: "src/b.ts", code: "", output: "" },
       ]),
     ).toBe("Reading 2 files");
+    expect(
+      describeProvisionalBatch(
+        [{
+          toolCallId: "x3",
+          toolName: "executeCode",
+          target: null,
+          code: "// Fetch private repo PRs\nexport default async () => {}",
+          output: "",
+        }],
+        { includeCodeIntent: false },
+      ),
+    ).toBe("Running code");
   });
 });
 
@@ -620,5 +640,49 @@ describe("buildChatDisplayEntries activity grouping & rollups", () => {
       hasLiveWorkAfter: true,
     });
     expect(extending.map((e) => e.type)).toEqual(["message", "message", "message", "message"]);
+  });
+
+  it("keeps the last visible reply outside a rollup even when followed by a reasoning-only record", () => {
+    const messages: AiChatMessage[] = [
+      msg(0, { author: USER, message: "Ship the dashboard" }),
+      msg(1, { message: "Reading config.", toolCalls: [readCall("c1", "src/a.ts")] }),
+      msg(2, { message: "Editing config.", toolCalls: [editCall("c2", "src/a.ts")] }),
+      msg(3, { message: "Editing layout.", toolCalls: [editCall("c3", "src/b.ts")] }),
+      msg(4, {
+        message: "Please connect GitHub to finish verification.",
+        toolCalls: [{
+          toolCallId: "rc1",
+          toolName: "requestConnection",
+          input: { vendorId: "github", reason: "Verify pull requests" },
+        }],
+      }),
+      msg(5, { reasoning: "Waiting on user connection." }),
+    ];
+
+    const entries = buildChatDisplayEntries(messages, new Map());
+    expect(entries.map((e) => e.type)).toEqual(["message", "turnRollup", "message", "message"]);
+    expect(entries[2]).toMatchObject({
+      type: "message",
+      message: { sequence: 4, message: "Please connect GitHub to finish verification." },
+    });
+    expect(entries[3]).toMatchObject({
+      type: "message",
+      message: { sequence: 5, reasoning: "Waiting on user connection." },
+    });
+  });
+
+  it("retains leadingThought key from answers.keys across stream commit", () => {
+    const messages: AiChatMessage[] = [
+      msg(0, { author: USER, message: "Check config" }),
+      msg(1, { reasoning: "Reading config.", toolCalls: [readCall("c1", "src/a.ts")] }),
+    ];
+
+    const entries = buildChatDisplayEntries(messages, new Map(), [], undefined, {
+      keys: new Map([[1, "answer-7-0"]]),
+    });
+    expect(entries[1]).toMatchObject({
+      type: "workRun",
+      leadingThought: { key: "thought-answer-7-0", sequence: 1 },
+    });
   });
 });
