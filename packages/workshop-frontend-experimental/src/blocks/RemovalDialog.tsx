@@ -8,8 +8,8 @@ import { usePending, type ActionResult } from './usePending'
 export type RemovalDependent = {
   id: string
   name: string
-  /** Who let them in: "Grace Hopper", "A link". */
-  invitedBy: string
+  /** How they came to have it: "Invited by Grace Hopper", "Joined through link". */
+  how: string
 }
 
 export type RemovalDialogProps = {
@@ -95,7 +95,7 @@ const RemovalContent = ({ name, outcome, unknown, removing, onRemovingChange, on
                 <Avatar name={person.name} className="bg-kumo-base" />
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate text-kumo-default">{person.name}</span>
-                  <span className="truncate text-sm text-kumo-subtle">Invited by {person.invitedBy}</span>
+                  <span className="truncate text-sm text-kumo-subtle">{person.how}</span>
                 </span>
               </label>
             ))}

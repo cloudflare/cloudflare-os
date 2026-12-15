@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { AiChatAuthorInfo, CollaboratorInfo } from '@gadgets/workshop-shared/api'
 import type { RemovalDialogProps } from '@/blocks/RemovalDialog'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
-import { invitedBy, type RemovalOutcome } from './sharingRules'
+import { edgeWords, type RemovalOutcome } from './sharingRules'
 import type { SharingSession } from './SharingSession'
 
 /**
@@ -10,8 +10,10 @@ import type { SharingSession } from './SharingSession'
  * hands `RemovalDialog` the answer. Those who would lose access through them are kept unless
  * ticked. The person stays named while the dialog goes, after they have gone.
  */
-export const useRemoval = ({ session, people, onRemoved }: {
+export const useRemoval = ({ session, viewerId, people, onRemoved }: {
   session: SharingSession
+  /** The viewer's profile id, whose own invitations are said as theirs. */
+  viewerId: string
   /** Everyone whose name may be asked for: the owner, the viewer and those it is shared with. */
   people: readonly (AiChatAuthorInfo | CollaboratorInfo)[]
   /** Someone's access was taken away. */
@@ -46,7 +48,11 @@ export const useRemoval = ({ session, people, onRemoved }: {
     name: target.name,
     outcome: known && {
       left: known.left,
-      dependents: known.dependents.map((person) => ({ id: person.profile.id, name: person.profile.name, invitedBy: invitedBy(person, names) })),
+      dependents: known.dependents.map((person) => ({
+        id: person.profile.id,
+        name: person.profile.name,
+        how: [...new Set(person.addedBy.map((edge) => edgeWords(edge, names, viewerId)))].join(', '),
+      })),
     },
     unknown: problem,
     removing,
