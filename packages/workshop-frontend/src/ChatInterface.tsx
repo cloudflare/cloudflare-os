@@ -1361,7 +1361,14 @@ function getWorkOnlyMessageParts(
           reasoning,
         };
       } else {
-        items.push(makeThoughtActivityItem(msg.chatId, msg.sequence, reasoning));
+        items.push(
+          makeThoughtActivityItem(
+            msg.chatId,
+            msg.sequence,
+            reasoning,
+            rowKey ? `thought-${rowKey}` : undefined,
+          ),
+        );
       }
     }
 
@@ -1534,17 +1541,19 @@ function rollUpDisplayEntries(
         }
       }
     } else {
-      // Walk past any trailing reasoning-only agent records so the last visible reply (even one
-      // that also made a final tool call) stays outside the closed rollup.
+      // Walk past trailing work runs and reasoning-only records so the agent's last spoken prose
+      // reply (for example, an approval explanation followed by a tool-only step) stays outside
+      // the closed rollup.
       let tailCursor = run.length - 1;
       while (tailCursor >= 0) {
         const tailEntry = run[tailCursor];
-        const isTrailingReasoningOnly =
-          tailEntry.type === "message" &&
-          tailEntry.message.type === "message" &&
-          tailEntry.message.message.trim().length === 0 &&
-          entryWorkGroupCount(tailEntry) === 0;
-        if (!isTrailingReasoningOnly) break;
+        const isTrailingNonProse =
+          tailEntry.type === "workRun" ||
+          (tailEntry.type === "message" &&
+            tailEntry.message.type === "message" &&
+            tailEntry.message.message.trim().length === 0 &&
+            entryWorkGroupCount(tailEntry) === 0);
+        if (!isTrailingNonProse) break;
         tailCursor--;
       }
       const tailEntry = tailCursor >= 0 ? run[tailCursor] : undefined;
@@ -1884,7 +1893,7 @@ export function buildChatDisplayEntries(
           j++;
           continue;
         }
-        const nextWorkParts = getWorkOnlyMessageParts(nextMsg, false);
+        const nextWorkParts = getWorkOnlyMessageParts(nextMsg, false, answers.keys?.get(nextMsg.sequence));
         if (!nextWorkParts) break;
         trackAgentAuthor(nextMsg);
         appendWorkParts(workParts, nextWorkParts);
@@ -1934,7 +1943,7 @@ export function buildChatDisplayEntries(
             j++;
             continue;
           }
-          const nextWorkParts = getWorkOnlyMessageParts(nextMsg, false);
+          const nextWorkParts = getWorkOnlyMessageParts(nextMsg, false, answers.keys?.get(nextMsg.sequence));
           if (!nextWorkParts) break;
           trackAgentAuthor(nextMsg);
           appendWorkParts(workParts, nextWorkParts);

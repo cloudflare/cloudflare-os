@@ -605,10 +605,11 @@ export function makeThoughtActivityItem(
   chatId: number,
   sequence: number,
   reasoning: string,
+  retainedKey?: string,
 ): Extract<WorkActivityItem, { kind: "thought" }> {
   return {
     kind: "thought",
-    key: stepKeyForThought(chatId, sequence),
+    key: retainedKey ?? stepKeyForThought(chatId, sequence),
     sequence,
     reasoning,
   };

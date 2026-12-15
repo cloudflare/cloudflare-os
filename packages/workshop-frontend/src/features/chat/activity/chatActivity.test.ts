@@ -192,11 +192,13 @@ describe("extractThoughtSummary", () => {
     expect(extractThoughtSummary('**Checking "apiKey": "mockcredential000"**')).toBeNull();
   });
 
-  it("strips Markdown links linearly without backtracking on repeated brackets", () => {
+  it("strips Markdown links linearly without backtracking on repeated brackets or empty labels", () => {
     expect(extractThoughtSummary("Read [the review guide](https://example.com/guide) first.")).toBe(
       "Read the review guide first",
     );
     expect(extractThoughtSummary(`${"[".repeat(5_000)}[a](${"(".repeat(5_000)}`)).not.toBeNull();
+    const emptyLabels = `${"[](".repeat(10_000)}end)`;
+    expect(extractThoughtSummary(emptyLabels)).not.toBeNull();
   });
 });
 
@@ -549,13 +551,40 @@ describe("buildChatDisplayEntries activity grouping & rollups", () => {
     });
   });
 
-  it("handles settled turns with 3+ work groups and no final prose", () => {
+  it("keeps an approval explanation outside the rollup when a separate tool-only step follows it", () => {
     const messages: AiChatMessage[] = [
-      msg(0, { author: USER, message: "Apply edits" }),
+      msg(0, { author: USER, message: "Update config and post comment" }),
       msg(1, { toolCalls: [readCall("c1", "src/a.ts")] }),
       msg(2, { message: "Part 1" }),
       msg(3, { toolCalls: [editCall("c2", "src/a.ts")] }),
       msg(4, { message: "Part 2" }),
+      msg(5, { toolCalls: [editCall("c3", "src/b.ts")] }),
+      msg(6, { message: "I am ready to post the review comment; please approve." }),
+      msg(7, { toolCalls: [execCall("c4", "// Post PR comment\nexport default async () => {}")] }),
+      approvalActionMsg(8, "Post PR comment"),
+    ];
+
+    const entries = buildChatDisplayEntries(messages, new Map());
+    expect(entries.map((e) => e.type)).toEqual([
+      "message",
+      "turnRollup",
+      "message",
+      "workRun",
+      "message",
+    ]);
+    expect(entries[2]).toMatchObject({
+      type: "message",
+      message: { sequence: 6, message: "I am ready to post the review comment; please approve." },
+    });
+  });
+
+  it("rolls up settled turns with 3+ work groups when no prose was emitted at all", () => {
+    const messages: AiChatMessage[] = [
+      msg(0, { author: USER, message: "Apply edits" }),
+      msg(1, { toolCalls: [readCall("c1", "src/a.ts")] }),
+      msg(2, { reasoning: "Step 1 done." }),
+      msg(3, { toolCalls: [editCall("c2", "src/a.ts")] }),
+      msg(4, { reasoning: "Step 2 done." }),
       msg(5, { toolCalls: [editCall("c3", "src/b.ts")] }),
     ];
 
