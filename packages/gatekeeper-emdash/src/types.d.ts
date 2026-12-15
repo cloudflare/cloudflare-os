@@ -458,7 +458,7 @@ export interface EmDashThread {
   /** Keep this ID to reopen a pending or saved thread with getThread() on this discussion. */
   getId(): Promise<string>;
 
-  /** Adds a reply after approval. EmDash can email an excerpt to previous participants. */
+  /** Adds a reply and reopens a resolved thread after approval. EmDash can email an excerpt to previous participants. */
   reply(body: string): Promise<void>;
 
   /** Edits a reply the connected account may edit. */

@@ -72,6 +72,14 @@ export function localRead(r: Ref, method: string, change: Change): Result {
   if (method === "status")
     return { needs, value: { state: "pending", id: change.key, stage: null, progress: null } };
   if (method === "result") return { needs, value: { state: "pending" } };
+  if (
+    r.kind === "Discussion" &&
+    method === "list" &&
+    change.ref.kind === "Collection" &&
+    change.ref.id === r.collection &&
+    (createsEntry(change) || change.method === "duplicate")
+  )
+    return { needs: [["editorial", str(r.collection)]], value: [] };
   if (r.kind === "Entry") {
     if (change.method === "duplicate")
       throw new Error(
@@ -380,7 +388,10 @@ function simulateDiscussion(items: Data[], r: Ref, args: Data, changes: Change[]
     if (method === "delete") items.splice(index, 1);
     if (method === "setStatus") thread.status = a.status;
     const comments = rows(thread.comments);
-    if (method === "reply") thread.comments = [...comments, previewComment(change)];
+    if (method === "reply") {
+      thread.status = "open";
+      thread.comments = [...comments, previewComment(change)];
+    }
     const comment = comments.find((row) => row.id === a.id);
     if (!comment) continue;
     if (method === "editComment")

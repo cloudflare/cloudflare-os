@@ -11,7 +11,13 @@ export default {
     };
   },
   isReady({ values }) {
-    return !!values.tools;
+    const tools = values.tools?.split(",") ?? [];
+    return (
+      tools.length > 0 &&
+      tools.length <= 50 &&
+      tools.every(Boolean) &&
+      new Set(tools).size === tools.length
+    );
   },
   resourceUrl({ values, ui }) {
     return ui.selected(values.tools ?? "");
@@ -21,7 +27,7 @@ export default {
       <Section>
         <Field
           label="Allowed plugin tools"
-          description="Each call needs your approval. Newly installed or changed tools require reselection."
+          description="Choose 1 to 50 tools. Each call needs your approval. Newly installed or changed tools require reselection."
         >
           <CheckboxList
             name="tools"

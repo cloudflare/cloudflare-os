@@ -19,6 +19,7 @@ import {
   type Source,
   segment,
 } from "../src/wire";
+import pluginPicker from "../src/configurator/plugins-configurator-ui";
 import picker from "../src/configurator/resource-configurator-ui";
 import { lookup } from "../src/reads";
 import { canRead, checkObserverBatches, requirements } from "../src/access";
@@ -173,6 +174,25 @@ describe("resource grants", () => {
       const target = resources.find((x) => x.resource.id === resource.groupedWith)!;
       expect(target.resource.groupedWith).toBeUndefined();
       expect(scopes(kind)).toEqual(scopes(target.kind));
+    }
+  });
+  it("enables the plugin picker for one to fifty distinct tools", () => {
+    const names = Array.from({ length: 51 }, (_, i) => "editor__tool" + i);
+    for (const tools of [null, "", "same,same", "one,"])
+      expect(pluginPicker.isReady({ values: { tools } })).toBe(false);
+    expect(pluginPicker.isReady({ values: { tools: "one" } })).toBe(true);
+    for (const count of [50, 51]) {
+      const params = new URLSearchParams();
+      for (const name of names.slice(0, count)) params.append("tool", name);
+      const resourceUrl = base + "/plugins/tools#" + params;
+      const values = pluginPicker.initialValuesFromResourceUrl({
+        resourceUrl,
+        resourceUrlPattern: resources.find((r) => r.kind === "PluginTools")!.resource.urlPattern,
+        ui: { browse: vi.fn(), choices: vi.fn(), selected: vi.fn() },
+      });
+      expect(pluginPicker.isReady({ values })).toBe(count === 50);
+      if (count === 50) expect(parseGrant(resourceUrl, origin).names).toHaveLength(50);
+      else expect(() => parseGrant(resourceUrl, origin)).toThrow("fifty");
     }
   });
   it("does not broaden invalid selections", () => {
@@ -2529,6 +2549,57 @@ describe("domain behavior and observer coverage", () => {
     expect(await notes.read("list", { status: "all" })).toMatchObject([
       { id: "saved", comments: [{ id: "old" }, { body: "Acknowledged" }] },
     ]);
+  });
+  it("reopens a resolved thread only for the chat previewing a reply", async () => {
+    const { session, get, actions, queue } = setup();
+    const saved = {
+      id: "closed",
+      entryId: story.id,
+      collection: "posts",
+      status: "resolved",
+      comments: [],
+      mentions: [],
+    };
+    get.mockImplementation(async (path, params) =>
+      path.endsWith("/threads")
+        ? { items: ["resolved", "all"].includes(String(params?.status)) ? [saved] : [] }
+        : { item: story, _rev: "1" },
+    );
+    const notes = (await session(collectionEntry, "editing")).child("Discussion");
+    const other = (await session(collectionEntry, "other")).child("Discussion");
+    await notes.child("Thread", "closed").write("reply", { body: "Question" });
+    expect(await notes.read("list", { status: "open" })).toMatchObject([
+      { id: "closed", status: "open", comments: [{ body: "Question" }] },
+    ]);
+    expect(await notes.read("list", { status: "resolved" })).toEqual([]);
+    expect(await other.read("list", { status: "open" })).toEqual([]);
+    expect(await other.read("list", { status: "resolved" })).toMatchObject([
+      { id: "closed", comments: [] },
+    ]);
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    expect(await notes.read("list")).toEqual([]);
+  });
+  it("previews a new draft's discussion using only the collection requirement", async () => {
+    const { session, get, queue } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" }, "editing");
+    const id = await posts.write("createDraft", { input: { fields: {} } });
+    const notes = posts.child("Entry", id).child("Discussion");
+    const threadId = await notes.write("start", { body: "Please review" });
+    await notes.child("Thread", threadId).write("reply", { body: "Done" });
+    const pages = notes.pages("list");
+    expect(await pages.next()).toMatchObject([
+      { id: threadId, status: "open", comments: [{ body: "Please review" }, { body: "Done" }] },
+    ]);
+    pages.close();
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+      requirements(origin, [["editorial", "posts"]]),
+    );
+    expect(await notes.read("list", { status: "resolved" })).toEqual([]);
+    expect(get).not.toHaveBeenCalled();
+    const other = await session({ kind: "Collection", id: "posts" }, "elsewhere");
+    await expect(other.child("Entry", id).child("Discussion").read("list")).rejects.toThrow(
+      "no longer pending",
+    );
   });
   it("previews status changes, edits, anchors and deleted editorial comments", async () => {
     const { session, get } = setup();

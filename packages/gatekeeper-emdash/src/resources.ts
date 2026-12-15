@@ -238,7 +238,10 @@ export function parseGrant(input: string, origin: string) {
     const names = new URLSearchParams(url.hash.slice(1)).getAll("tool");
     if (
       kind === "PluginTools" &&
-      (!names.length || names.length > 50 || new Set(names).size !== names.length)
+      (!names.length ||
+        names.length > 50 ||
+        names.includes("") ||
+        new Set(names).size !== names.length)
     )
       throw new Error("Choose between one and fifty distinct plugin tools.");
     return { ref, names, resource, kind, url: origin + path + url.hash };

@@ -657,7 +657,7 @@ export async function lookup(
           ref.kind === "Thread" &&
           ref.entry === r.id &&
           ref.collection === r.collection &&
-          change === "setStatus",
+          (change === "setStatus" || change === "reply"),
       );
       return page(
         await sizedPage(
