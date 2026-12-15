@@ -41,6 +41,16 @@ describe("html tagged template and SafeHtml", () => {
     const fragment = html`<span class="label">hi</span>`;
     expect(() => html`<div title="${fragment}"></div>`).toThrow(/attributes/);
     expect(() => html`<div title='${[fragment]}'></div>`).toThrow(/attributes/);
+    // Comments with apostrophes do not enter quoted-attribute mode, and stray quotes in unquoted
+    // attributes do not open a quoted attribute value.
+    expect(html`<!-- don't break -->${fragment}`.toHtml()).toBe(`<!-- don't break --><span class="label">hi</span>`);
+    expect(() => html`<!-- ${"nope"} -->`).toThrow(/comments/);
+    expect(() => html`<div data-x=foo"bar${"x"}></div>`).toThrow(/Quote attribute/);
+    expect(html`<div data-x=foo"bar title="${"ok"}"></div>`.toHtml()).toBe(`<div data-x=foo"bar title="ok"></div>`);
+    // Trailing `<` cannot turn an interpolated value into a tag name, and `<style/>` still opens
+    // a raw-text style block (style is not a void element in HTML).
+    expect(() => html`<p>Alex <${"alex@example.com"}></p>`).toThrow(/Escape literal '<'/);
+    expect(() => html`<style/>${"ok"}</style>`).toThrow(/<style>/);
   });
 });
 

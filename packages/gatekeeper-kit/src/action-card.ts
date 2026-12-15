@@ -1,5 +1,5 @@
 /**
- * Safe, Kumo-tokenized static HTML builders for `ActionDescription.cardHtml`.
+ * Safe, Kumo-tokenized static HTML builders for `Gatekeeper.renderActionCard()`.
  *
  * Approval cards run inside an opaque-origin sandboxed frame where gatekeeper scripts, network
  * requests, and popups are blocked, and link navigation is disallowed by host frame policy (do not
@@ -90,52 +90,143 @@ function serializeHtmlValue(value: HtmlValue, allowFragment: boolean): string {
   throw new TypeError("Unsupported interpolation in html template.");
 }
 
-// Tracks the HTML parse context across static template chunks so text containing `=` is allowed
-// while interpolations inside unquoted tag attributes or raw-text `<style>` blocks are rejected.
-type HtmlParseContext = "text" | "tag" | "attr-double" | "attr-single" | "style";
+// Tracks the HTML tokenizer context across static template chunks: comments (`<!-- ... -->`) stay
+// outside tag state so apostrophes/quotes in comments cannot skew attribute tracking, and quotes
+// only open quoted attribute values immediately after `=` (ignoring stray quotes inside unquoted
+// attribute values).
+type HtmlParseContext =
+  | "text"
+  | "lt"
+  | "comment"
+  | "style"
+  | "tag-name"
+  | "tag-space"
+  | "attr-name"
+  | "after-attr-name"
+  | "after-eq"
+  | "attr-double"
+  | "attr-single"
+  | "attr-unquoted";
+
+function isAsciiSpace(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f";
+}
 
 function advanceContext(chunk: string, state: HtmlParseContext): HtmlParseContext {
   let ctx = state;
   let i = 0;
   while (i < chunk.length) {
     const ch = chunk[i]!;
-    if (ctx === "style") {
-      const close = chunk.slice(i).search(/<\/style\s*>/i);
-      if (close === -1) return "style";
-      i += close + chunk.slice(i + close).indexOf(">") + 1;
-      ctx = "text";
-      continue;
-    }
-    if (ctx === "text") {
-      if (ch === "<") {
-        if (/^<style(?=[\s>])/i.test(chunk.slice(i))) {
-          const end = chunk.indexOf(">", i);
-          if (end === -1) return "tag";
-          i = end + 1;
-          ctx = "style";
-          continue;
-        }
-        if (/^<[a-zA-Z/?!]/.test(chunk.slice(i))) {
-          ctx = "tag";
-        }
+    switch (ctx) {
+      case "comment": {
+        const end = chunk.indexOf("-->", i);
+        if (end === -1) return "comment";
+        i = end + 3;
+        ctx = "text";
+        break;
       }
-      i++;
-      continue;
+      case "style": {
+        const close = chunk.slice(i).search(/<\/style\s*>/i);
+        if (close === -1) return "style";
+        i += close + chunk.slice(i + close).indexOf(">") + 1;
+        ctx = "text";
+        break;
+      }
+      case "text": {
+        if (ch === "<") {
+          if (i + 1 === chunk.length) {
+            ctx = "lt";
+            i++;
+            break;
+          }
+          if (chunk.startsWith("<!--", i)) {
+            i += 4;
+            ctx = "comment";
+            break;
+          }
+          if (/^<style(?=[\s/>])/i.test(chunk.slice(i))) {
+            const end = chunk.indexOf(">", i);
+            if (end === -1) return "tag-name";
+            // `<style>` is not a void element in HTML, so `<style/>` still opens raw-text CSS.
+            ctx = "style";
+            i = end + 1;
+            break;
+          }
+          if (/^<[a-zA-Z/?!]/.test(chunk.slice(i))) {
+            ctx = "tag-name";
+          }
+        }
+        i++;
+        break;
+      }
+      case "lt": {
+        if (chunk.startsWith("!--", i)) {
+          i += 3;
+          ctx = "comment";
+        } else if (/^style(?=[\s/>])/i.test(chunk.slice(i))) {
+          const end = chunk.indexOf(">", i);
+          if (end === -1) return "tag-name";
+          ctx = "style";
+          i = end + 1;
+        } else if (/^[a-zA-Z/?!]/.test(ch)) {
+          ctx = "tag-name";
+          i++;
+        } else {
+          ctx = "text";
+        }
+        break;
+      }
+      case "tag-name": {
+        if (ch === ">") ctx = "text";
+        else if (isAsciiSpace(ch) || ch === "/") ctx = "tag-space";
+        i++;
+        break;
+      }
+      case "tag-space": {
+        if (ch === ">") ctx = "text";
+        else if (!isAsciiSpace(ch) && ch !== "/") ctx = "attr-name";
+        i++;
+        break;
+      }
+      case "attr-name": {
+        if (ch === ">") ctx = "text";
+        else if (ch === "=") ctx = "after-eq";
+        else if (isAsciiSpace(ch)) ctx = "after-attr-name";
+        i++;
+        break;
+      }
+      case "after-attr-name": {
+        if (ch === ">") ctx = "text";
+        else if (ch === "=") ctx = "after-eq";
+        else if (!isAsciiSpace(ch) && ch !== "/") ctx = "attr-name";
+        i++;
+        break;
+      }
+      case "after-eq": {
+        if (ch === ">") ctx = "text";
+        else if (ch === '"') ctx = "attr-double";
+        else if (ch === "'") ctx = "attr-single";
+        else if (!isAsciiSpace(ch)) ctx = "attr-unquoted";
+        i++;
+        break;
+      }
+      case "attr-double": {
+        if (ch === '"') ctx = "tag-space";
+        i++;
+        break;
+      }
+      case "attr-single": {
+        if (ch === "'") ctx = "tag-space";
+        i++;
+        break;
+      }
+      case "attr-unquoted": {
+        if (ch === ">") ctx = "text";
+        else if (isAsciiSpace(ch)) ctx = "tag-space";
+        i++;
+        break;
+      }
     }
-    if (ctx === "tag") {
-      if (ch === ">") ctx = "text";
-      else if (ch === '"') ctx = "attr-double";
-      else if (ch === "'") ctx = "attr-single";
-      i++;
-      continue;
-    }
-    if (ctx === "attr-double") {
-      if (ch === '"') ctx = "tag";
-      i++;
-      continue;
-    }
-    if (ch === "'") ctx = "tag";
-    i++;
   }
   return ctx;
 }
@@ -143,8 +234,12 @@ function advanceContext(chunk: string, state: HtmlParseContext): HtmlParseContex
 /**
  * Tagged template for safe static HTML fragments. Interpolated strings and numbers are HTML-escaped
  * and have invisible or bidirectional control characters rendered as `\uXXXX` escapes (preserving
- * legitimate emoji sequences). Nested `SafeHtml` values and arrays compose without double escaping.
- * Rejects interpolations inside unquoted tag attributes or `<style>` blocks.
+ * legitimate emoji sequences). Nested `SafeHtml` values and arrays compose in element content
+ * without double escaping. Quoted attributes accept escaped text values such as `title` or
+ * `aria-label`; do not interpolate untrusted strings into `style`, `src`, or `href` (use
+ * `safeCardIconUrl()` for `<img>` icons). Rejects interpolations inside unquoted attributes,
+ * comments, `<style>` blocks, or immediately after `<`, and rejects `SafeHtml` fragments inside
+ * quoted attributes.
  */
 export function html(strings: TemplateStringsArray, ...values: HtmlValue[]): SafeHtml {
   let out = "";
@@ -154,11 +249,17 @@ export function html(strings: TemplateStringsArray, ...values: HtmlValue[]): Saf
     out += chunk;
     ctx = advanceContext(chunk, ctx);
     if (i < values.length) {
-      if (ctx === "tag") {
-        throw new TypeError("Quote attribute values in html`...` templates.");
-      }
       if (ctx === "style") {
         throw new TypeError("Do not interpolate values inside <style> blocks in html`...` templates.");
+      }
+      if (ctx === "comment") {
+        throw new TypeError("Do not interpolate values inside HTML comments in html`...` templates.");
+      }
+      if (ctx === "lt") {
+        throw new TypeError("Escape literal '<' as '&lt;' before an interpolation in html`...` templates.");
+      }
+      if (ctx !== "text" && ctx !== "attr-double" && ctx !== "attr-single") {
+        throw new TypeError("Quote attribute values in html`...` templates.");
       }
       out += serializeHtmlValue(values[i], ctx === "text");
     }
@@ -185,8 +286,8 @@ export function safeCardIconUrl(url: string | undefined): string | undefined {
 }
 
 /**
- * Bounds untrusted text for a card excerpt on a UTF-8 code-point boundary so large bodies do not
- * bloat action records or crowd out the card under the description byte budget.
+ * Bounds untrusted text for a card excerpt on a UTF-8 code-point boundary so long descriptions or
+ * email bodies stay concise in an on-demand card preview.
  */
 export function cardExcerpt(text: string, maxBytes = 480): string {
   const trimmed = text.trim();

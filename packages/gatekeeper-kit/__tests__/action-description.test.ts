@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { html, itemCard, SafeHtml } from "../src/action-card";
 import {
   ActionDescriptionBuilder,
   buildDescription,
@@ -346,71 +345,6 @@ describe("ActionDescriptionBuilder", () => {
 
     expect(result.descriptionIsComplete).toBeUndefined();
     expect(encoder.encode(JSON.stringify(result)).byteLength).toBeLessThan(128 * 1024);
-  });
-
-  it("attaches cardHtml when it fits in remaining budget and preserves literal fields", () => {
-    const card = itemCard({
-      key: "ENG-42",
-      status: { label: "In progress", tone: "info" },
-      title: "Ship cards",
-      attributes: [{ label: "State", before: { kind: "badge", label: "To do" }, value: { kind: "badge", label: "In progress", tone: "info" } }],
-    });
-    const result = buildDescription("Update issue.")
-      .inline("Key", "ENG-42")
-      .inline("State", "In progress")
-      .cardHtml(card)
-      .finish();
-
-    expect(result.descriptionIsComplete).toBe(true);
-    expect(result.cardHtml).toContain("ENG-42");
-    expect(result.cardHtml).toContain("Ship cards");
-    expect(result.fields).toEqual([
-      { label: "Key", kind: "inline", value: "ENG-42" },
-      { label: "State", kind: "inline", value: "In progress" },
-    ]);
-  });
-
-  it("budgets literal fields before cardHtml so an oversized card drops without degrading completeness", () => {
-    const bigCard = html`<div>${"x".repeat(600)}</div>`;
-    const withoutCard = new ActionDescriptionBuilder(undefined, { maxBytes: 440 })
-      .inline("Title", "Short title")
-      .verbatim("Body", "y".repeat(120), "markdown")
-      .finish();
-    const withCard = new ActionDescriptionBuilder(undefined, { maxBytes: 440 })
-      .inline("Title", "Short title")
-      .verbatim("Body", "y".repeat(120), "markdown")
-      .cardHtml(bigCard)
-      .finish();
-
-    expect(withoutCard.descriptionIsComplete).toBe(true);
-    expect(withCard.descriptionIsComplete).toBe(true);
-    expect(withCard.fields).toEqual(withoutCard.fields);
-    expect(withCard.cardHtml).toBeUndefined();
-  });
-
-  it("keeps cardHtml for emoji titles and visibly escapes bidi characters inside the card", () => {
-    const emoji = buildDescription()
-      .inline("Title", "Fix login \u26A0\uFE0F")
-      .cardHtml(itemCard({ title: "Fix login \u26A0\uFE0F" }))
-      .finish();
-    expect(emoji.descriptionIsComplete).toBe(true);
-    expect(emoji.cardHtml).toContain("Fix login \u26A0\uFE0F");
-
-    const bidi = buildDescription()
-      .inline("Title", "ok\u202Ebad")
-      .cardHtml(itemCard({ title: "ok\u202Ebad" }))
-      .finish();
-    expect(bidi.descriptionIsComplete).toBe(true);
-    expect(bidi.cardHtml).toContain("ok\\u202ebad");
-  });
-
-  it("rejects non-SafeHtml and prototype-forged values passed to cardHtml()", () => {
-    expect(() => buildDescription().cardHtml({ html: "<b>forged</b>" } as unknown as SafeHtml))
-      .toThrow(/SafeHtml/);
-    expect(() => buildDescription().cardHtml("<b>raw</b>" as unknown as SafeHtml))
-      .toThrow(/SafeHtml/);
-    const forged = Object.setPrototypeOf({ toHtml: () => "<script>alert(1)</script>" }, SafeHtml.prototype) as SafeHtml;
-    expect(() => buildDescription().cardHtml(forged)).toThrow(/SafeHtml/);
   });
 });
 

@@ -13,7 +13,6 @@
 import type {
   ActionDescription, ActionField, ActionFieldSyntax,
 } from "@gadgets/workshop-shared/gatekeeper";
-import { readSafeHtml, type SafeHtml } from "./action-card";
 import {
   BIDI_CONTROLS, byteLength, escapeDisplayableText, hasInexactLineBreaks, hasUndisplayable,
   INVISIBLE, INVISIBLE_GLOBAL, truncateToBytes,
@@ -22,11 +21,10 @@ import {
 export { escapeDisplayableText, truncateToBytes };
 
 /**
- * Longest description the builder renders, in UTF-8 bytes of prose, fields, and optional card
- * HTML together. The overseer stores each action record (title, description, caller, timestamps,
- * kind) as one Durable Object value, and such values are limited to 128 KiB after serialization.
- * Staying below 96 KiB leaves room for the record's other fields, the fields' structure, and the
- * storage wrapper.
+ * Longest description the builder renders, in UTF-8 bytes of prose and fields together. The
+ * overseer stores each action record (title, description, caller, timestamps, kind) as one Durable
+ * Object value, and such values are limited to 128 KiB after serialization. Staying below 96 KiB
+ * leaves room for the record's other fields, the fields' structure, and the storage wrapper.
  */
 export const MAX_ACTION_DESCRIPTION_BYTES = 96 * 1024;
 
@@ -38,7 +36,9 @@ export const MAX_TITLE_LENGTH = 200;
 
 /** The description fields of an `ActionDescription`, ready to spread into one. */
 export type RenderedDescription =
-  Pick<ActionDescription, "description" | "fields" | "cardHtml"> & { descriptionIsComplete?: true };
+  Pick<ActionDescription, "description" | "fields"> & {
+    descriptionIsComplete?: true;
+  };
 
 /** What `ActionDescriptionBuilder.file` shows of bytes the approver cannot read as text. */
 export type FileDescription = Omit<
@@ -47,27 +47,9 @@ export type FileDescription = Omit<
 >;
 
 // Bytes charged to each field beyond its label and value, for the keys and punctuation of its
-// serialized form, to each list item for its quotes and separator, and to an optional `cardHtml`
-// wrapper key.
+// serialized form, and to each list item for its quotes and separator.
 const FIELD_OVERHEAD = 128;
 const ITEM_OVERHEAD = 3;
-const CARD_HTML_OVERHEAD = 32;
-
-/**
- * Fits an optional `cardHtml` string into `maxBytes` of UTF-8 (defaulting to
- * `MAX_ACTION_DESCRIPTION_BYTES`). Drops empty/whitespace-only or oversized fragments rather than
- * slicing HTML mid-tag.
- */
-export function fitCardHtml(
-  cardHtml: string | undefined,
-  maxBytes = MAX_ACTION_DESCRIPTION_BYTES,
-): string | undefined {
-  if (cardHtml === undefined) return undefined;
-  const trimmed = cardHtml.trim();
-  if (trimmed === "") return undefined;
-  if (CARD_HTML_OVERHEAD + byteLength(trimmed) > maxBytes) return undefined;
-  return trimmed;
-}
 
 // JSON text for `value`, with every invisible character escaped so the text displays and decodes
 // to exactly the value, or `undefined` for a value JSON cannot represent. `JSON.stringify` escapes
@@ -104,9 +86,6 @@ export class ActionDescriptionBuilder {
   readonly #maxBytes: number;
   readonly #prose: string[] = [];
   readonly #fields: ActionField[] = [];
-  // Card HTML stays outside `#bytes` while literal prose and fields are added and is fitted only
-  // at `finish()`, so a preview can never truncate a literal field or clear `descriptionIsComplete`.
-  #cardHtml: string | undefined;
   #bytes = 0;
   #complete = true;
   #omittedOne = false;
@@ -286,20 +265,10 @@ export class ActionDescriptionBuilder {
   }
 
   /**
-   * Attaches a safe static HTML preview card built with `@gadgets/gatekeeper-kit/action-card`.
-   * Fitted only into whatever budget remains after literal prose and fields, so a preview can
-   * never truncate literal fields or clear `descriptionIsComplete`.
-   */
-  cardHtml(card: SafeHtml): this {
-    this.#cardHtml = readSafeHtml(card);
-    return this;
-  }
-
-  /**
    * Renders the description. `descriptionIsComplete` is present, and `true`, only when every
    * field was shown in full; the key is absent otherwise, so spreading the result into an
-   * `ActionDescription` puts nothing on the wire for an incomplete one. So are `fields` and
-   * `cardHtml` when absent.
+   * `ActionDescription` puts nothing on the wire for an incomplete one. So is `fields` when
+   * empty.
    */
   finish(): RenderedDescription {
     const n = this.#omittedAfterFirst;
@@ -307,12 +276,9 @@ export class ActionDescriptionBuilder {
       ? [...this.#prose,
         `_(${n} more field${n === 1 ? "" : "s"} omitted: description limit reached)_`]
       : this.#prose;
-    const remaining = Math.max(0, this.#maxBytes - this.#bytes);
-    const cardHtml = fitCardHtml(this.#cardHtml, remaining);
     return {
       description: prose.join("\n\n"),
       ...(this.#fields.length ? { fields: [...this.#fields] } : {}),
-      ...(cardHtml !== undefined ? { cardHtml } : {}),
       ...(this.#complete ? { descriptionIsComplete: true as const } : {}),
     };
   }
