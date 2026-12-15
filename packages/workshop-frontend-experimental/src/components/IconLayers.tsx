@@ -1,21 +1,18 @@
 import type { CSSProperties, ReactNode } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
-import type { IconColor } from '@/prefs/preferenceFields'
+import type { IconColor, WorkspaceCustomIcon } from '@/prefs/preferenceFields'
 import { WORKSPACE_COLORS } from './workspaceLook'
 
 /** What a workspace's or a gadget's icon is drawn from, in a box of 32 by 30. */
-export type IconShape = {
-  /** Its outlines, each drawn over the ones before it. */
-  layers: string[]
+export type IconShape = WorkspaceCustomIcon & {
   /**
    * How light each layer is, from 0, the darkest, to 1, the lightest, which what is on it is on.
    * Left out, they go evenly from 0 for the first layer to 1 for the last: lighter towards the
    * front.
    */
   shades?: number[]
-  /** What is drawn on it as letters are. */
-  marks?: string
 }
+
 
 export type IconLayersProps = IconShape & {
   color: IconColor
@@ -61,8 +58,9 @@ export const IconLayers = ({ layers, shades, marks, color, small, large, inline,
         // One layer alone is the darkest.
         const shade = shades?.[index] ?? (layers.length > 1 ? index / (layers.length - 1) : 0)
         return (
-          <g key={layer}>
+          <g key={index}>
             <path d={layer} className={flipped ? 'fill-kumo-base dark:fill-kumo-contrast' : fill} />
+
             <path
               d={layer}
               fill="currentColor"

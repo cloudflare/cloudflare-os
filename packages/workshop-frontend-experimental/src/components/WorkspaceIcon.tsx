@@ -134,9 +134,13 @@ const SHAPES: Record<WorkspaceIconShape, Shape> = {
  * white letters in light, and the other way round in dark. In a colour it is the same in both, with
  * white letters. Its layers are `IconLayers`', the letters on the lightest.
  */
-export const WorkspaceIcon = ({ label, small, large, shape = 'folder', color = 'contrast' }: WorkspaceIconProps) => {
-  // A shape this build does not have, as a newer server may guess one, is drawn as the folder.
-  const { label: at = LABEL, smallLetters = 12, ...layers } = SHAPES[shape] ?? SHAPES.folder
+export const WorkspaceIcon = ({ label, small, large, shape = 'folder', color = 'contrast', custom }: WorkspaceIconProps) => {
+  if (shape === 'custom' && custom?.layers.length) {
+    return <IconLayers {...custom} color={color} small={small} large={large} />
+  }
+  // A shape this build does not have (or `"custom"` without stored artwork) falls back to folder.
+  const stockShape: WorkspaceIconShape = shape === 'custom' ? 'folder' : shape
+  const { label: at = LABEL, smallLetters = 12, ...layers } = SHAPES[stockShape] ?? SHAPES.folder
   const size = small ? smallLetters : 9.5
   return (
     <IconLayers {...layers} color={color} small={small} large={large}>
@@ -146,3 +150,4 @@ export const WorkspaceIcon = ({ label, small, large, shape = 'folder', color = '
     </IconLayers>
   )
 }
+

@@ -310,6 +310,11 @@ type DropdownMenuSwatchProps = {
   value: string
   /** What it is, as it is not said in the menu: "Red". */
   label: string
+  /**
+   * When set, spans the full row of the `SwatchGroup` with this visible text beside the artwork,
+   * so a bespoke choice (such as a workspace's generated icon) sits cleanly above a 4-column grid.
+   */
+  caption?: string
   /** What it is drawn as. */
   children: ReactNode
 }
@@ -318,17 +323,23 @@ type DropdownMenuSwatchProps = {
  * One choice of a `DropdownMenu.SwatchGroup`, on a darker tile while it is the one chosen. The
  * menu stays open, so that the choice is seen where it is made for, and another can be made.
  */
-const DropdownMenuSwatch = ({ value, label, children }: DropdownMenuSwatchProps) => (
+const DropdownMenuSwatch = ({ value, label, caption, children }: DropdownMenuSwatchProps) => (
   <Menu.RadioItem
     value={value}
     label={label}
     aria-label={label}
     title={label}
-    className="grid size-12 cursor-pointer place-items-center rounded-2xl outline-none not-data-checked:data-highlighted:bg-kumo-tint data-checked:bg-kumo-contrast/8 data-checked:data-highlighted:bg-kumo-contrast/12"
+    className={cn(
+      'cursor-pointer rounded-2xl outline-none not-data-checked:data-highlighted:bg-kumo-tint data-checked:bg-kumo-contrast/8 data-checked:data-highlighted:bg-kumo-contrast/12',
+      caption ? 'col-span-full flex h-12 w-full items-center gap-3 px-2 text-sm font-medium text-kumo-default' : 'grid size-12 place-items-center',
+
+    )}
   >
     {children}
+    {caption && <span>{caption}</span>}
   </Menu.RadioItem>
 )
+
 
 type DropdownMenuCheckboxItemProps = {
   checked: boolean

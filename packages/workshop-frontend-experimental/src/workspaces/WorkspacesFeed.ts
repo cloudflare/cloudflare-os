@@ -1,6 +1,41 @@
 import { RpcTarget, type RpcStub } from 'capnweb'
-import type { AuthenticatedApi, WorkspaceMetadataWithTimestamps, WorkspacesSubscriber } from '@gadgets/workshop-shared/api'
+import type {
+  AuthenticatedApi, IconColor, WorkspaceLook, WorkspaceLookChange, WorkspaceLookShape,
+  WorkspaceMetadataWithTimestamps, WorkspacesSubscriber,
+} from '@gadgets/workshop-shared/api'
 import { sameLiveFields, type LiveWorkspaceFields } from './LiveWorkspace'
+
+type PendingLookPatch = {
+  id: number
+  patch: WorkspaceLookChange
+  echoedShape?: boolean
+  echoedColor?: boolean
+}
+
+type AwaitingLookField<Value> = {
+  values: Value[]
+  preValue: Value | undefined
+}
+
+type AwaitingLook = {
+  shape?: AwaitingLookField<WorkspaceLookShape | undefined>
+  color?: AwaitingLookField<IconColor | undefined>
+}
+
+function reconcileAwaiting<Value>(
+  field: AwaitingLookField<Value> | undefined,
+  incoming: Value | undefined,
+): AwaitingLookField<Value> | undefined {
+  if (!field) return undefined
+  const match = field.values.indexOf(incoming as Value)
+  if (match !== -1) {
+    const rest = field.values.slice(match + 1)
+    return rest.length > 0 ? { values: rest, preValue: incoming } : undefined
+  }
+  // An incoming value neither matching an expected echo nor the pre-edit value came from another
+  // session (e.g. a collaborator) and supersedes our settled saves.
+  return incoming !== field.preValue ? undefined : field
+}
 
 export type WorkspacesState =
   | { status: 'loading' }
@@ -60,9 +95,12 @@ const RETRY_DELAY = { first: 1000, most: 30_000 }
  */
 export class WorkspacesFeed {
   #state: WorkspacesState = { status: 'loading' }
-  // What the account said, with the changes made here since, by id.
+  // Authoritative rows from the account (plus synchronous `mark()` edits), by id.
   #rows: ReadonlyMap<string, WorkspaceMetadataWithTimestamps> | undefined
   #liveFields = new Map<string, LiveWorkspaceFields>()
+  #pendingLooks = new Map<string, PendingLookPatch[]>()
+  #awaitingLooks = new Map<string, AwaitingLook>()
+  #lookOpId = 0
   #listeners = new Set<() => void>()
   #backend: ListBackend | undefined
   #lease: Promise<Disposable> | undefined
@@ -99,6 +137,51 @@ export class WorkspacesFeed {
   }
 
   /**
+   * Overlays a partial look patch on top of authoritative feed state while its RPC is in flight.
+   * Keeping pending patches separate from `#rows` ensures a failed save never reverts a custom
+   * icon that arrived meanwhile, and earlier server echoes never overwrite a later local click.
+   */
+  beginLookChange(id: string, patch: WorkspaceLookChange): number {
+    const opId = ++this.#lookOpId
+    const queue = this.#pendingLooks.get(id) ?? []
+    queue.push({ id: opId, patch })
+    this.#pendingLooks.set(id, queue)
+    if (this.#rows) this.#publish(this.#rows)
+    return opId
+  }
+
+  /** Retires one in-flight look patch; when accepted, queues un-echoed fields until the feed catches up. */
+  finishLookChange(id: string, opId: number, accepted: boolean) {
+    const queue = this.#pendingLooks.get(id)
+    if (!queue) return
+    const index = queue.findIndex((entry) => entry.id === opId)
+    if (index === -1) return
+    const [settled] = queue.splice(index, 1)
+    if (queue.length === 0) this.#pendingLooks.delete(id)
+    if (accepted && settled) {
+      const authoritative = this.#rows?.get(id)?.look
+      const awaiting: AwaitingLook = { ...this.#awaitingLooks.get(id) }
+      if (settled.patch.shape !== undefined && !settled.echoedShape) {
+        if (awaiting.shape) {
+          awaiting.shape = { ...awaiting.shape, values: [...awaiting.shape.values, settled.patch.shape] }
+        } else if (authoritative?.shape !== settled.patch.shape) {
+          awaiting.shape = { values: [settled.patch.shape], preValue: authoritative?.shape }
+        }
+      }
+      if (settled.patch.color !== undefined && !settled.echoedColor) {
+        if (awaiting.color) {
+          awaiting.color = { ...awaiting.color, values: [...awaiting.color.values, settled.patch.color] }
+        } else if (authoritative?.color !== settled.patch.color) {
+          awaiting.color = { values: [settled.patch.color], preValue: authoritative?.color }
+        }
+      }
+      if (awaiting.shape || awaiting.color) this.#awaitingLooks.set(id, awaiting)
+      else this.#awaitingLooks.delete(id)
+    }
+    if (this.#rows) this.#publish(this.#rows)
+  }
+
+  /**
    * What the open workspace says of itself that the list does not keep. What it says again
    * unchanged changes nothing. Stable, for the subscription that calls it.
    */
@@ -119,13 +202,38 @@ export class WorkspacesFeed {
       (workspaces) => {
         if (run !== this.#run) return
         this.#retryDelay = 0
-        this.#publish(new Map(workspaces.map((workspace) => [workspace.id, workspace])))
+        this.#awaitingLooks.clear()
+        const rows = new Map(workspaces.map((workspace) => [workspace.id, workspace]))
+        for (const id of this.#pendingLooks.keys()) {
+          if (!rows.has(id)) this.#pendingLooks.delete(id)
+        }
+        this.#publish(rows)
       },
       (workspaceId, workspace) => {
         if (run !== this.#run || !this.#rows) return
         const rows = new Map(this.#rows)
-        if (workspace) rows.set(workspaceId, workspace)
-        else rows.delete(workspaceId)
+        if (workspace) {
+          rows.set(workspaceId, workspace)
+          const awaiting = this.#awaitingLooks.get(workspaceId)
+          if (awaiting) {
+            const shape = reconcileAwaiting(awaiting.shape, workspace.look?.shape)
+            const color = reconcileAwaiting(awaiting.color, workspace.look?.color)
+            if (shape || color) this.#awaitingLooks.set(workspaceId, { ...(shape ? { shape } : {}), ...(color ? { color } : {}) })
+            else this.#awaitingLooks.delete(workspaceId)
+          }
+          const pending = this.#pendingLooks.get(workspaceId)
+          if (pending) {
+            const firstShape = pending.find((op) => op.patch.shape !== undefined && !op.echoedShape)
+            if (firstShape && workspace.look?.shape === firstShape.patch.shape) firstShape.echoedShape = true
+            const firstColor = pending.find((op) => op.patch.color !== undefined && !op.echoedColor)
+            if (firstColor && workspace.look?.color === firstColor.patch.color) firstColor.echoedColor = true
+          }
+
+        } else {
+          rows.delete(workspaceId)
+          this.#pendingLooks.delete(workspaceId)
+          this.#awaitingLooks.delete(workspaceId)
+        }
         this.#publish(rows)
       },
       () => {
@@ -160,16 +268,35 @@ export class WorkspacesFeed {
     this.#lease = undefined
   }
 
+  #overlayLook(id: string, base: WorkspaceLook | undefined): WorkspaceLook | undefined {
+    const awaiting = this.#awaitingLooks.get(id)
+    const pending = this.#pendingLooks.get(id)
+    if (!awaiting && !pending?.length) return base
+    const next: WorkspaceLook = { ...base }
+    if (awaiting?.shape?.values.length) next.shape = awaiting.shape.values.at(-1)
+    if (awaiting?.color?.values.length) next.color = awaiting.color.values.at(-1)
+    if (pending) {
+      for (const { patch } of pending) {
+        if (patch.shape !== undefined) next.shape = patch.shape
+        if (patch.color !== undefined) next.color = patch.color
+      }
+    }
+    return next
+  }
+
   #publish(rows: ReadonlyMap<string, WorkspaceMetadataWithTimestamps>) {
     this.#rows = rows
     const workspaces = [...rows.values()]
       .map((workspace) => {
         const fields = this.#liveFields.get(workspace.id)
-        return fields ? { ...workspace, ...fields } : workspace
+        const look = this.#overlayLook(workspace.id, workspace.look)
+        if (!fields && look === workspace.look) return workspace
+        return { ...workspace, ...fields, ...(look !== workspace.look ? { look } : {}) }
       })
       .toSorted((a, b) => b.lastActive.getTime() - a.lastActive.getTime())
     this.#setState({ status: 'ready', workspaces })
   }
+
 
   #setState(state: WorkspacesState) {
     this.#state = state

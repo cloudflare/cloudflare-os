@@ -1,30 +1,30 @@
 import { cn } from '@cloudflare/kumo/utils'
-import { ICON_COLORS, WORKSPACE_ICON_SHAPES, type WorkspaceLook } from '@/prefs/preferenceFields'
+import { ICON_COLORS, WORKSPACE_ICON_SHAPES, type WorkspaceLook, type WorkspaceLookChange, type WorkspaceLookShape } from '@/prefs/preferenceFields'
 import { DropdownMenu } from '@gadgets/ui'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import { WORKSPACE_COLORS, WORKSPACE_SHAPES } from '@/components/workspaceLook'
 
 export type WorkspaceIconPickerProps = {
-  /** Two letters shown on the icon. */
+  /** Two letters shown on preset icon shapes. */
   label: string
   /** How the icon is drawn now. */
   look?: WorkspaceLook
-  onLookChange: (look: WorkspaceLook) => void
+  onLookChange: (change: WorkspaceLookChange) => void
 }
 
 /**
- * A workspace's icon, which opens what it can be drawn as when clicked: the shapes, each as this
- * workspace's would be, and under them the colours. The icon stays where it is, beside the menu,
- * and the menu stays open, so that each choice is seen on it as it is made.
+ * A workspace's icon, which opens what it can be drawn as when clicked: the workspace's generated
+ * custom icon (when present), the preset shapes, and under them the colours. The icon stays where
+ * it is, beside the menu, and the menu stays open, so that each choice is seen on it as it is made.
  */
 export const WorkspaceIconPicker = ({ label, look, onLookChange }: WorkspaceIconPickerProps) => {
-  const shape = look?.shape ?? WORKSPACE_ICON_SHAPES[0]
+  const shape: WorkspaceLookShape = look?.shape ?? WORKSPACE_ICON_SHAPES[0]
   const color = look?.color ?? ICON_COLORS[0]
 
   return (
     <DropdownMenu
       // In a span, so that it keeps its own size rather than taking the Button's size for an icon.
-      icon={<span className="grid"><WorkspaceIcon label={label} shape={shape} color={color} /></span>}
+      icon={<span className="grid"><WorkspaceIcon label={label} shape={shape} color={color} custom={look?.custom} /></span>}
       aria-label="Workspace icon"
       triggerVariant="ghost"
       // As a title that can be renamed is: a rounded surface when pointed at. Its room is taken
@@ -34,7 +34,12 @@ export const WorkspaceIconPicker = ({ label, look, onLookChange }: WorkspaceIcon
       align="center"
     >
       <DropdownMenu.Label>Icon</DropdownMenu.Label>
-      <DropdownMenu.SwatchGroup value={shape} onValueChange={(next) => onLookChange({ shape: next, color })} aria-label="Icon">
+      <DropdownMenu.SwatchGroup<WorkspaceLookShape> value={shape} onValueChange={(next) => onLookChange({ shape: next })} aria-label="Icon">
+        {look?.custom && (
+          <DropdownMenu.Swatch value="custom" label="Custom" caption="Custom">
+            <WorkspaceIcon label={label} shape="custom" color={color} custom={look.custom} />
+          </DropdownMenu.Swatch>
+        )}
         {WORKSPACE_ICON_SHAPES.map((id) => (
           <DropdownMenu.Swatch key={id} value={id} label={WORKSPACE_SHAPES[id]}>
             <WorkspaceIcon label={label} shape={id} color={color} />
@@ -43,7 +48,7 @@ export const WorkspaceIconPicker = ({ label, look, onLookChange }: WorkspaceIcon
       </DropdownMenu.SwatchGroup>
       <DropdownMenu.Separator />
       <DropdownMenu.Label>Color</DropdownMenu.Label>
-      <DropdownMenu.SwatchGroup value={color} onValueChange={(next) => onLookChange({ shape, color: next })} aria-label="Color">
+      <DropdownMenu.SwatchGroup value={color} onValueChange={(next) => onLookChange({ color: next })} aria-label="Color">
         {ICON_COLORS.map((id) => (
           <DropdownMenu.Swatch key={id} value={id} label={WORKSPACE_COLORS[id].name}>
             <svg viewBox="0 0 24 24" aria-hidden="true" className={cn('size-6', WORKSPACE_COLORS[id].fill)}>

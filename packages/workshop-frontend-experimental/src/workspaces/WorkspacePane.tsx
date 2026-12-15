@@ -18,7 +18,7 @@ import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useHandler } from '@/hooks/useHandler'
 import { useNow } from '@/hooks/useNow'
 import { useUnread } from '@/notifications/UnreadContext'
-import type { WorkspaceLook } from '@/prefs/preferenceFields'
+import type { WorkspaceLookChange } from '@/prefs/preferenceFields'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { SharedAppPane } from './SharedAppPane'
@@ -192,7 +192,8 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
       setHeadingProblem(`Couldn’t rename the workspace: ${error instanceof Error ? error.message : String(error)}`)
     })
   }
-  const changeLook = (next: WorkspaceLook) => {
+  const changeLook = (next: WorkspaceLookChange) => {
+
     setHeadingProblem(undefined)
     if (connection?.blocked()) return
     setLook(workspaceId, next).catch((error: unknown) => {
