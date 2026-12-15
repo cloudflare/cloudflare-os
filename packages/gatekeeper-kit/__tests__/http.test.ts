@@ -281,9 +281,9 @@ async function typeChecks(api: ReturnType<typeof createOpenAPIClient<Api>>, id: 
 
   // An operation is named by its method and path, as a call names it.
   const named: OperationOf<Api, "get", "/users/{id}">["response"] = user;
-  // @ts-expect-error no operation is at a path the schema lacks
-  const missing: OperationOf<Api, "get", "/nowhere">["response"] = user;
-  void [named, missing];
+  // @ts-expect-error a path the schema lacks fails at the lookup, before anything uses it
+  type _Missing = OperationOf<Api, "get", "/nowhere">;
+  void named;
 
   // @ts-expect-error the path object is required when the path has placeholders
   await api.get("/users/{id}");
