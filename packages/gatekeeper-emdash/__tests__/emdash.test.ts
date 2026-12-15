@@ -748,6 +748,45 @@ describe("queued changes", () => {
     ]);
     pager.close();
   });
+  it("shares a shrinking trash scan across observed IDs in the same collection", async () => {
+    const { get, session, queue, api } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const trashed = ["a", "b"].map((id) => ({ ...story, id, deletedAt: "2026-01-01" }));
+    get.mockImplementation(async (path, params) => {
+      if (path !== "content/posts/trash" || params?.limit === 1) return { items: [] };
+      if (Number(params?.limit) > 50) throw new ResponseTooLargeError();
+      if (params?.cursor === "more") return { items: trashed };
+      return { items: [{ ...story, id: "earlier" }], nextCursor: "more" };
+    });
+    const pages = posts.pages("listTrash");
+    await pages.next();
+    expect(await pages.next()).toMatchObject([{ id: "a" }, { id: "b" }]);
+    pages.close();
+    const observed = queue.authorizeObservation.mock.calls[1][0].subresources!;
+    expect(observed).toEqual(
+      requirements(origin, [
+        ["editorial", "posts"],
+        ["trashed", "posts", "a"],
+        ["trashed", "posts", "b"],
+      ]),
+    );
+    get.mockClear();
+    const denied = requirements(origin, [
+      ["trashed", "posts", "missing"],
+      ["trashed", "other", "a"],
+    ]);
+    expect(await canRead(api, [...observed, ...denied])).toEqual([true, true, true, false, false]);
+    expect(
+      get.mock.calls
+        .filter(([path, params]) => path === "content/posts/trash" && params?.limit !== 1)
+        .map(([, params]) => [params?.cursor, params?.limit]),
+    ).toEqual([
+      [undefined, 100],
+      [undefined, 50],
+      ["more", 100],
+      ["more", 50],
+    ]);
+  });
   it("stops shrinking at one entry and propagates other errors without retrying", async () => {
     const { get, session, queue } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
@@ -859,10 +898,13 @@ describe("queued changes", () => {
     expect(get).not.toHaveBeenCalled();
     expect(queue.authorizeObservation).not.toHaveBeenCalled();
     const saved = { ...story, id: "copy", slug: "stored-copy", data: { title: "Stored (Copy)" } };
+    copy.close();
+    posts.close();
     send.mockResolvedValueOnce({ item: saved });
     await actions.apply(queue.submitAction.mock.calls[0][0]);
+    const reopened = await session({ kind: "Collection", id: "posts" });
     get.mockResolvedValueOnce({ item: saved, _rev: "1" });
-    expect(await copy.read("read")).toMatchObject({
+    expect(await reopened.child("Entry", key).read("read")).toMatchObject({
       id: "copy",
       title: "Stored (Copy)",
       slug: "stored-copy",

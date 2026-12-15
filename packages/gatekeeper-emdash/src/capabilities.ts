@@ -166,6 +166,10 @@ class Entry extends RpcTarget implements T.EmDashCollectionEntry {
     return this.#s.read("getSchema");
   }
 
+  async getId(): Promise<string> {
+    return this.#s.ref.id!;
+  }
+
   async read(options?: { richText?: "portableText" | "markdown" }): Promise<T.EmDashEntryDetails> {
     return this.#s.read("read", { options });
   }

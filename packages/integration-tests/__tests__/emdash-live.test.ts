@@ -20,8 +20,13 @@ export class Gadget extends DurableObject {
     try {
       const row = await entry.read(markdown ? { richText: "markdown" } : {});
       if (row.title !== row.fields.title) throw new Error("Inconsistent entry title");
-      return { title: row.title, revision: row.revision, status: row.status };
+      return { id: row.id, title: row.title, revision: row.revision, status: row.status };
     } finally { entry[Symbol.dispose](); }
+  }
+  async duplicate(id) {
+    const copy = await this.env.POSTS.duplicate(id);
+    try { return await copy.getId(); }
+    finally { copy[Symbol.dispose](); }
   }
   async publish(id, revision) {
     const entry = await this.env.POSTS.getEntry(id);
@@ -42,7 +47,8 @@ export class Gadget extends DurableObject {
 }
 `;
 type Desk = RpcStub<{
-  read(id: string, markdown?: boolean): Promise<{ title: string; revision: string; status: string }>;
+  read(id: string, markdown?: boolean): Promise<{ id: string; title: string; revision: string; status: string }>;
+  duplicate(id: string): Promise<string>;
   publish(id: string, revision: string): Promise<void>;
   comment(id: string): Promise<void>;
   rename(id: string, revision: string, title: string): Promise<void>;
@@ -212,7 +218,7 @@ it.skipIf(!instance)("holds a gadget's EmDash edit for review and saves only app
 
   // The preview includes the pending edit, while a direct EmDash read sees the original.
   const before = await desk.read(id);
-  expect(before).toEqual({ title: "Original", revision: initial._rev, status: "draft" });
+  expect(before).toEqual({ id, title: "Original", revision: initial._rev, status: "draft" });
   expect((await desk.read(id, true)).title).toBe("Original");
   await desk.rename(id, before.revision, "Approved");
   const edit = await pending();
@@ -263,6 +269,24 @@ it.skipIf(!instance)("holds a gadget's EmDash edit for review and saves only app
   expect(published.item.status).toBe("published");
   expect(published.item.data.title).toBe("Approved");
   expect((await desk.read(id)).status).toBe("published");
+
+  // Each copy gets the same title. Only the ID survives the end of the session.
+  const copies = new Set<string>();
+  for (let i = 0; i < 2; i++) {
+    const provisional = await desk.duplicate(id);
+    expect(provisional).toMatch(/^pending:/);
+    const duplicate = await pending();
+    await expect(desk.read(provisional)).rejects.toThrow("create the duplicate");
+    using other = await gadget.connectToGadget(otherChat) as Desk;
+    expect((await other.read(id)).status).toBe("published");
+    await ws.approveAction(duplicate.id);
+    desk = await openDesk();
+    const reopened = await desk.read(provisional);
+    expect(reopened).toMatchObject({ title: "Approved (Copy)", status: "draft" });
+    expect((await cms(reopened.id)).item.data.title).toBe(reopened.title);
+    copies.add(reopened.id);
+  }
+  expect(copies.size).toBe(2);
 
   // The visitor endpoint is anonymous and the PAT exposes no scope proof.
   await expect(desk.comment(id)).rejects.toThrow("OAuth content:write");

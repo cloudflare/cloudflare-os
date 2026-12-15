@@ -187,6 +187,7 @@ async function probe(
   targets: Map<string, Awaited<ReturnType<typeof menuAccess>>>,
   inventories: Map<string, ReturnType<typeof termInventory>>,
   sections: ReturnType<typeof pagedAccess>,
+  trash: Map<string, ReturnType<typeof pagedAccess>>,
 ): Promise<boolean> {
   const [a, b, c] = ids;
   const read = async (path: string, params?: Data) => {
@@ -209,14 +210,16 @@ async function probe(
     case "editorial":
       return drafts(api, a);
     case "trashed": {
-      let cursor: unknown;
-      for (let page = 0; page < 30; page++) {
-        const data = await api.get(collectionPath(a) + "/trash", { cursor, limit: 100 });
-        if (rows(data.items).some((item) => item.id === b)) return true;
-        if (!data.nextCursor) return false;
-        cursor = data.nextCursor;
+      let visible = trash.get(a);
+      if (!visible) {
+        const path = collectionPath(a) + "/trash";
+        visible = pagedAccess(
+          (cursor) => sizedPage(api, path, { cursor }, 100),
+          (row) => [str(row.id)],
+        );
+        trash.set(a, visible);
       }
-      return false;
+      return visible(b);
     }
     case "reference-target":
     case "published":
@@ -350,6 +353,7 @@ export async function canRead(api: Source, ids: string[], generation?: string) {
   const epoch = generation ?? (await api.epoch());
   const results: boolean[] = [];
   const inventories = new Map<string, ReturnType<typeof termInventory>>();
+  const trash = new Map<string, ReturnType<typeof pagedAccess>>();
   const sections = pagedAccess(
     (cursor) => sizedPage(api, "sections", { cursor }, 20),
     (row) => [str(row.id)],
@@ -377,6 +381,7 @@ export async function canRead(api: Source, ids: string[], generation?: string) {
           targets,
           inventories,
           sections,
+          trash,
         ),
       );
     } catch (e) {

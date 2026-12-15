@@ -53,7 +53,7 @@ export interface EmDashCollection {
     fieldFilters?: Record<string, EmDashFieldFilter>;
   }): Promise<EmDashCursor<EmDashEntrySummary>>;
 
-  /** Opens one entry by the ID returned by listEntries(). Each translation has its own ID. */
+  /** Opens one entry by its saved ID or a provisional ID from getId() on this binding. */
   getEntry(id: string): Promise<EmDashCollectionEntry>;
 
   /** Creates an unpublished entry. Omit locale to use the site's default locale. */
@@ -65,14 +65,15 @@ export interface EmDashCollection {
   /** Lists distinct authors of entries in this collection. */
   listAuthors(): Promise<EmDashPerson[]>;
 
-  /** Copies the stored entry to a draft. Wait for EmDash to generate its title and slug before reading it. */
+  /** Copies the stored entry to a draft. Keep the returned entry's getId() to reopen the copy after approval. */
   duplicate(entryId: string): Promise<EmDashCollectionEntry>;
 
   /** Lists the locale variants of a member of this collection. Open a result with getEntry(). */
   translations(entryId: string): Promise<EmDashEntrySummary[]>;
 
   /**
-   * Creates a draft locale variant. Wait for EmDash to save it before reading or listing
+   * Creates a draft locale variant. Keep its getId() to reopen it after approval.
+   * Wait for EmDash to save it before reading or listing
    * the translation, since EmDash copies stored shared fields from the source entry.
    * Supplied taxonomies and references replace shared lists across all locales. Use a
    * saved source for these replacements and wait for a decision before rereading them.
@@ -93,6 +94,13 @@ export interface EmDashCollection {
 
 /** An entry opened through a collection for editing and publication. */
 export interface EmDashCollectionEntry extends EmDashEntry {
+  /**
+   * Returns the ID used to open this handle, including a provisional ID for a new
+   * draft, duplicate or translation. Save it before yielding for approval. In a later
+   * session, use getEntry(id) on the same collection binding, then read() for the saved ID.
+   */
+  getId(): Promise<string>;
+
   /** Opens the discussion with permission to start threads on this collection's entries. */
   discussion(): Promise<EmDashCollectionDiscussion>;
 
