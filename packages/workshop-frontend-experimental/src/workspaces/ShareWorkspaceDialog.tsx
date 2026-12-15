@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import {
   Alert02Icon, ArrowLeft01Icon, ArrowRight01Icon, Building06Icon, Cancel01Icon, SquareLock01Icon,
@@ -11,6 +11,7 @@ import { CopyLinkButton } from '@/blocks/CopyLinkButton'
 import { InviteField } from '@/blocks/InviteField'
 import { ProtectedResourceList } from '@/blocks/ProtectedResourceList'
 import { RemovalDialog } from '@/blocks/RemovalDialog'
+import { RemoveResourceDialog } from '@/blocks/RemoveResourceDialog'
 import { SnapshotPreview } from '@/blocks/SnapshotPreview'
 import { formatAsideRef } from '@/aside/asideItems'
 import { describeModelProblem, useDefaultModel } from '@/chat/useDefaultModel'
@@ -128,6 +129,11 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     ...collaborators.filter(({ access }) => covers(access, target) && !(gadget && inviteAccess === 'use' && holdsOnlyView(access, gadget.gadgetId))).map(({ profile }) => profile.id),
   ])
   const removal = useRemoval({ session, people: [user, ...(standing ? [standing.owner] : []), ...collaborators] })
+  const [removingResource, setRemovingResource] = useState<ProtectedResource>()
+  const loadRemovingChats = useCallback(
+    () => session.chatsUsingResource(removingResource?.needs.filter((need) => !need.ambient).map((need) => need.gatekeeperId) ?? []),
+    [session, removingResource],
+  )
 
   const setLink = (access: GadgetAccess | 'off') => {
     if (linkPending || connection?.blocked()) return
@@ -219,12 +225,19 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   }
 
   const what = gadget?.title ?? title
-  const resourcesShown = subpage === 'resources' && resources !== undefined
+  const resourcesShown = subpage === 'resources' && resources !== undefined && resources.length > 0
   const snapshotShown = subpage === 'snapshot' && snapshotOffered && gadget !== undefined
 
   return (
     <>
-      {resourcesShown && <ProtectedResources gadget={gadget !== undefined} resources={resources} onBack={() => setSubpage(undefined)} />}
+      {resourcesShown && (
+        <ProtectedResources
+          gadget={gadget !== undefined}
+          resources={resources}
+          onBack={() => setSubpage(undefined)}
+          onRemove={!gadget && standing?.canShare ? (resource) => { if (!connection?.blocked()) setRemovingResource(resource) } : undefined}
+        />
+      )}
       {snapshotShown && standing && (
         <Snapshot
           workspaceId={workspaceId}
@@ -453,6 +466,19 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
       </div>
       {/* Within it, so that it is the one Escape and a click outside put away. */}
       {removal.dialog && <RemovalDialog {...removal.dialog} gadget={gadget?.title} />}
+      <RemoveResourceDialog
+        open={removingResource !== undefined}
+        onOpenChange={(open) => { if (!open) setRemovingResource(undefined) }}
+        title={removingResource?.title ?? ''}
+        loadChats={loadRemovingChats}
+        onConfirm={async (chatIds) => {
+          if (connection?.blocked()) throw new Error('Not connected. Try again once it’s back.')
+          const ids = removingResource?.needs.filter((need) => !need.ambient).map((need) => need.gatekeeperId) ?? []
+          const remaining = await session.removeResource(ids, chatIds)
+          setRemovingResource(undefined)
+          if (remaining.length === 0) setSubpage(undefined)
+        }}
+      />
     </>
   )
 }
@@ -547,9 +573,24 @@ const Snapshot = ({ workspaceId, gadget, workspaceTitle, owner, expanded, onExpa
  * account, sorted with statically private (`ownerOnly`) resources first, followed by everything
  * else (each preserving the gadget's `resourceTree` paths).
  */
-const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; resources: ProtectedResource[]; onBack: () => void }) => {
+const ProtectedResources = ({ gadget, resources, onBack, onRemove }: {
+  gadget: boolean
+  resources: ProtectedResource[]
+  onBack: () => void
+  onRemove?: (resource: ProtectedResource) => void
+}) => {
   const privateResources = resources.filter((resource) => resource.ownerOnly)
   const other = resources.filter((resource) => !resource.ownerOnly)
+  const byKey = new Map(resources.map((resource) => [resource.key, resource]))
+  const handleRemove = onRemove
+    ? (key: string) => {
+        const resource = byKey.get(key)
+        if (resource) onRemove(resource)
+      }
+    : undefined
+  const canRemove = onRemove
+    ? (key: string) => byKey.get(key)?.needs.some((need) => !need.ambient) ?? false
+    : undefined
   return (
     <>
       <header className="flex items-center gap-2 p-6 pb-2">
@@ -572,6 +613,8 @@ const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; re
                 : 'These resources prevent other people from opening this workspace.',
             }}
             entries={resourceTree(privateResources)}
+            onRemove={handleRemove}
+            canRemove={canRemove}
           />
         )}
         {other.length > 0 && (
@@ -580,6 +623,8 @@ const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; re
               ? { title: 'Other protected resources', count: other.length }
               : undefined}
             entries={resourceTree(other)}
+            onRemove={handleRemove}
+            canRemove={canRemove}
           />
         )}
       </div>
