@@ -59,12 +59,18 @@ function stripMarkdownLinks(text: string): string {
       pos = nextStart;
       continue;
     }
+    // Reject empty labels before scanning ahead for `)` so repeated `[](` runs stay O(n).
+    if (label.length === 0) {
+      out += text.slice(pos, mid + 2);
+      pos = mid + 2;
+      continue;
+    }
     const close = text.indexOf(")", mid + 2);
     if (close === -1) {
       out += text.slice(pos);
       break;
     }
-    if (label.length === 0 || close === mid + 2) {
+    if (close === mid + 2) {
       out += text.slice(pos, mid + 2);
       pos = mid + 2;
       continue;
