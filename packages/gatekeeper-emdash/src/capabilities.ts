@@ -822,9 +822,9 @@ class Layout extends RpcTarget implements T.EmDashLayout {
     return this.#s.read("listMenus", { locale });
   }
 
-  async getMenu(name: string, locale: string): Promise<T.EmDashMenu> {
+  async getMenu(name: string, locale: string): Promise<T.EmDashLayoutMenu> {
     if (!locale.trim()) throw new Error("Choose a locale from listMenus().");
-    return new Menu(this.#s.child("Menu", name, locale));
+    return new LayoutMenu(this.#s.child("Menu", name, locale));
   }
 
   async menuTranslations(id: string): Promise<T.EmDashMenuInfo[]> {
@@ -836,10 +836,10 @@ class Layout extends RpcTarget implements T.EmDashLayout {
     label: string;
     locale: string;
     translationOf?: string;
-  }): Promise<T.EmDashMenu> {
+  }): Promise<T.EmDashLayoutMenu> {
     if (!input.locale.trim()) throw new Error("Choose a menu locale.");
     const idCreated = await this.#s.write("createMenu", { input });
-    return new Menu(this.#s.child("Menu", idCreated, input.locale));
+    return new LayoutMenu(this.#s.child("Menu", idCreated, input.locale));
   }
 
   async listSections(options?: {
@@ -862,22 +862,38 @@ class Layout extends RpcTarget implements T.EmDashLayout {
     return this.#s.read("listWidgetAreas");
   }
 
-  async getWidgetArea(name: string): Promise<T.EmDashWidgetArea> {
-    return new WidgetArea(this.#s.child("WidgetArea", name));
+  async getWidgetArea(name: string): Promise<T.EmDashLayoutWidgetArea> {
+    return new LayoutWidgetArea(this.#s.child("WidgetArea", name));
   }
 
   async createWidgetArea(input: {
     name: string;
     label: string;
     description?: string;
-  }): Promise<T.EmDashWidgetArea> {
+  }): Promise<T.EmDashLayoutWidgetArea> {
     const idCreated = await this.#s.write("createWidgetArea", { input });
-    return new WidgetArea(this.#s.child("WidgetArea", idCreated));
+    return new LayoutWidgetArea(this.#s.child("WidgetArea", idCreated));
   }
 }
 
 @validateRpc()
 class Menu extends RpcTarget implements T.EmDashMenu {
+  #s: Session;
+  constructor(session: Session) {
+    super();
+    this.#s = session;
+  }
+  [Symbol.dispose]() {
+    this.#s.close();
+  }
+
+  async read(): Promise<T.EmDashMenuDetails> {
+    return this.#s.read("read");
+  }
+}
+
+@validateRpc()
+class LayoutMenu extends RpcTarget implements T.EmDashLayoutMenu {
   #s: Session;
   constructor(session: Session) {
     super();
@@ -964,6 +980,26 @@ class LayoutSection extends RpcTarget implements T.EmDashLayoutSection {
 
 @validateRpc()
 class WidgetArea extends RpcTarget implements T.EmDashWidgetArea {
+  #s: Session;
+  constructor(session: Session) {
+    super();
+    this.#s = session;
+  }
+  [Symbol.dispose]() {
+    this.#s.close();
+  }
+
+  async read(): Promise<{
+    name: string;
+    label: string;
+    widgets: (T.EmDashWidget & { id: string })[];
+  }> {
+    return this.#s.read("read");
+  }
+}
+
+@validateRpc()
+class LayoutWidgetArea extends RpcTarget implements T.EmDashLayoutWidgetArea {
   #s: Session;
   constructor(session: Session) {
     super();

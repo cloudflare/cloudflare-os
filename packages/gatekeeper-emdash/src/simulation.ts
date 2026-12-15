@@ -321,7 +321,10 @@ export function overlay(
           continue;
         }
         const item = { ...items[i] };
-        edit(item, change);
+        // Lists overlay draft fields on unpublished rows. The base title
+        // is unavailable until EmDash clears the saved draft pointer.
+        if (change.method === "discardDraft" && item.status !== "published") delete item.title;
+        else edit(item, change);
         Object.assign(items[i], {
           status: item.status,
           slug: item.slug,

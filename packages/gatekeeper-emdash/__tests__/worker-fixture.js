@@ -156,17 +156,14 @@ export class Test extends DurableObject {
         using completed = await finalSession.getExport(requestId);
         if ((await completed.status()).id !== "one") throw Error("approved export ID lost");
       }
-      if (kind === "Section") {
-        for (const operation of ["update", "delete"]) {
-          let refused = false;
-          try {
-            if (operation === "update") await session.update({ title: "Other" });
-            else await session.delete();
-          } catch {
-            refused = true;
-          }
-          if (!refused || queue.actions.length) throw Error("writable direct section");
+      if (["Menu", "Section", "WidgetArea"].includes(kind)) {
+        let refused = false;
+        try {
+          await session.delete();
+        } catch {
+          refused = true;
         }
+        if (!refused || queue.actions.length) throw Error("writable direct " + kind);
       }
       if (kind === "Layout") {
         let refused = false;
@@ -184,6 +181,10 @@ export class Test extends DurableObject {
         if ((await section.read()).title !== "Footer") throw Error("wrong layout section");
         await section.update({ title: "Replacement" });
         await facet.rejectAction(queue.actions[1].id);
+        using area = await session.getWidgetArea("one");
+        if ((await area.read()).name !== "one") throw Error("wrong widget area");
+        await area.delete();
+        await facet.rejectAction(queue.actions[2].id);
       }
       if (kind === "PluginTools") {
         let callId;

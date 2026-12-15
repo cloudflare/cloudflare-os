@@ -80,17 +80,16 @@ export async function ensureParent(api: Source, r: Ref) {
     assertId(obj((await api.get(modelPath(slug))).item), r.collectionId);
   }
   if (r.pin) {
-    // A GET followed by a slug-only mutation cannot enforce the pin.
-    // This also rejects writes staged by older versions of the gatekeeper.
-    if (r.kind === "Section") throw new Error("Edit sections through Layout.");
-    const path = (
-      {
-        Menu: "menus/",
-        WidgetArea: "widget-areas/",
-        Taxonomy: "taxonomies/",
-        BlockType: "schema/block-types/",
-      } as Record<string, string>
-    )[r.kind];
+    // Name-only mutations cannot enforce the pin, even after a GET.
+    // Also reject writes staged by older versions of the gatekeeper.
+    if (["Menu", "Section", "WidgetArea"].includes(r.kind))
+      throw new Error("Edit menus, sections and widget areas through Layout.");
+    const path =
+      r.kind === "Taxonomy"
+        ? "taxonomies/"
+        : r.kind === "BlockType"
+          ? "schema/block-types/"
+          : undefined;
     if (!path) throw new Error("Unexpected EmDash identity.");
     const data = await api.get(path + seg(r.id), { locale: r.locale });
     const item = obj(data.item ?? data.taxonomy ?? data);

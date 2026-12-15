@@ -582,8 +582,10 @@ export async function sendChange(
       return tool("byline_delete", { id: str(a.id) });
     case "Taxonomies.create":
       return tool("taxonomy_create", input);
-    case "Taxonomy.update":
-      return put(taxonomy(), patch, { locale: patch.locale });
+    case "Taxonomy.update": {
+      const { locale: targetLocale, ...body } = patch;
+      return put(taxonomy(), body, { locale: targetLocale });
+    }
     case "Taxonomy.delete":
       return del(taxonomy());
     case "Taxonomy.createTerm": {

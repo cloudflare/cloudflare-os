@@ -869,7 +869,7 @@ const scopes = (name: string) =>
 describe("MCP and REST adapters", () => {
   it("requests only the OAuth permissions for the selected resource", () => {
     expect(scopes("MediaFolder")).toEqual(["media:read", "media:write"]);
-    expect(scopes("Menu")).toEqual(["content:read", "menus:manage"]);
+    expect(scopes("Menu")).toEqual(["content:read"]);
     expect(scopes("Site")).toEqual(expect.arrayContaining(["menus:manage", "taxonomies:manage"]));
     expect(scopes("Layout")).toEqual(["content:read", "content:write", "menus:manage"]);
     expect(scopes("Entry")).not.toContain("admin");
@@ -1505,22 +1505,47 @@ describe("domain behavior and observer coverage", () => {
     get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
     expect(await canRead(api, [hinted])).toEqual([false]);
   });
-  it("checks the returned section ID and only writes through Layout", async () => {
-    const { session, queue, actions, send, get } = setup();
-    const ref: Ref = { kind: "Section", id: "hero", pin: "stable" };
-    const section = await session(ref);
-    expect(allowedKinds({ ...grant, ref })).toEqual([]);
-    expect(scopes("Section")).toEqual(["content:read"]);
-    expect(sessionTypes(source, "Section")).not.toContain("update(");
-    expect(sessionTypes(source, "Layout")).toContain("interface EmDashLayoutSection ");
-    get.mockResolvedValueOnce({ id: "replacement", slug: "hero", title: "Private" });
-    await expect(section.read("read")).rejects.toThrow("different resource");
-    expect(get).toHaveBeenCalledTimes(1);
-    expect(queue.authorizeObservation).not.toHaveBeenCalled();
+  it.each(["Menu", "Section", "WidgetArea"] as const)(
+    "checks the returned %s ID and only writes through Layout",
+    async (kind) => {
+      const { session, queue, actions, send, get } = setup();
+      const ref: Ref = {
+        kind,
+        id: "hero",
+        pin: "stable",
+        locale: kind === "Menu" ? "en" : undefined,
+      };
+      const direct = await session(ref);
+      expect(allowedKinds({ ...grant, ref })).toEqual([]);
+      expect(scopes(kind)).toEqual(["content:read"]);
+      expect(sessionTypes(source, kind)).not.toContain("delete(");
+      expect(sessionTypes(source, "Layout")).toContain("interface EmDashLayout" + kind + " ");
+      const item = {
+        id: "stable",
+        name: "hero",
+        slug: "hero",
+        locale: "en",
+        items: [],
+        widgets: [],
+      };
+      get.mockResolvedValueOnce({ ...item, id: "replacement" }).mockResolvedValueOnce(item);
+      await expect(direct.read("read")).rejects.toThrow("different resource");
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(queue.authorizeObservation).not.toHaveBeenCalled();
+      await direct.read("read");
+      expect(get).toHaveBeenCalledTimes(2);
+      await expect(direct.write("delete")).rejects.toThrow("Layout");
+      expect(queue.submitAction).not.toHaveBeenCalled();
+      const layout = await session({ kind: "Layout" });
+      await layout.child(kind, "hero", ref.locale).write("delete");
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      const path = { Menu: "menus", Section: "sections", WidgetArea: "widget-areas" }[kind];
+      expect(send.mock.calls[0].slice(0, 2)).toEqual(["DELETE", path + "/hero"]);
+    },
+  );
+  it("renames sections through Layout", async () => {
+    const { session, queue, actions, send } = setup();
     const change = { patch: { slug: "intro" } };
-    await expect(section.write("update", { patch: { title: "Title" } })).rejects.toThrow("Layout");
-    await expect(section.write("delete")).rejects.toThrow("Layout");
-    expect(queue.submitAction).not.toHaveBeenCalled();
     const layout = await session({ kind: "Layout" });
     await layout.child("Section", "hero").write("update", change);
     await actions.apply(queue.submitAction.mock.calls[0][0]);
@@ -1681,6 +1706,31 @@ describe("domain behavior and observer coverage", () => {
       expect.objectContaining({ seo: { title: null } }),
       undefined,
     );
+  });
+  it("hides the saved draft title only in the listing with a pending discard", async () => {
+    const { session, get, queue, actions } = setup();
+    const renamed = { ...story, data: { title: "Title from draft revision" } };
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/trash")) return { items: [] };
+      if (path === "content/posts") return { items: [renamed, { ...story, id: "other" }] };
+      return { item: renamed, _rev: "1" };
+    });
+    const posts = await session({ kind: "Collection", id: "posts" }, "editing");
+    const other = await session({ kind: "Collection", id: "posts" }, "reading");
+    await posts.child("Entry", story.id).write("discardDraft", { revision: "1" });
+    expect(await posts.read("listEntries")).toMatchObject([
+      { id: story.id, title: undefined, slug: story.slug },
+      { id: "other", title: story.data.title },
+    ]);
+    expect(await other.read("listEntries")).toMatchObject([
+      { title: renamed.data.title },
+      { id: "other" },
+    ]);
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    expect(await posts.read("listEntries")).toMatchObject([
+      { title: renamed.data.title },
+      { id: "other" },
+    ]);
   });
   it("does not present discarded draft fields or references as a live preview", async () => {
     const { session, get, queue, actions } = setup();
@@ -2007,6 +2057,18 @@ describe("domain behavior and observer coverage", () => {
       expect(await canRead(api, expected)).toEqual([true]);
     },
   );
+  it("sends the definition locale only in the query when editing a taxonomy", async () => {
+    const { session, queue, actions, send } = setup();
+    const taxonomy = (await session({ kind: "Taxonomies" })).child("Taxonomy", "topics");
+    await taxonomy.write("update", { patch: { locale: "fr", label: "Sujets" } });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(send).toHaveBeenCalledWith(
+      "PUT",
+      "taxonomies/topics",
+      { label: "Sujets" },
+      { locale: "fr" },
+    );
+  });
   it("allows a taxonomy locale change but refuses a replacement translation group", async () => {
     const { get, session } = setup();
     const taxonomy = await session({ kind: "Taxonomy", id: "topic", pin: "group" });

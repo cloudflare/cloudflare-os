@@ -11,6 +11,7 @@ import {
   termInventory,
   modelPath,
   sectionPage,
+  taxonomyGroup,
   privateNeed,
   type Need,
 } from "./access";
@@ -175,9 +176,9 @@ export async function lookup(
   cursor?: Result["cursor"],
   transitions?: string[],
 ): Promise<Result> {
-  // Check a section's pin on the very row we return. Its slug can be reused
-  // between a preliminary identity probe and the actual read.
-  if (r.kind !== "Section") await ensureParent(api, r);
+  // For reads of a pinned row, check the actual response. Names and slugs
+  // can be reassigned between a preliminary probe and the read.
+  if (!(method === "read" && r.pin)) await ensureParent(api, r);
   const action = r.kind + "." + method;
   const needs: Need[] = [];
   const add = (kind: string, ...ids: unknown[]) =>
@@ -219,6 +220,7 @@ export async function lookup(
     case "Entry.getSchema":
     case "CollectionModel.read": {
       const x = record(await api.get(modelPath(collectionSlug()), { includeFields: true }));
+      if (r.collectionId) assertId(x, r.collectionId);
       add("model", collectionSlug(), x.id);
       const model =
         r.kind === "CollectionModel"
@@ -255,6 +257,7 @@ export async function lookup(
     }
     case "BlockType.read": {
       const x = record(await api.get("schema/block-types/" + id()));
+      if (r.pin) assertId(x, r.pin);
       add("block", r.id, x.id);
       return result(block(x));
     }
@@ -559,12 +562,16 @@ export async function lookup(
           method === "list"
             ? x
             : record(await api.get("taxonomies/" + seg(x.name), { locale: x.locale }));
-        items.push(pick(value, taxonomyKeys));
+        if (r.pin && taxonomyGroup(value) !== r.pin)
+          throw new Error("The taxonomy changed. Select it again.");
+        items.push(pick(assertId(value, x.id), taxonomyKeys));
       }
       return result(items);
     }
     case "Taxonomy.read": {
       const x = record(await api.get("taxonomies/" + id(), { locale }));
+      if (r.pin && taxonomyGroup(x) !== r.pin)
+        throw new Error("The taxonomy changed. Select it again.");
       add("taxonomy", r.id, x.id, x.locale);
       return result(pick(x, taxonomyKeys));
     }
@@ -620,6 +627,9 @@ export async function lookup(
     }
     case "Menu.read": {
       const d = await api.get("menus/" + id(), { locale });
+      if (r.pin) assertId(d, r.pin);
+      if (locale && locale !== d.locale)
+        throw new Error("The menu locale changed. Select it again.");
       add("menu", r.id, d.id, d.locale);
       const items = rows(d.items);
       // One observation discloses the whole flat list, including the
@@ -673,10 +683,9 @@ export async function lookup(
     case "WidgetArea.read": {
       const section = r.kind === "Section";
       const x = record(await api.get((section ? "sections/" : "widget-areas/") + id()));
-      if (section) {
-        if (r.pin) assertId(x, r.pin);
-        add("section", str(x.slug), str(x.id));
-      } else add("area", r.id, x.id);
+      if (r.pin) assertId(x, r.pin);
+      if (section) add("section", str(x.slug), str(x.id));
+      else add("area", r.id, x.id);
       return result(
         pick(
           x,

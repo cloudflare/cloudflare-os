@@ -228,7 +228,7 @@ export interface EmDashEntrySummary {
   slug: string | null;
   locale: string | null;
   status: EmDashStatus;
-  /** Value of the visible text field named "title", when the collection has one. */
+  /** Visible title if known. Omitted while an unpublished draft discard is pending. */
   title?: string;
 }
 
@@ -926,7 +926,7 @@ export interface EmDashLayout {
   listMenus(locale?: string): Promise<EmDashMenuInfo[]>;
 
   /** Opens one localized menu using the name and locale from listMenus(). */
-  getMenu(name: string, locale: string): Promise<EmDashMenu>;
+  getMenu(name: string, locale: string): Promise<EmDashLayoutMenu>;
 
   /** Lists the locale variants of a menu accessible through this layout. */
   menuTranslations(id: string): Promise<EmDashMenuInfo[]>;
@@ -937,7 +937,7 @@ export interface EmDashLayout {
     label: string;
     locale: string;
     translationOf?: string;
-  }): Promise<EmDashMenu>;
+  }): Promise<EmDashLayoutMenu>;
 
   /** Finds reusable sections by title, slug or source. */
   listSections(options?: {
@@ -955,14 +955,14 @@ export interface EmDashLayout {
   listWidgetAreas(): Promise<{ name: string; label: string }[]>;
 
   /** Opens one widget area. */
-  getWidgetArea(name: string): Promise<EmDashWidgetArea>;
+  getWidgetArea(name: string): Promise<EmDashLayoutWidgetArea>;
 
   /** Creates a widget area. */
   createWidgetArea(input: {
     name: string;
     label: string;
     description?: string;
-  }): Promise<EmDashWidgetArea>;
+  }): Promise<EmDashLayoutWidgetArea>;
 }
 
 /** Identity of one localized menu. */
@@ -1002,11 +1002,14 @@ export interface EmDashMenuDetails extends EmDashMenuInfo {
   items: (EmDashMenuItem & { id: string; parentId: string | null; sortOrder: number })[];
 }
 
-/** One localized menu and its item hierarchy. */
+/** Read-only access to one localized menu and its item hierarchy. */
 export interface EmDashMenu {
   /** Reads the menu and its ordered items. */
   read(): Promise<EmDashMenuDetails>;
+}
 
+/** A localized menu opened through Layout. Writes target the current name. */
+export interface EmDashLayoutMenu extends EmDashMenu {
   /** Changes the display label. */
   rename(label: string): Promise<void>;
 
@@ -1072,11 +1075,14 @@ export interface EmDashWidget {
   componentProps?: EmDashObject;
 }
 
-/** One named widget area, including its ordered widgets. */
+/** Read-only access to one named widget area and its ordered widgets. */
 export interface EmDashWidgetArea {
   /** Reads this area and its widgets. */
   read(): Promise<{ name: string; label: string; widgets: (EmDashWidget & { id: string })[] }>;
+}
 
+/** A widget area opened through Layout. Writes target the current name. */
+export interface EmDashLayoutWidgetArea extends EmDashWidgetArea {
   /** Adds a widget and returns its ID. */
   addWidget(widget: EmDashWidget): Promise<string>;
 
