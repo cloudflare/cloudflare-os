@@ -48,8 +48,9 @@ export type ProductAnalyticsGadgetInput =
       user_id: string;
       gadget_id?: string;
       gadget_owner_user_id?: string;
-      /** Whether the gadget was opened with share link or not. */
-      source: "direct" | "share_key";
+      /** How the opener got in: with a share link's key, by a link policy that admitted them as
+       * they opened, or with what they already held. */
+      source: "direct" | "share_key" | "link";
     }
   | {
       event_name: "gadget_deleted";

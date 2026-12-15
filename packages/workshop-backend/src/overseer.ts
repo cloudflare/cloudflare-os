@@ -1,7 +1,7 @@
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
 import type { ChatTimelineHead, GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
-import { Overseer, WorkspaceMetadata, WorkspaceLook, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetLook, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_LOOK_NAME_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
+import { Overseer, WorkspaceMetadata, WorkspaceLook, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, LinkAccess, LinkPolicyInfo, ShareLinkInfo, ShareTarget, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetLook, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_LOOK_NAME_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
 import {
   ACCESS_CONFIRMATION_ERROR_CODES, ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_ACCOUNT_CACHE_SECONDS,
   ADMIN_GRANT_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, FEEDBACK_REPORT_ERROR_CODES,
@@ -9934,8 +9934,9 @@ class OverseerImpl implements AgentHooks {
   // what its holder is entitled to. Both checks that gate a session run only at open() (see the
   // sharing docs), so without this a stale session would survive until something else happened to
   // disconnect it. Two kinds of change need it:
-  // - Access removed or downgraded (removeCollaborator, revokeShareLink, workspace deletion):
-  //   someone who just lost access could keep using the session they already have.
+  // - Access removed or downgraded (removeCollaborator, revokeShareLink, setLinkPolicy,
+  //   workspace deletion): someone who just lost access could keep using the session they
+  //   already have.
   // - Verification scope widened (see #restartIfSessionsAffected): a collaborator's live session
   //   was verified against a smaller set of gatekeepers than the workspace now holds.
   //
@@ -14799,49 +14800,22 @@ class OverseerImpl implements AgentHooks {
   // owner's profile from their account, and is called only when the owner created a link.
   async shareLinkInfos(ownerProfile: () => Promise<AiChatAuthorInfo>): Promise<ShareLinkInfo[]> {
     let sharing = await this.getSharingManager();
-
-    // Collect all records synchronously to release the kv.list() iterator before any await
-    // points below. Only one kv.list() iterator can be active at a time, and concurrent RPC
-    // calls (e.g. listCollaborators) may start their own.
-    let records = sharing.listShareLinkRecords();
-
-    let result: ShareLinkInfo[] = [];
-    // Cache profile lookups.
-    let profileCache = new Map<string, AiChatAuthorInfo>();
-
-    for (let record of records) {
-      let createdBy = profileCache.get(record.createdBy);
-      if (!createdBy) {
-        // Check if the creator is the owner (requires an RPC to the owner's DO).
-        let ownerProfileId = await this.getOwnerProfileId();
-        if (ownerProfileId === record.createdBy) {
-          createdBy = await ownerProfile();
-        }
-        // Check if the creator is a collaborator (resolved locally).
-        if (!createdBy) {
-          createdBy = sharing.getCreatorProfile(record.createdBy);
-        }
-        // Fallback.
-        if (!createdBy) {
-          createdBy = { type: "user", id: record.createdBy, name: record.createdBy };
-        }
-        profileCache.set(record.createdBy, createdBy);
-      }
-      result.push({
-        linkId: record.id,
-        note: record.note,
-        created: record.created,
-        createdBy,
-        role: record.role ?? "build",
-        ...(record.gadgetId !== undefined ? {gadgetId: record.gadgetId} : {}),
-        ...(record.mode !== undefined ? {mode: record.mode} : {}),
-        ...(record.gadgetIds !== undefined ? {gadgets: record.gadgetIds
-          .filter(id => this.isShareableGadget(id))
-          .map(id => ({id, title: this.getGadgetRecord(id).title}))} : {}),
-        ...(record.default ? {default: true} : {}),
-      });
-    }
-    return result;
+    let ownerProfileId = await this.getOwnerProfileId();
+    let owner = sharing.listShareLinks().some(({link}) => link.createdBy === ownerProfileId)
+        ? await ownerProfile() : undefined;
+    // Listed again, as a gadget may have been deleted during that read: nothing below awaits.
+    return sharing.listShareLinks().map(({link, gives}) => ({
+      linkId: link.id,
+      ...link.note !== undefined ? {note: link.note} : {},
+      created: link.created,
+      createdBy: (link.createdBy === ownerProfileId ? owner
+          : sharing.getCreatorProfile(link.createdBy)) ??
+            {type: "user", id: link.createdBy, name: link.createdBy},
+      grant: gives.role === "build" ? "workspace" : {
+        gadgets: gives.gadgetIds.map(id => ({id, title: this.getGadgetRecord(id).title})),
+        ...link.mode === "view" ? {mode: "view" as const} : {},
+      },
+    }));
   }
 
   #codeIdMap = new Map<string, WorkerLoaderWorkerCode>;
@@ -15145,6 +15119,14 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       // The caller's effective access. The owner always has "build".
       let access: CollaboratorAccess = {role: "build"};
 
+      // The gadget a gadget link opens, or null for a link naming no gadget here, which scopes the
+      // session to none, so it opens nothing.
+      let linkGadget = gadgetUrlId === undefined ? undefined
+          : this.impl.storage.gadgets.byUrlId.get(gadgetUrlId)?.id ?? null;
+
+      // Whether a link policy admitted the caller as they opened (see
+      // SharingManager.recordLinkAdmission).
+      let admittedByLink = false;
       if (!isOwner) {
         open.stage = "access";
         let sharing = await this.impl.getSharingManager();
@@ -15161,6 +15143,17 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
           });
         }
         open.stage = "access";
+
+        // A link policy that is on admits whoever opens its target's link: record what it gives
+        // them, as a share key's redemption is recorded, so that everything below reads their
+        // access from the permission graph alone. A link naming no gadget here has no policy.
+        if (linkGadget !== null) {
+          admittedByLink = await sharing.recordLinkAdmission({
+            target: linkGadget === undefined ? "workspace" : {gadgetId: linkGadget},
+            profileId,
+            fetchProfile: () => clientUser.whoami(),
+          });
+        }
 
         // Ambient reconciliation may attach Gatekeepers after open() starts. Finish it before taking
         // the observer snapshot so every capability exposed to this collaborator has an observer.
@@ -15285,18 +15278,15 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       this.impl.recordGadgetAnalytics({
         event_name: "gadget_opened",
         user_id: userId,
-        source: shareKey ? "share_key" : "direct",
+        source: shareKey ? "share_key" : admittedByLink ? "link" : "direct",
       });
 
-      if (access.role === "use" || gadgetUrlId !== undefined) {
-        // A link naming no gadget here scopes the session to none (null), so it opens nothing.
-        let onlyGadget = gadgetUrlId === undefined ? undefined
-            : this.impl.storage.gadgets.byUrlId.get(gadgetUrlId)?.id ?? null;
+      if (access.role === "use" || linkGadget !== undefined) {
         // "use" sessions get a restricted capability exposing only the UIs of the gadgets they
         // hold. A link gives the owner one too, so they see the gadget as whoever they share it
         // with does.
         return new UseOverseerInterface(
-            this.impl, profileId, userId, isOwner, notifyClosed.dup(), access, onlyGadget);
+            this.impl, profileId, userId, isOwner, notifyClosed.dup(), access, linkGadget);
       }
 
       return new OverseerClientInterface(
@@ -18003,37 +17993,63 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     });
   }
 
+  async changeCollaboratorAccess(profileId: string, gadgetId: WorkpieceId, mode: "use" | "view")
+      : Promise<AffectedCollaborator[]> {
+    if (mode === "view") await this.impl.requireSnapshotSharing();
+    let affected = (await this.impl.getSharingManager()).changeCollaboratorAccess(
+        {caller: this.#sharingCaller(), profileId, gadgetId, mode});
+    this.#afterAccessNarrowed(affected, "a collaborator whose access changed");
+    return affected;
+  }
+
   async previewRemoveCollaborator(profileId: string, gadgetId?: WorkpieceId)
       : Promise<AffectedCollaborator[]> {
     return (await this.impl.getSharingManager())
         .previewRemoveCollaborator(this.#sharingCaller(), profileId, gadgetId);
   }
 
-  async removeCollaborator(profileId: string, keepUsers: string[], gadgetId?: WorkpieceId,
-                           keepView?: boolean): Promise<AffectedCollaborator[]> {
-    // Before the mutation, which severs their grants in the same step as it gives the view.
-    if (keepView) await this.impl.requireSnapshotSharing();
+  async removeCollaborator(profileId: string, keepUsers: string[], gadgetId?: WorkpieceId)
+      : Promise<AffectedCollaborator[]> {
     let affected = (await this.impl.getSharingManager())
-        .removeCollaborator(this.#sharingCaller(), profileId, keepUsers, gadgetId, keepView);
-    let refresh = this.impl.refreshAffectedCollaboratorListings(affected);
-    // Schedule the restart in the same synchronous step as the sharing mutation: the revoked
-    // collaborator's live sessions must not outlive the cleanup below, which crosses gatekeeper
-    // and User-DO round trips that can stall or hang. Only restart if someone actually lost
-    // access or was downgraded (kept users are already excluded) -- a no-op removal, e.g.
-    // severing a share-link edge nobody relied on, shouldn't disconnect everyone.
-    if (affected.length > 0) {
-      this.impl.scheduleAccessRestart(
-          "Gadget restarted to revoke access for a removed collaborator.");
-    }
-    // The reset's ~100ms delay gives observer cleanup a head start. A leftover observer is lazily
-    // cleaned at exclusion time or by a later open; journaled User DO updates resume on the alarm.
-    // Acknowledge the durable sharing change before that restart severs the caller's socket.
-    this.impl.ctx.waitUntil(Promise.all([this.impl.tearDownLostObservers(affected), refresh]).catch(error => {
-      this.impl.logger.warn("failed to clean up after collaborator removal", {
-        event: "sharing.collaborator.removal.cleanup.failed", error,
-      });
-    }));
+        .removeCollaborator(this.#sharingCaller(), profileId, keepUsers, gadgetId);
+    this.#afterAccessNarrowed(affected, "a removed collaborator");
     return affected;
+  }
+
+  async listLinkPolicies(): Promise<LinkPolicyInfo[]> {
+    return (await this.impl.getSharingManager()).listLinkPolicies();
+  }
+
+  async previewSetLinkPolicy(target: ShareTarget, access: LinkAccess | null)
+      : Promise<AffectedCollaborator[]> {
+    return (await this.impl.getSharingManager())
+        .previewSetLinkPolicy(this.#sharingCaller(), target, access);
+  }
+
+  async setLinkPolicy(target: ShareTarget, access: LinkAccess | null,
+                      keepUsers: string[] | "everyone"): Promise<AffectedCollaborator[]> {
+    if (access === "view") await this.impl.requireSnapshotSharing();
+    let affected = (await this.impl.getSharingManager()).setLinkPolicy(
+        {caller: this.#sharingCaller(), target, access, keepUsers});
+    this.impl.logger.info("set a link policy", {
+      event: "sharing.link.policy.changed",
+      shareTarget: target === "workspace" ? "workspace" : "gadget",
+      linkAccess: access ?? "off", collaboratorCount: affected.length,
+    });
+    this.#afterAccessNarrowed(affected, "people a link policy no longer admits");
+    return affected;
+  }
+
+  async listShareLinks(): Promise<ShareLinkInfo[]> {
+    return this.impl.shareLinkInfos(
+        () => retryOnDoReset(() => this.#owner.whoami(), this.impl.logger));
+  }
+
+  async newShareLinkKey(linkId: string): Promise<{ key: string }> {
+    return (await this.impl.getSharingManager()).newShareLinkKey({
+      caller: this.#sharingCaller(), linkId,
+      requireViewSharing: () => this.impl.requireSnapshotSharing(),
+    });
   }
 
   async previewRevokeShareLink(linkId: string): Promise<AffectedCollaborator[]> {
@@ -18044,59 +18060,29 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   async revokeShareLink(linkId: string, keepUsers: string[] | "everyone")
       : Promise<AffectedCollaborator[]> {
     let affected = (await this.impl.getSharingManager())
-        .revokeShareLink(this.#sharingCaller(), linkId, keepUsers);
-    this.#afterShareLinkRevoked(affected);
+        .revokeShareLink({caller: this.#sharingCaller(), linkId, keepUsers});
+    this.#afterAccessNarrowed(affected, "people a revoked share link admitted");
     return affected;
   }
 
-  async changeDefaultShareLink(linkId: string, grant: CollaboratorGrant, keepUsers: string[])
-      : Promise<{ key: string; linkId: string; affected: AffectedCollaborator[] }> {
-    if (grant !== "workspace" && grant.mode === "view") await this.impl.requireSnapshotSharing();
-    let result = await (await this.impl.getSharingManager()).changeDefaultShareLink(
-        { caller: this.#sharingCaller(), linkId, grant, keepUsers });
-    this.#afterShareLinkRevoked(result.affected);
-    return result;
-  }
-
-  // Run as soon as a link's revocation, which reported `affected`, has been written.
-  #afterShareLinkRevoked(affected: AffectedCollaborator[]): void {
+  // Run as soon as a sharing change, which reported `affected`, has been written. Schedule the
+  // restart in the same synchronous step as the mutation: the narrowed collaborators' live
+  // sessions must not outlive the cleanup below, which crosses gatekeeper and User-DO round trips
+  // that can stall or hang. Only restart if someone actually lost access or was downgraded (kept
+  // users are already excluded) -- a no-op change shouldn't disconnect everyone. The reset's
+  // ~100ms delay gives observer cleanup a head start. A leftover observer is lazily cleaned at
+  // exclusion time or by a later open; journaled User DO updates resume on the alarm. The caller
+  // is acknowledged before that restart severs their socket.
+  #afterAccessNarrowed(affected: AffectedCollaborator[], whose: string): void {
     let refresh = this.impl.refreshAffectedCollaboratorListings(affected);
-    // User DO cleanup is already journaled; restart live sessions before observer teardown.
     if (affected.length > 0) {
-      this.impl.scheduleAccessRestart(
-          "Gadget restarted to revoke access for a revoked share link.");
+      this.impl.scheduleAccessRestart(`Gadget restarted to revoke access for ${whose}.`);
     }
     this.impl.ctx.waitUntil(Promise.all([this.impl.tearDownLostObservers(affected), refresh]).catch(error => {
-      this.impl.logger.warn("failed to clean up after share link revocation", {
-        event: "sharing.link.revocation.cleanup.failed", error,
+      this.impl.logger.warn("failed to clean up after a sharing change", {
+        event: "sharing.access.narrowing.cleanup.failed", error,
       });
     }));
-  }
-
-  // --- Share link management ---
-
-  async createShareLink(grant: CollaboratorGrant, note?: string, options?: {default?: boolean})
-      : Promise<{ key: string; linkId: string }> {
-    if (grant !== "workspace" && grant.mode === "view") await this.impl.requireSnapshotSharing();
-    return (await this.impl.getSharingManager()).createShareLink(
-        { caller: this.#sharingCaller(), grant, note, default: options?.default });
-  }
-
-  async newShareLinkKey(linkId: string): Promise<{ key: string }> {
-    return (await this.impl.getSharingManager()).newShareLinkKey({
-      caller: this.#sharingCaller(), linkId,
-      requireViewSharing: () => this.impl.requireSnapshotSharing(),
-    });
-  }
-
-  async listShareLinks(): Promise<ShareLinkInfo[]> {
-    return this.impl.shareLinkInfos(
-        () => retryOnDoReset(() => this.#owner.whoami(), this.impl.logger));
-  }
-
-  async updateShareLink(linkId: string, note?: string): Promise<void> {
-    (await this.impl.getSharingManager())
-        .updateShareLink(this.#sharingCaller(), linkId, note);
   }
 }
 
@@ -18509,28 +18495,30 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   async preflightConnect(_opts: PreflightConnectOptions): Promise<PreflightConnectResult> { this.#deny(); }
   async addCollaborator(_username: string, _grant: CollaboratorGrant, _note?: string)
       : Promise<CollaboratorInfo | null> { this.#deny(); }
-  async removeCollaborator(_profileId: string, _keepUsers: string[], _gadgetId?: WorkpieceId,
-                           _keepView?: boolean): Promise<AffectedCollaborator[]> { this.#deny(); }
+  async changeCollaboratorAccess(_profileId: string, _gadgetId: WorkpieceId,
+                                 _mode: "use" | "view"): Promise<AffectedCollaborator[]> {
+    this.#deny();
+  }
+  async removeCollaborator(_profileId: string, _keepUsers: string[], _gadgetId?: WorkpieceId)
+      : Promise<AffectedCollaborator[]> { this.#deny(); }
   async previewRemoveCollaborator(_profileId: string, _gadgetId?: WorkpieceId)
+      : Promise<AffectedCollaborator[]> { this.#deny(); }
+  async listLinkPolicies(): Promise<LinkPolicyInfo[]> { this.#deny(); }
+  async setLinkPolicy(_target: ShareTarget, _access: LinkAccess | null,
+                      _keepUsers: string[] | "everyone"): Promise<AffectedCollaborator[]> {
+    this.#deny();
+  }
+  async previewSetLinkPolicy(_target: ShareTarget, _access: LinkAccess | null)
       : Promise<AffectedCollaborator[]> {
     this.#deny();
   }
-  async createShareLink(_grant: CollaboratorGrant, _note?: string)
-      : Promise<{ key: string; linkId: string }> {
-    this.#deny();
-  }
-  async newShareLinkKey(_linkId: string): Promise<{ key: string }> { this.#deny(); }
   async listShareLinks(): Promise<ShareLinkInfo[]> { this.#deny(); }
-  async updateShareLink(_linkId: string, _note?: string): Promise<void> { this.#deny(); }
+  async newShareLinkKey(_linkId: string): Promise<{ key: string }> { this.#deny(); }
+  async previewRevokeShareLink(_linkId: string): Promise<AffectedCollaborator[]> { this.#deny(); }
   async revokeShareLink(_linkId: string, _keepUsers: string[] | "everyone")
       : Promise<AffectedCollaborator[]> {
     this.#deny();
   }
-  async changeDefaultShareLink(_linkId: string, _grant: CollaboratorGrant, _keepUsers: string[])
-      : Promise<{ key: string; linkId: string; affected: AffectedCollaborator[] }> {
-    this.#deny();
-  }
-  async previewRevokeShareLink(_linkId: string): Promise<AffectedCollaborator[]> { this.#deny(); }
 }
 
 // A deployment admin's read-only view of the workspace (see AdminWorkspaceView in api.ts and
@@ -19021,6 +19009,11 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
     return this.#call("listObserverRequirements",
         grant === "workspace" ? {grant} : {gadgetId: grant.gadgetId},
         () => this.#impl.listObserverRequirements(grant));
+  }
+
+  async listLinkPolicies(): Promise<LinkPolicyInfo[]> {
+    return this.#call("listLinkPolicies", {},
+        async () => (await this.#impl.getSharingManager()).listLinkPolicies());
   }
 
   // The owner's account is asked only when the owner created a link, as for a member's session.
