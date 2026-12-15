@@ -4,7 +4,7 @@
 import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
-import type {Cursor} from "@gadgets/workshop-shared/gatekeeper";
+import type {AccessPurpose, Cursor} from "@gadgets/workshop-shared/gatekeeper";
 import type {GmailGatekeeperImplProps} from "../../src/gmail";
 import type {
   GmailAttachment, GmailGroupMessage, GmailGroupMessageInfo, GmailGroupSession, GmailGroupThread, GmailGroupThreadEntry,
@@ -233,7 +233,8 @@ function harness(binding: Pick<GmailGatekeeperImplProps, "groupOutsideSenders"> 
     backend,
     session: () => ready.then(() =>
       hook.openGmailSession(facetName, id, props, queueId)) as Promise<GmailGroupSession & Disposable>,
-    preflight: (ids: string[]) => ready.then(() => hook.gmailDescribeAccess(facetName, id, props, ids)),
+    preflight: (ids: string[], purpose?: AccessPurpose) => ready.then(() =>
+      hook.gmailDescribeAccess(facetName, id, props, ids, purpose)),
     /** Whether the observer's own account may read `subresources`, as the Workshop asks. */
     admits: (subresources = [GROUP_SUBRESOURCE]) => ready
       .then(() => hook.gmailVerifyObserverAccess(
@@ -534,6 +535,7 @@ describe("Gmail group members", () => {
     expect(await gmail.preflight([GROUP_SUBRESOURCE])).toEqual({
       subresources: [{subresourceId: GROUP_SUBRESOURCE, access}],
     });
+    expect(await gmail.preflight([GROUP_SUBRESOURCE], "disclosure")).toEqual({});
     expect(gmail.backend.identityRequests).toBe(identityRequests);
   });
 

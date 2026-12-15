@@ -21,6 +21,51 @@ it("describes the bound spreadsheet even before a read, retaining groups without
   });
 });
 
+it("unions published grants across pages without treating view-only grants as file access", async () => {
+  const views: (string | null)[] = [];
+  vi.stubGlobal("fetch", async (input: string | URL) => {
+    const params = new URL(input).searchParams;
+    views.push(params.get("includePermissionsForView"));
+    return Response.json(params.has("pageToken") ? { permissions: [
+      { view: "published", type: "domain", domain: "partner.example", role: "reader" },
+      { view: "published", type: "group", emailAddress: "team@example.com", role: "publishedReader" },
+      { view: "published", type: "anyone", deleted: true },
+    ] } : { nextPageToken: "more", permissions: [
+      { id: "1", type: "user", role: "owner", emailAddress: "ada@example.com" },
+    ] });
+  });
+  const sheet = { kind: "spreadsheet" as const, fileId: "sheet1" };
+  const owner = { kind: "email", email: "ada@example.com" };
+  expect((await describeDriveAccess(token, sheet, [])).bindingAccess)
+    .toEqual({ kind: "principals", principals: [owner] });
+  expect((await describeDriveAccess(token, sheet, [], "disclosure")).bindingAccess).toEqual({
+    kind: "principals", principals: [owner, { kind: "domain", domain: "partner.example" },
+      { kind: "group", email: "team@example.com" }],
+  });
+  expect(views).toEqual([null, null, "published", "published"]);
+});
+
+it("does not treat only seeing a published view as complete file permissions", async () => {
+  vi.stubGlobal("fetch", async () => Response.json({ permissions: [
+    { view: "published", type: "domain", domain: "partner.example", role: "publishedReader" },
+  ] }));
+  const result = await describeDriveAccess(token, { kind: "document", fileId: "doc1" }, [], "disclosure");
+  expect(result.bindingAccess).toEqual({
+    kind: "principals", principals: [{ kind: "domain", domain: "partner.example" }], incomplete: true,
+  });
+});
+
+it("does not infer disclosure from a parent folder or retry with observation on a refused lookup", async () => {
+  const fetch = vi.fn(async () => new Response("Forbidden", { status: 403 }));
+  vi.stubGlobal("fetch", fetch);
+  const result = await describeDriveAccess(token, { kind: "folder", fileId: "root1" },
+      ["drive/folder/root1", "drive/content/file1"], "disclosure");
+  expect(result).toEqual({ purpose: "disclosure", subresources: [{
+    subresourceId: "drive/content/file1", access: { kind: "unknown" }, url: "https://drive.google.com/file/d/file1/view",
+  }] });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
 it("keeps explicit grants but cannot rule out members of a Workspace target audience", async () => {
   vi.stubGlobal("fetch", async () => Response.json({ permissions: [
     { id: "1", role: "reader", type: "domain", domain: "team.Audience.GoogleDomains.com" },
