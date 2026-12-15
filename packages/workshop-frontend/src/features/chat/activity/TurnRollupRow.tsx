@@ -16,6 +16,12 @@ export type TurnRollupRowProps = {
   children: ReactNode;
   /** Optional footer rendered outside the collapsed body (e.g. pending-change undo affordance). */
   footer?: ReactNode;
+  /** Persisted quick-model title overriding the deterministic rollup summary when settled. */
+  modelTitle?: string;
+  /** Identity key for visibility tracking; re-arms `onSeen` when the span changes. */
+  seenKey?: string;
+  /** Called once when an unnamed settled rollup enters the viewport. */
+  onSeen?: () => void;
 };
 
 /**
@@ -30,6 +36,9 @@ export const TurnRollupRow = memo(function TurnRollupRow({
   onToggle,
   children,
   footer,
+  modelTitle,
+  seenKey,
+  onSeen,
 }: TurnRollupRowProps) {
   const badge = failedCount > 0 ? (
     <span className="flex-shrink-0 rounded-full bg-kumo-danger-tint px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.04em] text-kumo-danger">
@@ -39,13 +48,16 @@ export const TurnRollupRow = memo(function TurnRollupRow({
 
   return (
     <WorkDisclosure
-      label={title}
+      label={modelTitle ?? title}
       after={`· ${totalWorkCount} ${totalWorkCount === 1 ? "step" : "steps"}`}
       badge={badge}
       hasError={failedCount > 0}
       open={open}
       onToggle={onToggle}
       footer={footer}
+      seenKey={seenKey}
+      onSeen={!modelTitle ? onSeen : undefined}
+      titleAnimated={Boolean(modelTitle)}
     >
       <div className="space-y-2 py-1">{children}</div>
     </WorkDisclosure>

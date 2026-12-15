@@ -54,6 +54,15 @@
   -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 22%, black 100%);
 }
 
+.activity-title-fade {
+  animation: activity-title-fade 180ms ease-out;
+}
+
+@keyframes activity-title-fade {
+  from { opacity: 0.35; }
+  to { opacity: 1; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .activity-dot-live {
     animation: none;
@@ -62,5 +71,8 @@
     animation: none;
     background: none;
     -webkit-text-fill-color: currentColor;
+  }
+  .activity-title-fade {
+    animation: none;
   }
 }

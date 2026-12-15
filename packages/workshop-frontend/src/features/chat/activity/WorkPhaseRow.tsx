@@ -29,6 +29,12 @@ export type WorkPhaseRowProps = {
   renderObservationDetails: (observation: ObservationChatMessage) => ReactNode;
   renderMarkdown: (text: string) => ReactNode;
   footer?: ReactNode;
+  /** Persisted quick-model title overriding the deterministic phase summary when settled. */
+  modelTitle?: string;
+  /** Identity key for visibility tracking; re-arms `onSeen` when the span changes. */
+  seenKey?: string;
+  /** Called once when an unnamed settled phase enters the viewport. */
+  onSeen?: () => void;
 };
 
 /**
@@ -52,14 +58,18 @@ export const WorkPhaseRow = memo(function WorkPhaseRow({
   renderObservationDetails,
   renderMarkdown,
   footer,
+  modelTitle,
+  seenKey,
+  onSeen,
 }: WorkPhaseRowProps) {
   const liveCalls = provisionalCalls ?? [];
   const live = liveCalls.length > 0;
   const activeSummary = live ? describeProvisionalBatch(liveCalls) : null;
 
+  const resolvedModelTitle = !live ? modelTitle : undefined;
   const headerLabel = live
     ? (summary.workCount > 0 ? summary.title : `${activeSummary}…`)
-    : summary.title;
+    : (resolvedModelTitle ?? summary.title);
   const headerAfter = live && summary.workCount > 0 && activeSummary
     ? `· ${activeSummary}…`
     : undefined;
@@ -292,6 +302,9 @@ export const WorkPhaseRow = memo(function WorkPhaseRow({
       livePreview={livePreview}
       liveScrollKey={liveScrollKey}
       footer={footer}
+      seenKey={seenKey}
+      onSeen={!live && !resolvedModelTitle ? onSeen : undefined}
+      titleAnimated={Boolean(resolvedModelTitle)}
     >
       {expandedBody}
     </WorkDisclosure>

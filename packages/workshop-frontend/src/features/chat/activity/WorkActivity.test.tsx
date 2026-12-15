@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import React, { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
-import type { AiToolCall } from "@gadgets/workshop-shared/api";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AiToolCall, ChatActivitySpan, Overseer } from "@gadgets/workshop-shared/api";
+import type { RpcStub } from "capnweb";
 import {
   makeThoughtActivityItem,
   stepKeyForCall,
@@ -12,6 +13,7 @@ import {
 import { ThinkingDisclosure } from "./ThinkingDisclosure";
 import { TurnRollupRow } from "./TurnRollupRow";
 import { WorkPhaseRow } from "./WorkPhaseRow";
+import { useActivityTitles } from "./useActivityTitles";
 
 const makeCall = (id: string, code: string): AiToolCall => ({
   toolCallId: id,
@@ -217,5 +219,226 @@ describe("TurnRollupRow", () => {
       trigger?.click();
     });
     expect(container.textContent).toContain("Rolled-up inner content");
+  });
+});
+
+function installIntersectingObserver() {
+  const callbacks: Array<() => void> = [];
+  class MockIntersectionObserver {
+    private cb: IntersectionObserverCallback;
+    constructor(cb: IntersectionObserverCallback) {
+      this.cb = cb;
+    }
+    observe(target: Element) {
+      callbacks.push(() => {
+        this.cb(
+          [{ isIntersecting: true, target } as IntersectionObserverEntry],
+          this as unknown as IntersectionObserver,
+        );
+      });
+    }
+    disconnect() {}
+    unobserve() {}
+    takeRecords() { return []; }
+    readonly root = null;
+    readonly rootMargin = "";
+    readonly thresholds = [0];
+  }
+  globalThis.IntersectionObserver = MockIntersectionObserver as unknown as typeof IntersectionObserver;
+  return {
+    triggerAll: () => {
+      const pending = callbacks.splice(0, callbacks.length);
+      for (const fire of pending) fire();
+    },
+  };
+}
+
+describe("lazy quick-model activity naming", () => {
+  const originalObserver = globalThis.IntersectionObserver;
+
+  afterEach(() => {
+    globalThis.IntersectionObserver = originalObserver;
+    vi.useRealTimers();
+  });
+
+
+  it("fires onSeen when an unnamed settled phase enters the viewport and swaps in modelTitle", () => {
+    const observer = installIntersectingObserver();
+    const items: WorkActivityItem[] = [
+      { kind: "call", key: stepKeyForCall("c1"), call: makeCall("c1", "// Read schema\nexport default async function() {}") },
+      { kind: "call", key: stepKeyForCall("c2"), call: makeCall("c2", "// Run tests\nexport default async function() {}") },
+    ];
+    const summary = summarizeWorkItems(items);
+    const onSeen = vi.fn<() => void>();
+
+    const container = mount(
+      <WorkPhaseRow
+        items={items}
+        summary={summary}
+        open={false}
+        expandedKeys={new Set()}
+        onToggle={() => {}}
+        showThinkingTraces={false}
+        iconOfCall={renderEmptyIcon}
+        renderToolDetails={renderToolPre}
+        renderObservationDetails={renderEmptyObs}
+        renderMarkdown={renderParagraph}
+        seenKey="p:1:2"
+        onSeen={onSeen}
+      />,
+    );
+
+    expect(onSeen).not.toHaveBeenCalled();
+    act(() => {
+      observer.triggerAll();
+    });
+    expect(onSeen).toHaveBeenCalledTimes(1);
+
+    // Re-arm when seenKey changes (e.g. regrouped span).
+    mount(
+      <WorkPhaseRow
+        items={items}
+        summary={summary}
+        open={false}
+        expandedKeys={new Set()}
+        onToggle={() => {}}
+        showThinkingTraces={false}
+        iconOfCall={renderEmptyIcon}
+        renderToolDetails={renderToolPre}
+        renderObservationDetails={renderEmptyObs}
+        renderMarkdown={renderParagraph}
+        seenKey="p:1:3"
+        onSeen={onSeen}
+      />,
+    );
+    act(() => {
+      observer.triggerAll();
+    });
+    expect(onSeen).toHaveBeenCalledTimes(2);
+
+    // Model title overrides deterministic summary and stops observing.
+    mount(
+      <WorkPhaseRow
+        items={items}
+        summary={summary}
+        open={false}
+        expandedKeys={new Set()}
+        onToggle={() => {}}
+        showThinkingTraces={false}
+        iconOfCall={renderEmptyIcon}
+        renderToolDetails={renderToolPre}
+        renderObservationDetails={renderEmptyObs}
+        renderMarkdown={renderParagraph}
+        modelTitle="Verified schema and tests"
+        seenKey="p:1:3"
+        onSeen={onSeen}
+      />,
+    );
+    expect(findButtonByText(container, /Verified schema and tests/i)).not.toBeNull();
+    act(() => {
+      observer.triggerAll();
+    });
+    expect(onSeen).toHaveBeenCalledTimes(2);
+  });
+
+  it("batches visible spans, waits until idle + history loaded, and retries on RPC replacement", async () => {
+    vi.useFakeTimers();
+    const nameChatActivity = vi.fn<(chatId: number, spans: ChatActivitySpan[]) => Promise<Record<string, string>>>(async (_chatId, spans) => {
+      const out: Record<string, string> = {};
+      for (const s of spans) {
+        out[`${s.kind === "rollup" ? "r" : "p"}:${s.firstSequence}:${s.lastSequence}`] =
+          s.kind === "rollup" ? "Fixed webhook retry bug" : "Checked webhook tests";
+      }
+      return out;
+    });
+    const makeOverseer = () => ({ nameChatActivity } as unknown as RpcStub<Overseer>);
+    const onTitlesReceived = vi.fn<(chatId: number, titles: Record<string, string>) => void>();
+    let markVisible: ((span: ChatActivitySpan) => void) | null = null;
+
+    function Harness({
+      overseer,
+      isAgentActive,
+      hasAuthoritativeMeta,
+      historyLoaded,
+      titles,
+    }: {
+      overseer: RpcStub<Overseer>;
+      isAgentActive: boolean;
+      hasAuthoritativeMeta: boolean;
+      historyLoaded: boolean;
+      titles?: ReadonlyMap<string, string>;
+    }) {
+      const { markSpanVisible } = useActivityTitles({
+        overseer,
+        chatId: 1,
+        isAgentActive,
+        hasAuthoritativeMeta,
+        historyLoaded,
+        titlesForChat: titles,
+        onTitlesReceived,
+      });
+      markVisible = markSpanVisible;
+      return null;
+    }
+
+    const rpc1 = makeOverseer();
+    mount(
+      <Harness
+        overseer={rpc1}
+        isAgentActive={true}
+        hasAuthoritativeMeta={false}
+        historyLoaded={false}
+      />,
+    );
+
+    act(() => {
+      markVisible?.({ kind: "phase", firstSequence: 1, lastSequence: 2 });
+      markVisible?.({ kind: "rollup", firstSequence: 1, lastSequence: 5 });
+      vi.advanceTimersByTime(100);
+    });
+    expect(nameChatActivity).not.toHaveBeenCalled();
+
+    // Once metadata arrives, history loads, and the turn goes idle, both visible spans batch into 1 RPC.
+    mount(
+      <Harness
+        overseer={rpc1}
+        isAgentActive={false}
+        hasAuthoritativeMeta={true}
+        historyLoaded={true}
+      />,
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+      await Promise.resolve();
+    });
+    expect(nameChatActivity).toHaveBeenCalledTimes(1);
+    expect(nameChatActivity).toHaveBeenCalledWith(1, [
+      { kind: "phase", firstSequence: 1, lastSequence: 2 },
+      { kind: "rollup", firstSequence: 1, lastSequence: 5 },
+    ]);
+    expect(onTitlesReceived).toHaveBeenCalledWith(1, {
+      "p:1:2": "Checked webhook tests",
+      "r:1:5": "Fixed webhook retry bug",
+    });
+
+    // Cached titles are not re-requested even after RPC replacement; missing ones are.
+    const rpc2 = makeOverseer();
+    mount(
+      <Harness
+        overseer={rpc2}
+        isAgentActive={false}
+        hasAuthoritativeMeta={true}
+        historyLoaded={true}
+        titles={new Map([["p:1:2", "Checked webhook tests"]])}
+      />,
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+      await Promise.resolve();
+    });
+    expect(nameChatActivity).toHaveBeenCalledTimes(2);
+    expect(nameChatActivity).toHaveBeenLastCalledWith(1, [
+      { kind: "rollup", firstSequence: 1, lastSequence: 5 },
+    ]);
   });
 });

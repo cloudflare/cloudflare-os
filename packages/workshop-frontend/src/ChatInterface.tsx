@@ -25,6 +25,8 @@ import {
 import { ThinkingDisclosure } from "./features/chat/activity/ThinkingDisclosure";
 import { WorkPhaseRow } from "./features/chat/activity/WorkPhaseRow";
 import { TurnRollupRow } from "./features/chat/activity/TurnRollupRow";
+import { useActivityTitles } from "./features/chat/activity/useActivityTitles";
+import { activityTitleKey } from "@gadgets/workshop-shared/chat-activity";
 import {
   Fragment,
   createContext,
@@ -117,6 +119,7 @@ import {
   MessageFormatRef,
   ChatMode,
   WorkpieceSummary,
+  ChatActivitySpan,
 } from "@gadgets/workshop-shared/api";
 import { composeEpochChanges, type CodeChange } from "@gadgets/workshop-shared/code-change";
 import type { ChatChangeRow, ChatContentReader } from "./features/code/otClient";
@@ -1238,6 +1241,7 @@ type ChatDisplayEntry =
       workItems?: WorkActivityItem[];
       workSummary?: WorkActivitySummary | null;
       lastMessageSequence?: number;
+      lastWorkSequence?: number;
       // The agent's answer still streaming, drawn as the message it will become.
       streaming?: true;
     }
@@ -1251,6 +1255,7 @@ type ChatDisplayEntry =
       workItems: WorkActivityItem[];
       workSummary: WorkActivitySummary | null;
       lastMessageSequence: number;
+      lastWorkSequence: number;
       lastMessageTimestamp: Date;
     }
   | {
@@ -1260,6 +1265,8 @@ type ChatDisplayEntry =
       entries: RolledUpDisplayEntry[];
       summary: WorkActivitySummary;
       lastMessageSequence: number;
+      lastWorkSequence: number;
+      isLivePrefix?: boolean;
       lastMessageTimestamp: Date;
     }
   | {
@@ -1418,6 +1425,12 @@ function entryLastSequence(entry: RolledUpDisplayEntry): number {
     : entry.lastMessageSequence ?? entry.message.sequence;
 }
 
+function entryLastWorkSequence(entry: RolledUpDisplayEntry): number {
+  return entry.type === "workRun"
+    ? entry.lastWorkSequence
+    : entry.lastWorkSequence ?? entry.message.sequence;
+}
+
 function entryFirstSequence(entry: RolledUpDisplayEntry): number {
   return entry.type === "workRun" ? entry.firstSequence : entry.message.sequence;
 }
@@ -1453,6 +1466,7 @@ function isRollupEligible(entry: ChatDisplayEntry): entry is RolledUpDisplayEntr
 function makeTurnRollup(
   entries: RolledUpDisplayEntry[],
   outputOf?: ToolOutputResolver,
+  isLivePrefix?: boolean,
 ): Extract<ChatDisplayEntry, { type: "turnRollup" }> {
   const allItems: WorkActivityItem[] = [];
   for (const entry of entries) {
@@ -1474,7 +1488,9 @@ function makeTurnRollup(
     entries,
     summary: summarizeWorkItems(allItems, outputOf, key),
     lastMessageSequence: entryLastSequence(last),
+    lastWorkSequence: entryLastWorkSequence(last),
     lastMessageTimestamp: entryLastTimestamp(last),
+    ...(isLivePrefix ? { isLivePrefix: true } : {}),
   };
 }
 
@@ -1515,7 +1531,7 @@ function rollUpDisplayEntries(
       if (liveStartsNewGroup) {
         const workGroups = run.reduce((sum, item) => sum + entryWorkGroupCount(item), 0);
         if (workGroups >= ROLLUP_MIN_WORK_GROUPS) {
-          out.push(makeTurnRollup(run, options.outputOf));
+          out.push(makeTurnRollup(run, options.outputOf, true));
         } else {
           out.push(...run);
         }
@@ -1531,7 +1547,7 @@ function rollUpDisplayEntries(
           const prefix = run.slice(0, lastWorkIdx);
           const prefixWorkGroups = prefix.reduce((sum, item) => sum + entryWorkGroupCount(item), 0);
           if (prefixWorkGroups >= ROLLUP_MIN_WORK_GROUPS) {
-            out.push(makeTurnRollup(prefix, options.outputOf));
+            out.push(makeTurnRollup(prefix, options.outputOf, true));
             out.push(...run.slice(lastWorkIdx));
           } else {
             out.push(...run);
@@ -1913,6 +1929,7 @@ export function buildChatDisplayEntries(
           ? summarizeWorkItems(workParts.items, outputOf, key)
           : null,
         lastMessageSequence: workParts.lastAgentMessageSequence ?? workParts.lastWorkSequence,
+        lastWorkSequence: workParts.lastWorkSequence,
         lastMessageTimestamp: workParts.lastWorkTimestamp,
       });
 
@@ -1963,6 +1980,7 @@ export function buildChatDisplayEntries(
             ? summarizeWorkItems(workParts.items, outputOf, `${key}:work`)
             : null,
           lastMessageSequence: workParts.lastAgentMessageSequence ?? msg.sequence,
+          lastWorkSequence: workParts.lastWorkSequence,
         });
         i = j;
         continue;
@@ -2359,6 +2377,8 @@ interface ChatCache {
   // one, so a thread compacted several times shows a marker at each cut.
   compacted: Map<number, CompactionBoundary[]>;
   actionMessages: Map<number, Map<string, { chatId: number; sequence: number }>>;
+  activityTitles: Map<number, Map<string, string>>;
+  loadedHistoryChats: Set<number>;
   lastMessageTimestamp: Date | null;
 }
 
@@ -2520,6 +2540,8 @@ function ChatInterface({
     messages: new Map(),
     compacted: new Map(),
     actionMessages: new Map(),
+    activityTitles: new Map(),
+    loadedHistoryChats: new Set(),
     lastMessageTimestamp: null,
   });
   const provisionalRef = useRef<Map<number, ProvisionalChatState>>(new Map());
@@ -2742,6 +2764,17 @@ function ChatInterface({
       cacheRef.current.compacted.set(chatId, [
         ...boundaries.filter(({to}) => to !== page.compacted!.to), page.compacted,
       ].toSorted((a, b) => a.to - b.to));
+    }
+    cacheRef.current.loadedHistoryChats.add(chatId);
+    if (page.activityTitles) {
+      let titles = cacheRef.current.activityTitles.get(chatId);
+      if (!titles) {
+        titles = new Map();
+        cacheRef.current.activityTitles.set(chatId, titles);
+      }
+      for (const [key, title] of Object.entries(page.activityTitles)) {
+        titles.set(key, title);
+      }
     }
   };
 
@@ -3066,6 +3099,47 @@ function ChatInterface({
   const streamingReasoning = showThinkingTraces ? (currentProvisionalState?.reasoning ?? "") : "";
   const hasProvisionalToolCalls =
     isAgentActive && (currentProvisionalState?.toolCalls.length ?? 0) > 0;
+  const currentActivityTitles =
+    selectedChatId !== null ? cacheRef.current.activityTitles.get(selectedChatId) : undefined;
+  const currentHistoryLoaded =
+    selectedChatId !== null && cacheRef.current.loadedHistoryChats.has(selectedChatId);
+  const handleActivityTitlesReceived = useCallback(
+    (chatId: number, incoming: Record<string, string>) => {
+      if (!cacheRef.current.chats.has(chatId) && selectedChatIdRef.current !== chatId) return;
+      let titles = cacheRef.current.activityTitles.get(chatId);
+      if (!titles) {
+        titles = new Map();
+        cacheRef.current.activityTitles.set(chatId, titles);
+      }
+      let changed = false;
+      for (const [key, title] of Object.entries(incoming)) {
+        if (titles.get(key) !== title) {
+          titles.set(key, title);
+          changed = true;
+        }
+      }
+      if (changed) forceUpdate();
+    },
+    [forceUpdate],
+  );
+  const { markSpanVisible } = useActivityTitles({
+    overseer,
+    chatId: selectedChatId,
+    isAgentActive,
+    hasAuthoritativeMeta: currentChatMetadata !== null && currentChatMetadata !== undefined,
+    historyLoaded: currentHistoryLoaded,
+    titlesForChat: currentActivityTitles,
+    onTitlesReceived: handleActivityTitlesReceived,
+  });
+  const activityTitlePropsFor = (span: ChatActivitySpan, eligible: boolean) => {
+    const spanKey = activityTitleKey(span);
+    const modelTitle = currentActivityTitles?.get(spanKey);
+    return {
+      modelTitle,
+      seenKey: spanKey,
+      onSeen: eligible && !modelTitle ? () => markSpanVisible(span) : undefined,
+    };
+  };
   const displayEntries = useMemo(
     () =>
       // Hide agent checkpoints; surface them as turn-level discard actions. User-saved
@@ -3499,6 +3573,8 @@ function ChatInterface({
       cacheRef.current.chats.delete(chatId);
       cacheRef.current.messages.delete(chatId);
       cacheRef.current.compacted.delete(chatId);
+      cacheRef.current.activityTitles.delete(chatId);
+      cacheRef.current.loadedHistoryChats.delete(chatId);
       removeChatFromActionMessageIndex(chatId);
       provisionalRef.current.delete(chatId);
       answerKeysRef.current.delete(chatId);
@@ -6269,6 +6345,14 @@ function ChatInterface({
                               open={expandedToolCalls.has(entry.key)}
                               onToggle={() => toggleToolCallExpansion(entry.key)}
                               footer={footer}
+                              {...activityTitlePropsFor(
+                                {
+                                  kind: "rollup",
+                                  firstSequence: entry.firstSequence,
+                                  lastSequence: entry.lastWorkSequence,
+                                },
+                                !entry.isLivePrefix,
+                              )}
                             >
                               {entry.entries.map((inner) => {
                                 if (inner.type === "workRun") {
@@ -6297,6 +6381,14 @@ function ChatInterface({
                                           renderToolDetails={renderActivityToolDetails}
                                           renderObservationDetails={renderActivityObservationDetails}
                                           renderMarkdown={renderActivityMarkdown}
+                                          {...activityTitlePropsFor(
+                                            {
+                                              kind: "phase",
+                                              firstSequence: inner.firstSequence,
+                                              lastSequence: inner.lastWorkSequence,
+                                            },
+                                            inner.workSummary.workCount >= 2,
+                                          )}
                                         />
                                       )}
                                     </div>
@@ -6340,6 +6432,14 @@ function ChatInterface({
                                         renderToolDetails={renderActivityToolDetails}
                                         renderObservationDetails={renderActivityObservationDetails}
                                         renderMarkdown={renderActivityMarkdown}
+                                        {...activityTitlePropsFor(
+                                          {
+                                            kind: "phase",
+                                            firstSequence: innerMsg.sequence,
+                                            lastSequence: inner.lastWorkSequence ?? innerMsg.sequence,
+                                          },
+                                          inner.workSummary.workCount >= 2,
+                                        )}
                                       />
                                     ) : showThinkingTraces && inner.workItems?.map((item) =>
                                       item.kind === "thought" ? (
@@ -6431,6 +6531,14 @@ function ChatInterface({
                                 renderObservationDetails={renderActivityObservationDetails}
                                 renderMarkdown={renderActivityMarkdown}
                                 footer={footer}
+                                {...activityTitlePropsFor(
+                                  {
+                                    kind: "phase",
+                                    firstSequence: entry.firstSequence,
+                                    lastSequence: entry.lastWorkSequence,
+                                  },
+                                  !isMergedLiveWorkRun && effectiveSummary.workCount >= 2,
+                                )}
                               />
                             ) : (
                               <>
@@ -6706,6 +6814,17 @@ function ChatInterface({
                                 renderObservationDetails={renderActivityObservationDetails}
                                 renderMarkdown={renderActivityMarkdown}
                                 footer={workFooter}
+                                {...activityTitlePropsFor(
+                                  {
+                                    kind: "phase",
+                                    firstSequence: msg.sequence,
+                                    lastSequence: entry.lastWorkSequence ?? msg.sequence,
+                                  },
+                                  !entry.streaming &&
+                                    !mergedMessageLiveCalls &&
+                                    Number.isFinite(msg.sequence) &&
+                                    messageWorkSummary.workCount >= 2,
+                                )}
                               />
                             ) : showThinkingTraces && messageWorkItems.map((item) =>
                               item.kind === "thought" ? (

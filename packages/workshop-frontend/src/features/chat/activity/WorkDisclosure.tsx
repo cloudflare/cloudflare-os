@@ -31,6 +31,12 @@ export type WorkDisclosureProps = {
   footer?: ReactNode;
   /** Makes a nested disclosure slightly tighter visually. */
   compact?: boolean;
+  /** Identity key for visibility tracking; changing it re-arms `onSeen`. */
+  seenKey?: string;
+  /** Called once when the disclosure header enters the viewport. */
+  onSeen?: () => void;
+  /** Applies a subtle fade-in when a quick-model title replaces a deterministic fallback. */
+  titleAnimated?: boolean;
 };
 
 /**
@@ -54,10 +60,30 @@ export function WorkDisclosure({
   leadingIcon,
   footer,
   compact = false,
+  seenKey,
+  onSeen,
+  titleAnimated = false,
 }: WorkDisclosureProps) {
   const panelId = useId();
+  const headerRef = useRef<HTMLButtonElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const pinnedToBottomRef = useRef(true);
+  const onSeenRef = useRef(onSeen);
+  onSeenRef.current = onSeen;
+  const trackSeen = Boolean(onSeen);
+
+  useEffect(() => {
+    if (!trackSeen || typeof IntersectionObserver === "undefined") return;
+    const node = headerRef.current;
+    if (!node) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      observer.disconnect();
+      onSeenRef.current?.();
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [trackSeen, seenKey]);
 
   useEffect(() => {
     if (!live || open) return;
@@ -82,6 +108,7 @@ export function WorkDisclosure({
   return (
     <div className="group/work -ml-0.5 min-w-0">
       <button
+        ref={headerRef}
         type="button"
         onClick={onToggle}
         disabled={!hasExpandableBody && !livePreview}
@@ -95,7 +122,10 @@ export function WorkDisclosure({
           {leadingIcon ?? <span className={dotClass} />}
         </span>
         <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[13.5px] leading-5 tracking-[-0.2px]">
-          <span className={`min-w-0 truncate ${live ? "activity-shimmer font-medium" : ""}`}>
+          <span
+            key={titleAnimated ? label : undefined}
+            className={`min-w-0 truncate ${live ? "activity-shimmer font-medium" : titleAnimated ? "activity-title-fade" : ""}`}
+          >
             {label}
           </span>
           {after && (
