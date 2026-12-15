@@ -1611,8 +1611,15 @@ class OverseerImpl implements AgentHooks {
     let failed = false;
     try {
       if (this.storage.deleting.get()) {
-        await this.sweepPendingThumbnailR2Deletes();
-        await this.deliverUserUpdates();
+        // Run R2 cleanup and tombstone delivery independently so a transient R2 error never blocks
+        // workspace removal from reaching User DOs; deleteAll() stays gated on both draining.
+        let results = await Promise.allSettled([
+          this.sweepPendingThumbnailR2Deletes(),
+          this.deliverUserUpdates(),
+        ]);
+        for (let result of results) {
+          if (result.status === "rejected") throw result.reason;
+        }
         return;
       }
       do {
@@ -9657,6 +9664,8 @@ class OverseerImpl implements AgentHooks {
    */
   markThumbnailDirty(gadgetId: WorkpieceId, options: { codeChanged: boolean }): void {
     if (this.storage.deleting.get()) return;
+    // Do not recreate a thumbnail row when a late facet dispose or hook finishes after deletion.
+    if (!this.storage.gadgets.get(gadgetId)) return;
     let now = Date.now();
     let existing = this.storage.gadgetThumbnails.get(gadgetId);
     let wasStale = Boolean(
@@ -11865,6 +11874,9 @@ class OverseerImpl implements AgentHooks {
 
       failure = {message: errorMessage};
     } finally {
+      // Unconditionally release this turn's thumbnail holds even if deleteChat() tore down chat
+      // ownership while a callable-agent turn was winding down.
+      this.#releaseAgentThumbnailHolds(liveChat);
       if (owns()) {
         // If this turn billed the user's own Cloudflare account, refresh their cached balance now (in
         // the background) so the next turn's billing decision reflects the spend just incurred. Runs
@@ -11879,8 +11891,6 @@ class OverseerImpl implements AgentHooks {
         // step's message is by construction lost, so nothing in the log backs it. Never throws,
         // so it can't mask an error propagating out of the turn.
         await this.reconcilePendingGadgets(chatId);
-        // Always release this turn's thumbnail holds even if deleteChat() tore down live ownership.
-        this.#releaseAgentThumbnailHolds(liveChat);
         // A turn that finished normally ends by accepting its chat's branch when the chat is in
         // Auto and all of it may be, before the chat goes idle, so that no turn or message can
         // start meanwhile and waitForAgent() returns only once it is done.
@@ -20206,11 +20216,11 @@ function makeHookFiringCallback(impl: OverseerImpl, hookId: number): NativeRpcSt
     // uncaught, too).
     async apply(_target, _thisArg, args: unknown[]) {
       let record = requireLiveHook(impl, hookId);
-      let release = impl.enterWorkspaceThumbnailsHold();
+      let release = impl.enterWorkspaceThumbnailsHold?.();
       try {
         return await Reflect.apply(record.callback as any, undefined, args);
       } finally {
-        release();
+        release?.();
       }
     },
     get(_target, prop) {
@@ -20220,11 +20230,11 @@ function makeHookFiringCallback(impl: OverseerImpl, hookId: number): NativeRpcSt
       if (typeof prop === "symbol" || prop === "then") return undefined;
       return async (...args: unknown[]) => {
         let record = requireLiveHook(impl, hookId);
-        let release = impl.enterWorkspaceThumbnailsHold();
+        let release = impl.enterWorkspaceThumbnailsHold?.();
         try {
           return await Reflect.apply((record.callback as any)[prop], record.callback, args);
         } finally {
-          release();
+          release?.();
         }
       };
     },

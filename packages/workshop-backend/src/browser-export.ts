@@ -552,6 +552,7 @@ export async function captureGadgetThumbnailInBrowser(
   const isDisconnected = () => browserDisconnected || browser.connected === false;
 
   let context: BrowserContext | undefined;
+  let contextCreateStarted = false;
   let page: Page | undefined;
   let sessionCloser: RpcStub<any> | undefined;
   let moduleError = false;
@@ -561,6 +562,7 @@ export async function captureGadgetThumbnailInBrowser(
   try {
     outcome = await deadline.race((async (): Promise<GadgetThumbnailCaptureResult> => {
       if (sessionId) {
+        contextCreateStarted = true;
         context = await browser.createBrowserContext();
         page = await context.newPage();
       } else {
@@ -638,7 +640,9 @@ export async function captureGadgetThumbnailInBrowser(
     } else {
       gadget[Symbol.dispose]();
     }
-    let cleanupClean = true;
+    // If deadline fired while createBrowserContext() was in flight, Chromium may have created a
+    // context without disposeOnDetach; treat cleanup as unconfirmed so the pool retires the lane.
+    let cleanupClean = !(sessionId && contextCreateStarted && !context);
     try {
       if (context) {
         cleanupClean = await closeWithTimeout(() => context!.close(), THUMBNAIL_CLEANUP_TIMEOUT_MS);
