@@ -267,6 +267,9 @@ export async function lookup(
     collectRows((next) => api.get(path, next ? { ...params, cursor: next } : params), key);
   const locale = a.locale ?? r.locale;
   const editorial = () => add("draft", r.collection, r.id);
+  // EmDash accepts a slug here and returns no resolved entry ID.
+  if (action === "Entry.terms" && r.single)
+    throw new Error("Open the entry through a Collection binding to read term assignments.");
   if (
     r.kind === "Discussion" ||
     (r.kind === "Entry" && ["terms", "lockStatus", "revisions"].includes(method))
@@ -681,15 +684,18 @@ export async function lookup(
       );
       // A move may name a parent or sibling in another locale. Consult the
       // unfiltered inventory for group IDs, never for locale membership.
-      const moving = changes.some(
-        (change) => change.method === "updateTerm" && obj(change.args.patch).parentId !== undefined,
+      const moving = changes.some(({ method: operation, args }) =>
+        operation === "createTerm"
+          ? !!(obj(args.input).translationOf || obj(args.input).parentId)
+          : obj(args.patch).parentId !== undefined,
       );
       const inventory = moving ? await termInventory(api, str(r.id)) : undefined;
       const preview = changes.length
         ? previewTermUpdates(inventory ?? new Map(), changes)
         : undefined;
+      const created = preview?.created ?? [];
       const project = (x: Data) => {
-        add("term", r.id, x.id);
+        if (!created.some((row) => row.id === x.id)) add("term", r.id, x.id);
         return pick(x, termKeys);
       };
       const edit = (x: Data) => preview?.edit(x) ?? x;
@@ -699,11 +705,14 @@ export async function lookup(
         );
       if (method === "termTranslations") {
         project(inventory?.get(str(a.id)) ?? (await memberTerm(api, str(r.id), a.id)));
-        return result(
-          rows((await api.tool("taxonomy_term_translations", { id: a.id })).translations).map(
-            (term) => project(edit(term)),
-          ),
+        const group = preview?.groups.get(str(a.id));
+        const translations = rows(
+          (await api.tool("taxonomy_term_translations", { id: a.id })).translations,
         );
+        const pendingTranslations = created.filter(
+          (row) => group && group === preview?.groups.get(str(row.id)),
+        );
+        return result([...translations, ...pendingTranslations].map((term) => project(edit(term))));
       }
       // EmDash resolves locale aliases and older stored locale codes.
       const terms =
@@ -719,7 +728,7 @@ export async function lookup(
           ? (preview?.groups.get(str(options.parentId)) ?? options.parentId)
           : undefined;
       return result(
-        terms
+        [...terms, ...created.filter((t) => !options.locale || options.locale === t.locale)]
           .map(edit)
           .filter(
             (t) =>

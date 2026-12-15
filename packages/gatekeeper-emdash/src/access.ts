@@ -306,8 +306,8 @@ async function probe(
   }
 }
 
-/** Each RPC gets its own subrequest budget. Allow for up to 100 pages per
- * menu collection, plus credential lookups and the shared section scan. */
+/** Each account Durable Object request gets its own subrequest budget.
+ * Allow for 100 pages per menu collection and a shared section scan. */
 export async function checkObserverBatches(
   ids: readonly string[],
   check: (batch: string[]) => Promise<{ generation: string; allowed: boolean[] }>,

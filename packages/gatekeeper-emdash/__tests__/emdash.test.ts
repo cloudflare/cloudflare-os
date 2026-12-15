@@ -1019,12 +1019,16 @@ describe("MCP and REST adapters", () => {
     expect(tool).toHaveBeenCalledTimes(1);
     expect(send).not.toHaveBeenCalled();
   });
-  it("refuses a reused entry slug before disclosing associated terms", async () => {
+  it("requires a collection for term reads and checks the entry ID before reading", async () => {
     const { api, get } = setup();
-    get.mockResolvedValueOnce({ item: { ...story, id: "other" }, _rev: "3" });
     await expect(lookup(api, grant, article, "terms", { taxonomy: "topic" })).rejects.toThrow(
-      "different resource",
+      "Collection binding",
     );
+    expect(get).not.toHaveBeenCalled();
+    get.mockResolvedValueOnce({ item: { ...story, id: "other" }, _rev: "3" });
+    await expect(
+      lookup(api, grant, { ...article, single: false }, "terms", { taxonomy: "topic" }),
+    ).rejects.toThrow("different resource");
     expect(get).toHaveBeenCalledTimes(1);
   });
   it("confirms a large staged upload only after approval and releases the file", async () => {
@@ -1274,6 +1278,54 @@ describe("domain behavior and observer coverage", () => {
     expect(
       await taxonomy.read("listTerms", { options: { locale: "en", parentId: "old-en" } }),
     ).toMatchObject([{ id: "child-en" }]);
+  });
+  it("moves every variant when adding a translation under a different parent", async () => {
+    const { session, get, tool, queue, actions } = setup();
+    const ref: Ref = { kind: "Taxonomy", id: "topics" };
+    const editing = await session(ref, "editing");
+    const other = await session(ref, "reading");
+    const en = {
+      id: "child-en",
+      translationGroup: "child",
+      parentId: "old",
+      label: "News",
+      locale: "en",
+    };
+    const terms = [
+      en,
+      { id: "new-en", translationGroup: "new", label: "World", locale: "en" },
+      { id: "new-fr", translationGroup: "new", label: "Monde", locale: "fr" },
+    ];
+    get.mockImplementation(async (_, params) => ({
+      terms: terms.filter((term) => !params?.locale || term.locale === params.locale),
+    }));
+    tool.mockResolvedValue({ translations: [en] });
+    const id = await editing.write("createTerm", {
+      input: {
+        translationOf: en.id,
+        slug: "actu",
+        label: "Actu",
+        locale: "fr",
+        parentId: "new-fr",
+      },
+    });
+    const options = { locale: "en", parentId: "new-en" };
+    expect(await editing.read("listTerms", { options })).toMatchObject([
+      { id: en.id, parentId: "new" },
+    ]);
+    expect(await other.read("listTerms", { options })).toEqual([]);
+    expect(
+      await editing.read("listTerms", {
+        options: { locale: "fr", parentId: "new", search: "Actu" },
+      }),
+    ).toMatchObject([{ id, parentId: "new" }]);
+    expect(await editing.read("termTranslations", { id: en.id })).toMatchObject([
+      { id: en.id, parentId: "new" },
+      { id, parentId: "new" },
+    ]);
+    expect(JSON.stringify(queue.authorizeObservation.mock.calls)).not.toContain(id);
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    expect(await editing.read("listTerms", { options })).toEqual([]);
   });
   it("keeps provider locale aliases and pending term parents through previews", async () => {
     const { session, get, tool } = setup();
@@ -2309,6 +2361,7 @@ describe("domain behavior and observer coverage", () => {
   it("offers setTerms only through a collection and never infers sole ownership from visible translations", async () => {
     for (const ref of [article, grant.ref, { kind: "Collection", id: "posts" } as const]) {
       const allowed = ref.kind !== "Entry";
+      expect(sessionTypes(source, ref.kind).includes("terms(")).toBe(allowed);
       expect(sessionTypes(source, ref.kind).includes("setTerms(")).toBe(allowed);
       expect(allowedKinds({ ...grant, ref }).some((k) => k.tag === "emdash-entry-setterms")).toBe(
         allowed,

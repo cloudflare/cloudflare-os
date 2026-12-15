@@ -190,16 +190,27 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
   const moves = new Map<string, string | null>();
   const local = new Map<string, Data>();
   const groups = new Map([...terms].map(([id, term]) => [id, taxonomyGroup(term)]));
+  const created: Data[] = [];
   for (const change of changes) {
-    if (change.method === "createTerm") {
-      const { translationOf } = obj(change.args.input);
-      const group = translationOf ? groups.get(str(translationOf)) : change.key;
-      if (group) groups.set(change.key, group);
-      continue;
+    const creating = change.method === "createTerm";
+    const id = creating ? change.key : str(change.args.id);
+    const patch = obj(creating ? change.args.input : change.args.patch);
+    if (creating) {
+      const source = patch.translationOf ? str(patch.translationOf) : undefined;
+      const group = source ? groups.get(source) : id;
+      if (!group) continue;
+      groups.set(id, group);
+      // A new translation inherits its group's parent unless explicitly moved.
+      if (source && !moves.has(group)) {
+        const parent = terms.get(source)?.parentId;
+        moves.set(group, parent ? str(parent) : null);
+      }
+      if (patch.slug && patch.locale)
+        created.push({ id, ...pick(patch, "label slug locale description") });
+      if (!patch.parentId) continue;
+    } else {
+      local.set(id, { ...local.get(id), ...pick(patch, "label slug description") });
     }
-    const id = str(change.args.id);
-    const patch = obj(change.args.patch);
-    local.set(id, { ...local.get(id), ...pick(patch, "label slug description") });
     const group = groups.get(id);
     if (!group || patch.parentId === undefined) continue;
     const parent = patch.parentId === null ? null : groups.get(str(patch.parentId));
@@ -208,6 +219,7 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
   }
   return {
     groups,
+    created,
     edit(term: Data): Data {
       const id = str(term.id);
       const parentId = moves.get(groups.get(id) ?? taxonomyGroup(term));
@@ -269,16 +281,6 @@ function simulateList(
         (!options.userId || input.userId === options.userId)
       )
         items.unshift({ ...input, id: x.key });
-      if (
-        op === "Taxonomy.listTerms" &&
-        x.method === "createTerm" &&
-        input.slug &&
-        input.locale &&
-        !options.search &&
-        (!options.parentId || input.parentId === options.parentId) &&
-        (!options.locale || options.locale === input.locale)
-      )
-        items.push({ ...input, id: x.key });
     }
     if (
       (op === "Schema.listCollections" && x.ref.kind === "CollectionModel") ||

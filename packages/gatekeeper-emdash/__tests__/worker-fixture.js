@@ -353,7 +353,8 @@ export class Test extends DurableObject {
         { id: "reader", verifier: observer },
         { id: "viewer", verifier: await viewer.user.getVerifier() },
       ],
-      q.observations[0].subresources,
+      // Exercise more than one account batch over a single verifier call.
+      Array.from({ length: 33 }, () => q.observations[0].subresources).flat(),
     );
     if (result.allowedObserverIds.includes("viewer")) throw Error("observer without draft access");
     if (!result.allowedObserverIds.includes("reader")) throw new Error("verification failed");

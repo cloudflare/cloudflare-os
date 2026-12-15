@@ -38,7 +38,7 @@ await article.update(before.revision, { fields: { title: "An editor's guide" } }
 const preview = await article.compare();
 ```
 
-Open an entry through its collection to start an editorial thread, reattach anchors, move it to trash, cancel a scheduled publication, acquire or release an edit lock, change term assignments, edit shared reference links, or publish or schedule an entry with shared fields. Even on a single-language site, a direct Entry binding can only read term assignments. Use the name and locale returned by listMenus() when opening a menu. Direct Menu, Section and Widget Area grants are read-only. EmDash writes by name or slug, so use Layout to edit or delete these resources. Rebind direct section links after a rename.
+Open an entry through its collection to start an editorial thread, reattach anchors, move it to trash, cancel a scheduled publication, acquire or release an edit lock, read or change term assignments, edit shared reference links, or publish or schedule an entry with shared fields. EmDash can resolve term requests by slug and omits the resolved entry ID from its response. Use the name and locale returned by listMenus() when opening a menu. Direct Menu, Section and Widget Area grants are read-only. EmDash writes by name or slug, so use Layout to edit or delete these resources. Rebind direct section links after a rename.
 
 With schema access, references() follows the remaining pages up to EmDash’s 1,000-link limit per field. Replace only selections marked complete. Replacing bylines requires approval because EmDash can remove credits that have no translation in the entry’s locale.
 

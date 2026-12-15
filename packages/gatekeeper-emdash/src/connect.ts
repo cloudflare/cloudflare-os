@@ -16,7 +16,8 @@ import {
 } from "@gadgets/mcp-shared/html";
 import { readTextCapped } from "@gadgets/gatekeeper-kit/response-body";
 import { site, requestedScopes } from "./resources";
-import { endpoint, parseJson, obj } from "./wire";
+import { canRead } from "./access";
+import { EmDashApi, endpoint, parseJson, obj } from "./wire";
 
 export const baseUrl = (env: Env) =>
   stripTrailingSlashes(env.BASE_URL ?? "http://localhost:8787/gatekeeper/emdash");
@@ -92,6 +93,13 @@ export class EmDashAccount extends McpAccountBase<Env> {
     const id = this.requireServer().serverId;
     const actor = this.ctx.storage.kv.get<string>("actor:" + id);
     return actor ? "user:" + actor : "connection:" + id;
+  }
+  /** Probe with the local account so each site request can use the current
+   * credentials without a round trip to a second Worker. */
+  async checkObserverBatch(ids: string[]) {
+    const { endpoint: siteEndpoint, serverId } = this.requireServer();
+    const api = new EmDashApi(new URL(siteEndpoint).origin, this);
+    return { generation: serverId, allowed: await canRead(api, ids, serverId) };
   }
   async epoch(expectedIdentity?: string) {
     if (expectedIdentity && expectedIdentity !== this.#identity())

@@ -103,6 +103,13 @@ export interface EmDashCollectionEntry extends EmDashEntry {
   /** Releases this chat's lease. Reports a failed action if it has expired or belongs to another chat. */
   releaseLock(): Promise<void>;
 
+  /** Reads local terms and untranslated assignments. */
+  terms(taxonomy: string): Promise<{
+    terms: EmDashTermSummary[];
+    unresolved: { translationGroup: string; availableLocales: string[] }[];
+    expectedTermIds: string[];
+  }>;
+
   /** Replaces terms across the translation group. Pass expectedTermIds from terms() and retain the IDs to keep in termIds. */
   setTerms(taxonomy: string, termIds: string[], expectedTermIds: string[]): Promise<void>;
 }
@@ -171,13 +178,6 @@ export interface EmDashEntry {
 
   /** Reads up to 1,000 linked IDs per field. Following a cursor requires schema access. Replace only complete selections through the collection, as translations share them. */
   references(): Promise<Record<string, { ids: string[]; complete: boolean }>>;
-
-  /** Reads local terms and untranslated assignments. To edit them, open this entry through its collection, even on a single-language site. */
-  terms(taxonomy: string): Promise<{
-    terms: EmDashTermSummary[];
-    unresolved: { translationGroup: string; availableLocales: string[] }[];
-    expectedTermIds: string[];
-  }>;
 
   /** Reports who holds the edit lock, including a co-editing room. */
   lockStatus(): Promise<EmDashLock>;
@@ -909,7 +909,7 @@ export interface EmDashEditableTaxonomy extends EmDashTaxonomy {
   /** Deletes this taxonomy in every locale, all its terms and their assignments. */
   delete(): Promise<void>;
 
-  /** Creates a term in this taxonomy. */
+  /** Creates a term. Setting a parent when translating moves all variants under that parent. */
   createTerm(input: {
     label: string;
     slug?: string;
