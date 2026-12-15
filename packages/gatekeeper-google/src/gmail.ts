@@ -6157,7 +6157,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
   }
 
   async describeAccess(subresources: string[]): Promise<AccessDescription> {
-    if (!this.ctx.props.groupAddress) return { bindingAccess: { kind: "private" } };
+    if (!this.ctx.props.groupAddress) return {}; // Mailbox admission is ownerOnly, not a provider ACL.
     // Use the pinned group, not a new directory lookup or a list of its members.
     let state = new GmailGroupState(this.ctx.storage);
     let group = state.pinnedGroup;

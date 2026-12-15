@@ -41,9 +41,10 @@ it("looks up a file once, isolates a viewer 403 and does not infer download righ
     "drive/file/file1", "drive/content/file1", "drive/file/hidden", "legacy",
   ]);
   expect(fetch).toHaveBeenCalledTimes(2);
-  expect(description.bindingAccess).toEqual({ kind: "public" });
+  const everyone = { kind: "principals", principals: [{ kind: "everyone" }] };
+  expect(description.bindingAccess).toEqual(everyone);
   expect(description.subresources).toEqual([
-    { subresourceId: "drive/file/file1", access: { kind: "public" }, url: description.url },
+    { subresourceId: "drive/file/file1", access: everyone, url: description.url },
     { subresourceId: "drive/file/hidden", access: { kind: "unknown" }, url: "https://drive.google.com/file/d/hidden/view" },
   ]);
 });

@@ -4,13 +4,12 @@ import type { AccessDescription, ResourceAccess } from "@gadgets/workshop-shared
 // Index each audience once, rather than scanning every grant for every recipient. A missing
 // match is conclusive only if all grants are known and understood (no unexpanded groups).
 function matcher(access: ResourceAccess): (email: string, domain: string) => PreflightResult["status"] {
-  if (access.kind === "public") return () => "allowed";
-  if (access.kind === "private") return () => "denied";
   if (access.kind !== "principals") return () => "unknown";
   let emails = new Set<string>();
   let domains = new Set<string>();
   let unresolved = access.incomplete;
   for (let principal of access.principals) {
+    if (principal.kind === "everyone") return () => "allowed";
     if (principal.kind === "email") emails.add(principal.email.toLowerCase());
     else if (principal.kind === "domain") domains.add(principal.domain.toLowerCase());
     else unresolved = true;
