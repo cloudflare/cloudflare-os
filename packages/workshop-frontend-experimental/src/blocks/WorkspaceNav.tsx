@@ -57,6 +57,8 @@ export type WorkspaceNavProps = {
   empty?: { onNewWorkspace: () => void; href?: string; current?: boolean }
   /** Each workspace is its icon alone, on the collapsed sidebar's rail. */
   rail?: boolean
+  /** The pinned tiles are their icons alone (`PinnedWorkspaces`' `compact`). Not on the rail, which has none. */
+  compactPins?: boolean
   /** What scrolls fades out at either end while there is more that way (`.sidebar-fade`). */
   fades?: boolean
 }
@@ -93,8 +95,8 @@ const RowGroup = ({ rows, rail, children }: { rows: string; rail: boolean; child
  * place once it is left. A row's menu is opened by right-clicking it, or pressing and holding it on
  * a touch screen. On the rail, each workspace and app is its icon, the pinned ones first, in the
  * tiles' order, and then the workspaces the chats are in, a workspace with a card of its chats
- * beside it while it is pointed at. Give it a `key` that changes with `rail`: the highlights
- * measure the rows they started with.
+ * beside it while it is pointed at. Give it a `key` that changes with `rail` and with
+ * `compactPins`: the highlights measure the rows, and the corners, they started with.
  */
 export const WorkspaceNav = (props: WorkspaceNavProps) => (
   <PinDragScope>
@@ -117,6 +119,7 @@ const WorkspaceNavList = ({
   notice,
   empty,
   rail = false,
+  compactPins = false,
   fades = false,
 }: WorkspaceNavProps) => {
   const navRef = useRef<HTMLElement>(null)
@@ -179,9 +182,9 @@ const WorkspaceNavList = ({
     const from = element.closest('[data-pin-key], [data-chat-key], [data-workspace-id]')?.querySelector('[data-pin-icon]')
     const key = element.closest('[data-pin-drop] [data-pin-key]')?.getAttribute('data-pin-key')
     const tile = key ? pinned.find((pin) => tileKey(pin) === key) : undefined
-    if (tile?.kind === 'app') return actions?.onPinApp && { key: tileKey(tile), ghost: <AppPinIcon icon={tile.app.icon} />, pinned: true, from, app: tile.app }
+    if (tile?.kind === 'app') return actions?.onPinApp && { key: tileKey(tile), ghost: <AppPinIcon icon={tile.app.icon} medium={compactPins} />, pinned: true, from, app: tile.app }
     if (!actions?.onPinWorkspace) return undefined
-    if (tile) return { key: tileKey(tile), ghost: <WorkspaceIcon label={tile.workspace.workspaceLabel} {...tile.workspace.workspaceLook} large />, pinned: true, from }
+    if (tile) return { key: tileKey(tile), ghost: <WorkspaceIcon label={tile.workspace.workspaceLabel} {...tile.workspace.workspaceLook} large={!compactPins} />, pinned: true, from }
     const chatId = element.closest('[data-chat-key]')?.getAttribute('data-chat-key')
     const chat = chatId ? byId.get(chatId) : undefined
     const workspaceId = chat?.workspaceId ?? element.closest('[data-workspace-id]')?.getAttribute('data-workspace-id')
@@ -342,6 +345,7 @@ const WorkspaceNavList = ({
           selectedKey={selectedAppId ?? (selectedWorkspaceId === undefined ? undefined : workspacePinKey(selectedWorkspaceId))}
           menuOpenKey={menuOnTile}
           onSelect={(tile) => (tile.kind === 'workspace' ? onSelectWorkspace(tile.workspace.id) : onSelectApp?.(tile.app.id))}
+          compact={compactPins}
           onReorder={onReorderPinned}
           // The area does not open for what it has already.
           drag={drag?.alreadyPinned ? undefined : drag}

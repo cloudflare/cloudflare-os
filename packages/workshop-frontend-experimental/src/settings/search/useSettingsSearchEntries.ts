@@ -39,6 +39,7 @@ export const useSettingsSearchEntries = (
     quickModel,
     preferences.theme,
     preferences.motion,
+    preferences.compactPins,
     preferences.autoOpenOutputs,
     preferences.thinking,
     preferences.developerMode,

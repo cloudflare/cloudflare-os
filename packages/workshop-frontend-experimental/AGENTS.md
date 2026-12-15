@@ -1740,7 +1740,11 @@ The sidebar is flat: the pinned workspaces and apps, as tiles in an area of thei
 (`PinnedWorkspaces`: each its icon over its title, up to three to a line, four where it is 20rem wide (a container query), 2px between lines, with
 the list's hover and selection gliding and joining along a line, `useWorkspaceUnderlay`'s `x`;
 as many as are pinned, and once they are taller than half the list they scroll with it rather
-than staying over it, so that none is out of reach),
+than staying over it, so that none is out of reach; with Preferences' Compact pins on
+(`prefs/compactPins.ts`, kept on this device and read by `useCompactPins`; `compact`), each is its
+icon alone in a cell as big as a button of the rail, as many to a line as fit, named in a tooltip
+at once as an app's is on the rail, its icon as big as a workspace's is by default (`AppPinIcon`'s
+`medium`), which is also how big a tile picked up from there is drawn),
 then the viewer's recent chats
 across workspaces (`SidebarChatItem`: the workspace's icon, and beside it the workspace's name over
 the chat's title; no time, no latest message). A row marks its activity at the icon's corner: dots
@@ -1774,7 +1778,7 @@ marked `data-pin-icon`; give the next one the same. A row or card that is dragge
 group (`data-reorderable`, as the starred are) is left to that. A tile is dragged within the tiles
 to move it, or out of them to unpin it. A copy of the icon lifts off and floats to the pointer,
 jiggling as an app being moved on a phone does (`.jiggle`), then flies into its tile when let go
-of over the tiles (`usePinZone`), back to where it came from on Escape or elsewhere, or fades
+of over the tiles (`usePinZone`), ending as big as the tile draws it, which is smaller where they are compact, back to where it came from on Escape or elsewhere, or fades
 once unpinned. Meanwhile the area is tinted, its height springs to what it holds (from nothing
 while none is pinned, when it says Pin workspace or Pin gadget), and the tiles make way for the place
 it would take (`CardGridMotion`, which also moves them with Alt and an arrow key, and drags

@@ -8,12 +8,13 @@ import { usePreferenceSettings } from './usePreferenceSettings'
  * to forget all of it, as it is all kept in this browser.
  */
 export const PreferenceSettings = () => {
-  const { theme, motion, autoOpenOutputs, thinking, developerMode } = usePreferenceSettings()
+  const { theme, motion, compactPins, autoOpenOutputs, thinking, developerMode } = usePreferenceSettings()
   return (
     <>
       <SettingsGroup title="Appearance">
         <SettingDefinitionRow setting={theme} />
         <SettingDefinitionRow setting={motion} />
+        <SettingDefinitionRow setting={compactPins} />
       </SettingsGroup>
       <SettingsGroup title="Chat">
         <SettingDefinitionRow setting={thinking} />

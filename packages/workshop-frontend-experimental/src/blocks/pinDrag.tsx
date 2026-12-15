@@ -72,7 +72,14 @@ type PinDragState = { drag?: PinDrag; start: Start; zones: Set<PinZone> }
 const PinDragContext = createContext<PinDragState | undefined>(undefined)
 
 type Point = { x: number; y: number }
-type Ghost = { x: MotionValue<number>; y: MotionValue<number>; scale: MotionValue<number>; opacity: MotionValue<number> }
+type Ghost = {
+  x: MotionValue<number>
+  y: MotionValue<number>
+  scale: MotionValue<number>
+  opacity: MotionValue<number>
+  /** How wide the icon is drawn, before `scale`, while there is one. */
+  width: () => number | undefined
+}
 
 // As a card is picked up by a mouse (`CardGridMotion`): once it has moved this far.
 const DRAG_START = 4
@@ -101,15 +108,16 @@ const dragging = (ghost: Ghost, zones: Set<PinZone>, show: (drag: PinDrag | unde
   let stop: (() => void) | undefined
   let settle: (() => void) | undefined
 
-  /** Moves the icon from one point to another, both read again each frame as they may be moving, and its size between two. */
-  const fly = (from: () => Point, to: () => Point, sizes: [number, number], done?: () => void) => {
+  /** Moves the icon from one point to another, both read again each frame as they may be moving, and its size between two, the last read again too where it is what it lands on that says. */
+  const fly = (from: () => Point, to: () => Point, sizes: [number, number | (() => number)], done?: () => void) => {
     flight?.stop()
     const place = (progress: number) => {
       const a = from()
       const b = to()
       x.set(a.x + (b.x - a.x) * progress)
       y.set(a.y + (b.y - a.y) * progress)
-      scale.set(sizes[0] + (sizes[1] - sizes[0]) * progress)
+      const last = typeof sizes[1] === 'function' ? sizes[1]() : sizes[1]
+      scale.set(sizes[0] + (last - sizes[0]) * progress)
     }
     if (isMotionOff()) {
       place(1)
@@ -217,11 +225,19 @@ const dragging = (ghost: Ghost, zones: Set<PinZone>, show: (drag: PinDrag | unde
         return
       }
       // Into its tile, which may only be there from the next frame, or back where it was taken from.
+      const lands = result === 'pinned' || source.pinned
+      const onto = () => (lands ? into?.tileIcon(source.key) : icon?.isConnected ? icon : null)
       const target = () => {
-        const tile = result === 'pinned' || source.pinned ? into?.tileIcon(source.key) : icon?.isConnected ? icon : null
+        const tile = onto()
         return tile ? centreOf(tile) : from
       }
-      requestAnimationFrame(() => fly(() => from, target, [scale.get(), 1], finish))
+      // As big as its tile draws it, which is smaller where the tiles are compact.
+      const size = () => {
+        const tile = lands ? onto() : null
+        const drawn = ghost.width()
+        return tile && drawn ? tile.getBoundingClientRect().width / drawn : 1
+      }
+      requestAnimationFrame(() => fly(() => from, target, [scale.get(), size], finish))
     }
     const up = end(true)
     const cancel = end(false)
@@ -264,8 +280,9 @@ export const PinDragProvider = ({ children }: { children: ReactNode }) => {
   const y = useMotionValue(0)
   const scale = useMotionValue(1)
   const opacity = useMotionValue(1)
+  const iconRef = useRef<HTMLSpanElement>(null)
   // Made once: what it moves and shows stays the same from one render to the next.
-  const [drags] = useState(() => dragging({ x, y, scale, opacity }, zones, setDrag))
+  const [drags] = useState(() => dragging({ x, y, scale, opacity, width: () => iconRef.current?.offsetWidth }, zones, setDrag))
   useEffect(() => drags.dispose, [drags])
   const value = useMemo<PinDragState>(() => ({ drag, start: drags.start, zones }), [drag, drags, zones])
 
@@ -275,7 +292,7 @@ export const PinDragProvider = ({ children }: { children: ReactNode }) => {
       {drag && createPortal(
         <motion.div aria-hidden="true" className="pointer-events-none fixed top-0 left-0 z-50" style={{ x, y, opacity }}>
           <motion.div className="-translate-x-1/2 -translate-y-1/2" style={{ scale }}>
-            <span className={cn('flex transition-[filter] duration-300', drag.result ? 'drop-shadow-none' : 'jiggle drop-shadow-lg')}>{drag.ghost}</span>
+            <span ref={iconRef} className={cn('flex transition-[filter] duration-300', drag.result ? 'drop-shadow-none' : 'jiggle drop-shadow-lg')}>{drag.ghost}</span>
           </motion.div>
         </motion.div>,
         document.body,
