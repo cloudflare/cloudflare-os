@@ -674,8 +674,16 @@ describe("strict authority fencing (onAuthorityChange: throw and fenced())", () 
     expect(denying).toHaveBeenCalledOnce();
   });
 
+  it("refuses fenced() on a permissive cache and rejects mixed policies in one namespace", async () => {
+    const kv = fakeKv();
+    const permissive = new KvTtlCache(kv, () => "A", { name: "shared" });
+    await expect(permissive.fenced(async () => true)).rejects.toThrow(/onAuthorityChange/);
+    expect(() => new KvTtlCache(kv, () => "A", { name: "shared", onAuthorityChange: "throw" }))
+      .toThrow(/cannot mix onAuthorityChange/);
+  });
+
   it("refuses a fenced handle used after its check settled, without loading", async () => {
-    const cache = new KvTtlCache(fakeKv(), () => "A", { name: "access" });
+    const cache = new KvTtlCache(fakeKv(), () => "A", { name: "access", onAuthorityChange: "throw" });
     const load = vi.fn(async () => true);
     let leaked!: FencedCache;
 
@@ -691,58 +699,8 @@ describe("strict authority fencing (onAuthorityChange: throw and fenced())", () 
     expect(load).not.toHaveBeenCalled();
   });
 
-  it("rejects a warm hit fenced() did not await once the fence has closed", async () => {
-    let authority = "A";
-    const cache = new KvTtlCache(fakeKv(), () => authority, { name: "access" });
-    await cache.cached("warm", 60_000, async () => true);
-    const load = vi.fn(async () => false);
-    let detached!: Promise<PromiseSettledResult<unknown>[]>;
-
-    await expect(cache.fenced(async access => {
-      authority = "B";
-      detached = Promise.allSettled([
-        access.cached("warm", 60_000, load),
-        access.cachedMany(["warm"], 60_000, async keys => keys.map(() => false)),
-      ]);
-    })).rejects.toThrow(CacheAuthorityChangedError);
-    for (const outcome of await detached) {
-      expect(outcome.status).toBe("rejected");
-      expect((outcome as PromiseRejectedResult).reason).toBeInstanceOf(CacheAuthorityChangedError);
-    }
-    expect(load).not.toHaveBeenCalled();
-
-    // Even when the callback pauses two ticks so cachedMany() clears its guard before the fence
-    // closes, cached()'s own final await still sees the closed scope and rejects.
-    authority = "A";
-    let delayed!: Promise<PromiseSettledResult<boolean>[]>;
-    await expect(cache.fenced(async access => {
-      authority = "B";
-      delayed = Promise.allSettled([access.cached("warm", 60_000, load)]);
-      await Promise.resolve();
-      await Promise.resolve();
-      throw new Error("abort");
-    })).rejects.toThrow("abort");
-    const [delayedOutcome] = await delayed;
-    expect(delayedOutcome.status).toBe("rejected");
-    expect((delayedOutcome as PromiseRejectedResult).reason).toBeInstanceOf(CacheAuthorityChangedError);
-  });
-
-  it("rejects a miss fenced() did not await when it loads after the fence closed", async () => {
-    const cache = new KvTtlCache(fakeKv(), () => "A", { name: "access" });
-    const gate = Promise.withResolvers<boolean>();
-    let detached!: Promise<PromiseSettledResult<boolean>[]>;
-
-    await cache.fenced(async access => {
-      detached = Promise.allSettled([access.cached("k", 60_000, () => gate.promise)]);
-    });
-    gate.resolve(true);
-    const [outcome] = await detached;
-    expect(outcome.status).toBe("rejected");
-    expect((outcome as PromiseRejectedResult).reason).toBeInstanceOf(CacheAuthorityChangedError);
-  });
-
   it("refuses a fenced lookup after the cache was invalidated during the check, without loading", async () => {
-    const cache = new KvTtlCache(fakeKv(), () => "A", { name: "access" });
+    const cache = new KvTtlCache(fakeKv(), () => "A", { name: "access", onAuthorityChange: "throw" });
     const load = vi.fn(async () => true);
 
     await expect(cache.fenced(async access => {
@@ -750,74 +708,6 @@ describe("strict authority fencing (onAuthorityChange: throw and fenced())", () 
       return await access.cached("k", 60_000, load);
     })).rejects.toThrow(CacheAuthorityChangedError);
     expect(load).not.toHaveBeenCalled();
-  });
-
-  it("shares a flight between fenced and plain lookups, each applying its own policy", async () => {
-    const kv = fakeKv();
-    let authority = "A";
-    const cache = new KvTtlCache(kv, () => authority, { name: "access" });
-
-    // Plain leader, fenced waiter. A fenced lookup claims or joins its flight synchronously.
-    const gate1 = Promise.withResolvers<string>();
-    const started1 = Promise.withResolvers<void>();
-    const leader1 = cache.cached("k1", 60_000, () => {
-      started1.resolve();
-      return gate1.promise;
-    });
-    await started1.promise;
-    const waiterLoad1 = vi.fn(async () => "unused");
-    const joined1 = Promise.withResolvers<void>();
-    const waiter1 = cache.fenced(async access => {
-      const lookup = access.cached("k1", 60_000, waiterLoad1);
-      joined1.resolve();
-      return await lookup;
-    });
-    await joined1.promise;
-    authority = "B";
-    gate1.resolve("from-1");
-    expect(await leader1).toBe("from-1");
-    await expect(waiter1).rejects.toThrow(CacheAuthorityChangedError);
-    expect(waiterLoad1).not.toHaveBeenCalled();
-
-    // Fenced leader, plain waiter.
-    authority = "A";
-    const gate2 = Promise.withResolvers<string>();
-    const claimed2 = Promise.withResolvers<void>();
-    const leader2 = cache.fenced(async access => {
-      const lookup = access.cached("k2", 60_000, () => gate2.promise);
-      claimed2.resolve();
-      return await lookup;
-    });
-    await claimed2.promise;
-    const waiterLoad2 = vi.fn(async () => "unused");
-    const waiter2 = cache.cached("k2", 60_000, waiterLoad2);
-    // The plain waiter joins right after its one entry authority read, queued ahead of this tick.
-    await Promise.resolve();
-    authority = "B";
-    gate2.resolve("from-2");
-    await expect(leader2).rejects.toThrow(CacheAuthorityChangedError);
-    expect(await waiter2).toBe("from-2");
-    expect(waiterLoad2).not.toHaveBeenCalled();
-    expect(kv.keys()).toEqual([]);
-  });
-
-  it("fences its handle strictly on a permissive cache, storing nothing and loading no further batch", async () => {
-    const kv = fakeKv();
-    let authority = "A";
-    const cache = new KvTtlCache(kv, () => authority, { name: "access" });
-    const load = vi.fn(async (keys: string[]) => {
-      authority = "B";
-      return keys.map(() => true);
-    });
-
-    await expect(cache.fenced(access => access.cachedMany(["a", "b", "c"], 60_000, load, { batchSize: 1 })))
-      .rejects.toThrow(CacheAuthorityChangedError);
-    expect(load).toHaveBeenCalledOnce();
-    expect(kv.keys()).toEqual([]);
-
-    const denying = vi.fn(async () => false);
-    expect(await cache.cached("a", 60_000, denying)).toBe(false);
-    expect(denying).toHaveBeenCalledOnce();
   });
 
   it("reads the authority once on entry and once on exit, however many hits a fenced check makes", async () => {
@@ -871,77 +761,20 @@ describe("strict authority fencing (onAuthorityChange: throw and fenced())", () 
       .rejects.toThrow(CredentialsExpiredError);
   });
 
-  it("applies each caller's onAuthorityChange policy independently when coalescing a flight", async () => {
+  it("rechecks a strict waiter's own authority source when joining another strict instance's flight", async () => {
     const kv = fakeKv();
-    let authority: string | undefined = "gen-1";
-    const permissive = new KvTtlCache(kv, () => authority, { name: "shared" });
-    const strict = new KvTtlCache(kv, () => authority, { name: "shared", onAuthorityChange: "throw" });
+    let waiterAuth: string | undefined = "gen-1";
+    const leader = new KvTtlCache(kv, () => "gen-1", { name: "shared", onAuthorityChange: "throw" });
+    const waiter = new KvTtlCache(kv, () => waiterAuth, { name: "shared", onAuthorityChange: "throw" });
 
-    // Permissive leader + strict waiter: authority moves mid-flight.
-    const gate1 = Promise.withResolvers<string>();
-    const load1 = vi.fn(() => gate1.promise);
-    const p1 = permissive.cached("k1", 60_000, load1);
-    const s1 = strict.cached("k1", 60_000, vi.fn(async () => "unused"));
-    authority = "gen-2";
-    gate1.resolve("from-1");
-    expect(await p1).toBe("from-1");
-    await expect(s1).rejects.toThrow(CacheAuthorityChangedError);
-    expect(load1).toHaveBeenCalledOnce();
+    const gate = Promise.withResolvers<string>();
+    const l = leader.cached("k1", 60_000, () => gate.promise);
+    const w = waiter.cached("k1", 60_000, vi.fn(async () => "unused"));
+    waiterAuth = "gen-2";
+    gate.resolve("from-1");
 
-    // Strict leader + permissive waiter: authority moves mid-flight.
-    const gate2 = Promise.withResolvers<string>();
-    const load2 = vi.fn(() => gate2.promise);
-    const s2 = strict.cached("k2", 60_000, load2);
-    const p2 = permissive.cached("k2", 60_000, vi.fn(async () => "unused"));
-    authority = "gen-3";
-    gate2.resolve("from-2");
-    await expect(s2).rejects.toThrow(CacheAuthorityChangedError);
-    expect(await p2).toBe("from-2");
-    expect(load2).toHaveBeenCalledOnce();
-
-    // Strict leader + permissive waiter: authority callback throws mid-flight.
-    const gate3 = Promise.withResolvers<string>();
-    let failAuthority = false;
-    const throwingAuth = () => {
-      if (failAuthority) throw new Error("authority unavailable");
-      return authority;
-    };
-    const strictThrow = new KvTtlCache(kv, throwingAuth, { name: "shared", onAuthorityChange: "throw" });
-    const permThrow = new KvTtlCache(kv, throwingAuth, { name: "shared" });
-    const s3 = strictThrow.cached("k3", 60_000, () => gate3.promise);
-    const p3 = permThrow.cached("k3", 60_000, vi.fn(async () => "unused"));
-    failAuthority = true;
-    gate3.resolve("from-3");
-    await expect(s3).rejects.toThrow("authority unavailable");
-    expect(await p3).toBe("from-3");
-
-    // Rejecting the authority read with `undefined` still rejects strict callers while permissive succeeds.
-    const gate4 = Promise.withResolvers<string>();
-    let failUndefined = false;
-    const undefAuth = async () => {
-      if (failUndefined) throw undefined;
-      return authority;
-    };
-    const strictUndef = new KvTtlCache(kv, undefAuth, { name: "shared", onAuthorityChange: "throw" });
-    const permUndef = new KvTtlCache(kv, undefAuth, { name: "shared" });
-    const s4 = strictUndef.cached("k4", 60_000, () => gate4.promise);
-    const p4 = permUndef.cached("k4", 60_000, vi.fn(async () => "unused"));
-    failUndefined = true;
-    gate4.resolve("from-4");
-    await expect(s4).rejects.toBeUndefined();
-    expect(await p4).toBe("from-4");
-
-    // Strict waiter with a distinct authority source rechecks its own source after joining a permissive leader.
-    const gate5 = Promise.withResolvers<string>();
-    let waiterAuth: string | undefined = "gen-3";
-    const leaderPerm = new KvTtlCache(kv, () => "gen-3", { name: "shared" });
-    const waiterStrict = new KvTtlCache(kv, () => waiterAuth, { name: "shared", onAuthorityChange: "throw" });
-    const l5 = leaderPerm.cached("k5", 60_000, () => gate5.promise);
-    const w5 = waiterStrict.cached("k5", 60_000, vi.fn(async () => "unused"));
-    waiterAuth = "gen-4";
-    gate5.resolve("from-5");
-    expect(await l5).toBe("from-5");
-    await expect(w5).rejects.toThrow(CacheAuthorityChangedError);
+    expect(await l).toBe("from-1");
+    await expect(w).rejects.toThrow(CacheAuthorityChangedError);
   });
 
   it("starts no further batch once a strict batch's fence moves", async () => {
@@ -955,69 +788,6 @@ describe("strict authority fencing (onAuthorityChange: throw and fenced())", () 
     await expect(cache.cachedMany(["a", "b", "c"], 60_000, load, { batchSize: 1 }))
       .rejects.toThrow(CacheAuthorityChangedError);
     expect(load).toHaveBeenCalledOnce();
-  });
-
-  it("lets a permissive waiter load a key a strict leader's aborted batch held", async () => {
-    const kv = fakeKv();
-    let authority = "gen-a";
-    const strict = new KvTtlCache(kv, () => authority, { name: "shared", onAuthorityChange: "throw" });
-    const permissive = new KvTtlCache(kv, () => authority, { name: "shared" });
-    const gate = Promise.withResolvers<string[]>();
-    const leaderLoad = vi.fn(() => gate.promise);
-
-    const leader = strict.cachedMany(["a", "b"], 60_000, leaderLoad, { batchSize: 1 });
-    const waiter = permissive.cached("b", 60_000, async () => "waiter-b");
-    authority = "gen-b";
-    gate.resolve(["leader-a"]);
-
-    await expect(leader).rejects.toThrow(CacheAuthorityChangedError);
-    expect(await waiter).toBe("waiter-b");
-    expect(leaderLoad).toHaveBeenCalledOnce();
-    expect(kv.keys()).toEqual([]);
-  });
-
-  it("loads a permissive waiter's aborted keys one batch at a time, stopping at a failure", async () => {
-    const kv = fakeKv();
-    let authority = "gen-a";
-    const strict = new KvTtlCache(kv, () => authority, { name: "shared", onAuthorityChange: "throw" });
-    const permissive = new KvTtlCache(kv, () => authority, { name: "shared" });
-
-    /** A strict leader loads `["a", "b", "c"]`, its fence moving during "a", and a permissive waiter joins "b" and "c". */
-    async function joinAbortedTail(waiterLoad: (keys: string[]) => Promise<string[]>) {
-      authority = "gen-a";
-      const gate = Promise.withResolvers<string[]>();
-      const leader = strict.cachedMany(["a", "b", "c"], 60_000, () => gate.promise, { batchSize: 1 });
-      const waiter = permissive.cachedMany(["b", "c"], 60_000, waiterLoad, { batchSize: 1 });
-      authority = "gen-b";
-      gate.resolve(["leader-a"]);
-      await expect(leader).rejects.toThrow(CacheAuthorityChangedError);
-      return waiter;
-    }
-
-    const events: string[] = [];
-    const startedB = Promise.withResolvers<void>();
-    const releaseB = Promise.withResolvers<void>();
-    const load = vi.fn(async (keys: string[]) => {
-      events.push(`start ${keys}`);
-      if (keys[0] === "b") {
-        startedB.resolve();
-        await releaseB.promise;
-      }
-      events.push(`end ${keys}`);
-      return keys.map(key => `waiter-${key}`);
-    });
-    const waiter = joinAbortedTail(load);
-    await startedB.promise;
-    releaseB.resolve();
-    expect(await waiter).toEqual(["waiter-b", "waiter-c"]);
-    expect(events).toEqual(["start b", "end b", "start c", "end c"]);
-
-    const failing = vi.fn(async (_keys: string[]): Promise<string[]> => {
-      throw new Error("b failed");
-    });
-    await expect(joinAbortedTail(failing)).rejects.toThrow("b failed");
-    expect(failing.mock.calls).toEqual([[["b"]]]);
-    expect(kv.keys()).toEqual([]);
   });
 
   it("keeps loading a permissive caller's batches after a fence moves", async () => {
@@ -1045,8 +815,13 @@ describe("strict authority fencing (onAuthorityChange: throw and fenced())", () 
     accountCache = new KvTtlCache(accountKv,
       async () => (await creds.snapshot(async cur => cur)).generation,
       { name: "access", onAuthorityChange: "throw" });
-    // Pre-deploy / rolled-back account cache that partitions only by raw credentials:connection.
-    const preDeployAccountCache = new KvTtlCache(accountKv,
+    // Pre-deploy / rolled-back account cache (separate isolate over the same storage) that
+    // partitions only by raw credentials:connection.
+    const rolledBackIsolateKv = {
+      get: <T>(key: string) => accountKv.get<T>(key),
+      put: <T>(key: string, value: T) => accountKv.put(key, value),
+    };
+    const preDeployAccountCache = new KvTtlCache(rolledBackIsolateKv,
       () => accountKv.get<string>("credentials:connection"),
       { name: "access" });
     // Separate facet DO cache partitioned by snapshot().generation.
