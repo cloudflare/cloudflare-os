@@ -45,6 +45,11 @@ export function preflightMatcher(description: AccessDescription, requested: read
       }
     }
     if (!denied) return { status: unknown ? "unknown" : "allowed" };
-    return urls.size ? { status: "denied", resources: Array.from(urls, url => ({url})) } : { status: "denied" };
+    if (!urls.size) return { status: "denied" };
+
+    return {
+      status: "denied",
+      resources: Array.from(urls, url => ({ url })),
+    };
   };
 }
