@@ -5,7 +5,7 @@ import type {
 import { RpcTarget } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
 import { type Grant, parseGrant, resources } from "./resources";
-import { entry, modelPath, asset, collectionPath } from "./access";
+import { entry, modelPath, taxonomyGroup, asset, collectionPath } from "./access";
 import { lookup, record, transfer } from "./reads";
 import { type Source, ProviderError, plugins, str, rows, segment, obj, type Data } from "./wire";
 import type { PickerApi } from "./configurator/picker-types";
@@ -65,7 +65,7 @@ export async function pinGrant(api: Source, parsed: ReturnType<typeof parseGrant
         await api.get(paths[kind] + "/" + segment(ref.id), { locale: ref.locale }),
       );
       if (ref.locale && item.locale !== ref.locale) throw new Error("Select an existing locale.");
-      ref.pin = str(item.id);
+      ref.pin = kind === "Taxonomy" ? taxonomyGroup(item) : str(item.id);
       break;
     }
     case "PluginTools":

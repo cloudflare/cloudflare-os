@@ -92,12 +92,16 @@ export function localRead(r: Ref, method: string, change: Change): Result {
         ),
       };
   }
-  if (r.kind === "MediaFolder" && method === "list") return { needs, value: [] };
+  if (r.kind === "MediaFolder" && method === "list") return { needs: [["folders"]], value: [] };
   if (method === "read") {
     if (r.kind === "Asset") {
-      return { needs, value: provisionalAsset(change, r.folder) };
+      // A provisional file contains only caller-supplied metadata. There is
+      // no provider asset to probe until the upload has been applied.
+      const parent: Need = r.folder && !temporary(r.folder) ? ["folder", r.folder] : ["library"];
+      return { needs: [parent], value: provisionalAsset(change, r.folder) };
     }
-    if (r.kind === "MediaFolder") return { needs, value: { id: change.key, name: a.name } };
+    if (r.kind === "MediaFolder")
+      return { needs: [["folders"]], value: { id: change.key, name: a.name } };
     if (a.input)
       return { needs, value: { ...obj(a.input), id: change.key, items: [], widgets: [] } };
   }

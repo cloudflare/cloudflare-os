@@ -306,7 +306,12 @@ export class Actions {
       throw new Error("Choose a granted plugin tool.");
     if (r.kind === "Schema" && method === "deleteCollection") {
       const slug = str(input.slug);
-      const inventory = await collectionDeletion(this.api, slug);
+      const reader = this.api.forAction(epoch, () => {
+        throw new Error("The deletion preview may only read EmDash.");
+      });
+      const inventory = await collectionDeletion(reader, slug);
+      if ((await reader.epoch()) !== epoch)
+        throw new Error("EmDash reconnected. Review the deletion again.");
       // The approval is visible to build collaborators. Both APIs use site-wide
       // schema access, which remains checkable after the collection is gone.
       await authorize(view.queue, {
@@ -368,6 +373,8 @@ export class Actions {
       change.file = await this.#files.capture(bytes);
     }
     try {
+      if ((await this.api.epoch()) !== epoch)
+        throw new ActionApplyError("EmDash reconnected. Review this change again.");
       await view.handle.submit(definitionName(r.kind, method, auto), change, {
         fence: { generation: epoch },
       });

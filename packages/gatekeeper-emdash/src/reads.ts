@@ -326,7 +326,20 @@ export async function lookup(
       const items = rows(main.items);
       for (const item of items) remaining.delete(str(item.id));
       if (!remaining.size) return page(main, project);
-      const extra = await api.get(path, { ...params, status: undefined, cursor: resume?.scan });
+      // These are full content records, so a supplemental page can hit the
+      // response limit independently of the filtered results. In that case
+      // end only the optional preview scan and keep the provider's cursor.
+      let extra: Data;
+      try {
+        extra = await api.get(path, {
+          ...params,
+          status: undefined,
+          cursor: resume?.scan,
+          limit: 8,
+        });
+      } catch {
+        return page(main, project);
+      }
       const entering = rows(extra.items).filter(
         (item) => remaining.delete(str(item.id)) && item.status !== options.status,
       );

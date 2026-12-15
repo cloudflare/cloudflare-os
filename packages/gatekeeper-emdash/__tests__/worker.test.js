@@ -251,7 +251,13 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       },
       taxonomies: { taxonomies: [] },
       "taxonomies/one": {
-        taxonomy: { ...resource, hierarchical: false, collections: [] },
+        taxonomy: {
+          ...resource,
+          id: crypto.randomUUID(),
+          translationGroup: "group-one",
+          hierarchical: false,
+          collections: [],
+        },
       },
       menus: empty,
       "menus/one": { ...resource, items: [] },

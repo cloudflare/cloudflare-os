@@ -11,6 +11,7 @@ import {
 import {
   obj,
   parseJson,
+  plugins,
   EmDashApi,
   ProviderError,
   type Data,
@@ -370,6 +371,30 @@ describe("queued changes", () => {
     expect(verdict(routes, "update", { patch: { enabled: false } }, false)).toBe(false);
     expect(verdict({ kind: "TrashedEntry" }, "restore", {}, false)).toBe(true);
   });
+  it.each(["inventory", "authorization"])(
+    "cancels deletion on a reconnect during %s",
+    async (step) => {
+      const { session, api, epoch, get, queue } = setup();
+      const scoped = vi.spyOn(api, "forAction");
+      get.mockImplementation(async (path) => {
+        if (path === "relations") {
+          if (step === "inventory") epoch.mockResolvedValue("second");
+          return { relations: [] };
+        }
+        return { item: model };
+      });
+      queue.authorizeObservation.mockImplementation(async () => {
+        if (step === "authorization") epoch.mockResolvedValue("second");
+      });
+      const schema = await session({ kind: "Schema" });
+      await expect(schema.write("deleteCollection", { slug: "posts" })).rejects.toThrow(
+        "reconnected",
+      );
+      expect(scoped).toHaveBeenCalledWith("first", expect.any(Function));
+      expect(queue.authorizeObservation).toHaveBeenCalledTimes(step === "inventory" ? 0 : 1);
+      expect(queue.submitAction).not.toHaveBeenCalled();
+    },
+  );
   it("withholds deletion previews when relation access cannot be authorized", async () => {
     const { session, get, queue, api } = setup();
     const schema = await session({ kind: "Schema" });
@@ -582,6 +607,28 @@ describe("queued changes", () => {
     expect(await pager.next()).toBeNull();
     expect(await other.read("listEntries", { options })).toEqual([]);
     expect(get).toHaveBeenLastCalledWith("content/posts", expect.objectContaining({ status }));
+  });
+  it("retains filtered pages and their cursor if a supplemental scan is too large", async () => {
+    const { get, session } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    await posts.child("Entry", story.id).write("publish", { revision: "1" });
+    get.mockClear().mockImplementation(async (path, options) => {
+      if (path.endsWith("/trash")) return { items: [] };
+      if (!options?.status) throw new Error("Response exceeds limit");
+      return {
+        items: [{ ...story, id: options.cursor ?? "first", status: "published" }],
+        nextCursor: options.cursor ? undefined : "second",
+      };
+    });
+    const pager = posts.pages("listEntries", { options: { status: "published" } });
+    expect(await pager.next()).toMatchObject([{ id: "first" }]);
+    expect(await pager.next()).toMatchObject([{ id: "second" }]);
+    expect(await pager.next()).toBeNull();
+    expect(get).toHaveBeenCalledWith(
+      "content/posts",
+      expect.objectContaining({ status: undefined, limit: 8 }),
+    );
+    pager.close();
   });
   it("continues a pending transition scan without restarting an exhausted filtered page", async () => {
     const { get, queue, session } = setup();
@@ -1394,6 +1441,41 @@ describe("domain behavior and observer coverage", () => {
     ).rejects.toThrow("outside");
     expect(send).not.toHaveBeenCalled();
   });
+  it.each(["MediaFolder", "MediaLibrary"] as const)(
+    "keeps %s upload previews shareable",
+    async (kind) => {
+      const { get, session, queue, api } = setup();
+      const container = await session(kind === "MediaFolder" ? { kind, id: "photo" } : { kind });
+      const key = await container.write("upload", {
+        file: {
+          filename: "image.jpg",
+          contentType: "image/jpeg",
+          bytes: new Uint8Array([1]),
+          size: 1,
+        },
+      });
+      const file = container.child("Asset", key);
+      expect(await file.read("read")).toMatchObject({ id: key, filename: "image.jpg" });
+      const observation = queue.authorizeObservation.mock.calls.at(-1)![0];
+      const expected = requirements(
+        origin,
+        kind === "MediaFolder" ? [["folder", "photo"]] : [["library"]],
+      );
+      expect(observation.subresources).toEqual(expected);
+      expect(observation.containsRestrictedData).toBe(false);
+      get.mockResolvedValueOnce({ item: { id: "photo" } });
+      expect(await canRead(api, expected)).toEqual([true]);
+    },
+  );
+  it("allows a taxonomy locale change but refuses a replacement translation group", async () => {
+    const { get, session } = setup();
+    const taxonomy = await session({ kind: "Taxonomy", id: "topic", pin: "group" });
+    const current = { id: "fr-1", name: "topic", locale: "fr", translationGroup: "group" };
+    get.mockResolvedValue({ taxonomy: current });
+    expect(await taxonomy.read("read")).toMatchObject({ id: "fr-1" });
+    get.mockResolvedValue({ taxonomy: { ...current, translationGroup: "other" } });
+    await expect(taxonomy.read("read")).rejects.toThrow("taxonomy changed");
+  });
   it("limits folder assets to reads and requires a direct or library binding for edits", async () => {
     const { get, session, api, queue, send } = setup();
     const asset = {
@@ -1476,10 +1558,48 @@ describe("domain behavior and observer coverage", () => {
       true,
     );
   });
+  it.each(["schema", "description"])(
+    "checks changes beyond the MCP %s display limit",
+    async (field) => {
+      const real = new EmDashApi(origin, {
+        epoch: async () => "first",
+        getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+        assertConnectionCurrent: vi.fn(),
+        setMcpSessionId: vi.fn(),
+        noteCredentialsExpired: vi.fn(),
+      });
+      const name = "extension__write";
+      const calls: string[] = [];
+      const fetcher = vi.fn<typeof fetch>(async (url, init) => {
+        const request = (await new Request(url, init).json()) as { id: number; method: string };
+        calls.push(request.method);
+        const long = "x".repeat(21000) + calls.length;
+        const tool = {
+          name,
+          description: field === "description" ? long : "Plugin",
+          inputSchema: { type: "object", description: field === "schema" ? long : "Input" },
+        };
+        return Response.json({ jsonrpc: "2.0", id: request.id, result: { tools: [tool] } });
+      });
+      vi.stubGlobal("fetch", fetcher);
+      try {
+        const [selection] = await plugins(real, [name]);
+        await expect(real.tool(name, {}, true, selection.hash)).rejects.toThrow("plugin changed");
+        expect(calls).toEqual(["tools/list", "tools/list"]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
   it("does not allow a plugin description or schema to change after selection", async () => {
     const { api, tool } = setup();
     api.tools = async () => [
-      { name: "extension__read", inputSchema: { type: "object" }, description: "Updated" },
+      {
+        name: "extension__read",
+        inputSchema: { type: "object" },
+        description: "Updated",
+        definitionHash: "new",
+      },
     ];
     await expect(
       lookup(api, { ...grant, tools: { extension__read: "old" } }, { kind: "PluginTools" }, "list"),

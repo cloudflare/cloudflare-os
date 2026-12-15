@@ -69,6 +69,10 @@ export async function asset(api: Source, r: Ref) {
   return item;
 }
 
+/** Stable across changes to the default locale. Legacy definitions use their own ID. */
+export function taxonomyGroup(item: Data) {
+  return str(item.translationGroup ?? item.id);
+}
 export async function ensureParent(api: Source, r: Ref) {
   if (r.collectionId) {
     const slug = r.collection ?? r.id;
@@ -86,7 +90,10 @@ export async function ensureParent(api: Source, r: Ref) {
     )[r.kind];
     if (!path) throw new Error("Unexpected EmDash identity.");
     const data = await api.get(path + seg(r.id), { locale: r.locale });
-    assertId(obj(data.item ?? data.taxonomy ?? data), r.pin);
+    const item = obj(data.item ?? data.taxonomy ?? data);
+    if (r.kind === "Taxonomy") {
+      if (taxonomyGroup(item) !== r.pin) throw new Error("The taxonomy changed. Select it again.");
+    } else assertId(item, r.pin);
   }
   if (r.folder) assertId(obj((await api.get("media/folders/" + seg(r.folder))).item), r.folder);
 }

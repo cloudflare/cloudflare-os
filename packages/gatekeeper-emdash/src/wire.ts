@@ -1,4 +1,8 @@
-import { McpCallNotDispatchedError, type McpTool } from "@gadgets/mcp-shared/client";
+import {
+  McpCallNotDispatchedError,
+  type McpClient,
+  type McpTool,
+} from "@gadgets/mcp-shared/client";
 import { withClient, type ConnectionAccount } from "@gadgets/mcp-shared/connection";
 import { guardedFetch, readTextCapped, isAllowedUrl } from "@gadgets/mcp-shared/fetch";
 
@@ -63,8 +67,28 @@ export class ProviderError extends Error {
     );
   }
 }
-export function fingerprint(tool: McpTool) {
-  return digest([tool.name, tool.inputSchema ?? {}, tool.description ?? ""]);
+type SiteTool = McpTool & { definitionHash?: string };
+
+// The shared client passes the complete wire tool to the filter before it
+// caps the description and input schema. Keep only its digest and the
+// bounded projection. Use the identical path for selection and dispatch.
+async function catalogTools(client: McpClient, selected?: string): Promise<SiteTool[]> {
+  const hashes = new Map<string, Promise<string>>();
+  const catalog = await client.listTools(selected ? 1 : 512, (tool) => {
+    if (selected && tool.name !== selected) return false;
+    if (tool.name.includes("__")) {
+      if (hashes.has(tool.name)) throw new Error("Ambiguous EmDash plugin tool.");
+      hashes.set(tool.name, digest([tool]));
+    }
+    return true;
+  });
+  if (catalog.truncated) throw new Error("This EmDash tool catalog exceeds the supported size.");
+  return Promise.all(
+    catalog.tools.map(async (tool) => ({
+      ...tool,
+      definitionHash: await hashes.get(tool.name),
+    })),
+  );
 }
 export async function digest(parts: unknown[]) {
   const bytes = new TextEncoder().encode(JSON.stringify(parts));
@@ -85,7 +109,7 @@ export interface Source {
   ): Promise<Data>;
   binary(path: string): Promise<Response>;
   uploadTarget(target: Data, bytes: Uint8Array): Promise<void>;
-  tools(): Promise<McpTool[]>;
+  tools(): Promise<SiteTool[]>;
   tool(name: string, args: Data, write?: boolean, hash?: string): Promise<Data>;
 }
 
@@ -271,7 +295,7 @@ export class EmDashApi implements Source {
     if (Array.isArray(payload.data)) return { items: payload.data };
     return obj(payload.data ?? {});
   }
-  #catalog?: { epoch: string; expires: number; value: Promise<McpTool[]> };
+  #catalog?: { epoch: string; expires: number; value: Promise<SiteTool[]> };
   async tools() {
     const epoch = await this.epoch();
     if (!this.#catalog || this.#catalog.epoch !== epoch || this.#catalog.expires <= Date.now()) {
@@ -280,11 +304,7 @@ export class EmDashApi implements Source {
     return this.#catalog.value;
   }
   async #loadTools() {
-    const catalog = await withClient({}, this.account, endpoint(this.origin), (client) =>
-      client.listTools(512),
-    );
-    if (catalog.truncated) throw new Error("This EmDash tool catalog exceeds the supported size.");
-    return catalog.tools;
+    return withClient({}, this.account, endpoint(this.origin), (client) => catalogTools(client));
   }
   async tool(name: string, args: Data, write = false, hash?: string) {
     let attempted = false;
@@ -294,8 +314,8 @@ export class EmDashApi implements Source {
       endpoint(this.origin),
       async (client) => {
         if (hash) {
-          const current = await client.findTool(name);
-          if (!current || (await fingerprint(current)) !== hash)
+          const [current] = await catalogTools(client, name);
+          if (current?.definitionHash !== hash)
             throw new Error("The selected plugin changed. Reconnect the plugin tool.");
         }
         attempted = write;
@@ -340,12 +360,10 @@ export async function plugins(api: Source, names?: string[]) {
     (names && names.length !== tools.length)
   )
     throw new Error("Choose existing EmDash plugin tools by their exact names.");
-  return Promise.all(
-    tools.map(async (tool) => ({
-      name: tool.name,
-      description: tool.description,
-      inputSchema: tool.inputSchema ?? {},
-      hash: await fingerprint(tool),
-    })),
-  );
+  return tools.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    inputSchema: tool.inputSchema ?? {},
+    hash: str(tool.definitionHash),
+  }));
 }
