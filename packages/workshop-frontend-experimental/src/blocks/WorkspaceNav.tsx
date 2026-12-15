@@ -70,6 +70,9 @@ type MenuTarget = { kind: 'chat'; chat: SidebarChat } | { kind: 'workspace'; wor
  * `useWorkspaceUnderlay`), the rows being its children that match `rows`. They slide to a new
  * place, the highlight with them, and new ones fade in (`useRowSlide`).
  */
+/** Whether the tiles' area is taller than half the nav, when it scrolls with the list. */
+const pinsAreTall = (area: HTMLElement, nav: HTMLElement) => area.offsetHeight > nav.clientHeight / 2
+
 const RowGroup = ({ rows, rail, children }: { rows: string; rail: boolean; children: ReactNode }) => {
   const { listRef, underlayRef, hoverUnderlayRef } = useWorkspaceUnderlay(rows)
   useRowSlide(listRef, rows, [underlayRef, hoverUnderlayRef])
@@ -232,13 +235,62 @@ const WorkspaceNavList = ({
     const area = dropRef.current
     const nav = navRef.current
     if (rail || !area || !nav) return
-    const measure = () => setPinsTall(area.offsetHeight > nav.clientHeight / 2)
+    const measure = () => setPinsTall(pinsAreTall(area, nav))
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(area)
     observer.observe(nav)
     return () => observer.disconnect()
   }, [rail])
+  // Making the tiles compact, or not, can change which of the two scrolls, and what starts to
+  // scroll starts at its top: the list is put back where it was, so that a row keeps its place, and
+  // its focus stays in sight.
+  const listAt = useRef<number>(undefined)
+  const keepPlace = useRef<number>(undefined)
+  // How far under the nav's top the list's first row is, wherever it is scrolled to.
+  const listTop = () => {
+    const row = scrollRef.current?.querySelector('[data-chat-key], [data-workspace-id]')
+    const nav = navRef.current
+    return row && nav ? row.getBoundingClientRect().top - nav.getBoundingClientRect().top : undefined
+  }
+  const onListScroll = () => {
+    listAt.current = listTop()
+  }
+  useLayoutEffect(() => {
+    const area = dropRef.current
+    const nav = navRef.current
+    if (rail || !area || !nav) return
+    // Now, rather than once the area is seen to have another size, which is after it is drawn.
+    const tall = pinsAreTall(area, nav)
+    if (tall === pinsTall) return
+    keepPlace.current = listAt.current
+    setPinsTall(tall)
+    // Only as the tiles are made compact or not: what else makes them tall leaves the list at its top.
+  }, [compactPins])
+  useLayoutEffect(() => {
+    const to = keepPlace.current
+    keepPlace.current = undefined
+    const scroller = pinsTall ? navRef.current : scrollRef.current
+    // The tiles' area is on its way to its new height (`PinnedWorkspaces`), and takes the list with
+    // it: where the list will be is what counts, and until the area is there, what scrolls may be
+    // too short to be scrolled that far yet.
+    const pins = dropRef.current?.parentElement
+    const growing = pins?.parentElement
+    if (to === undefined || !scroller || !pins || !growing) return
+    const settle = () => {
+      const at = listTop()
+      if (at === undefined) return true
+      scroller.scrollTop += at - to - (growing.offsetHeight - pins.offsetHeight)
+      listAt.current = listTop()
+      return growing.offsetHeight === pins.offsetHeight
+    }
+    if (settle()) return
+    const observer = new ResizeObserver(() => {
+      if (settle()) observer.disconnect()
+    })
+    observer.observe(growing)
+    return () => observer.disconnect()
+  }, [pinsTall])
   // Faded where they scroll, the tiles with the list or the list alone (below).
   useScrollFadeFallback(navRef, pinsTall)
   useScrollFadeFallback(scrollRef, !pinsTall)
@@ -332,6 +384,7 @@ const WorkspaceNavList = ({
       }}
       onContextMenuCapture={press}
       onTouchStartCapture={press}
+      onScroll={onListScroll}
       {...pinTrigger}
       className={cn(
         'flex min-h-0 min-w-0 flex-1 flex-col',
@@ -360,6 +413,7 @@ const WorkspaceNavList = ({
       {/* Scrolled with no scrollbar, expanded or on the rail, with room around it for the rows' focus rings, which scrolling would clip. */}
       <div
         ref={scrollRef}
+        onScroll={onListScroll}
         className={cn(
           '-mx-1 -my-1 flex flex-col gap-0 p-1',
           pinsTall ? 'flex-none' : 'min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none [scrollbar-width:none]',
@@ -385,7 +439,7 @@ const WorkspaceNavList = ({
         setMenuOpen(open)
       }}
     >
-      {menuTitle !== undefined && <DropdownMenu.Label>{menuTitle}</DropdownMenu.Label>}
+      {menuTitle !== undefined && <DropdownMenu.Label><span className="block wrap-anywhere">{menuTitle}</span></DropdownMenu.Label>}
       {menu?.kind === 'chat' && actions && <ChatMenuItems chat={menu.chat} actions={actions} />}
       {menu?.kind === 'workspace' && <WorkspaceMenuItems workspace={menu.workspace} actions={actions} />}
       {menu?.kind === 'app' && <AppMenuItems app={menu.app} actions={actions} />}
