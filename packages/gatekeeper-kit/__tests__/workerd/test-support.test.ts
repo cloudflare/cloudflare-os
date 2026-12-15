@@ -1,23 +1,32 @@
 import { expect, it } from "vitest";
-import { CredentialCoordinator } from "../../src/credentials";
+import { CredentialCoordinator, scopeAuthority } from "../../src/credentials";
 import { failure, outcome, RecordingQueue, seedCredentials, unwrap } from "../../src/testing";
 import { fakeKv } from "../fake-kv";
 
 it("seeds credentials that a coordinator serves as a connect flow's", async () => {
   const kv = fakeKv();
-  seedCredentials(kv, { accessToken: "token" });
+  seedCredentials(kv, { accessToken: "token", scopes: ["read"] });
 
-  const coordinator = new CredentialCoordinator<{ accessToken: string }>(kv);
+  const coordinator = new CredentialCoordinator<{ accessToken: string; scopes: string[] }>(kv);
   const { creds, identity, generation } = await coordinator.snapshot(async current => current);
-  expect(creds).toEqual({ accessToken: "token" });
+  expect(creds).toEqual({ accessToken: "token", scopes: ["read"] });
   // The fences a connected account's reads are adjudicated against.
   expect(identity).toBe(coordinator.identity());
   expect(identity).not.toBe("");
   expect(generation).toBe(coordinator.connectionGeneration());
 
+  // Also initializes a fresh partition for scoped coordinators, and reseeding rotates both.
+  const scoped = new CredentialCoordinator<{ accessToken: string; scopes: string[] }>(kv, {
+    authority: c => scopeAuthority(c.scopes),
+  });
+  const scopedBefore = await scoped.snapshot(async current => current);
+  expect(scopedBefore.generation).not.toBe(generation);
+
   // A connect, not a write of the record: seeding again is a new connection.
-  seedCredentials(kv, { accessToken: "second" });
+  seedCredentials(kv, { accessToken: "second", scopes: ["read"] });
   expect(coordinator.connectionGeneration()).not.toBe(generation);
+  const scopedAfter = await scoped.snapshot(async current => current);
+  expect(scopedAfter.generation).not.toBe(scopedBefore.generation);
 });
 
 it("carries a call's result, or its failure's message, as plain data", async () => {
