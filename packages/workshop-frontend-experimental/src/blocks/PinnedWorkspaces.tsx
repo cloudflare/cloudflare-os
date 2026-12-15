@@ -106,8 +106,7 @@ type TileState = {
 const Named = ({ title, compact, quiet, children }: Pick<TileState, 'compact' | 'quiet'> & { title: string; children: ReactElement }) => {
   const [open, setOpen] = useState(false)
   return (
-    // It opens over the tile above, which is pointed at and clicked through it.
-    <Tooltip delay={0} passive open={compact && open && !quiet} onOpenChange={setOpen} content={<span className="block font-medium">{title}</span>}>
+    <Tooltip delay={0} open={compact && open && !quiet} onOpenChange={setOpen} content={<span className="block font-medium">{title}</span>}>
       {children}
     </Tooltip>
   )

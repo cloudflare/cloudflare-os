@@ -1743,8 +1743,7 @@ as many as are pinned, and once they are taller than half the list they scroll w
 than staying over it, so that none is out of reach; with Preferences' Compact pins on
 (`prefs/compactPins.ts`, kept on this device and read by `useCompactPins`; `compact`), each is its
 icon alone in a cell as big as a button of the rail, as many to a line as fit, named in a tooltip
-at once as an app's is on the rail, which opens over the tile above and so does not take the
-pointer (`Tooltip`'s `passive`), its icon as big as a workspace's is by default (`AppPinIcon`'s
+at once as an app's is on the rail, its icon as big as a workspace's is by default (`AppPinIcon`'s
 `medium`), which is also how big a tile picked up from there is drawn; a finger cannot point at
 one for its name, so a compact tile's menu starts with it; and switching it leaves the tiles and
 the list the ones they were, with their focus, the highlights alone starting over for the new
