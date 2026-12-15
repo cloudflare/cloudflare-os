@@ -771,27 +771,39 @@ export function isTransientRefreshFailure(error: unknown): boolean {
  * endpoint revokes every token the user holds for this OAuth app at once, which took a working
  * connection down whenever a duplicate or an abandoned pending connect for the same user was
  * revoked; a user may legitimately hold several tokens (one per connected account, plus the
- * transient sign-in grant).
+ * transient sign-in grant). The answer is never read, and a failure keeps only its HTTP status or
+ * the kind of transport error: the error gets logged, and neither GitHub's body or redirect
+ * target nor the runtime's message belongs in a log.
  */
 export async function revokeOAuthToken(
   accessToken: string,
   clientId: string,
   clientSecret: string,
 ): Promise<void> {
-  await request<void>(
-    "DELETE",
-    `/applications/${encodeURIComponent(clientId)}/token`,
-    {
-      auth: "basic",
-      basicAuth: {
-        username: clientId,
-        password: clientSecret,
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/applications/${encodeURIComponent(clientId)}/token`, {
+      method: "DELETE",
+      headers: {
+        Accept: DEFAULT_ACCEPT,
+        "User-Agent": USER_AGENT,
+        "X-GitHub-Api-Version": API_VERSION,
+        Authorization: `Basic ${encodeBasicAuth(clientId, clientSecret)}`,
+        "Content-Type": "application/json",
       },
-      body: {
-        access_token: accessToken,
-      },
-    },
-  );
+      body: JSON.stringify({ access_token: accessToken }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch (error) {
+    const failed = new Error("GitHub OAuth token revocation got no answer.");
+    failed.name = error instanceof Error || error instanceof DOMException ? error.name : typeof error;
+    throw failed;
+  }
+  await response.body?.cancel().catch(() => {});
+  if (!response.ok) {
+    throw new GitHubApiError(response.status, `GitHub OAuth token revocation failed (HTTP ${response.status}).`);
+  }
 }
 
 /**

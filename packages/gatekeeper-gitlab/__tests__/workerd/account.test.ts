@@ -423,6 +423,26 @@ describe("UserAccount.commitReconnect", () => {
   });
 });
 
+describe("UserAccount.revoke", () => {
+  it("logs a refused revocation by its status alone, never GitLab's answer", async () => {
+    const gitlab = new FakeGitLab();
+    gitlab.on("POST", /^\/oauth\/revoke/, () => json({ error: "SECRET_REVOCATION_BODY" }, { status: 400 }));
+    gitlab.install();
+    const id = await seedAccount();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await accountStub(id).revoke();
+
+      expect(gitlab.count("POST", /^\/oauth\/revoke/)).toBe(2);
+      expect(logged).toHaveBeenCalledWith(
+        expect.objectContaining({ event: "oauth.token.revoke.failed", status: 400 }));
+      expect(JSON.stringify(logged.mock.calls)).not.toContain("SECRET_REVOCATION_BODY");
+    } finally {
+      logged.mockRestore();
+    }
+  });
+});
+
 describe("UserAccount.acceptAuthCode", () => {
   it("revokes a grant minted for an account that was disconnected while the code was being exchanged", async () => {
     // A disconnect that lands during the exchange must not leave the new tokens live in a wiped

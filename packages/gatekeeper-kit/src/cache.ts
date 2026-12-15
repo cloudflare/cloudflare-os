@@ -36,13 +36,19 @@ type CacheEntry<T> = {
   authority: string;
 };
 
+// `"aborted"`: a strict caller's earlier batch failed its fence, so this one was never loaded.
 type BatchOutcome<T> =
   | { ok: true; values: T[] }
-  | { ok: false; values: T[]; error: unknown };
+  | { ok: false; values: T[]; error: unknown }
+  | { ok: "aborted"; error: unknown };
 
 type FlightEntry<T> =
   | { ok: true; value: T }
-  | { ok: false; value: T; error: unknown };
+  | { ok: false; value: T; error: unknown }
+  | { ok: "aborted"; error: unknown };
+
+/** Marks a key a permissive caller must load itself, after a strict leader aborted its batch. */
+const ABORTED = Symbol("aborted");
 
 // Coalesced per storage, not per instance: a facet that builds its cache per call would
 // otherwise let an older load overwrite a newer entry after the post-load fence read.
@@ -200,7 +206,9 @@ export class KvTtlCache {
    * included), loading the missing keys in batches of at most `batchSize`, one batch at a time.
    * Each batch is stored as it returns, so a batch that fails keeps what the batches before it
    * loaded; the batches after it are not loaded, and fail with its error, as does any other caller
-   * that joined one of their keys. Each entry is stored, expired, coalesced and fenced as
+   * that joined one of their keys. Under `onAuthorityChange: "throw"`, a batch whose fence moved
+   * likewise stops the batches after it; a permissive caller that joined one of their keys loads
+   * it itself, uncached. Each entry is stored, expired, coalesced and fenced as
    * {@link cached} does it, and the two share in-flight loads: a key another caller is already
    * loading is joined rather than reloaded, and a key this call loads is joined by later callers
    * of either method.
@@ -228,19 +236,13 @@ export class KvTtlCache {
       if (this.#throwOnAuthorityChange) {
         throw new CacheAuthorityChangedError("Cache authority is unavailable.");
       }
-      const unique = [...new Set(keys)];
-      const loaded = new Map<string, T>();
-      for (let start = 0; start < unique.length; start += batchSize) {
-        const batch = unique.slice(start, start + batchSize);
-        const values = await loadExactly(load, batch);
-        batch.forEach((key, index) => loaded.set(key, values[index]));
-      }
+      const loaded = await loadUncached(load, [...new Set(keys)], batchSize);
       return keys.map(key => loaded.get(key) as T);
     }
 
     const generation = this.#generation();
     const flights = loads(this.#kv);
-    const results = new Map<string, T | Promise<T>>();
+    const results = new Map<string, T | Promise<T | typeof ABORTED>>();
     // Keyed by the storage entry plus generation and authority: stale and current callers never
     // share a load, and two named caches over one storage never share one either.
     const loadKeys = new Map<string, string>();
@@ -268,14 +270,17 @@ export class KvTtlCache {
         owned = true;
         const index = missing.push(key) - 1;
         const batch = batches[Math.floor(index / batchSize)] ??= Promise.withResolvers<BatchOutcome<T>>();
-        return batch.promise.then(outcome => outcome.ok
-          ? { ok: true, value: outcome.values[index % batchSize] }
-          : { ok: false, value: outcome.values[index % batchSize], error: outcome.error });
+        return batch.promise.then((outcome): FlightEntry<T> => {
+          if (outcome.ok === "aborted") return outcome;
+          const value = outcome.values[index % batchSize];
+          return outcome.ok ? { ok: true, value } : { ok: false, value, error: outcome.error };
+        });
       });
       if (!owned) joined = true;
       results.set(key, flight.then(entry => {
-        if (this.#throwOnAuthorityChange && !entry.ok) throw entry.error;
-        return entry.value;
+        if (entry.ok === true) return entry.value;
+        if (this.#throwOnAuthorityChange) throw entry.error;
+        return entry.ok === false ? entry.value : ABORTED;
       }));
     }
     if (missing.length > 0) {
@@ -290,12 +295,20 @@ export class KvTtlCache {
         throw new CacheAuthorityChangedError("Cache authority changed while loading.");
       }
     }
-    return resolved;
+    // A strict leader stopped before some keys this permissive caller joined, after its fence
+    // moved: they are loaded here, uncached, as under an authority it cannot store for.
+    const aborted = new Set<string>();
+    resolved.forEach((value, index) => { if (value === ABORTED) aborted.add(keys[index]); });
+    if (aborted.size === 0) return resolved as T[];
+    const loaded = await loadUncached(load, [...aborted], batchSize);
+    return resolved.map((value, index) => value === ABORTED ? loaded.get(keys[index]) as T : value);
   }
 
   /**
    * Loads and stores `missing` one batch after another, settling each of `batches` with its slice.
-   * A failed batch fails itself and every batch after it, which are never loaded.
+   * A failed batch fails itself and every batch after it, which are never loaded. For a strict
+   * cache, so does a batch whose fence moved: the caller has already failed, so the batches after
+   * it are aborted unloaded.
    */
   async #loadBatches<T>(
     missing: string[], batches: PromiseWithResolvers<BatchOutcome<T>>[], batchSize: number,
@@ -305,7 +318,14 @@ export class KvTtlCache {
     for (const [index, batch] of batches.entries()) {
       try {
         const keys = missing.slice(index * batchSize, (index + 1) * batchSize);
-        batch.resolve(await this.#loadAndStore(keys, generation, authority, ttlMs, load));
+        const outcome = await this.#loadAndStore(keys, generation, authority, ttlMs, load);
+        batch.resolve(outcome);
+        if (this.#throwOnAuthorityChange && outcome.ok === false) {
+          for (const aborted of batches.slice(index + 1)) {
+            aborted.resolve({ ok: "aborted", error: outcome.error });
+          }
+          return;
+        }
       } catch (error) {
         for (const failed of batches.slice(index)) failed.reject(error);
         return;
@@ -322,7 +342,7 @@ export class KvTtlCache {
   async #loadAndStore<T>(
     keys: string[], generation: number, authority: string,
     ttlMs: number | ((value: T) => number), load: (keys: string[]) => Promise<T[]>,
-  ): Promise<BatchOutcome<T>> {
+  ): Promise<Exclude<BatchOutcome<T>, { ok: "aborted" }>> {
     // Stamped before the load, not after it or the fence read that follows: the provider answered
     // somewhere in between, and a loader making several requests learned its first answer long
     // before it returned, so a later stamp would serve that answer past its TTL.
@@ -376,6 +396,19 @@ function isFresh<T>(
   if (entry?.authority !== authority || entry.generation !== generation) return false;
   const ttl = typeof ttlMs === "number" ? ttlMs : requirePositiveInt("ttlMs", ttlMs(entry.value));
   return Date.now() - entry.fetchedAt < ttl;
+}
+
+/** Loads `keys` in batches of at most `batchSize`, one after another, storing nothing. */
+async function loadUncached<T>(
+  load: (keys: string[]) => Promise<T[]>, keys: string[], batchSize: number,
+): Promise<Map<string, T>> {
+  const loaded = new Map<string, T>();
+  for (let start = 0; start < keys.length; start += batchSize) {
+    const batch = keys.slice(start, start + batchSize);
+    const values = await loadExactly(load, batch);
+    batch.forEach((key, index) => loaded.set(key, values[index]));
+  }
+  return loaded;
 }
 
 /** Calls `load`, refusing an answer that does not hold one value per key. */

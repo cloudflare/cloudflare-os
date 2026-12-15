@@ -671,7 +671,9 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
         });
       } catch (error) {
         logger.error("failed to revoke GitLab OAuth token", {
-          event: "oauth.token.revoke.failed", error,
+          event: "oauth.token.revoke.failed",
+          ...error instanceof GitLabApiError ? { status: error.status }
+            : { errorName: error instanceof Error ? error.name : typeof error },
         });
       }
     }

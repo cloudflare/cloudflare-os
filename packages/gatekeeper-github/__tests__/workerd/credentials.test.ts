@@ -49,6 +49,7 @@ class FakeGitHub {
   /** Access tokens revoked through `DELETE /applications/{client_id}/token`, in order. */
   readonly revoked: string[] = [];
   onRevoke: (token: string) => void | Promise<void> = () => {};
+  respondRevoke: () => Response = () => new Response(null, { status: 204 });
   respondToken: (params: Record<string, string>) => Response | Promise<Response> =
     () => json({ error: "unexpected_token_request" }, 500);
   respondApi: (token: string, path: string) => Response | Promise<Response> =
@@ -94,7 +95,7 @@ class FakeGitHub {
       const token = (await request.json<{ access_token: string }>()).access_token;
       this.revoked.push(token);
       await this.onRevoke(token);
-      return new Response(null, { status: 204 });
+      return this.respondRevoke();
     }
     throw new Error(`unexpected request: ${request.method} ${request.url}`);
   }
@@ -608,6 +609,23 @@ describe("UserAccount with an expiring grant", () => {
     expect(isCredentialsExpired(await read)).toBe(true);
     expect(github.revoked).toEqual(["gho_1", "gho_2"]);
     expect(isCredentialsExpired(await rejection(account.getAccessToken()))).toBe(true);
+  });
+
+  it("logs a refused revocation by its status alone, never GitHub's answer", async () => {
+    const github = new FakeGitHub();
+    const { account } = await connect(github, tokens(1));
+    github.respondRevoke = () => json({ message: "SECRET_REVOCATION_BODY" }, 422);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await account.revoke();
+
+      expect(github.revoked).toEqual(["gho_1"]);
+      expect(logged).toHaveBeenCalledWith(
+        expect.objectContaining({ event: "oauth.token.revoke.failed", status: 422 }));
+      expect(JSON.stringify(logged.mock.calls)).not.toContain("SECRET_REVOCATION_BODY");
+    } finally {
+      logged.mockRestore();
+    }
   });
 });
 

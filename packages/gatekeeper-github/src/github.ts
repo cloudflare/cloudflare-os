@@ -1945,7 +1945,9 @@ export class UserAccount extends DurableObject<Env> {
       await revokeOAuthToken(accessToken, this.env.CLIENT_ID, this.env.CLIENT_SECRET);
     } catch (error) {
       logger.error("failed to revoke GitHub OAuth token", {
-        event: "oauth.token.revoke.failed", error,
+        event: "oauth.token.revoke.failed",
+        ...error instanceof GitHubApiError ? { status: error.httpStatus }
+          : { errorName: error instanceof Error ? error.name : typeof error },
       });
     }
   }

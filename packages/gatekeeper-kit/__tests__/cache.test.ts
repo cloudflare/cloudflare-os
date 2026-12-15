@@ -767,6 +767,94 @@ describe("strict authority fencing (onAuthorityChange: throw and fenced())", () 
     await expect(w5).rejects.toThrow(CacheAuthorityChangedError);
   });
 
+  it("starts no further batch once a strict batch's fence moves", async () => {
+    let authority = "gen-a";
+    const cache = new KvTtlCache(fakeKv(), () => authority, { name: "access", onAuthorityChange: "throw" });
+    const load = vi.fn(async (keys: string[]) => {
+      authority = "gen-b";
+      return keys;
+    });
+
+    await expect(cache.cachedMany(["a", "b", "c"], 60_000, load, { batchSize: 1 }))
+      .rejects.toThrow(CacheAuthorityChangedError);
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it("lets a permissive waiter load a key a strict leader's aborted batch held", async () => {
+    const kv = fakeKv();
+    let authority = "gen-a";
+    const strict = new KvTtlCache(kv, () => authority, { name: "shared", onAuthorityChange: "throw" });
+    const permissive = new KvTtlCache(kv, () => authority, { name: "shared" });
+    const gate = Promise.withResolvers<string[]>();
+    const leaderLoad = vi.fn(() => gate.promise);
+
+    const leader = strict.cachedMany(["a", "b"], 60_000, leaderLoad, { batchSize: 1 });
+    const waiter = permissive.cached("b", 60_000, async () => "waiter-b");
+    authority = "gen-b";
+    gate.resolve(["leader-a"]);
+
+    await expect(leader).rejects.toThrow(CacheAuthorityChangedError);
+    expect(await waiter).toBe("waiter-b");
+    expect(leaderLoad).toHaveBeenCalledOnce();
+    expect(kv.keys()).toEqual([]);
+  });
+
+  it("loads a permissive waiter's aborted keys one batch at a time, stopping at a failure", async () => {
+    const kv = fakeKv();
+    let authority = "gen-a";
+    const strict = new KvTtlCache(kv, () => authority, { name: "shared", onAuthorityChange: "throw" });
+    const permissive = new KvTtlCache(kv, () => authority, { name: "shared" });
+
+    /** A strict leader loads `["a", "b", "c"]`, its fence moving during "a", and a permissive waiter joins "b" and "c". */
+    async function joinAbortedTail(waiterLoad: (keys: string[]) => Promise<string[]>) {
+      authority = "gen-a";
+      const gate = Promise.withResolvers<string[]>();
+      const leader = strict.cachedMany(["a", "b", "c"], 60_000, () => gate.promise, { batchSize: 1 });
+      const waiter = permissive.cachedMany(["b", "c"], 60_000, waiterLoad, { batchSize: 1 });
+      authority = "gen-b";
+      gate.resolve(["leader-a"]);
+      await expect(leader).rejects.toThrow(CacheAuthorityChangedError);
+      return waiter;
+    }
+
+    const events: string[] = [];
+    const startedB = Promise.withResolvers<void>();
+    const releaseB = Promise.withResolvers<void>();
+    const load = vi.fn(async (keys: string[]) => {
+      events.push(`start ${keys}`);
+      if (keys[0] === "b") {
+        startedB.resolve();
+        await releaseB.promise;
+      }
+      events.push(`end ${keys}`);
+      return keys.map(key => `waiter-${key}`);
+    });
+    const waiter = joinAbortedTail(load);
+    await startedB.promise;
+    releaseB.resolve();
+    expect(await waiter).toEqual(["waiter-b", "waiter-c"]);
+    expect(events).toEqual(["start b", "end b", "start c", "end c"]);
+
+    const failing = vi.fn(async (_keys: string[]): Promise<string[]> => {
+      throw new Error("b failed");
+    });
+    await expect(joinAbortedTail(failing)).rejects.toThrow("b failed");
+    expect(failing.mock.calls).toEqual([[["b"]]]);
+    expect(kv.keys()).toEqual([]);
+  });
+
+  it("keeps loading a permissive caller's batches after a fence moves", async () => {
+    let authority = "gen-a";
+    const cache = new KvTtlCache(fakeKv(), () => authority, { name: "shared" });
+    const load = vi.fn(async (keys: string[]) => {
+      authority = "gen-b";
+      return keys.map(key => `v-${key}`);
+    });
+
+    expect(await cache.cachedMany(["a", "b"], 60_000, load, { batchSize: 1 })).toEqual(["v-a", "v-b"]);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
   it("rejects fenced() on an A -> B -> A round-trip and invalidates account + facet caches across old-worker refreshes", async () => {
     type Scoped = { token: string; expiresAt: number; scopes: string[] };
     const accountKv = fakeKv();
