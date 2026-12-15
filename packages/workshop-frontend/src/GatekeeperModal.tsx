@@ -39,6 +39,7 @@ import { requestAccountResources } from './requestAccountResources'
 import {
   AgentSpawnerConfigForm,
   SpawnerEnvRow,
+  newSpawnerEnvRows,
   spawnerEnvFromRows,
   validateSpawnerEnv,
 } from './gatekeeper-modal/AgentSpawnerConfigForm'
@@ -601,7 +602,7 @@ export default function GatekeeperModal({
     setSpawnerEnv(
       editMode?.kind === 'agentSpawner'
         ? editMode.envRows.map(entry => ({ ...entry }))
-        : (spawnerEnvCandidatesRef.current ?? []).map(entry => ({ ...entry, enabled: true })))
+        : newSpawnerEnvRows(spawnerEnvCandidatesRef.current ?? []))
 
     if (editMode?.kind === 'bindingName') {
       setVendorsLoaded(true)

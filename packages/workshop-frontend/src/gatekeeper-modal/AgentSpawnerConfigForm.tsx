@@ -27,6 +27,26 @@ export interface SpawnerEnvRow {
 }
 
 /**
+ * The rows a new spawner's form opens with: every candidate enabled, under its own name. A gadget
+ * can hold a binding from before its name was reserved (`RESERVED_BINDING_NAMES`), and the server
+ * refuses that name to a new spawner, so such a candidate starts as the first of `NAME_2`,
+ * `NAME_3`... that no candidate has.
+ */
+export function newSpawnerEnvRows(candidates: Omit<SpawnerEnvRow, 'enabled'>[]): SpawnerEnvRow[] {
+  const taken = new Set(candidates.map(candidate => candidate.name))
+  return candidates.map(candidate => {
+    let name = candidate.name
+    if (RESERVED_BINDING_NAMES.includes(name)) {
+      let count = 2
+      while (taken.has(`${candidate.name}_${count}`)) count++
+      name = `${candidate.name}_${count}`
+      taken.add(name)
+    }
+    return { ...candidate, name, enabled: true }
+  })
+}
+
+/**
  * Returns a human-readable complaint about the env rows, or null if they're acceptable. Only
  * enabled rows matter: a disabled row is simply not part of the env. `saved` is the env of the
  * spawner being edited, empty for a new one: the server lets an entry of it keep a name that was
