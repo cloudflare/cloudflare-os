@@ -289,11 +289,13 @@ export class ObserverLedger {
       let denied: string[];
       try {
         // Looked up for every observer even when one would do: a disconnected account is refused.
+        // The lookup only reads, so one a deploy cut off is made once more, through a fresh stub.
         let observers = await Promise.all(audience.map(async observer => {
-          let user = this.host.wrapUserDo(
-              this.host.users.get(this.host.users.idFromName(observer.profileId)));
-          let verifier = await this.verifierFor(
-              connection, user, observer.profileId, observer.accountId);
+          let verifier = await retryOnDoReset(() => this.verifierFor(connection,
+              this.host.wrapUserDo(
+                  this.host.users.get(this.host.users.idFromName(observer.profileId))),
+              observer.profileId, observer.accountId),
+              this.host.logger.with({gatekeeperId, observerId: observer.observerId}));
           return {id: observer.observerId, verifier};
         }));
         denied = await this.#deniedObservers(connection, observers, subresources);
