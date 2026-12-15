@@ -5,7 +5,8 @@ import { Info, ShieldCheck, Trash } from '@phosphor-icons/react'
 import type { RpcStub } from 'capnweb'
 import {
   ADMIN_CONNECTION_ID,
-  type AiChatMetadata, type ObserverBindingNeed, type ObserverBindingPathStep, type Overseer, type WorkpieceId,
+  type AiChatMetadata, type ObserverBindingNeed, type ObserverBindingPathStep, type Overseer,
+  type WorkpieceId,
 } from '@gadgets/workshop-shared/api'
 import { GatekeeperIcon } from './components/GatekeeperIcon'
 import { WorkshopButton, WorkshopIconButton } from './components/WorkshopControls'
@@ -79,11 +80,14 @@ export const ProtectedResourceList = ({
   requirements,
   failed,
   vendorBranding,
+  ownerOnlyIds,
   deletion,
 }: {
   requirements: ObserverBindingNeed[]
   failed: boolean
   vendorBranding: ReadonlyMap<string, VendorBranding>
+  /** Connections statically private to the owner's account (`ownerOnly`). */
+  ownerOnlyIds?: ReadonlySet<WorkpieceId>
   /**
    * `onDeleted` drops the row. Focus still in the row has moved to the next row's control, or the
    * previous one's; with none left it is still in the dropped row, for the dialog to place. Focus
@@ -100,7 +104,7 @@ export const ProtectedResourceList = ({
   // The row expanded to confirm its deletion, at most one at a time.
   const [confirmation, setConfirmation] = useState<ConnectionDeletion | null>(null)
   const [deleting, setDeleting] = useState(false)
-  const listRef = useRef<HTMLUListElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const rowTextId = useId()
   // The ambient row whose "Always included" status is shown, pinned when tapped open.
@@ -289,11 +293,13 @@ export const ProtectedResourceList = ({
     </div>
   )
 
-  const renderResource = (key: string, requirement: ObserverBindingNeed): ReactNode => {
+  const renderResource = (key: string, requirement: ObserverBindingNeed, isPrivate = false): ReactNode => {
     const { gatekeeperId, vendorId, resourceTitle, resourceUrl } = requirement
     // The admin connection asks no account: it admits only deployment admins.
     const admin = vendorId === ADMIN_CONNECTION_ID
-    const detail = admin ? 'Only deployment admins can open what you share' : resourceUrl
+    const detail = isPrivate
+      ? 'Private to your account'
+      : admin ? 'Only deployment admins can open what you share' : resourceUrl
     const expanded = confirmation?.requirement.gatekeeperId === gatekeeperId
     return (
       <li
@@ -328,6 +334,11 @@ export const ProtectedResourceList = ({
               </p>
             )}
           </div>
+          {isPrivate && (
+            <span className="shrink-0 rounded-full bg-kumo-tint px-2 py-0.5 text-[11px] font-medium text-kumo-subtle">
+              Private
+            </span>
+          )}
           {renderControl(requirement)}
         </div>
         {confirmation && expanded && renderConfirmation(confirmation)}
@@ -337,7 +348,6 @@ export const ProtectedResourceList = ({
 
   const renderBranches = (branches: Branches, owner?: string): ReactNode => (
     <ul
-      ref={owner === undefined ? listRef : undefined}
       role="list"
       className={owner === undefined
         ? 'overflow-hidden rounded-2xl border border-kumo-line/80 bg-kumo-base p-2'
@@ -365,6 +375,9 @@ export const ProtectedResourceList = ({
   // may be in flight there, and it must stay where focus and the outcome can reach it. The list
   // keeps its place in the tree either way, so React doesn't remount the row focus is in.
   const rows = failed ? (confirmation ? [confirmation.requirement] : []) : requirements
+  const privateRows = rows.filter(requirement => ownerOnlyIds?.has(requirement.gatekeeperId))
+  const otherRows = rows.filter(requirement => !ownerOnlyIds?.has(requirement.gatekeeperId))
+
   return (
     <>
       {failed && (
@@ -372,7 +385,40 @@ export const ProtectedResourceList = ({
           Couldn’t check which resources recipients will be asked to verify.
         </p>
       )}
-      {(!failed || rows.length > 0) && renderBranches(buildTree(rows))}
+      {(!failed || rows.length > 0) && (
+        <div ref={listRef} className={privateRows.length > 0 ? 'space-y-4' : undefined}>
+          {privateRows.length > 0 && (
+            <section aria-label="Private" className="space-y-1.5">
+              <div className="px-1">
+                <h3 className="text-[13px] leading-5 font-medium text-kumo-default">
+                  Private <span className="font-normal text-kumo-subtle">({privateRows.length})</span>
+                </h3>
+                <p className="text-[12px] leading-4 text-kumo-subtle">
+                  Private to your account — no one else can verify access.
+                </p>
+              </div>
+              <ul role="list" className="overflow-hidden rounded-2xl border border-kumo-line/80 bg-kumo-base p-2">
+                {privateRows.map(req => renderResource(`private:${req.gatekeeperId}`, req, true))}
+              </ul>
+            </section>
+          )}
+          {otherRows.length > 0 && (
+            privateRows.length > 0 ? (
+              <section aria-label="Other protected resources" className="space-y-1.5">
+                <div className="px-1">
+                  <h3 className="text-[13px] leading-5 font-medium text-kumo-default">
+                    Other protected resources <span className="font-normal text-kumo-subtle">({otherRows.length})</span>
+                  </h3>
+                  <p className="text-[12px] leading-4 text-kumo-subtle">
+                    Recipients verify access with their own account on open.
+                  </p>
+                </div>
+                {renderBranches(buildTree(otherRows))}
+              </section>
+            ) : renderBranches(buildTree(otherRows))
+          )}
+        </div>
+      )}
     </>
   )
 }

@@ -762,15 +762,17 @@ export default function ShareModal({
 
   const { vendors, settled: vendorsSettled } = useGatekeeperVendorsStatus(open ? authenticatedApi : null)
   const checkReady = requirementsStatus !== 'loading' && (requirements?.length === 0 || vendorsSettled)
-  const { privateResources, total } = useMemo(() => {
+  const { privateResources, ownerOnlyIds, total } = useMemo(() => {
     const byId = new Map(vendors.map(vendor => [vendor.id.toLowerCase(), vendor]))
     const resources = new Map<string, WarningResource | undefined>()
+    const ownerOnly = new Set<WorkpieceId>()
     for (const need of requirements ?? []) {
       const vendorId = need.vendorId.toLowerCase()
-      const key = vendorId + (need.resourceUrl ? ' url:' + need.resourceUrl : ' title:' + need.resourceTitle)
-      if (resources.get(key)) continue
       const vendor = byId.get(vendorId)
       const resource = vendor && resolveBindingResource(vendor.supportedResources, need)
+      if (resource?.ownerOnly) ownerOnly.add(need.gatekeeperId)
+      const key = vendorId + (need.resourceUrl ? ' url:' + need.resourceUrl : ' title:' + need.resourceTitle)
+      if (resources.get(key)) continue
       resources.set(key, vendor && resource?.ownerOnly ? {
         key,
         title: need.resourceTitle || vendor.description.displayName,
@@ -779,7 +781,11 @@ export default function ShareModal({
         color: resource.icon ? undefined : vendor.description.color,
       } : undefined)
     }
-    return { privateResources: [...resources.values()].filter(item => item !== undefined), total: resources.size }
+    return {
+      privateResources: [...resources.values()].filter(item => item !== undefined),
+      ownerOnlyIds: ownerOnly,
+      total: resources.size,
+    }
   }, [requirements, vendors])
 
   // Staged chips already identify the invite; only an upgrade needs a separate target.
@@ -1302,6 +1308,7 @@ export default function ShareModal({
               requirements={requirements ?? []}
               failed={requirementsFailed}
               vendorBranding={vendorBranding}
+              ownerOnlyIds={ownerOnlyIds}
               deletion={gadgetId === undefined ? {
                 overseer,
                 onDeleted: gatekeeperId => {
