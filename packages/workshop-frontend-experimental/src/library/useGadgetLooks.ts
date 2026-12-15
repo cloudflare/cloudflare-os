@@ -12,10 +12,12 @@ import { useLibrarySnapshot } from './OutputsFeedContext'
  */
 export const useGadgetLooks = () => {
   const { library } = useLibrarySnapshot()
-  // By what the looks say: the library changes far more often than a look does, as with each
-  // message anywhere, and the lookup is the same one until a look changes, so that what is drawn
-  // from it, such as every row of a chat, is not drawn again for nothing.
-  const said = JSON.stringify(library.status === 'ready' ? library.outputs.flatMap((output) => (output.look ? [[outputKey(output), output.look]] : [])) : [])
+  // By what the looks say, whatever order the library has its outputs in: it changes far more
+  // often than a look does, as with each message anywhere, and the lookup is the same one until
+  // a look changes, so that what is drawn from it, such as every row of a chat, is not drawn
+  // again for nothing.
+  const looked = library.status === 'ready' ? library.outputs.flatMap((output) => (output.look ? [[outputKey(output), output.look] as const] : [])) : []
+  const said = JSON.stringify(looked.toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
   return useMemo(() => {
     const looks = new Map(JSON.parse(said) as [string, GadgetLook][])
     return (gadget: OutputRef): GadgetLook | undefined => looks.get(outputKey(gadget))
