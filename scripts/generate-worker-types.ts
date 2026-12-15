@@ -31,6 +31,8 @@ import { pnpmCommand } from "./pnpm-command.ts";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const packagesDir = join(root, "packages");
 const { values: { check: checkOnly }, positionals } = parseArgs({
+  // pnpm forwards the `--` in `pnpm types:generate -- --check`.
+  args: process.argv[2] === "--" ? process.argv.slice(3) : process.argv.slice(2),
   options: { check: { type: "boolean", default: false } },
   allowPositionals: true,
 });
