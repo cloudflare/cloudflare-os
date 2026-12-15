@@ -373,6 +373,28 @@ describe("env.GIT presence", () => {
     expect(() => impl.renameBinding(100, "CONN", name)).toThrow(`\`${name}\` is reserved`);
   }));
 
+  // A connection names its own default binding, and Add connection takes it without showing it.
+  it.each(["GADGET", "GIT", "EARLIER_MESSAGES"])(
+      "binds a connection that suggests %s under a free name", async name => {
+    let stub = env.TEST_OVERSEER.getByName(`git-binding-${++doCounter}`);
+    await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+      let impl = (instance as unknown as { impl: any }).impl;
+      let ownerId = impl.users.newUniqueId().toString();
+      impl.ownerId = ownerId;
+      impl.ensureAmbientCapsules = async () => {};
+      impl.markListingDirty = () => {};
+      let client = await instance.open(
+          ownerId, "owner-profile", new RpcStub<() => void>(() => {}));
+      impl.storage.gatekeepers.put(
+          { id: 1, resourceTitle: "Conn", class: {} as any, creationSpec: CONN_SPEC });
+      seedGadget(impl, 100, { [`${name}_2`]: { target: 100 } });
+      impl.getGatekeeperFacet = async () => ({ describe: async () => ({ suggestedBindingName: name }) });
+      impl.assertGatekeeperUsable = () => {};
+      using gadget = await client.getGadget(100);
+      expect(await gadget.bindWithSuggestedName(1)).toBe(`${name}_3`);
+    });
+  });
+
   it.each(["GIT", "EARLIER_MESSAGES"])("reserves %s in new chat seeds, renaming legacy entries",
       name => withImpl(async impl => {
     // A legacy gadget binding of that name (in the default binding list), and an ambient

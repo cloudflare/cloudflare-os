@@ -591,6 +591,11 @@ type BindingHolder = {
   save(reload?: boolean): void;
 };
 
+// Whether no gadget binding may be given `name`: the gadget's own `GADGET`, and the names every
+// env keeps (see RESERVED_BINDING_NAMES). One that had it before it was reserved keeps it.
+const isReservedGadgetBindingName = (name: string) =>
+    name === "GADGET" || RESERVED_BINDING_NAMES.includes(name);
+
 // Throws unless `name` is free for a new edge in `bindings`, proposed in `chatId` if given. A
 // pending edge is invisible to other chats for reads but still occupies its name for writes:
 // allowing a second proposal under the same name would mean accepting both silently overwrites
@@ -3293,7 +3298,7 @@ class OverseerImpl implements AgentHooks {
   bindWorkpiece(gadgetId: WorkpieceId, name: string, target: WorkpieceId,
                 chatId?: number): void {
     validateBindingName(name);
-    if (name === "GADGET" || RESERVED_BINDING_NAMES.includes(name)) {
+    if (isReservedGadgetBindingName(name)) {
       throw new Error(`The binding name \`${name}\` is reserved.`);
     }
     let gadget = this.getGadgetRecord(gadgetId);
@@ -3350,7 +3355,7 @@ class OverseerImpl implements AgentHooks {
   #assertValidNewBindingName(gadget: GadgetRecord, oldName: string, newName: string): void {
     if (oldName === newName) return;
     validateBindingName(newName);
-    if (newName === "GADGET" || RESERVED_BINDING_NAMES.includes(newName)) {
+    if (isReservedGadgetBindingName(newName)) {
       throw new Error(`The binding name \`${newName}\` is reserved.`);
     }
     if (gadget.bindings[newName]) {
@@ -18870,9 +18875,11 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
     let suggestedName = description.suggestedBindingName;
     let i = 1;
     // Re-read the record after the describe() await, in case bindings changed meanwhile. Dedupe
-    // against ALL edges, including other chats' pending ones (which occupy their names).
+    // against ALL edges, including other chats' pending ones (which occupy their names), and
+    // against the names bind() refuses: the connection chose this one, and the user sees none.
     record = this.impl.getGadgetRecord(this.id);
-    while (record.bindings[suggestedName] !== undefined) {
+    while (record.bindings[suggestedName] !== undefined ||
+           isReservedGadgetBindingName(suggestedName)) {
       suggestedName = `${description.suggestedBindingName}_${++i}`;
     }
     await this.bind(suggestedName, target, chatId);
