@@ -1099,10 +1099,13 @@ type ChatModelDataRecord = {
   message: StoredAssistantMessage;
 };
 
-// A call or text message queued for an agent that has not yet been appended to its chat log.
-// Legacy records omit `kind` and represent RPC calls (`kind?: "rpc"`). Both variants share the
-// `chatKey(chatId, callId)` primary key so ordering and deletion remain unified.
+/**
+ * A call or text message queued for an agent that has not yet been appended to its chat log.
+ * Legacy records omit `kind` and represent RPC calls (`kind?: "rpc"`). Both variants share the
+ * `chatKey(chatId, callId)` primary key so ordering and deletion remain unified.
+ */
 export type PendingAgentCallRecord =
+
   | {
       kind?: "rpc";
       chatId: number;

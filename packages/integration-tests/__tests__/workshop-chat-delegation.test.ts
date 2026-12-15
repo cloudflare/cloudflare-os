@@ -512,7 +512,7 @@ it.concurrent("supports parallel worktree builds where workers commit modules an
 
   const userModel = registerDynamicModel((messages) => {
     const firstUser = textOf(messages.find(m => m.role === "user")?.content);
-    const lastTool = textOf([...messages].reverse().find(m => m.role === "tool")?.content);
+    const lastTool = textOf(messages.toReversed().find(m => m.role === "tool")?.content);
 
     if (firstUser.includes("BUILD_PARALLEL_MODULES")) {
       parentStep++;

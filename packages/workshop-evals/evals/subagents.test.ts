@@ -10,7 +10,8 @@ import { describe, expect, it, vi } from "vitest";
 import { EvalVerifier, type VerifierSession } from "../src/verifier.js";
 import {
   extractIntegers, extractUsdCents, inspectedFilesInMessages, isConnectedOverlapGraph,
-  maxConcurrentLanes, retrievedSourcesForChat, summarizeSubagentLane, type ObservationEntry,
+  maxConcurrentLanes, retrievedSourcesForChat, summarizeSubagentLane, verifyPeerHandoff,
+  type ObservationEntry,
 } from "./subagents.js";
 import {
   SERVICE_DOSSIERS, verifyParallelResearch,
@@ -1900,5 +1901,54 @@ describe("subagent-lane-interaction verifier", () => {
     const crossResults = checksById(await crossReceiverVerifier.collect(verifyLaneInteraction));
     expect(crossResults["interaction.peer-facts-exchanged-mid-run"]).toBe(false);
     expect(crossResults["interaction.direct-peer-communication"]).toBe(false);
+  });
+
+  it("excludes awaitingDecision lanes from completedLanes and enforces server-authenticated fromAgent.chatId", () => {
+    const paused = summarizeSubagentLane(
+        { ...chatMeta(9, "Paused Lane", 1000, 3000), awaitingDecision: true },
+        [
+          userMsg(9, 1, 1000, "Do work"),
+          agentMsg(9, 2, 2000, "Waiting on user approval."),
+        ]);
+    expect(paused.completed).toBe(false);
+
+    const gw = summarizeSubagentLane(chatMeta(10, "Gateway Lane", 1000, 4000), [
+      userMsg(10, 1, 1000, "Inspect gateway"),
+      agentMsg(10, 2, 1500, "Sent update", [
+        execCall("gw-send", "const p = parse(doc); await env.billing.sendMessage(p);", "ok"),
+      ]),
+    ]);
+    const bilGood = summarizeSubagentLane(chatMeta(11, "Billing Lane", 1000, 4500), [
+      userMsg(11, 1, 1000, "Inspect billing"),
+      {
+        chatId: 11,
+        sequence: 2,
+        timestamp: new Date(2000),
+        author: { type: "gadget", id: "u1", name: "Gateway Lane" },
+        type: "message",
+        message: "corr-9b4e stripped X-Billing-Shard",
+        steered: true,
+        fromAgent: { chatId: 10, label: "Gateway Lane" },
+      },
+      agentMsg(11, 3, 3000, "Done"),
+    ]);
+    const bilWrongSender = summarizeSubagentLane(chatMeta(12, "Billing Lane", 1000, 4500), [
+      userMsg(12, 1, 1000, "Inspect billing"),
+      {
+        chatId: 12,
+        sequence: 2,
+        timestamp: new Date(2000),
+        author: { type: "gadget", id: "u1", name: "Other Lane" },
+        type: "message",
+        message: "corr-9b4e stripped X-Billing-Shard",
+        steered: true,
+        fromAgent: { chatId: 99, label: "Other Lane" },
+      },
+      agentMsg(12, 3, 3000, "Done"),
+    ]);
+
+    const fields = [{ id: "prefix", pattern: /corr-9b4e/ }];
+    expect(verifyPeerHandoff(gw, bilGood, fields, [], ["Ledger Lane"]).ok).toBe(true);
+    expect(verifyPeerHandoff(gw, bilWrongSender, fields, [], ["Ledger Lane"]).ok).toBe(false);
   });
 });

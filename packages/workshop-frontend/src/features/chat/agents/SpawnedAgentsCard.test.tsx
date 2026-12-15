@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+/* eslint-disable react/react-in-jsx-scope */
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeTestRoot } from "../../../action-test-harness";
@@ -16,7 +17,8 @@ afterEach(() => {
 
 describe("SpawnedAgentsCard", () => {
   it("renders agent outcomes with status badges and invokes onOpenAgent on click", async () => {
-    const onOpenAgent = vi.fn();
+    const onOpenAgent = vi.fn<(chatId: number) => void>();
+
     await testRoot.render(
       <SpawnedAgentsCard
         heading="Spawned agents"

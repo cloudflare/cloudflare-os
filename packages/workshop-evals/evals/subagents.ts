@@ -37,6 +37,8 @@ export type PeerEvent = {
   methodNames?: readonly string[];
   /** Non-stdlib `(receiver, method)` pairs invoked by an outbound `executeCode` send. */
   methodCalls?: readonly PeerMethodCall[];
+  /** Server-authenticated sender chat ID from `AiChatMessage.fromAgent.chatId`. */
+  senderChatId?: number;
 };
 
 /** One non-stdlib `(receiver, method)` invocation found in executable `executeCode` source. */
@@ -101,6 +103,7 @@ const NON_PEER_RECEIVERS: Record<string, true> = {
   String: true, Date: true, Promise: true, RegExp: true, Map: true, Set: true,
   Error: true, URL: true, Intl: true, crypto: true, SKILLS: true, CONTEXT: true,
   GIT: true, SCRATCH: true, ATTACHMENTS: true, WORK: true, WORKTREE: true, SPAWNER: true,
+  AGENTS: true,
 };
 const NON_PEER_METHODS: Record<string, boolean> = {
   split: true, slice: true, trim: true, match: true, matchAll: true, replace: true,
@@ -113,8 +116,10 @@ const NON_PEER_METHODS: Record<string, boolean> = {
   log: true, warn: true, error: true, info: true, debug: true, test: true, exec: true,
   read: true, search: true, list: true, getDocument: true, getSession: true,
   listCollections: true, listDocuments: true, getAgent: true, getChatToken: true,
-  spawn: true, spawnAgent: true, spawnCallable: true,
+  spawn: true, spawnAgent: true, spawnCallable: true, create: true, start: true,
+  sender: true, snapshot: true,
 };
+
 
 function toMs(value: Date | string | number): number {
   if (value instanceof Date) return value.getTime();
@@ -216,7 +221,7 @@ export function summarizeSubagentLane(
 
   const stillRunning = chat.activeAgent !== undefined;
   const failed = chat.lastTurnFailed === true || sorted.some(message => message.type === "error");
-  const completed = !stillRunning && !failed && agentMessages.length > 0;
+  const completed = !stillRunning && !failed && chat.awaitingDecision !== true && agentMessages.length > 0;
 
   const activations = segmentActivations(sorted, chat, stillRunning);
   const startedMs = activations.length > 0
@@ -362,7 +367,12 @@ export function inboundPeerDeliveries(lane: SubagentLane): PeerEvent[] {
     if (message.type === "message") {
       if (message.author.type !== "agent") {
         if (message.message !== "") {
-          events.push({ timestampMs, sequence: message.sequence, text: message.message });
+          events.push({
+            timestampMs,
+            sequence: message.sequence,
+            text: message.message,
+            ...(message.fromAgent?.chatId !== undefined ? { senderChatId: message.fromAgent.chatId } : {}),
+          });
         }
         return;
       }
@@ -600,9 +610,21 @@ export function verifyPeerHandoff(
     for (const delivery of deliveries) {
       if (!field.pattern.test(delivery.text)) continue;
       if (delivery.sourceCode !== undefined && field.pattern.test(delivery.sourceCode)) continue;
+      // When the server authenticated the sender chat via `fromAgent.chatId`, enforce exact sender
+      // identity directly and allow runtime-computed `sendMessage(...)` calls from that sender.
+      if (delivery.senderChatId !== undefined && delivery.senderChatId !== sender.chat.id) {
+        continue;
+      }
       const send = sends.find(candidate =>
         candidate.timestampMs <= delivery.timestampMs && (
           field.pattern.test(candidate.text) ||
+          (delivery.senderChatId === sender.chat.id && (
+            candidate.methodCalls !== undefined
+              ? candidate.methodCalls.some(call =>
+                call.method === "sendMessage" &&
+                !receiverTargetsOtherPeer(call.receiver, recipient.chat.title, otherPeerTitles))
+              : (candidate.methodNames ?? []).includes("sendMessage")
+          )) ||
           (delivery.callbackMethodName !== undefined && (
             candidate.methodCalls !== undefined
               ? candidate.methodCalls.some(call =>
@@ -869,8 +891,9 @@ export function retrievedSourcesForChat(
       return true;
     }
     return calls.some(call => {
-      if (call.error !== undefined) return false;
+      if (call.error !== undefined || call.toolName === "waitForAgents") return false;
       const output = toolCallOutputText(call);
+
       if (output.includes(source.sentinel)) return true;
       if (call.toolName === "readFile" && typeof call.input.filename === "string") {
         return call.input.filename === source.name ||
