@@ -303,7 +303,7 @@ describe('SharingSession', () => {
     const session = new SharingSession(sharing(overseer))
     session.start()
     await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ requirements: remaining }))
-    expect(await session.removeResource([10], [42])).toEqual([])
+    await session.removeResource([10], [42])
     expect(calls).toEqual(['id:10', 'chat:42', 'remove:10'])
     expect(session.getSnapshot()).toMatchObject({ requirements: [], requirementsSettled: true })
   })

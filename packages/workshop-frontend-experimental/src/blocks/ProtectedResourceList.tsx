@@ -10,6 +10,8 @@ export type ProtectedResourceItem = {
   title: string
   /** Its address, which its row goes to. */
   url?: string
+  /** False when the resource cannot be removed (e.g. ambient-only connections). Defaults to true. */
+  removable?: boolean
   service: { name: string; logoUrl?: string; color?: string }
   /** Said in place of the service's name. */
   detail?: string
@@ -30,18 +32,14 @@ export type ProtectedResourceListProps = {
   heading?: { title: string; count?: number; description?: string }
   /** Removes a resource from the workspace, keyed by `ProtectedResourceItem.key`. */
   onRemove?: (key: string) => void
-  /** Whether a given resource can be removed (false for ambient-only resources). Defaults to true when `onRemove` is set. */
-  canRemove?: (key: string) => boolean
 }
 
 const Resource = ({
-  item: { key, title, url, service, detail },
+  item: { key, title, url, removable = true, service, detail },
   onRemove,
-  removable,
 }: {
   item: ProtectedResourceItem
   onRemove?: (key: string) => void
-  removable: boolean
 }) => {
   const href = webUrl(url)
   const row = (
@@ -93,30 +91,21 @@ const Resource = ({
 }
 
 // One level of the list. What a reason puts in scope hangs off a line that starts under its name.
-const Entries = ({ entries, under, onRemove, canRemove }: {
+const Entries = ({ entries, under, onRemove }: {
   entries: ProtectedResourceEntry[]
   under?: string
   onRemove?: (key: string) => void
-  canRemove?: (key: string) => boolean
 }) => (
   <ul aria-label={under && `In scope through ${under}`} className={cn('flex flex-col', under !== undefined && 'ms-3 border-s border-kumo-line ps-2')}>
     {entries.map((entry) => entry.kind === 'resource'
-      ? (
-          <li key={entry.resource.key}>
-            <Resource
-              item={entry.resource}
-              onRemove={onRemove}
-              removable={canRemove ? canRemove(entry.resource.key) : true}
-            />
-          </li>
-        )
+      ? <li key={entry.resource.key}><Resource item={entry.resource} onRemove={onRemove} /></li>
       : (
           <li key={entry.key} className="flex flex-col">
             <p className="flex flex-col px-3 pt-3 pb-1 text-base leading-snug">
               <span className="font-medium wrap-anywhere text-kumo-default">{entry.title}</span>
               <span className="text-sm text-kumo-subtle">{entry.detail}</span>
             </p>
-            <Entries entries={entry.entries} under={entry.title} onRemove={onRemove} canRemove={canRemove} />
+            <Entries entries={entry.entries} under={entry.title} onRemove={onRemove} />
           </li>
         ))}
   </ul>
@@ -126,7 +115,7 @@ const Entries = ({ entries, under, onRemove, canRemove }: {
  * What someone a workspace or gadget is shared with must be able to see with their own account:
  * each by its name, under its service's logo, linked where it has an address.
  */
-export const ProtectedResourceList = ({ entries, heading, onRemove, canRemove }: ProtectedResourceListProps) => (
+export const ProtectedResourceList = ({ entries, heading, onRemove }: ProtectedResourceListProps) => (
   <div className="flex flex-col gap-1.5">
     {heading && (
       <div className="flex min-w-0 flex-col px-3 leading-snug">
@@ -142,7 +131,7 @@ export const ProtectedResourceList = ({ entries, heading, onRemove, canRemove }:
       </div>
     )}
     <ListGroup label={heading?.title ?? 'Protected resources'}>
-      <Entries entries={entries} onRemove={onRemove} canRemove={canRemove} />
+      <Entries entries={entries} onRemove={onRemove} />
     </ListGroup>
   </div>
 )

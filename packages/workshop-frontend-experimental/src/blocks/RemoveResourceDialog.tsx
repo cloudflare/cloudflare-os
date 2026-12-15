@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Cancel01Icon } from '@/components/icons'
 import { Banner, Button, Dialog } from '@gadgets/ui'
 import { usePending, type ActionResult } from './usePending'
@@ -30,14 +30,21 @@ const RemoveResourceContent = ({ title, loadChats, onConfirm, pending, run }: Om
   const [chats, setChats] = useState<readonly AffectedChat[]>()
   const [unknown, setUnknown] = useState<string>()
   const [problem, setProblem] = useState<string>()
+  const loadSeqRef = useRef(0)
+
+  const refreshChats = () => {
+    const seq = ++loadSeqRef.current
+    setChats(undefined)
+    setUnknown(undefined)
+    loadChats().then(
+      (found) => { if (seq === loadSeqRef.current) setChats(found) },
+      (error: unknown) => { if (seq === loadSeqRef.current) setUnknown(messageOf(error)) },
+    )
+  }
 
   useEffect(() => {
-    let cancelled = false
-    loadChats().then(
-      (found) => { if (!cancelled) setChats(found) },
-      (error: unknown) => { if (!cancelled) setUnknown(messageOf(error)) },
-    )
-    return () => { cancelled = true }
+    refreshChats()
+    return () => { loadSeqRef.current++ }
   }, [loadChats])
 
   const confirm = () => {
@@ -48,9 +55,16 @@ const RemoveResourceContent = ({ title, loadChats, onConfirm, pending, run }: Om
         await onConfirm(chats.map((chat) => chat.id))
       } catch (error) {
         setProblem(messageOf(error))
+        refreshChats()
       }
     })
   }
+
+  const removeLabel = pending
+    ? 'Removing…'
+    : chats && chats.length > 0
+      ? `Remove & delete ${chats.length} ${chats.length === 1 ? 'chat' : 'chats'}`
+      : 'Remove'
 
   return (
     <>
@@ -85,7 +99,7 @@ const RemoveResourceContent = ({ title, loadChats, onConfirm, pending, run }: Om
           <Dialog.Close render={(props) => <Button {...props} disabled={pending}>Cancel</Button>} />
           {/* Not until the server has said which chats read from this resource. */}
           <Button variant="danger" disabled={pending || !chats} onClick={confirm}>
-            {pending ? 'Removing…' : 'Remove'}
+            {removeLabel}
           </Button>
         </div>
       </footer>

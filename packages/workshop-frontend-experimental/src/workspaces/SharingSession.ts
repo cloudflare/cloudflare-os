@@ -316,7 +316,7 @@ export class SharingSession {
    * if any chat fails to delete, the connections are kept and the error is thrown. Refreshes the
    * workspace's observer requirements and metadata afterward.
    */
-  async removeResource(gatekeeperIds: readonly WorkpieceId[], chatIds: readonly number[]): Promise<ObserverBindingNeed[]> {
+  async removeResource(gatekeeperIds: readonly WorkpieceId[], chatIds: readonly number[]): Promise<void> {
     const overseer = this.#require()
     const run = this.#run
     const stubs = gatekeeperIds.map((id) => overseer.getGatekeeperById(id))
@@ -352,7 +352,6 @@ export class SharingSession {
         ])
       }
     }
-    return this.#snapshot.status === 'ready' ? (this.#snapshot.requirements ?? []) : []
   }
 
   /**
