@@ -2,7 +2,7 @@ import {DurableObject, RpcStub, RpcTarget, restore} from "cloudflare:workers";
 import {skipRpcValidation, validateRpc} from "capnweb-validate";
 import type {
   ActionDescription, ActionKind, ApprovalQueue, Cursor, Gatekeeper, GatekeeperUserVerifier,
-  AccessDescription, GitCache, ResourceDescription,
+  AccessDescription, AccessPurpose, GitCache, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
   base64UrlDecodedByteLength, decodeBase64UrlToBytes, enumerateGmailAttachments,
@@ -6156,7 +6156,8 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
     return verifyGoogleSubresourceAccess(observers, subresources);
   }
 
-  async describeAccess(subresources: string[]): Promise<AccessDescription> {
+  async describeAccess(subresources: string[], purpose: AccessPurpose = "observation"): Promise<AccessDescription> {
+    if (purpose !== "observation") return {}; // Group membership does not describe message delivery.
     if (!this.ctx.props.groupAddress) return {}; // Mailbox admission is ownerOnly, not a provider ACL.
     // Use the pinned group, not a new directory lookup or a list of its members.
     let state = new GmailGroupState(this.ctx.storage);

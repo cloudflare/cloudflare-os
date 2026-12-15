@@ -1,4 +1,4 @@
-import type { AccessDescription, AccessPrincipal, ResourceAccess } from "@gadgets/workshop-shared/gatekeeper";
+import type { AccessDescription, AccessPrincipal, AccessPurpose, ResourceAccess } from "@gadgets/workshop-shared/gatekeeper";
 import type { AccessTokenProvider } from "./auth-retry";
 import { UNCREATED_FILE_ID } from "./creation";
 import { DriveApi } from "./drive-api";
@@ -11,18 +11,26 @@ const MAX_PAGES = 5;
 
 // Every Drive role confers read access. Discovery is immaterial for a known ID; like other
 // conditions (e.g. a link requiring a resource key), actual access is checked on open.
-async function readAudience(drive: DriveApi, fileId: string)
+async function readAudience(drive: DriveApi, fileId: string, purpose: AccessPurpose)
     : Promise<{ access: ResourceAccess; hasMetadataView?: boolean }> {
   let principals: AccessPrincipal[] = [];
   let hasMetadataView = false;
+  let sawFileGrant = false;
   let incomplete = false;
   let pageToken: string | undefined;
   for (let page = 0; page < MAX_PAGES; page++) {
     // A failed continuation leaves pageToken set: keep earlier grants as an incomplete list.
-    let result = await drive.listPermissions(fileId, { pageToken }).catch(() => undefined);
+    let result = await drive.listPermissions(fileId, {
+      pageToken, includePublished: purpose === "disclosure",
+    }).catch(() => undefined);
     if (!result) break;
     if (result.hasMetadataView) hasMetadataView = true;
-    for (let grant of result.permissions) {
+    if (result.permissions.some(grant => !grant.deleted)) sawFileGrant = true;
+    // Include possible publications regardless of which tab changed or whether republishing
+    // is automatic. Published readers need not be able to open the original document.
+    let grants = result.publishedReaders?.length
+      ? [...result.permissions, ...result.publishedReaders] : result.permissions;
+    for (let grant of grants) {
       if (grant.deleted) continue;
       if (grant.type === "anyone") {
         return { access: { kind: "principals", principals: [{ kind: "everyone" }] } };
@@ -39,10 +47,10 @@ async function readAudience(drive: DriveApi, fileId: string)
     pageToken = result.nextPageToken;
     if (!pageToken) break;
   }
-  // A viewer may not see a usable permission list at all.
+  // Seeing only publication grants doesn't establish who can read the original.
   if (!principals.length) return { access: { kind: "unknown" } };
   return { hasMetadataView, access: {
-    kind: "principals", principals, ...(incomplete || pageToken ? { incomplete: true } : {}),
+    kind: "principals", principals, ...(incomplete || pageToken || !sawFileGrant ? { incomplete: true } : {}),
   } };
 }
 
@@ -59,17 +67,24 @@ function fileUrl({ kind, fileId }: FileSubresource): string {
 /** Describe a bound file even before its first read, plus each distinct file in the ledger. */
 export async function describeDriveAccess(
   getToken: AccessTokenProvider, bound: FileSubresource | undefined, ids: string[],
+  purpose: AccessPurpose = "observation",
 ): Promise<AccessDescription> {
+  if (purpose !== "observation" && purpose !== "disclosure") return {};
   if (bound?.fileId === UNCREATED_FILE_ID) return {};
+  // A folder's listing is not a destination for an in-place content edit. Only describe
+  // the affected files, never infer the audience of a child or a new file from its folder.
+  if (purpose === "disclosure" && bound?.kind === "folder") bound = undefined;
   let files = new Map<string, FileSubresource>();
   if (bound) files.set(bound.fileId, bound);
   let requested = new Map<string, FileSubresource>();
   for (let id of ids) {
     let file: FileSubresource;
     try { file = parseFileSubresource(id); } catch { continue; }
-    // The ACL cannot prove canDownload. Leave content unknown; the separate drive/file
-    // requirement recorded on open can still establish a denial.
-    if (file.kind === "content" || file.fileId === UNCREATED_FILE_ID) continue;
+    if (file.fileId === UNCREATED_FILE_ID) continue;
+    if (purpose === "disclosure" && file.kind === "folder") continue;
+    // Grants can overestimate exposure but cannot prove canDownload. The separate drive/file
+    // requirement recorded on open can still establish a denial for observer preflight.
+    if (purpose === "observation" && file.kind === "content") continue;
     let known = files.has(file.fileId);
     if (!known && files.size >= MAX_FILES) continue;
     // A folder listing gives a more specific link than an earlier metadata read of the same ID.
@@ -79,7 +94,7 @@ export async function describeDriveAccess(
 
   let drive = new DriveApi(getToken);
   let results = new Map(await mapWithConcurrency([...files.values()], DEFAULT_CONCURRENCY, async file => {
-    return [file.fileId, { ...await readAudience(drive, file.fileId), url: fileUrl(file) }] as const;
+    return [file.fileId, { ...await readAudience(drive, file.fileId, purpose), url: fileUrl(file) }] as const;
   }));
   // One folder can appear as both a metadata read and a listing. Only the former can be
   // satisfied by a metadata-only grant, even though they share the same permissions lookup.
@@ -92,6 +107,7 @@ export async function describeDriveAccess(
   }
   let binding = bound && describe(bound);
   return {
+    ...(purpose === "disclosure" && { purpose }),
     ...(binding && { bindingAccess: binding.access, url: binding.url }),
     subresources: Array.from(requested, ([subresourceId, file]) => ({ subresourceId, ...describe(file) })),
   };

@@ -2,7 +2,7 @@ import { DurableObject, RpcStub, RpcTarget } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
 import { ActionJournal } from "@gadgets/gatekeeper-kit/actions";
 import type {
-  ActionKind, ApprovalQueue, Gatekeeper, GatekeeperUserVerifier, GitCache, AccessDescription,
+  ActionKind, ApprovalQueue, Gatekeeper, GatekeeperUserVerifier, GitCache, AccessDescription, AccessPurpose,
   ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import type { UiModule } from "@gadgets/workshop-shared/gadget-ui";
@@ -292,9 +292,9 @@ export class GoogleSheetsGatekeeperImpl
     return verifyGoogleSubresourceAccess(observers, subresources);
   }
 
-  async describeAccess(subresources: string[]): Promise<AccessDescription> {
+  async describeAccess(subresources: string[], purpose: AccessPurpose = "observation"): Promise<AccessDescription> {
     return describeDriveAccess(opts => this.#tokens.get(opts),
-        { kind: "spreadsheet", fileId: this.#spreadsheetId }, subresources);
+        { kind: "spreadsheet", fileId: this.#spreadsheetId }, subresources, purpose);
   }
 }
 

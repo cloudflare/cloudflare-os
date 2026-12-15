@@ -1222,6 +1222,8 @@ export type DrivePermissionList = {
   nextPageToken?: string;
   /** A filtered grant may let someone see a folder's metadata but not list its contents. */
   hasMetadataView?: true;
+  /** Grants on the published view only. Never offer them as editable file permissions. */
+  publishedReaders?: Pick<DrivePermissionRecord, "type" | "emailAddress" | "domain" | "deleted">[];
 };
 
 /** Access for {@link DriveApi.createPermission} to give: to whom, and at which role. */
@@ -1240,7 +1242,7 @@ export type DrivePermissionGrant = {
  * The one mask every permission read and write sends. Drive makes a write before it checks the
  * mask, and answers one it does not accept with a 400 having made the change, so the mask is a
  * constant, and `permissionDetails` is asked for whole, with no selection of its members. `view`
- * is in it only to tell a view's permission from the file's own.
+ * distinguishes grants on a published or metadata view from grants on the file.
  */
 const PERMISSION_FIELDS =
   "id,type,role,emailAddress,domain,displayName,allowFileDiscovery,deleted,view,permissionDetails";
@@ -2100,9 +2102,10 @@ export class DriveApi {
 
   /**
    * One page of a file's permissions, one per grantee, each with a detail for every source of its
-   * access. Permissions that belong to a view of the file are left out.
+   * access. View-only grants never appear in permissions. Disclosure queries can request the
+   * published view separately in the same response.
    */
-  async listPermissions(fileId: string, options: { pageToken?: string } = {})
+  async listPermissions(fileId: string, options: { pageToken?: string; includePublished?: boolean } = {})
       : Promise<DrivePermissionList> {
     requireDriveFileId(fileId);
     let params = new URLSearchParams({
@@ -2110,13 +2113,33 @@ export class DriveApi {
       supportsAllDrives: "true",
     });
     if (options.pageToken) params.set("pageToken", options.pageToken);
+    if (options.includePublished) params.set("includePermissionsForView", "published");
     let page = parseListPage(
       await this.#getUnknown(`/files/${encodeURIComponent(fileId)}/permissions`, params),
       "permissions", value => value);
     let hasMetadataView = page.permissions.some(value =>
       isRecord(value) && value.view === "metadata" && value.deleted !== true);
+    // Drive's Permissions reference calls this role publishedReader; its Views guide uses reader.
+    // The view, not the role, distinguishes these grants. Never synthesize ordinary permissions.
+    let publishedReaders: DrivePermissionList["publishedReaders"];
+    if (options.includePublished) {
+      publishedReaders = [];
+      for (let grant of page.permissions) {
+        if (!isRecord(grant) || grant.view === undefined || grant.view === "metadata") continue;
+        if (grant.view !== "published" || !isPermissionType(grant.type)) {
+          throw new Error("Unknown Google Drive view permission");
+        }
+        publishedReaders.push({
+          type: grant.type,
+          emailAddress: optionalString(grant.emailAddress, "permission emailAddress"),
+          domain: optionalString(grant.domain, "permission domain"),
+          deleted: optionalBoolean(grant.deleted, "permission deleted") ?? false,
+        });
+      }
+    }
     return {
       permissions: page.permissions.map(parsePermission).filter(permission => permission !== undefined),
+      ...(publishedReaders && { publishedReaders }),
       ...(hasMetadataView ? { hasMetadataView: true } : {}),
       ...(page.nextPageToken ? { nextPageToken: page.nextPageToken } : {}),
     };

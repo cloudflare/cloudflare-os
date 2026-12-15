@@ -4,7 +4,7 @@
  */
 
 import { DurableObject, RpcTarget, RpcStub } from "cloudflare:workers";
-import type { AccessDescription } from "@gadgets/workshop-shared/gatekeeper";
+import type { AccessDescription, AccessPurpose } from "@gadgets/workshop-shared/gatekeeper";
 import { describeDriveAccess } from "./preflight";
 import { validateRpc } from "capnweb-validate";
 import {
@@ -779,10 +779,10 @@ export class GoogleDocGatekeeperImpl
     return verifyGoogleSubresourceAccess(observers, subresources);
   }
 
-  async describeAccess(subresources: string[]): Promise<AccessDescription> {
+  async describeAccess(subresources: string[], purpose: AccessPurpose = "observation"): Promise<AccessDescription> {
     if (isSimulated(this.ctx.props)) return {};
     return describeDriveAccess(opts => this.#getAccessToken(opts),
-        { kind: "document", fileId: this.#bound.documentId }, subresources);
+        { kind: "document", fileId: this.#bound.documentId }, subresources, purpose);
   }
 }
 

@@ -1,6 +1,6 @@
 import { WorkerEntrypoint, DurableObject, RpcTarget, RpcStub } from "cloudflare:workers";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
-import { GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor as GatekeeperVendorIface, Gatekeeper, ResourceDescription, ApprovalQueue, ObservationDescription, VendorDescription, GatekeeperConnectCallback, GatekeeperConnectOptions, AccountDescription, SupportedResource, ResourceConfiguratorFrame, Cursor, ActionKind, GitCache, workerVersionTag, type ActionDescription, type ConnectHandoff, type AccessDescription, resourceTypeUrlPattern, requestedResourceUrlPatterns, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper';
+import { GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor as GatekeeperVendorIface, Gatekeeper, ResourceDescription, ApprovalQueue, ObservationDescription, VendorDescription, GatekeeperConnectCallback, GatekeeperConnectOptions, AccountDescription, SupportedResource, ResourceConfiguratorFrame, Cursor, ActionKind, GitCache, workerVersionTag, type ActionDescription, type ConnectHandoff, type AccessDescription, type AccessPurpose, resourceTypeUrlPattern, requestedResourceUrlPatterns, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper';
 import type { UiModule } from "@gadgets/workshop-shared/gadget-ui";
 import { describeDriveAccess } from "./preflight";
 import { ActionJournal } from "@gadgets/gatekeeper-kit/actions";
@@ -3443,10 +3443,10 @@ export class GoogleDriveGatekeeperImpl
     return verifyGoogleSubresourceAccess(observers, subresources);
   }
 
-  async describeAccess(subresources: string[]): Promise<AccessDescription> {
+  async describeAccess(subresources: string[], purpose: AccessPurpose = "observation"): Promise<AccessDescription> {
     if (isSimulated(this.ctx.props)) return {};
     // Legacy tracked reads and the withholding fence remain checks for addObserver(), not preflight.
-    return describeDriveAccess(opts => this.#getAccessToken(opts), scopeRoot(this.#scope), subresources);
+    return describeDriveAccess(opts => this.#getAccessToken(opts), scopeRoot(this.#scope), subresources, purpose);
   }
 }
 
