@@ -144,6 +144,14 @@ declare global {
       // Minimum connected-account balance (USD) to proceed via BYOK. Defaults to
       // MINIMUM_CLOUDFLARE_BALANCE.
       MINIMUM_CLOUDFLARE_BALANCE?: string;
+      /**
+       * Enforceable server-side allowlist for Kitesurf thumbnail captures: comma-separated
+       * synthetic benchmark workspace IDs, or `"*"` only after egress qualification. Empty or
+       * unset disables Kitesurf captures on normal workspaces by default.
+       */
+      KITESURF_THUMBNAIL_WORKSPACES?: string;
+      /** When `"true"` in local non-remote dev, falls back from Kitesurf to local Chrome. */
+      KITESURF_DEV_FALLBACK?: string;
     }
   }
 }

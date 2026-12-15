@@ -110,6 +110,9 @@ jobs:
           # The Flagship app, in the account above, the backend reads UI flags from. Optional:
           # unset, the backend is deployed without the binding and serves its default flags.
           PREVIEW_FLAGSHIP_APP_ID: ${{ vars.PREVIEW_FLAGSHIP_APP_ID }}
+          # Optional synthetic benchmark workspace allowlist for Kitesurf preview A/B runs; unset
+          # by default so normal preview workspaces fail closed.
+          PREVIEW_KITESURF_THUMBNAIL_WORKSPACES: ${{ vars.PREVIEW_KITESURF_THUMBNAIL_WORKSPACES }}
           # Secrets, not vars: these three are uploaded to the backend's Preview base config with
           # `wrangler preview base-config secret bulk`, and never written into a config file —
           # Wrangler prints the values it finds in one, and this log is public.
