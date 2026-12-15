@@ -28,6 +28,7 @@ import {
   projectChange,
   sendChange,
   type Change,
+  type ChangePreview,
 } from "./writes";
 import { digest, obj, pick, ProviderError, segment, str, type Data, type Source } from "./wire";
 import { createsEntry, temporary, localRead, overlay, revisionFor } from "./simulation";
@@ -311,6 +312,10 @@ export class Actions {
       throw new ActionApplyError("Change term assignments through the collection.");
     const epoch = await this.#writeEpoch(method);
     const r = this.#ref(ref, epoch);
+    if (method === "setTerms" && temporary(r.id))
+      throw new ActionApplyError(
+        "Wait for the entry to be created, then read terms() before replacing assignments.",
+      );
     const key = "pending:" + crypto.randomUUID();
     const a = { ...args };
     const file = a.file ? obj(a.file) : undefined;
@@ -344,7 +349,7 @@ export class Actions {
       Object.assign(input, inventory);
     }
     let requiresReview = false;
-    const preview: Pick<Change, "stagesDraft"> = {};
+    const preview: ChangePreview = {};
     if (method === "updateTerm" && (temporary(r.id) || temporary(input.id))) {
       // Until the term exists, a clear cannot be compared with the saved description.
       requiresReview = clearsTermDescription(obj(input.patch));

@@ -73,7 +73,7 @@ export default {
               name="value"
               value={values.value}
               root={{ id: "root", title: "EmDash" }}
-              searchPlaceholder="Search this list by name or ID"
+              searchPlaceholder="Search this list"
               loadItems={(request) => ui.browse(request, acceptedResourceUrlPatterns?.slice())}
               onChange={(value) => setValues({ value })}
             />

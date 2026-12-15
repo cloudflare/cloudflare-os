@@ -268,27 +268,29 @@ export async function lookup(
   const locale = a.locale ?? r.locale;
   const editorial = () => add("draft", r.collection, r.id);
   // EmDash accepts a slug here and returns no resolved entry ID.
-  if (action === "Entry.terms") {
-    if (r.single)
-      throw new Error("Open the entry through a Collection binding to read term assignments.");
+  if (action === "Entry.terms" && r.single)
+    throw new Error("Open the entry through a Collection binding to read term assignments.");
+  if (
+    r.kind === "Discussion" ||
+    (r.kind === "Entry" && ["terms", "lockStatus", "revisions"].includes(method))
+  ) {
+    const { item, revision } = await entry(api, r);
+    add(revision ? "draft" : "published", r.collection, r.id);
+    // Every locale shares one assignment list. The term IDs returned for it
+    // can differ by locale, so a pending replacement invalidates all of them.
     if (
+      action === "Entry.terms" &&
       pending.some(
         (change) =>
           change.method === "setTerms" &&
-          sameResource(r, change) &&
-          change.args.taxonomy === a.taxonomy,
+          change.ref.collection === r.collection &&
+          change.args.taxonomy === a.taxonomy &&
+          (change.ref.id === r.id || change.assignmentGroup === (item.translationGroup ?? item.id)),
       )
     )
       throw new Error(
         "Wait for the term replacement to be decided, then read terms() again for the current selection.",
       );
-  }
-  if (
-    r.kind === "Discussion" ||
-    (r.kind === "Entry" && ["terms", "lockStatus", "revisions"].includes(method))
-  ) {
-    const { revision } = await entry(api, r);
-    add(revision ? "draft" : "published", r.collection, r.id);
   }
   switch (action) {
     case "Site.listCollections":

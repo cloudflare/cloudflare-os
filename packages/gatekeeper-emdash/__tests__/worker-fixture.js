@@ -308,6 +308,8 @@ export class Test extends DurableObject {
         throw Error("media browse location is not a directory");
       const requestPage = { ...root, parentId: location.id, query: "Photo" };
       const page = await libraryPicker.browse(requestPage);
+      if (type === "media-folder" && !page.notice?.includes("by name"))
+        throw Error("missing folder search hint");
       if (!page.nextCursor) throw Error("lost media continuation");
       const next = await libraryPicker.browse({ ...requestPage, cursor: page.nextCursor });
       const chosenMedia = await libraryPicker.selected(next.items[0].id);

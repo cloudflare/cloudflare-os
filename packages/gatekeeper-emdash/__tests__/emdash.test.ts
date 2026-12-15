@@ -2863,6 +2863,42 @@ describe("domain behavior and observer coverage", () => {
     await actions.reject(queue.submitAction.mock.calls[0][0]);
     expect(await entry.read("terms", { taxonomy })).toMatchObject(saved);
   });
+  it("withholds pending assignments across translations in the same collection and branch", async () => {
+    const { session, get, actions, queue } = setup();
+    const french = { ...story, id: "fr1", locale: "fr" };
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/translations")) return { translations: [story, french] };
+      if (path.includes("/terms/")) return { terms: [{ id: "old" }], unresolved: [] };
+      if (path.endsWith("/fr1")) return { item: french, _rev: "1" };
+      if (path.endsWith("/en2"))
+        return { item: { ...story, id: "en2", translationGroup: "g2" }, _rev: "1" };
+      return { item: { ...story, type: path.split("/")[1] }, _rev: "1" };
+    });
+    const fr = await session({ ...collectionEntry, id: french.id, locale: "fr" }, "editing");
+    const en = await session(collectionEntry, "editing");
+    const taxonomy = "topics";
+    await fr.write("setTerms", { taxonomy, termIds: ["new-fr"], expectedTermIds: ["old-fr"] });
+    await expect(en.read("terms", { taxonomy })).rejects.toThrow("read terms() again");
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
+    const saved = { expectedTermIds: ["old"] };
+    for (const other of [
+      await session(collectionEntry, "other"),
+      await session({ ...collectionEntry, collection: "pages" }, "editing"),
+      await session({ ...collectionEntry, id: "en2" }, "editing"),
+    ])
+      expect(await other.read("terms", { taxonomy })).toMatchObject(saved);
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    expect(await en.read("terms", { taxonomy })).toMatchObject(saved);
+  });
+  it("waits for a translation to have a saved assignment group before setTerms", async () => {
+    const { session, queue } = setup();
+    const id = "pending:" + crypto.randomUUID();
+    const pending = await session({ ...collectionEntry, id });
+    await expect(
+      pending.write("setTerms", { taxonomy: "topics", termIds: ["new"], expectedTermIds: [] }),
+    ).rejects.toThrow("read terms()");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+  });
   it("marks a rejected term precondition as a definite conflict", async () => {
     const { session, get, queue, send, actions } = setup();
     get.mockResolvedValue({ item: { ...story, translationGroup: null }, _rev: "1" });

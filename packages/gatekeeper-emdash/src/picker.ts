@@ -170,6 +170,7 @@ export class Picker extends RpcTarget implements PickerApi {
           kind: "leaf" as const,
         })),
         nextCursor,
+        notice: assets ? "" : "Search folders by name.",
       };
     }
     if (card === "Section" || card === "Import" || card === "Export") {

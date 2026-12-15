@@ -25,7 +25,12 @@ import {
   type Source,
 } from "./wire";
 
-export interface Change {
+export interface ChangePreview {
+  stagesDraft?: boolean;
+  assignmentGroup?: string;
+}
+
+export interface Change extends ChangePreview {
   createdAt: string;
   ref: Ref;
   method: string;
@@ -33,7 +38,6 @@ export interface Change {
   key: string;
   epoch: string;
   auto: boolean;
-  stagesDraft?: boolean;
   file?: ActionFileReference;
   lease?: string;
   review?: Data;
@@ -933,7 +937,7 @@ export async function checkEdit(
   r: Ref,
   method: string,
   a: Data,
-  preview?: Pick<Change, "stagesDraft">,
+  preview?: ChangePreview,
 ) {
   requireWriteAccess(r, method, a);
   if (
@@ -982,6 +986,7 @@ export async function checkEdit(
     "canonical",
   ]).some((key) => !!savedSeo[key]);
   let writesGroup = method === "setTerms";
+  if (preview && writesGroup) preview.assignmentGroup = str(item.translationGroup ?? item.id);
   if (method === "update" || (r.single && item.translationGroup && method !== "setTerms")) {
     let model: Data;
     try {
