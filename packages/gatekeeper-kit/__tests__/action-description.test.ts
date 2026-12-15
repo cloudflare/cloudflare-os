@@ -346,6 +346,85 @@ describe("ActionDescriptionBuilder", () => {
     expect(result.descriptionIsComplete).toBeUndefined();
     expect(encoder.encode(JSON.stringify(result)).byteLength).toBeLessThan(128 * 1024);
   });
+
+  it("attaches valid display hints and drops unsafe icons or unpaired diffs", () => {
+    const icon = { url: "data:image/svg+xml,%3Csvg/%3E" };
+    const { fields, descriptionIsComplete } = buildDescription("Update issue.")
+      .inline("Key", "ENG-42", { role: "key", icon })
+      .inline("Current state", "To do", { tone: "neutral", diff: { id: "state", side: "before" } })
+      .inline("State", "In progress", { role: "status", tone: "info", diff: { id: "state", side: "after" } })
+      .inline("Bad icon", "val", { role: "detail", icon: { url: "https://evil.example/a.svg" } })
+      .inline("Orphan diff", "x", { role: "detail", diff: { id: "solo", side: "after" } })
+      .inline("Team ID", "uuid-1", { role: "audit" })
+      .list("Labels", ["bug"], { role: "detail" })
+      .verbatim("Description", "hello", "markdown", { role: "body" })
+      .finish();
+
+    expect(descriptionIsComplete).toBe(true);
+    expect(fields).toEqual([
+      { label: "Key", kind: "inline", value: "ENG-42", display: { role: "key", icon } },
+      { label: "Current state", kind: "inline", value: "To do", display: { tone: "neutral", diff: { id: "state", side: "before" } } },
+      { label: "State", kind: "inline", value: "In progress", display: { role: "status", tone: "info", diff: { id: "state", side: "after" } } },
+      { label: "Bad icon", kind: "inline", value: "val", display: { role: "detail" } },
+      { label: "Orphan diff", kind: "inline", value: "x", display: { role: "detail" } },
+      { label: "Team ID", kind: "inline", value: "uuid-1", display: { role: "audit" } },
+      { label: "Labels", kind: "list", items: ["bug"], display: { role: "detail" } },
+      { label: "Description", kind: "text", value: "hello", syntax: "markdown", display: { role: "body" } },
+    ]);
+  });
+
+  it("budgets literal fields before display hints so hints never degrade completeness", () => {
+    const bigIcon = { url: `data:image/svg+xml,${"a".repeat(2000)}` };
+    const withoutHints = new ActionDescriptionBuilder(undefined, { maxBytes: 440 })
+      .inline("Title", "Short title")
+      .verbatim("Body", "x".repeat(120), "markdown")
+      .finish();
+    const withHints = new ActionDescriptionBuilder(undefined, { maxBytes: 440 })
+      .inline("Title", "Short title", { role: "title", icon: bigIcon })
+      .verbatim("Body", "x".repeat(120), "markdown", { role: "body" })
+      .finish();
+
+    expect(withoutHints.descriptionIsComplete).toBe(true);
+    expect(withHints.descriptionIsComplete).toBe(true);
+    expect(withHints.fields?.map(({ display: _display, ...rest }) => rest)).toEqual(withoutHints.fields);
+    // The 2 KiB icon did not fit in the remaining bytes, so Title's hint was dropped without
+    // truncating Body; Body's small hint still fit.
+    expect(withHints.fields?.[0]?.display).toBeUndefined();
+    expect(withHints.fields?.[1]?.display).toEqual({ role: "body" });
+  });
+
+  it("drops display hints when a value is rerouted to JSON for invisible characters", () => {
+    const { fields, descriptionIsComplete } = buildDescription()
+      .inline("Title", "ok\u202Ebad", { role: "title" })
+      .list("Labels", ["a\nb"], { role: "detail" })
+      .verbatim("Body", "a\u0000b", "markdown", { role: "body" })
+      .finish();
+
+    expect(descriptionIsComplete).toBe(true);
+    expect(fields?.every(field => field.display === undefined)).toBe(true);
+  });
+
+  it("drops orphan diff metadata when its partner is rerouted to JSON or runs out of budget", () => {
+    // Partner rerouted to JSON: the surviving side keeps its non-diff hint without `diff`.
+    const rerouted = buildDescription()
+      .inline("Current title", "old\u202Etitle", { diff: { id: "title", side: "before" } })
+      .inline("New title", "clean title", { role: "title", diff: { id: "title", side: "after" } })
+      .finish();
+    expect(rerouted.descriptionIsComplete).toBe(true);
+    expect(rerouted.fields?.[0]?.display).toBeUndefined();
+    expect(rerouted.fields?.[1]?.display).toEqual({ role: "title" });
+
+    // Budget splits a diff pair: `before` fits (smaller) while `after` carries a 2 KiB icon that
+    // overflows remaining budget, so `before` must not emit an unpaired `diff`.
+    const bigIcon = { url: `data:image/svg+xml,${"a".repeat(2000)}` };
+    const split = new ActionDescriptionBuilder(undefined, { maxBytes: 420 })
+      .inline("Current state", "To do", { tone: "neutral", diff: { id: "state", side: "before" } })
+      .inline("New state", "Done", { role: "status", tone: "success", icon: bigIcon, diff: { id: "state", side: "after" } })
+      .finish();
+    expect(split.descriptionIsComplete).toBe(true);
+    expect(split.fields?.[0]?.display).toEqual({ tone: "neutral" });
+    expect(split.fields?.[1]?.display).toBeUndefined();
+  });
 });
 
 describe("truncateToBytes", () => {
