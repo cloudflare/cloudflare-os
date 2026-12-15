@@ -591,7 +591,8 @@ overseer does. `./testing` holds what is the same in each (alongside `branchHarn
   `stageActions()`, and `rejectAction()` to decide what it staged. Its facet stubs are minted
   through the host's `ctx.restore()`, as the overseer's are, so the gatekeeper's own `ctx.restore()`
   works under test, e.g. for a hook's delivery stub, and what it mints restores the facet after an
-  abort.
+  abort. The test worker needs the `allow_irrevocable_stub_storage` compatibility flag, without
+  which `ctx.restore` is undefined (see the kit's [`vitest.worker.config.ts`](vitest.worker.config.ts)).
 - `run()`, `applyActions()`, `stageActions()`, and `rejectAction()` return an `Outcome`, read with
   `unwrap()` or `failure()`: a rejection that crosses RPC is reported as unhandled even where the
   test expects it. `queueLog()` returns the log itself, and `refuseObservations()` nothing.
