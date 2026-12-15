@@ -27,16 +27,16 @@ type AwaitingLook = {
 function reconcileAwaiting<Value>(
   field: AwaitingLookField<Value> | undefined,
   incoming: Value | undefined,
-): AwaitingLookField<Value> | undefined {
-  if (!field) return undefined
+): { field: AwaitingLookField<Value> | undefined; matched: boolean } {
+  if (!field) return { field: undefined, matched: false }
   const match = field.values.indexOf(incoming as Value)
   if (match !== -1) {
     const rest = field.values.slice(match + 1)
-    return rest.length > 0 ? { values: rest, preValue: incoming } : undefined
+    return { field: rest.length > 0 ? { values: rest, preValue: incoming } : undefined, matched: true }
   }
   // An incoming value neither matching an expected echo nor the pre-edit value came from another
   // session (e.g. a collaborator) and supersedes our settled saves.
-  return incoming !== field.preValue ? undefined : field
+  return { field: incoming !== field.preValue ? undefined : field, matched: false }
 }
 
 export type WorkspacesState =
@@ -219,35 +219,52 @@ export class WorkspacesFeed {
         if (workspace) {
           rows.set(workspaceId, workspace)
           const awaiting = this.#awaitingLooks.get(workspaceId)
+          let matchedAwaitingShape = false
+          let matchedAwaitingColor = false
           if (awaiting) {
             const shape = reconcileAwaiting(awaiting.shape, workspace.look?.shape)
             const color = reconcileAwaiting(awaiting.color, workspace.look?.color)
-            if (shape || color) this.#awaitingLooks.set(workspaceId, { ...(shape ? { shape } : {}), ...(color ? { color } : {}) })
-            else this.#awaitingLooks.delete(workspaceId)
+            matchedAwaitingShape = shape.matched
+            matchedAwaitingColor = color.matched
+            if (shape.field || color.field) {
+              this.#awaitingLooks.set(workspaceId, {
+                ...(shape.field ? { shape: shape.field } : {}),
+                ...(color.field ? { color: color.field } : {}),
+              })
+            } else {
+              this.#awaitingLooks.delete(workspaceId)
+            }
           }
           const pending = this.#pendingLooks.get(workspaceId)
           if (pending) {
-            const firstShape = pending.find((op) => op.patch.shape !== undefined && !op.settledByFeedShape)
-            if (firstShape) {
-              if (workspace.look?.shape === firstShape.patch.shape) {
-                firstShape.settledByFeedShape = true
-              } else if (workspace.look?.shape !== firstShape.baseShape) {
-                // Feed delivered a conflicting edit (e.g. from another builder) without echoing ours.
-                for (const op of pending) op.settledByFeedShape = true
+            if (matchedAwaitingShape) {
+              for (const op of pending) op.baseShape = workspace.look?.shape
+            } else {
+              const firstShape = pending.find((op) => op.patch.shape !== undefined && !op.settledByFeedShape)
+              if (firstShape) {
+                if (workspace.look?.shape === firstShape.patch.shape) {
+                  firstShape.settledByFeedShape = true
+                } else if (workspace.look?.shape !== firstShape.baseShape) {
+                  // Feed delivered a conflicting edit (e.g. from another builder) without echoing ours.
+                  for (const op of pending) op.settledByFeedShape = true
+                }
               }
             }
-            const firstColor = pending.find((op) => op.patch.color !== undefined && !op.settledByFeedColor)
-            if (firstColor) {
-              if (workspace.look?.color === firstColor.patch.color) {
-                firstColor.settledByFeedColor = true
-              } else if (workspace.look?.color !== firstColor.baseColor) {
-                for (const op of pending) op.settledByFeedColor = true
+            if (matchedAwaitingColor) {
+              for (const op of pending) op.baseColor = workspace.look?.color
+            } else {
+              const firstColor = pending.find((op) => op.patch.color !== undefined && !op.settledByFeedColor)
+              if (firstColor) {
+                if (workspace.look?.color === firstColor.patch.color) {
+                  firstColor.settledByFeedColor = true
+                } else if (workspace.look?.color !== firstColor.baseColor) {
+                  for (const op of pending) op.settledByFeedColor = true
+                }
               }
             }
           }
-
-
         } else {
+
           rows.delete(workspaceId)
           this.#pendingLooks.delete(workspaceId)
           this.#awaitingLooks.delete(workspaceId)

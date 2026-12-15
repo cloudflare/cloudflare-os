@@ -195,6 +195,21 @@ describe('WorkspacesFeed', () => {
     await server().updated('a', workspace('a', 3, { title: 'Renamed', look: { shape: 'folder', color: 'green' } }))
     expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'green' })
   })
+
+  it('does not treat a settled earlier local echo as a conflict against a newer in-flight save', async () => {
+    const { list, server } = started()
+    await server().snapshot([workspace('a', 1, { look: { shape: 'folder', color: 'red' } })])
+
+    const op1 = list.beginLookChange('a', { color: 'teal' })
+    const op2 = list.beginLookChange('a', { color: 'blue' })
+    // First save settles and its teal echo lands while the second save (blue) is still in flight.
+    list.finishLookChange('a', op1, true)
+    await server().updated('a', workspace('a', 2, { look: { shape: 'folder', color: 'teal' } }))
+
+    // Second save settles before the blue echo arrives: blue must stay shown without flashing teal.
+    list.finishLookChange('a', op2, true)
+    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'blue' })
+  })
 })
 
 
