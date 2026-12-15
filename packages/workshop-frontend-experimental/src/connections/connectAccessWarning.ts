@@ -14,9 +14,9 @@ const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
  * live) if a private (`ownerOnly`) connection is added. The workspace owner is never gated by
  * observer admission, and view-only gadget viewers open snapshots without connections.
  *
- * TODO(preflightConnect): Follow-up after #1383 lands — remove this frontend policy simulation
- * once a backend pre-connect preflight RPC owns collaborator scoping (`SharingManager`,
- * `gadgetsReaching()`, and `preflightMatcher()`).
+ * TODO(#1475): Remove this frontend policy simulation once `Overseer.preflightConnect` (#1475,
+ * stacked on #1383) lands and owns collaborator scoping (`SharingManager`, `gadgetsReaching()`,
+ * and `preflightMatcher()`).
  */
 export const affectedCollaborators = (
   collaborators: readonly CollaboratorInfo[],
@@ -60,8 +60,8 @@ export const ownerOnlyConnectNotice = (names: readonly string[], gadget = false)
  * Checks whether connecting an `ownerOnly` resource to `workspaceId` would lock out any existing
  * non-owner collaborators. Only opens the workspace when `enabled` is true.
  *
- * TODO(preflightConnect): Follow-up after #1383 lands — replace `getMetadata()` +
- * `listCollaborators()` + `affectedCollaborators()` here with a backend pre-connect preflight RPC.
+ * TODO(#1475): Replace `getMetadata()` + `listCollaborators()` + `affectedCollaborators()` here
+ * with `overseer.preflightConnect()` once #1475 lands.
  */
 export const useWorkspaceConnectWarning = ({ workspaceId, enabled, gadgetId }: {
   workspaceId?: string
