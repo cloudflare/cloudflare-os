@@ -1750,7 +1750,8 @@ the list the ones they were, with their focus, the highlights alone starting ove
 corners (`useWorkspaceUnderlay`'s `look`), and where it changes whether the tiles scroll with the
 list, the list is put back where it was in what is seen of it, the row at its top still there and
 one with the focus kept in sight (`WorkspaceNav`'s `keepPlace`), as is a row or a tile the
-focus is given back to by the keyboard, which search does once it closes (`intoSight`)),
+focus is given back to by the keyboard, which search does once it closes (`intoSight`), and for
+as long after as the tiles' area takes to reach its new height),
 then the viewer's recent chats
 across workspaces (`SidebarChatItem`: the workspace's icon, and beside it the workspace's name over
 the chat's title; no time, no latest message). A row marks its activity at the icon's corner: dots

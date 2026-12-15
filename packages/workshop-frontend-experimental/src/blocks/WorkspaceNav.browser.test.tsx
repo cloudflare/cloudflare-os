@@ -146,4 +146,22 @@ describe('WorkspaceNav', () => {
     focus(tile)
     expect(inSight(tile)).toBe(true)
   })
+
+  it('keeps a row the focus was given back to in sight while the tiles grow, the list still scrolling by itself', async () => {
+    // One line of compact tiles, and two of tiles with their titles: neither is tall.
+    const { render, scrolls, inSight, rows, elsewhere } = mount(true, 5)
+    await vi.waitFor(() => expect(rows().length).toBe(CHATS.length))
+    const row = rows().findLast(inSight)!
+    focus(row)
+    elsewhere.focus()
+
+    render(false)
+    // At once, before the tiles have grown: it is still in sight.
+    const link = focus(row)
+    expect(inSight(row)).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 700))
+    expect(scrolls()).toBe(false)
+    expect(inSight(row)).toBe(true)
+    expect(document.activeElement).toBe(link)
+  })
 })

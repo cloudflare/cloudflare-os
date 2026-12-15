@@ -299,6 +299,23 @@ const WorkspaceNavList = ({
     observer.observe(growing)
     return () => observer.disconnect()
   }, [pinsTall])
+  // The tiles' area takes a moment to reach a new height, and the room left the list changes with
+  // it: a row or a tile the keyboard gave the focus is kept in sight as it does, which is after
+  // the focus was given back to it, if that was at once.
+  useLayoutEffect(() => {
+    const nav = navRef.current
+    const list = scrollRef.current
+    const pins = dropRef.current?.parentElement?.parentElement
+    if (rail || !nav || !list || !pins) return
+    const observer = new ResizeObserver(() => {
+      const active = document.activeElement
+      if (active && nav.contains(active) && active.matches(':focus-visible')) intoSight(active)
+    })
+    observer.observe(list)
+    observer.observe(pins)
+    return () => observer.disconnect()
+    // `intoSight` is of what scrolls, which `pinsTall` says.
+  }, [rail, pinsTall])
   // Faded where they scroll, the tiles with the list or the list alone (below).
   useScrollFadeFallback(navRef, pinsTall)
   useScrollFadeFallback(scrollRef, !pinsTall)
