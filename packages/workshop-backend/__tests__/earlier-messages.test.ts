@@ -317,6 +317,33 @@ describe("earlier messages", () => {
     expect(toolResults(afterGrep)[0].text).toContain("export const rate = 0.175;");
   }));
 
+  // Replay hides a read or a search of code the user later reverted, and says so in its place.
+  // The file keeps what replay showed: the stored result would pass for code that still stands.
+  it("keeps the notice replay gives for a search of code that was reverted, and not its result",
+      () => inChat(async impl => {
+    impl.storage.gadgets.put({
+      type: "gadget", id: 100, title: "App", created: new Date(0), bindingName: "APP",
+      bindings: {},
+    });
+    impl.storage.chatContext.put({chatId: CHAT, bindings: {APP: 100}});
+    say(impl, USER, "Draft a note and find it.");
+    let asked = impl.nextChatSequencePeek(CHAT) - 1;
+    let [, , afterSearch] = await turn(impl,
+        calls(fauxToolCall("writeFile",
+            {workpiece: "APP", filename: "note.txt", content: "A discarded draft."})),
+        calls(fauxToolCall("grep", {workpiece: "APP", pattern: "draft"})), done());
+    expect(toolResults(afterSearch).at(-1)?.text).toContain("A discarded draft.");
+    await impl.revertChanges(CHAT, asked, USER);
+    await compact(impl, "A note was drafted and thrown away.");
+
+    say(impl, USER, "What did the draft say?");
+    let [, afterGrep] = await turn(impl,
+        calls(earlier("grep", {pattern: "discarded draft|later reverted"})), done());
+    let found = toolResults(afterGrep).at(-1)?.text;
+    expect(found).toContain("later reverted");
+    expect(found).not.toContain("A discarded draft.");
+  }));
+
   // A search's query or its result, kept in a file, would be found by the next search for the
   // same words, beside the message that holds them.
   it("finds a summarized message once, however often it was searched for",
@@ -325,12 +352,14 @@ describe("earlier messages", () => {
     say(impl, AGENT, "Noted.");
     await compact(impl, "A launch code was given.");
 
-    // A search that fails is kept without its query too.
+    // A search that fails is kept without its query too, whether its tool failed or pi refused
+    // the call before the tool ran.
     say(impl, USER, "What was the code?");
-    let [, , first] = await turn(impl,
+    let [, , , first] = await turn(impl,
         calls(earlier("grep", {pattern: "zebra-(42"})),
+        calls(earlier("grep", {pattern: "zebra-.42", path: {}})),
         calls(earlier("grep", {pattern: "zebra-.42"})), done());
-    expect(toolResults(first).map(({isError}) => isError)).toEqual([true, false]);
+    expect(toolResults(first).map(({isError}) => isError)).toEqual([true, true, false]);
     say(impl, USER, "Thanks.");
     await turn(impl, done());
     await compact(impl, "The launch code was asked for.");
@@ -339,7 +368,7 @@ describe("earlier messages", () => {
 
     say(impl, USER, "Once more.");
     let [, second] = await turn(impl, calls(earlier("grep", {pattern: "zebra-.42"})), done());
-    expect(toolResults(second)).toEqual(toolResults(first).slice(1));
+    expect(toolResults(second)).toEqual(toolResults(first).slice(2));
   }));
 
   // pi refuses a call that does not fit its tool's schema, and its error repeats the arguments.
@@ -637,8 +666,8 @@ describe("the earlier messages file", () => {
   ];
   // (No message here carries a focus or an attachment.)
   let render = (messages: AiChatMessage[], compactedTo: number,
-                committedReads: ReadonlyMap<AiToolCall, string> = new Map()) =>
-      renderEarlierMessages(messages, compactedTo, () => "", undefined, committedReads) ?? "";
+                replayed: ReadonlyMap<AiToolCall, string> = new Map()) =>
+      renderEarlierMessages(messages, compactedTo, () => "", undefined, replayed) ?? "";
 
   it("keeps what was said, each tool call and its stored result, and no file a tool wrote", () => {
     let text = render(rows, 3);
@@ -724,6 +753,16 @@ describe("the earlier messages file", () => {
     }
   });
 
+  // A callback's summary cuts long arguments short, and replay names the binding that holds
+  // them whole. A compaction keeps that binding.
+  it("says where the full arguments of a callback are", () => {
+    let text = render([{
+      chatId: CHAT, sequence: 0, timestamp: new Date(0), author: USER, type: "agentCallback",
+      methodName: "report", argsSummary: `[0]: "A long report…"`, bindingName: "CALL_1",
+    }], 1);
+    expect(text).toContain(`<callback method="report" arguments="env.CALL_1">`);
+  });
+
   // pi refuses a call whose arguments do not fit the tool's schema, or do not parse. Its error
   // ends with the arguments it received, and a parser's reason quotes where it stopped. For
   // writeFile and editFile both are the file's text.
@@ -791,6 +830,12 @@ describe("the earlier messages file", () => {
   it("leaves no tag where a wrap breaks a line", () => {
     let text = render([record(0, USER, `${"a".repeat(3_996)}<message>`)], 1);
     expect(text.replaceAll("\n", "").match(/<message/g)).toHaveLength(1);
+  });
+
+  // A break can make one as well: `<messageLabel>` is no tag until a line ends after `<message`.
+  it("leaves no tag where a wrap ends a line inside a longer word", () => {
+    let text = render([record(0, USER, `${"a".repeat(3_992)}<messageLabel>`)], 1);
+    expect(text).toContain("<\\message\nLabel>");
   });
 
   // Two patterns are matched against stored text: the escape, from every `<`, and the one that

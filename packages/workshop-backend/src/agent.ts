@@ -2220,12 +2220,13 @@ async function runAgentPass(
     return entry.id;
   };
 
-  // The stamp of a readFile or grep call whose `workpiece` names the chat's earlier messages
-  // instead of a workpiece (see AiToolCall.earlierMessages). Only those two tools ask, as they
-  // run: every other use of the name is refused above, and replay goes by the stamp.
-  let earlierMessagesStamp = (workpiece?: string): Pick<AiToolCall, "earlierMessages"> =>
+  // Whether readFile's or grep's `workpiece` names the chat's earlier messages instead of a
+  // workpiece. The two tools ask as they run, and a call of either that did is stored with a
+  // stamp (see AiToolCall.earlierMessages), which replay goes by. Every other use of the name is
+  // refused above.
+  let namesEarlierMessages = (workpiece?: string) =>
       workpiece?.replace(/^env\./, "") === EARLIER_MESSAGES_BINDING_NAME &&
-      !chatBindings.has(EARLIER_MESSAGES_BINDING_NAME) ? {earlierMessages: true} : {};
+      !chatBindings.has(EARLIER_MESSAGES_BINDING_NAME);
   // The commit the two tools read them from (see CompactionCheckpoint.earlierMessagesCommit).
   let earlierMessagesCommit = (): string => {
     if (checkpoint?.earlierMessagesCommit === undefined) {
@@ -2465,9 +2466,11 @@ async function runAgentPass(
   let agentContext = hooks.getChatAgentContext(chatId);
   // The env name of the chat's scratch worktree, where its attachments are files, if it has one.
   let scratchName = agentContext.scratch?.bindingName;
-  // The text replay shows the model for each readFile of committed code, which the call's record
-  // does not hold. The file a compaction keeps repeats it (see renderEarlierMessages).
-  let committedReads = new Map<AiToolCall, string>();
+  // What replay shows the model for a readFile or grep call where the call's record does not say:
+  // the text of a readFile of committed code, and the notice in place of a read or search of
+  // code the user reverted since. The file a compaction keeps repeats it (see
+  // renderEarlierMessages).
+  let replayed = new Map<AiToolCall, string>();
 
   // Refuses a file-tool write the chat may not make: a spawned agent runs with no user present to
   // review changes, so it may modify only worktrees, never a gadget's code.
@@ -2790,6 +2793,7 @@ async function runAgentPass(
                           "the user later reverted the file to an earlier version.",
                       isError: true,
                     };
+                    replayed.set(toolCall, toolOutput.text);
                   } else if (toolCall.observedCodeVersion !== undefined) {
                     // A pre-conversion read (from before git-backed code storage): its content
                     // was computed against the retired legacy representation and cannot be
@@ -2841,7 +2845,7 @@ async function runAgentPass(
                     // notes, which the file a compaction keeps leaves where they are.
                     if (workpieceId !== agentContext.scratch?.worktreeId &&
                         content.every((part): part is TextContent => part.type === "text")) {
-                      committedReads.set(toolCall, content.map(({text}) => text).join(""));
+                      replayed.set(toolCall, content.map(({text}) => text).join(""));
                     }
                   } else {
                     let {workpieceId} =
@@ -3000,6 +3004,7 @@ async function runAgentPass(
                           "the user later reverted the files to an earlier version.",
                       isError: true,
                     };
+                    replayed.set(toolCall, toolOutput.text);
                   } else {
                     if (toolCall.output === undefined) {
                       throw new Error("grep tool call in log is missing output");
@@ -3807,9 +3812,8 @@ async function runAgentPass(
         })),
       }),
       execute: async (toolCallId, {workpiece, filename, startLine, lineCount}) => {
-        let stamp = earlierMessagesStamp(workpiece);
         try {
-          if (stamp.earlierMessages) {
+          if (namesEarlierMessages(workpiece)) {
             let file = await hooks.openFileAtCommit(earlierMessagesCommit(), filename);
             if (file === undefined) {
               throw new Error("File does not exist.");
@@ -3818,7 +3822,7 @@ async function runAgentPass(
             return {
               content: readFileResult({kind: "blob", reader: file.reader},
                   {startLine, lineCount}, filename, MAX_TOOL_RESULT_CHARS).content,
-              details: {observedOid: file.oid, ...stamp},
+              details: {observedOid: file.oid},
             };
           }
           assertNoExecutedChanges();
@@ -3849,7 +3853,7 @@ async function runAgentPass(
           }};
         } catch (error) {
           toolCallNotes.set(toolCallId, {
-            error: toolErrorText(error), ...stamp,
+            error: toolErrorText(error)
           });
           throw error;
         }
@@ -3869,12 +3873,12 @@ async function runAgentPass(
         })),
       }),
       execute: async (toolCallId, {workpiece, pattern, path}) => {
-        let stamp = earlierMessagesStamp(workpiece);
         try {
           // The earlier messages are a commit and no workpiece, so the step's changes do not
           // reach them.
-          if (!stamp.earlierMessages) assertNoExecutedChanges();
-          let workpieceId = stamp.earlierMessages ? undefined : hooks.resolveWorkpieceRoot(
+          let earlier = namesEarlierMessages(workpiece);
+          if (!earlier) assertNoExecutedChanges();
+          let workpieceId = earlier ? undefined : hooks.resolveWorkpieceRoot(
               resolveToolWorkpieceId(workpiece), true, chatId).workpieceId;
           let re = grepPattern(pattern);
           // The same base readFile reads from: the pin base while pinned (buffered or stored),
@@ -3889,9 +3893,9 @@ async function runAgentPass(
           // Recorded as shown: replay reads this text back, and a broad match over several
           // large files could otherwise exceed a storage record.
           let output = formatGrep(scan, MAX_TOOL_RESULT_CHARS);
-          return toolResult(output, {output, ...stamp} as Partial<AiToolCall>);
+          return toolResult(output, {output} as Partial<AiToolCall>);
         } catch (error) {
-          toolCallNotes.set(toolCallId, {error: toolErrorText(error), ...stamp});
+          toolCallNotes.set(toolCallId, {error: toolErrorText(error)});
           throw error;
         }
       }
@@ -4777,6 +4781,13 @@ async function runAgentPass(
               if (notes) {
                 Object.assign(result, notes);
               }
+              // Stamped here and not by the two tools: pi refuses a call that does not fit its
+              // tool's schema before the tool runs, and that call named the files as well.
+              if ((block.name === "readFile" || block.name === "grep") &&
+                  typeof block.arguments.workpiece === "string" &&
+                  namesEarlierMessages(block.arguments.workpiece)) {
+                result.earlierMessages = true;
+              }
               return result;
             });
           }
@@ -4935,7 +4946,7 @@ async function runAgentPass(
             !claimedNames.has(EARLIER_MESSAGES_BINDING_NAME)) {
           try {
             let text = renderEarlierMessages(
-                chatMessages, compactedTo, focusBlock, scratchName, committedReads);
+                chatMessages, compactedTo, focusBlock, scratchName, replayed);
             if (text !== undefined) {
               earlierMessages = await hooks.commitEarlierMessages(text, earlierMessages, author);
             }
@@ -5026,10 +5037,10 @@ async function runAgentPass(
   // The model's context is built and nothing below reads the stored rows, so release them: they
   // hold their own copy of the text of agent steps, which the context takes from stored
   // snapshots. Emptied in place because runAgent holds the array too; it reads it again only to
-  // recognise a `/compact` turn, and such a pass has returned above. What replay showed of
-  // committed reads goes with them: it is keyed by their calls and read by the write above only.
+  // recognise a `/compact` turn, and such a pass has returned above. What replay showed for
+  // their calls goes with them: it is keyed by the calls and read by the write above only.
   chatMessages.length = 0;
-  committedReads.clear();
+  replayed.clear();
 
   let context: AgentContext = {
     messages: [leadingSystemMessage, ...modelMessages],

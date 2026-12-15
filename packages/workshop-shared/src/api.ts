@@ -8536,9 +8536,9 @@ export type AiToolCall = {
 
   /**
    * Present on a readFile or grep call whose `workpiece` named the chat's earlier messages (see
-   * EARLIER_MESSAGES_BINDING_NAME), and no workpiece, as it ran. History replay goes by this and
-   * not by what the name means now: a chat binding that had it before it was reserved can be gone
-   * since.
+   * EARLIER_MESSAGES_BINDING_NAME), and no workpiece, when the call was made. History replay goes
+   * by this and not by what the name means now: a chat binding that had it before it was reserved
+   * can be gone since.
    */
   earlierMessages?: true;
 } & ({

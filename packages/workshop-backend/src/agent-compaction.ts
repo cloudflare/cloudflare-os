@@ -383,9 +383,12 @@ function wrapLongLines(text: string): string {
 
 // Stored text as an earlier-messages file holds it: with no tag of the file's own (see
 // EARLIER_TAG), no NUL, which would make the file binary, so that grep skips it and readFile
-// refuses to show it, and no line longer than the cap.
+// refuses to show it, and no line longer than the cap. Escaped before the wrap, which can break
+// a tag in two, and again after it: a line that ends inside a longer word such as
+// `<messageLabel>` can end on what reads as a tag. That backslash can pass the cap by one.
 const earlierText = (text: string) =>
-    wrapLongLines(text.replaceAll("\0", "\\0").replace(EARLIER_TAG, "<\\"));
+    wrapLongLines(text.replaceAll("\0", "\\0").replace(EARLIER_TAG, "<\\"))
+        .replace(EARLIER_TAG, "<\\");
 
 // One element of an earlier-messages file. A body of one line stays on the tag's line, so a
 // search hit on it shows what it is. An attribute holds a name, which is stored text too: a
@@ -400,11 +403,11 @@ function earlierElement(tag: string, attributes: Record<string, string>, body: s
 
 // One tool call of an earlier message: its name, each argument and its result or error. The
 // text writeFile or editFile put in a file is left out: the file is in the workspace, and a
-// copy here would still describe it after a revert. A readFile's record holds no result, so
-// `read` is what replay showed the model of committed code. A search of these files is written
-// as its name and workpiece alone: the next search for the same words would find its query and
-// its result beside the messages that hold them.
-function formatEarlierToolCall(call: AiToolCall, read: string | undefined): string {
+// copy here would still describe it after a revert. `replayed` is what replay showed the model
+// where the call's record does not say (see renderEarlierMessages). A search of these files is
+// written as its name and workpiece alone: the next search for the same words would find its
+// query and its result beside the messages that hold them.
+function formatEarlierToolCall(call: AiToolCall, replayed: string | undefined): string {
   // A call its tool's schema refused is stored with the arguments the model sent, so `input` can
   // be any JSON value, and a field of it of any type. Rendering must not throw on one: that
   // would cost the whole span its files.
@@ -420,7 +423,7 @@ function formatEarlierToolCall(call: AiToolCall, read: string | undefined): stri
       .map(([name, value]) => earlierElement("tool-arg", {name},
           earlierText(typeof value === "string" ? value : JSON.stringify(value))));
   if (!searchedThese) {
-    let result = "output" in call && call.output !== undefined ? call.output : read;
+    let result = replayed ?? ("output" in call ? call.output : undefined);
     if (call.error !== undefined) {
       parts.push(earlierElement("tool-error", {}, earlierText(
           isFileWrite && RECEIVED_ARGUMENTS.test(call.error) ? REFUSED_WRITE : call.error)));
@@ -488,22 +491,24 @@ function attachmentKind(mimeType: string): AttachmentKind {
  * hold nothing that was said. Each record below `compactedTo` that does is one element, in
  * order: `<message from="user">` (or `gadget`, or `assistant`) for a message, an agent step's
  * tool calls inside it as `<tool>` elements, and `<callback method="...">` for a call delivered
- * to the agent. A message's pasted resources are the links replay shows the model (see
+ * to the agent, with the binding replay names for its full arguments (`arguments="env.NAME"`).
+ * A message's pasted resources are the links replay shows the model (see
  * messageTextWithCapsules), and it ends with the block `focusBlock` gives for what its sender
  * was focused on. An attachment is the note replay gives it (see attachmentNote), which says
  * where in the chat's scratch worktree, named `scratch` in its env, the agent can read the file
  * again. Its contents, which replay can show the model, are left out: these files outlive their
  * chat. Every other record is left out: code changes, and reverts, merges and a person's own
  * edits, so the file does not say which steps still stand. A writeFile or editFile call is kept
- * without the text it wrote. The code executeCode ran is kept, as is each stored result and,
- * for a readFile of committed code outside the scratch worktree, the text replay showed the
- * model (`committedReads`). Each can hold a file's text, and a search's or code's result an
- * attachment's.
+ * without the text it wrote. The code executeCode ran is kept, as is each result as replay shows
+ * it: the stored one or, for a readFile or grep call, what `replayed` holds. That is the text of
+ * a readFile of committed code outside the scratch worktree, and the notice replay gives in
+ * place of a read or search of code the user reverted before the compaction. Each can hold a
+ * file's text, and a search's or code's result an attachment's.
  */
 export function renderEarlierMessages(
     messages: AiChatMessage[], compactedTo: number,
     focusBlock: (focus: Extract<AiChatMessage, {type: "message"}>["focus"]) => string,
-    scratch: string | undefined, committedReads: ReadonlyMap<AiToolCall, string>)
+    scratch: string | undefined, replayed: ReadonlyMap<AiToolCall, string>)
     : string | undefined {
   let records: string[] = [];
   for (let message of messages) {
@@ -518,14 +523,18 @@ export function renderEarlierMessages(
       let body = [
         ...(said === "" ? [] : [earlierText(said)]),
         ...(message.toolCalls ?? []).map(call =>
-            formatEarlierToolCall(call, committedReads.get(call))),
+            formatEarlierToolCall(call, replayed.get(call))),
       ].join("\n\n");
       if (body === "") continue;
       records.push(earlierElement("message",
           {from: message.author.type === "agent" ? "assistant" : message.author.type}, body));
     } else if (message.type === "agentCallback") {
-      records.push(earlierElement("callback", {method: message.methodName},
-          earlierText(message.argsSummary)));
+      // The summary cuts long arguments short. Replay names the binding that holds them whole,
+      // and a compaction keeps that binding.
+      records.push(earlierElement("callback", {
+        method: message.methodName,
+        ...(message.bindingName === undefined ? {} : {arguments: `env.${message.bindingName}`}),
+      }, earlierText(message.argsSummary)));
     }
   }
   return records.length === 0 ? undefined : `${records.join("\n\n")}\n`;
