@@ -649,6 +649,10 @@ class Bylines extends RpcTarget implements T.EmDashBylines {
     return new Byline(this.#s.child("Byline", idCreated));
   }
 
+  async delete(id: string): Promise<void> {
+    await this.#s.write("delete", { id });
+  }
+
   async translations(id: string): Promise<T.EmDashBylineInfo[]> {
     return this.#s.read("translations", { id });
   }
@@ -671,10 +675,6 @@ class Byline extends RpcTarget implements T.EmDashByline {
 
   async update(patch: Partial<Omit<T.EmDashBylineInput, "locale">>): Promise<void> {
     await this.#s.write("update", { patch });
-  }
-
-  async delete(): Promise<void> {
-    await this.#s.write("delete");
   }
 }
 

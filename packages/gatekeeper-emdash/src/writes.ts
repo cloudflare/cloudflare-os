@@ -529,8 +529,8 @@ export async function sendChange(
       return tool("byline_create", input);
     case "Byline.update":
       return tool("byline_update", { ...patch, id: r.id });
-    case "Byline.delete":
-      return tool("byline_delete", { id: r.id });
+    case "Bylines.delete":
+      return tool("byline_delete", { id: str(a.id) });
     case "Taxonomies.create":
       return tool("taxonomy_create", input);
     case "Taxonomy.update":

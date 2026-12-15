@@ -776,6 +776,9 @@ export interface EmDashBylines {
   /** Creates an author credit. */
   create(input: EmDashBylineInput & { translationOf?: string }): Promise<EmDashByline>;
 
+  /** Deletes one variant. Deleting the last removes its credits and clears primary bylines across the site, including published entries. */
+  delete(id: string): Promise<void>;
+
   /** Lists the locale variants of an author credit. */
   translations(id: string): Promise<EmDashBylineInfo[]>;
 }
@@ -806,9 +809,6 @@ export interface EmDashByline {
 
   /** Edits this credit. For custom fields, which can affect other locales, open the credit through Bylines. */
   update(patch: Partial<Omit<EmDashBylineInput, "locale">>): Promise<void>;
-
-  /** Removes this credit. */
-  delete(): Promise<void>;
 }
 
 /** A taxonomy family and the locale of one definition. */

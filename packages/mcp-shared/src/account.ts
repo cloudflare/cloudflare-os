@@ -277,6 +277,9 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     return peekStagedCredentials<StagedReconnect>(this.ctx.storage.kv, Date.now())?.creds.server.serverId;
   }
 
+  /** Check connector-specific grant constraints synchronously before replacing the live account. */
+  protected validateReconnectGrant?(serverId: string, scope: string | undefined): void;
+
   /** Scope reported for the live grant, excluding tokens awaiting a reconnect handoff. */
   protected grantedOAuthScope(): string | undefined {
     return this.ctx.storage.kv.get<OAuthTokens>("tokens")?.scope;
@@ -815,6 +818,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     if (!sameEndpoint(staged.server.endpoint, this.requireServer().endpoint)) {
       throw new Error("No reconnect is awaiting confirmation. Please try again.");
     }
+    this.validateReconnectGrant?.(staged.server.serverId, staged.tokens?.scope);
     const kv = this.ctx.storage.kv;
     // The reconnect observed a server that takes no OAuth credential, so the live grant is retired
     // rather than replaced. It is revoked below, with the discovery and client it was issued under,

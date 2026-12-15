@@ -49,7 +49,7 @@ const reviewOnly: Partial<Record<Kind, string>> = {
   CollectionModel: "deleteField",
   MediaFolder: "delete",
   Asset: "replaceImage delete",
-  Byline: "delete",
+  Bylines: "delete",
   Taxonomy: "delete deleteTerm",
   Section: "delete",
   // Rules 1 and 5 cover removal and deployment of live navigation, widgets and routes.
@@ -234,13 +234,17 @@ export function verdict(ref: Ref, method: string, args: Data, live: boolean) {
 
 export function describeAction(grant: Grant, x: Change): ActionPresentation {
   const kind = kindFor(x.ref.kind, x.method);
-  const preview = buildDescription(
-    x.method === "postComment"
-      ? "Submit a public visitor comment under the supplied name and email address. It may appear immediately."
-      : x.method === "deleteCollection"
-        ? "Permanently delete this collection, all its relations and the reference fields bound to them, including fields in other collections."
-        : kind.label + " on " + new URL(grant.origin).host + ".",
-  ).inline("Site", grant.origin);
+  let summary = kind.label + " on " + new URL(grant.origin).host + ".";
+  if (x.method === "postComment")
+    summary =
+      "Submit a public visitor comment under the supplied name and email address. It may appear immediately.";
+  if (x.method === "deleteCollection")
+    summary =
+      "Permanently delete this collection, all its relations and the reference fields bound to them, including fields in other collections.";
+  if (x.ref.kind === "Bylines" && x.method === "delete")
+    summary =
+      "Delete this byline. If this is the last locale variant, EmDash removes all credits to it and clears primary bylines across the site, including published entries.";
+  const preview = buildDescription(summary).inline("Site", grant.origin);
   const { collection, folder, entry, id, locale } = x.ref;
   if (collection) preview.inline("Collection", collection);
   if (entry) preview.inline("Entry", entry);

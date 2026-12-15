@@ -253,7 +253,19 @@ export class Actions {
           };
       } else base = localRead(r, method, create);
     } else {
-      const load = () => lookup(this.api, this.grant, r, method, args, cursor);
+      // An entry may be entering the requested status. Let the provider
+      // apply all other filters and page normally. The overlay filters the
+      // resulting statuses, retaining the source rows' observation checks.
+      const transitions =
+        method === "listEntries" &&
+        relevant.some(
+          (x) =>
+            x.ref.kind === "Entry" &&
+            x.ref.collection === r.id &&
+            ["publish", "unpublish", "schedule", "unschedule"].includes(x.method),
+        );
+      const request = transitions ? { ...args, deferStatus: true } : args;
+      const load = () => lookup(this.api, this.grant, r, method, request, cursor);
       // Only stable, small catalogs are cached. ACL-sensitive members and binary
       // streams are resolved at the time of each read, including folder membership.
       base =

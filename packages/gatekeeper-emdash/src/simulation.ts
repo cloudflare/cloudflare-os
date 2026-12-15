@@ -239,7 +239,8 @@ function simulateList(
       if (i >= 0 && x.method === "updateField") Object.assign(items[i], obj(a.patch));
     }
     if (
-      (op === "Bylines.list" && x.ref.kind === "Byline") ||
+      (["Bylines.list", "Bylines.translations"].includes(op) &&
+        (x.ref.kind === "Byline" || (owned && x.method === "delete"))) ||
       (owned &&
         ["Redirects.list", "Taxonomy.listTerms", "Users.list", "Moderation.list"].includes(op))
     ) {
@@ -324,6 +325,13 @@ export function overlay(
         throw new Error("The asset is moving out of this folder.");
       if (method === "read") obj(result.value).folderId = x.args.folderId;
     }
+    if (
+      r.kind === "Byline" &&
+      x.ref.kind === "Bylines" &&
+      x.method === "delete" &&
+      x.args.id === r.id
+    )
+      throw new Error("This byline was deleted.");
     if (!same(r, x)) continue;
     if (r.kind === "Entry") {
       if (method === "read") edit(obj(result.value), x);

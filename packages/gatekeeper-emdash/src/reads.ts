@@ -289,10 +289,8 @@ export async function lookup(
       if (translations) add(draft ? "draft" : "published", collectionSlug(), a.entryId);
       const params = {
         ...query,
-        ...pick(
-          options,
-          "status locale order orderBy authorId fieldFilters includeInferredBylines",
-        ),
+        ...pick(options, "locale order orderBy authorId fieldFilters includeInferredBylines"),
+        status: a.deferStatus ? undefined : options.status,
         q: options.query,
         bylines: Array.isArray(options.bylines) ? options.bylines.join(",") : options.bylines,
         dateField: date.field,

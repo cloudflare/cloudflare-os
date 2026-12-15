@@ -167,8 +167,11 @@ export class Test extends DurableObject {
   async run(mode) {
     const vendor = this.ctx.exports.GatekeeperVendor({});
     const specs = await vendor.getSupportedResources();
-    const connect = async (token) => {
-      const auth = await vendor.connectAccount(this.ctx.exports.Callback({}));
+    const connect = async (token, resourceTypeIds) => {
+      const auth = await vendor.connectAccount(
+        this.ctx.exports.Callback({}),
+        resourceTypeIds ? { resourceTypeIds } : undefined,
+      );
       const url = new URL(auth.url);
       if (!url.pathname.startsWith("/gatekeeper/emdash/") || url.pathname.includes("//"))
         throw Error("Invalid EmDash connect URL");
@@ -307,6 +310,38 @@ export class Test extends DurableObject {
     using newSession = await rebound.startSession(new Queue());
     using current = await newSession.getEntry("one");
     await current.read();
+    // Authorize A, open B, then confirm A before finishing B's handoff.
+    const { user: expanding } = await connect("ec_pat_example", ["entry"]);
+    const stage = async ({ url }) => {
+      const response = await worker.fetch(
+        new Request(url, {
+          method: "POST",
+          headers: { Origin: new URL(url).origin },
+          body: new URLSearchParams({ token: "ec_pat_example", replace: "yes" }),
+        }),
+        this.env,
+        this.ctx,
+      );
+      if (!(await response.text()).includes("fake-reconnect")) throw Error("missing staged grant");
+      return this.env.TEST.getByName("reconnect").stage();
+    };
+    const first = await stage(await expanding.ensureResources(["collection"]));
+    const second = await expanding.ensureResources(["asset"]);
+    await expanding.commitReconnect(first);
+    const stale = await stage(second);
+    let blockedStale = false;
+    try {
+      await expanding.commitReconnect(stale);
+    } catch {
+      blockedStale = true;
+    }
+    const live = (await expanding.describe()).grantedResourceTypeIds;
+    if (!blockedStale || !live.includes("collection") || live.includes("asset"))
+      throw Error("overlapping grant replaced the current consent");
+    await expanding.commitReconnect(await stage(await expanding.ensureResources(["asset"])));
+    const finalGrants = (await expanding.describe()).grantedResourceTypeIds;
+    if (!finalGrants.includes("collection") || !finalGrants.includes("asset"))
+      throw Error("reopened consent lost a resource");
     const oauthAccount = async (resourceTypeIds, scopes, code) => {
       const o = await vendor.connectAccount(this.ctx.exports.Callback({}), {
         resourceTypeIds,

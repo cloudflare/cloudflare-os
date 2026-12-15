@@ -49,7 +49,7 @@ const story = {
 };
 const grant: Grant = { origin, url: base, ref: { kind: "Site" } };
 function setup() {
-  const get = vi.fn(async (path: string): Promise<Data> => {
+  const get = vi.fn(async (path: string, _options?: Data): Promise<Data> => {
     if (path === "schema/collections") return { items: [model] };
     if (path === "schema/collections/posts") return { item: model };
     if (path === "content/posts/en1") return { item: story, _rev: "1" };
@@ -514,6 +514,44 @@ describe("queued changes", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+  it.each([
+    ["publish", "published"],
+    ["schedule", "scheduled"],
+  ])("lists an existing draft entering a filter through %s", async (method, status) => {
+    const { session, queue, get } = setup();
+    const ref = { kind: "Collection", id: "posts" } as const;
+    const posts = await session(ref, "drafts");
+    const other = await session(ref, "elsewhere");
+    const entry = posts.child("Entry", story.id);
+    get.mockImplementation(async (path, options) => {
+      if (path.endsWith("/trash")) return { items: [] };
+      if (path === "content/posts") {
+        if (
+          options?.locale !== "en" ||
+          options.q !== "News" ||
+          options.authorId !== "me" ||
+          (options.status && options.status !== "draft")
+        )
+          return { items: [] };
+        if (!options.cursor) return { items: [], nextCursor: "two" };
+        return { items: [story] };
+      }
+      return { item: story, _rev: "1" };
+    });
+    const options = { status, locale: "en", query: "News", authorId: "me" };
+    await entry.write(
+      method,
+      method === "schedule" ? { revision: "1", at: "2030-01-01T00:00:00Z" } : { revision: "1" },
+    );
+    const pager = posts.pages("listEntries", { options });
+    expect(await pager.next()).toEqual([]);
+    expect(await pager.next()).toMatchObject([{ id: story.id, status }]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)?.[0].subresources).toContain(
+      requirements(origin, [["draft", "posts", story.id]])[0],
+    );
+    expect(await other.read("listEntries", { options })).toEqual([]);
+    expect(get).toHaveBeenLastCalledWith("content/posts", expect.objectContaining({ status }));
   });
   it("preserves live status in the entry and filtered listing when a draft is scheduled or unscheduled", async () => {
     const { get, session } = setup();
@@ -1073,6 +1111,19 @@ describe("domain behavior and observer coverage", () => {
     const page = (await session(article)).pages("comments", {});
     expect(await page.next()).toMatchObject([{ id: "root", parentId: null }]);
     expect(await page.next()).toMatchObject([{ id: "reply", parentId: "root" }]);
+  });
+  it("requires the byline directory and explains removal of credits on published entries", async () => {
+    const { session, queue, tool, actions } = setup();
+    expect(sessionTypes(source, "Byline")).not.toContain("delete(");
+    expect(sessionTypes(source, "Bylines")).toContain("delete(id:");
+    const directory = await session({ kind: "Bylines" });
+    await directory.write("delete", { id: "person" });
+    const [id, review] = queue.submitAction.mock.calls[0];
+    expect(review.autoApprovable).toBe(false);
+    expect(JSON.stringify(review)).toContain("including published entries");
+    expect(tool).not.toHaveBeenCalled();
+    await actions.apply(id);
+    expect(tool).toHaveBeenCalledWith("byline_delete", { id: "person" }, true);
   });
   it("requires Bylines to edit potentially shared custom fields", async () => {
     const { session, queue, actions, tool } = setup();

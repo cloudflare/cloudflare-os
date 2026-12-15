@@ -22,7 +22,7 @@ export const baseUrl = (env: Env) =>
   stripTrailingSlashes(env.BASE_URL ?? "http://localhost:8787/gatekeeper/emdash");
 const logger = createLogger<McpLogFields>({ component: "gatekeeper.emdash", vendorId: "emdash" });
 
-const slots = ["pat:", "extra:", "actor:", "types:"];
+const slots = ["pat:", "extra:", "actor:", "types:", "expansion:"];
 
 export class EmDashAccount extends McpAccountBase<Env> {
   protected baseUrl() {
@@ -40,14 +40,15 @@ export class EmDashAccount extends McpAccountBase<Env> {
     this.ctx.storage.kv.put("requestedTypes", ids);
     await this.setCallback(callback, nonce);
   }
-  #types() {
-    return this.ctx.storage.kv.get<string[]>("types:" + this.requireServer().serverId) ?? [];
+  #types(id = this.requireServer().serverId) {
+    return this.ctx.storage.kv.get<string[]>("types:" + id) ?? [];
   }
   async grants() {
-    const types = this.#types();
+    return this.#granted(this.#types(), this.grantedOAuthScope());
+  }
+  #granted(types: string[], scope: string | undefined) {
     // A PAT has no scope introspection. Restrict it to the types selected in Workshop.
     // OAuth may narrow consent. Omitted scope means the requested scope was granted.
-    const scope = this.grantedOAuthScope();
     if (scope === undefined) return types;
     const granted = new Set(scope.split(" "));
     // EmDash keeps plugin calls separate from admin. Older content writers
@@ -65,13 +66,14 @@ export class EmDashAccount extends McpAccountBase<Env> {
   async expand(nonce: string, ids: string[]) {
     const current = await this.grants();
     if (ids.every((id) => current.includes(id))) return false;
-    await this.#prepare(nonce, [...new Set([...this.#types(), ...ids])]);
+    await this.#prepare(nonce, [...new Set([...this.#types(), ...ids])], true);
     return true;
   }
   override async prepareReconnect(nonce: string) {
     await this.#prepare(nonce, this.#types());
   }
-  async #prepare(nonce: string, ids: string[]) {
+  async #prepare(nonce: string, ids: string[], expansion = false) {
+    this.ctx.storage.kv.put("requestedExpansion", expansion);
     const live = this.requireServer().serverId;
     const staged = this.stagedServerId();
     for (const prefix of slots) {
@@ -124,6 +126,8 @@ export class EmDashAccount extends McpAccountBase<Env> {
     }
     const types = this.ctx.storage.kv.get<string[]>("requestedTypes") ?? [];
     this.ctx.storage.kv.put("types:" + id, types);
+    if (this.ctx.storage.kv.get("requestedExpansion"))
+      this.ctx.storage.kv.put("expansion:" + id, true);
     try {
       const outcome = await this.beginConnect(nonce, {
         endpoint: endpoint(origin),
@@ -151,6 +155,19 @@ export class EmDashAccount extends McpAccountBase<Env> {
   }
   #forget(id: string) {
     for (const prefix of slots) this.ctx.storage.kv.delete(prefix + id);
+  }
+  protected override validateReconnectGrant(serverId: string, scope: string | undefined) {
+    // Another popup may have committed between showing consent and this
+    // handoff. Only an explicit reconnect may narrow the current grant.
+    if (!this.ctx.storage.kv.get("expansion:" + serverId)) return;
+    const next = this.#granted(this.#types(serverId), scope);
+    const live = this.#granted(this.#types(), this.grantedOAuthScope());
+    if (!live.every((id) => next.includes(id))) {
+      this.#forget(serverId);
+      throw new Error(
+        "This consent no longer covers all connected resources. Reopen EmDash permissions in Workshop.",
+      );
+    }
   }
   override async commitReconnect(stageId: string) {
     const old = this.requireServer().serverId;
