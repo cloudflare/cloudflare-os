@@ -20,14 +20,15 @@ import type {
 } from "@earendil-works/pi-ai";
 import { createTypedStorage, collection, singleton, keyString } from "@gadgets/typed-storage";
 import {
-  ADMIN_CONNECTION_ID, actionChangeTime, isAgentRun,
+  ADMIN_CONNECTION_ID, actionChangeTime, isAgentRun, isChatSpawnedAgent,
   type ActionState, type AdminAccessGrant, type AgentSpawnerConfig, type AiChatAuthorInfo,
   type AiChatMessage,
   type AlwaysAvailableResource,
   type AiChatMetadata, type BlueprintBindingAnnotation, type BlueprintMetadata,
   type BlueprintOutput, type ChatGadgetPinRecord, type ChatTimelineHead, type CollaboratorRole, type GadgetUpstream,
-  type GatekeeperCreationSpec, type PermissionEdge, type WorkpieceId,
+  type GatekeeperCreationSpec, type PermissionEdge, type SpawnedAgentOutcome, type WorkpieceId,
 } from "@gadgets/workshop-shared/api";
+
 import type { CodeChange } from "@gadgets/workshop-shared/code-change";
 import type {
   ActionDescription, ActionKind, BranchId, Gatekeeper, GitObjectType, GitOid, HookController,
@@ -359,6 +360,18 @@ export type WorktreeRecord = {
    * client's pin declaration must name.
    */
   pinBase: string;
+
+  /**
+   * True when this worktree is an immutable code snapshot (e.g. from `env.<GADGET>.code.snapshot()`).
+   * File-editing tools refuse writes to read-only worktrees.
+   */
+  readOnly?: true;
+
+  /**
+   * When this worktree is a read-only code snapshot of a gadget, that gadget's workpiece ID.
+   * Preserves provenance so UI and eval verifiers can attribute reads cleanly.
+   */
+  snapshotOfGadgetId?: WorkpieceId;
 
   /**
    * Never set: a worktree has no workspace-level binding name -- the name it was created under
@@ -730,6 +743,32 @@ export function chatListingSpawnerKey(spawnerId: WorkpieceId): string {
   return `spawner:${spawnerId}`;
 }
 
+/** The key the chatMeta collection's byListing index lists a parent chat's spawned agents under. */
+export function chatListingParentKey(parentChatId: number): string {
+  return `parent:${parentChatId}`;
+}
+
+/** One authenticated peer message sender mounted in a chat-spawned agent's `executeCode` env. */
+export type PeerSenderRecord = {
+  targetChatId: number;
+  targetLabel: string;
+  delegationId: string;
+};
+
+/** One chat-spawned agent tracked by its parent chat for `waitForAgents()`. */
+export type TrackedSpawnedTaskRecord = {
+  chatId: number;
+  token: string;
+  title: string;
+  taskStartSeq: number;
+  delegationId: string;
+  /** Last transition already reported by a committed `waitForAgents()` call. */
+  lastObserved?: {
+    sequence: number;
+    disposition: SpawnedAgentOutcome["status"];
+  };
+};
+
 /**
  * A stored "changes" message. Those written before git-backed code storage carry the retired
  * Yjs (V2) `update` payload, which is gone from the wire type but kept on disk as rollback
@@ -781,6 +820,45 @@ export type AiChatAgentContext = {
    * them without a log scan and they don't render in the chat.
    */
   spawnerTypes?: SpawnCallableOptions;
+
+  /**
+   * Present on chats spawned directly by another workspace chat via `env.AGENTS`. Identifies the
+   * parent delegation that owns this worker and bounds its lifetime (no persistent `self` export).
+   */
+  delegation?: {
+    parentChatId: number;
+    delegationId: string;
+    initiatorUserId: string;
+    initiatorProfileId: string;
+    initiatorModelId: string;
+  };
+
+  /**
+   * Authenticated send-only peer message capabilities mounted in this chat's `executeCode` env,
+   * keyed by binding name. Distinct from `bindings` (which holds `WorkpieceId`s).
+   */
+  peerSenders?: Record<string, PeerSenderRecord>;
+
+  /**
+   * Tracked child agents spawned by this chat via `env.AGENTS`, persisted at `commitAgentStep` so
+   * `waitForAgents()` survives DO resets and retains fast-finishing workers and paused decisions.
+   */
+  pendingSpawnedTasks?: TrackedSpawnedTaskRecord[];
+
+  /**
+   * Outcome frozen before a human sent an unrelated direct prompt to this spawned chat, preventing
+   * an earlier `SpawnedAgent.getOutcome()` handle from reading later human conversation.
+   */
+  frozenTaskOutcome?: {
+    frozenAtSeq: number;
+    outcome: SpawnedAgentOutcome;
+  };
+
+  /**
+   * Sequence of the most recent automated task submission (spawn prompt, callback, or text
+   * delivery) on this spawned chat, anchoring task-scoped `getOutcome()` queries.
+   */
+  lastAutomatedTaskSeq?: number;
 
   /**
    * Initial `env` binding set gathered when this chat was started, typically including all gadgets
@@ -1021,17 +1099,32 @@ type ChatModelDataRecord = {
   message: StoredAssistantMessage;
 };
 
-// A call made on a callable agent (the `self` object or a spawnCallable() stub) that has not yet
-// been appended to its chat log. See the `pendingAgentCalls` collection.
-type PendingAgentCallRecord = {
-  chatId: number;
-  callId: number;             // from the nextAgentCallId singleton; the key is chatId.callId
-  methodName: string;
-  args: unknown[];            // must be storable: any RPC stubs among them are persistent stubs
-  argsSummary: string;        // depth-limited summary string (see summarizeArgs)
-  initiatorUserId: string;    // hex durable object ID of user DO
-  initiatorModelId: string | null;  // null when the spawner has no model (see spawnAgent)
-};
+// A call or text message queued for an agent that has not yet been appended to its chat log.
+// Legacy records omit `kind` and represent RPC calls (`kind?: "rpc"`). Both variants share the
+// `chatKey(chatId, callId)` primary key so ordering and deletion remain unified.
+export type PendingAgentCallRecord =
+  | {
+      kind?: "rpc";
+      chatId: number;
+      callId: number;             // from the nextAgentCallId singleton; the key is chatId.callId
+      methodName: string;
+      args: unknown[];            // must be storable: any RPC stubs among them are persistent stubs
+      argsSummary: string;        // depth-limited summary string (see summarizeArgs)
+      initiatorUserId: string;    // hex durable object ID of user DO
+      initiatorModelId: string | null;  // null when the spawner has no model (see spawnAgent)
+    }
+  | {
+      kind: "text";
+      chatId: number;
+      callId: number;             // from the nextAgentCallId singleton; the key is chatId.callId
+      text: string;
+      senderKind: "agent" | "gadget";
+      senderChatId?: number;      // present only for server-authenticated peerSenders
+      senderLabel: string;
+      delegationId?: string;
+      initiatorUserId: string;    // hex durable object ID of user DO
+      initiatorModelId: string | null;  // null when the spawner has no model (append-only)
+    };
 
 type ChatAttachmentContentRecord = {
   fileId: string;
@@ -1883,6 +1976,9 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
         // so each filter is one ranged read in id order. Backfilled by the version-8 migration.
         nonUniqueIndexes: {
           byListing(meta: StoredChatMetadata): string[] {
+            if (isChatSpawnedAgent(meta)) {
+              return [chatListingParentKey(meta.parentChatId!)];
+            }
             if (!isAgentRun(meta)) return ["chats"];
             return meta.spawnerId === undefined
                 ? ["runs"] : ["runs", chatListingSpawnerKey(meta.spawnerId)];

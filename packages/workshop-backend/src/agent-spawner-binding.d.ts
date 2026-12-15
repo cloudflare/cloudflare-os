@@ -54,6 +54,30 @@ export interface AgentSpawnerBinding {
 }
 
 /**
+ * Send-only capability for delivering plain text messages to one spawned agent.
+ *
+ * Pass this stub to another agent or gadget to allow peer messaging without granting outcome
+ * inspection, approval control, or `stop()`.
+ */
+export interface AgentMessageSender extends RpcTarget {
+  /**
+   * Deliver a plain text message to this agent. If the agent is running, it receives the message
+   * at its next step boundary without ending its turn. If the agent is idle, the message wakes it.
+   * Resolves once durably queued.
+   */
+  sendMessage(text: string): Promise<void>;
+}
+
+/** Current or settled outcome of a spawned agent's assigned task. */
+export type SpawnedAgentOutcome =
+  | { status: "running" }
+  | { status: "idle"; lastReply?: string }
+  | { status: "awaiting_decision"; kind: "webFetch" | "action" | "connection"; lastReply?: string }
+  | { status: "decision_denied"; lastReply?: string }
+  | { status: "stopped"; lastReply?: string }
+  | { status: "failed"; error: string; lastReply?: string };
+
+/**
  * A spawned agent, returned by AgentSpawnerBinding.spawnAgent(). It is an RPC stub, so its methods
  * return promises.
  *
@@ -73,7 +97,33 @@ export interface SpawnedAgent extends RpcTarget {
    * `main(gadget, host)`).
    */
   getChatToken(): string;
+
+  /**
+   * Deliver a plain text message to this agent. If the agent is running, it sees the message at
+   * its next step boundary; if idle, the message wakes it. Resolves once durably queued.
+   */
+  sendMessage(text: string): Promise<void>;
+
+  /**
+   * Returns a persistent, send-only capability for this agent (`AgentMessageSender`). Hand this
+   * stub to another agent to enable direct peer messaging without exposing outcome reads or stop().
+   */
+  getMessageSender(): Promise<RpcStub<AgentMessageSender>>;
+
+  /**
+   * Read the current or settled outcome of this handle's assigned task. If a human later prompts
+   * this chat directly, the outcome stays frozen at the end of the agent-initiated task so later
+   * human conversation is never exposed through this handle.
+   */
+  getOutcome(): Promise<SpawnedAgentOutcome>;
+
+  /**
+   * Stop this agent if it is running or paused on a decision, discarding any queued text messages
+   * for the stopped turn.
+   */
+  stop(): Promise<void>;
 }
+
 
 export type SpawnCallableOptions = {
   /**

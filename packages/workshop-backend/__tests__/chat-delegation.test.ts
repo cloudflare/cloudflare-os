@@ -1,0 +1,367 @@
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import type { AiChatAuthorInfo } from "@gadgets/workshop-shared/api";
+import type { OverseerDurableObject } from "../src/overseer";
+import type { UserDurableObject } from "../src/user";
+import {
+  deriveSpawnedAgentOutcome, formatFromAgentMessage, hasUnobservedTaskTransition,
+  summarizeQueuedText, validateGrantBindingName,
+} from "../src/chat-delegation";
+import { chatKeyPrefix, chatListingParentKey } from "../src/storage-schema/overseer-storage";
+function initWorkspace(instance: OverseerDurableObject) {
+  const impl = (instance as unknown as { impl: OverseerDurableObject["impl"] }).impl;
+  const ownerId = impl.users.idFromName(USER.id).toString();
+  impl.ownerId = ownerId;
+  impl.storage.ownerId.put(ownerId);
+  return { impl, ownerId };
+}
+
+declare module "cloudflare:workers" {
+  interface ProvidedEnv {
+    TEST_OVERSEER: DurableObjectNamespace<OverseerDurableObject>;
+    TEST_USER: DurableObjectNamespace<UserDurableObject>;
+  }
+}
+
+const USER: AiChatAuthorInfo = { type: "user", id: "user-1", name: "User One" };
+const AGENT: AiChatAuthorInfo = { type: "agent", id: "test-model", name: "Test Model" };
+
+describe("chat-delegation pure helpers", () => {
+  it("validates grant binding names and rejects reserved names", () => {
+    expect(() => validateGrantBindingName("CONTEXT")).not.toThrow();
+    expect(() => validateGrantBindingName("vault_code_1")).not.toThrow();
+    expect(() => validateGrantBindingName("GIT")).toThrow(/reserved/i);
+    expect(() => validateGrantBindingName("AGENTS")).toThrow(/reserved/i);
+    expect(() => validateGrantBindingName("1bad")).toThrow(/Invalid grant binding name/i);
+    expect(() => validateGrantBindingName("bad-name")).toThrow(/Invalid grant binding name/i);
+  });
+
+  it("formats peer messages consistently and truncates admin summaries", () => {
+    expect(formatFromAgentMessage("Gateway", "corr-9b4e")).toBe("[Message from Gateway]:\ncorr-9b4e");
+    expect(summarizeQueuedText("short")).toBe("short");
+    const long = "x".repeat(120);
+    expect(summarizeQueuedText(long)).toBe(`${"x".repeat(97)}...`);
+  });
+
+  it("tracks outcome transitions across awaiting_decision -> idle without dropping tasks", () => {
+    const task = {
+      chatId: 2,
+      token: "tok-2",
+      title: "Worker",
+      taskStartSeq: 1,
+      delegationId: "del-1",
+    };
+    expect(hasUnobservedTaskTransition(task, { outcome: { status: "running" }, sequence: 2 })).toBe(false);
+    expect(hasUnobservedTaskTransition(
+        task, { outcome: { status: "awaiting_decision", kind: "webFetch" }, sequence: 2 })).toBe(true);
+
+    const observedPaused = {
+      ...task,
+      lastObserved: { sequence: 2, disposition: "awaiting_decision" as const },
+    };
+    expect(hasUnobservedTaskTransition(
+        observedPaused, { outcome: { status: "awaiting_decision", kind: "webFetch" }, sequence: 2 })).toBe(false);
+    expect(hasUnobservedTaskTransition(
+        observedPaused, { outcome: { status: "decision_denied" }, sequence: 2 })).toBe(true);
+    expect(hasUnobservedTaskTransition(
+        observedPaused, { outcome: { status: "idle", lastReply: "Done" }, sequence: 4 })).toBe(true);
+  });
+});
+
+describe("chat-delegation Overseer storage and lifecycle invariants", () => {
+  it("atomically commits staged spawns, peerSenders, read-only snapshots, and filters listChats", async () => {
+    const id = env.TEST_OVERSEER.newUniqueId();
+    const stub = env.TEST_OVERSEER.get(id);
+
+    await runInDurableObject(stub, async (instance) => {
+      const { impl } = initWorkspace(instance);
+      const parentChatId = impl.nextChatId();
+      const now = new Date("2026-12-15T10:00:00Z");
+      impl.storage.chatMeta.put({
+        id: parentChatId,
+        title: "Parent Investigation",
+        started: now,
+        lastActive: now,
+        mode: "review",
+        activeAgent: AGENT,
+      });
+      impl.storage.activeAgents.put({
+        chatId: parentChatId,
+        initiatorUserId: impl.users.idFromName(USER.id).toString(),
+        modelId: AGENT.id,
+        initiator: USER,
+        callbackInitiated: false,
+      });
+
+      const gadgetId = impl.allocateWorkpieceId();
+      const snapCommit = await impl.gitCache.writeFilesAsCommit(
+          new Map([["auth.js", "export const ok = true;\n"]]),
+          { parents: [], message: "seed", timestamp: now, author: { name: "Test", email: "t@test" } });
+      impl.storage.gadgets.put({
+        type: "gadget",
+        id: gadgetId,
+        title: "Vault API",
+        created: now,
+        commitId: snapCommit,
+        bindings: {},
+      });
+
+      const liveGrants = new Map([
+        ["tok-snap", {
+          kind: "codeSnapshot" as const,
+          gadgetId,
+          gadgetTitle: "Vault API",
+          commitId: snapCommit,
+        }],
+      ]);
+
+      // Reject self-sender wiring before staging.
+      expect(() => impl.stageDelegationBatchFromExecution(parentChatId, liveGrants, true, {
+        spawns: [{
+          provisionalId: 1,
+          title: "Self",
+          prompt: "Loop",
+          grants: { ME: { kind: "provisionalSender", provisionalId: 1 } },
+        }],
+        sends: [],
+      })).toThrow(/cannot pass its own peer sender/i);
+
+      // Stage two mutually wired peers + read-only code snapshot.
+      const summary = impl.stageDelegationBatchFromExecution(parentChatId, liveGrants, true, {
+        spawns: [
+          {
+            provisionalId: 1,
+            title: "Gateway",
+            prompt: "Inspect gateway",
+            grants: {
+              VAULT_CODE: { kind: "grantToken", token: "tok-snap" },
+              billing: { kind: "provisionalSender", provisionalId: 2 },
+            },
+          },
+          {
+            provisionalId: 2,
+            title: "Billing",
+            prompt: "Inspect billing",
+            grants: {
+              gateway: { kind: "provisionalSender", provisionalId: 1 },
+            },
+          },
+        ],
+        sends: [],
+      });
+      expect(summary).toContain("Queued 2 spawned agent(s)");
+      expect(impl.hasUncommittedDelegationBatch(parentChatId)).toBe(true);
+
+      // Prevent #resumeAgent from trying real network fetches in this unit test by spying out
+      // runAgent via cancelling right after storage verification.
+      const parentBeforeChildren = [...impl.storage.chatMeta.byListing.get(chatListingParentKey(parentChatId))];
+      expect(parentBeforeChildren).toHaveLength(0);
+
+      await impl.commitAgentStep(parentChatId, AGENT, [{ type: "message", message: "Spawning" }], {
+        changes: [],
+        createdGadgets: [],
+        createdWorktrees: [],
+        addedBindings: [],
+        worktreeCommits: [],
+        blueprintMerges: [],
+      });
+
+      expect(impl.hasUncommittedDelegationBatch(parentChatId)).toBe(false);
+
+      const children = [...impl.storage.chatMeta.byListing.get(chatListingParentKey(parentChatId))];
+      expect(children).toHaveLength(2);
+      const gwMeta = children.find(c => c.title === "Gateway")!;
+      const bilMeta = children.find(c => c.title === "Billing")!;
+      expect(gwMeta.parentChatId).toBe(parentChatId);
+      expect(gwMeta.mode).toBe("review");
+      expect(gwMeta.notificationsRequireParticipation).toBe(true);
+      expect(gwMeta.chatToken).toBeTruthy();
+
+      // Top-level "chats" and "runs" indexes must exclude chat-spawned children.
+      expect([...impl.storage.chatMeta.byListing.get("chats")].map(c => c.id)).toEqual([parentChatId]);
+      expect([...impl.storage.chatMeta.byListing.get("runs")]).toHaveLength(0);
+
+      // Verify peerSenders and read-only snapshot worktree provenance.
+      const gwCtx = impl.getChatAgentContext(gwMeta.id);
+      const bilCtx = impl.getChatAgentContext(bilMeta.id);
+      expect(gwCtx.peerSenders?.billing?.targetChatId).toBe(bilMeta.id);
+      expect(bilCtx.peerSenders?.gateway?.targetChatId).toBe(gwMeta.id);
+      const snapWorktreeId = gwCtx.bindings?.VAULT_CODE;
+      expect(snapWorktreeId).toBeDefined();
+      expect(impl.isReadOnlyWorktree(snapWorktreeId!)).toBe(true);
+      const snapRecord = impl.storage.gadgets.get(snapWorktreeId!);
+      expect(snapRecord?.type === "worktree" && snapRecord.snapshotOfGadgetId).toBe(gadgetId);
+
+      // Delegated workers cannot edit Gadgets.
+      expect(() => impl.assertChatMayChangeGadget(gwMeta.id)).toThrow(/cannot|can't/i);
+
+      // Parent tracked tasks persisted.
+      const parentCtx = impl.getChatAgentContext(parentChatId);
+      expect(parentCtx.pendingSpawnedTasks).toHaveLength(2);
+
+      // Stopping parent cascades to children and clears queued text calls.
+      impl.cancelAgent(parentChatId);
+      await impl.waitForAgentIdle(gwMeta.id);
+      await impl.waitForAgentIdle(bilMeta.id);
+      expect(impl.storage.chatMeta.get(gwMeta.id)?.activeAgent).toBeUndefined();
+      expect(impl.storage.chatMeta.get(bilMeta.id)?.activeAgent).toBeUndefined();
+    });
+  });
+
+  it("drains kind:text via takeSteers with steered:true + fromAgent while keeping human queuedSteers intact, and freezes outcome on human handoff", async () => {
+    const id = env.TEST_OVERSEER.newUniqueId();
+    const stub = env.TEST_OVERSEER.get(id);
+
+    await runInDurableObject(stub, async (instance) => {
+      const { impl } = initWorkspace(instance);
+      const chatId = 2;
+      const now = new Date("2026-12-15T10:00:00Z");
+      const userDoId = impl.users.idFromName(USER.id).toString();
+      impl.storage.chatMeta.put({
+        id: chatId,
+        title: "Billing",
+        started: now,
+        lastActive: now,
+        mode: "review",
+        parentChatId: 1,
+        activeAgent: AGENT,
+        queuedSteers: [{ text: "Human steer", author: USER }],
+      });
+      impl.storage.chatContext.put({
+        chatId,
+        delegation: {
+          parentChatId: 1,
+          delegationId: "del-1",
+          initiatorUserId: userDoId,
+          initiatorProfileId: USER.id,
+          initiatorModelId: AGENT.id,
+        },
+        lastAutomatedTaskSeq: 1,
+      });
+      impl.storage.chats.put({
+        chatId,
+        sequence: 1,
+        timestamp: impl.getChatTimestamp(),
+        author: { type: "gadget", id: USER.id, name: "Parent" },
+        type: "message",
+        message: "Inspect billing",
+      });
+
+      impl.deliverAgentTextMessage(chatId, "corr-9b4e stripped X-Billing-Shard", {
+        senderKind: "agent",
+        senderChatId: 9,
+        senderLabel: "Gateway",
+        delegationId: "del-1",
+        initiatorUserId: userDoId,
+        initiatorModelId: AGENT.id,
+      });
+
+      // Queued text must NOT enter human queuedSteers.
+      expect(impl.storage.chatMeta.get(chatId)?.queuedSteers).toHaveLength(1);
+      expect(impl.hasPendingAgentCalls(chatId)).toBe(true);
+      // While active, it is NOT runnable as an idle wake.
+      expect(impl.hasRunnablePendingAgentCalls(chatId)).toBe(false);
+
+      // Step-boundary takeSteers logs human steer AND drains kind:text with steered:true + fromAgent.
+      const steers = impl.takeSteers(chatId, () => true);
+      expect(steers).toHaveLength(2);
+      expect(steers[0]).toMatchObject({ text: "Human steer" });
+      expect(steers[1]).toMatchObject({
+        text: "corr-9b4e stripped X-Billing-Shard",
+        fromAgent: { chatId: 9, label: "Gateway" },
+      });
+      expect(impl.hasPendingAgentCalls(chatId)).toBe(false);
+
+      const msgs = [...impl.storage.chats.list({ prefix: chatKeyPrefix(chatId) })];
+      const peerMsg = msgs.find(m => m.type === "message" && m.fromAgent !== undefined);
+      expect(peerMsg?.type === "message" && peerMsg.steered).toBe(true);
+      expect(peerMsg?.type === "message" && peerMsg.fromAgent).toEqual({ chatId: 9, label: "Gateway" });
+
+      // Complete automated turn, then simulate human handoff freeze.
+      impl.storage.chats.put({
+        chatId,
+        sequence: impl.nextChatSequence(chatId),
+        timestamp: impl.getChatTimestamp(),
+        author: AGENT,
+        type: "message",
+        message: "Automated task answer: $4,190.50",
+      });
+      const meta = impl.storage.chatMeta.get(chatId)!;
+      delete meta.activeAgent;
+      impl.storage.chatMeta.put(meta);
+
+      const preHandoff = deriveSpawnedAgentOutcome(impl.storage, chatId, undefined);
+      expect(preHandoff.outcome).toEqual({ status: "idle", lastReply: "Automated task answer: $4,190.50" });
+
+      // Freeze outcome as sendChatMessage does before recording a human prompt and later secret reply.
+      const freezeSeq = impl.nextChatSequencePeek(chatId);
+      impl.storage.chatContext.put({
+        ...impl.getChatAgentContext(chatId),
+        frozenTaskOutcome: { frozenAtSeq: freezeSeq, outcome: preHandoff.outcome },
+      });
+      impl.storage.chats.put({
+        chatId,
+        sequence: impl.nextChatSequence(chatId),
+        timestamp: impl.getChatTimestamp(),
+        author: USER,
+        type: "message",
+        message: "Private human follow-up",
+      });
+      impl.storage.chats.put({
+        chatId,
+        sequence: impl.nextChatSequence(chatId),
+        timestamp: impl.getChatTimestamp(),
+        author: AGENT,
+        type: "message",
+        message: "Private human reply MUST NOT LEAK",
+      });
+
+      const postHandoff = deriveSpawnedAgentOutcome(impl.storage, chatId, undefined);
+      expect(postHandoff.outcome).toEqual({ status: "idle", lastReply: "Automated task answer: $4,190.50" });
+    });
+  });
+
+  it("fences staged spawns when the parent turn was aborted before commitAgentStep", async () => {
+    const id = env.TEST_OVERSEER.newUniqueId();
+    const stub = env.TEST_OVERSEER.get(id);
+
+    await runInDurableObject(stub, async (instance) => {
+      const { impl } = initWorkspace(instance);
+      const parentChatId = impl.nextChatId();
+      const now = new Date("2026-12-15T10:00:00Z");
+      impl.storage.chatMeta.put({
+        id: parentChatId,
+        title: "Aborted Parent",
+        started: now,
+        lastActive: now,
+        mode: "review",
+        activeAgent: AGENT,
+      });
+      impl.storage.activeAgents.put({
+        chatId: parentChatId,
+        initiatorUserId: impl.users.idFromName(USER.id).toString(),
+        modelId: AGENT.id,
+        initiator: USER,
+        callbackInitiated: false,
+      });
+
+      impl.stageDelegationBatchFromExecution(parentChatId, new Map(), true, {
+        spawns: [{ provisionalId: 1, title: "Should Not Spawn", prompt: "Work", grants: {} }],
+        sends: [],
+      });
+      impl.cancelAgent(parentChatId);
+
+      // Committing the interrupted step must keep the message but create zero children.
+      await impl.commitAgentStep(parentChatId, AGENT, [{ type: "message", message: "Interrupted step" }], {
+        changes: [],
+        createdGadgets: [],
+        createdWorktrees: [],
+        addedBindings: [],
+        worktreeCommits: [],
+        blueprintMerges: [],
+      });
+      expect([...impl.storage.chatMeta.byListing.get(chatListingParentKey(parentChatId))]).toHaveLength(0);
+    });
+  });
+});
