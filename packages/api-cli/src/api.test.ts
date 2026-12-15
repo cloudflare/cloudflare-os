@@ -829,8 +829,9 @@ test("a JSON argument of the wrong type fails before connecting, naming the type
   assert.equal(h.server.opened, 0);
 
   const real = harness(t, { table: realTable });
-  // revoke-share-link is Overseer's: on the root it would fail as an unknown command, before any check.
-  await usageError(real.api("open-workspace", "g1", "revoke-share-link", "L1", "false", "--dry-run"), '<keepUsers> must be string[] | "everyone"; got false.');
+  // set-link-policy is Overseer's: on the root it would fail as an unknown command, before any check.
+  await usageError(real.api("open-workspace", "g1", "set-link-policy", '"workspace"', "join", "false", "--dry-run"),
+    '<keepUsers> must be string[] | "everyone"; got false.');
   await usageError(real.api("connect-account", "google", "--resource-type-ids", "false", "--dry-run"),
     "--resource-type-ids must be string[]; got false.");
   assert.equal(real.server.opened, 0);
