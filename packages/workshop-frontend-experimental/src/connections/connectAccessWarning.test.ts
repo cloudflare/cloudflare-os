@@ -25,6 +25,16 @@ describe('affectedCollaborators', () => {
     // Owner adding to gadget 7: build collaborators + live gadget 7 users (not view-only, not gadget 9).
     expect(affectedCollaborators(collaborators, 'ada', 'ada', 7)).toEqual(['Bob', 'Ryan'])
   })
+
+  it('does not warn on a private workspace that only has a shared gadget', () => {
+    const gadgetOnly: CollaboratorInfo[] = [
+      person('ryan', 'Ryan', { role: 'use', gadgetIds: [7] }),
+      person('carol', 'Carol', { role: 'use', gadgetIds: [7], viewOnly: [7] }),
+    ]
+    expect(affectedCollaborators(gadgetOnly, 'ada', 'ada')).toEqual([])
+    expect(affectedCollaborators(gadgetOnly, 'ada', 'ada', 7)).toEqual(['Ryan'])
+    expect(affectedCollaborators(gadgetOnly, 'ada', 'ada', 9)).toEqual([])
+  })
 })
 
 describe('ownerOnlyConnectNotice', () => {
