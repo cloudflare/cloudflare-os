@@ -95,6 +95,7 @@ export default {
         openingGrant = false;
       }
       if (gen !== pollGeneration) return;
+      setValues({ adminAccess: "verifying", grantError: null });
       let lastCheckError: string | null = null;
       const checkGrant = async (): Promise<boolean> => {
         try {
@@ -193,15 +194,14 @@ export default {
             {values.grantError ?? "Could not verify permission status. Try again."}
           </Notice>
         )}
-        {status === "waiting" && (
+        {(status === "waiting" || status === "verifying") && (
           <Notice
             tone="info"
-            action={{
-              label: "Retry",
-              onClick: () => void grantWorkerAdminAccess(),
-            }}
+            action={status === "verifying" ? { label: "Retry", onClick: () => void grantWorkerAdminAccess() } : undefined}
           >
-            {"Complete Workers Admin authorization in the Cloudflare pop-up window, or click Retry to open it again."}
+            {status === "verifying"
+              ? "Verifying Workers Admin authorization, or click Retry to open the pop-up again."
+              : "Complete Workers Admin authorization in the Cloudflare pop-up window."}
           </Notice>
         )}
       </Section>

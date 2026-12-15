@@ -8,9 +8,9 @@ const CF_OAUTH_AUTH_URL = "https://dash.cloudflare.com/oauth2/auth";
 const CF_OAUTH_TOKEN_URL = "https://dash.cloudflare.com/oauth2/token";
 
 import {
-  createPkce, isInvalidGrant, OAuthClient, OAuthResponseError, type OAuthTokens,
+  createPkce, isInvalidGrant, OAuthClient, type OAuthTokens,
 } from "@gadgets/gatekeeper-kit/oauth-client";
-import { observabilityScopesForResources } from "./resources.js";
+import { oauthScopesForResources } from "./resources.js";
 
 /**
  * Scopes for the AI Gateway billing/BYOK flow: read account details and route inference
@@ -28,7 +28,7 @@ export const BILLING_SCOPES = [
 
 /** Persistent billing scopes plus the explicitly selected gadget resources. */
 export function persistentScopesForResources(resourceUrlPatterns?: string[]): string[] {
-  return [...BILLING_SCOPES, ...observabilityScopesForResources(resourceUrlPatterns)];
+  return [...BILLING_SCOPES, ...oauthScopesForResources(resourceUrlPatterns)];
 }
 
 /**
@@ -52,18 +52,21 @@ export interface CloudflareOAuthConfig {
  * Build the OAuth config from the gatekeeper's env. `redirectUri` is the gatekeeper's own /oauth
  * endpoint. Returns null if the client credentials aren't configured.
  */
-export function getOAuthConfig(
-  clientId: string | undefined, clientSecret: string | undefined, baseUrl: string,
-): CloudflareOAuthConfig | null {
-  if (!clientId || !clientSecret) return null;
-  return {
-    clientId,
-    clientSecret,
-    authUrl: CF_OAUTH_AUTH_URL,
-    tokenUrl: CF_OAUTH_TOKEN_URL,
-    redirectUri: `${baseUrl}/oauth`,
-  };
-}
+ export function getOAuthConfig(
+   clientId: string | undefined,
+   clientSecret: string | undefined,
+   baseUrl: string,
+   redirectUri?: string,
+ ): CloudflareOAuthConfig | null {
+   if (!clientId || !clientSecret) return null;
+   return {
+     clientId,
+     clientSecret,
+     authUrl: CF_OAUTH_AUTH_URL,
+     tokenUrl: CF_OAUTH_TOKEN_URL,
+     redirectUri: redirectUri ?? `${baseUrl}/oauth`,
+   };
+ }
 
 function oauthClient(config: CloudflareOAuthConfig): OAuthClient {
   return new OAuthClient({
@@ -102,15 +105,11 @@ export function refreshTokens(config: CloudflareOAuthConfig, refreshToken: strin
 }
 
 /**
- * Whether a refresh failure proves the grant is dead. Wider than the kit's `isInvalidGrant`: how
- * Cloudflare rejects a revoked grant is unverified, so every OAuth error in a 4xx but 429 keeps
- * marking the account expired until a live test justifies narrowing it. A 4xx without one, such as
- * a WAF challenge, comes from in front of the token endpoint and says nothing about the grant.
- * `invalid_client` is excluded: it is this deployment's client failing authentication, so a bad
- * `CLIENT_SECRET` would expire every account at once, and no reconnect could fix it.
+ * Whether a refresh failure proves the grant is dead. Strictly matches RFC 6749 §5.2
+ * `invalid_grant` below HTTP 500 excluding 429 (via `isInvalidGrant`) so transient or
+ * misconfiguration errors (`invalid_client`, `invalid_request`, WAF 403, 5xx) never wipe
+ * live user credentials.
  */
 export function isGrantDeath(error: unknown): boolean {
-  return isInvalidGrant(error) || (error instanceof OAuthResponseError
-    && error.oauthError !== undefined && error.oauthError !== "invalid_client"
-    && error.httpStatus >= 400 && error.httpStatus < 500 && error.httpStatus !== 429);
+  return isInvalidGrant(error);
 }

@@ -22,6 +22,7 @@ import {
   type CompiledActionPolicy,
   type CompiledForgeCatalog,
   type CompiledOperationMetadata,
+  type GatekeeperConfinementSpec,
   type GatekeeperExecutionOutcomeSpec,
   type GatekeeperOperationExtension,
   type GatekeeperOverlayDocument,
@@ -368,8 +369,250 @@ function normalizePolicyHints(
 
 
 
+interface DereferencedOpenApiSchema {
+  readonly type?: string;
+  readonly possibleTypes?: readonly string[];
+  readonly enumValues?: readonly unknown[];
+  readonly items?: DereferencedOpenApiSchema;
+  readonly properties: Record<string, unknown>;
+  readonly dereferencedProperties?: Readonly<Record<string, DereferencedOpenApiSchema>>;
+  readonly required: readonly string[];
+  readonly readOnly: boolean;
+  readonly writeOnly: boolean;
+  readonly additionalProperties?: unknown;
+  readonly minLength?: number;
+  readonly uniqueItems?: boolean;
+  readonly collectionType?: string;
+  readonly variants?: readonly DereferencedOpenApiSchema[];
+  readonly oneOfGroups?: readonly (readonly DereferencedOpenApiSchema[])[];
+  readonly unsatisfiableReason?: string;
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function resolveOpenApiJsonPointerValue(
+  openApiDoc: RawOpenApiDocument,
+  ref: string,
+  context: string,
+): unknown {
+  if (!ref.startsWith("#/")) {
+    throw new Error(`${context}: unsupported non-local OpenAPI $ref "${ref}".`);
+  }
+  const segments = ref
+    .slice(2)
+    .split("/")
+    .map((segment) => segment.replace(/~1/g, "/").replace(/~0/g, "~"));
+  let current: unknown = openApiDoc;
+  for (const segment of segments) {
+    if (!isPlainRecord(current) || !(segment in current)) {
+      throw new Error(`${context}: OpenAPI $ref "${ref}" could not be resolved.`);
+    }
+    current = current[segment];
+  }
+  return current;
+}
+
+function resolveOpenApiJsonPointer(
+  openApiDoc: RawOpenApiDocument,
+  ref: string,
+  context: string,
+): Record<string, unknown> {
+  const resolved = resolveOpenApiJsonPointerValue(openApiDoc, ref, context);
+  if (!isPlainRecord(resolved)) {
+    throw new Error(`${context}: OpenAPI $ref "${ref}" did not resolve to a schema object.`);
+  }
+  return resolved;
+}
+
+function extractBaseTypes(rawSchema: Record<string, unknown>): string[] {
+  const types = new Set<string>();
+  if (typeof rawSchema.type === "string") {
+    types.add(rawSchema.type);
+  } else if (Array.isArray(rawSchema.type)) {
+    for (const item of rawSchema.type) {
+      if (typeof item === "string") types.add(item);
+    }
+  }
+  if (rawSchema.nullable === true && types.size > 0) {
+    types.add("null");
+  }
+  return [...types].toSorted();
+}
+
+function mergeDereferencedSchemas(
+  parts: readonly DereferencedOpenApiSchema[],
+): DereferencedOpenApiSchema {
+  const properties: Record<string, unknown> = {};
+  const required = new Set<string>();
+  let type: string | undefined;
+  let possibleTypes: readonly string[] | undefined;
+  let enumValues: readonly unknown[] | undefined;
+  let items: DereferencedOpenApiSchema | undefined;
+  let readOnly = false;
+  let writeOnly = false;
+  let additionalProperties: unknown;
+  let minLength: number | undefined;
+  let uniqueItems: boolean | undefined;
+  let collectionType: string | undefined;
+  const variants: DereferencedOpenApiSchema[] = [];
+  const oneOfGroups: (readonly DereferencedOpenApiSchema[])[] = [];
+  let unsatisfiableReason: string | undefined;
+
+  for (const part of parts) {
+    if (part.unsatisfiableReason) unsatisfiableReason ??= part.unsatisfiableReason;
+    if (part.type) type = part.type;
+    if (part.possibleTypes) {
+      possibleTypes = possibleTypes
+        ? possibleTypes.filter((t) => part.possibleTypes!.includes(t))
+        : part.possibleTypes;
+    }
+    if (part.enumValues) enumValues = part.enumValues;
+    if (part.items) items = part.items;
+    Object.assign(properties, part.properties);
+    for (const req of part.required) required.add(req);
+    if (part.readOnly) readOnly = true;
+    if (part.writeOnly) writeOnly = true;
+    if (part.additionalProperties !== undefined) {
+      additionalProperties = additionalProperties === false ? false : part.additionalProperties;
+    }
+    if (part.minLength !== undefined) {
+      minLength = minLength === undefined ? part.minLength : Math.max(minLength, part.minLength);
+    }
+    if (part.uniqueItems) uniqueItems = true;
+    if (part.collectionType) collectionType = part.collectionType;
+    if (part.variants) variants.push(...part.variants);
+    if (part.oneOfGroups) oneOfGroups.push(...part.oneOfGroups);
+  }
+
+  return {
+    ...(type ? { type } : {}),
+    ...(possibleTypes ? { possibleTypes } : {}),
+    ...(enumValues ? { enumValues } : {}),
+    ...(items ? { items } : {}),
+    properties,
+    required: [...required].toSorted(),
+    readOnly,
+    writeOnly,
+    ...(additionalProperties !== undefined ? { additionalProperties } : {}),
+    ...(minLength !== undefined ? { minLength } : {}),
+    ...(uniqueItems !== undefined ? { uniqueItems } : {}),
+    ...(collectionType !== undefined ? { collectionType } : {}),
+    ...(variants.length > 0 ? { variants } : {}),
+    ...(oneOfGroups.length > 0 ? { oneOfGroups } : {}),
+    ...(unsatisfiableReason ? { unsatisfiableReason } : {}),
+  };
+}
+
+function derefOpenApiSchema(
+  openApiDoc: RawOpenApiDocument,
+  rawSchema: unknown,
+  context: string,
+  seenRefs: ReadonlySet<string> = new Set(),
+): DereferencedOpenApiSchema {
+  if (typeof rawSchema === "boolean") {
+    return {
+      properties: {},
+      required: [],
+      readOnly: false,
+      writeOnly: false,
+      ...(rawSchema ? {} : { unsatisfiableReason: "boolean false schema" }),
+    };
+  }
+  if (!isPlainRecord(rawSchema)) {
+    return { properties: {}, required: [], readOnly: false, writeOnly: false };
+  }
+
+  let nextSeen = seenRefs;
+  if (typeof rawSchema.$ref === "string") {
+    const ref = rawSchema.$ref;
+    if (nextSeen.has(ref)) {
+      return { properties: {}, required: [], readOnly: false, writeOnly: false };
+    }
+    const target = resolveOpenApiJsonPointer(openApiDoc, ref, context);
+    const updated = new Set(nextSeen);
+    updated.add(ref);
+    nextSeen = updated;
+    const siblingKeys = Object.keys(rawSchema).filter((k) => k !== "$ref");
+    if (siblingKeys.length === 0) {
+      return derefOpenApiSchema(openApiDoc, target, context, nextSeen);
+    }
+    const siblings: Record<string, unknown> = {};
+    for (const key of siblingKeys) siblings[key] = rawSchema[key];
+    return mergeDereferencedSchemas([
+      derefOpenApiSchema(openApiDoc, target, context, nextSeen),
+      derefOpenApiSchema(openApiDoc, siblings, context, nextSeen),
+    ]);
+  }
+
+  const parts: DereferencedOpenApiSchema[] = [];
+  if (Array.isArray(rawSchema.allOf)) {
+    for (const item of rawSchema.allOf) {
+      parts.push(derefOpenApiSchema(openApiDoc, item, context, nextSeen));
+    }
+  }
+
+  const ownProperties: Record<string, unknown> = {};
+  if (isPlainRecord(rawSchema.properties)) {
+    for (const [k, v] of Object.entries(rawSchema.properties)) {
+      ownProperties[k] = v;
+    }
+  }
+  const ownRequired = Array.isArray(rawSchema.required)
+    ? rawSchema.required.filter((k): k is string => typeof k === "string")
+    : [];
+  const baseTypes = extractBaseTypes(rawSchema);
+  const nonNullTypes = baseTypes.filter((t) => t !== "null");
+  const resolvedType = nonNullTypes.length === 1 ? nonNullTypes[0] : undefined;
+  const enumValues = Array.isArray(rawSchema.enum)
+    ? rawSchema.enum
+    : "const" in rawSchema
+      ? [rawSchema.const]
+      : undefined;
+  const items =
+    rawSchema.items !== undefined &&
+    (typeof rawSchema.items === "boolean" || isPlainRecord(rawSchema.items))
+      ? derefOpenApiSchema(openApiDoc, rawSchema.items, context, nextSeen)
+      : undefined;
+
+  const variants: DereferencedOpenApiSchema[] = [];
+  if (Array.isArray(rawSchema.anyOf)) {
+    for (const branch of rawSchema.anyOf) {
+      variants.push(derefOpenApiSchema(openApiDoc, branch, context, nextSeen));
+    }
+  }
+  const oneOfGroups: DereferencedOpenApiSchema[][] = [];
+  if (Array.isArray(rawSchema.oneOf)) {
+    const group = rawSchema.oneOf.map((branch) =>
+      derefOpenApiSchema(openApiDoc, branch, context, nextSeen),
+    );
+    if (group.length > 0) oneOfGroups.push(group);
+  }
+
+  const own: DereferencedOpenApiSchema = {
+    ...(resolvedType ? { type: resolvedType } : {}),
+    ...(baseTypes.length > 0 ? { possibleTypes: baseTypes } : {}),
+    ...(enumValues ? { enumValues } : {}),
+    ...(items ? { items } : {}),
+    properties: ownProperties,
+    required: ownRequired,
+    readOnly: Boolean(rawSchema.readOnly),
+    writeOnly: Boolean(rawSchema.writeOnly),
+    ...(rawSchema.additionalProperties !== undefined
+      ? { additionalProperties: rawSchema.additionalProperties }
+      : {}),
+    ...(typeof rawSchema.minLength === "number" ? { minLength: rawSchema.minLength } : {}),
+    ...(typeof rawSchema.uniqueItems === "boolean" ? { uniqueItems: rawSchema.uniqueItems } : {}),
+    ...(typeof rawSchema["x-stainless-collection-type"] === "string"
+      ? { collectionType: rawSchema["x-stainless-collection-type"] }
+      : {}),
+    ...(variants.length > 0 ? { variants } : {}),
+    ...(oneOfGroups.length > 0 ? { oneOfGroups } : {}),
+  };
+
+  parts.push(own);
+  return parts.length === 1 ? parts[0]! : mergeDereferencedSchemas(parts);
 }
 
 
@@ -471,6 +714,230 @@ function extractOperationForgeOAuthScopes(
     .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
     .map((s) => s.trim());
   return [...new Set(normalized)];
+}
+
+function extractOpenApiRequestViewEnum(
+  openApiDoc: RawOpenApiDocument,
+  opKey: string,
+): readonly string[] | undefined {
+  const opObj = lookupOpenApiOperation(openApiDoc, opKey, `Operation "${opKey}"`);
+  const rawReqBody = opObj.requestBody;
+  const reqBody =
+    isPlainRecord(rawReqBody) && typeof rawReqBody.$ref === "string"
+      ? resolveOpenApiJsonPointer(openApiDoc, rawReqBody.$ref, `Operation "${opKey}"`)
+      : rawReqBody;
+  const content =
+    isPlainRecord(reqBody) && isPlainRecord(reqBody.content) ? reqBody.content : undefined;
+  const media = content?.["application/json"];
+  const rawSchema = isPlainRecord(media) ? media.schema : undefined;
+  if (!rawSchema) return undefined;
+  const bodySchema = derefOpenApiSchema(openApiDoc, rawSchema, `Operation "${opKey}"`);
+  if (!("view" in bodySchema.properties)) return undefined;
+  const viewSchema = derefOpenApiSchema(
+    openApiDoc,
+    bodySchema.properties.view,
+    `Operation "${opKey}" view`,
+  );
+  if (!viewSchema.enumValues || viewSchema.enumValues.length === 0) return undefined;
+  const stringViews = viewSchema.enumValues.filter((v): v is string => typeof v === "string");
+  return stringViews.length > 0 ? stringViews : undefined;
+}
+
+function extractOpenApiRequestFilterCombinationEnum(
+  openApiDoc: RawOpenApiDocument,
+  opKey: string,
+): readonly string[] | undefined {
+  const opObj = lookupOpenApiOperation(openApiDoc, opKey, `Operation "${opKey}"`);
+  const rawReqBody = opObj.requestBody;
+  const reqBody =
+    isPlainRecord(rawReqBody) && typeof rawReqBody.$ref === "string"
+      ? resolveOpenApiJsonPointer(openApiDoc, rawReqBody.$ref, `Operation "${opKey}"`)
+      : rawReqBody;
+  const content =
+    isPlainRecord(reqBody) && isPlainRecord(reqBody.content) ? reqBody.content : undefined;
+  const media = content?.["application/json"];
+  const rawSchema = isPlainRecord(media) ? media.schema : undefined;
+  if (!rawSchema) return undefined;
+  const bodySchema = derefOpenApiSchema(openApiDoc, rawSchema, `Operation "${opKey}"`);
+  const candidates: unknown[] = [];
+  if ("filterCombination" in bodySchema.properties) {
+    candidates.push(bodySchema.properties.filterCombination);
+  }
+  if ("parameters" in bodySchema.properties) {
+    const paramsSchema = derefOpenApiSchema(
+      openApiDoc,
+      bodySchema.properties.parameters,
+      `Operation "${opKey}" parameters`,
+    );
+    if ("filterCombination" in paramsSchema.properties) {
+      candidates.push(paramsSchema.properties.filterCombination);
+    }
+  }
+  const values = new Set<string>();
+  for (const candidate of candidates) {
+    const fcSchema = derefOpenApiSchema(
+      openApiDoc,
+      candidate,
+      `Operation "${opKey}" filterCombination`,
+    );
+    for (const v of fcSchema.enumValues ?? []) {
+      if (typeof v === "string") values.add(v);
+    }
+  }
+  return values.size > 0 ? [...values] : undefined;
+}
+
+function validateConfinement(
+  opKey: string,
+  confinement: GatekeeperConfinementSpec | undefined,
+  overlayOperations: Readonly<Record<string, GatekeeperOperationExtension>>,
+  openApiDoc: RawOpenApiDocument,
+): void {
+  if (!confinement) return;
+  if (!confinement.scopeField.trim() || !confinement.boundParam.trim()) {
+    throw new Error(
+      `Operation "${opKey}" confinement must declare non-empty scopeField and boundParam.`,
+    );
+  }
+  if (confinement.filterBounds) {
+    const { maxDepth, maxNodes } = confinement.filterBounds;
+    if (!Number.isInteger(maxDepth) || maxDepth < 1) {
+      throw new Error(
+        `Operation "${opKey}" confinement.filterBounds.maxDepth must be a positive integer (got ${maxDepth}).`,
+      );
+    }
+    if (!Number.isInteger(maxNodes) || maxNodes < 1) {
+      throw new Error(
+        `Operation "${opKey}" confinement.filterBounds.maxNodes must be a positive integer (got ${maxNodes}).`,
+      );
+    }
+  }
+  for (const alias of confinement.fieldAliases ?? []) {
+    if (!alias.stripPrefix.trim()) {
+      throw new Error(
+        `Operation "${opKey}" confinement.fieldAliases entries must declare a non-empty stripPrefix.`,
+      );
+    }
+  }
+  if (confinement.tokenScopeCoarserThanBoundResource && !confinement.postFilter) {
+    throw new Error(
+      `Operation "${opKey}" sets confinement.tokenScopeCoarserThanBoundResource=true without confinement.postFilter; local post-response filtering is required when upstream token scope is coarser than the bound resource.`,
+    );
+  }
+  if (confinement.postFilter) {
+    if (!confinement.postFilter.rowField.trim() || !confinement.postFilter.logEvent.trim()) {
+      throw new Error(
+        `Operation "${opKey}" confinement.postFilter must declare non-empty rowField and logEvent.`,
+      );
+    }
+    const rowFieldSegments = confinement.postFilter.rowField.split(".");
+    if (
+      rowFieldSegments.some(
+        (segment) =>
+          segment.length === 0 ||
+          /\s/.test(segment) ||
+          segment === "__proto__" ||
+          segment === "prototype" ||
+          segment === "constructor",
+      )
+    ) {
+      throw new Error(
+        `Operation "${opKey}" confinement.postFilter.rowField must be a valid dot-separated field path.`,
+      );
+    }
+  }
+  if (confinement.filterUnreliable && !confinement.fallbackOperation?.trim()) {
+    throw new Error(
+      `Operation "${opKey}" declares confinement.filterUnreliable=true without a fallbackOperation.`,
+    );
+  }
+  if (confinement.fallbackOperation !== undefined) {
+    const fallbackKey = confinement.fallbackOperation.trim();
+    if (!fallbackKey) {
+      throw new Error(
+        `Operation "${opKey}" confinement.fallbackOperation must be non-empty when specified.`,
+      );
+    }
+    if (fallbackKey === opKey) {
+      throw new Error(
+        `Operation "${opKey}" confinement.fallbackOperation cannot reference itself.`,
+      );
+    }
+    const target = overlayOperations[fallbackKey];
+    if (!target) {
+      throw new Error(
+        `Operation "${opKey}" confinement.fallbackOperation references unknown overlaid operation "${fallbackKey}".`,
+      );
+    }
+    if (
+      target.semantics.access !== "read" &&
+      !(target.semantics.access === "dynamic" && Boolean(target.quirks?.dynamicEvaluator))
+    ) {
+      throw new Error(
+        `Operation "${opKey}" confinement.fallbackOperation "${fallbackKey}" must be a read or dynamic-read operation (got "${target.semantics.access}").`,
+      );
+    }
+    if (target.confinement?.filterUnreliable) {
+      throw new Error(
+        `Operation "${opKey}" confinement.fallbackOperation "${fallbackKey}" cannot point to another filterUnreliable operation.`,
+      );
+    }
+  }
+  const openApiViews = extractOpenApiRequestViewEnum(openApiDoc, opKey);
+  const allowedViews = confinement.modePolicies?.allowedViews;
+  if (allowedViews !== undefined) {
+    if (allowedViews.length === 0) {
+      throw new Error(
+        `Operation "${opKey}" confinement.modePolicies.allowedViews must not be empty when specified.`,
+      );
+    }
+    const seen = new Set<string>();
+    for (const view of allowedViews) {
+      if (!view.trim()) {
+        throw new Error(
+          `Operation "${opKey}" confinement.modePolicies.allowedViews must not contain empty strings.`,
+        );
+      }
+      if (seen.has(view)) {
+        throw new Error(
+          `Operation "${opKey}" confinement.modePolicies.allowedViews contains duplicate view "${view}".`,
+        );
+      }
+      seen.add(view);
+      if (openApiViews && !openApiViews.includes(view)) {
+        throw new Error(
+          `Operation "${opKey}" confinement.modePolicies.allowedViews includes unknown view "${view}" (OpenAPI enum: ${openApiViews.join(", ")}).`,
+        );
+      }
+    }
+    if (confinement.modePolicies?.traces === "reject-when-scoped" && seen.has("traces")) {
+      throw new Error(
+        `Operation "${opKey}" confinement.modePolicies.allowedViews cannot include "traces" when traces="reject-when-scoped".`,
+      );
+    }
+  } else if (openApiViews && openApiViews.length > 1) {
+    throw new Error(
+      `Operation "${opKey}" OpenAPI request body defines multiple view modes (${openApiViews.join(", ")}) and must declare confinement.modePolicies.allowedViews so newly added or cross-resource views do not inherit resource-scoped access.`,
+    );
+  }
+  if (
+    confinement.requiredFilterCombination !== undefined &&
+    confinement.requiredFilterCombination !== "and"
+  ) {
+    throw new Error(
+      `Operation "${opKey}" confinement.requiredFilterCombination must be "and" (got "${String(confinement.requiredFilterCombination)}").`,
+    );
+  }
+  const openApiFilterCombinations = extractOpenApiRequestFilterCombinationEnum(openApiDoc, opKey);
+  if (
+    !confinement.filterUnreliable &&
+    openApiFilterCombinations?.some((v) => v.toLowerCase() === "or") &&
+    confinement.requiredFilterCombination !== "and"
+  ) {
+    throw new Error(
+      `Operation "${opKey}" OpenAPI request body accepts disjunctive filterCombination (${openApiFilterCombinations.join(", ")}) and must declare confinement.requiredFilterCombination: "and" so bound scope filters cannot be bypassed with OR.`,
+    );
+  }
 }
 
 function isPositiveInteger(value: number): boolean {
@@ -952,20 +1419,6 @@ function mirrorSensitiveAnnotationsInValue(
   return result;
 }
 
-function resolveOpenApiJsonPointerValue(
-  openApiDoc: RawOpenApiDocument,
-  pointer: string,
-): unknown {
-  if (!pointer.startsWith("#/")) return undefined;
-  let current: unknown = openApiDoc;
-  for (const rawSeg of pointer.slice(2).split("/")) {
-    if (!current || typeof current !== "object") return undefined;
-    const seg = rawSeg.replace(/~1/g, "/").replace(/~0/g, "~");
-    current = (current as Record<string, unknown>)[seg];
-  }
-  return current;
-}
-
 function resolveLocalParameter(
   openApiDoc: RawOpenApiDocument,
   parameter: unknown,
@@ -975,7 +1428,11 @@ function resolveLocalParameter(
     const ref = parameter["$ref"];
     if (!ref.startsWith("#/")) return undefined;
     try {
-      const resolved = resolveOpenApiJsonPointerValue(openApiDoc, ref);
+      const resolved = resolveOpenApiJsonPointerValue(
+        openApiDoc,
+        ref,
+        "prepareAccountOrZoneOperations",
+      );
       return isPlainRecord(resolved) ? resolved : undefined;
     } catch {
       return undefined;
@@ -1374,6 +1831,7 @@ export function compileWithForge(
     }
 
     const requestMediaTypes = collectRequestMediaTypes(method);
+    validateConfinement(opKey, ext.confinement, overlay.operations, openApiDoc);
     validateExecutionOutcome(opKey, ext.semantics.access, ext.executionOutcome);
     validateOperationOAuthScopes(
       opKey,
@@ -1443,6 +1901,7 @@ export function compileWithForge(
       dataExposure: ext.semantics.dataExposure,
       actionTags,
       ...(ext.quirks ? { quirks: ext.quirks } : {}),
+      ...(ext.confinement ? { confinement: ext.confinement } : {}),
       ...(ext.executionOutcome ? { executionOutcome: ext.executionOutcome } : {}),
       ...(ext.requiredOAuthScopes ? { requiredOAuthScopes: ext.requiredOAuthScopes } : {}),
     };
