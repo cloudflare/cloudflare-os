@@ -3,15 +3,6 @@
  * from agent code-mode calls and thinking traces.
  */
 
-/** Options controlling incremental extraction while content is still streaming. */
-export type StreamingExtractOptions = {
-  /**
-   * When true, wait for the relevant line to terminate before returning an intent, and prefer the
-   * latest completed heading in a streaming thought trace.
-   */
-  streaming?: boolean;
-};
-
 const MAX_CODE_INTENT_CHARS = 72;
 const MAX_THOUGHT_SUMMARY_CHARS = 64;
 
@@ -54,7 +45,7 @@ function clipAtWordBoundary(text: string, maxChars: number): string {
  */
 export function extractCodeIntent(
   code: unknown,
-  options?: StreamingExtractOptions,
+  options?: { streaming?: boolean },
 ): string | null {
   if (typeof code !== "string" || code.length === 0) return null;
 
@@ -115,26 +106,20 @@ function cleanHeading(raw: string): string | null {
 }
 
 /**
- * Extracts a concise single-line label from an agent thinking/reasoning trace.
+ * Extracts a concise single-line label from a completed agent thinking/reasoning trace.
  *
- * Prefers explicit standalone Markdown headings (`**Heading**` or `# Heading`), taking the latest
- * completed heading while streaming and the first heading once settled. Falls back to the first
- * clean clause or sentence when no explicit heading is present.
+ * Prefers the first explicit standalone Markdown heading (`**Heading**` or `# Heading`), falling
+ * back to the first clean clause or sentence. Callers should only run this on completed thoughts
+ * rather than re-scanning on every streaming token.
  */
-export function extractThoughtSummary(
-  reasoning: unknown,
-  options?: StreamingExtractOptions,
-): string | null {
+export function extractThoughtSummary(reasoning: unknown): string | null {
   if (typeof reasoning !== "string" || reasoning.trim().length === 0) return null;
 
   const lines = reasoning.split(/\r?\n/);
-  const streaming = options?.streaming === true;
   let inFence = false;
-  let chosenHeading: string | null = null;
   let firstProseLine: string | null = null;
 
   for (let i = 0; i < lines.length; i++) {
-    const isLastUnclosedLine = streaming && i === lines.length - 1 && !reasoning.endsWith("\n");
     const trimmed = lines[i].trim();
     if (trimmed.startsWith("```")) {
       inFence = !inFence;
@@ -145,30 +130,22 @@ export function extractThoughtSummary(
     const boldMatch = BOLD_HEADING_RE.exec(trimmed);
     if (boldMatch) {
       const heading = cleanHeading(boldMatch[1]);
-      if (heading) {
-        if (!streaming) return heading;
-        chosenHeading = heading;
-      }
+      if (heading) return heading;
       continue;
     }
 
-    const atxMatch = !isLastUnclosedLine ? ATX_HEADING_RE.exec(trimmed) : null;
+    const atxMatch = ATX_HEADING_RE.exec(trimmed);
     if (atxMatch) {
       const heading = cleanHeading(atxMatch[1]);
-      if (heading) {
-        if (!streaming) return heading;
-        chosenHeading = heading;
-      }
+      if (heading) return heading;
       continue;
     }
 
-    if (firstProseLine === null && !isLastUnclosedLine) {
+    if (firstProseLine === null) {
       firstProseLine = trimmed;
     }
   }
 
-  if (chosenHeading) return chosenHeading;
-  if (streaming) return null;
   if (!firstProseLine) return null;
 
   // Redact before and after Markdown cleanup so both underscore tokens (`ghp_...`) and formatted

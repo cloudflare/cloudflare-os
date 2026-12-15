@@ -4359,7 +4359,7 @@ async function runAgentPass(
         code: Type.String({
           description:
               "Code to execute. Begin with a short single-line `//` comment stating what the " +
-              "code does (2-8 plain words), followed by a complete self-contained JavaScript " +
+              "code does, followed by a complete self-contained JavaScript " +
               "module which exports a single async function, like so:\n" +
               "\n" +
               "```\n" +
