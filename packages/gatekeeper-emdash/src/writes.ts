@@ -212,6 +212,30 @@ function checkMembers(items: Data[], ids: unknown[]) {
       throw new Error("The item is outside this resource.");
 }
 
+/** Snapshot both ends of collection relations for review and recheck them before deletion. */
+export async function collectionDeletion(api: Source, slug: string) {
+  const catalog = rows((await api.get("schema/collections")).items);
+  const target = catalog.find((c) => c.slug === slug);
+  if (!target) throw new ActionApplyError("No collection with that slug exists.");
+  const removedFields: string[] = [];
+  for (const collection of catalog) {
+    const name = str(collection.slug);
+    const model = record(await api.get(modelPath(name), { includeFields: true }));
+    if (model.id !== str(collection.id))
+      throw new ActionApplyError("The collection changed. Review its schema again.");
+    for (const field of rows(model.fields)) {
+      const validation = obj(field.validation ?? {});
+      if (
+        name === slug ||
+        (field.type === "reference" && validation.relation && validation.targetCollection === slug)
+      ) {
+        removedFields.push(name + "." + str(field.slug));
+      }
+    }
+  }
+  return { collectionId: str(target.id), removedFields: removedFields.toSorted() };
+}
+
 export async function sendChange(
   api: Source,
   grant: Grant,
@@ -419,8 +443,17 @@ export async function sendChange(
       return post("schema/block-types", { ...obj(a.definition), slug: a.slug });
     case "CollectionModel.update":
       return put(modelPath(r.id), obj(a.settings));
-    case "CollectionModel.delete":
-      return del(modelPath(r.id));
+    case "Schema.deleteCollection": {
+      const current = await collectionDeletion(api, str(a.slug));
+      if (
+        current.collectionId !== a.collectionId ||
+        JSON.stringify(current.removedFields) !== JSON.stringify(a.removedFields)
+      )
+        throw new ActionApplyError(
+          "The collection or its linked fields changed. Review the deletion again.",
+        );
+      return del(modelPath(a.slug));
+    }
     case "CollectionModel.addField":
       return post(fields(), obj(a.field));
     case "CollectionModel.updateField":

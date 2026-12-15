@@ -370,6 +370,41 @@ describe("queued changes", () => {
     expect(verdict(routes, "update", { patch: { enabled: false } }, false)).toBe(false);
     expect(verdict({ kind: "TrashedEntry" }, "restore", {}, false)).toBe(true);
   });
+  it("limits collection deletion to Schema and shows related fields from other collections", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const schema = await session({ kind: "Schema" });
+    const direct = sessionTypes(source, "CollectionModel");
+    expect(direct).not.toContain("delete():");
+    expect(direct).not.toContain("deleteCollection(");
+    expect(sessionTypes(source, "Schema")).toContain("deleteCollection(");
+    const pages = {
+      id: "pages1",
+      slug: "pages",
+      label: "Pages",
+      fields: [
+        {
+          slug: "featured",
+          type: "reference",
+          validation: { relation: "featured_posts", targetCollection: "posts" },
+        },
+      ],
+    };
+    get.mockImplementation(async (path) => {
+      if (path === "schema/collections") return { items: [model, pages] };
+      return { item: path === "schema/collections/pages" ? pages : model };
+    });
+    await schema.write("deleteCollection", { slug: "posts" });
+    const [id, description] = queue.submitAction.mock.calls[0];
+    expect(description.autoApprovable).toBe(false);
+    expect(JSON.stringify(description.fields)).toContain("pages.featured");
+    expect(await schema.read("listCollections")).toEqual([{ slug: "pages", label: "Pages" }]);
+    pages.fields[0].slug = "changed";
+    await expect(actions.apply(id)).rejects.toThrow("linked fields changed");
+    expect(send).not.toHaveBeenCalled();
+    await schema.write("deleteCollection", { slug: "posts" });
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    expect(send).toHaveBeenCalledWith("DELETE", "schema/collections/posts", undefined, undefined);
+  });
   it("allows editorial settings and refuses undeclared properties before submission", async () => {
     const { session, queue } = setup();
     const schema = await session({ kind: "CollectionModel", id: "posts" });
@@ -1081,6 +1116,24 @@ describe("domain behavior and observer coverage", () => {
     ).rejects.toThrow("collection");
     expect(queue.submitAction).not.toHaveBeenCalled();
     expect(get).not.toHaveBeenCalled();
+  });
+  it("reports an expected byline or reference conflict as a definite refusal", async () => {
+    const { session, queue, actions, send } = setup();
+    const entry = await session(article);
+    await entry.write("update", {
+      revision: "1",
+      changes: { bylines: { expected: [], replacement: [{ bylineId: "writer" }] } },
+    });
+    send.mockRejectedValueOnce(new ProviderError(409, "LIST_CONFLICT"));
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "reconcile the current selections",
+    );
+    expect(send).toHaveBeenCalledWith(
+      "PUT",
+      "content/posts/en1",
+      expect.objectContaining({ expected: expect.objectContaining({ bylines: [] }) }),
+      undefined,
+    );
   });
   it("marks a rejected term precondition as a definite conflict", async () => {
     const { session, get, queue, send, actions } = setup();

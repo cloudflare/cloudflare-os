@@ -8,7 +8,7 @@ This Worker connects a gadget to one [EmDash CMS](https://emdashcms.com) site. I
 2. Leave the token blank to sign in on the site. Check **OAuth permissions** to request additional access at the same time. Alternatively, enter a personal access token from your EmDash profile. The site's user role and scopes still apply.
 3. Choose the smallest resource that covers the task. A **Collection** allows translation, duplication and trash management across locales. An **Entry** binds one existing article or page by ID. For a single media folder, an asset that moves out of the folder becomes inaccessible through that binding.
 
-A **Site** binding covers editorial work. Schema management, moderation, administration, transfers and plugins have separate bindings. Choose plugin tools by their complete names. A change to a selected tool's description or input schema requires reselection.
+Only a **Schema** binding can delete a collection. Approval shows the fields the deletion can remove, including related fields in other collections. A **Site** binding covers editorial work. Schema management, moderation, administration, transfers and plugins have separate bindings. Choose plugin tools by their complete names. A change to a selected tool's description or input schema requires reselection.
 
 | Example binding | Example resource URL |
 | --- | --- |
@@ -22,6 +22,8 @@ Use the picker to generate binding URLs. They identify resources to Workshop and
 Open a collection to browse its entries. Search matches the titles and IDs on each page, including renamed drafts. Choose **Load more** to search additional pages. An author or contributor without schema access can enter the exact collection slug or paste a binding URL. When the schema is available the gatekeeper pins the collection ID. Without it, a Collection binding follows the slug, including a replacement collection using that slug. Use an Entry link to bind a specific ID. Without schema access, a direct Entry binding can change the slug, bylines and SEO on an unscheduled draft. Field edits require a Collection binding, an unscheduled draft with no other translations (including in trash), and approval. EmDash checks the writer’s ownership and permissions.
 
 Workshop requests the permissions for the selected card. If you connect all resource types, this includes administration. Workshop limits new bindings to the selected types and respects narrower scopes returned by OAuth. For personal tokens, the site enforces its own token scopes on each call. Adding a card can open a new consent flow.
+
+To add permissions while keeping existing bindings on a connection that cannot verify your identity, close the reconnect window and select **Connect new account** in Workshop. EmDash 1.7.1 generally requires admin scope to identify the user with a bearer token. The reconnect form explains whether existing bindings will need replacing.
 
 On OAuth reconnect, the permissions selected last time are checked by default. You can change them before continuing. Workshop activates the new credentials only after it confirms the handoff. The site stays fixed. When EmDash can return a stable user ID from `auth/me`, the same user can continue using existing bindings. A different user, or a token without access to that ID, needs fresh bindings. Reconnect never transfers pending actions or cached results to the new credentials.
 

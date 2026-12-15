@@ -84,7 +84,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
     if (req.headers.get("Authorization") === "Bearer ec_pat_viewer" && path === "content/posts/one")
       return Response.json({ error: { code: "FORBIDDEN" } }, { status: 403 });
     if (path === "auth/me") {
-      if (mode === "REST") return new Response(null, { status: 403 });
+      if (mode === "REST" || owner === "writer") return new Response(null, { status: 403 });
       const id = req.headers.get("Authorization") === "Bearer ec_pat_another" ? "other" : "editor";
       return Response.json({ success: true, data: { id } });
     }

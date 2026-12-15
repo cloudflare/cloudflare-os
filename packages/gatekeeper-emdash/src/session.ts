@@ -21,7 +21,7 @@ import type { Grant, Kind, Ref } from "./resources";
 import { privateNeed, requirements, entry } from "./access";
 import { lookup, record, type Result } from "./reads";
 import { actionPolicies, definitionName, describeAction, verdict } from "./policy";
-import { checkEdit, projectChange, sendChange, type Change } from "./writes";
+import { checkEdit, collectionDeletion, projectChange, sendChange, type Change } from "./writes";
 import { digest, obj, pick, ProviderError, segment, str, type Data, type Source } from "./wire";
 import { temporary, localRead, overlay, revisionFor } from "./simulation";
 export { allowedKinds } from "./policy";
@@ -286,6 +286,8 @@ export class Actions {
       (!this.grant.tools || !Object.hasOwn(this.grant.tools, str(input.name)))
     )
       throw new Error("Choose a granted plugin tool.");
+    if (r.kind === "Schema" && method === "deleteCollection")
+      Object.assign(input, await collectionDeletion(this.api, str(input.slug)));
     let live = false;
     if (
       !temporary(r.id) &&
@@ -417,13 +419,16 @@ export class Actions {
         return;
       }
       if (
-        x.method === "setTerms" &&
+        x.ref.kind === "Entry" &&
+        (x.method === "setTerms" || x.method === "update") &&
         e instanceof ProviderError &&
         e.status === 409 &&
         e.code === "LIST_CONFLICT"
       )
         throw new ActionApplyError(
-          "The term selection changed. Read terms() again and reconcile the current assignments.",
+          x.method === "setTerms"
+            ? "The term selection changed. Read terms() again and reconcile the current assignments."
+            : "The byline or reference selection changed. Call read() and references() again and reconcile the current selections.",
         );
       if (
         x.method === "postComment" &&

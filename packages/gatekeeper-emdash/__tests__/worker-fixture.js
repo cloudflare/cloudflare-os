@@ -275,7 +275,7 @@ export class Test extends DurableObject {
         new Request(reconnect.url, {
           method: "POST",
           headers: { Origin: url.origin },
-          body: new URLSearchParams({ site: "https://other.example.org", token }),
+          body: new URLSearchParams({ site: "https://other.example.org", token, replace: "yes" }),
         }),
         this.env,
         this.ctx,
@@ -394,13 +394,13 @@ export class Test extends DurableObject {
         await article.update(before.revision, { fields: { title: "New title" } });
         if (queue.actions[0].autoApprovable) throw Error("unverified field scope needs review");
       } else {
-        let denied = false;
+        let fieldDenied = false;
         try {
           await owner.update(before.revision, { fields: { title: "Outside scope" } });
         } catch {
-          denied = true;
+          fieldDenied = true;
         }
-        if (!denied || queue.actions.length) throw Error("single entry queued a field edit");
+        if (!fieldDenied || queue.actions.length) throw Error("single entry queued a field edit");
         await owner.update(before.revision, { slug: "edited" });
       }
       await approve(binding, queue.actions[0].id);
@@ -414,6 +414,29 @@ export class Test extends DurableObject {
     const expand = await oauthUser.ensureResources(["users"]);
     if (!expand.url || (await oauthUser.describe()).grantedResourceTypeIds.includes("users"))
       throw Error("grant expansion was not staged");
+    const warning = await worker.fetch(new Request(expand.url), this.env, this.ctx);
+    const text = await warning.text();
+    if (
+      !text.includes("Reconnecting will stop") ||
+      !text.includes("Connect new account") ||
+      !text.includes('name="replace" value="yes" required')
+    )
+      throw Error("missing warning before replacing an unverified connection");
+    const refused = await worker.fetch(
+      new Request(expand.url, {
+        method: "POST",
+        headers: { Origin: url.origin },
+        body: new URLSearchParams({ scope: "settings:read" }),
+      }),
+      this.env,
+      this.ctx,
+    );
+    if (
+      refused.status !== 200 ||
+      !(await refused.text()).includes("Reconnecting will stop") ||
+      (await oauthUser.describe()).grantedResourceTypeIds.join() !== "asset"
+    )
+      throw Error("unconfirmed expansion displaced a working connection");
     const again = await oauthUser.reconnect();
     const form = await worker.fetch(new Request(again.url), this.env, this.ctx);
     if (!(await form.text()).includes('value="settings:read" checked'))

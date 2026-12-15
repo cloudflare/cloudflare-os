@@ -381,6 +381,10 @@ class Schema extends RpcTarget implements T.EmDashSchema {
     return new CollectionModel(this.#s.child("CollectionModel", idCreated));
   }
 
+  async deleteCollection(slug: string): Promise<void> {
+    await this.#s.write("deleteCollection", { slug });
+  }
+
   async reorderCollections(slugs: string[]): Promise<void> {
     await this.#s.write("reorderCollections", { slugs });
   }
@@ -431,10 +435,6 @@ class CollectionModel extends RpcTarget implements T.EmDashCollectionModel {
 
   async update(settings: T.EmDashCollectionSettings): Promise<void> {
     await this.#s.write("update", { settings });
-  }
-
-  async delete(): Promise<void> {
-    await this.#s.write("delete");
   }
 
   async listFields(): Promise<T.EmDashStoredField[]> {

@@ -186,6 +186,10 @@ function simulateList(
     const input = obj(a.input ?? {});
     const owned = same(r, x);
     if (first && owned) {
+      if (op === "Schema.listCollections" && x.method === "deleteCollection") {
+        const i = items.findIndex((item) => item.slug === a.slug);
+        if (i >= 0) items.splice(i, 1);
+      }
       if (op === "Schema.listCollections" && x.method === "createCollection")
         items.push({ slug: a.slug, label: obj(a.options).label });
       if (op === "Schema.listBlockTypes" && x.method === "createBlockType")
@@ -306,6 +310,8 @@ export function overlay(
   }
   if (Array.isArray(result.value)) simulateList(result.value, r, method, args, changes, first);
   for (const x of changes) {
+    if (x.method === "deleteCollection" && r.kind === "CollectionModel" && x.args.slug === r.id)
+      throw new Error("This collection was deleted.");
     if (
       r.kind === "Asset" &&
       x.method === "move" &&

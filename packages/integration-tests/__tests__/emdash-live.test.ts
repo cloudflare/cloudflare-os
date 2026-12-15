@@ -122,11 +122,11 @@ it.skipIf(!instance)("holds a gadget's EmDash edit for review and saves only app
   const form = await harness.fetchWorker("gatekeeper-emdash", users.url);
   expect(await form.text()).toContain("Requested scopes include admin.");
   const popup = stack.use(await logIn(stack.use(connect(harness.url)), username));
-  async function authorize({ url, nonce }: { url: string; nonce: string }) {
+  async function authorize({ url, nonce }: { url: string; nonce: string }, replace = false) {
     const result = await harness.fetchWorker("gatekeeper-emdash", url, {
       method: "POST",
       headers: { Origin: new URL(url).origin, "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ site, token }).toString(),
+      body: new URLSearchParams({ site, token, ...(replace ? { replace: "yes" } : {}) }).toString(),
     });
     expect(result.status).toBe(200);
     const literal = /var ticket = (".*?");\n/.exec(await result.text());
@@ -142,7 +142,9 @@ it.skipIf(!instance)("holds a gadget's EmDash edit for review and saves only app
   expect(await api.ensureAccountResources(account.id, ["entry"])).toBeNull();
   const expansion = await api.ensureAccountResources(account.id, card("users"));
   if (!expansion) throw new Error("Expected separate consent for Users");
-  const confirmUsers = await authorize(expansion);
+  const reconnect = await harness.fetchWorker("gatekeeper-emdash", expansion.url);
+  expect(await reconnect.text()).toContain("Connect new account");
+  const confirmUsers = await authorize(expansion, true);
   const grants = async () => (await listConnectedAccounts(api)).find(a => a.id === account.id)
     ?.description.grantedResourceTypeIds;
   expect(await grants()).toEqual(["collection", "entry"]);

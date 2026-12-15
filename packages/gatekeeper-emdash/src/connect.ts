@@ -100,6 +100,7 @@ export class EmDashAccount extends McpAccountBase<Env> {
     if (!this.awaitingSelection(nonce)) return null;
     return {
       origin: this.hasConnectedServer() ? new URL(this.requireServer().endpoint).origin : "",
+      unverified: this.hasConnectedServer() && this.#identity().startsWith("connection:"),
       scopes: requestedScopes(this.ctx.storage.kv.get<string[]>("requestedTypes") ?? []),
       extra: this.hasConnectedServer()
         ? (this.ctx.storage.kv.get<string[]>("extra:" + this.requireServer().serverId) ?? [])
@@ -222,7 +223,7 @@ const optionalScopes = [
 ];
 function form(
   path: string,
-  selection: { origin: string; scopes: string[]; extra: string[] },
+  selection: { origin: string; unverified: boolean; scopes: string[]; extra: string[] },
   failed = false,
 ) {
   const { origin, scopes } = selection;
@@ -253,7 +254,23 @@ function form(
     <label for="site">EmDash site</label><input type="url" id="site" name="site" placeholder="https://example.com" required value="${escapeHtml(origin)}" ${origin ? "readonly" : "autofocus"}>
     <label for="token">Personal access token (optional)</label><input id="token" name="token" type="password" autocomplete="off" placeholder="Leave blank to sign in">
     <details><summary>OAuth permissions</summary><p>Requested scopes include ${escapeHtml(scopes.join(", "))}.</p>${extras}</details>
-    <button type="submit">Continue</button></form></main></body></html>`,
+    ${
+      origin
+        ? `<p><strong>${
+            selection.unverified
+              ? "Reconnecting will stop existing gadget bindings from working."
+              : "Reconnecting may stop existing gadget bindings from working."
+          }</strong></p>
+    <p>${
+      selection.unverified
+        ? "EmDash could not verify the user on this connection. Even if you sign in as the same user, you will need to bind those resources again."
+        : "If EmDash cannot verify the same user after you sign in, you will need to bind those resources again."
+    }</p>
+    <p>To keep the current connection, close this window and choose <strong>Connect new account</strong> in Workshop.</p>
+    <label><input type="checkbox" name="replace" value="yes" required> I want to replace this connection.</label>`
+        : ""
+    }
+    <button type="submit">${origin ? "Reconnect EmDash" : "Continue"}</button></form></main></body></html>`,
     failed ? 400 : 200,
   );
 }
@@ -265,14 +282,15 @@ export default {
       accountForId: (id) =>
         ctx.exports.EmDashAccount.get(ctx.exports.EmDashAccount.idFromString(id)),
       async connect(request, account, nonce, path) {
-        const origin = await account.selection(nonce);
-        if (origin === null) return htmlResponse(INVALID_LINK_HTML, 400);
-        if (request.method === "GET") return form(path, origin);
+        const selection = await account.selection(nonce);
+        if (selection === null) return htmlResponse(INVALID_LINK_HTML, 400);
+        if (request.method === "GET") return form(path, selection);
         if (request.method !== "POST") return new Response(null, { status: 405 });
         if (request.headers.get("Origin") !== new URL(baseUrl(env)).origin)
           return new Response(null, { status: 403 });
         try {
           const data = new URLSearchParams(await readTextCapped(request, 16384));
+          if (selection.origin && data.get("replace") !== "yes") return form(path, selection);
           const result = await account.connectSite(
             nonce,
             data.get("site") ?? "",
@@ -284,7 +302,7 @@ export default {
           return htmlResponse(connectHandoffPageHtml(result.handoff));
         } catch (error) {
           logger.warn("EmDash connection failed", { event: "connect.site.failed", error });
-          return form(path, origin, true);
+          return form(path, selection, true);
         }
       },
     });

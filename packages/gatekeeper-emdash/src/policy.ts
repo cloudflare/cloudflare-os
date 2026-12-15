@@ -45,7 +45,8 @@ const reviewOnly: Partial<Record<Kind, string>> = {
   // Rule 1 covers permanent deletion, replacement and cleanup.
   TrashedEntry: "deletePermanently",
   Thread: "deleteComment delete",
-  CollectionModel: "delete deleteField",
+  Schema: "deleteCollection",
+  CollectionModel: "deleteField",
   MediaFolder: "delete",
   Asset: "replaceImage delete",
   Byline: "delete",
@@ -236,7 +237,9 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   const preview = buildDescription(
     x.method === "postComment"
       ? "Submit a public visitor comment under the supplied name and email address. It may appear immediately."
-      : kind.label + " on " + new URL(grant.origin).host + ".",
+      : x.method === "deleteCollection"
+        ? "Permanently delete this collection, all its relations and the reference fields bound to them, including fields in other collections."
+        : kind.label + " on " + new URL(grant.origin).host + ".",
   ).inline("Site", grant.origin);
   const { collection, folder, entry, id, locale } = x.ref;
   if (collection) preview.inline("Collection", collection);

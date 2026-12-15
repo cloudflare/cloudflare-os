@@ -450,6 +450,9 @@ export interface EmDashSchema {
   /** Creates an empty collection. */
   createCollection(slug: string, options: EmDashNewCollection): Promise<EmDashCollectionModel>;
 
+  /** Deletes an empty collection, its relations and the related reference fields in other collections. Requires review. */
+  deleteCollection(slug: string): Promise<void>;
+
   /** Sets the display order of the named collections. */
   reorderCollections(slugs: string[]): Promise<void>;
 
@@ -555,9 +558,6 @@ export interface EmDashCollectionModel {
 
   /** Changes supplied settings on this collection. */
   update(settings: EmDashCollectionSettings): Promise<void>;
-
-  /** Deletes this collection and its content. */
-  delete(): Promise<void>;
 
   /** Lists this collection's field definitions. */
   listFields(): Promise<EmDashStoredField[]>;
