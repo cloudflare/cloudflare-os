@@ -5786,10 +5786,31 @@ export const GADGET_ICONS = [
 export type GadgetIcon = typeof GADGET_ICONS[number];
 
 /**
- * How a gadget's icon is drawn: as what, and in which colour. What is left out is the first of
- * each.
+ * Server-generated custom line-art glyph for a gadget icon, canonicalized into safe SVG path
+ * strings fitted to `viewBox="0 0 24 24"`. Rendered stroke-only (`fill="none"`, `1.5` stroke
+ * weight, rounded caps and joins) in the gadget's icon colour.
  */
-export type GadgetLook = {icon?: GadgetIcon; color?: IconColor};
+export type GadgetCustomIcon = {
+  /** Path `d` strings rendered as `1.5`-unit strokes on a `24x24` grid. */
+  paths: string[];
+};
+
+/** Either one of `GADGET_ICONS`, or `"custom"` to render `GadgetLook.custom`. */
+export type GadgetLookIcon = GadgetIcon | "custom";
+
+/**
+ * How a gadget's icon is drawn: as what, and in which colour. What is left out is the first of
+ * each. `custom` is server-generated and ignored on client writes.
+ */
+export type GadgetLook = {
+  icon?: GadgetLookIcon;
+  color?: IconColor;
+  /** Server-generated custom glyph, selectable when `icon` is `"custom"`. */
+  custom?: GadgetCustomIcon;
+};
+
+/** The client-writable fields of `GadgetLook` accepted by `GadgetClient.setLook()`. */
+export type GadgetLookChange = Pick<GadgetLook, "icon" | "color">;
 
 /**
  * What instantiating a blueprint produces: a Document, a Spreadsheet, a Workflow, etc. Declared
@@ -6990,7 +7011,7 @@ export interface Overseer extends RpcTarget {
    * in a workspace that has read restricted data (`WorkspaceMetadata.containsRestrictedData`).
    */
   newChat(initialMessage: string | SlashCommandRequest, modelId: string | null, mode: ChatMode,
-          options?: NewChatOptions): Promise<number>;
+          options?: ChatMessageOptions): Promise<number>;
 
   /**
    * Send a message to the chat from this client. Sending a message causes the LLM to start
@@ -8903,18 +8924,15 @@ export type AiToolCall = {
 // - Includes inline audit logs from the action.
 // - Actions can be approved or rejected inline.
 
-/** Options for `Overseer.newChat()`, extending `ChatMessageOptions`. */
-export type NewChatOptions = ChatMessageOptions & {
+/** What a chat message carries besides its text. See `Overseer.newChat()` and `Overseer.sendChatMessage()`. */
+export type ChatMessageOptions = {
   /**
-   * Ask the workspace to draw a custom icon in the background from chat 0's opening prompt.
-   * Ignored for later chats, slash commands, human-only chats, or workspaces whose shape is
-   * already pinned.
+   * Ask the workspace to draw custom icons in the background: for chat 0's workspace icon (when
+   * starting chat 0 with a non-slash message and an AI model) and for scratch-built gadgets
+   * created during this turn. Ignored for human-only turns, retries, and callbacks; steering
+   * inherits the running execution's setting.
    */
   drawCustomIcon?: boolean;
-};
-
-/** What a chat message carries besides its text. See `Overseer.sendChatMessage()`. */
-export type ChatMessageOptions = {
 
   /** Resources embedded inline in the message. A slash-command request cannot include any. */
   capsules?: CapsuleSpecifier[];
@@ -10096,9 +10114,10 @@ export type GadgetExportFormat = {
 export interface GadgetClient extends WorkpieceClient {
   /**
    * Change how the gadget's icon is drawn, for everyone who sees it (see `GadgetSummary.look`).
-   * `look` replaces the one it has, whole.
+   * Omitted fields and any server-generated `custom` artwork are preserved; selecting `"custom"`
+   * without a generated icon throws.
    */
-  setLook(look: GadgetLook): Promise<void>;
+  setLook(look: GadgetLookChange): Promise<void>;
 
   /**
    * Lists the Gadget's supported file export formats. If `chatId` is specified,

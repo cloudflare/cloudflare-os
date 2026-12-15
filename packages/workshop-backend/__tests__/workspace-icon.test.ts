@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   parseWorkspaceCustomIcon, WORKSPACE_ICON_PROMPT_PREFIX, workspaceIconPrompt,
-} from "../src/workspace-icon.js";
+} from "../src/custom-icon.js";
 
 const VALID_LOAF = `<svg viewBox="0 0 64 60">
   <g id="back">

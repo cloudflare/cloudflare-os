@@ -238,10 +238,17 @@ export type GadgetRecord = {
   output?: BlueprintOutput;
 
   /**
-   * How to draw the gadget's icon (GadgetSummary.look): as the agent that created it guessed, or
-   * as someone set it since. Purely descriptive, like `output`.
+   * How to draw the gadget's icon (GadgetSummary.look): as the agent that created it guessed, as
+   * the background icon generator drew it, or as someone set it since. Purely descriptive, like
+   * `output`.
    */
   look?: GadgetLook;
+
+  /**
+   * Set once someone explicitly chooses an icon via `GadgetClient.setLook()`, so an in-flight
+   * background icon draw stores `look.custom` for the picker without overriding the active `icon`.
+   */
+  iconPinned?: true;
 
   /**
    * Name of the gadget to use in the workspace's default binding list for new chats. That is, when
@@ -991,6 +998,8 @@ export type ActiveAgentRecord = {
   initiator: AiChatAuthorInfo;
   /** Whether this turn was initiated by a gadget callback (vs. a chat message). */
   callbackInitiated: boolean;
+  /** Whether this execution opted into drawing custom icons for scratch-built gadgets. */
+  drawCustomIcon?: boolean;
   /** Resume attempts since the turn last persisted a step, bounded across DO resets. */
   resumeAttempts?: number;
 };

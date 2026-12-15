@@ -1,7 +1,10 @@
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
 import type { ChatTimelineHead, GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
-import { Overseer, WorkspaceMetadata, WorkspaceLook, WorkspaceLookChange, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetLook, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, NewChatOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
+import { Overseer, WorkspaceMetadata, WorkspaceLook, WorkspaceLookChange, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult,   GadgetLook, GadgetLookChange, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget,
+  BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload,
+  BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef,
+  ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
 import {
   ACCESS_CONFIRMATION_ERROR_CODES, ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_ACCOUNT_CACHE_SECONDS,
   ADMIN_GRANT_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, FEEDBACK_REPORT_ERROR_CODES,
@@ -46,7 +49,13 @@ import {
   type StoredActionDescription, type WorkpieceRecord, type WorktreeRecord,
 } from "./storage-schema/overseer-storage";
 import { LOOK_PROMPT, parseTitleAndLook } from "./workspace-look";
-import { parseWorkspaceCustomIcon, workspaceIconPrompt } from "./workspace-icon";
+import {
+  gadgetIconPrompt,
+  gadgetIconSubject,
+  parseGadgetCustomIcon,
+  parseWorkspaceCustomIcon,
+  workspaceIconPrompt,
+} from "./custom-icon";
 import type { UserAiModelRecord, WorkspaceOutputEntry } from "./storage-schema/user-storage";
 import {
   LISTING_PARTS, type ListingPart, type WorkspaceListing,
@@ -496,6 +505,13 @@ class RestoreForgerImpl extends NativeRpcTarget {
 type LiveChatContext = {
   // Abort controller for the running agent.
   cancelController: AbortController;
+  // Resolved model + gateway routing for the admitted turn, used by background gadget icon draws
+  // scheduled after a committed agent step (kept strictly in memory, never persisted).
+  iconTurn?: {
+    modelConfig: AiModelConfig;
+    initiator: AiChatAuthorInfo;
+    userGateway: UserGatewayRouting | undefined;
+  };
 };
 
 type PreparedChatMessage = {
@@ -1656,6 +1672,9 @@ class OverseerImpl implements AgentHooks {
   // Serializes background BYOK balance refreshes so an earlier fetch cannot overwrite a newer one.
   #balanceRefresh: Promise<void> | undefined;
   #balanceRefreshPending = false;
+  // Serializes background gadget icon draws per workspace so multi-gadget steps don't fan out
+  // concurrent requests on the user's model key alongside the running turn.
+  #gadgetIconQueue: Promise<void> = Promise.resolve();
   // When a user whose send failed is due again, by User DO id, for passes some change starts; the
   // alarm's passes try them regardless, as does one a caller waits on (see userUpdateAttempt()).
   #userRetryAt = new Map<string, number>();
@@ -2717,6 +2736,7 @@ class OverseerImpl implements AgentHooks {
   // the turn ended. `turn` is the turn that ended, absent if none ran.
   #finishAgentTurn(chatId: number, turn?: {
     aiModel: UserAiModelRecord, initiator: AiChatAuthorInfo, initiatorUserId: string,
+    drawCustomIcon?: boolean,
   }): void {
     // A turn started by the drain gets a fresh context, and with it a fresh cancel controller --
     // this one may have been aborted.
@@ -2731,7 +2751,9 @@ class OverseerImpl implements AgentHooks {
       if (next) meta.activeAgent = next.aiModel.profile;
       this.#logQueuedSteers(meta, !next);
       if (next) {
-        this.startAgent(chatId, next.aiModel, next.initiator, next.initiatorUserId);
+        this.startAgent(
+            chatId, next.aiModel, next.initiator, next.initiatorUserId, false,
+            next.drawCustomIcon === true);
         return;
       }
     }
@@ -4956,8 +4978,10 @@ class OverseerImpl implements AgentHooks {
       }
     }
 
+    let gadgetDraws: {gadgetId: WorkpieceId, subject: string}[] = [];
+    let committed: boolean;
     try {
-      return this.storage.transaction(() => {
+      committed = this.storage.transaction(() => {
         let fresh = this.storage.chatMeta.get(chatId);
         if (!fresh) return false;  // chat deleted during the prefetches
 
@@ -5066,6 +5090,19 @@ class OverseerImpl implements AgentHooks {
           updated.codeBase = codeBase;
           this.storage.chatMeta.put(updated);
         }
+        // Schedule custom icon draws only for scratch-built gadgets durably committed in this
+        // step (`upstream !== undefined` distinguishes scratch creations from blueprints).
+        if (step.createdGadgets.length > 0 && execution?.drawCustomIcon) {
+          for (let {gadgetId} of step.createdGadgets) {
+            let record = this.storage.gadgets.get(gadgetId);
+            if (record?.type === "gadget" && record.upstream !== undefined && !record.look?.custom) {
+              let subject = gadgetIconSubject(record.title, record.look?.icon);
+              if (subject) {
+                gadgetDraws.push({gadgetId, subject});
+              }
+            }
+          }
+        }
         return written !== undefined;
       });
     } catch (err) {
@@ -5075,6 +5112,18 @@ class OverseerImpl implements AgentHooks {
       this.#liveWindowCache.delete(chatId);
       throw err;
     }
+    if (gadgetDraws.length > 0 && this.ownerId && !this.storage.deleting.get()) {
+      let live = this.#liveChats.get(chatId);
+      if (live?.iconTurn && !live.cancelController.signal.aborted) {
+        let {modelConfig, initiator: turnInitiator, userGateway} = live.iconTurn;
+        let signal = live.cancelController.signal;
+        for (let {gadgetId, subject} of gadgetDraws) {
+          this.#enqueueGadgetIconDraw(
+              gadgetId, subject, chatId, modelConfig, turnInitiator, userGateway, signal);
+        }
+      }
+    }
+    return committed;
   }
 
   // The (user, clientId, seq) dedupe step of submitCodeChange: returns the recorded landing spot
@@ -10419,7 +10468,7 @@ class OverseerImpl implements AgentHooks {
     userMeta: UserChatContext,
     initialMessage: string | SlashCommandRequest,
     mode: ChatMode,
-    {capsules, attachments, formats, focus, drawCustomIcon}: NewChatOptions = {},
+    {capsules, attachments, formats, focus, drawCustomIcon}: ChatMessageOptions = {},
   ): Promise<number> {
     if (typeof initialMessage !== "string" && (capsules?.length || attachments?.length || focus)) {
       throw new Error("Slash commands cannot include resources, attachments or a focus.");
@@ -10463,7 +10512,9 @@ class OverseerImpl implements AgentHooks {
     });
 
     if (prepared.message !== undefined && userMeta.aiModel) {
-      this.startAgent(chatId, userMeta.aiModel, userMeta.profile, clientUser.id.toString());
+      this.startAgent(
+          chatId, userMeta.aiModel, userMeta.profile, clientUser.id.toString(), false,
+          drawCustomIcon === true);
     }
 
     if (userMeta.quickModel) {
@@ -10514,7 +10565,7 @@ class OverseerImpl implements AgentHooks {
     userMeta: UserChatContext,
     chatId: number,
     message: string | SlashCommandRequest,
-    {capsules, attachments, formats, focus}: ChatMessageOptions = {},
+    {capsules, attachments, formats, focus, drawCustomIcon}: ChatMessageOptions = {},
   ): Promise<void> {
     if (typeof message !== "string" && (capsules?.length || attachments?.length || focus)) {
       throw new Error("Slash commands cannot include resources, attachments or a focus.");
@@ -10578,7 +10629,9 @@ class OverseerImpl implements AgentHooks {
     }
 
     if (runsAgentTurn && userMeta.aiModel) {
-      this.startAgent(chatId, userMeta.aiModel, userMeta.profile, clientUser.id.toString());
+      this.startAgent(
+          chatId, userMeta.aiModel, userMeta.profile, clientUser.id.toString(), false,
+          drawCustomIcon === true);
     }
     this.recordGadgetAnalytics({
       event_name: "gadget_interaction",
@@ -10900,7 +10953,7 @@ class OverseerImpl implements AgentHooks {
   // needed to re-resolve the model config on resume.
   startAgent(chatId: number, aiModel: UserAiModelRecord,
              initiator: AiChatAuthorInfo, initiatorUserId: string,
-             callbackInitiated: boolean = false): void {
+             callbackInitiated: boolean = false, drawCustomIcon: boolean = false): void {
     // Register before starting the turn so registration always precedes the turn's teardown
     // (`#unregisterRunningAgent`, in `#runAgentTurn`'s finally).
     this.#registerRunningAgent(chatId);
@@ -10917,6 +10970,7 @@ class OverseerImpl implements AgentHooks {
       modelId: aiModel.profile.id,
       initiator,
       callbackInitiated,
+      ...(drawCustomIcon ? {drawCustomIcon: true} : {}),
     });
 
     let liveChat = this.#getLiveChat(chatId);
@@ -11035,6 +11089,10 @@ class OverseerImpl implements AgentHooks {
         let controller = liveChat.cancelController;
         controller.signal.throwIfAborted();
 
+        // Expose resolved model/gateway routing in memory for post-commit gadget icon draws
+        // during this turn (never persisted).
+        liveChat.iconTurn = {modelConfig: aiModel.config, initiator, userGateway: byokRouting};
+
         // Draw the workspace's custom icon once, in the background, billed the way this turn just
         // decided to bill. Checked after usage admission and cancellation so a blocked or stopped
         // turn never starts a background request.
@@ -11151,6 +11209,8 @@ class OverseerImpl implements AgentHooks {
             // A tool that was already in flight may have committed its card after Stop's boundary.
             this.addChatMessages(chatId, initiator, [{type: "agentNudge"}]);
           }
+          delete liveChat.iconTurn;
+          let drawCustomIcon = this.storage.activeAgents.get(chatId)?.drawCustomIcon === true;
           let wait = this.#decisionWait(chatId);
           this.#unregisterRunningAgent(chatId,
               finished && !liveChat.cancelController.signal.aborted && !!meta && !!wait && !wait.denied);
@@ -11165,7 +11225,7 @@ class OverseerImpl implements AgentHooks {
 
           // A failed turn logged its unread steers before its error (see postAgentErrorMessage),
           // so it starts no follow-up, which would likely fail the same way.
-          this.#finishAgentTurn(chatId, {aiModel, initiator, initiatorUserId});
+          this.#finishAgentTurn(chatId, {aiModel, initiator, initiatorUserId, drawCustomIcon});
         }
       }
     }
@@ -12681,64 +12741,152 @@ class OverseerImpl implements AgentHooks {
     this.ctx.waitUntil(loop);
   }
 
+  // Shared one-shot completion + accounting runner for background workspace and gadget icon draws.
+  async #completeCustomIcon<T>(opts: {
+    source: "workspace-icon" | "gadget-icon";
+    eventPrefix: "workspace.icon" | "gadget.icon";
+    chatId: number;
+    workpieceId?: WorkpieceId;
+    prompt: string;
+    maxTokens: number;
+    parse: (written: string) => T | null;
+    modelConfig: AiModelConfig;
+    initiator: AiChatAuthorInfo;
+    userGateway: UserGatewayRouting | undefined;
+    signal?: AbortSignal;
+  }): Promise<T | null> {
+    let model: ReturnType<typeof getModel> | undefined;
+    let result: AssistantMessage | undefined;
+    const logCtx = opts.workpieceId !== undefined ? { workpieceId: opts.workpieceId } : {};
+    try {
+      model = getModel(this.env, opts.modelConfig, opts.initiator, {
+        userGateway: opts.userGateway,
+        metadata: { source: opts.source, gadgetId: this.ctx.id.toString(), chatId: opts.chatId },
+      });
+      let written = await completeText(model, {
+        prompt: opts.prompt,
+        maxTokens: Math.min(opts.maxTokens, model.model.maxTokens),
+        signal: opts.signal,
+        onResult: (msg) => { result = msg; },
+      });
+      if (result?.stopReason !== "stop") {
+        this.logger.warn(`${opts.source} did not finish cleanly`, {
+          event: `${opts.eventPrefix}.incomplete`, outcome: "stopped", ...logCtx,
+        });
+        return null;
+      }
+      let custom = opts.parse(written);
+      if (!custom) {
+        this.logger.warn(`${opts.source} rejected`, {
+          event: `${opts.eventPrefix}.rejected`, ...logCtx,
+        });
+        return null;
+      }
+      return custom;
+    } catch (err) {
+      if (opts.signal?.aborted) return null;
+      // Omit raw provider error bodies so a refusal echoing the subject cannot reach logs.
+      this.logger.warn(`failed to draw ${opts.source}`, {
+        event: `${opts.eventPrefix}.draw.failed`,
+        outcome: "error",
+        ...logCtx,
+        ...(err instanceof AgentTurnError && err.statusCode !== undefined
+          ? { statusCode: err.statusCode } : {}),
+      });
+      return null;
+    } finally {
+      if (model && this.ownerId && !this.storage.deleting.get()) {
+        this.#addRequestCost(
+            opts.chatId, result?.usage, model.lastResponse?.aiGatewayLogId,
+            model.aiGatewayLogRoute, false);
+      }
+      if (opts.userGateway && this.ownerId) {
+        this.#scheduleBalanceRefresh();
+      }
+    }
+  }
+
   // Draws the workspace's custom icon once with chat 0's model from the opening prompt, then
   // stores it in `storage.look` so the existing listing pipeline fans it out live.
   async #drawWorkspaceIcon(
     subject: string, modelConfig: AiModelConfig, initiator: AiChatAuthorInfo,
     userGateway: UserGatewayRouting | undefined,
   ): Promise<void> {
-    let model: ReturnType<typeof getModel> | undefined;
-    let result: AssistantMessage | undefined;
-    try {
-      model = getModel(this.env, modelConfig, initiator, {
-        userGateway,
-        metadata: { source: "workspace-icon", gadgetId: this.ctx.id.toString(), chatId: 0 },
-      });
-      let written = await completeText(model, {
-        prompt: workspaceIconPrompt(subject),
-        maxTokens: Math.min(1200, model.model.maxTokens),
-        onResult: (msg) => { result = msg; },
-      });
-      if (result?.stopReason !== "stop") {
-        this.logger.warn("workspace icon did not finish cleanly", {
-          event: "workspace.icon.incomplete", outcome: "stopped",
-        });
-        return;
-      }
-      let custom = parseWorkspaceCustomIcon(written);
-      if (!custom) {
-        this.logger.warn("workspace icon rejected", { event: "workspace.icon.rejected" });
-        return;
-      }
-      let status = this.storage.customIcon.get();
-      if (!this.ownerId || this.storage.deleting.get() ||
-          (status !== "done" && status !== "pinned") || !this.storage.chatMeta.get(0)) {
-        return;
-      }
-      // If the user already pinned a shape while the draw ran, store `custom` for the picker
-      // without overriding their active selection.
-      this.storage.look.put({
-        ...this.storage.look.get(),
-        ...(status === "pinned" ? {} : { shape: "custom" }),
-        custom,
-      });
-    } catch (err) {
-      // Omit raw provider error bodies so a refusal echoing the user's prompt cannot reach logs.
-      this.logger.warn("failed to draw workspace icon", {
-        event: "workspace.icon.draw.failed",
-        outcome: "error",
-        ...(err instanceof AgentTurnError && err.statusCode !== undefined
-          ? { statusCode: err.statusCode } : {}),
-      });
-    } finally {
-      if (model && this.ownerId && !this.storage.deleting.get() && this.storage.chatMeta.get(0)) {
-        this.#addRequestCost(
-            0, result?.usage, model.lastResponse?.aiGatewayLogId, model.aiGatewayLogRoute, false);
-      }
-      if (userGateway && this.ownerId) {
-        this.#scheduleBalanceRefresh();
-      }
+    let custom = await this.#completeCustomIcon({
+      source: "workspace-icon",
+      eventPrefix: "workspace.icon",
+      chatId: 0,
+      prompt: workspaceIconPrompt(subject),
+      maxTokens: 1200,
+      parse: parseWorkspaceCustomIcon,
+      modelConfig,
+      initiator,
+      userGateway,
+    });
+    if (!custom) return;
+    let status = this.storage.customIcon.get();
+    if (!this.ownerId || this.storage.deleting.get() ||
+        (status !== "done" && status !== "pinned") || !this.storage.chatMeta.get(0)) {
+      return;
     }
+    // If the user already pinned a shape while the draw ran, store `custom` for the picker
+    // without overriding their active selection.
+    this.storage.look.put({
+      ...this.storage.look.get(),
+      ...(status === "pinned" ? {} : { shape: "custom" }),
+      custom,
+    });
+  }
+
+  #enqueueGadgetIconDraw(
+    gadgetId: WorkpieceId, subject: string, chatId: number,
+    modelConfig: AiModelConfig, initiator: AiChatAuthorInfo,
+    userGateway: UserGatewayRouting | undefined,
+    signal: AbortSignal,
+  ): void {
+    let next = this.#gadgetIconQueue.then(() =>
+        this.#drawGadgetIcon(gadgetId, subject, chatId, modelConfig, initiator, userGateway, signal));
+    this.#gadgetIconQueue = next.catch(() => {});
+    this.ctx.waitUntil(next);
+  }
+
+  // Draws a scratch-built gadget's custom stroke icon once with the turn's model from the
+  // gadget's public title/preset hint, then stores it on `GadgetRecord.look` so live workpiece
+  // subscribers and the outputs listing fan it out.
+  async #drawGadgetIcon(
+    gadgetId: WorkpieceId, subject: string, chatId: number,
+    modelConfig: AiModelConfig, initiator: AiChatAuthorInfo,
+    userGateway: UserGatewayRouting | undefined,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (signal.aborted || !this.ownerId || this.storage.deleting.get()) return;
+    let initial = this.storage.gadgets.get(gadgetId);
+    if (initial?.type !== "gadget" || initial.look?.custom) return;
+
+    let custom = await this.#completeCustomIcon({
+      source: "gadget-icon",
+      eventPrefix: "gadget.icon",
+      chatId,
+      workpieceId: gadgetId,
+      prompt: gadgetIconPrompt(subject),
+      maxTokens: 1000,
+      parse: parseGadgetCustomIcon,
+      modelConfig,
+      initiator,
+      userGateway,
+      signal,
+    });
+    if (!custom || !this.ownerId || this.storage.deleting.get()) return;
+    // Re-read synchronously right before putting so a reverted or deleted gadget is never
+    // resurrected and concurrent title/color/pin edits are preserved.
+    let current = this.storage.gadgets.get(gadgetId);
+    if (current?.type !== "gadget") return;
+    current.look = {
+      ...current.look,
+      ...(current.iconPinned ? {} : { icon: "custom" }),
+      custom,
+    };
+    this.storage.gadgets.put(current);
   }
 
   // Generate a title for the whole gadget, called only after code starts being written.
@@ -17422,7 +17570,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   }
 
   async newChat(initialMessage: string | SlashCommandRequest, chosenModelId: string | null,
-                mode: ChatMode, options?: NewChatOptions): Promise<number> {
+                mode: ChatMode, options?: ChatMessageOptions): Promise<number> {
     let userMeta = await retryOnDoReset(
         () => this.#clientUser.getChatContext(chosenModelId), this.impl.logger);
     return this.impl.newChat(this.#clientUser, userMeta, initialMessage, mode, options);
@@ -18167,7 +18315,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   }
   async viewChat(_chatId: number): Promise<RpcStub<{}>> { this.#deny(); }
   async newChat(_initialMessage: string | SlashCommandRequest, _modelId: string | null,
-                _mode: ChatMode, _options?: NewChatOptions): Promise<number> {
+                _mode: ChatMode, _options?: ChatMessageOptions): Promise<number> {
 
     this.#deny();
   }
@@ -18867,10 +19015,22 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
     this.impl.storage.gadgets.put(record);
   }
 
-  async setLook(look: GadgetLook): Promise<void> {
+  async setLook(look: GadgetLookChange): Promise<void> {
     let record = this.impl.getGadgetRecord(this.id);
-    // Only its declared properties, as Overseer.setLook() keeps.
-    record.look = {icon: look.icon, color: look.color};
+    let current = record.look;
+    if (look.icon === "custom" && !current?.custom) {
+      throw new Error("Gadget has no custom icon.");
+    }
+    // The validator forwards undeclared properties, so only writable fields are read; omitted
+    // fields and the server-generated `custom` icon are preserved.
+    let icon = look.icon ?? current?.icon;
+    let color = look.color ?? current?.color;
+    record.look = {
+      ...(icon !== undefined ? {icon} : {}),
+      ...(color !== undefined ? {color} : {}),
+      ...(current?.custom !== undefined ? {custom: current.custom} : {}),
+    };
+    if (look.icon !== undefined) record.iconPinned = true;
     this.impl.storage.gadgets.put(record);
   }
 
@@ -19241,7 +19401,7 @@ class UseGadgetClientInterface extends RpcTarget implements GadgetClient {
   // --- Denied methods (build-only) ---
 
   async setTitle(_title: string): Promise<void> { this.#deny(); }
-  async setLook(_look: GadgetLook): Promise<void> { this.#deny(); }
+  async setLook(_look: GadgetLookChange): Promise<void> { this.#deny(); }
   async remove(): Promise<void> { this.#deny(); }
   async listBindings(): Promise<GadgetBindingInfo[]> { this.#deny(); }
   async getBinding(_name: string): Promise<GatekeeperClient<any> | null> { this.#deny(); }

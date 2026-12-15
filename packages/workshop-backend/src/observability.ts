@@ -52,6 +52,7 @@ export type WorkshopObservabilityFields = {
   toolCallId: string;
   toolName: string;
   vendorId: string;
+  workpieceId: number;
 };
 
 /** A logger restricted to the Workshop backend's field vocabulary. */
