@@ -1784,8 +1784,8 @@ are one order, by their keys (`prefs/pinKeys.ts`), the preferences' `pinOrder`
 (`workspaces/pinOrder.ts`), what it does not have coming first, as what is pinned from a more
 menu does. Whether a workspace is pinned is the account's; an app is pinned in the preferences (`pinnedApps`, `library/pinnedApps.ts`), with its
 title and icon to draw its tile by until the library has it, and one the library no longer has is
-not shown. An app's tile opens its own page, and its menu has Open in new tab and Unpin from
-sidebar. On the rail it is its icon among the pinned workspaces', in their order (`AppRailItem`).
+not shown. An app's tile opens its own page, and its menu has Open in new tab, Change icon (its
+settings, for one whose settings the user can change) and Unpin from sidebar. On the rail it is its icon among the pinned workspaces', in their order (`AppRailItem`).
 
 Which chats are recent is `workspaces/recentChats.ts` (plain and tested): what waits on
 the viewer and the chats people had that they take part in, all by when they were last active, the
@@ -2174,12 +2174,15 @@ cannot be undone. Once done, the account drops it from the list (`WorkspacesProv
 its page goes home. The `shared-workspace` scenario's page offers the removal, and
 any other's the deletion: its Settings tab opens it there.
 
-A workspace's icon is a folder with its initials until the user gives it a look: one of the shapes
-and colours in `prefs/preferenceFields.ts` (`WorkspaceLook`), named and filled by
-`components/workspaceLook.ts`. On its page the icon is a button, as its title is a field
+A workspace's icon is a folder with its initials until it has a look: one of the shapes
+and colours of the shared API (`WorkspaceLook`), named and filled by
+`components/workspaceLook.ts`. The server guesses the shape when the workspace is named
+(`WorkspaceMetadata.look`), never the colour, which starts as the page's opposite so that a list
+of them is not a mix of colours nobody chose, and the user's own, once they choose, is drawn over it, field by
+field (`lookOver`). On its page the icon is a button, as its title is a field
 (`WorkspaceIconPicker`): it opens a menu of the shapes and, under them, the colours
 (`DropdownMenu.SwatchGroup`), which stays open beside the icon so that each choice is seen on it.
-Each look is the user's own, kept in their preferences (`workspaceLooks`, `setWorkspaceLook` in
+Each look they choose is the user's own, kept in their preferences (`workspaceLooks`, `setWorkspaceLook` in
 `workspaces/useWorkspaceLooks.ts`) and seen by no one else, so it follows them to another
 browser; a shape or colour the app no longer has is read as the first. Whatever draws a
 workspace's icon is given its look with its initials (`useWorkspaceLooks`), so that it is the same
@@ -2190,6 +2193,20 @@ middle of the layer they are on: say where that is for a new shape (`label`), an
 what the others do. The letters are on its lightest layer and what is behind that is darker, in
 both themes and in every colour. `workspace-icons/` has each as an SVG, beside the folder's
 `workspace.svg`.
+
+A gadget has an icon of its own in the same manner (`GadgetIcon`, drawn as a workspace's is by
+`IconLayers`): one of fifty pictures (`GADGET_ICONS`, drawn in `components/gadgetShapes.ts`) in
+one of the same colours, with no letters, which is what tells it from a workspace beside it. The
+agent that creates a gadget says which picture, and no colour (`createGadget`'s `icon`, kept as
+`GadgetSummary.look`), the user's own choice is kept in their preferences (`gadgetLooks`,
+`setGadgetLook`) and drawn over it, and one with neither is drawn as its format, or as an app
+(`gadgetLookOf`). Whatever draws a gadget takes its look from `useGadgetLooks`: a pinned tile, a
+library row, a card in a chat, search, the tab beside a page. It is changed where a workspace's
+is, on the icon at the top of the gadget's settings (`GadgetIconPicker`), which Change icon
+goes to with the picker already open (`pickingIcon` in the route's state), from a pinned
+gadget's menu and from an output's more menu in the Library. A new picture is drawn as one mass as heavy as the others,
+its layers rounded and lighter towards the front, with as few marks as tell it apart at the size
+of a button; check it beside the rest in the gallery (Workspace icons).
 
 Pages other than a chat (`PageLayout`) float their header over the content, unfilled, with the
 content fading under it as a conversation's does (`.chat-fade`).

@@ -31,7 +31,7 @@ import { OutOfCredits } from '@/settings/OutOfCredits'
 import { messageOf } from '@/settings/useAttempt'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
-import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
+import { lookOver, useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { ChatItemView, type ChatItemHandlers } from './ChatItemView'
 import { continuesRun, EMPTY_FEED, outOfCreditsAt, type ActionItem, type ChatItem, type ItemFocus, type MessagePart, type OutputItem } from './chatItems'
@@ -55,6 +55,7 @@ import { useDraftUploads } from './useDraftUploads'
 import { useViewing } from './useViewing'
 import { canShowFocus, focusIconsOf, messageFocusOf, offersUpToNow } from './viewing'
 import { useLibrary } from '@/library/OutputsFeedContext'
+import { useGadgetLooks } from '@/library/useGadgetLooks'
 import { ConnectResource } from '@/connections/SetUpConnection'
 import { useChatSession } from './useChatSession'
 import { useOpenNewOutputs } from './useOpenNewOutputs'
@@ -336,6 +337,8 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   // What a sent message says its sender was looking at is shown where it still can be; what
   // cannot, such as a connection, which only the old app shows, or a gadget since deleted, says so.
   const library = useLibrary()
+  const gadgetLook = useGadgetLooks()
+  const outputLook = useCallback((output: OutputItem) => lookOver(output.look, gadgetLook({ workspaceId, workpieceId: output.workpieceId })), [gadgetLook, workspaceId])
   const openFocus = useHandler((focus: ItemFocus) => {
     const rows = chat.status === 'ready' ? [...chat.items, ...chat.pinned] : []
     if (canShowFocus(focus, workspaceId, library.status === 'ready' ? library.outputs : undefined, rows)) return onOpenFocus?.(focus)
@@ -379,8 +382,10 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onOpenFocus: onOpenFocus && openFocus,
       focusIcons,
       outputHref,
+      // As the user has it, or else as the agent that made it said.
+      outputLook,
       // What is in the library, which a draft or a worktree is not.
-      outputPin: (output) => (output.draft || output.type !== 'gadget' ? undefined : appPinSource({ workspaceId, workpieceId: output.workpieceId, title: output.title, icon: output.format?.icon })),
+      outputPin: (output) => (output.draft || output.type !== 'gadget' ? undefined : appPinSource({ workspaceId, workpieceId: output.workpieceId, title: output.title, icon: output.format?.icon, look: outputLook(output) })),
       onApprove: answering((action) => {
         const { creation } = action
         if (!creation || !onApproveCreation) return actions.approveAction(action.actionId)
@@ -400,7 +405,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onRetry: () => (model.status === 'ready' ? actions.retry(model.id) : setProblem(describeModelProblem(model))),
       onContinue: () => setCreditsShown((shown) => ({ ...shown, open: true })),
     }
-  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, onOpenFocus, openFocus, focusIcons, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, inReview, onApproveCreation, sendSuggestion, answering])
+  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, onOpenFocus, openFocus, focusIcons, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, inReview, onApproveCreation, sendSuggestion, answering, outputLook])
 
   const messages = useMemo(() => {
     // An artefact is shown at the end of its turn, after rows from later messages, so a row's

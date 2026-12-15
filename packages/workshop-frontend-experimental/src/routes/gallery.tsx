@@ -5,7 +5,7 @@ import {
   ArrowLeft01Icon, DashboardCircleIcon, FileTextIcon, Logout05Icon, PlusSignIcon, Presentation01Icon,
   Search01Icon, TableIcon,
 } from '@/components/icons'
-import { WORKSPACE_ICON_COLORS, WORKSPACE_ICON_SHAPES, type WorkspaceLook } from '@/prefs/preferenceFields'
+import { GADGET_ICONS, ICON_COLORS, WORKSPACE_ICON_SHAPES, type GadgetLook, type WorkspaceLook } from '@/prefs/preferenceFields'
 import { Composer, type ComposerHandle } from '@/blocks/Composer'
 import type { DraftFormat } from '@/blocks/composerDraft'
 import type { ComposerCommand } from '@/blocks/composerCommand'
@@ -15,7 +15,11 @@ import { ChatListItem } from '@/blocks/ChatListItem'
 import { ChatStart } from '@/blocks/ChatStart'
 import type { ComposerAttachment } from '@/blocks/useComposerAttachments'
 import { Avatar, Banner, Button, ConfirmMenu, DropdownMenu, type DropdownMenuProps, MemberListItem, Switch, Tabs as PageTabs, Tag } from '@gadgets/ui'
+import { OUTPUT_ICONS } from '@gadgets/workshop-shared/api'
+import { GadgetIconPicker } from '@/blocks/GadgetIconPicker'
 import { WorkspaceIconPicker } from '@/blocks/WorkspaceIconPicker'
+import { GadgetIcon } from '@/components/GadgetIcon'
+import { GADGET_ICON_NAMES, gadgetLookOf } from '@/components/gadgetLook'
 import { WorkspaceListItem } from '@/blocks/WorkspaceListItem'
 import type { WorkspacePickerProps } from '@/blocks/WorkspacePicker'
 import { MessageBubble } from '@/blocks/MessageBubble'
@@ -157,6 +161,15 @@ const ShimmerTextPreview = () => {
         <ShimmerText active={active}>Reconnecting…</ShimmerText>
       </span>
       <Switch label="Active" checked={active} onCheckedChange={setActive} />
+    </div>
+  )
+}
+
+const GadgetIconPickerPreview = () => {
+  const [look, setLook] = useState<GadgetLook>({ icon: 'calculator', color: 'orange' })
+  return (
+    <div className="flex w-full justify-center py-4">
+      <GadgetIconPicker look={gadgetLookOf(look)} onLookChange={setLook} />
     </div>
   )
 }
@@ -363,12 +376,33 @@ const WorkspaceIconsPage = () => (
           {WORKSPACE_ICON_SHAPES.map((shape) => <WorkspaceIcon key={shape} label="MW" shape={shape} small />)}
         </div>
         <div className="flex flex-wrap items-center gap-4">
-          {WORKSPACE_ICON_COLORS.map((color, index) => <WorkspaceIcon key={color} label="EN" shape={WORKSPACE_ICON_SHAPES[index % WORKSPACE_ICON_SHAPES.length]} color={color} />)}
+          {ICON_COLORS.map((color, index) => <WorkspaceIcon key={color} label="EN" shape={WORKSPACE_ICON_SHAPES[index % WORKSPACE_ICON_SHAPES.length]} color={color} />)}
         </div>
       </div>
     </Section>
     <Section title="WorkspaceIconPicker (a workspace’s icon on its page: click it to choose its shape and its colour, which it takes on as each is chosen)">
       <WorkspaceIconPickerPreview />
+    </Section>
+    <Section title="GadgetIcon (every picture, in each colour in turn; as a tile and small; as each format is pictured)">
+      <div className="flex w-full flex-col gap-4">
+        <div className="grid grid-cols-10 justify-items-center gap-4 self-start">
+          {GADGET_ICONS.map((icon, index) => (
+            <span key={icon} title={GADGET_ICON_NAMES[icon]} className="flex"><GadgetIcon icon={icon} color={ICON_COLORS[1 + ((index * 3 + Math.floor(index / 10)) % 7)]} large /></span>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-4">
+          {GADGET_ICONS.map((icon) => <GadgetIcon key={icon} icon={icon} />)}
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          {GADGET_ICONS.map((icon) => <GadgetIcon key={icon} icon={icon} small />)}
+        </div>
+        <div className="flex flex-wrap items-center gap-4">
+          {OUTPUT_ICONS.map((format) => <GadgetIcon key={format} {...gadgetLookOf(undefined, format)} />)}
+        </div>
+      </div>
+    </Section>
+    <Section title="GadgetIconPicker (a gadget’s icon on its settings page: click it to choose its picture and its colour)">
+      <GadgetIconPickerPreview />
     </Section>
   </>
 )

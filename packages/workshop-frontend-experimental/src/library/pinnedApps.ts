@@ -12,7 +12,7 @@ import { useLibrarySnapshot } from './OutputsFeedContext'
 const same = (a: OutputRef, b: OutputRef) => a.workspaceId === b.workspaceId && a.workpieceId === b.workpieceId
 
 /**
- * Pins an app to the sidebar, keeping its title and icon to draw it by until the library has it,
+ * Pins an app to the sidebar, keeping its title, icon and look to draw it by until the library has it,
  * or unpins it. Its place among what is pinned is `pinOrder`'s (`workspaces/pinOrder.ts`). When
  * at `MAX_PINNED_APPS` and `listed` is given (a complete library feed, not still catching up),
  * pins for apps absent from it are reclaimed first so deleted apps do not permanently block new
@@ -25,7 +25,7 @@ export const setAppPinned = (preferences: UserPreferences, app: PinnedAppRef, pi
   const atCap = pinned && pinnedApps.length >= MAX_PINNED_APPS
   const active = atCap && listed ? pinnedApps.filter((other) => listed.some((entry) => same(other, entry))) : pinnedApps
   if (pinned && active.length >= MAX_PINNED_APPS) return false
-  const kept: PinnedAppRef = { workspaceId: app.workspaceId, workpieceId: app.workpieceId, title: app.title.slice(0, MAX_PINNED_APP_TITLE), icon: app.icon }
+  const kept: PinnedAppRef = { workspaceId: app.workspaceId, workpieceId: app.workpieceId, title: app.title.slice(0, MAX_PINNED_APP_TITLE), icon: app.icon, look: app.look }
   preferences.change(({ pinnedApps: current }) => {
     const base = pinned && listed && current.length >= MAX_PINNED_APPS
       ? current.filter((other) => listed.some((entry) => same(other, entry)))
@@ -51,7 +51,7 @@ export const useSidebarPinning = () => {
     pinned: pinned.has(outputKey(output)),
     onPinnedChange: (on) => {
       if (connection?.blocked()) return
-      if (setAppPinned(preferences, { workspaceId: output.workspaceId, workpieceId: output.workpieceId, title: outputTitle(output), icon: output.output?.icon }, on, listed)) {
+      if (setAppPinned(preferences, { workspaceId: output.workspaceId, workpieceId: output.workpieceId, title: outputTitle(output), icon: output.output?.icon, look: output.look }, on, listed)) {
         leavePinOrder(preferences, appPinKey(output))
       }
     },

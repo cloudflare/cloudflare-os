@@ -17,6 +17,7 @@ import { UserMessage } from '@/blocks/UserMessage'
 import type { ActionResult } from '@/blocks/usePending'
 import { useDevMode } from '@/hooks/useDevMode'
 import { useThinkingDisplay } from '@/hooks/useThinkingDisplay'
+import type { GadgetLook } from '@/prefs/preferenceFields'
 import type { ActionItem, AssistantItem, ChatAttachment, ChatItem, ConnectionItem, ItemFocus, MessagePart, NoticeItem, OutputItem, UserItem } from './chatItems'
 import { useOpenKeys, type DisclosureStore } from './DisclosureStore'
 import { isThinkingShown, thinkingKeys, toggleThinking } from './thinkingShown'
@@ -46,6 +47,8 @@ export type ChatItemHandlers = {
   outputHref?: (output: OutputItem) => string
   /** What dragging an output's card to the sidebar pins, for one that can be pinned (`appPinSource`). */
   outputPin?: (output: OutputItem) => Omit<PinSource, 'from'> | undefined
+  /** How an output's icon is drawn, where the user may have chosen: as the agent said (`OutputItem.look`), without it. */
+  outputLook?: (output: OutputItem) => GadgetLook | undefined
   /**
    * Shows what an action changes beside the chat, as its connection's own code draws it, where it
    * draws it (`hasGadgetUi`, or the item the action names); nothing where it does not.
@@ -188,6 +191,7 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
           draft={item.draft}
           waits={!automatic}
           format={item.format}
+          look={handlers.outputLook ? handlers.outputLook(item) : item.look}
           href={handlers.outputHref?.(item)}
           onOpen={() => handlers.onOpenOutput(item)}
           pin={handlers.outputPin?.(item)}

@@ -1,4 +1,4 @@
-import { MAX_FOCUS_ANCHOR_LENGTH, type OutputSummary } from '@gadgets/workshop-shared/api'
+import { MAX_FOCUS_ANCHOR_LENGTH, type GadgetLook, type OutputSummary } from '@gadgets/workshop-shared/api'
 import type { ChatOutline } from '@/chat/useChatSession'
 import type { ChatAttachment, OutputFormat } from '@/chat/chatItems'
 
@@ -8,6 +8,8 @@ export type AsideOutput = {
   workpieceId: number
   type: 'gadget' | 'worktree'
   format?: OutputFormat
+  /** How the agent that made it has its icon drawn, where the chat it was made in says (`OutputItem.look`). */
+  look?: GadgetLook
   /** The chat it is shown from: it is shown with the changes proposed there. */
   chatId?: number
 }
@@ -155,9 +157,12 @@ export const itemPage = (workspaceId: string, ref: AsideRef, app: boolean) =>
 /** Where an output the library lists is on its own: listed outputs are what was made, so one with no format is an app. */
 export const outputPage = ({ workspaceId, workpieceId, output }: OutputSummary) => itemPage(workspaceId, { kind: 'output', workpieceId }, !output)
 
-/** An output's settings, whose way back is to the output itself; its title is shown until its own arrives. */
-export const outputSettings = ({ workspaceId, workpieceId, title }: OutputSummary) =>
-  ({ to: '/app/$itemId/settings', params: { itemId: itemPageId(workspaceId, { kind: 'output', workpieceId }) }, search: {}, state: { gadgetTitle: title } }) as const
+/**
+ * An output's settings, whose way back is to the output itself; its title is shown until its own
+ * arrives. `pickingIcon` opens them on what its icon can be drawn as.
+ */
+export const outputSettings = ({ workspaceId, workpieceId, title }: OutputSummary, pickingIcon = false) =>
+  ({ to: '/app/$itemId/settings', params: { itemId: itemPageId(workspaceId, { kind: 'output', workpieceId }) }, search: {}, state: { gadgetTitle: title, pickingIcon } }) as const
 
 /** Where a shown item is on its own: nowhere for a connection, which is shown beside a chat alone. */
 export const pageOf = (workspaceId: string, item: AsideItem) =>
@@ -262,7 +267,7 @@ export const chatAsideItems = (
       title: row.title,
       at: times[index],
       kind: 'output',
-      output: { workspaceId, workpieceId: row.workpieceId, type: row.type, format: row.format, chatId },
+      output: { workspaceId, workpieceId: row.workpieceId, type: row.type, format: row.format, look: row.look, chatId },
     })
   }
   return [...found.values()]
@@ -348,7 +353,7 @@ export const workspaceAsideItems = (workspaceId: string, chatId: number | undefi
       title: summary.title || 'Untitled',
       at: worked && worked > summary.created ? worked : summary.created,
       kind: 'output',
-      output: { workspaceId, workpieceId: summary.workpieceId, type: 'gadget', format, chatId },
+      output: { workspaceId, workpieceId: summary.workpieceId, type: 'gadget', format, look: summary.look, chatId },
     })
   }
   return [...found.values()].toSorted((a, b) => (b.at?.getTime() ?? 0) - (a.at?.getTime() ?? 0))

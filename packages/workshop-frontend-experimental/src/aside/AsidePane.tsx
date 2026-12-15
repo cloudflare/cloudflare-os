@@ -23,7 +23,9 @@ import { GadgetSettingsPane } from '@/gadgets/GadgetSettingsPane'
 import { useGadgetExports } from '@/gadgets/useGadgetExports'
 import { DEFAULT_GADGET_SETTINGS_TAB, type GadgetSettingsTab } from '@/gadgets/GadgetSettingsView'
 import { CreateTemplate } from '@/library/CreateTemplate'
+import { useGadgetLooks } from '@/library/useGadgetLooks'
 import { useMadeTemplates } from '@/library/useMadeTemplates'
+import type { GadgetLook, OutputRef } from '@/prefs/preferenceFields'
 import { ShareWorkspaceDialog } from '@/workspaces/ShareWorkspaceDialog'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
@@ -106,13 +108,13 @@ export type AsidePaneProps = {
     }
 )
 
-const paneItem = (item: AsideItem, title = item.title): SidePaneItem => ({
+const paneItem = (item: AsideItem, lookOf: (gadget: OutputRef) => GadgetLook | undefined, title = item.title): SidePaneItem => ({
   key: item.key,
   title,
-  icon: asideItemIcon(item),
+  icon: asideItemIcon(item, lookOf),
   // A gadget, which the library has, is pinned to the sidebar by its title; a worktree is not.
   pin: item.kind === 'output' && item.output.type === 'gadget'
-    ? appPinSource({ workspaceId: item.output.workspaceId, workpieceId: item.output.workpieceId, title, icon: item.output.format?.icon })
+    ? appPinSource({ workspaceId: item.output.workspaceId, workpieceId: item.output.workpieceId, title, icon: item.output.format?.icon, look: lookOf(item.output) })
     : undefined,
 })
 
@@ -341,6 +343,7 @@ export const AsidePane = (props: AsidePaneProps) => {
   const fromChat = ownPage?.fromChat
   const readChats = workspaceChats.status === 'ready' ? workspaceChats.chats : []
   const preferences = usePreferencesSnapshot()
+  const gadgetLook = useGadgetLooks()
   // The one it came from is the way back, first, and not offered again among the rest.
   const chats = home && workspaceChats.status !== 'loading'
     // Where they could not be read, there are none to offer, and Chat starts a new one.
@@ -362,7 +365,7 @@ export const AsidePane = (props: AsidePaneProps) => {
     ? (readsCode ? () => setSettings({ key: item.key, open: true, tab: settingsHere?.tab ?? DEFAULT_GADGET_SETTINGS_TAB }) : undefined)
     : onOpenSettingsPage && (() => onOpenSettingsPage(gadget, title)))
   const shared = {
-    active: paneItem(item, title),
+    active: paneItem(item, gadgetLook, title),
     people: snapshot.people,
     link,
     onReload: connection?.reload ?? preview?.reload,
@@ -403,7 +406,7 @@ export const AsidePane = (props: AsidePaneProps) => {
       {...shared}
       placement="beside"
       onHide={props.onHide}
-      choices={props.choices && { items: props.choices.items.map((choice) => paneItem(choice)), onSelect: props.choices.onSelect }}
+      choices={props.choices && { items: props.choices.items.map((choice) => paneItem(choice, gadgetLook)), onSelect: props.choices.onSelect }}
       expanded={props.expanded}
       onShrink={props.onShrink}
       onExpand={props.onExpand}

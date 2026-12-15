@@ -1,4 +1,7 @@
-import { isOutputIcon, type OutputIcon, type UserPreferences as StoredPreferences } from '@gadgets/workshop-shared/api'
+import {
+  GADGET_ICONS, ICON_COLORS, WORKSPACE_ICON_SHAPES, isOutputIcon,
+  type GadgetLook, type OutputIcon, type UserPreferences as StoredPreferences, type WorkspaceLook,
+} from '@gadgets/workshop-shared/api'
 import { isRecord } from './stored'
 
 /** The most commands `AppPreferences.recentCommands` holds. */
@@ -34,32 +37,21 @@ export const MAX_PINNED_APP_TITLE = 200
 /** The most workspaces `AppPreferences.workspaceLooks` holds. */
 export const MAX_WORKSPACE_LOOKS = 200
 
+/** The most gadgets `AppPreferences.gadgetLooks` holds. */
+export const MAX_GADGET_LOOKS = 200
+
 /** The longest string the app keeps in a preference, keys included, in UTF-16 code units. */
 export const MAX_PREFERENCE_LENGTH = 2048
 
 /** Names one output of the user's library: its workspace, and its workpiece there, as on `OutputSummary`. */
 export type OutputRef = { workspaceId: string; workpieceId: number }
 
-/**
- * The shapes a workspace's icon can be drawn as, in the order they are offered in. The folder is
- * first: it is the one until another is chosen.
- */
-export const WORKSPACE_ICON_SHAPES = ['folder', 'briefcase', 'notepad', 'stack', 'window', 'house', 'building', 'rocket', 'cloud', 'cone', 'bulb', 'robot'] as const
-
-/** One of `WORKSPACE_ICON_SHAPES`. */
-export type WorkspaceIconShape = typeof WORKSPACE_ICON_SHAPES[number]
-
-/**
- * The colours a workspace's icon can be drawn in, in the order they are offered in. The first, the
- * page's opposite, is the one until another is chosen.
- */
-export const WORKSPACE_ICON_COLORS = ['contrast', 'red', 'orange', 'green', 'teal', 'blue', 'purple', 'pink'] as const
-
-/** One of `WORKSPACE_ICON_COLORS`. */
-export type WorkspaceIconColor = typeof WORKSPACE_ICON_COLORS[number]
-
-/** How a workspace's icon is drawn: as what, and in which colour. What is left out is the first of each. */
-export type WorkspaceLook = { shape?: WorkspaceIconShape; color?: WorkspaceIconColor }
+// What an icon can be drawn as and in is the server's to list, as an agent guesses among them
+// (`WorkspaceMetadata.look`, `GadgetSummary.look`): the app draws them, and keeps the user's own.
+export {
+  GADGET_ICONS, ICON_COLORS, WORKSPACE_ICON_SHAPES,
+  type GadgetIcon, type GadgetLook, type IconColor, type WorkspaceIconShape, type WorkspaceLook,
+} from '@gadgets/workshop-shared/api'
 
 /**
  * A chat pinned to the sidebar: its key (`recentChatKey`), and its title as it was pinned, which
@@ -68,11 +60,12 @@ export type WorkspaceLook = { shape?: WorkspaceIconShape; color?: WorkspaceIconC
 export type PinnedChat = { key: string; title: string }
 
 /**
- * An app, or anything else the library has, pinned to the sidebar: which it is, and its title and
- * icon as it was pinned, which draw its tile until the library has read it. Only what was made as
- * a format (a Document, …) has an icon: an app has none.
+ * An app, or anything else the library has, pinned to the sidebar: which it is, and its title,
+ * format and look as it was pinned, which draw its tile until the library has read it. Only what
+ * was made as a format (a Document, …) has `icon`, and only what its agent guessed a look for
+ * has `look`.
  */
-export type PinnedAppRef = OutputRef & { title: string; icon?: OutputIcon }
+export type PinnedAppRef = OutputRef & { title: string; icon?: OutputIcon; look?: GadgetLook }
 
 /**
  * The file a save of a gadget's export last made in one of the user's accounts, which a later save
@@ -126,6 +119,8 @@ export type AppPreferences = {
   pinOrder: string[]
   /** How the user has each workspace's icon drawn, by the workspace's id. At most MAX_WORKSPACE_LOOKS. */
   workspaceLooks: Record<string, WorkspaceLook>
+  /** How the user has each gadget's icon drawn, by `<workspaceId>/<workpieceId>`. At most MAX_GADGET_LOOKS. */
+  gadgetLooks: Record<string, GadgetLook>
 }
 
 export const EMPTY_PREFERENCES: AppPreferences = {
@@ -138,6 +133,7 @@ export const EMPTY_PREFERENCES: AppPreferences = {
   pinnedApps: [],
   pinOrder: [],
   workspaceLooks: {},
+  gadgetLooks: {},
 }
 
 const isSavedExport = (value: unknown): value is SavedExport =>
@@ -156,24 +152,29 @@ const listOfFound = <Value>(value: unknown, read: (entry: unknown) => Value | un
 const isOutputRef = (value: unknown): value is OutputRef =>
   isRecord(value) && typeof value.workspaceId === 'string' && Number.isInteger(value.workpieceId)
 
-// An icon this version does not know is left out, which draws it as an app until the library has it.
-const pinnedAppOf = (value: unknown): PinnedAppRef | undefined => {
-  if (!isRecord(value)) return undefined
-  const { title, icon } = value
-  return typeof title === 'string' && isOutputRef(value)
-    ? { workspaceId: value.workspaceId, workpieceId: value.workpieceId, title, icon: isOutputIcon(icon) ? icon : undefined }
-    : undefined
-}
-
 const isOneOf = <Value extends string>(values: readonly Value[]) => (value: unknown): value is Value =>
   values.includes(value as Value)
 const isShape = isOneOf(WORKSPACE_ICON_SHAPES)
-const isColor = isOneOf(WORKSPACE_ICON_COLORS)
+const isGadgetIcon = isOneOf(GADGET_ICONS)
+const isColor = isOneOf(ICON_COLORS)
 
 // A shape or a colour there no longer is, is left out, which leaves that workspace the first of
 // them rather than losing what else was chosen for it.
 const lookOf = ({ shape, color }: Record<string, unknown>): WorkspaceLook =>
   ({ shape: isShape(shape) ? shape : undefined, color: isColor(color) ? color : undefined })
+
+// As `lookOf`, for a gadget's.
+const gadgetLookOf = ({ icon, color }: Record<string, unknown>): GadgetLook =>
+  ({ icon: isGadgetIcon(icon) ? icon : undefined, color: isColor(color) ? color : undefined })
+
+// An icon this version does not know is left out, which draws it as an app until the library has it.
+const pinnedAppOf = (value: unknown): PinnedAppRef | undefined => {
+  if (!isRecord(value)) return undefined
+  const { title, icon, look } = value
+  return typeof title === 'string' && isOutputRef(value)
+    ? { workspaceId: value.workspaceId, workpieceId: value.workpieceId, title, icon: isOutputIcon(icon) ? icon : undefined, look: isRecord(look) ? gadgetLookOf(look) : undefined }
+    : undefined
+}
 
 const parse = (text: string | undefined): unknown => {
   if (text === undefined) return undefined
@@ -186,6 +187,10 @@ const parse = (text: string | undefined): unknown => {
 
 const entriesOf = <Value>(value: unknown, keep: (entry: unknown) => entry is Value): Record<string, Value> =>
   isRecord(value) ? Object.fromEntries(Object.entries(value).filter((entry): entry is [string, Value] => keep(entry[1]))) : {}
+
+// Each look kept under an id, read as `read` finds it.
+const looksOf = <Look>(value: unknown, read: (look: Record<string, unknown>) => Look): Record<string, Look> =>
+  Object.fromEntries(Object.entries(entriesOf(value, isRecord)).map(([id, look]) => [id, read(look)]))
 
 const isString = (value: unknown): value is string => typeof value === 'string'
 
@@ -206,7 +211,8 @@ export const decodePreferences = (stored: StoredPreferences): AppPreferences => 
   pinnedChats: listOfFound(parse(stored.pinnedChats), pinnedChatOf),
   pinnedApps: listOfFound(parse(stored.pinnedApps), pinnedAppOf),
   pinOrder: listOf(parse(stored.pinOrder), isString),
-  workspaceLooks: Object.fromEntries(Object.entries(entriesOf(parse(stored.workspaceLooks), isRecord)).map(([id, look]) => [id, lookOf(look)])),
+  workspaceLooks: looksOf(parse(stored.workspaceLooks), lookOf),
+  gadgetLooks: looksOf(parse(stored.gadgetLooks), gadgetLookOf),
 })
 
 /** `update` as kept in the account: each field it has as JSON text under its own key. */

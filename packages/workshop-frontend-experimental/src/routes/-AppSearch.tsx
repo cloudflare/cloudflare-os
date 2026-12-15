@@ -13,6 +13,7 @@ import { connectionEntries } from '@/connections/connectionEntries'
 import type { Connection } from '@/connections/connectionList'
 import { useGatekeeperApps } from '@/gatekeeperApps/GatekeeperAppsContext'
 import { libraryEntries } from '@/library/libraryEntries'
+import { useGadgetLooks } from '@/library/useGadgetLooks'
 import { useLibrary } from '@/library/OutputsFeedContext'
 import { formatEntries, templateEntries } from '@/library/templateSearchEntries'
 import { useOutputFormats } from '@/library/useOutputFormats'
@@ -79,7 +80,8 @@ export const AppSearch = ({ open, onOpenChange, connections, context }: {
   const settings = useSettingsSearchEntries(open, openSection)
   // Everything the user has made, found by typing, from the library the app keeps live.
   const library = useLibrary()
-  const made = libraryEntries(library.status === 'ready' ? library.outputs : [], (output) => void navigate(outputPage(output)))
+  const gadgetLook = useGadgetLooks()
+  const made = libraryEntries(library.status === 'ready' ? library.outputs : [], (output) => void navigate(outputPage(output)), gadgetLook)
   // Something new as one of the deployment's formats, and the templates by name, both found by
   // typing, and read while search is open. A format is asked for by the first message of a new
   // chat, as the library's New menu starts one: where one is being started already, in place, so

@@ -3,6 +3,7 @@ import { createFileRoute, notFound, useLocation, useNavigate, useRouter } from '
 import { HeaderBubble } from '@gadgets/ui'
 import { formatAsideRef, isApp, itemPage, parseAsideRef, spotFor, validateAsideParam } from '@/aside/asideItems'
 import { asideItemIcon } from '@/aside/asideItemIcon'
+import { useGadgetLooks } from '@/library/useGadgetLooks'
 import { useChatLibrary } from '@/aside/useChatLibrary'
 import { carryAside, useAsideNavigation } from '@/aside/useAsideNavigation'
 import { paneFocus } from '@/aside/PaneFocus'
@@ -134,11 +135,12 @@ const ChatLibraryPicker = ({ workspaceId, chatId }: { workspaceId: string; chatI
   const { items, reading } = useChatLibrary({ workspaceId, chatId })
   const shown = Route.useSearch({ select: (search) => search.open })
   const aside = useAsideNavigation()
+  const gadgetLook = useGadgetLooks()
   if (parseAsideRef(shown)) return null
   return (
     <HeaderBubble name={LIBRARY_PICKER} origin="end">
       <LibraryPicker
-        items={items.map((item) => ({ key: item.key, title: item.title, icon: asideItemIcon(item) }))}
+        items={items.map((item) => ({ key: item.key, title: item.title, icon: asideItemIcon(item, gadgetLook) }))}
         reading={reading}
         onSelect={(key) => aside.show(key, { workspaceId, chatId })}
         align="end"

@@ -1,4 +1,4 @@
-import { AI_MODEL_CONNECTION_ID, type ActionLogEntry, type AiChatAuthorInfo, type AiChatMessage, type AiToolCall, type GadgetFocus, type MessageFocus, type ModelKind, type OutputIcon } from '@gadgets/workshop-shared/api'
+import { AI_MODEL_CONNECTION_ID, type ActionLogEntry, type AiChatAuthorInfo, type AiChatMessage, type AiToolCall, type GadgetFocus, type GadgetLook, type MessageFocus, type ModelKind, type OutputIcon } from '@gadgets/workshop-shared/api'
 import type { ActionField, ActionKind } from '@gadgets/workshop-shared/gatekeeper'
 import type { AnswerPart } from '@/blocks/AssistantMessage'
 import { webUrl } from '@gadgets/ui'
@@ -114,6 +114,8 @@ export type OutputItem = Row & {
   /** Created in this chat and not accepted yet. */
   draft: boolean
   format?: OutputFormat
+  /** How the agent that made it has its icon drawn, if it said (`GadgetSummary.look`). */
+  look?: GadgetLook
 }
 export type ActionItem = Row & {
   kind: 'action'
@@ -624,7 +626,7 @@ const creationStates = (messages: AiChatMessage[]) => {
 const creationOf = (
   call: AiToolCall,
   stateOf: (gadget: number) => CreationState,
-): Pick<OutputItem, 'workpieceId' | 'title' | 'type' | 'draft'> | undefined => {
+): Pick<OutputItem, 'workpieceId' | 'title' | 'type' | 'draft' | 'look'> | undefined => {
   if (call.toolName === 'createWorktree') {
     // A worktree is private to its chat for life: there is nothing to accept, so it is never a draft.
     return call.output && !call.error
@@ -635,7 +637,8 @@ const creationOf = (
   const state = stateOf(call.output.gadgetId)
   // A creation that was discarded opens nothing, so it stays an ordinary step.
   if (state === 'reverted') return undefined
-  return { workpieceId: call.output.gadgetId, title: call.input.title, type: 'gadget', draft: state === 'pending' }
+  const { title, icon } = call.input
+  return { workpieceId: call.output.gadgetId, title, type: 'gadget', draft: state === 'pending', look: icon && { icon } }
 }
 
 // Edits alone are not said: the server writes what is typed into a message whenever it needs it

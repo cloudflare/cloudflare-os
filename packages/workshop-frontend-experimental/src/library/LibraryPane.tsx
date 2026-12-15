@@ -14,6 +14,7 @@ import { libraryList, outputKey } from './libraryList'
 import { keepStars, withStar } from './libraryStars'
 import { ALL_TAB, LibraryView } from './LibraryView'
 import { useSidebarPinning } from './pinnedApps'
+import { useGadgetLooks } from './useGadgetLooks'
 import { useLibraryActions } from './useLibraryActions'
 import { startableFormats, useOutputFormats } from './useOutputFormats'
 
@@ -33,7 +34,7 @@ export type LibraryPaneProps = {
   /** Goes to the templates there are to start something from. */
   onExplore: () => void
   /** Goes to an output's settings, from its more menu, for whoever builds in its workspace. */
-  onOpenSettings?: (output: OutputSummary) => void
+  onOpenSettings?: (output: OutputSummary, pickingIcon?: boolean) => void
 }
 
 /**
@@ -67,6 +68,7 @@ export const LibraryPane = ({ tab, onTabChange, onOpenOutput, outputHref, onOpen
   const library = read.status === 'ready' ? { ...read, outputs: withEdits(read.outputs, edits) } : read
   const all = library.status === 'ready' ? library.outputs : []
   const looks = useWorkspaceLooks()
+  const gadgetLook = useGadgetLooks()
   const { user } = useApi()
   const avatarUrl = useOwnAvatar()
   const list = useListView('library', libraryList(all, offers.map(({ output }) => output), new Set(stars), looks))
@@ -92,6 +94,7 @@ export const LibraryPane = ({ tab, onTabChange, onOpenOutput, outputHref, onOpen
         onNew={onNew}
         onExplore={onExplore}
         looks={looks}
+        gadgetLook={gadgetLook}
         me={{ name: user.name, avatarUrl }}
         actionsOf={actionsOf}
         waitingOf={(output) => gadgetAsks(summaries, output.workspaceId, output.workpieceId)}

@@ -15,6 +15,8 @@ import { useTemplateOwner } from '@/library/useTemplateOwner'
 import { templateStore } from '@/library/useTemplates'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
+import { setGadgetLook, useGadgetLooks } from '@/library/useGadgetLooks'
+import { usePreferences } from '@/prefs/UserPreferencesContext'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { GadgetSettingsView, type GadgetSettingsState, type GadgetSettingsTab } from './GadgetSettingsView'
@@ -30,6 +32,8 @@ export type GadgetSettingsPaneProps = {
   workpieceId: number
   /** The title to show until the gadget's own arrives, e.g. from the gadget it was opened from. */
   initialTitle?: string
+  /** It was opened to change its icon: what the icon can be drawn as starts open. */
+  pickingIcon?: boolean
   tab: GadgetSettingsTab
   onTabChange: (tab: GadgetSettingsTab) => void
   /** Back to the gadget itself. */
@@ -58,11 +62,13 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
  * bound to, with the way to add to it (`AddConnection`), the user's models its code can be given, its code as it was last kept, read once the Code tab is shown, and what its template
  * says of it, with whether it has a newer version to update it from, or another template to update it from (`UpdateFromTemplate`).
  */
-export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab, onTabChange, onBack, onDeleted, onOpenWorkspace, namesTab = true, chatId, onUpdateProposed, onConnect, onOpenAgent, agentHref }: GadgetSettingsPaneProps) => {
+export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, pickingIcon, tab, onTabChange, onBack, onDeleted, onOpenWorkspace, namesTab = true, chatId, onUpdateProposed, onConnect, onOpenAgent, agentHref }: GadgetSettingsPaneProps) => {
   const { settings, snapshot } = useGadgetSettings(workspaceId, workpieceId)
   const workspaces = useWorkspaces()
   const workspace = workspaces.status === 'ready' ? workspaces.workspaces.find(({ id }) => id === workspaceId) : undefined
   const look = useWorkspaceLooks()[workspaceId]
+  const gadgetLook = useGadgetLooks()
+  const preferences = usePreferences()
   const services = useServices()
   const models = useBindableModels()
   const connection = useConnectionNotice()
@@ -143,6 +149,9 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
         gadgetId={workpieceId}
         title={title}
         icon={gadget?.output?.icon}
+        look={gadgetLook({ workspaceId, workpieceId }) ?? gadget?.look}
+        pickingIcon={pickingIcon}
+        onLookChange={(next) => { if (!connection?.blocked()) setGadgetLook(preferences, { workspaceId, workpieceId }, next) }}
         description={blueprint?.description}
         // The template gone, there is nothing to update it from.
         templateUpdate={follows && blueprint !== null ? { status: templateUpdateStatus(follows, blueprint), onUpdate: () => update(false) } : undefined}

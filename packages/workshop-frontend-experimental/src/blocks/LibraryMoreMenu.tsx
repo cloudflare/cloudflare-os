@@ -1,5 +1,5 @@
 import {
-  AppWindowIcon, Delete02Icon, LayersPlusIcon, Link04Icon, LinkSquare02Icon, MoreHorizontalIcon, PenIcon,
+  AppWindowIcon, Delete02Icon, LayersPlusIcon, Link04Icon, LinkSquare02Icon, MoreHorizontalIcon, PaintBoardIcon, PenIcon,
   Settings02Icon, UserAdd01Icon,
 } from '@/components/icons'
 import { type ButtonProps, DropdownMenu } from '@gadgets/ui'
@@ -11,6 +11,8 @@ export type LibraryMoreActions = {
   onRename?: (title: string) => void
   /** Invites people to use it. */
   onInvite?: () => void
+  /** Goes to where its icon is changed, in its settings. */
+  onChangeIcon?: () => void
   /** Goes to its settings. */
   onOpenSettings?: () => void
   /** Creates a template from it, or releases its changes as a template's next version. */
@@ -45,10 +47,10 @@ export type LibraryMoreItemsProps = Omit<LibraryMoreMenuProps, 'title' | 'trigge
 
 /**
  * What else can be done with an output on the Library page: open it, here or from its address in
- * another tab, and copy its link, and pin it to the sidebar or unpin it; then, for whoever builds in its workspace, rename it, invite people to it, go to its settings and create a template from it; and after a line, delete it, which asks first.
+ * another tab, and copy its link, and pin it to the sidebar or unpin it; then, for whoever builds in its workspace, rename it, change its icon, invite people to it, go to its settings and create a template from it; and after a line, delete it, which asks first.
  * In a `DropdownMenu` or a `ContextMenu`.
  */
-export const LibraryMoreItems = ({ href, onOpen, onRename, sidebar, onInvite, onOpenSettings, onCreateTemplate, onDelete }: LibraryMoreItemsProps) => (
+export const LibraryMoreItems = ({ href, onOpen, onRename, sidebar, onInvite, onChangeIcon, onOpenSettings, onCreateTemplate, onDelete }: LibraryMoreItemsProps) => (
   <>
     <DropdownMenu.Item icon={AppWindowIcon} onSelect={onOpen}>Open</DropdownMenu.Item>
     {href && (
@@ -60,6 +62,7 @@ export const LibraryMoreItems = ({ href, onOpen, onRename, sidebar, onInvite, on
     {sidebar && <SidebarPinItem {...sidebar} />}
     {(onRename || onInvite || onOpenSettings || onCreateTemplate) && <DropdownMenu.Separator />}
     {onRename && <DropdownMenu.Item icon={PenIcon} onSelect={onRename}>Rename</DropdownMenu.Item>}
+    {onChangeIcon && <DropdownMenu.Item icon={PaintBoardIcon} onSelect={onChangeIcon}>Change icon</DropdownMenu.Item>}
     {onInvite && <DropdownMenu.Item icon={UserAdd01Icon} onSelect={onInvite}>Invite user…</DropdownMenu.Item>}
     {onOpenSettings && <DropdownMenu.Item icon={Settings02Icon} onSelect={onOpenSettings}>Gadget settings</DropdownMenu.Item>}
     {onCreateTemplate && <DropdownMenu.Item icon={LayersPlusIcon} onSelect={onCreateTemplate}>Create blueprint…</DropdownMenu.Item>}

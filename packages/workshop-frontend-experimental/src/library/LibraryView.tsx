@@ -9,6 +9,7 @@ import { Button, EmptyState, HeaderBubble, ListToolbar, type ListView, NoMatches
 import { CardGrid } from '@/components/CardGrid'
 import { resultKeys } from '@/hooks/resultKeys'
 import { GroupedList } from '@/components/GroupedList'
+import type { GadgetLook } from '@/prefs/preferenceFields'
 import type { WorkspaceLooksById } from '@/workspaces/useWorkspaceLooks'
 import { APP, outputDetail, outputKey, outputTitle, outputWorkspace, type LibraryOrder } from './libraryList'
 import { needingYou } from './libraryRecent'
@@ -48,6 +49,8 @@ export type LibraryViewProps = {
   onExplore: () => void
   /** How each workspace is drawn, by its id, for a card to show the one it is in. */
   looks?: WorkspaceLooksById
+  /** How an output's own icon is drawn, where the user or its agent said (`useGadgetLooks`). */
+  gadgetLook?: (output: OutputSummary) => GadgetLook | undefined
   /** The user, whose picture a card of their own has, as one shared with them has its owner's. */
   me?: { name: string; avatarUrl?: string }
   /**
@@ -70,7 +73,7 @@ export type LibraryViewProps = {
  * then the rest in the order chosen, the latest active first until another is. Its header ends in the way to the templates and the way to start something new.
  */
 export const LibraryView = ({
-  tab, onTabChange, library, list, formats, stars, onStarsChange, onOpenOutput, outputHref, onOpenWorkspace, workspaceHref, onNew, onExplore, looks, me,
+  tab, onTabChange, library, list, formats, stars, onStarsChange, onOpenOutput, outputHref, onOpenWorkspace, workspaceHref, onNew, onExplore, looks, gadgetLook, me,
   actionsOf, waitingOf, sidebarOf, problem,
 }: LibraryViewProps) => {
   const narrow = useNarrowScreen()
@@ -119,6 +122,7 @@ export const LibraryView = ({
   const propsOf = (output: OutputSummary) => ({
     title: outputTitle(output),
     icon: output.output?.icon,
+    look: gadgetLook?.(output),
     starred: starredKeys.has(outputKey(output)),
     onStarredChange: (on: boolean) => onStarsChange(withStar(stars, outputKey(output), on)),
     href: outputHref?.(output),
@@ -126,7 +130,7 @@ export const LibraryView = ({
     more: actionsOf?.(output),
     waiting: waitingOf?.(output),
     sidebar: sidebarOf?.(output),
-    pin: appPinSource({ workspaceId: output.workspaceId, workpieceId: output.workpieceId, title: outputTitle(output), icon: output.output?.icon }),
+    pin: appPinSource({ workspaceId: output.workspaceId, workpieceId: output.workpieceId, title: outputTitle(output), icon: output.output?.icon, look: gadgetLook?.(output) }),
   })
 
   // Each type has a tab, so the menu has the other filters, Starred among them.

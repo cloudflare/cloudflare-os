@@ -2,9 +2,11 @@ import { useState, type ReactNode } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
 import { Avatar, CardAction, EditableTitle, LinkButton, Tooltip } from '@gadgets/ui'
 import { ContextMenu } from '@/components/ContextMenu'
-import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
+import type { FormatIconName } from '@/components/FormatIcon'
+import { GadgetIcon } from '@/components/GadgetIcon'
+import { gadgetLookOf } from '@/components/gadgetLook'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
-import type { WorkspaceLook } from '@/prefs/preferenceFields'
+import type { GadgetLook, WorkspaceLook } from '@/prefs/preferenceFields'
 import { LibraryMoreItems, type LibraryMoreActions } from './LibraryMoreMenu'
 import { PinTrigger, type PinSource } from './pinDrag'
 import { SidebarPinMark, type SidebarPinning } from './SidebarPinning'
@@ -18,6 +20,8 @@ export type LibraryCardProps = {
   kind: string
   /** What it is drawn as, when its blueprint says; otherwise an app. */
   icon?: FormatIconName
+  /** How its own icon is drawn (`GadgetLook`): as what it was made as, without it. */
+  look?: GadgetLook
   /**
    * The workspace it is in, as it is drawn and called where workspaces are listed, and the way to
    * it: its page (`href`), so that it can be opened in another tab, and going there (`onSelect`).
@@ -50,13 +54,13 @@ const TOOLTIP_DELAY = 150
 /**
  * One output on the Library page, as a card, as a template is one (`TemplateCard`): a picture of
  * what it is (`TemplatePreview`), with the icon of the workspace it is in in its corner, which goes
- * there, and its type's beside that, then its title, and at its end whose it is, as their picture,
+ * there, and its own beside that, which says its type, then its title, and at its end whose it is, as their picture,
  * and when it was, and a mark while it is pinned to the sidebar. Each of those says what it is
  * when pointed at. Pointed at, its star shows in its corner; a starred one keeps its star.
  * Right-clicked, or pressed and held on a touch screen, it has its more menu (`LibraryMoreItems`).
  * Renamed from there, its title is typed where it is, and the card opens nothing until that is done.
  */
-export const LibraryCard = ({ title, kind, icon, workspace, owner, time, starred, onStarredChange, href, onSelect, more, waiting = 0, sidebar, pin }: LibraryCardProps) => {
+export const LibraryCard = ({ title, kind, icon, look, workspace, owner, time, starred, onStarredChange, href, onSelect, more, waiting = 0, sidebar, pin }: LibraryCardProps) => {
   const whose = owner && (owner.you ? 'Yours' : `Shared by ${owner.name}`)
   const [renaming, setRenaming] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -70,7 +74,7 @@ export const LibraryCard = ({ title, kind, icon, workspace, owner, time, starred
         {/* After the workspace's, which is over it, outside the link. */}
         <Tooltip delay={TOOLTIP_DELAY} content={kind}>
           <span role="img" aria-label={kind} data-pin-icon className="absolute bottom-2 left-[2.625rem] grid size-7 place-items-center rounded-lg bg-kumo-base text-kumo-subtle ring-1 ring-kumo-line">
-            <FormatIcon name={icon} className="size-4" />
+            <GadgetIcon {...gadgetLookOf(look, icon)} small />
           </span>
         </Tooltip>
       </span>

@@ -1,7 +1,5 @@
-import type { CSSProperties } from 'react'
-import { cn } from '@cloudflare/kumo/utils'
 import type { WorkspaceIconShape, WorkspaceLook } from '@/prefs/preferenceFields'
-import { WORKSPACE_COLORS } from './workspaceLook'
+import { IconLayers, type IconShape } from './IconLayers'
 
 export type WorkspaceIconProps = WorkspaceLook & {
   /** Two letters shown on the icon, e.g. a language code. */
@@ -17,17 +15,7 @@ const LABEL = { x: 16, y: 17.2 }
 // How far under the middle of capital letters their baseline is, as a share of their size.
 const BASELINE = 0.363
 
-type Shape = {
-  /** Its outlines, each drawn over the ones before it. */
-  layers: string[]
-  /**
-   * How light each layer is, from 0, the darkest, to 1, the lightest, which the letters are on.
-   * Left out, they go evenly from 0 for the first layer to 1 for the last: lighter towards the
-   * front.
-   */
-  shades?: number[]
-  /** What is drawn on it as the letters are. */
-  marks?: string
+type Shape = IconShape & {
   /** Where the middle of the letters is: what looks like the middle of the layer they are on. */
   label?: { x: number; y: number }
   /** The size of the letters of a small icon, where there is not the room across it for the usual one. */
@@ -140,49 +128,21 @@ const SHAPES: Record<WorkspaceIconShape, Shape> = {
   },
 }
 
-// How much of the letters' colour is between the lightest layer and the darkest.
-const FRONT_SHADE = 0.16
-
 /**
  * A workspace's mark with a short label: a folder, or another `shape`. Until it is given a `color`
  * it is drawn in the colours of the viewer's own messages, so it is the page's opposite: black with
  * white letters in light, and the other way round in dark. In a colour it is the same in both, with
- * white letters.
- *
- * Its layers are told apart by a little of the letters' colour over them, and the letters are on
- * the lightest. White letters lighten, so they are over the layers a shape has as its lighter
- * ones. The dark letters of a white icon would darken those, so there they are over the others.
+ * white letters. Its layers are `IconLayers`', the letters on the lightest.
  */
 export const WorkspaceIcon = ({ label, small, large, shape = 'folder', color = 'contrast' }: WorkspaceIconProps) => {
-  const { layers, shades, marks, label: at = LABEL, smallLetters = 12 } = SHAPES[shape]
+  // A shape this build does not have, as a newer server may guess one, is drawn as the folder.
+  const { label: at = LABEL, smallLetters = 12, ...layers } = SHAPES[shape] ?? SHAPES.folder
   const size = small ? smallLetters : 9.5
   return (
-    <svg
-      width={small ? 22 : large ? 36 : 32}
-      height={small ? 20.625 : large ? 33.75 : 30}
-      viewBox="0 0 32 30"
-      fill="none"
-      aria-hidden="true"
-      className={cn('shrink-0', color === 'contrast' ? 'text-kumo-inverse' : 'text-(--color-workspace-ink)')}
-    >
-      {layers.map((layer, index) => {
-        const shade = shades?.[index] ?? index / (layers.length - 1)
-        return (
-          <g key={layer}>
-            <path d={layer} className={WORKSPACE_COLORS[color].fill} />
-            <path
-              d={layer}
-              fill="currentColor"
-              style={{ '--shade': FRONT_SHADE * shade, '--shade-behind': FRONT_SHADE * (1 - shade) } as CSSProperties}
-              className={cn('[fill-opacity:var(--shade)]', color === 'contrast' && 'dark:[fill-opacity:var(--shade-behind)]')}
-            />
-          </g>
-        )
-      })}
-      {marks && <path d={marks} fill="currentColor" />}
+    <IconLayers {...layers} color={color} small={small} large={large}>
       <text x={at.x} y={at.y + BASELINE * size} textAnchor="middle" fontSize={size} fontWeight="600" fill="currentColor">
         {label}
       </text>
-    </svg>
+    </IconLayers>
   )
 }

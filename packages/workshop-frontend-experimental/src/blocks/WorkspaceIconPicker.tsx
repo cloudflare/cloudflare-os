@@ -1,5 +1,5 @@
 import { cn } from '@cloudflare/kumo/utils'
-import { WORKSPACE_ICON_COLORS, WORKSPACE_ICON_SHAPES, type WorkspaceLook } from '@/prefs/preferenceFields'
+import { ICON_COLORS, WORKSPACE_ICON_SHAPES, type WorkspaceLook } from '@/prefs/preferenceFields'
 import { DropdownMenu } from '@gadgets/ui'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import { WORKSPACE_COLORS, WORKSPACE_SHAPES } from '@/components/workspaceLook'
@@ -19,7 +19,7 @@ export type WorkspaceIconPickerProps = {
  */
 export const WorkspaceIconPicker = ({ label, look, onLookChange }: WorkspaceIconPickerProps) => {
   const shape = look?.shape ?? WORKSPACE_ICON_SHAPES[0]
-  const color = look?.color ?? WORKSPACE_ICON_COLORS[0]
+  const color = look?.color ?? ICON_COLORS[0]
 
   return (
     <DropdownMenu
@@ -44,7 +44,7 @@ export const WorkspaceIconPicker = ({ label, look, onLookChange }: WorkspaceIcon
       <DropdownMenu.Separator />
       <DropdownMenu.Label>Color</DropdownMenu.Label>
       <DropdownMenu.SwatchGroup value={color} onValueChange={(next) => onLookChange({ shape, color: next })} aria-label="Color">
-        {WORKSPACE_ICON_COLORS.map((id) => (
+        {ICON_COLORS.map((id) => (
           <DropdownMenu.Swatch key={id} value={id} label={WORKSPACE_COLORS[id].name}>
             <svg viewBox="0 0 24 24" aria-hidden="true" className={cn('size-6', WORKSPACE_COLORS[id].fill)}>
               <circle cx="12" cy="12" r="12" />

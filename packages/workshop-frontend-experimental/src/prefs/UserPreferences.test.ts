@@ -105,24 +105,26 @@ describe('decoding', () => {
       starredOutputs: JSON.stringify([{ workspaceId: 'w', workpieceId: 2 }, { workspaceId: 'w', workpieceId: 'x' }]),
       workspaceStars: JSON.stringify(['b', 3, 'a']),
       workspaceLooks: JSON.stringify({ a: { shape: 'rocket', color: 'blue' }, b: { shape: 'gone', color: 'red' }, c: 'not a look' }),
+      gadgetLooks: JSON.stringify({ 'w/1': { icon: 'chart', color: 'green' }, 'w/2': { icon: 'gone', color: 'mauve' }, 'w/3': 7 }),
     })
     expect(store.getSnapshot()).toEqual({
       ...EMPTY,
       starredOutputs: [{ workspaceId: 'w', workpieceId: 2 }],
       workspaceStars: ['b', 'a'],
       workspaceLooks: { a: { shape: 'rocket', color: 'blue' }, b: { shape: undefined, color: 'red' } },
+      gadgetLooks: { 'w/1': { icon: 'chart', color: 'green' }, 'w/2': { icon: undefined, color: undefined } },
     })
   })
 
-  it('reads pinned apps and the pinned order, leaving out an icon there no longer is', async () => {
+  it('reads pinned apps, with the look each was pinned with, and the pinned order, leaving out an icon there no longer is', async () => {
     const { store, server } = started()
     await server().updated({
-      pinnedApps: JSON.stringify([{ workspaceId: 'w', workpieceId: 1, title: 'Board', icon: 'kanban' }, { workspaceId: 'w', workpieceId: 2, title: 'Old', icon: 'gone' }, { workspaceId: 'w', workpieceId: 3 }]),
+      pinnedApps: JSON.stringify([{ workspaceId: 'w', workpieceId: 1, title: 'Board', icon: 'kanban', look: { icon: 'kanban', color: 'teal' } }, { workspaceId: 'w', workpieceId: 2, title: 'Old', icon: 'gone' }, { workspaceId: 'w', workpieceId: 3 }]),
       pinOrder: JSON.stringify(['app:w/1', 4, 'workspace:a']),
     })
     expect(store.getSnapshot()).toEqual({
       ...EMPTY,
-      pinnedApps: [{ workspaceId: 'w', workpieceId: 1, title: 'Board', icon: 'kanban' }, { workspaceId: 'w', workpieceId: 2, title: 'Old', icon: undefined }],
+      pinnedApps: [{ workspaceId: 'w', workpieceId: 1, title: 'Board', icon: 'kanban', look: { icon: 'kanban', color: 'teal' } }, { workspaceId: 'w', workpieceId: 2, title: 'Old', icon: undefined, look: undefined }],
       pinOrder: ['app:w/1', 'workspace:a'],
     })
   })
