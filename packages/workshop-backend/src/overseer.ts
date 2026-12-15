@@ -14364,13 +14364,22 @@ class OverseerImpl implements AgentHooks {
     let deadline = Date.now() + 5_000;
     let bounded = <T>(request: Promise<T>) =>
       withTimeout(request, Math.max(1, deadline - Date.now()), "Share preflight timed out.");
-    let vendors = await bounded(this.#listGatekeeperVendorsCached()).catch(error => {
-      this.logger.warn("Could not discover resources for sharing", {
-        event: "sharing.preflight.vendors_failed", error: error instanceof Error ? error.name : typeof error,
-      });
-      return [];
-    });
-    let resources = new Map(vendors.map(v => [v.id, v.supportedResources]));
+    // Discover only the vendors in scope, independently and once each. Bound discovery to
+    // leave time for live checks even if several connections share a stalled vendor.
+    let resources = new Map<string, Promise<SupportedResource[]>>();
+    let owner = this.#ownerUserStub();
+    for (let { creationSpec: spec } of scope.gatekeepers) {
+      if (spec.type !== "gatekeeper" || resources.has(spec.vendorId)) continue;
+      resources.set(spec.vendorId, boundedUserUpdate(owner.listGatekeeperVendors({}, spec.vendorId))
+          .then(([vendor]) => vendor?.supportedResources ?? [])
+          .catch(error => {
+            this.logger.warn("Could not discover resources for sharing", {
+              event: "sharing.preflight.vendor_failed", vendorId: spec.vendorId,
+              error: error instanceof Error ? error.name : typeof error,
+            });
+            return [];
+          }));
+    }
     // Password accounts can have non-email usernames. Keep them for static warnings, but
     // return unknown for live checks rather than rejecting the whole batch.
     let candidates = new Set(emails.filter(e => /^[^@\s,;:]+@[^@.\s,;:]+\.[^@\s,;:]+$/.test(e)));
@@ -14383,7 +14392,7 @@ class OverseerImpl implements AgentHooks {
       });
       let spec = gk.creationSpec;
       let resource = spec.type === "gatekeeper"
-          ? findResourceType(resources.get(spec.vendorId) ?? [], spec.resourceTypeId, spec.typeUrlPattern)
+          ? findResourceType(await resources.get(spec.vendorId)!, spec.resourceTypeId, spec.typeUrlPattern)
           : undefined;
       if (resource?.ownerOnly) return report(() => ({ status: "denied" }));
       // A build collaborator may invite people but cannot inspect someone else's provider grants.

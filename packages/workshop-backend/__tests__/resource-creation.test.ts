@@ -68,6 +68,13 @@ describe("independent creation and connection discovery", () => {
     expect(vendor.connectAccount).toHaveBeenCalledOnce();
   });
 
+  it("does not contact unrelated vendors for a scoped lookup", async () => {
+    const { inUser, vendor } = fixture();
+    expect(await inUser(user => user.listGatekeeperVendors({}, "other"))).toEqual([]);
+    expect(vendor.getSupportedResources).not.toHaveBeenCalled();
+    expect(await inUser(user => user.listGatekeeperVendors({}, "example"))).toMatchObject([{ id: "example" }]);
+  });
+
   it("keeps creation-only vendors visible without advertising an existing-resource picker", async () => {
     const { inUser } = fixture();
     expect(await inUser(user => user.listGatekeeperVendors())).toMatchObject([{

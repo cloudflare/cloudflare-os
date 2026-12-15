@@ -87,14 +87,18 @@ it("checks each supported connection once for its creator, including a legacy bi
       { id: "other", urlPattern: "https://crm.example/*", title: "CRM", description: "" },
       { id: "doc", urlPattern: "https://docs.example/*", title: "Doc", description: "", hasAccessDescription: true },
     ];
+    const listGatekeeperVendors = vi.fn(async (_filter: unknown, id: string) => {
+      if (id !== "test") throw new Error("unavailable");
+      return [{ id, supportedResources }];
+    });
     impl.users = {
       idFromString: (id: string) => id,
-      get: () => ({ listGatekeeperVendors: async () => [{ id: "test", supportedResources }] }),
+      get: () => ({ listGatekeeperVendors }),
     } as unknown as typeof impl.users;
-    function seed(id: number, resourceTypeId?: string, creatorUserId: string | null = "owner") {
+    function seed(id: number, resourceTypeId?: string, creatorUserId: string | null = "owner", vendorId = "test") {
       impl.storage.gatekeepers.put({
         id, creatorUserId: creatorUserId ?? undefined, class: {} as GatekeeperRecord["class"], resourceTitle: "Test",
-        creationSpec: { type: "gatekeeper", vendorId: "test", resourceTypeId,
+        creationSpec: { type: "gatekeeper", vendorId, resourceTypeId,
           resourceUrl: file, typeUrlPattern: "https://docs.example/*" },
       });
     }
@@ -104,6 +108,7 @@ it("checks each supported connection once for its creator, including a legacy bi
     seed(4, "doc", "collaborator");
     seed(5, "doc");
     seed(6, "doc", null); // The creator of this older binding was not recorded.
+    seed(7, "doc", "owner", "offline");
     const describeAccess = vi.fn<NonNullable<Gatekeeper<unknown>["describeAccess"]>>(async () => doc);
     const getFacet = vi.fn(async (id: number) => {
       if (id === 5) throw new Error("unavailable");
@@ -120,12 +125,14 @@ it("checks each supported connection once for its creator, including a legacy bi
       await expect(impl.preflightShare(["a".repeat(255)], grant, "owner")).rejects.toThrow("254");
       await expect(impl.preflightShare([...batch, alice], grant, "owner")).rejects.toThrow("at most 100");
     }
+    listGatekeeperVendors.mockClear();
     const report = await impl.preflightShare(batch, "workspace", "owner");
+    expect(listGatekeeperVendors.mock.calls).toEqual([[{}, "test"], [{}, "offline"]]);
     expect(getFacet.mock.calls).toEqual([[3], [5]]);
     expect(describeAccess).toHaveBeenCalledExactlyOnceWith([]);
     const byId = new Map(report.connections.map(c => [c.gatekeeperId, c.recipients]));
     expect(byId.get(1)).toContainEqual({ recipient: alice, result: { status: "denied" } });
-    for (const id of [2, 4, 5, 6]) {
+    for (const id of [2, 4, 5, 6, 7]) {
       expect(byId.get(id)).toContainEqual({ recipient: alice, result: { status: "unknown" } });
     }
     expect(byId.get(3)).toHaveLength(99);
