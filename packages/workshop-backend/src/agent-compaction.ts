@@ -1,7 +1,7 @@
 import {
-  COMPACTION_TRIGGER_RATIO, isTextLikeAttachmentMimeType, SUGGESTED_MODELS,
-  WORKERS_AI_OUTPUT_LIMIT, type AiChatMessage, type AiModelConfig, type AiToolCall,
-  type ChatAttachmentRef, type ChatGadgetPinRecord,
+  COMPACTION_TRIGGER_RATIO, EARLIER_MESSAGES_BINDING_NAME, isTextLikeAttachmentMimeType,
+  SUGGESTED_MODELS, WORKERS_AI_OUTPUT_LIMIT, type AiChatMessage, type AiModelConfig,
+  type AiToolCall, type ChatAttachmentRef, type ChatGadgetPinRecord,
 } from "@gadgets/workshop-shared/api";
 import {composeEpochChanges, type CodeChange} from "@gadgets/workshop-shared/code-change";
 import type {Api, Message, Model} from "@earendil-works/pi-ai";
@@ -307,14 +307,6 @@ export function buildSummaryPrompt(
 }
 
 /**
- * The name readFile and grep take in place of a workpiece's to read the messages a chat's
- * compactions summarized, one file per compaction (see
- * CompactionCheckpoint.earlierMessagesCommit). No other tool accepts it, so the files cannot be
- * written. It is reserved as GIT_BINDING_NAME is (see RESERVED_BINDING_NAMES).
- */
-export const EARLIER_MESSAGES_BINDING_NAME = "EARLIER_MESSAGES";
-
-/**
  * The name of the `ordinal`th file a chat's compactions keep, counted from 1, so that the names
  * sort in the order the files were written.
  */
@@ -332,7 +324,9 @@ export const EARLIER_MESSAGES_NOTE =
     `System note, not from the user: earlier messages of this conversation were replaced by a ` +
     `summary. They are kept as files, oldest first: \`${earlierMessagesFileName(1)}\`, ` +
     `\`${earlierMessagesFileName(2)}\` and so on. To search or read them, pass ` +
-    `\`${EARLIER_MESSAGES_BINDING_NAME}\` as \`workpiece\` to \`grep\` or \`readFile\`.`;
+    `\`${EARLIER_MESSAGES_BINDING_NAME}\` as \`workpiece\` to \`grep\` or \`readFile\`. Where ` +
+    `their text has a \`<\` before \`message\`, \`callback\` or \`tool\`, the files add a ` +
+    `backslash after it.`;
 
 // An earlier-messages file is a list of elements, and every element's name starts with one of
 // these words: `message`, `callback`, `tool` and, inside a tool, `tool-arg`, `tool-result` and
@@ -344,11 +338,12 @@ export const EARLIER_MESSAGES_NOTE =
 // take time quadratic in its length where no tag follows.
 const EARLIER_TAG = /<(?=\s*(?:\/\s*)?(?:message|callback|tool)(?![a-z0-9]))/gi;
 
-// pi appends `Received arguments:\n<json>` to schema-validation and JSON-parse failures, which
-// for writeFile and editFile echoes the entire file payload into `call.error`. The pattern
-// starts at the echo's own line, and the blank lines before it are trimmed after the cut: a
-// pattern that matched them too would read one run of newlines twice, as above.
-const RECEIVED_ARGUMENTS = /^Received arguments:[\s\S]*/m;
+// pi refuses a call whose arguments do not parse or do not fit the tool's schema. Its error
+// says why and ends with the arguments it received. For writeFile and editFile those are the
+// file's text, and the reason can quote them too: a parser shows where it stopped. So a call
+// of either that pi refused keeps REFUSED_WRITE in place of pi's words.
+const RECEIVED_ARGUMENTS = /^Received arguments:/m;
+const REFUSED_WRITE = "The arguments were refused, so the tool did not run.";
 
 // Physical line cap for earlier-messages files. Well below MAX_TOOL_RESULT_CHARS (32 KiB) so
 // grep never drops a matching line for exceeding the result budget and readFile never cuts a
@@ -403,20 +398,19 @@ function earlierElement(tag: string, attributes: Record<string, string>, body: s
   return body.includes("\n") ? `${open}\n${body}\n</${tag}>` : `${open}${body}</${tag}>`;
 }
 
-// One tool call of an earlier message: its name, each argument and the stored result or error.
-// The text writeFile or editFile put in a file is left out (including from validation errors):
-// the file is in the workspace, and a copy here would still describe it after a revert. A search
-// of these files is written as its name and workpiece alone: the next search for the same words
-// would find its query and its result beside the messages that hold them.
-function formatEarlierToolCall(call: AiToolCall): string {
+// One tool call of an earlier message: its name, each argument and its result or error. The
+// text writeFile or editFile put in a file is left out: the file is in the workspace, and a
+// copy here would still describe it after a revert. A readFile's record holds no result, so
+// `read` is what replay showed the model of committed code. A search of these files is written
+// as its name and workpiece alone: the next search for the same words would find its query and
+// its result beside the messages that hold them.
+function formatEarlierToolCall(call: AiToolCall, read: string | undefined): string {
   // A call its tool's schema refused is stored with the arguments the model sent, so `input` can
   // be any JSON value, and a field of it of any type. Rendering must not throw on one: that
   // would cost the whole span its files.
   let input = typeof call.input === "object" && call.input !== null ? call.input : {};
-  let workpiece = "workpiece" in input ? input.workpiece : undefined;
   let isFileWrite = call.toolName === "writeFile" || call.toolName === "editFile";
-  let searchedThese = call.toolName === "grep" && typeof workpiece === "string" &&
-      workpiece.replace(/^env\./, "") === EARLIER_MESSAGES_BINDING_NAME;
+  let searchedThese = call.toolName === "grep" && call.earlierMessages === true;
   let shown = isFileWrite ? ["workpiece", "filename"]
       : searchedThese ? ["workpiece"] : undefined;
   // (A call recorded before tools took a workpiece has none to show.)
@@ -426,12 +420,13 @@ function formatEarlierToolCall(call: AiToolCall): string {
       .map(([name, value]) => earlierElement("tool-arg", {name},
           earlierText(typeof value === "string" ? value : JSON.stringify(value))));
   if (!searchedThese) {
+    let result = "output" in call && call.output !== undefined ? call.output : read;
     if (call.error !== undefined) {
       parts.push(earlierElement("tool-error", {}, earlierText(
-          isFileWrite ? call.error.replace(RECEIVED_ARGUMENTS, "").trimEnd() : call.error)));
-    } else if ("output" in call && call.output !== undefined) {
+          isFileWrite && RECEIVED_ARGUMENTS.test(call.error) ? REFUSED_WRITE : call.error)));
+    } else if (result !== undefined) {
       parts.push(earlierElement("tool-result", {}, earlierText(
-          typeof call.output === "string" ? call.output : JSON.stringify(call.output))));
+          typeof result === "string" ? result : JSON.stringify(result))));
     }
   }
   return earlierElement("tool", {name: call.toolName}, parts.join("\n"));
@@ -499,14 +494,17 @@ function attachmentKind(mimeType: string): AttachmentKind {
  * where in the chat's scratch worktree, named `scratch` in its env, the agent can read the file
  * again. Its contents, which replay can show the model, are left out: these files outlive their
  * chat. Every other record is left out: code changes, and reverts, merges and a person's own
- * edits, so the file does not say which steps still stand. It holds no text that writeFile or
- * editFile wrote. The code executeCode ran is kept, as is each stored result, and either can
- * hold a file's text.
+ * edits, so the file does not say which steps still stand. A writeFile or editFile call is kept
+ * without the text it wrote. The code executeCode ran is kept, as is each stored result and,
+ * for a readFile of committed code outside the scratch worktree, the text replay showed the
+ * model (`committedReads`). Each can hold a file's text, and a search's or code's result an
+ * attachment's.
  */
 export function renderEarlierMessages(
     messages: AiChatMessage[], compactedTo: number,
     focusBlock: (focus: Extract<AiChatMessage, {type: "message"}>["focus"]) => string,
-    scratch: string | undefined): string | undefined {
+    scratch: string | undefined, committedReads: ReadonlyMap<AiToolCall, string>)
+    : string | undefined {
   let records: string[] = [];
   for (let message of messages) {
     if (message.sequence >= compactedTo) continue;
@@ -519,7 +517,8 @@ export function renderEarlierMessages(
       ].filter(part => part !== "").join("\n\n");
       let body = [
         ...(said === "" ? [] : [earlierText(said)]),
-        ...(message.toolCalls ?? []).map(formatEarlierToolCall),
+        ...(message.toolCalls ?? []).map(call =>
+            formatEarlierToolCall(call, committedReads.get(call))),
       ].join("\n\n");
       if (body === "") continue;
       records.push(earlierElement("message",

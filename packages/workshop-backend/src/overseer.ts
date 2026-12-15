@@ -18,7 +18,7 @@ import {
   type PreflightConnectionReport, type PreflightResult, type PreflightShareResult,
   type AgentSpawnerEnvEntry, type AgentSpawnerInfo,
   type ChatAccessRequirement, type ChatAttachmentInfo, type ChatListOptions, type WaitingAsk, type WorkspaceSummary,
-  type AdminGrantRecord, type FeedbackReportContext,
+  type AdminGrantRecord, type FeedbackReportContext, GIT_BINDING_NAME, RESERVED_BINDING_NAMES,
 } from "@gadgets/workshop-shared/api";
 import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeChange,
   MAX_CODE_CHANGE_SIZE, transformCodeChange, validateCodeChangeContent, validateCodeChangeSchema,
@@ -80,7 +80,7 @@ import {
   getGatewayModels,
   type AiGatewayLogRoute,
 } from "./ai-gateway";
-import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME, RESERVED_BINDING_NAMES } from "./agent";
+import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus } from "./agent";
 import { WorktreeSessionImpl } from "./worktree-session";
 import { GitImpl } from "./git-binding";
 import type { WorktreeGitPullHints, WorktreeReplicator } from "@gadgets/workshop-shared/worktree-replica";
@@ -3446,9 +3446,7 @@ class OverseerImpl implements AgentHooks {
     if (!record || record.creationSpec?.type !== "agentSpawner") {
       throw new Error(`No such agent spawner: ${id}`);
     }
-    for (let [name, target] of Object.entries(env)) {
-      this.validateSpawnerBinding(name, target);
-    }
+    this.validateSpawnerEnv(record, env);
 
     let newBindings: Record<string, BindingRecord> = Object.create(null);
     for (let [name, edge] of Object.entries(record.bindings ?? {})) {
@@ -10742,9 +10740,10 @@ class OverseerImpl implements AgentHooks {
 
   // Throws unless `target` may be bound into an agent spawner as `name`, by chat `chatId` if
   // given: each agent the spawner starts gets it as `env.<name>` (see GatekeeperRecord.bindings).
-  validateSpawnerBinding(name: string, target: WorkpieceId, chatId?: number): void {
+  // `held` says the spawner has this binding already, which may keep a name reserved since.
+  validateSpawnerBinding(name: string, target: WorkpieceId, chatId?: number, held = false): void {
     validateBindingName(name);
-    if (RESERVED_BINDING_NAMES.includes(name)) {
+    if (!held && RESERVED_BINDING_NAMES.includes(name)) {
       // The spawned chat's env already has the automatic env.GIT, which this would shadow, and
       // its file tools read the other name.
       throw new Error(`The binding name \`${name}\` is reserved.`);
@@ -10762,6 +10761,17 @@ class OverseerImpl implements AgentHooks {
     }
     if (!gadget && !this.storage.gatekeepers.get(target)) {
       throw new Error(`Binding "${name}" references workpiece ${target}, which does not exist.`);
+    }
+  }
+
+  // Throws unless `env` may be the accepted bindings of the agent spawner `record` from now on.
+  // One it has already, unchanged, is checked as held (see validateSpawnerBinding).
+  validateSpawnerEnv(record: GatekeeperRecord, env: Record<string, WorkpieceId>): void {
+    for (let [name, target] of Object.entries(env)) {
+      let edge = record.bindings && Object.prototype.hasOwnProperty.call(record.bindings, name)
+          ? record.bindings[name] : undefined;
+      this.validateSpawnerBinding(
+          name, target, undefined, edge !== undefined && !edge.pending && edge.target === target);
     }
   }
 
@@ -16604,9 +16614,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     if (!record || record.creationSpec?.type !== "agentSpawner") {
       throw new Error(`No such agent spawner: ${id}`);
     }
-    for (let [name, target] of Object.entries(env)) {
-      this.impl.validateSpawnerBinding(name, target);
-    }
+    this.impl.validateSpawnerEnv(record, env);
 
     let oldSpec = record.creationSpec;
     let modelChanged = config.modelId !== oldSpec.config.modelId;

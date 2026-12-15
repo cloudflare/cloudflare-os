@@ -416,6 +416,31 @@ describe("env.GIT presence", () => {
       await expect(client.newAgentSpawnerGatekeeper(
           { displayName: "Spawner", modelId: "m", env: { [name]: 100 } }))
           .rejects.toThrow(`\`${name}\` is reserved`);
+
+      // A spawner that had the name before it was reserved keeps it through an update that
+      // leaves that binding as it was. One the update adds or points elsewhere is new.
+      seedGadget(impl, 101);
+      impl.storage.gatekeepers.put({
+        id: 10, resourceTitle: "Agent", class: {} as any, bindings: { [name]: { target: 100 } },
+        creationSpec: { type: "agentSpawner", config: { displayName: "Agent", modelId: null } },
+      });
+      await client.updateAgentSpawner(
+          10, { displayName: "Renamed", modelId: null, env: { [name]: 100, APP: 101 } });
+      expect(impl.storage.gatekeepers.get(10)).toMatchObject({
+        resourceTitle: "Renamed", bindings: { [name]: { target: 100 }, APP: { target: 101 } },
+      });
+      await expect(client.updateAgentSpawner(
+          10, { displayName: "Renamed", modelId: null, env: { [name]: 101 } }))
+          .rejects.toThrow(`\`${name}\` is reserved`);
+      // So is one held for a chat only, which was never accepted.
+      impl.storage.gatekeepers.put({
+        id: 11, resourceTitle: "Agent", class: {} as any,
+        bindings: { [name]: { target: 100, pending: { chatId: 1 } } },
+        creationSpec: { type: "agentSpawner", config: { displayName: "Agent", modelId: null } },
+      });
+      await expect(client.updateAgentSpawner(
+          11, { displayName: "Agent", modelId: null, env: { [name]: 100 } }))
+          .rejects.toThrow(`\`${name}\` is reserved`);
     });
   });
 

@@ -623,6 +623,28 @@ export function validateBindingName(name: string): void {
 }
 
 /**
+ * The name of the `Git` binding present in every env -- each gadget's and the agent's executeCode
+ * env -- beneath any binding of the same name, which shadows it.
+ */
+export const GIT_BINDING_NAME = "GIT";
+
+/**
+ * The name an agent's readFile and grep take in place of a workpiece's to read the messages a
+ * chat's compactions summarized, which the Workshop keeps as files, one per compaction. No other
+ * tool accepts it, so the files cannot be written. It is reserved as GIT_BINDING_NAME is (see
+ * RESERVED_BINDING_NAMES).
+ */
+export const EARLIER_MESSAGES_BINDING_NAME = "EARLIER_MESSAGES";
+
+/**
+ * The names no new binding may take, in a gadget, an agent spawner or a chat: the automatic
+ * env.GIT's, which the binding would shadow, and the one the file tools read a chat's earlier
+ * messages under. A binding that took one before it was reserved keeps resolving as it did.
+ */
+export const RESERVED_BINDING_NAMES: readonly string[] =
+    [GIT_BINDING_NAME, EARLIER_MESSAGES_BINDING_NAME];
+
+/**
  * Throws unless `email` is acceptable as `AiChatAuthorInfo.commitEmail`: `local@domain`, at most
  * 254 characters, with no whitespace, control characters, or angle brackets. This is not full
  * address validation; it exists so the value cannot break out of a git `Name <email>` header.
@@ -8511,6 +8533,14 @@ export type AiToolCall = {
 
   /** If the tool failed, the error. */
   error?: string;
+
+  /**
+   * Present on a readFile or grep call whose `workpiece` named the chat's earlier messages (see
+   * EARLIER_MESSAGES_BINDING_NAME), and no workpiece, as it ran. History replay goes by this and
+   * not by what the name means now: a chat binding that had it before it was reserved can be gone
+   * since.
+   */
+  earlierMessages?: true;
 } & ({
   /**
    * Any workpiece can potentially export files. Gadgets, in particular, export their source code

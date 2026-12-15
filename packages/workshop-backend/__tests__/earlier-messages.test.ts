@@ -5,11 +5,13 @@ import {
   createFauxCore, fauxAssistantMessage, fauxText, fauxToolCall, type AssistantMessage,
   type Message, type ToolCall,
 } from "@earendil-works/pi-ai";
-import type {AiChatAuthorInfo, AiChatMessage, AiToolCall} from "@gadgets/workshop-shared/api";
+import {
+  EARLIER_MESSAGES_BINDING_NAME, type AiChatAuthorInfo, type AiChatMessage, type AiToolCall,
+} from "@gadgets/workshop-shared/api";
 import type {OverseerDurableObject} from "../src/overseer";
 import type {UserDurableObject} from "../src/user";
 import {runAgent} from "../src/agent";
-import {EARLIER_MESSAGES_BINDING_NAME, renderEarlierMessages} from "../src/agent-compaction";
+import {renderEarlierMessages} from "../src/agent-compaction";
 import {chatKey} from "../src/storage-schema/overseer-storage";
 
 declare module "cloudflare:workers" {
@@ -255,20 +257,26 @@ describe("earlier messages", () => {
   }));
 
   // An attachment is a file of the chat's scratch worktree. Replay tells the model where, and
-  // shows it the contents of one it can read.
+  // shows it the contents of one it can read, in the message and again when the agent reads the
+  // file.
   it("says of an attachment what replay said, and so where to read it again, without its contents",
       () => runInDurableObject(env.TEST_OVERSEER.getByName(crypto.randomUUID()), async ({impl}) => {
     // The header of a 10 by 10 PNG, which is all the Workshop reads of an image.
     let png = new Uint8Array(33);
     png.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 10, 0, 0, 0, 10]);
+    let notesOid = impl.gitCache.writeBlob(new TextEncoder().encode("The budget is 42.")).oid;
     impl.storage.nextChatId.put(CHAT);
     await impl.newChat(env.TEST_USER.getByName(crypto.randomUUID()), {profile: USER}, "Compare these.",
         "auto", {attachments: [
-          {oid: impl.gitCache.writeBlob(new TextEncoder().encode("The budget is 42.")).oid,
-           name: "notes.txt", mimeType: "text/plain"},
+          {oid: notesOid, name: "notes.txt", mimeType: "text/plain"},
           {oid: impl.gitCache.writeBlob(png).oid, name: "chart.png", mimeType: "image/png"},
         ]});
+    impl.addChatMessages(CHAT, AGENT, [{type: "message", message: "Reading the notes.", toolCalls: [{
+      toolCallId: "read", toolName: "readFile", observedOid: notesOid,
+      input: {workpiece: impl.getChatAgentContext(CHAT).scratch?.bindingName, filename: "notes.txt"},
+    }]}]);
     let [asked] = await turn(impl, fauxAssistantMessage(fauxText("Compared.")));
+    expect(toolResults(asked).map(({text}) => text)).toEqual(["The budget is 42."]);
     // Each attachment's note. The text file's is followed by its contents.
     let notes = asked.flatMap(({content}) => typeof content === "string" ? [] : content)
         .flatMap(part => part.type === "text" && part.text.startsWith("\n\n[Attached")
@@ -287,6 +295,28 @@ describe("earlier messages", () => {
     expect(file).not.toContain("The budget is 42.");
   }));
 
+  // A read of committed code is stored as the blob it read (see AiToolCall.observedOid), with no
+  // text. The file holds the text replay showed for it, whatever the code is now.
+  it("keeps the text of a file the agent read from committed code", () => inChat(async impl => {
+    impl.storage.gadgets.put({
+      type: "gadget", id: 100, title: "App", created: new Date(0), bindingName: "APP",
+      bindings: {},
+    });
+    impl.storage.chatContext.put({chatId: CHAT, bindings: {APP: 100}});
+    say(impl, USER, "What is the rate?");
+    impl.addChatMessages(CHAT, AGENT, [{type: "message", message: "Reading the code.", toolCalls: [{
+      toolCallId: "read", toolName: "readFile", input: {workpiece: "APP", filename: "rates.js"},
+      observedOid: impl.gitCache.writeBlob(
+          new TextEncoder().encode("export const rate = 0.175;\n")).oid,
+    }]}]);
+    say(impl, AGENT, "It is 17.5%.");
+    await compact(impl, "A rate was looked up.");
+
+    say(impl, USER, "Quote the line.");
+    let [, afterGrep] = await turn(impl, calls(earlier("grep", {pattern: "rate ="})), done());
+    expect(toolResults(afterGrep)[0].text).toContain("export const rate = 0.175;");
+  }));
+
   // A search's query or its result, kept in a file, would be found by the next search for the
   // same words, beside the message that holds them.
   it("finds a summarized message once, however often it was searched for",
@@ -295,8 +325,12 @@ describe("earlier messages", () => {
     say(impl, AGENT, "Noted.");
     await compact(impl, "A launch code was given.");
 
+    // A search that fails is kept without its query too.
     say(impl, USER, "What was the code?");
-    let [, first] = await turn(impl, calls(earlier("grep", {pattern: "zebra-42"})), done());
+    let [, , first] = await turn(impl,
+        calls(earlier("grep", {pattern: "zebra-(42"})),
+        calls(earlier("grep", {pattern: "zebra-.42"})), done());
+    expect(toolResults(first).map(({isError}) => isError)).toEqual([true, false]);
     say(impl, USER, "Thanks.");
     await turn(impl, done());
     await compact(impl, "The launch code was asked for.");
@@ -304,8 +338,24 @@ describe("earlier messages", () => {
         message.type === "message" && message.toolCalls !== undefined)).toBe(false);
 
     say(impl, USER, "Once more.");
-    let [, second] = await turn(impl, calls(earlier("grep", {pattern: "zebra-42"})), done());
-    expect(toolResults(second)).toEqual(toolResults(first));
+    let [, second] = await turn(impl, calls(earlier("grep", {pattern: "zebra-.42"})), done());
+    expect(toolResults(second)).toEqual(toolResults(first).slice(1));
+  }));
+
+  // pi refuses a call that does not fit its tool's schema, and its error repeats the arguments.
+  // Through pi itself, so that a change to its wording shows here.
+  it("keeps none of the text of a write that was refused", () => inChat(async impl => {
+    say(impl, USER, "Write the note.");
+    let [, refused] = await turn(impl,
+        calls(fauxToolCall("writeFile", {content: "A note that was never written."})), done());
+    expect(toolResults(refused)[0].text).toContain("A note that was never written.");
+    await compact(impl, "A note was not written.");
+
+    say(impl, USER, "What became of the note?");
+    let [, afterGrep] = await turn(impl,
+        calls(earlier("grep", {pattern: "writeFile|never written"})), done());
+    expect(toolResults(afterGrep)[0].text).toContain("writeFile");
+    expect(toolResults(afterGrep)[0].text).not.toContain("never written");
   }));
 
   // A chat binding that took the name before it was reserved keeps it, so the tools read the
@@ -331,6 +381,31 @@ describe("earlier messages", () => {
     say(impl, USER, "Thanks.");
     let [after] = await turn(impl, done());
     expect(told(after)).toEqual([]);
+  }));
+
+  // A stored call says whether it read these files (see AiToolCall.earlierMessages). What its
+  // `workpiece` names can change: here a gadget had the name, and is gone.
+  it("replays a search of a workpiece as one, though its name has come to mean the files",
+      () => inChat(async impl => {
+    impl.storage.gadgets.put({
+      type: "gadget", id: 100, title: "App", created: new Date(0), bindingName: "APP",
+      bindings: {},
+    });
+    impl.storage.chatContext.put({chatId: CHAT, bindings: {[EARLIER_MESSAGES_BINDING_NAME]: 100}});
+    say(impl, USER, "Write a note and find it.");
+    let asked = impl.nextChatSequencePeek(CHAT) - 1;
+    let [, , afterSearch] = await turn(impl,
+        calls(earlier("writeFile", {filename: "note.txt", content: "A note in the gadget."})),
+        calls(earlier("grep", {pattern: "note"})), done());
+    expect(toolResults(afterSearch).at(-1)?.text).toContain("A note in the gadget.");
+
+    // Replay hides a search of code the user later reverted.
+    await impl.revertChanges(CHAT, asked, USER);
+    impl.storage.gadgets.delete(100);
+    say(impl, USER, "Start over.");
+    let [replayed] = await turn(impl, done());
+    expect(toolResults(replayed).filter(({tool}) => tool === "grep"))
+        .toEqual([expect.objectContaining({isError: true})]);
   }));
 
   // A connection request made before the name was reserved holds it while it is pending, and its
@@ -561,8 +636,9 @@ describe("the earlier messages file", () => {
     record(3, USER, "After the boundary."),
   ];
   // (No message here carries a focus or an attachment.)
-  let render = (messages: AiChatMessage[], compactedTo: number) =>
-      renderEarlierMessages(messages, compactedTo, () => "", undefined) ?? "";
+  let render = (messages: AiChatMessage[], compactedTo: number,
+                committedReads: ReadonlyMap<AiToolCall, string> = new Map()) =>
+      renderEarlierMessages(messages, compactedTo, () => "", undefined, committedReads) ?? "";
 
   it("keeps what was said, each tool call and its stored result, and no file a tool wrote", () => {
     let text = render(rows, 3);
@@ -580,7 +656,22 @@ describe("the earlier messages file", () => {
       expect(text).not.toContain(left);
     }
     // A span in which nothing was said keeps no file.
-    expect(renderEarlierMessages(rows, 0, () => "", undefined)).toBeUndefined();
+    expect(renderEarlierMessages(rows, 0, () => "", undefined, new Map())).toBeUndefined();
+  });
+
+  // A readFile's record holds the blob it read and no text. Replay hands over what it showed.
+  it("keeps what replay showed of a read of committed code, and nothing of another read", () => {
+    let shown: AiToolCall = {
+      toolCallId: "a", toolName: "readFile", input: {workpiece: "APP", filename: "app.js"},
+      observedOid: "0".repeat(40),
+    };
+    let other: AiToolCall =
+        {toolCallId: "b", toolName: "readFile", input: {workpiece: "APP", filename: "draft.js"}};
+    let text = render([record(0, AGENT, "Reading.", [shown, other])], 1,
+        new Map([[shown, "let total = 42;"]]));
+    expect(text).toContain(
+        `<tool-arg name="filename">app.js</tool-arg>\n<tool-result>let total = 42;</tool-result>`);
+    expect(text).toContain(`<tool-arg name="filename">draft.js</tool-arg>\n</tool>`);
   });
 
   // As a refused call is stored: the arguments the model sent, of any shape.
@@ -633,29 +724,51 @@ describe("the earlier messages file", () => {
     }
   });
 
-  // pi appends `Received arguments:` to a schema-validation failure; for writeFile and editFile
-  // that echoes the entire file payload into `call.error`.
-  it("strips Received arguments from rejected writeFile and editFile validation errors", () => {
-    let rejected: AiToolCall[] = [
+  // pi refuses a call whose arguments do not fit the tool's schema, or do not parse. Its error
+  // ends with the arguments it received, and a parser's reason quotes where it stopped. For
+  // writeFile and editFile both are the file's text.
+  it("keeps none of what pi says of a writeFile or editFile it refused", () => {
+    let unparsed = `{"workpiece": "NOTES", "filename": "a.txt", "content": SECRET-UNQUOTED-PAYLOAD}`;
+    let reason = "";
+    try {
+      JSON.parse(unparsed);
+    } catch (error) {
+      reason = String(error);
+    }
+    expect(reason).toContain("SECRET");
+    let echo = (received: Record<string, string>) =>
+        `\n\nReceived arguments:\n${JSON.stringify(received, null, 2)}`;
+    let refused: AiToolCall[] = [
       {
-        toolCallId: "w",
-        toolName: "writeFile",
+        toolCallId: "w", toolName: "writeFile",
         input: {workpiece: "NOTES", content: "SECRET-WRITE-PAYLOAD"},
-        error: `Validation failed for tool "writeFile":\n  - filename: must have required property 'filename'\n\nReceived arguments:\n${JSON.stringify({workpiece: "NOTES", content: "SECRET-WRITE-PAYLOAD"}, null, 2)}`,
+        error: `Validation failed for tool "writeFile":\n  - filename: must have required ` +
+            `property 'filename'${echo({workpiece: "NOTES", content: "SECRET-WRITE-PAYLOAD"})}`,
       },
       {
-        toolCallId: "e",
-        toolName: "editFile",
+        toolCallId: "e", toolName: "editFile",
         input: {workpiece: "NOTES", textToReplace: "SECRET-OLD-PAYLOAD", replacement: "SECRET-NEW-PAYLOAD"},
-        error: `Validation failed for tool "editFile":\n  - filename: must have required property 'filename'\n\nReceived arguments:\n${JSON.stringify({workpiece: "NOTES", textToReplace: "SECRET-OLD-PAYLOAD", replacement: "SECRET-NEW-PAYLOAD"}, null, 2)}`,
+        error: `Validation failed for tool "editFile":\n  - filename: must have required ` +
+            `property 'filename'${echo({workpiece: "NOTES", textToReplace: "SECRET-OLD-PAYLOAD",
+                                        replacement: "SECRET-NEW-PAYLOAD"})}`,
+      },
+      {
+        toolCallId: "p", toolName: "writeFile", input: {},
+        error: `Invalid arguments for tool "writeFile": ${reason}\n\nReceived arguments:\n${unparsed}`,
       },
     ];
-    let text = render([record(0, AGENT, "Writing.", rejected)], 1);
-    expect(text).toContain(`Validation failed for tool "writeFile":`);
-    expect(text).toContain(`Validation failed for tool "editFile":`);
-    for (let leaked of ["SECRET-WRITE-PAYLOAD", "SECRET-OLD-PAYLOAD", "SECRET-NEW-PAYLOAD", "Received arguments:"]) {
-      expect(text).not.toContain(leaked);
-    }
+    let text = render([record(0, AGENT, "Writing.", refused)], 1);
+    expect(text.match(/<tool-error>/g)).toHaveLength(3);
+    expect(text).not.toContain("SECRET");
+    expect(text).not.toContain("Received arguments:");
+
+    // What the tool itself says of a call it ran is kept.
+    let failed: AiToolCall = {
+      toolCallId: "n", toolName: "editFile", input: {workpiece: "NOTES", filename: "a.txt"},
+      error: "No matching text was found in the file.",
+    };
+    expect(render([record(0, AGENT, "Editing.", [failed])], 1))
+        .toContain("<tool-error>No matching text was found in the file.</tool-error>");
   });
 
   // A line over 32 KiB would exceed grep's result budget and readFile's line cap, hiding both its
@@ -681,9 +794,8 @@ describe("the earlier messages file", () => {
   });
 
   // Two patterns are matched against stored text: the escape, from every `<`, and the one that
-  // cuts pi's echo from a file tool's error, from every line end. Each read a run of blanks
-  // twice, so a run that led to no match took time quadratic in its length: minutes for a
-  // megabyte.
+  // looks for pi's echo in a file tool's error, at every line. Reading a run of blanks twice
+  // from each start took time quadratic in its length: minutes for a megabyte.
   it("reads a long run of blanks once", () => {
     let pasted = `a <${" ".repeat(200_000)}b`;
     expect(render([record(0, USER, pasted)], 1).replaceAll("\n", "")).toContain(pasted);
