@@ -551,7 +551,8 @@ export function overlay(
     if (visible.some((item) => temporary(item.id))) result.needs.push(["editorial", String(r.id)]);
     const ids = new Set(visible.map((item) => item.id));
     result.needs = result.needs.filter(
-      ([kind, , id]) => (kind !== "draft" && kind !== "published") || ids.has(id),
+      ([kind, , id]) =>
+        (kind !== "draft" && kind !== "published" && kind !== "snapshot") || ids.has(id),
     );
     result.value = visible;
   }

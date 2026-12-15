@@ -4,6 +4,7 @@ import {
   deliveryUrl,
   assertId,
   collectionPath,
+  draftSnapshot,
   drafts,
   ensureParent,
   entry,
@@ -279,6 +280,13 @@ function pendingAssignment(
   key?: string,
 ) {
   const sameGroup = change.assignmentGroup === (item.translationGroup ?? item.id);
+  if (
+    change.promotedReferences &&
+    list === "references" &&
+    change.ref.collection === r.collection &&
+    (sameGroup || change.ref.id === r.id)
+  )
+    return key === undefined || change.promotedReferences.includes(key);
   if (change.method === "setTerms")
     return (
       list === "taxonomies" &&
@@ -345,6 +353,15 @@ export async function lookup(
     collectRows((next) => api.get(path, next ? { ...params, cursor: next } : params), key);
   const locale = a.locale ?? r.locale;
   const editorial = () => add("draft", r.collection, r.id);
+  const publication = async (target: Ref, item: Data) => {
+    if (!item.draftRevisionId) return item;
+    const snapshotId = str(item.draftRevisionId);
+    const snapshot = await draftSnapshot(api, target, snapshotId);
+    add("snapshot", target.collection, target.id, snapshotId);
+    // REST overlays draft fields, but leaves the old URL on the live row.
+    const slug = snapshot._slug;
+    return typeof slug === "string" || slug === null ? { ...item, slug } : item;
+  };
   // EmDash accepts a slug here and returns no resolved entry ID.
   if (action === "Entry.terms" && r.single)
     throw new Error("Open the entry through a Collection binding to read term assignments.");
@@ -485,9 +502,10 @@ export async function lookup(
       // EmDash lists live columns even with a newer working copy. Only
       // substitute the draft that matches the publication under review.
       const publishing = new Map<string, ReturnType<typeof summary>>();
-      if (method === "listEntries" && pending.length) {
-        for (const row of rows(main.items)) {
-          if (row.status !== "published") continue;
+      const preparePublications = async (items: Data[]) => {
+        if (method !== "listEntries" || !pending.length) return;
+        for (const row of items) {
+          if (row.status !== "published" && !row.draftRevisionId) continue;
           const change = pending.findLast(
             (x) =>
               x.ref.kind === "Entry" &&
@@ -497,13 +515,11 @@ export async function lookup(
           );
           if (!change) continue;
           const working = await entry(api, change.ref);
-          if (!working.revision || working.revision !== change.args.revision)
-            throw new Error(
-              "The draft changed after publication was requested. Read the entry again.",
-            );
-          publishing.set(str(row.id), summary(working.item));
+          if (!working.revision || working.revision !== change.args.revision) continue;
+          publishing.set(str(row.id), summary(await publication(change.ref, working.item)));
         }
-      }
+      };
+      await preparePublications(rows(main.items));
       const project = (x: Data) => {
         if (!draft && x.status !== "published") throw new Error("Draft access is required.");
         const working = publishing.get(str(x.id));
@@ -549,6 +565,7 @@ export async function lookup(
       const entering = rows(extra.items).filter(
         (item) => remaining.delete(str(item.id)) && item.status !== options.status,
       );
+      await preparePublications(entering);
       const mainCursor = main.nextCursor ? str(main.nextCursor) : undefined;
       return {
         value: [...items, ...entering].map(project),
@@ -566,7 +583,14 @@ export async function lookup(
     case "Entry.references": {
       const { item, revision } = await entry(api, r, options.richText === "markdown");
       add(revision ? "draft" : "published", r.collection, r.id);
-      if (method === "read") return result(details(item, revision));
+      if (method === "read") {
+        const publishing =
+          revision &&
+          pending.some(
+            (x) => sameResource(r, x) && x.method === "publish" && x.args.revision === revision,
+          );
+        return result(details(publishing ? await publication(r, item) : item, revision));
+      }
       if (
         pending.some((change) =>
           pendingAssignment(

@@ -4,6 +4,7 @@ import {
   asset,
   assertId,
   collectionPath,
+  draftSnapshot,
   ensureParent,
   entry,
   entryPath,
@@ -31,6 +32,7 @@ import {
 export interface ChangePreview {
   stagesDraft?: boolean;
   assignmentGroup?: string;
+  promotedReferences?: string[];
 }
 
 export interface Change extends ChangePreview {
@@ -364,6 +366,15 @@ export async function collectionDeletion(api: Source, slug: string) {
   };
 }
 
+async function recentRevision(api: Source, r: Ref, id: unknown) {
+  const list = await api.tool("revision_list", { collection: r.collection, id: r.id, limit: 50 });
+  const revision = rows(list.items).find(
+    (x) => x.id === id && x.entryId === r.id && x.collection === r.collection,
+  );
+  if (!revision) throw new Error("Choose a recent revision of this entry.");
+  return revision;
+}
+
 export async function sendChange(
   api: Source,
   grant: Grant,
@@ -488,17 +499,7 @@ export async function sendChange(
     case "TrashedEntry.deletePermanently":
       return del(path() + "/permanent");
     case "Entry.restoreRevision": {
-      const list = await api.tool("revision_list", {
-        collection: r.collection,
-        id: r.id,
-        limit: 50,
-      });
-      if (
-        !rows(list.items).some(
-          (x) => x.id === a.revisionId && x.entryId === r.id && x.collection === r.collection,
-        )
-      )
-        throw new Error("Choose a recent revision of this entry.");
+      await recentRevision(api, r, a.revisionId);
       return tool("revision_restore", { revisionId: a.revisionId });
     }
     case "Entry.setTerms":
@@ -1082,6 +1083,21 @@ export async function checkEdit(
     live =
       live || (item.status === "published" && (!revisions || !!changes.bylines || !!changes.seo));
   } else live = live || item.status === "published";
+  if (preview && (method === "publish" || method === "restoreRevision")) {
+    // The compare endpoint merges inherited links into the staged selection.
+    // Only the raw snapshot identifies the fields publication will replace.
+    const snapshot =
+      method === "restoreRevision"
+        ? obj((await recentRevision(api, r, a.revisionId)).data)
+        : item.draftRevisionId
+          ? await draftSnapshot(api, r, str(item.draftRevisionId))
+          : undefined;
+    const fields = Object.keys(obj(snapshot?._references ?? {}));
+    if (fields.length) {
+      preview.assignmentGroup = str(item.translationGroup ?? item.id);
+      preview.promotedReferences = fields;
+    }
+  }
   if (preview && writesGroup) preview.assignmentGroup = str(item.translationGroup ?? item.id);
   if (item.translationGroup && writesGroup) {
     if (r.single)

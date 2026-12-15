@@ -48,6 +48,13 @@ export async function entry(api: Source, r: Ref, markdown = false) {
   if (item.status !== "published" && !data._rev) throw new Error("Draft access is required.");
   return { item, revision: typeof data._rev === "string" ? data._rev : undefined };
 }
+/** The draft ID comes from a checked entry. Verify the snapshot before using its staged metadata. */
+export async function draftSnapshot(api: Source, r: Ref, id: string) {
+  const snapshot = assertId(obj((await api.get("revisions/" + seg(id))).item), id);
+  if (snapshot.entryId !== r.id || snapshot.collection !== r.collection)
+    throw new Error("EmDash returned a revision for a different entry.");
+  return obj(snapshot.data);
+}
 export async function drafts(api: Source, collection: string) {
   try {
     await api.get(collectionPath(collection) + "/trash", { limit: 1 });
@@ -243,6 +250,10 @@ async function probe(
       if (kind === "published") return item.status === "published";
       // The target ID alone is visible with either published or draft access.
       return item.status === "published" || !!data._rev;
+    }
+    case "snapshot": {
+      const snapshot = obj((await api.get("revisions/" + seg(c))).item);
+      return snapshot.id === c && snapshot.collection === a && snapshot.entryId === b;
     }
     case "comparison":
       return read(collectionPath(a) + "/" + seg(b) + "/compare");

@@ -1150,6 +1150,56 @@ describe("queued changes", () => {
     get.mockResolvedValueOnce({ item: saved, _rev: "2" });
     expect(await translation.read("read")).toMatchObject({ id: saved.id, fields: saved.data });
   });
+  it.each(["publish", "restoreRevision"])(
+    "withholds only references promoted by a pending %s",
+    async (method) => {
+      const { session, get, tool, queue, actions, api } = setup();
+      const snapshot = {
+        id: "d1",
+        entryId: "fr1",
+        collection: "posts",
+        data: { _references: { related: [] } },
+      };
+      get.mockImplementation(async (path) => {
+        if (path === "revisions/d1") return { item: snapshot };
+        const id = path.split("/")[2];
+        return {
+          item: {
+            ...story,
+            id,
+            draftRevisionId: id === "fr1" ? "d1" : null,
+            translationGroup: id === "en2" ? "g2" : "g1",
+            references: { related: { children: [] }, untouched: { children: [] } },
+          },
+          _rev: "1",
+        };
+      });
+      tool.mockResolvedValue({ items: [snapshot] });
+      const posts = await session({ kind: "Collection", id: "posts" }, "editing");
+      const french = posts.child("Entry", "fr1");
+      const sibling = posts.child("Entry", story.id);
+      const args = method === "publish" ? { revision: "1" } : { revisionId: "d1" };
+      const ids = requirements(origin, [["snapshot", "posts", "fr1", "d1"]]);
+      snapshot.entryId = "unrelated";
+      expect(await canRead(api, ids)).toEqual([false]);
+      await expect(french.write(method, args)).rejects.toThrow("revision");
+      expect(queue.submitAction).not.toHaveBeenCalled();
+      snapshot.entryId = "fr1";
+      expect(await canRead(api, ids)).toEqual([true]);
+      await french.write(method, args);
+      for (const entry of [french, sibling]) {
+        await expect(entry.read("references", { field: "related" })).rejects.toThrow(
+          "read references() again",
+        );
+        await expect(entry.read("references")).rejects.toThrow("read references() again");
+        expect(await entry.read("references", { field: "untouched" })).toHaveProperty("untouched");
+      }
+      for (const entry of [posts.child("Entry", "en2"), await session(collectionEntry, "other")])
+        expect(await entry.read("references")).toHaveProperty("related");
+      await actions.reject(queue.submitAction.mock.calls[0][0]);
+      expect(await sibling.read("references")).toHaveProperty("related");
+    },
+  );
   it("invalidates only shared lists replaced by a pending translation", async () => {
     const { session, get, actions, queue } = setup();
     get.mockImplementation(async (path) => {
@@ -3087,11 +3137,18 @@ describe("domain behavior and observer coverage", () => {
   it("previews the matching working title and slug only in a republishing branch", async () => {
     const { session, get, queue, actions } = setup();
     const live = { ...story, status: "published" };
-    const working = { ...live, slug: "new", data: { title: "New title" } };
+    const working = { ...live, draftRevisionId: "d1", data: { title: "New title" } };
+    const snapshot = {
+      id: "d1",
+      collection: "posts",
+      entryId: story.id,
+      data: { _slug: "new" as string | null },
+    };
     let revision = "1";
     get.mockImplementation(async (path) => {
       if (path.endsWith("/trash")) return { items: [] };
       if (path === "content/posts") return { items: [live, { ...live, id: "other" }] };
+      if (path === "revisions/d1") return { item: snapshot };
       if (path === "content/posts/en1") return { item: working, _rev: revision };
       if (path === "schema/collections/posts") return { item: model };
       throw new Error("Unexpected read " + path);
@@ -3108,6 +3165,7 @@ describe("domain behavior and observer coverage", () => {
     expect(queue.authorizeObservation.mock.calls.at(-1)?.[0].subresources).toEqual(
       requirements(origin, [
         ["list", "posts"],
+        ["snapshot", "posts", story.id, "d1"],
         ["draft", "posts", story.id],
         ["published", "posts", "other"],
       ]),
@@ -3116,9 +3174,22 @@ describe("domain behavior and observer coverage", () => {
       { title: "News", slug: "city" },
       { title: "News" },
     ]);
+    const entry = posts.child("Entry", story.id);
+    expect(await entry.read("read")).toMatchObject({ slug: "new" });
+    snapshot.data._slug = null;
+    expect(await entry.read("read")).toMatchObject({ slug: null });
     revision = "2";
-    await expect(posts.read("listEntries", list)).rejects.toThrow("draft changed");
-    expect(queue.authorizeObservation).toHaveBeenCalledTimes(2);
+    const pages = posts.pages("listEntries", list);
+    expect(await pages.next()).toMatchObject([{ title: "News", slug: "city" }, { title: "News" }]);
+    expect(await pages.next()).toBeNull();
+    pages.close();
+    expect(queue.authorizeObservation.mock.calls.at(-1)?.[0].subresources).toEqual(
+      requirements(origin, [
+        ["list", "posts"],
+        ["published", "posts", story.id],
+        ["published", "posts", "other"],
+      ]),
+    );
     await actions.reject(queue.submitAction.mock.calls[0][0]);
     expect(await posts.read("listEntries", list)).toMatchObject([
       { title: "News" },
@@ -3463,10 +3534,12 @@ describe("domain behavior and observer coverage", () => {
       trash: {},
       restoreRevision: { revisionId: "saved" },
     };
-    if (method === "restoreRevision")
-      tool.mockResolvedValueOnce({
-        items: [{ id: "saved", entryId: story.id, collection: "posts" }],
-      });
+    if (method === "restoreRevision") {
+      const history = {
+        items: [{ id: "saved", entryId: story.id, collection: "posts", data: {} }],
+      };
+      tool.mockResolvedValueOnce(history).mockResolvedValueOnce(history);
+    }
     if (method === "schedule") api.tools = async () => [{ name: "content_schedule" }];
     await entry.write(method, inputs[method] ?? { revision: "1" });
     const dispatch = method === "restoreRevision" || method === "schedule" ? tool : send;
@@ -3474,7 +3547,7 @@ describe("domain behavior and observer coverage", () => {
     await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
       "lockStatus()",
     );
-    expect(dispatch).toHaveBeenCalledTimes(method === "restoreRevision" ? 2 : 1);
+    expect(dispatch).toHaveBeenCalledTimes(method === "restoreRevision" ? 3 : 1);
   });
   it("withholds stale assignment baselines only in the editing branch and taxonomy", async () => {
     const { session, get, actions, queue } = setup();
