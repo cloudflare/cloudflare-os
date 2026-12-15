@@ -5555,10 +5555,11 @@ export type WorkspaceMetadata = {
   totalCost?: number;
 
   /**
-   * How to draw the workspace's icon, as whoever named the workspace guessed from what it is for
-   * (see `WorkspaceLook`): its shape, the colour being left as it starts. Absent until it is
-   * named for what is done in it. A guess only: a look a user chooses is their own, kept in their
-   * preferences, and is drawn in its place.
+   * How to draw the workspace's icon (see `WorkspaceLook`), the same for everyone who sees it.
+   * Whoever names the workspace guesses its shape from what it is for, leaving the colour as it
+   * starts, and anyone who may rename the workspace may change either (`Overseer.setLook()`).
+   * Absent until it is named for what is done in it, or given one. Carried by the user's list of
+   * workspaces, as `pinned` is, and not by what an open workspace says of itself.
    */
   look?: WorkspaceLook;
 
@@ -5849,7 +5850,7 @@ export type OutputSummary = {
    */
   output?: BlueprintOutput;
 
-  /** How to draw its icon, as its creator guessed (see `GadgetSummary.look`). */
+  /** How to draw its icon, if it has been said (see `GadgetSummary.look`). */
   look?: GadgetLook;
 
   title: string;
@@ -6364,6 +6365,12 @@ export interface Overseer extends RpcTarget {
 
   /** Rename the workspace: change its title. */
   setTitle(title: string): Promise<void>;
+
+  /**
+   * Change how the workspace's icon is drawn, for everyone who sees it (see
+   * `WorkspaceMetadata.look`). `look` replaces the one it has, whole.
+   */
+  setLook(look: WorkspaceLook): Promise<void>;
 
   /**
    * Instruct the workspace to delete itself, removing it from the User's workspace list and
@@ -9288,10 +9295,10 @@ export type GadgetSummary = {
   output?: BlueprintOutput;
 
   /**
-   * How to draw the gadget's icon, as the agent that created it guessed from what it is (see
-   * `GadgetLook`): its picture, the colour being left as it starts. Absent for a gadget created
-   * without one. A guess only: a look a user chooses is their own, kept in their preferences, and
-   * is drawn in its place.
+   * How to draw the gadget's icon (see `GadgetLook`), the same for everyone who sees it. The
+   * agent that creates the gadget guesses its picture from what it is, leaving the colour as it
+   * starts, and anyone who may rename the gadget may change either (`GadgetClient.setLook()`).
+   * Absent for a gadget created without one and not given one since.
    */
   look?: GadgetLook;
 
@@ -10051,6 +10058,12 @@ export type GadgetExportFormat = {
  * sharing, actions, blueprint listing) stay on Overseer; this covers the per-gadget surface.
  */
 export interface GadgetClient extends WorkpieceClient {
+  /**
+   * Change how the gadget's icon is drawn, for everyone who sees it (see `GadgetSummary.look`).
+   * `look` replaces the one it has, whole.
+   */
+  setLook(look: GadgetLook): Promise<void>;
+
   /**
    * Lists the Gadget's supported file export formats. If `chatId` is specified,
    * the formats are read from the code currently proposed in that chat.

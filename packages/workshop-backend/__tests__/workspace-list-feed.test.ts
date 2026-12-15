@@ -100,17 +100,29 @@ it("mirrors the workspace's rename and activity to its owner", async () => {
     .toMatchObject({title: "Roadmap", lastActive, totalCost: 2.5}));
 });
 
-it("mirrors the look guessed for a workspace to its owner and to a collaborator", async () => {
+it("mirrors a workspace's look, guessed or set by a client, to its owner and to a collaborator", async () => {
   const {owner, reader, workspace, workspaceId} = await setup();
   using ownerFeed = await subscribed(owner);
   using readerFeed = await subscribed(reader);
-  const look = {shape: "rocket"} as const;
-  await withImpl(workspace, impl => impl.storage.look.put(look));
+  const guessed = {shape: "rocket"} as const;
+  await withImpl(workspace, impl => impl.storage.look.put(guessed));
   await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1))
-    .toMatchObject([workspaceId, {id: workspaceId, look}]));
+    .toMatchObject([workspaceId, {id: workspaceId, look: guessed}]));
+  await vi.waitFor(() => expect(readerFeed.updates.updates.at(-1))
+    .toMatchObject([workspaceId, {id: workspaceId, look: guessed}]));
+
+  const look = {shape: "house", color: "teal"} as const;
+  const ownerId = owner.id.toString(), ownerProfileId = (await owner.whoami()).id;
+  await runInDurableObject(env.TEST_OVERSEER.get(workspace.id), async (instance: OverseerDurableObject) => {
+    instance["impl"].ensureAmbientCapsules = async () => {};
+    using notifyClosed = new NativeRpcStub<() => void>(() => {});
+    using client = await instance.open(ownerId, ownerProfileId, notifyClosed);
+    await client.setLook(look);
+  });
+  // The owner's list has it by the time setLook() returns, as it has a new title.
+  expect(await owner.getWorkspace(workspaceId)).toMatchObject({title: "Plans", look});
   await vi.waitFor(() => expect(readerFeed.updates.updates.at(-1))
     .toMatchObject([workspaceId, {id: workspaceId, look}]));
-  expect(await owner.getWorkspace(workspaceId)).toMatchObject({title: "Plans", look});
 });
 
 it("ignores activity from a listing older than one already taken", async () => {
