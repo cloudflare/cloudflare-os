@@ -139,6 +139,23 @@ type ScriptedReject =
   | { kind: "result"; result: void | { restart?: boolean; rejected?: number[] } }
   | { kind: "throw"; message: string };
 
+class ScriptedCursor extends RpcTarget {
+  readonly #onDispose: () => void;
+
+  constructor(onDispose: () => void) {
+    super();
+    this.#onDispose = onDispose;
+  }
+
+  nextPage(): { items: string[] } {
+    return { items: ["a", "b"] };
+  }
+
+  [Symbol.dispose](): void {
+    this.#onDispose();
+  }
+}
+
 class ScriptedSession extends RpcTarget {
   readonly #queue: RpcStub<ApprovalQueue>;
   readonly #facet: ScriptedGatekeeperFacet;
@@ -170,12 +187,26 @@ class ScriptedSession extends RpcTarget {
   async scriptReject(script: ScriptedReject): Promise<void> {
     this.#facet.nextReject = script;
   }
+
+  list(): ScriptedCursor {
+    this.#facet.openCursors += 1;
+    return new ScriptedCursor(() => { this.#facet.openCursors -= 1; });
+  }
+
+  listWrapped(): { cursor: ScriptedCursor } {
+    return { cursor: this.list() };
+  }
+
+  openCursors(): number {
+    return this.#facet.openCursors;
+  }
 }
 
 /** Minimal gatekeeper facet for exercising GatekeeperTestHost and RecordingQueue transitions. */
 export class ScriptedGatekeeperFacet extends DurableObject {
   nextApply: ScriptedApply = { kind: "result", result: { applied: [] } };
   nextReject: ScriptedReject = { kind: "result", result: undefined };
+  openCursors = 0;
 
   async startSession(queue: RpcStub<ApprovalQueue>, _branch?: BranchView): Promise<ScriptedSession> {
     return new ScriptedSession(queue, this);

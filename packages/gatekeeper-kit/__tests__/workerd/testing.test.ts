@@ -137,3 +137,21 @@ it("tracks pending action transitions through GatekeeperTestHost and a facet whi
   const log = await host.queueLog(facet);
   expect(log.submitted.map(entry => entry.actionId)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
 });
+
+it("refuses and disposes capability-bearing final results in GatekeeperTestHost.run()", async () => {
+  const host = env.TEST_HOST.getByName("plain-data-only");
+  const facet = "facet-plain";
+  const openCursors = async () => unwrap(await host.run(facet, {}, [["openCursors"]]));
+
+  // Walking through a cursor stub to a plain-data step succeeds and disposes the cursor.
+  expect(unwrap(await host.run(facet, {}, [["list"], ["nextPage"]]))).toEqual({ items: ["a", "b"] });
+  await expect.poll(openCursors).toBe(0);
+
+  // Ending on a bare capability fails and disposes it rather than leaking it in Outcome.ok.
+  expect(failure(await host.run(facet, {}, [["list"]]))).toMatch(/plain data/i);
+  await expect.poll(openCursors).toBe(0);
+
+  // Ending on a plain object containing a capability also fails and disposes the nested stub.
+  expect(failure(await host.run(facet, {}, [["listWrapped"]]))).toMatch(/plain data/i);
+  await expect.poll(openCursors).toBe(0);
+});

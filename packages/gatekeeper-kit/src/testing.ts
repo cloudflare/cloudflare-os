@@ -547,8 +547,9 @@ export abstract class GatekeeperTestHost<Props, Env = unknown> extends DurableOb
 
   /**
    * Opens a session and makes each call in `steps` on what the call before returned, starting
-   * with the session. Every capability the scenario walked through is disposed.
-   * @returns The last call's result, or nothing where `steps` has no call: the session is not a result.
+   * with the session. Every capability the scenario walked through is disposed, and the final step
+   * must return structured-cloneable plain data (not a capability or object containing one).
+   * @returns The last call's plain-data result, or nothing where `steps` has no call: the session is not a result.
    */
   async run(facetName: string, props: Props, steps: Step[], branch?: BranchView): Promise<Outcome<unknown>> {
     return await outcome(async () => {
@@ -558,8 +559,17 @@ export abstract class GatekeeperTestHost<Props, Env = unknown> extends DurableOb
       const owned = [await this.gatekeeper(facetName, props).startSession(queue, branch)];
       try {
         for (const [method, ...args] of steps) owned.push(await owned.at(-1)[method](...args));
-        // The result is the caller's, and no longer this scenario's to dispose.
-        return steps.length > 0 ? owned.pop() : undefined;
+        if (steps.length === 0) return undefined;
+        try {
+          // Clone plain data while keeping the RPC return value in `owned` so `finally` disposes
+          // both RPC wrappers and any capability-bearing result that failed the check.
+          return structuredClone(owned.at(-1));
+        } catch (cause) {
+          throw new Error(
+            "GatekeeperTestHost.run() must end on a step returning plain data, not an RPC capability.",
+            { cause },
+          );
+        }
       } finally {
         for (const capability of owned.toReversed()) capability?.[Symbol.dispose]?.();
       }
