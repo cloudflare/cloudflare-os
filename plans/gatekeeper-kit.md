@@ -551,7 +551,9 @@ construction (homeassistant, http, gtmdata), two resolve once per MCP operation,
 connected-account credential path. So every operation reads the account's current
 `{ creds, identity, generation }`, and the only
 sharing is coalescing the concurrent reads one operation makes onto a single in-flight round trip.
-The `generation` riding along is `connectionGeneration()`. The source records the last-seen value
+The `generation` riding along is `connectionGeneration()`, with the coordinator's `authority`
+projection appended when it has one, so that a refresh changing the grant's scopes repartitions
+without a reconnect. The source records the last-seen value
 and surfaces it synchronously as `lastSeenGeneration()`, which is a diagnostic and never a
 partition: it names the previous connection until the next fetch, so a cache keyed on it serves the
 previous principal for a whole TTL after an in-place reconnect. `KvTtlCache.partitionedBy(kv,

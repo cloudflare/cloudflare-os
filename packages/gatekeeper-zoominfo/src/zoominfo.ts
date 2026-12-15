@@ -481,16 +481,12 @@ export class UserAccount extends DurableObject<Env> {
   ): Promise<{ oauthNonce: string; codeChallenge: string } | null> {
     const codeVerifier = generateCodeVerifier();
     const codeChallenge = await deriveCodeChallenge(codeVerifier);
-    const oauthNonce = advanceToOAuth<ConnectAttempt>(this.ctx.storage.kv, initiationNonce, Date.now(), () => {
-      // Normalize any legacy pre-kit grant before capturing the reconnect generation fence so
-      // post-exchange `isCurrentConnection()` (which stays read-only) finds the canonical key.
-      this.#creds.stored();
-      // Keep the PKCE verifier in its standalone key so a DO rollback between authorize and
-      // callback remains readable by the previous version.
-      this.ctx.storage.kv.put("codeVerifier", codeVerifier);
-      return { startedUnder: this.#creds.connectionGeneration() };
-    });
-    return oauthNonce === null ? null : { oauthNonce, codeChallenge };
+    const oauthNonce = advanceToOAuth<ConnectAttempt>(this.ctx.storage.kv, initiationNonce, Date.now(),
+      () => ({ startedUnder: this.#creds.connectionGeneration() }));
+    if (oauthNonce === null) return null;
+    // In its own key, as before the kit handshake, so a rolled-back worker still finds it.
+    this.ctx.storage.kv.put("codeVerifier", codeVerifier);
+    return { oauthNonce, codeChallenge };
   }
 
   /**
@@ -511,13 +507,8 @@ export class UserAccount extends DurableObject<Env> {
       throw new Error("Took too long to complete authorization. Please try again.");
     }
 
-    // Pre-upgrade attempts lack `startedUnder`; normalize any legacy grant and capture the live
-    // generation before the exchange so a concurrent commitReconnect or disconnect fences it.
-    let startedUnder = attempt.startedUnder;
-    if (startedUnder === undefined) {
-      this.#creds.stored();
-      startedUnder = this.#creds.connectionGeneration();
-    }
+    // An attempt begun before `startedUnder` was recorded is fenced from here on instead.
+    const startedUnder = attempt.startedUnder ?? this.#creds.connectionGeneration();
 
     const oauth = resolveOAuthConfig(this.env);
     const grant = await exchangeAuthCode(

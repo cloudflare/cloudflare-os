@@ -142,25 +142,6 @@ describe("two-stage connect handshake", () => {
     expect(isCurrentConnectAttempt(kv, oauthB)).toBe(false);
     expect(kv.keys()).toEqual([]);
   });
-
-  it("adopts a valid OAuth nonce created by a rolled-back version even after an earlier upgraded claim", () => {
-    const kv = fakeKv();
-    // Prior upgraded attempt left the claimed marker behind.
-    putInitiation(kv, "first", 100);
-    const first = advanceToOAuth(kv, "first", 101)!;
-    expect(claimOAuth(kv, first, 102)).not.toBeNull();
-
-    // Rolled-back version overwrote NONCE_KEY directly without touching the claimed marker.
-    kv.put<StoredNonce>(NONCE_KEY, { value: "rolled-back", expiresAt: 300, stage: "oauth" });
-
-    // Upgraded version claims the rolled-back nonce and recognizes it as current until superseded.
-    expect(claimOAuth(kv, "rolled-back", 150)).not.toBeNull();
-    expect(isCurrentConnectAttempt(kv, "rolled-back")).toBe(true);
-    expect(isCurrentConnectAttempt(kv, first)).toBe(false);
-
-    putInitiation(kv, "newer", 151);
-    expect(isCurrentConnectAttempt(kv, "rolled-back")).toBe(false);
-  });
 });
 
 describe("once-only complete()", () => {

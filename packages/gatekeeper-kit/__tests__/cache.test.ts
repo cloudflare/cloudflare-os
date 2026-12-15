@@ -674,12 +674,9 @@ describe("strict authority fencing (onAuthorityChange: throw and fenced())", () 
     expect(denying).toHaveBeenCalledOnce();
   });
 
-  it("refuses fenced() on a permissive cache and rejects mixed policies in one namespace", async () => {
-    const kv = fakeKv();
-    const permissive = new KvTtlCache(kv, () => "A", { name: "shared" });
+  it("refuses fenced() on a permissive cache", async () => {
+    const permissive = new KvTtlCache(fakeKv(), () => "A", { name: "shared" });
     await expect(permissive.fenced(async () => true)).rejects.toThrow(/onAuthorityChange/);
-    expect(() => new KvTtlCache(kv, () => "A", { name: "shared", onAuthorityChange: "throw" }))
-      .toThrow(/cannot mix onAuthorityChange/);
   });
 
   it("refuses a fenced handle used after its check settled, without loading", async () => {
@@ -737,7 +734,7 @@ describe("strict authority fencing (onAuthorityChange: throw and fenced())", () 
 
     creds.connect({ token: "t1", expiresAt: Date.now() + 60 * 60 * 1000, scopes: ["read", "admin"] });
     const probe = vi.fn(async () => true);
-    expect(await cache.fenced(() => cache.cached("obj:1", 60_000, probe))).toBe(true);
+    expect(await cache.fenced(access => access.cached("obj:1", 60_000, probe))).toBe(true);
     expect(probe).toHaveBeenCalledOnce();
 
     // Force token past expiry while the cached allow is still within TTL; refresh narrows scopes.
@@ -750,31 +747,15 @@ describe("strict authority fencing (onAuthorityChange: throw and fenced())", () 
       scopes: ["read"],
     });
     const narrowedProbe = vi.fn(async () => false);
-    expect(await cache.fenced(() => cache.cached("obj:1", 60_000, narrowedProbe))).toBe(false);
+    expect(await cache.fenced(access => access.cached("obj:1", 60_000, narrowedProbe))).toBe(false);
     expect(narrowedProbe).toHaveBeenCalledOnce();
 
     // Expire again; refresh now proves the grant dead -> all-cache-hit check throws CredentialsExpiredError.
     const raw2 = kv.get<Scoped>("credentials")!;
     kv.put<Scoped>("credentials", { ...raw2, expiresAt: Date.now() - 1000 });
     nextRefresh = async () => { throw new CredentialsExpiredError("Revoked."); };
-    await expect(cache.fenced(() => cache.cached("obj:1", 60_000, async () => true)))
+    await expect(cache.fenced(access => access.cached("obj:1", 60_000, async () => true)))
       .rejects.toThrow(CredentialsExpiredError);
-  });
-
-  it("rechecks a strict waiter's own authority source when joining another strict instance's flight", async () => {
-    const kv = fakeKv();
-    let waiterAuth: string | undefined = "gen-1";
-    const leader = new KvTtlCache(kv, () => "gen-1", { name: "shared", onAuthorityChange: "throw" });
-    const waiter = new KvTtlCache(kv, () => waiterAuth, { name: "shared", onAuthorityChange: "throw" });
-
-    const gate = Promise.withResolvers<string>();
-    const l = leader.cached("k1", 60_000, () => gate.promise);
-    const w = waiter.cached("k1", 60_000, vi.fn(async () => "unused"));
-    waiterAuth = "gen-2";
-    gate.resolve("from-1");
-
-    expect(await l).toBe("from-1");
-    await expect(w).rejects.toThrow(CacheAuthorityChangedError);
   });
 
   it("starts no further batch once a strict batch's fence moves", async () => {
@@ -800,71 +781,5 @@ describe("strict authority fencing (onAuthorityChange: throw and fenced())", () 
 
     expect(await cache.cachedMany(["a", "b"], 60_000, load, { batchSize: 1 })).toEqual(["v-a", "v-b"]);
     expect(load).toHaveBeenCalledTimes(2);
-  });
-
-  it("rejects fenced() on an A -> B -> A round-trip and invalidates account + facet caches across old-worker refreshes", async () => {
-    type Scoped = { token: string; expiresAt: number; scopes: string[] };
-    const accountKv = fakeKv();
-    const facetKv = fakeKv();
-    let accountCache!: KvTtlCache;
-    const creds = new CredentialCoordinator<Scoped>(accountKv, {
-      expiresAt: c => c.expiresAt,
-      authority: c => scopeAuthority(c.scopes),
-      onAuthorityChange: () => accountCache.invalidateAll(),
-    });
-    accountCache = new KvTtlCache(accountKv,
-      async () => (await creds.snapshot(async cur => cur)).generation,
-      { name: "access", onAuthorityChange: "throw" });
-    // Pre-deploy / rolled-back account cache (separate isolate over the same storage) that
-    // partitions only by raw credentials:connection.
-    const rolledBackIsolateKv = {
-      get: <T>(key: string) => accountKv.get<T>(key),
-      put: <T>(key: string, value: T) => accountKv.put(key, value),
-    };
-    const preDeployAccountCache = new KvTtlCache(rolledBackIsolateKv,
-      () => accountKv.get<string>("credentials:connection"),
-      { name: "access" });
-    // Separate facet DO cache partitioned by snapshot().generation.
-    const separateFacetCache = new KvTtlCache(facetKv,
-      async () => (await creds.snapshot(async cur => cur)).generation,
-      { name: "facet" });
-
-    creds.connect({ token: "t1", expiresAt: Date.now() + 60 * 60 * 1000, scopes: ["read", "write"] });
-    // Warm both pre-deploy account cache and separate facet cache before the scope downgrade.
-    expect(await preDeployAccountCache.cached("legacy-key", 60_000, async () => true)).toBe(true);
-    expect(await separateFacetCache.cached("protected-post", 60_000, async () => "secret")).toBe("secret");
-
-    await expect(accountCache.fenced(async () => {
-      const first = await accountCache.cached("a", 60_000, async () => true);
-      // Force A -> B -> A inside the same connection before fenced() finishes.
-      accountKv.put<Scoped>("credentials", { ...accountKv.get<Scoped>("credentials")!, expiresAt: Date.now() - 1000 });
-      await creds.snapshot(async cur => ({ ...cur, token: "t2", expiresAt: Date.now() - 1000, scopes: ["read"] }));
-      await creds.snapshot(async cur => ({ ...cur, token: "t3", expiresAt: Date.now() + 60 * 60 * 1000, scopes: ["read", "write"] }));
-      return first;
-    })).rejects.toThrow(CacheAuthorityChangedError);
-
-    // Rolled-back pre-deploy account cache misses its pre-downgrade entry thanks to onAuthorityChange.
-    const preDeployReload = vi.fn(async () => false);
-    expect(await preDeployAccountCache.cached("legacy-key", 60_000, preDeployReload)).toBe(false);
-    expect(preDeployReload).toHaveBeenCalledOnce();
-
-    // Separate facet DO cache misses the pre-downgrade entry.
-    const facetReload = vi.fn(async () => "rechecked");
-    expect(await separateFacetCache.cached("protected-post", 60_000, facetReload)).toBe("rechecked");
-    expect(facetReload).toHaveBeenCalledOnce();
-
-    // Now simulate an old worker during rollback performing a scope-narrowing refresh directly
-    // (updating credentials + identity without touching credentials:partition or credentials:connection).
-    expect(await accountCache.cached("sharepoint-item", 60_000, async () => true)).toBe(true);
-    accountKv.put("credentials:identity", "old-worker-narrowed");
-    accountKv.put<Scoped>("credentials", { token: "t4", expiresAt: Date.now() + 60 * 60 * 1000, scopes: ["read"] });
-
-    // On re-upgrade, both account and separate facet caches miss without needing another refresh.
-    const accountReload = vi.fn(async () => false);
-    expect(await accountCache.cached("sharepoint-item", 60_000, accountReload)).toBe(false);
-    expect(accountReload).toHaveBeenCalledOnce();
-    const facetReloadAfterRollback = vi.fn(async () => "narrowed");
-    expect(await separateFacetCache.cached("protected-post", 60_000, facetReloadAfterRollback)).toBe("narrowed");
-    expect(facetReloadAfterRollback).toHaveBeenCalledOnce();
   });
 });

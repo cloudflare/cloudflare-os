@@ -11,7 +11,7 @@ import { CredentialsExpiredError } from "@gadgets/gatekeeper-kit/credentials";
 import { hexEncode } from "@gadgets/gatekeeper-kit/connect-nonce";
 import { readBytesCapped, readTextCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 
-/** A grant returned by the token endpoint. `scopes` is present when the response includes `scope`. */
+/** A grant returned by the token endpoint. GitLab's documented response carries no `scope`. */
 export type GitLabOAuthGrant = {
   accessToken: string;
   refreshToken: string;
@@ -21,8 +21,6 @@ export type GitLabOAuthGrant = {
    * and `expires_in` is only RECOMMENDED (RFC 6749 §5.1). The credentials kit never refreshes those.
    */
   expiresAt?: number;
-  /** Granted scopes when the token response carried a `scope` string. */
-  scopes?: string[];
 };
 
 /** The current user, `GET /user`. `email` is the primary address; `confirmed_at` proves it. */
@@ -803,7 +801,6 @@ type RawTokenResponse = {
   access_token?: string;
   refresh_token?: string;
   expires_in?: number;
-  scope?: string;
   token_type?: string;
   error?: string;
   error_description?: string;
@@ -845,12 +842,10 @@ function grantFromResponse(parsed: unknown, now: number): GitLabOAuthGrant {
   if (!result.access_token || !result.refresh_token) {
     throw new GitLabApiError(400, errorMessageFromBody(parsed, "GitLab OAuth token response was incomplete"), { details: parsed });
   }
-  const trimmedScope = typeof result.scope === "string" ? result.scope.trim() : undefined;
   return {
     accessToken: result.access_token,
     refreshToken: result.refresh_token,
     ...(typeof result.expires_in === "number" ? { expiresAt: now + result.expires_in * 1000 } : {}),
-    ...(trimmedScope !== undefined ? { scopes: trimmedScope ? trimmedScope.split(/\s+/) : [] } : {}),
   };
 }
 

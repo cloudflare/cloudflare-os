@@ -1743,12 +1743,8 @@ export class UserAccount extends DurableObject<Env> {
   }
 
   async beginOAuthFlow(initiationNonce: string): Promise<{ oauthNonce: string; scopes: string[] } | null> {
-    const oauthNonce = advanceToOAuth<ConnectAttempt>(this.ctx.storage.kv, initiationNonce, Date.now(), () => {
-      // Normalize any legacy pre-kit grant before capturing the reconnect generation fence so
-      // post-exchange `isCurrentConnection()` (which stays read-only) finds the canonical key.
-      this.#creds.stored();
-      return { startedUnder: this.#creds.connectionGeneration() };
-    });
+    const oauthNonce = advanceToOAuth<ConnectAttempt>(this.ctx.storage.kv, initiationNonce, Date.now(),
+      () => ({ startedUnder: this.#creds.connectionGeneration() }));
     if (oauthNonce === null) return null;
     const scopes = this.ctx.storage.kv.get<string[]>("requestedScopes") ?? OAUTH_SCOPES;
     return { oauthNonce, scopes };
@@ -1775,13 +1771,8 @@ export class UserAccount extends DurableObject<Env> {
       throw new Error("Took too long to complete authorization. Please try again.");
     }
 
-    // Pre-upgrade attempts lack `startedUnder`; normalize any legacy grant and capture the live
-    // generation before the exchange so a concurrent commitReconnect or disconnect fences it.
-    let startedUnder = attempt.startedUnder;
-    if (startedUnder === undefined) {
-      this.#creds.stored();
-      startedUnder = this.#creds.connectionGeneration();
-    }
+    // An attempt begun before `startedUnder` was recorded is fenced from here on instead.
+    const startedUnder = attempt.startedUnder ?? this.#creds.connectionGeneration();
 
     const grant = await exchangeAuthCode(code, clientId, clientSecret, `${getBaseUrl(this.env)}/oauth`);
 
@@ -1858,10 +1849,8 @@ export class UserAccount extends DurableObject<Env> {
    */
   async getAccessToken(connectionGeneration?: string): Promise<string | null> {
     if (connectionGeneration !== undefined) {
-      // Checked first too, so a caller acting for a replaced connection never refreshes its successor,
-      // and a wiped DO is never resurrected by minting a generation key. `stored()` normalizes a
-      // pre-migration legacy grant without writing on wiped storage.
-      if (this.#creds.stored() === undefined || !this.#creds.isCurrentConnection(connectionGeneration)) return null;
+      // Checked first too, so a caller acting for a replaced connection never refreshes its successor.
+      if (!this.#creds.isCurrentConnection(connectionGeneration)) return null;
       const pause = this.#optionalRefreshPause;
       if (pause?.connectionGeneration === connectionGeneration && Date.now() < pause.until) return null;
     }
@@ -1946,9 +1935,7 @@ export class UserAccount extends DurableObject<Env> {
       await revokeOAuthToken(accessToken, this.env.CLIENT_ID, this.env.CLIENT_SECRET);
     } catch (error) {
       logger.error("failed to revoke GitHub OAuth token", {
-        event: "oauth.token.revoke.failed",
-        ...error instanceof GitHubApiError ? { status: error.httpStatus }
-          : { errorName: error instanceof Error ? error.name : typeof error },
+        event: "oauth.token.revoke.failed", error,
       });
     }
   }

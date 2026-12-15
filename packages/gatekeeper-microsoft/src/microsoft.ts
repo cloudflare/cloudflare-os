@@ -514,10 +514,6 @@ export class UserAccount extends DurableObject<Env> {
   readonly #creds = new CredentialCoordinator<MicrosoftGrant>(this.ctx.storage.kv, {
     expiresAt: grant => grant.expiresAt,
     authority: grant => scopeAuthority(grant.scopes),
-    onAuthorityChange: () => {
-      this.#access.invalidateAll();
-      this.#calendarAcl.invalidateAll();
-    },
     vendorId: VENDOR_ID,
   });
 

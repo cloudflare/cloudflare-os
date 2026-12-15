@@ -202,26 +202,17 @@ export function markConnectAttempted(kv: ConnectNonceKv): void {
 }
 
 /**
- * Whether `oauthNonce` is still the latest claimed connect attempt and no newer attempt has been
- * armed since.
- *
- * `claimOAuth` replaces `NONCE_KEY` with a minimal `stage: "claimed"` marker before the provider
- * token exchange so replays fail immediately while the claimed nonce stays identifiable until a
- * newer `putInitiation()`, `delete(NONCE_KEY)`, or `deleteAll()` replaces or removes it. Checking
- * this synchronously before staging a reconnect prevents a slower older callback from clobbering
- * a newer reconnect's staged grant, and rolled-back readers treat `stage: "claimed"` as inert.
- *
- * Pure read-only: never writes to storage, so a late callback after `deleteAll()` cannot resurrect
- * a wiped Durable Object.
- * @param kv Read-only Durable Object nonce storage.
- * @param oauthNonce OAuth nonce previously claimed via `claimOAuth`.
- * @returns Whether no newer connect attempt has been armed or claimed since `oauthNonce`.
+ * Whether `oauthNonce` is still the latest connect attempt: `claimOAuth` left its `claimed` marker
+ * and no newer `putInitiation()` or wipe has replaced it. Checked before a reconnect stages its
+ * grant, so a slower, older callback cannot displace a newer reconnect's stage. Reads only.
+ * @param kv Durable Object nonce storage.
+ * @param oauthNonce OAuth nonce this callback claimed with `claimOAuth`.
+ * @returns Whether no newer connect attempt has been armed or claimed since.
  */
 export function isCurrentConnectAttempt(
   kv: Pick<ConnectNonceKv, "get">,
   oauthNonce: string,
 ): boolean {
-  if (oauthNonce === "") return false;
   const stored = kv.get<StoredNonce>(NONCE_KEY);
   return stored?.stage === "claimed" && constantTimeEqual(stored.value, oauthNonce);
 }

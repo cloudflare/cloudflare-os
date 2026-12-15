@@ -2319,104 +2319,29 @@ describe("scopeAuthority and authority projection", () => {
   type ScopedCreds = Creds & { scopes: string[] };
 
   it("canonicalizes scope sets independently of order or duplicates without delimiter collisions", () => {
-    expect(scopeAuthority(undefined)).toBe("");
-    expect(scopeAuthority([])).toBe("");
+    expect(scopeAuthority(undefined)).toBe(scopeAuthority([]));
     expect(scopeAuthority(["b", "a", "a"])).toBe(scopeAuthority(["a", "b"]));
     expect(scopeAuthority(["a b"])).not.toBe(scopeAuthority(["a", "b"]));
   });
 
-  it("rotates snapshot().generation on scope change while keeping CONNECTION_KEY stable across worker versions", async () => {
+  it("moves snapshot().generation, and not the connection generation, when a refresh changes the authority", async () => {
     const kv = fakeKv();
-    const onAuthorityChange = vi.fn();
     const coord = new CredentialCoordinator<ScopedCreds>(kv, {
       expiresAt: c => c.expiresAt,
       authority: c => scopeAuthority(c.scopes),
-      onAuthorityChange,
     });
-    coord.connect({ token: "t1", expiresAt: Date.now() + 60 * 60 * 1000, scopes: ["read", "write"] });
-    const lifecycle = coord.connectionGeneration();
-    // Capture both workers' staged reconnect fences BEFORE any scope-changing refresh.
-    const newWorkerStartedUnder = coord.connectionGeneration();
-    const oldWorkerStartedUnder = kv.get<string>("credentials:connection")!;
-    const initialPartition = (await coord.snapshot(async cur => cur)).generation;
-    expect(oldWorkerStartedUnder).toBe(lifecycle);
-    expect(initialPartition).not.toBe(lifecycle);
-    expect(onAuthorityChange).not.toHaveBeenCalled();
+    coord.connect({ token: "t1", expiresAt: Date.now() - 1000, scopes: ["read", "write"] });
+    const connection = coord.connectionGeneration();
 
-    // Same-scope refresh (even reordered) preserves snapshot().generation and does not fire onAuthorityChange.
-    kv.put<ScopedCreds>("credentials", { token: "t1", expiresAt: Date.now() - 1000, scopes: ["read", "write"] });
-    const same = await coord.snapshot(async current => ({
-      ...current,
-      token: "t2",
-      expiresAt: Date.now() - 1000,
-      scopes: ["write", "read"],
-    }));
-    expect(same.generation).toBe(initialPartition);
-    expect(coord.connectionGeneration()).toBe(lifecycle);
-    expect(kv.get("credentials:connection")).toBe(lifecycle);
-    expect(onAuthorityChange).not.toHaveBeenCalled();
+    // A refresh granting the same scopes, in whatever order, stays in its partition.
+    const same = await coord.snapshot(async current => ({ ...current, token: "t2", scopes: ["write", "read"] }));
+    const narrowed = await coord.snapshot(async current => ({ ...current, token: "t3", scopes: ["read"] }));
+    expect(narrowed.generation).not.toBe(same.generation);
 
-    // Scope-changing refresh rotates snapshot().generation and fires onAuthorityChange, while
-    // CONNECTION_KEY stays on `lifecycle` so both old and new workers accept reconnect tickets.
-    const snap = await coord.snapshot(async current => ({
-      ...current,
-      token: "t3",
-      expiresAt: Date.now() + 60 * 60 * 1000,
-      scopes: ["read"],
-    }));
-    expect(snap.generation).not.toBe(initialPartition);
-    expect(coord.connectionGeneration()).toBe(lifecycle);
-    expect(coord.isCurrentConnection(lifecycle)).toBe(true);
-    expect(onAuthorityChange).toHaveBeenCalledTimes(1);
-
-    // Direction 1 (new -> old rollback): a ticket staged on the upgraded worker before the refresh
-    // still commits on an old worker (which compares directly against credentials:connection).
-    const rolledBackCoord = new CredentialCoordinator<ScopedCreds>(kv, { expiresAt: c => c.expiresAt });
-    expect(kv.get<string>("credentials:connection")).toBe(newWorkerStartedUnder);
-    expect(rolledBackCoord.connectionGeneration()).toBe(newWorkerStartedUnder);
-
-    // Direction 2 (old -> new upgrade): a ticket staged by an old worker before the refresh still
-    // commits on the upgraded coordinator after scope-changing refreshes.
-    coord.connect(
-      { token: "reconnected", expiresAt: Date.now() + 60 * 60 * 1000, scopes: ["read", "write"] },
-      { ifGeneration: oldWorkerStartedUnder },
-    );
-    expect(coord.isCurrentConnection(lifecycle)).toBe(false);
-    expect(coord.connectionGeneration()).not.toBe(lifecycle);
-    expect(onAuthorityChange).toHaveBeenCalledTimes(1);
-  });
-
-  it("rotates snapshot().generation on re-upgrade when a rolled-back worker replaced credentials", async () => {
-    const kv = fakeKv();
-    const onAuthorityChange = vi.fn();
-    const coord = new CredentialCoordinator<ScopedCreds>(kv, {
-      expiresAt: c => c.expiresAt,
-      authority: c => scopeAuthority(c.scopes),
-      onAuthorityChange,
-    });
-    coord.connect({ token: "t1", expiresAt: Date.now() + 60 * 60 * 1000, scopes: ["read", "write"] });
-    const lifecycle = coord.connectionGeneration();
-    const p1 = (await coord.snapshot(async cur => cur)).generation;
-
-    // Simulate a rolled-back worker refreshing and narrowing scopes: it updates credentials and
-    // credentials:identity, leaving credentials:connection and credentials:partition untouched.
-    kv.put("credentials:identity", "old-worker-narrowed-id");
-    kv.put<ScopedCreds>("credentials", { token: "t2", expiresAt: Date.now() + 60 * 60 * 1000, scopes: ["read"] });
-
-    const p2 = (await coord.snapshot(async cur => cur)).generation;
-    expect(p2).not.toBe(p1);
-    expect(p2).not.toBe(lifecycle);
-    expect(coord.connectionGeneration()).toBe(lifecycle);
-    expect(onAuthorityChange).toHaveBeenCalledTimes(1);
-
-    // Even if a rolled-back worker narrows and widens back to the same scopes (changing identity
-    // without touching credentials:partition), re-upgrade still detects the unverified write.
-    kv.put("credentials:identity", "old-worker-roundtrip-id");
-    kv.put<ScopedCreds>("credentials", { token: "t3", expiresAt: Date.now() + 60 * 60 * 1000, scopes: ["read"] });
-    const p3 = (await coord.snapshot(async cur => cur)).generation;
-    expect(p3).not.toBe(p2);
-    expect(p3).not.toBe(p1);
-    expect(onAuthorityChange).toHaveBeenCalledTimes(2);
+    // The connection is the one a reconnect started under, so its fence still passes.
+    expect(coord.connectionGeneration()).toBe(connection);
+    coord.connect({ token: "t4", expiresAt: Date.now() - 1000, scopes: ["read"] }, { ifGeneration: connection });
+    expect((await coord.snapshot(async current => current)).generation).not.toBe(narrowed.generation);
   });
 
   it("propagates authority through CredentialSource and refuses to replay across narrowed scopes", async () => {
@@ -2451,18 +2376,14 @@ describe("scopeAuthority and authority projection", () => {
 
   it("isCurrentConnection and connect({ ifGeneration }) never write into a wiped DO", async () => {
     const kv = fakeKv();
-    const coord = new CredentialCoordinator<Creds>(kv, {
-      expiresAt: c => c.expiresAt,
-      upgrade: () => undefined,
-    });
-    coord.connect({ token: "t1", expiresAt: Date.now() + 60 * 60 * 1000 });
+    const coord = coordinator(kv, () => undefined);
+    coord.connect(live);
     const gen = coord.connectionGeneration();
 
     expect(coord.isCurrentConnection(gen)).toBe(true);
-    expect(coord.isCurrentConnection("")).toBe(false);
 
     // Connected-but-expired grant is still the same connection lifecycle (reconnects must proceed).
-    await coord.adjudicateRejection(coord.identity(), { notify: async () => {} });
+    await coord.adjudicateRejection(coord.identity(), notifyless);
     expect(coord.isCurrentConnection(gen)).toBe(true);
 
     // Simulate ctx.storage.deleteAll() wiping the DO.
@@ -2474,36 +2395,5 @@ describe("scopeAuthority and authority projection", () => {
     expect(() => coord.connect({ token: "late", expiresAt: Date.now() + 1000 }, { ifGeneration: gen }))
       .toThrow(ConnectionSupersededError);
     expect(kv.keys()).toEqual([]);
-  });
-
-  it("never repeats a cache partition on an A -> B -> A scope round-trip", async () => {
-    const kv = fakeKv();
-    const coord = new CredentialCoordinator<ScopedCreds>(kv, {
-      expiresAt: c => c.expiresAt,
-      authority: c => scopeAuthority(c.scopes),
-    });
-
-    coord.connect({ token: "t1", expiresAt: Date.now() + 60 * 60 * 1000, scopes: ["read", "write"] });
-    const a0 = (await coord.snapshot(async cur => cur)).generation;
-
-    // Same-scope refresh keeps the exact same generation.
-    kv.put<ScopedCreds>("credentials", { token: "t1", expiresAt: Date.now() - 1000, scopes: ["read", "write"] });
-    const same = await coord.snapshot(async cur => ({
-      ...cur, token: "t2", expiresAt: Date.now() - 1000, scopes: ["write", "read"],
-    }));
-    expect(same.generation).toBe(a0);
-
-    // Narrow A -> B rotates the generation.
-    const narrowed = await coord.snapshot(async cur => ({
-      ...cur, token: "t3", expiresAt: Date.now() - 1000, scopes: ["read"],
-    }));
-    expect(narrowed.generation).not.toBe(a0);
-
-    // Widen B -> A rotates again so A_2 never equals A_0.
-    const restored = await coord.snapshot(async cur => ({
-      ...cur, token: "t4", expiresAt: Date.now() + 60 * 60 * 1000, scopes: ["read", "write"],
-    }));
-    expect(restored.generation).not.toBe(narrowed.generation);
-    expect(restored.generation).not.toBe(a0);
   });
 });

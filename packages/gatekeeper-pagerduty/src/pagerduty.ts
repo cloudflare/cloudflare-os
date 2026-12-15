@@ -39,7 +39,6 @@ import {
   CredentialsExpiredError,
   isConnectionSuperseded,
   isCredentialsExpired,
-  scopeAuthority,
   type CredentialsWithIdentity,
   type RejectionVerdict,
 } from "@gadgets/gatekeeper-kit/credentials";
@@ -309,8 +308,6 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
 export class UserAccount extends DurableObject<Env> {
   readonly #creds = new CredentialCoordinator<Grant>(this.ctx.storage.kv, {
     expiresAt: grant => grant.expiresAt,
-    authority: grant => scopeAuthority(grant.scopes),
-    onAuthorityChange: () => this.#access.invalidateAll(),
     vendorId: VENDOR_ID,
   });
 
@@ -336,9 +333,9 @@ export class UserAccount extends DurableObject<Env> {
     vendorId: VENDOR_ID,
   });
 
-  // This account's answers about its own access to subresources, partitioned by the connection and
-  // its granted scopes, read through live credentials on every use so a disconnected account, a
-  // dead grant, or a scope-narrowing refresh cannot serve a cached allow.
+  // This account's answers about its own access to subresources, partitioned by the connection
+  // that learned them and read through its live credentials on every use, so a disconnected
+  // account or a dead grant serves no cached answer but throws.
   readonly #access = new KvTtlCache(this.ctx.storage.kv,
     async () => (await this.getCredentials()).generation,
     { name: "access", onAuthorityChange: "throw" });
@@ -488,11 +485,7 @@ export class UserAccount extends DurableObject<Env> {
       throw error;
     }
     const { creds: { accessToken, expiresAt }, identity, generation } = snapshot;
-    return {
-      creds: { accessToken, ...(expiresAt !== undefined ? { expiresAt } : {}) },
-      identity,
-      generation,
-    };
+    return { creds: { accessToken, ...(expiresAt !== undefined ? { expiresAt } : {}) }, identity, generation };
   }
 
   /** Adjudicates PagerDuty's refusal of the credential with `identity`. */

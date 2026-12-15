@@ -41,9 +41,6 @@ type CacheEntry<T> = {
 // otherwise let an older load overwrite a newer entry after the post-load fence read.
 const loads = perStorage(() => new SingleFlight());
 
-// Strict and permissive instances cannot share one storage namespace: their fence semantics differ.
-const policies = perStorage(() => new Map<string, boolean>());
-
 const CACHE_PREFIX = "cache:";
 
 // The sigil keeps a named cache's keys out of the unnamed layout, whatever the name.
@@ -131,12 +128,6 @@ export class KvTtlCache {
       throw new Error(`Cache name "${name}" must match ${CACHE_NAME.source}.`);
     }
     this.#prefix = name === undefined ? CACHE_PREFIX : `${NAMED_PREFIX}${name}:`;
-    const seen = policies(kv);
-    const existing = seen.get(this.#prefix);
-    if (existing !== undefined && existing !== this.#throwOnAuthorityChange) {
-      throw new Error(`Cache "${this.#prefix}" cannot mix onAuthorityChange policies on the same storage.`);
-    }
-    seen.set(this.#prefix, this.#throwOnAuthorityChange);
   }
 
   /**
@@ -145,9 +136,8 @@ export class KvTtlCache {
    * refresh — and avoids the provider request the entry exists to cache. A source that cannot vouch
    * for the fetched credentials answers `undefined` and the cache bypasses (or throws under
    * `onAuthorityChange: "throw"`) rather than serving an entry the current principal may no longer
-   * own; a disconnected account propagates its own error
-   * instead. For an authority composed of more dimensions, use the constructor; per-kind scoping
-   * belongs in key segments.
+   * own; a disconnected account propagates its own error instead. For an authority composed of
+   * more dimensions, use the constructor; per-kind scoping belongs in key segments.
    * @param kv Durable Object cache storage.
    * @param source Live authority to partition entries by.
    * @param options `name` gives this cache its own keys and generation, or `legacyUnnamed` for a
@@ -243,10 +233,9 @@ export class KvTtlCache {
    * Each batch is stored as it returns, so a batch that fails keeps what the batches before it
    * loaded; the batches after it are not loaded, and fail with its error, as does any other caller
    * that joined one of their keys (including a fence failure under `onAuthorityChange: "throw"`).
-   * Each entry is stored, expired, coalesced and fenced as
-   * {@link cached} does it, and the two share in-flight loads: a key another caller is already
-   * loading is joined rather than reloaded, and a key this call loads is joined by later callers
-   * of either method.
+   * Each entry is stored, expired, coalesced and fenced as {@link cached} does it, and the two
+   * share in-flight loads: a key another caller is already loading is joined rather than reloaded,
+   * and a key this call loads is joined by later callers of either method.
    * @param keys Cache keys within the authority partition.
    * @param ttlMs Maximum entry age in milliseconds, or a function giving it for the value an entry
    * holds, as {@link cached} takes it.
@@ -270,7 +259,7 @@ export class KvTtlCache {
    * {@link cachedMany}, or under `pinned` a {@link FencedCache} lookup: strict, and reading and
    * storing only under the partition its {@link fenced} check captured rather than the live one.
    * Its hits need no authority read; `fenced` verifies the partition once `fn` settles, and a load
-   * or joined flight verifies it here.
+   * verifies it before storing.
    */
   async #cachedMany<T>(
     keys: readonly string[], ttlMs: number | ((value: T) => number),
@@ -319,30 +308,17 @@ export class KvTtlCache {
     // so fresh and joined keys never take a place in one.
     const missing: string[] = [];
     const batches: PromiseWithResolvers<T[]>[] = [];
-    let joined = false;
     for (const [key, loadKey] of loadKeys) {
-      let owned = false;
       results.set(key, flights.run(loadKey, () => {
-        owned = true;
         const index = missing.push(key) - 1;
         const batch = batches[Math.floor(index / batchSize)] ??= Promise.withResolvers<T[]>();
         return batch.promise.then(values => values[index % batchSize]);
       }));
-      if (!owned) joined = true;
     }
     if (missing.length > 0) {
       void this.#loadBatches(missing, batches, batchSize, generation, authority, ttlMs, load);
     }
-    const resolved = await Promise.all(keys.map(key => results.get(key)!));
-    // A strict waiter that joined another instance's flight must also verify its own authority
-    // source before returning, in case that source stopped vouching while the leader's still did.
-    if (this.#throwOnAuthorityChange && joined) {
-      const current = await this.#authority();
-      if (current !== authority || this.#generation() !== generation) {
-        throw new CacheAuthorityChangedError("Cache authority changed while loading.");
-      }
-    }
-    return resolved;
+    return Promise.all(keys.map(key => results.get(key)!));
   }
 
   /**
@@ -398,9 +374,7 @@ export class KvTtlCache {
         this.#kv.put<CacheEntry<T>>(`${this.#prefix}entry:${key}`,
           { value: values[index], fetchedAt, generation, authority });
       });
-      return values;
-    }
-    if (this.#throwOnAuthorityChange) {
+    } else if (this.#throwOnAuthorityChange) {
       throw new CacheAuthorityChangedError("Cache authority changed while loading.");
     }
     return values;

@@ -611,7 +611,7 @@ describe("UserAccount with an expiring grant", () => {
     expect(isCredentialsExpired(await rejection(account.getAccessToken()))).toBe(true);
   });
 
-  it("logs a refused revocation by its status alone, never GitHub's answer", async () => {
+  it("logs a refused revocation without GitHub's answer", async () => {
     const github = new FakeGitHub();
     const { account } = await connect(github, tokens(1));
     github.respondRevoke = () => json({ message: "SECRET_REVOCATION_BODY" }, 422);
@@ -621,7 +621,7 @@ describe("UserAccount with an expiring grant", () => {
 
       expect(github.revoked).toEqual(["gho_1"]);
       expect(logged).toHaveBeenCalledWith(
-        expect.objectContaining({ event: "oauth.token.revoke.failed", status: 422 }));
+        expect.objectContaining({ event: "oauth.token.revoke.failed" }));
       expect(JSON.stringify(logged.mock.calls)).not.toContain("SECRET_REVOCATION_BODY");
     } finally {
       logged.mockRestore();

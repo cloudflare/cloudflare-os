@@ -38,7 +38,6 @@ import {
   CredentialsExpiredError,
   isConnectionSuperseded,
   isCredentialsExpired,
-  scopeAuthority,
   type RejectionVerdict,
 } from "@gadgets/gatekeeper-kit/credentials";
 import { notifyCredentialsExpiredOnce } from "@gadgets/gatekeeper-kit/credential-expiry";
@@ -276,7 +275,7 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
   }
 }
 
-/** The live grant: the token pair and its granted scopes (from the token response, or the requested scopes when omitted). */
+/** The live grant: the token pair and the scopes it was requested with (the token response carries none). */
 type GitLabGrant = GitLabOAuthGrant & { scopes: string[] };
 
 /** A reconnect's grant, staged until the Workshop confirms it, and the connection it replaces. */
@@ -304,8 +303,6 @@ const REPLACED_TOKEN_IDENTITY = "replaced-token";
 export class UserAccount extends DurableObject<Env> implements AccountCredentials {
   readonly #creds = new CredentialCoordinator<GitLabGrant>(this.ctx.storage.kv, {
     expiresAt: grant => grant.expiresAt,
-    authority: grant => scopeAuthority(grant.scopes),
-    onAuthorityChange: () => this.#access.invalidateAll(),
     // The layout before the kit, which the deployed internal stub wrote too, minus `scopes`.
     legacyKeys: ["accessToken", "accessTokenExpiresAt", "refreshToken", "scopes"],
     upgrade: kv => {
@@ -339,7 +336,7 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
       try {
         const refreshed = await refreshAccessToken(gitlabInstance(this.env),
           { refreshToken: grant.refreshToken, ...oauthApp(this.env) });
-        return { ...refreshed, scopes: refreshed.scopes ?? grant.scopes };
+        return { ...refreshed, scopes: grant.scopes };
       } catch (error) {
         if (isCredentialsExpired(error)) throw error;
         throw new Error("Could not refresh GitLab credentials; please try again shortly.", { cause: error });
@@ -385,16 +382,11 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
   async beginOAuthFlow(initiationNonce: string, redirectUri: string):
       Promise<{ oauthNonce: string; scopes: string[]; codeChallenge: string } | null> {
     const pkce = await createPkce();
-    const oauthNonce = advanceToOAuth<ConnectAttempt>(this.ctx.storage.kv, initiationNonce, Date.now(), () => {
-      // Normalize any legacy pre-kit grant before capturing the reconnect generation fence so
-      // post-exchange `isCurrentConnection()` (which stays read-only) finds the canonical key.
-      this.#creds.stored();
-      return {
-        codeVerifier: pkce.codeVerifier,
-        redirectUri,
-        startedUnder: this.#creds.connectionGeneration(),
-      };
-    });
+    const oauthNonce = advanceToOAuth<ConnectAttempt>(this.ctx.storage.kv, initiationNonce, Date.now(), () => ({
+      codeVerifier: pkce.codeVerifier,
+      redirectUri,
+      startedUnder: this.#creds.connectionGeneration(),
+    }));
     if (oauthNonce === null) return null;
     const scopes = this.ctx.storage.kv.get<string[]>("requestedScopes") ?? OAUTH_SCOPES;
     return { oauthNonce, scopes, codeChallenge: pkce.codeChallenge };
@@ -418,17 +410,16 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
     if (!callback) {
       throw new Error("Took too long to complete authorization. Please try again.");
     }
-    // Migrate any pre-kit legacy grant for callbacks started before upgrade (where beginOAuthFlow
-    // captured startedUnder without normalizing legacy keys), keeping the post-exchange check read-only.
-    if (!attempt.firstConnect) this.#creds.stored();
 
     const scopes = kv.get<string[]>("requestedScopes") ?? OAUTH_SCOPES;
-    const exchanged = await exchangeAuthCode(gitlabInstance(this.env), {
-      code, ...oauthApp(this.env), codeVerifier: attempt.codeVerifier,
-      // The exchange must repeat the authorize request's redirect_uri exactly (RFC 6749 §4.1.3).
-      redirectUri: attempt.redirectUri,
-    });
-    const grant: GitLabGrant = { ...exchanged, scopes: exchanged.scopes ?? scopes };
+    const grant: GitLabGrant = {
+      ...await exchangeAuthCode(gitlabInstance(this.env), {
+        code, ...oauthApp(this.env), codeVerifier: attempt.codeVerifier,
+        // The exchange must repeat the authorize request's redirect_uri exactly (RFC 6749 §4.1.3).
+        redirectUri: attempt.redirectUri,
+      }),
+      scopes,
+    };
 
     // A disconnect may have landed during the exchange: a finished one wiped the account and its
     // callback, one still running has moved the connection generation `connect` fences on. The
@@ -559,9 +550,8 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
    * running job's for up to PROJECT_ACCESS_DENIED_TTL_MS like a denial, while this connection
    * lasts; an item's ID reuses its project's and feature's answers.
    * Throws for an ID it can't check, or when access can't be determined, which is never reused,
-   * including when the connection or granted scopes moved after the check established its starting
-   * snapshot: its answers may then be two grants' combined. GitLab's own error text is kept out of
-   * what it throws, which the Workshop logs
+   * including when the connection moved during the check: its answers may then be two GitLab
+   * users' combined. GitLab's own error text is kept out of what it throws, which the Workshop logs
    * and shows the collaborator: a GitLab failure reads as its status alone.
    */
   async checkSubresourceAccess(subresources: string[]): Promise<boolean[]> {
@@ -672,9 +662,7 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
         });
       } catch (error) {
         logger.error("failed to revoke GitLab OAuth token", {
-          event: "oauth.token.revoke.failed",
-          ...error instanceof GitLabApiError ? { status: error.status }
-            : { errorName: error instanceof Error ? error.name : typeof error },
+          event: "oauth.token.revoke.failed", error,
         });
       }
     }

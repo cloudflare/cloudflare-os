@@ -142,22 +142,9 @@ const MIGRATED_KEY = `${CREDENTIALS_KEY}:migrated`;
 const CONNECTION_KEY = `${CREDENTIALS_KEY}:connection`;
 // One identity: the fence of the grant the provider confirmed dead, or absent for no death.
 const EXPIRED_IDENTITY_KEY = `${CREDENTIALS_KEY}:expired`;
-// Written when `authority` is configured, binding the cache/authority partition served by
-// `snapshot().generation` to the current connection, credential identity, and projected authority.
-// Same-scope refreshes keep `partition` while advancing `identity`; scope changes or unverified
-// writes (such as a rolled-back worker refreshing credentials) rotate `partition` without touching
-// `CONNECTION_KEY`, so reconnect tickets stay valid across worker versions.
-const PARTITION_KEY = `${CREDENTIALS_KEY}:partition`;
-
-type StoredPartition = {
-  partition: string;
-  connection: string;
-  identity: string;
-  authority: string;
-};
 
 const OWNED_KEYS: readonly string[] =
-  [CREDENTIALS_KEY, IDENTITY_KEY, MIGRATED_KEY, CONNECTION_KEY, EXPIRED_IDENTITY_KEY, PARTITION_KEY];
+  [CREDENTIALS_KEY, IDENTITY_KEY, MIGRATED_KEY, CONNECTION_KEY, EXPIRED_IDENTITY_KEY];
 
 const EXPIRED_MESSAGE = "This account's credentials have expired.";
 
@@ -182,11 +169,10 @@ export type RefreshCredentials<Creds> = (current: Creds) => Promise<Creds>;
 /**
  * Canonical authority string for a grant's scopes: deduplicated and sorted by code unit, then
  * JSON-encoded so equivalent scope lists share one cache partition and distinct sets never collide.
- * @param scopes Granted scopes, or `undefined` when unscoped.
+ * @param scopes Granted scopes, or `undefined` when unscoped, which reads as no scopes.
  * @returns Canonical scope authority string.
  */
 export function scopeAuthority(scopes?: readonly string[]): string {
-  if (scopes === undefined || scopes.length === 0) return "";
   return JSON.stringify([...new Set(scopes)].toSorted());
 }
 
@@ -199,24 +185,15 @@ export type CredentialCoordinatorOptions<Creds> = {
    */
   expiresAt?(credentials: Creds): number | undefined;
   /**
-   * Projects the permission boundary carried by `credentials` (for example canonical OAuth scopes
-   * via {@link scopeAuthority}). When a token refresh changes the projected authority — or an
-   * unverified credential write (such as a rolled-back worker's refresh) is observed — the
-   * coordinator rotates {@link CredentialCoordinator.snapshot}'s `generation` to a fresh partition
-   * without touching {@link CredentialCoordinator.connectionGeneration}, so caches miss
-   * immediately (including across an A → B → A round-trip) while in-flight reconnect tickets stay
-   * valid across worker versions. Same-authority refreshes leave both unchanged.
+   * Projects the permission boundary `credentials` carry, such as their scopes through
+   * {@link scopeAuthority}. {@link CredentialCoordinator.snapshot} appends it to the `generation`
+   * it serves, so a refresh that changes it repartitions every cache keyed on that read and
+   * refuses a replay across it, while {@link CredentialCoordinator.connectionGeneration} stays
+   * put. It is stored with every cache entry, so keep it short.
    * @param credentials Stored credentials.
-   * @returns Opaque authority projection for `credentials`.
+   * @returns Opaque, non-secret projection, equal for equal permissions.
    */
   authority?(credentials: Creds): string;
-  /**
-   * Synchronous hook invoked when the projected `authority` rotates to a new cache partition
-   * within the same connection (never on `connect()` or `clear()`, which already rotate
-   * `CONNECTION_KEY`). Account DOs with local `KvTtlCache`s can call `invalidateAll()` here so
-   * even a rolled-back pre-deploy worker cannot hit pre-upgrade cached entries.
-   */
-  onAuthorityChange?(): void;
   /** How far ahead of `expiresAt` to refresh. Non-negative and finite; 0 refreshes at expiry. */
   refreshSkewMs?: number;
   /** Keys owned by the pre-kit credential layout. */
@@ -302,7 +279,7 @@ export class CredentialCoordinator<Creds> {
     // the grant is already readable under its new key before the old one goes away. Publishes
     // rather than commits: moving a grant between layouts replaces nothing, so a death this
     // account already announced must stay latched.
-    this.#publish(upgraded, { resetPartition: true });
+    this.#publish(upgraded);
     this.#reap();
     return upgraded;
   }
@@ -341,22 +318,14 @@ export class CredentialCoordinator<Creds> {
   connect(credentials: Creds, options: { ifGeneration?: string } = {}): void {
     const { ifGeneration } = options;
     // Read and compare with no await between them and the write, so nothing can land inside.
-    // Read CONNECTION_KEY directly rather than via connectionGeneration(): if revoke() ran
-    // deleteAll(), a mismatch must throw without writing a new generation key into the wiped DO.
-    if (ifGeneration !== undefined && this.#kv.get<string>(CONNECTION_KEY) !== ifGeneration) {
+    if (ifGeneration !== undefined && !this.isCurrentConnection(ifGeneration)) {
       throw new ConnectionSupersededError();
     }
-    const connection = generateNonce();
-    this.#kv.put(CONNECTION_KEY, connection);
-    this.#commit(credentials, { resetPartition: true, connection });
+    this.#kv.put(CONNECTION_KEY, generateNonce());
+    this.#commit(credentials);
   }
 
-  /**
-   * @returns The stable lifecycle identity of the current connection (`CONNECTION_KEY`), minting
-   * one if absent. Rotates only on `connect()` and `clear()`, never on token refresh, so
-   * reconnect tickets and identity reads stay valid across scope-changing refreshes and worker
-   * rollbacks.
-   */
+  /** @returns The stable identity of the current connection. */
   connectionGeneration(): string {
     const current = this.#kv.get<string>(CONNECTION_KEY);
     if (current !== undefined) return current;
@@ -366,84 +335,16 @@ export class CredentialCoordinator<Creds> {
   }
 
   /**
-   * Whether this account is still on the same connected lifecycle as `generation` — neither
-   * disconnected (`clear()` / `deleteAll()`) nor reconnected (`connect()`). Pure read-only: never
-   * writes migration or generation keys, so a late async callback after `deleteAll()` cannot
-   * resurrect storage in a deleted Durable Object.
-   *
-   * Returns `true` for a connected account whose grant is marked expired awaiting reconnect, or
-   * whose grant refreshed with changed scopes, since the connection lifecycle has not changed until
-   * `connect()` or `clear()` runs.
-   * @param generation Connection generation captured while connected.
-   * @returns Whether credentials are still stored under `generation`.
+   * Whether `generation` is still the connection generation: the account was neither disconnected
+   * (`clear()` / `deleteAll()`) nor reconnected (`connect()`) since it was read. Unlike a compare
+   * against `connectionGeneration()`, this never mints one, so a callback landing after
+   * `deleteAll()` writes nothing into the wiped Durable Object. A token refresh and a grant marked
+   * expired awaiting reconnect leave it `true`.
+   * @param generation Connection generation read earlier.
+   * @returns Whether the connection generation is still `generation`.
    */
   isCurrentConnection(generation: string): boolean {
-    if (generation === "") return false;
-    return this.#kv.get<Creds>(CREDENTIALS_KEY) !== undefined
-      && this.#kv.get<string>(CONNECTION_KEY) === generation;
-  }
-
-  /**
-   * Returns the verified cache/authority partition for `creds` and `identity`. Without `authority`,
-   * this is `connectionGeneration()`. With `authority`, verifies that `PARTITION_KEY` was written
-   * for the current `(connection, identity, authority)` triple; if an older worker replaced the
-   * grant without updating `PARTITION_KEY`, rotates to a fresh partition and invokes
-   * `onAuthorityChange` before returning.
-   */
-  #partition(creds: Creds, identity: string): string {
-    const connection = this.connectionGeneration();
-    if (this.#options.authority === undefined) return connection;
-    const authority = this.#options.authority(creds);
-    const stored = this.#kv.get<StoredPartition>(PARTITION_KEY);
-    if (stored !== undefined
-      && stored.connection === connection
-      && stored.identity === identity
-      && stored.authority === authority) {
-      return stored.partition;
-    }
-    const partition = generateNonce();
-    this.#kv.put<StoredPartition>(PARTITION_KEY, { partition, connection, identity, authority });
-    this.#options.onAuthorityChange?.();
-    return partition;
-  }
-
-  /**
-   * Updates `PARTITION_KEY` atomically alongside a credential write. A verified same-scope refresh
-   * keeps the existing `partition` while advancing its `identity`; a scope change or unverified
-   * prior write rotates `partition` and invokes `onAuthorityChange`.
-   */
-  #syncPartition(
-    credentials: Creds,
-    nextIdentity: string,
-    prevIdentity: string,
-    options: { resetPartition?: boolean; connection?: string },
-  ): void {
-    if (this.#options.authority === undefined) {
-      if (options.resetPartition) this.#kv.delete(PARTITION_KEY);
-      return;
-    }
-    const connection = options.connection ?? this.connectionGeneration();
-    const authority = this.#options.authority(credentials);
-    if (options.resetPartition) {
-      this.#kv.put<StoredPartition>(PARTITION_KEY, {
-        partition: generateNonce(), connection, identity: nextIdentity, authority,
-      });
-      return;
-    }
-    const stored = this.#kv.get<StoredPartition>(PARTITION_KEY);
-    if (stored !== undefined
-      && stored.connection === connection
-      && stored.identity === prevIdentity
-      && stored.authority === authority) {
-      this.#kv.put<StoredPartition>(PARTITION_KEY, {
-        partition: stored.partition, connection, identity: nextIdentity, authority,
-      });
-      return;
-    }
-    this.#kv.put<StoredPartition>(PARTITION_KEY, {
-      partition: generateNonce(), connection, identity: nextIdentity, authority,
-    });
-    this.#options.onAuthorityChange?.();
+    return this.#kv.get<string>(CONNECTION_KEY) === generation;
   }
 
   /**
@@ -451,18 +352,9 @@ export class CredentialCoordinator<Creds> {
    * toward `"superseded"` (one doomed retry), never leave a stale identity fronting fresh
    * credentials, where the identity match gating `"expired"` would falsely retire a live grant.
    * @param credentials Credentials to store.
-   * @param options Partition handling for fresh connects / migrations vs refreshes.
    */
-  #publish(
-    credentials: Creds,
-    options: { resetPartition?: boolean; connection?: string } = {},
-  ): void {
-    const prevIdentity = this.#options.authority !== undefined && !options.resetPartition
-      ? this.identity()
-      : "";
-    const nextIdentity = generateNonce();
-    this.#kv.put(IDENTITY_KEY, nextIdentity);
-    this.#syncPartition(credentials, nextIdentity, prevIdentity, options);
+  #publish(credentials: Creds): void {
+    this.#supersede();
     this.#kv.put(CREDENTIALS_KEY, credentials);
   }
 
@@ -471,23 +363,18 @@ export class CredentialCoordinator<Creds> {
    * notifies again and a notification still in flight for the credentials this replaces cannot
    * latch these.
    * @param credentials Credentials to store.
-   * @param options Partition handling forwarded to `#publish`.
    */
-  #commit(
-    credentials: Creds,
-    options: { resetPartition?: boolean; connection?: string } = {},
-  ): void {
+  #commit(credentials: Creds): void {
     // Latch first: both puts land in one implicit transaction, and a split fails toward a
     // duplicate notice this way round rather than toward silence.
     clearCredentialExpiryLatch(this.#kv);
-    this.#publish(credentials, options);
+    this.#publish(credentials);
   }
 
   /** Clears credentials and prevents legacy migration from restoring them. */
   clear(): void {
     this.#kv.put(MIGRATED_KEY, true);
     this.#kv.put(CONNECTION_KEY, generateNonce());
-    this.#kv.delete(PARTITION_KEY);
     this.#supersede();
     // Before the record goes, so a failed reap leaves the canonical grant rather than only the
     // legacy one a rolled-back reader would still accept. Retries the migration's reap.
@@ -647,13 +534,10 @@ export class CredentialCoordinator<Creds> {
 
   /**
    * Reads the credential triple the account RPC surface serves: current credentials, their
-   * identity fence, and their authority partition as `generation` — `connectionGeneration()`
-   * without `authority`; with it, a partition that also rotates when a refresh changes the
-   * projected authority, so it differs from `connectionGeneration()` even right after `connect()`.
-   * Fence a reconnect (`connect({ ifGeneration })`, `isCurrentConnection()`) on
-   * `connectionGeneration()`, never on this. The three reads are synchronous after the
-   * refresh settles — no await between them — so a `connect()` landing at the await boundary
-   * cannot tear the triple apart. That atomicity is why the helper lives on the coordinator; a
+   * identity fence, and their authority partition as `generation` (see {@link CredentialRead}):
+   * the connection generation, with the `authority` projection appended when one is configured.
+   * The three reads are synchronous after the refresh settles — no await between them — so a
+   * `connect()` landing at the await boundary cannot tear the triple apart. That atomicity is why the helper lives on the coordinator; a
    * hand-written `getCredentials` owns it itself. The triple carries the stored grant: a surface
    * whose public credentials differ projects `creds` before returning, so refresh material never
    * crosses the RPC boundary.
@@ -684,11 +568,12 @@ export class CredentialCoordinator<Creds> {
       }
     }
     const creds = this.#connected();
-    const identity = this.identity();
+    const connection = this.connectionGeneration();
+    const authority = this.#options.authority?.(creds);
     return {
       creds,
-      identity,
-      generation: this.#partition(creds, identity),
+      identity: this.identity(),
+      generation: authority === undefined ? connection : `${connection}:${authority}`,
     };
   }
 
@@ -808,10 +693,10 @@ export type CredentialRead = {
   identity: string;
   /**
    * The read's authority partition, as `CredentialCoordinator.snapshot` serves it: the
-   * connection generation when the coordinator has no `authority`; with one, a partition that
-   * also rotates on a refresh changing the projected authority, and so is not the connection
-   * generation even right after `connect()`. A reconnect fence (`connect({ ifGeneration })`,
-   * `isCurrentConnection()`) takes `CredentialCoordinator.connectionGeneration()` instead.
+   * connection generation, with the coordinator's `authority` projection appended when it has
+   * one, so it also moves on a refresh that changes that projection. Opaque and equality-only. A
+   * reconnect fence (`connect({ ifGeneration })`, `isCurrentConnection()`) takes
+   * `CredentialCoordinator.connectionGeneration()` instead.
    */
   generation: string;
 };
@@ -940,8 +825,7 @@ export class CredentialSource<Creds> {
    * this source vouches for the fetched credentials. The account is read on every call, so
    * reconnects and scope-changing refreshes are visible before a cache hit; a dead, pending, or
    * fenced-out identity returns `undefined` and therefore bypasses caching (or throws under strict
-   * cache authority checks). Not a reconnect fence: that is the account's
-   * `CredentialCoordinator.connectionGeneration()`.
+   * cache authority checks).
    * @returns The current authority partition, or `undefined` when this source cannot vouch for one.
    */
   async cacheAuthority(): Promise<string | undefined> {

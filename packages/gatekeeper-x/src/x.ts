@@ -37,7 +37,6 @@ import {
   CredentialsExpiredError,
   isConnectionSuperseded,
   isCredentialsExpired,
-  scopeAuthority,
   type CredentialsWithIdentity,
   type RejectionVerdict,
 } from "@gadgets/gatekeeper-kit/credentials";
@@ -313,7 +312,6 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
 export class UserAccount extends DurableObject<Env> {
   readonly #creds = new CredentialCoordinator<XGrant>(this.ctx.storage.kv, {
     expiresAt: grant => grant.expiresAt,
-    authority: grant => scopeAuthority(grant.scopes),
     // No `discardMint`: X does not document whether revoking one refresh token revokes the rest of
     // the authorization, so a mint a reconnect overtook is dropped unrevoked rather than risking
     // the connection that won.

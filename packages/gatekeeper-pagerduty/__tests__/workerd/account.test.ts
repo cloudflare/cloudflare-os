@@ -184,14 +184,8 @@ describe("connecting", () => {
     const userObjectId = await seedAccount(pd, ALICE);
     await hooks().installCallback(userObjectId, generateNonce());
 
-    // Start Reconnect A and run Reconnect B to staging while A's /oauth/token exchange is in flight.
+    // Reconnect B runs to staging while Reconnect A, its code exchanged, is reading its user.
     const { url: urlA } = unwrap(await hooks().user(userObjectId, "reconnect")) as { url: string };
-    const flowA = await runInDurableObject(accountStub(userObjectId),
-      instance => instance.beginOAuthFlow(urlA.split("/").at(-1)!, getRedirectUri(env as Env)));
-    if (!flowA) throw new Error("Reconnect A did not start");
-    const codeA = `code-a-${crypto.randomUUID()}`;
-    pd.codes.set(codeA, { userId: ALICE.id, codeChallenge: flowA.codeChallenge });
-
     let stageBTicket: string | undefined;
     let enteredB = false;
     pd.on("GET", /^\/users\/me$/, async () => {
@@ -206,11 +200,7 @@ describe("connecting", () => {
       return undefined;
     });
 
-    const outcomeA = await runInDurableObject(accountStub(userObjectId), instance =>
-      instance.acceptAuthCode(codeA, flowA.oauthNonce).then(
-        res => ({ ok: res }),
-        (error: Error) => ({ error: error.message }),
-      ));
+    const outcomeA = await authorize(pd, userObjectId, ALICE, urlA.split("/").at(-1)!);
     expect(outcomeA).toEqual({ error: expect.stringMatching(/reconnected again/i) });
     expect(stageBTicket).toBeTruthy();
 
