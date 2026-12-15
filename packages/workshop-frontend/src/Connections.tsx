@@ -709,6 +709,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
         open={modalState.kind !== 'closed'}
         onClose={closeModal}
         getOverseer={() => overseer}
+        overseer={overseer}
         spawnerEnvCandidates={spawnerEnvCandidates}
         editMode={modalState.kind === 'edit' ? modalState.mode : undefined}
         ownsWorkspace={ownsWorkspace}

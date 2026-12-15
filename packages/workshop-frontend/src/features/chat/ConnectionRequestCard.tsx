@@ -1,16 +1,20 @@
+import { Warning } from '@phosphor-icons/react'
 import { SparkleIcon } from '@phosphor-icons/react'
 import { AI_MODEL_CONNECTION_ID, type AiChatMessage } from '@gadgets/workshop-shared/api'
 import { GatekeeperIcon } from '../../components/GatekeeperIcon'
+import type { ConnectNotice } from '../sharing/connectAccessWarning'
 
 /**
  * The agent asking for something it does not have: a service's resource to connect, an agent
  * spawner, or one of the user's own models, which is added rather than connected. It stays a card
  * once answered, saying how.
  */
-export const ConnectionRequestCard = ({ request, processing, onSetUp, onDeny }: {
+export const ConnectionRequestCard = ({ request, processing, warning, onSetUp, onDeny }: {
   request: AiChatMessage & { type: 'connectionRequest' }
   /** Its answer is on its way, so neither button can be pressed again. */
   processing: boolean
+  /** Warning shown on pending requests when connecting this resource would block collaborators. */
+  warning?: ConnectNotice
   onSetUp: () => void
   onDeny: () => void
 }) => {
@@ -78,6 +82,15 @@ export const ConnectionRequestCard = ({ request, processing, onSetUp, onDeny }: 
             </div>
           )}
         </div>
+        {request.state === 'pending' && warning && (
+          <div role="alert" className="mt-3 flex items-start gap-2 rounded-lg border border-l-2 border-l-kumo-warning border-y-kumo-line border-r-kumo-line bg-kumo-tint px-3 py-2 text-[12px] leading-[18px] tracking-[-0.15px] text-kumo-default">
+            <Warning size={14} weight="fill" className="mt-0.5 shrink-0 text-kumo-warning" />
+            <div className="min-w-0">
+              <p className="font-medium">{warning.title}</p>
+              {warning.description && <p className="text-kumo-subtle">{warning.description}</p>}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   )

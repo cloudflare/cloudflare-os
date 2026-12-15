@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { actedThrough } from '@/aside/asideItems'
+import { findResourceType } from '@gadgets/workshop-shared/gatekeeper'
+import { useWorkspaceConnectWarning } from '@/connections/connectAccessWarning'
 import { useConnectionPreviews } from '@/connections/useConnectionPreviews'
+import { useConnections } from '@/connections/useConnections'
 import type { ChatMode } from '@gadgets/workshop-shared/api'
 import { AssistantPresence } from '@/blocks/AssistantPresence'
 import { appPinSource } from '@/blocks/pinDrag'
@@ -165,6 +168,17 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     : []
   // The services they go through, for their logos, read only while there are some.
   const queuedServices = useWorkspaceConnections(workspaceId, queued.length > 0)
+  // Warn directly on pending connection requests for statically private (`ownerOnly`) resources
+  // when the workspace already has collaborators who would be locked out.
+  const { state: connectionsState } = useConnections()
+  const isOwnerOnlyRequest = useCallback((vendorId: string, pattern?: string) => {
+    if (connectionsState.status !== 'ready') return false
+    const resources = connectionsState.connections.find((each) => each.vendorId === vendorId)?.resources ?? []
+    return findResourceType(resources, undefined, pattern)?.ownerOnly === true
+  }, [connectionsState])
+  const hasPendingOwnerOnly = chat.status === 'ready' && [...chat.items, ...chat.pinned].some((item) =>
+    item.kind === 'connection' && item.state === 'pending' && isOwnerOnlyRequest(item.vendorId, item.resourceUrlPattern))
+  const ownerOnlyConnectionWarning = useWorkspaceConnectWarning({ workspaceId, enabled: hasPendingOwnerOnly })
   // What an action changes, shown beside the chat where its connection draws it: one that names
   // the item it changes always does, and any other connection says whether it draws what it reaches.
   const acted = useMemo(() => actedThrough(chat), [chat])
@@ -392,6 +406,9 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onHookEnabledChange: actions.setHookEnabled,
       onSetUpConnection: onSetUpConnection ?? unavailable('Setting up connections'),
       onDenyConnection: answering(actions.denyConnection),
+      connectionWarning: ownerOnlyConnectionWarning
+        ? (request) => (isOwnerOnlyRequest(request.vendorId, request.resourceUrlPattern) ? ownerOnlyConnectionWarning : undefined)
+        : undefined,
       onApproveWebFetch: answering(actions.approveWebFetches),
       onDenyWebFetch: answering(actions.denyWebFetch),
       onSendSuggestion: sendSuggestion,

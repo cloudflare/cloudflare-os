@@ -1,0 +1,53 @@
+import { describe, expect, it } from 'vitest'
+import type { CollaboratorInfo } from '@gadgets/workshop-shared/api'
+import { affectedCollaborators, ownerOnlyConnectNotice } from './connectAccessWarning'
+
+const person = (id: string, name: string, access: CollaboratorInfo['access']): CollaboratorInfo => ({
+  profile: { type: 'user', id, name },
+  addedBy: [],
+  access,
+})
+
+describe('affectedCollaborators', () => {
+  it('includes build collaborators, excludes viewer and owner, and only includes live gadget users when adding to a gadget', () => {
+    const collaborators: CollaboratorInfo[] = [
+      person('ada', 'Ada', { role: 'build' }),
+      person('bob', 'Bob', { role: 'build' }),
+      person('ryan', 'Ryan', { role: 'use', gadgetIds: [7] }),
+      person('carol', 'Carol', { role: 'use', gadgetIds: [7], viewOnly: [7] }),
+      person('dana', 'Dana', { role: 'use', gadgetIds: [9] }),
+    ]
+
+    // Owner adding to workspace: only other build collaborators.
+    expect(affectedCollaborators(collaborators, 'ada', undefined)).toEqual(['Bob'])
+    // Non-owner build collaborator adding to workspace: owner is excluded.
+    expect(affectedCollaborators(collaborators, 'bob', 'ada')).toEqual([])
+    // Owner adding to gadget 7: build collaborators + live gadget 7 users (not view-only, not gadget 9).
+    expect(affectedCollaborators(collaborators, 'ada', undefined, 7)).toEqual(['Bob', 'Ryan'])
+  })
+})
+
+describe('ownerOnlyConnectNotice', () => {
+  it('returns undefined when no collaborators are affected', () => {
+    expect(ownerOnlyConnectNotice([])).toBeUndefined()
+  })
+
+  it('formats 1, 2, and 3+ affected collaborators for workspace and gadget targets', () => {
+    expect(ownerOnlyConnectNotice(['Bob'])).toEqual({
+      title: 'Bob won’t be able to open this workspace',
+      description: 'This resource is private to your account.',
+    })
+    expect(ownerOnlyConnectNotice(['Bob', 'Ryan'], true)).toEqual({
+      title: 'Bob and Ryan won’t be able to use this gadget live',
+      description: 'This resource is private to your account.',
+    })
+    expect(ownerOnlyConnectNotice(['Bob', 'Ryan', 'Carol'])).toEqual({
+      title: 'Bob, Ryan and 1 other won’t be able to open this workspace',
+      description: 'This resource is private to your account.',
+    })
+    expect(ownerOnlyConnectNotice(['Bob', 'Ryan', 'Carol', 'Dana'])).toEqual({
+      title: 'Bob, Ryan and 2 others won’t be able to open this workspace',
+      description: 'This resource is private to your account.',
+    })
+  })
+})
