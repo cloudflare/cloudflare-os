@@ -1302,31 +1302,37 @@ export default function ShareModal({
               People you add must verify access to these resources before they can use
               this {gadgetId === undefined ? 'workspace' : 'gadget'}.
             </p>
-            <ProtectedResourceList
-              requirements={requirements ?? []}
-              failed={requirementsFailed}
-              vendorBranding={vendorBranding}
-              privateResourceKeys={privateKeys}
-              gadget={gadgetId !== undefined}
-              deletion={gadgetId === undefined ? {
-                overseer,
-                onDeleted: gatekeeperId => {
-                  const focused = document.activeElement
-                  flushSync(() => setRequirements(current =>
-                    current && current.filter(requirement => requirement.gatekeeperId !== gatekeeperId)))
-                  // The page closes with its last connection. Forget it was open, or a refresh
-                  // that lists a new connection would reopen it unasked.
-                  if (!resourcesButtonRef.current) setSubpage(current => current === 'resources' ? null : current)
-                  // Focus was on the deleted row, with no row left to take it, or on the page's
-                  // opener, which closed with it.
-                  if (focused instanceof HTMLElement && !focused.isConnected) {
-                    (backButtonRef.current ?? peopleInputRef.current)?.focus({ preventScroll: true })
-                  }
-                  onConnectionDeleted?.(gatekeeperId)
-                },
-                onFocusLost: () => backButtonRef.current?.focus({ preventScroll: true }),
-              } : undefined}
-            />
+            {!vendorsSettled && !requirementsFailed ? (
+              <p role="status" className="py-6 text-center text-[13px] text-kumo-subtle">
+                Loading resources…
+              </p>
+            ) : (
+              <ProtectedResourceList
+                requirements={requirements ?? []}
+                failed={requirementsFailed}
+                vendorBranding={vendorBranding}
+                privateResourceKeys={privateKeys}
+                gadget={gadgetId !== undefined}
+                deletion={gadgetId === undefined ? {
+                  overseer,
+                  onDeleted: gatekeeperId => {
+                    const focused = document.activeElement
+                    flushSync(() => setRequirements(current =>
+                      current && current.filter(requirement => requirement.gatekeeperId !== gatekeeperId)))
+                    // The page closes with its last connection. Forget it was open, or a refresh
+                    // that lists a new connection would reopen it unasked.
+                    if (!resourcesButtonRef.current) setSubpage(current => current === 'resources' ? null : current)
+                    // Focus was on the deleted row, with no row left to take it, or on the page's
+                    // opener, which closed with it.
+                    if (focused instanceof HTMLElement && !focused.isConnected) {
+                      (backButtonRef.current ?? peopleInputRef.current)?.focus({ preventScroll: true })
+                    }
+                    onConnectionDeleted?.(gatekeeperId)
+                  },
+                  onFocusLost: () => backButtonRef.current?.focus({ preventScroll: true }),
+                } : undefined}
+              />
+            )}
           </div>
         )}
         {shownSubpage === 'snapshot' && gadgetId !== undefined && (

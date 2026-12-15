@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { Tooltip, useKumoToastManager } from '@cloudflare/kumo'
 import { Info, ShieldCheck, Trash } from '@phosphor-icons/react'
@@ -116,7 +116,6 @@ export const ProtectedResourceList = ({
   const [deleting, setDeleting] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
-  const focusedGatekeeperIdRef = useRef<WorkpieceId | null>(null)
   const rowTextId = useId()
   // The ambient row whose "Always included" status is shown, pinned when tapped open.
   const [statusTooltip, setStatusTooltip] = useState<{ gatekeeperId: WorkpieceId; pinned: boolean } | null>(null)
@@ -133,15 +132,6 @@ export const ProtectedResourceList = ({
 
   const controlOf = (gatekeeperId: WorkpieceId) => listRef.current?.querySelector<HTMLElement>(
     `li[data-gatekeeper-id="${gatekeeperId}"] [data-resource-control]`)
-
-  // Keep focus on the same row's control if vendor metadata resolves after focus entered the list
-  // and moves that row into the Private section.
-  useLayoutEffect(() => {
-    const id = focusedGatekeeperIdRef.current
-    if (id !== null && document.activeElement === document.body) {
-      controlOf(id)?.focus({ preventScroll: true })
-    }
-  }, [privateRows.length])
 
   // Reads which chats the deletion takes with it. A refused or failed deletion reads them again:
   // they are what changed, or what is left. Each state is flushed so the row can be scrolled to
@@ -402,19 +392,7 @@ export const ProtectedResourceList = ({
         </p>
       )}
       {(!failed || rows.length > 0) && (
-        <div
-          ref={listRef}
-          onFocusCapture={event => {
-            const row = (event.target as HTMLElement).closest<HTMLElement>('li[data-gatekeeper-id]')
-            focusedGatekeeperIdRef.current = row ? Number(row.dataset.gatekeeperId) : null
-          }}
-          onBlurCapture={event => {
-            if (event.relatedTarget instanceof Node && !listRef.current?.contains(event.relatedTarget)) {
-              focusedGatekeeperIdRef.current = null
-            }
-          }}
-          className={privateRows.length > 0 ? 'space-y-4' : undefined}
-        >
+        <div ref={listRef} className={privateRows.length > 0 ? 'space-y-4' : undefined}>
           {privateRows.length > 0 && (
             <section aria-label="Private" className="space-y-1.5">
               <div className="px-1">
