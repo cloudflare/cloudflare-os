@@ -7,16 +7,19 @@ import { WorkspaceNav, type SidebarPin } from './WorkspaceNav'
 
 let host: HTMLDivElement | undefined
 let root: Root | undefined
+let outside: HTMLElement | undefined
 
 afterEach(() => {
   root?.unmount()
   host?.remove()
+  outside?.remove()
+  outside = undefined
   host = undefined
   root = undefined
 })
 
-// Three lines of tiles, taller than half the nav, and two once compact, which are not.
-const PINS: SidebarPin[] = Array.from({ length: 9 }, (_, index) => ({ kind: 'app', app: { id: `app:${index}`, title: `Gadget ${index}` } }))
+// Nine are three lines of tiles, taller than half the nav, and two once compact, which are not.
+const pinsOf = (count: number): SidebarPin[] => Array.from({ length: count }, (_, index) => ({ kind: 'app', app: { id: `app:${index}`, title: `Gadget ${index}` } }))
 const CHATS: SidebarChat[] = Array.from({ length: 14 }, (_, index) => ({
   id: `notes:${index}`,
   workspaceId: 'notes',
@@ -25,14 +28,14 @@ const CHATS: SidebarChat[] = Array.from({ length: 14 }, (_, index) => ({
   workspaceLabel: 'NO',
 }))
 
-/** Gives a row's link the focus, without scrolling to it. */
+/** Gives a row's link the focus as the keyboard would, without scrolling to it, as search gives it back. */
 const focus = (row: HTMLElement) => {
   const link = row.matches('a, button') ? row : row.querySelector<HTMLElement>('a, button')!
-  link.focus({ preventScroll: true })
+  link.focus({ preventScroll: true, focusVisible: true } as FocusOptions)
   return link
 }
 
-const mount = (compact = false) => {
+const mount = (compact = false, pins = 9) => {
   const container = document.createElement('div')
   host = container
   // As wide as the sidebar's list at the width it starts with, and as a column, which the nav fills.
@@ -40,7 +43,7 @@ const mount = (compact = false) => {
   document.body.appendChild(container)
   root = createRoot(container)
   const render = (compactPins: boolean) => root!.render(
-    <WorkspaceNav pinned={PINS} workspaces={[]} onSelectWorkspace={() => {}} chats={CHATS} onSelectChat={() => {}} compactPins={compactPins} />,
+    <WorkspaceNav pinned={pinsOf(pins)} workspaces={[]} onSelectWorkspace={() => {}} chats={CHATS} onSelectChat={() => {}} compactPins={compactPins} />,
   )
   render(compact)
   const nav = () => container.querySelector('nav')!
@@ -50,8 +53,13 @@ const mount = (compact = false) => {
   /** How far under the top of what is seen a row is. */
   const top = (row: Element) => Math.round(row.getBoundingClientRect().top - scroller().getBoundingClientRect().top)
   const inSight = (row: Element) => top(row) >= 0 && row.getBoundingClientRect().bottom <= scroller().getBoundingClientRect().bottom + 1
+  // Where the focus is while a setting is changed from search: outside what React renders into.
+  const elsewhere = document.createElement('button')
+  elsewhere.textContent = 'Search'
+  document.body.appendChild(elsewhere)
+  outside = elsewhere
   const rows = () => [...nav().querySelectorAll<HTMLElement>('[data-chat-key]')]
-  return { nav, render, scrolls, top, inSight, rows }
+  return { nav, render, scrolls, top, inSight, rows, elsewhere }
 }
 
 describe('WorkspaceNav', () => {
@@ -96,5 +104,46 @@ describe('WorkspaceNav', () => {
     await new Promise((resolve) => setTimeout(resolve, 700))
     expect(inSight(row)).toBe(true)
     expect(document.activeElement).toBe(link)
+  })
+
+  it('brings a row into sight when the focus is given back to it after the tiles were made compact', async () => {
+    // Four lines of compact tiles, which stay over the list and leave it less room.
+    const { nav, render, scrolls, inSight, rows, elsewhere } = mount(false, 24)
+    await vi.waitFor(() => expect(scrolls()).toBe(true))
+    nav().scrollTop = nav().scrollHeight
+    // The last row, at the end of what is seen, which is past the end of the room the list is left.
+    const row = rows().at(-1)!
+    expect(inSight(row)).toBe(true)
+    focus(row)
+    elsewhere.focus()
+    expect(document.activeElement).toBe(elsewhere)
+
+    render(true)
+    await vi.waitFor(() => expect(scrolls()).toBe(false), { timeout: 3000 })
+    // Once the tiles' area is as small as it will be.
+    await new Promise((resolve) => setTimeout(resolve, 700))
+    const link = focus(row)
+    expect(inSight(row)).toBe(true)
+    expect(document.activeElement).toBe(link)
+  })
+
+  it('brings a tile into sight when the focus is given back to it after the tiles grew tall', async () => {
+    const { nav, render, scrolls, inSight, elsewhere } = mount(true)
+    const tile = await vi.waitFor(() => {
+      const found = nav().querySelector<HTMLElement>('[data-pin-key]')
+      expect(found).not.toBeNull()
+      return found!
+    })
+    focus(tile)
+    elsewhere.focus()
+    expect(document.activeElement).toBe(elsewhere)
+
+    render(false)
+    await vi.waitFor(() => expect(scrolls()).toBe(true), { timeout: 3000 })
+    // Once the tiles have grown, and the list is back where it was, the tiles scrolled away.
+    await new Promise((resolve) => setTimeout(resolve, 700))
+    expect(inSight(tile)).toBe(false)
+    focus(tile)
+    expect(inSight(tile)).toBe(true)
   })
 })

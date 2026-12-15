@@ -246,6 +246,15 @@ const WorkspaceNavList = ({
   // scroll starts at its top: the list is put back where it was in what is seen of it, so that the
   // row at its top is still there, and one that has the focus stays in sight.
   const keepPlace = useRef<number>(undefined)
+  // Scrolls a row, or a tile where the tiles scroll, that is past either end of what is seen back into it.
+  const intoSight = (element: Element) => {
+    const scroller = pinsTall ? navRef.current : scrollRef.current
+    if (!scroller?.contains(element)) return
+    const seen = scroller.getBoundingClientRect()
+    const box = element.getBoundingClientRect()
+    if (box.top < seen.top) scroller.scrollTop -= seen.top - box.top
+    else if (box.bottom > seen.bottom) scroller.scrollTop += box.bottom - seen.bottom
+  }
   // How far the list's first row is under the top of what scrolls, wherever it is scrolled to.
   const listTop = (scroller: HTMLElement | null) => {
     const row = scrollRef.current?.querySelector('[data-chat-key], [data-workspace-id]')
@@ -279,14 +288,8 @@ const WorkspaceNavList = ({
       const still = pinsTall ? growing.offsetHeight - pins.offsetHeight : 0
       scroller.scrollTop += at - to - still
       if (still !== 0) return false
-      // A row with the focus that is past either end of what is seen now is brought back into it.
-      const active = document.activeElement
-      if (active && scrollRef.current?.contains(active)) {
-        const seen = scroller.getBoundingClientRect()
-        const row = active.getBoundingClientRect()
-        if (row.top < seen.top) scroller.scrollTop -= seen.top - row.top
-        else if (row.bottom > seen.bottom) scroller.scrollTop += row.bottom - seen.bottom
-      }
+      // What has the focus comes before the list's place: a tile that is now scrolled away, too.
+      if (document.activeElement) intoSight(document.activeElement)
       return true
     }
     if (settle()) return
@@ -383,7 +386,13 @@ const WorkspaceNavList = ({
         if (!active || !event.currentTarget.contains(active) || !active.matches(':focus-visible')) setFocused(false)
       }}
       // Only focus moved with the keyboard holds the order: a click or a menu closing focuses too.
-      onFocus={(event) => setFocused(event.target.matches(':focus-visible'))}
+      onFocus={(event) => {
+        const byKeyboard = event.target.matches(':focus-visible')
+        setFocused(byKeyboard)
+        // Given back by what had it meanwhile, as search does once it closes, it may be to what a
+        // setting changed there has since moved out of sight, and it is not scrolled to as it is given.
+        if (byKeyboard) intoSight(event.target)
+      }}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false)
       }}
