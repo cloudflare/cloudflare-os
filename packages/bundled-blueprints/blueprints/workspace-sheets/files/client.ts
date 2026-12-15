@@ -693,6 +693,12 @@ body.header-moving .move-line { display: block; }
 }
 .chip.md { font: 400 11.5px/22px var(--font-mono); letter-spacing: .02em; }
 
+/* ── Thumbnail preview ──────────────────────────────────────────────────── */
+html.gadget-thumbnail .bar, html.gadget-thumbnail .fbar, html.gadget-thumbnail .tabbar,
+html.gadget-thumbnail .pop, html.gadget-thumbnail .tip, html.gadget-thumbnail .toast,
+html.gadget-thumbnail .formula-assist { display: none !important; }
+html.gadget-thumbnail .grid-scroll { overflow: hidden; }
+
 /* ── Export & print ─────────────────────────────────────────────────────── */
 html.document-export, html.document-export body { height: auto; overflow: visible; background: #fff; }
 html.document-export .app { display: none; }
@@ -7829,6 +7835,8 @@ function mountPage() {
   const root = document.documentElement;
   root.classList.toggle("mac", isMac);
   root.classList.toggle("document-export", isExport);
+  root.classList.toggle("gadget-thumbnail",
+      Boolean((globalThis as { gadgetThumbnailMode?: boolean }).gadgetThumbnailMode));
   document.head.append(el("style", { text: STYLES }), el("style", { text: FIND_STYLES }), el("style", { text: LIVE_EDIT_STYLES }));
   if (!isExport) { workarea.appendChild(findBar); agentLayer.appendChild(agentPen); gridScroll.appendChild(agentLayer); }
   document.body.append(app, printWorkbook, formulaAssist, toastEl);
