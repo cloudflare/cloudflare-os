@@ -164,6 +164,10 @@ export function projectChange(ref: Ref, method: string, args: Data) {
       throw new ActionApplyError(
         "Editorial comments must contain 1 to 10,000 characters after trimming.",
       );
+    if (op === "Discussion.start") {
+      const { revision, anchor: target } = obj(args.options ?? {});
+      return { body, revision, options: target === undefined ? undefined : { anchor: target } };
+    }
     return { ...args, body };
   }
   const shape = actionObjects[op];
@@ -530,7 +534,7 @@ export async function sendChange(
       return post(threads(), {
         body: a.body,
         anchor: anchor(options.anchor ?? { type: "entry" }),
-        _rev: options.revision,
+        _rev: a.revision ?? options.revision,
       });
     case "Discussion.updateAnchors":
       return api.send("PATCH", threads() + "/anchors", {

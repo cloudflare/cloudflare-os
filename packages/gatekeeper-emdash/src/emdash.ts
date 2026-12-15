@@ -24,7 +24,14 @@ import { McpGatekeeperUserBase, mcpGatekeeperUserContext } from "@gadgets/mcp-sh
 import { generateNonce } from "@gadgets/mcp-shared/connect-nonce";
 import { observerAccessVerifier } from "@gadgets/gatekeeper-kit/observers";
 import { baseUrl } from "./connect";
-import { resources, parseGrant, sessionTypes, type Grant, type Root } from "./resources";
+import {
+  resources,
+  parseGrant,
+  sessionTypes,
+  optionalWritePermission,
+  type Grant,
+  type Root,
+} from "./resources";
 import { digest, EmDashApi } from "./wire";
 import { Picker, pinGrant } from "./picker";
 import { openSession } from "./capabilities";
@@ -181,13 +188,16 @@ type Props = { accountObjectId: string; grant: Grant; identity: string };
 @validateRpc()
 export class EmDashGatekeeper extends DurableObject<Env, Props> implements Gatekeeper<RpcTarget> {
   #host?: Actions;
+  #account() {
+    const accounts = this.ctx.exports.EmDashAccount;
+    return accounts.get(accounts.idFromString(this.ctx.props.accountObjectId));
+  }
   #actions() {
     if (this.#host) return this.#host;
-    const { accountObjectId, grant, identity } = this.ctx.props;
-    const accounts = this.ctx.exports.EmDashAccount;
+    const { grant, identity } = this.ctx.props;
     return (this.#host = new Actions(
       this.ctx.storage,
-      new EmDashApi(grant.origin, accounts.get(accounts.idFromString(accountObjectId)), identity),
+      new EmDashApi(grant.origin, this.#account(), identity),
       grant,
     ));
   }
@@ -211,7 +221,10 @@ export class EmDashGatekeeper extends DurableObject<Env, Props> implements Gatek
     return sessionTypes(types, this.ctx.props.grant.ref.kind);
   }
   async getAutoApprovableActions(): Promise<ActionKind[]> {
-    return allowedKinds(this.ctx.props.grant);
+    const { grant, identity } = this.ctx.props;
+    const permission = optionalWritePermission(grant.ref.kind);
+    if (permission && !(await this.#account().canWrite(identity, permission))) return [];
+    return allowedKinds(grant);
   }
   async startSession(queue: RpcStub<ApprovalQueue>, branch?: BranchView) {
     const ref = this.ctx.props.grant.ref;

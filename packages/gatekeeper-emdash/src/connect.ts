@@ -101,17 +101,21 @@ export class EmDashAccount extends McpAccountBase<Env> {
     const api = new EmDashApi(new URL(siteEndpoint).origin, this);
     return { generation: serverId, allowed: await canRead(api, ids, serverId) };
   }
+  #writeDenial(permission: WritePermission) {
+    const granted = this.grantedOAuthScope()?.split(" ");
+    if (permission === "visitor" && !granted)
+      return "Visitor comments require confirmed OAuth content:write access. Use the site's comment form.";
+    const scope = permission === "media" ? "media:write" : "content:write";
+    if (granted && !granted.includes(scope) && !granted.includes("admin"))
+      return "Reconnect with " + scope + " to submit changes to this resource.";
+    return undefined;
+  }
+  async canWrite(identity: string, permission: WritePermission) {
+    return identity === this.#identity() && !this.#writeDenial(permission);
+  }
   async epoch(expectedIdentity?: string, permission?: WritePermission) {
-    if (permission) {
-      const granted = this.grantedOAuthScope()?.split(" ");
-      if (permission === "visitor" && !granted)
-        throw new Error(
-          "Visitor comments require confirmed OAuth content:write access. Use the site's comment form.",
-        );
-      const scope = permission === "media" ? "media:write" : "content:write";
-      if (granted && !granted.includes(scope) && !granted.includes("admin"))
-        throw new Error("Reconnect with " + scope + " to submit changes to this resource.");
-    }
+    const denial = permission && this.#writeDenial(permission);
+    if (denial) throw new Error(denial);
     if (expectedIdentity && expectedIdentity !== this.#identity())
       throw new Error("EmDash identity changed or could not be verified. Create a fresh binding.");
     return this.requireServer().serverId;

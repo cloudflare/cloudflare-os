@@ -2496,6 +2496,31 @@ describe("domain behavior and observer coverage", () => {
       expect(JSON.stringify(description)).not.toContain("  x");
     },
   );
+  it("checks an optional thread revision before preview and on dispatch", async () => {
+    const { session, queue, send, actions, get } = setup();
+    const notes = (await session(collectionEntry)).child("Discussion");
+    const start = (revision?: string) =>
+      notes.write("start", { body: "Note", options: { revision } });
+    await expect(start("preview:123")).rejects.toThrow("read the entry again");
+    expect(get).not.toHaveBeenCalled();
+    await expect(start("old")).rejects.toThrow("entry changed");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    await start("1");
+    get.mockResolvedValueOnce({ item: story, _rev: "2" });
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "entry changed",
+    );
+    expect(send).not.toHaveBeenCalled();
+    await start("1");
+    send.mockRejectedValueOnce(new ProviderError(409, "CONFLICT"));
+    await expect(actions.apply(queue.submitAction.mock.calls[1][0])).rejects.toThrow(
+      "Read the entry again",
+    );
+    expect(send.mock.calls[0][2]).toMatchObject({ _rev: "1", body: "Note" });
+    await start();
+    await actions.apply(queue.submitAction.mock.calls[2][0]);
+    expect(send.mock.calls[1][2]).toMatchObject({ body: "Note", _rev: undefined });
+  });
   it("previews editorial threads and replies only in the current branch and entry", async () => {
     const { session, get, queue, actions } = setup();
     const saved = {
@@ -3357,15 +3382,37 @@ describe("domain behavior and observer coverage", () => {
       }
     },
   );
-  it("reports an intervening edit lock as a definite refusal", async () => {
-    const { session, queue, send, actions } = setup();
+  it.each([
+    "update",
+    "publish",
+    "unpublish",
+    "schedule",
+    "unschedule",
+    "discardDraft",
+    "trash",
+    "restoreRevision",
+  ])("reports a lock during %s as a definite refusal", async (method) => {
+    const { session, api, queue, send, tool, actions } = setup();
     const entry = await session(collectionEntry);
-    await entry.write("update", { revision: "1", changes: { fields: { title: "Update" } } });
-    send.mockRejectedValueOnce(new ProviderError(409, "ENTRY_LOCKED"));
+    const inputs: Record<string, Data> = {
+      update: { revision: "1", changes: { fields: { title: "Update" } } },
+      schedule: { revision: "1", at: "2030-01-01T00:00:00Z" },
+      unschedule: {},
+      trash: {},
+      restoreRevision: { revisionId: "saved" },
+    };
+    if (method === "restoreRevision")
+      tool.mockResolvedValueOnce({
+        items: [{ id: "saved", entryId: story.id, collection: "posts" }],
+      });
+    if (method === "schedule") api.tools = async () => [{ name: "content_schedule" }];
+    await entry.write(method, inputs[method] ?? { revision: "1" });
+    const dispatch = method === "restoreRevision" || method === "schedule" ? tool : send;
+    dispatch.mockRejectedValueOnce(new ProviderError(409, "ENTRY_LOCKED"));
     await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
       "lockStatus()",
     );
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledTimes(method === "restoreRevision" ? 2 : 1);
   });
   it("withholds stale assignment baselines only in the editing branch and taxonomy", async () => {
     const { session, get, actions, queue } = setup();

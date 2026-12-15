@@ -78,6 +78,14 @@ export type Ref = {
   single?: boolean;
 };
 export type Grant = { origin: string; ref: Ref; tools?: Record<string, string>; url: string };
+
+/** These grants can remain usable when EmDash narrows OAuth consent to reads. */
+export function optionalWritePermission(kind: Kind) {
+  if (kind === "Entry") return "content";
+  if (kind === "Asset" || kind === "MediaFolder" || kind === "MediaLibrary") return "media";
+  return undefined;
+}
+
 // Only combine resources with the same consent requirements.
 const groupedWith: Partial<Record<Root, Root>> = {
   Entry: "Collection",

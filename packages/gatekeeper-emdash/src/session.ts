@@ -17,7 +17,7 @@ import {
 } from "@gadgets/gatekeeper-kit/actions";
 import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
-import type { Grant, Kind, Ref } from "./resources";
+import { optionalWritePermission, type Grant, type Kind, type Ref } from "./resources";
 import { ensureParent, entry, privateNeed, requirements, type TrashPage } from "./access";
 import { includeIncomingMedia, lookup, maxManifestBytes, record, type Result } from "./reads";
 import {
@@ -328,19 +328,13 @@ export class Actions {
   }
   #writeEpoch(method: string) {
     if (method === "postComment") return this.api.epoch("visitor");
-    const kind = this.grant.ref.kind;
-    if (kind === "Entry") return this.api.epoch("content");
-    if (kind === "Asset" || kind === "MediaFolder" || kind === "MediaLibrary")
-      return this.api.epoch("media");
-    return this.api.epoch();
+    return this.api.epoch(optionalWritePermission(this.grant.ref.kind));
   }
   async stage(view: View, ref: Ref, method: string, args: Data) {
     if (ref.kind === "Thread" && typeof args.id === "string" && args.id.startsWith("preview:"))
       throw new ActionApplyError(
         "Wait for the comment to be saved, then list the thread for its comment ID.",
       );
-    if (typeof args.revision === "string" && args.revision.startsWith("preview:"))
-      throw new ActionApplyError(reread);
     // Even a new entry has a translation group. Trashed translations keep
     // their assignments and are omitted from the list of live siblings.
     if (ref.single && method === "setTerms")
@@ -360,6 +354,8 @@ export class Actions {
     delete a.manifest;
     const input =
       method === "call" ? a : projectChange(r, method, this.#arguments(a, epoch, false));
+    if (typeof input.revision === "string" && input.revision.startsWith("preview:"))
+      throw new ActionApplyError(reread);
     if (
       method === "call" &&
       (!this.grant.tools || !Object.hasOwn(this.grant.tools, str(input.name)))
@@ -533,24 +529,30 @@ export class Actions {
         });
         return;
       }
-      if (
-        x.ref.kind === "Entry" &&
-        x.method === "update" &&
-        e instanceof ProviderError &&
-        e.code === "ENTRY_LOCKED"
-      )
-        throw new ActionApplyError(
-          "EmDash refused the edit because another editor holds the lock. Check lockStatus() before resubmitting.",
+      if (x.ref.kind === "Entry" && e instanceof ProviderError) {
+        const conditional = ["update", "publish", "unpublish", "schedule", "discardDraft"].includes(
+          x.method,
         );
+        if (
+          (conditional || ["unschedule", "trash", "restoreRevision"].includes(x.method)) &&
+          e.code === "ENTRY_LOCKED"
+        )
+          throw new ActionApplyError(
+            "EmDash refused the change because another editor holds the lock. Check lockStatus() before resubmitting.",
+          );
+        if (conditional && e.status === 409 && e.code === "CONFLICT")
+          throw new ActionApplyError(
+            "EmDash rejected the stale revision. Read the entry again and reconcile your changes before resubmitting.",
+          );
+      }
       if (
-        x.ref.kind === "Entry" &&
-        ["update", "publish", "unpublish", "schedule", "discardDraft"].includes(x.method) &&
+        x.ref.kind === "Discussion" &&
         e instanceof ProviderError &&
         e.status === 409 &&
         e.code === "CONFLICT"
       )
         throw new ActionApplyError(
-          "EmDash rejected the stale revision. Read the entry again and reconcile your changes before resubmitting.",
+          "EmDash refused the discussion change. Read the entry again and check its revision and trash status.",
         );
       if (
         x.ref.kind === "Entry" &&

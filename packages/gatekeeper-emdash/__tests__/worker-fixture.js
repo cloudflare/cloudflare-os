@@ -531,7 +531,17 @@ export class Test extends DurableObject {
     // The Workshop opens the lead type even when only a sibling is granted.
     const media = await oauthUser.startResourceConfigurator("media-library");
     using mediaPicker = media.ui;
-    await mediaPicker.selected("https://login.example.org/_emdash/admin/media/assets/one");
+    const editablePhoto = await mediaPicker.selected(
+      "https://login.example.org/_emdash/admin/media/assets/one",
+    );
+    const { class: editableClass } = await oauthUser.getGatekeeperClassFor(editablePhoto);
+    const editable = this.ctx.facets.get("editable-asset", () => ({ class: editableClass }));
+    if (
+      !(await editable.getAutoApprovableActions()).some(
+        (kind) => kind.tag === "emdash-asset-update",
+      )
+    )
+      throw Error("missing editable asset pre-approval");
     let rejectedLibrary = false;
     try {
       await mediaPicker.selected("https://login.example.org/_emdash/admin/media");
@@ -570,6 +580,8 @@ export class Test extends DurableObject {
     const { class: assetClass } = await subscriber.getGatekeeperClassFor(photo);
     const assetBinding = this.ctx.facets.get("subscriber-asset", () => ({ class: assetClass }));
     const assetQueue = new Queue();
+    if ((await assetBinding.getAutoApprovableActions()).length)
+      throw Error("read-only media offered pre-approval");
     using readOnlyAsset = await assetBinding.startSession(assetQueue);
     if ((await readOnlyAsset.read()).filename !== "x.png") throw Error("missing read-only asset");
     let mediaDenied = false;
@@ -588,6 +600,8 @@ export class Test extends DurableObject {
     const { class: readerClass } = await subscriber.getGatekeeperClassFor(chosen);
     const readerBinding = this.ctx.facets.get("subscriber", () => ({ class: readerClass }));
     const readerQueue = new Queue();
+    if ((await readerBinding.getAutoApprovableActions()).length)
+      throw Error("read-only Entry offered pre-approval");
     using published = await readerBinding.startSession(readerQueue);
     if ((await published.read()).status !== "published") throw Error("missing published Entry");
     let writeDenied = false;
