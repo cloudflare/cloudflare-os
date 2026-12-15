@@ -22,6 +22,7 @@ import {
   type CompiledActionPolicy,
   type CompiledForgeCatalog,
   type CompiledOperationMetadata,
+  type GatekeeperBlobTransportSpec,
   type GatekeeperConfinementSpec,
   type GatekeeperExecutionOutcomeSpec,
   type GatekeeperOperationExtension,
@@ -169,6 +170,23 @@ function collectMethodSensitiveFields(method: Method): string[] {
 function collectRequestMediaTypes(method: Method): string[] {
   if (!method.body) return [];
   return [...new Set(method.body.contents.map((c) => c.mediaType))].toSorted();
+}
+
+function isSuccessResponseStatus(status: string): boolean {
+  if (status === "2XX" || status === "2xx") return true;
+  const code = Number(status);
+  return Number.isInteger(code) && code >= 200 && code <= 299;
+}
+
+function collectResponseMediaTypes(method: Method): string[] {
+  const mediaTypes = new Set<string>();
+  for (const response of method.responses) {
+    if (!isSuccessResponseStatus(response.status)) continue;
+    for (const content of response.contents) {
+      mediaTypes.add(normalizeOpenApiMediaType(content.mediaType));
+    }
+  }
+  return [...mediaTypes].toSorted();
 }
 
 function forgeTypeToCompactTs(type: Type, seenModels: ReadonlySet<Model> = new Set()): string {
@@ -946,6 +964,170 @@ function isPositiveInteger(value: number): boolean {
 
 function isValidHttpStatus(status: number): boolean {
   return Number.isInteger(status) && status >= 100 && status <= 599;
+}
+
+function validateBlobTransport(
+  opKey: string,
+  spec: GatekeeperBlobTransportSpec | undefined,
+  semantics: GatekeeperOperationExtension["semantics"],
+  requestMediaTypes: readonly string[],
+  responseMediaTypes: readonly string[],
+): void {
+  const normalizedRequestTypes = requestMediaTypes.map(normalizeOpenApiMediaType);
+  const normalizedResponseTypes = responseMediaTypes.map(normalizeOpenApiMediaType);
+  const requiresUploadBlob =
+    normalizedRequestTypes.includes("multipart/form-data") ||
+    normalizedRequestTypes.includes("application/octet-stream") ||
+    semantics.requestCodec === "multipart" ||
+    semantics.requestCodec === "octet-stream";
+  const requiresDownloadBlob =
+    normalizedResponseTypes.includes("multipart/form-data") ||
+    normalizedResponseTypes.includes("application/octet-stream") ||
+    semantics.responseCodec === "multipart" ||
+    semantics.responseCodec === "octet-stream";
+
+  if (requiresUploadBlob && requiresDownloadBlob) {
+    throw new Error(
+      `Operation "${opKey}" uses multipart/binary transport on both request and response, which cannot be validated by a single blobTransport direction.`,
+    );
+  }
+
+  const requiredDirection: "upload" | "download" | undefined = requiresUploadBlob
+    ? "upload"
+    : requiresDownloadBlob
+      ? "download"
+      : undefined;
+
+  if (requiredDirection && !spec) {
+    throw new Error(
+      `Operation "${opKey}" uses multipart/binary ${requiredDirection === "upload" ? "request" : "response"} transport and must declare blobTransport with direction="${requiredDirection}" in x-gatekeeper.`,
+    );
+  }
+  if (!spec) return;
+  if (!requiredDirection) {
+    throw new Error(
+      `Operation "${opKey}" declares blobTransport (direction="${spec.direction}") but neither its OpenAPI ${spec.direction === "upload" ? "request" : "response"} media types nor semantics use multipart/binary transport.`,
+    );
+  }
+  if (spec.direction !== requiredDirection) {
+    throw new Error(
+      `Operation "${opKey}" declares blobTransport.direction="${spec.direction}" but requires direction="${requiredDirection}" for its multipart/binary ${requiredDirection === "upload" ? "request" : "response"}.`,
+    );
+  }
+
+  if (spec.mediaTypes.length === 0 || spec.mediaTypes.some((m) => !m.trim())) {
+    throw new Error(
+      `Operation "${opKey}" blobTransport.mediaTypes must contain non-empty strings.`,
+    );
+  }
+  const allowedMediaTypes = new Set(spec.mediaTypes.map(normalizeOpenApiMediaType));
+  const selectedCodec =
+    spec.direction === "upload" ? semantics.requestCodec : semantics.responseCodec;
+  const openApiTypes =
+    spec.direction === "upload" ? normalizedRequestTypes : normalizedResponseTypes;
+  const requiredMediaTypes =
+    selectedCodec === "multipart"
+      ? ["multipart/form-data"]
+      : selectedCodec === "octet-stream"
+        ? ["application/octet-stream"]
+        : ["multipart/form-data", "application/octet-stream"].filter((t) =>
+            openApiTypes.includes(t),
+          );
+  for (const requiredMediaType of requiredMediaTypes) {
+    if (!allowedMediaTypes.has(requiredMediaType)) {
+      throw new Error(
+        `Operation "${opKey}" blobTransport.mediaTypes must include "${requiredMediaType}" for its ${spec.direction} transport.`,
+      );
+    }
+  }
+  if (!isPositiveInteger(spec.maxBytes)) {
+    throw new Error(
+      `Operation "${opKey}" blobTransport.maxBytes must be a positive integer (got ${spec.maxBytes}).`,
+    );
+  }
+  if (!isPositiveInteger(spec.timeoutMs)) {
+    throw new Error(
+      `Operation "${opKey}" blobTransport.timeoutMs must be a positive integer (got ${spec.timeoutMs}).`,
+    );
+  }
+
+  if (spec.direction === "upload") {
+    if (!spec.upload) {
+      throw new Error(
+        `Operation "${opKey}" blobTransport.direction="upload" requires upload spec.`,
+      );
+    }
+    if (spec.download !== undefined) {
+      throw new Error(
+        `Operation "${opKey}" blobTransport.direction="upload" must not declare download spec.`,
+      );
+    }
+    const u = spec.upload;
+    if (!u.metadataPartName.trim() || !u.metadataFilename.trim()) {
+      throw new Error(
+        `Operation "${opKey}" blobTransport.upload must declare non-empty metadataPartName and metadataFilename.`,
+      );
+    }
+    if (!u.reservedPartNames.includes(u.metadataPartName)) {
+      throw new Error(
+        `Operation "${opKey}" blobTransport.upload.reservedPartNames must include metadataPartName "${u.metadataPartName}".`,
+      );
+    }
+    if (!isPositiveInteger(u.maxParts)) {
+      throw new Error(
+        `Operation "${opKey}" blobTransport.upload.maxParts must be a positive integer (got ${u.maxParts}).`,
+      );
+    }
+    if (!isPositiveInteger(u.maxStoredTotalBytes) || u.maxStoredTotalBytes < spec.maxBytes) {
+      throw new Error(
+        `Operation "${opKey}" blobTransport.upload.maxStoredTotalBytes must be a positive integer >= maxBytes.`,
+      );
+    }
+    if (!isPositiveInteger(u.fileSweepGraceMs)) {
+      throw new Error(
+        `Operation "${opKey}" blobTransport.upload.fileSweepGraceMs must be a positive integer.`,
+      );
+    }
+    if (
+      !isPositiveInteger(u.maxPartPreviewBytes) ||
+      !isPositiveInteger(u.maxTotalPreviewBytes) ||
+      u.maxPartPreviewBytes > u.maxTotalPreviewBytes
+    ) {
+      throw new Error(
+        `Operation "${opKey}" blobTransport.upload preview limits must be positive integers with maxPartPreviewBytes <= maxTotalPreviewBytes.`,
+      );
+    }
+    if (!isPositiveInteger(u.maxDescriptionBytes)) {
+      throw new Error(
+        `Operation "${opKey}" blobTransport.upload.maxDescriptionBytes must be a positive integer.`,
+      );
+    }
+    return;
+  }
+
+  if (!spec.download) {
+    throw new Error(
+      `Operation "${opKey}" blobTransport.direction="download" requires download spec.`,
+    );
+  }
+  if (spec.upload !== undefined) {
+    throw new Error(
+      `Operation "${opKey}" blobTransport.direction="download" must not declare upload spec.`,
+    );
+  }
+  if (
+    spec.download.binaryMediaTypes.length === 0 ||
+    spec.download.binaryMediaTypes.some((m) => !m.trim())
+  ) {
+    throw new Error(
+      `Operation "${opKey}" blobTransport.download.binaryMediaTypes must contain non-empty strings.`,
+    );
+  }
+  if (spec.download.binaryExtensions.some((ext) => !ext.startsWith(".") || ext.length < 2)) {
+    throw new Error(
+      `Operation "${opKey}" blobTransport.download.binaryExtensions entries must start with "." (e.g. ".wasm").`,
+    );
+  }
 }
 
 function validateExecutionOutcome(
@@ -1831,7 +2013,15 @@ export function compileWithForge(
     }
 
     const requestMediaTypes = collectRequestMediaTypes(method);
+    const responseMediaTypes = collectResponseMediaTypes(method);
     validateConfinement(opKey, ext.confinement, overlay.operations, openApiDoc);
+    validateBlobTransport(
+      opKey,
+      ext.blobTransport,
+      ext.semantics,
+      requestMediaTypes,
+      responseMediaTypes,
+    );
     validateExecutionOutcome(opKey, ext.semantics.access, ext.executionOutcome);
     validateOperationOAuthScopes(
       opKey,
@@ -1902,6 +2092,7 @@ export function compileWithForge(
       actionTags,
       ...(ext.quirks ? { quirks: ext.quirks } : {}),
       ...(ext.confinement ? { confinement: ext.confinement } : {}),
+      ...(ext.blobTransport ? { blobTransport: ext.blobTransport } : {}),
       ...(ext.executionOutcome ? { executionOutcome: ext.executionOutcome } : {}),
       ...(ext.requiredOAuthScopes ? { requiredOAuthScopes: ext.requiredOAuthScopes } : {}),
     };
@@ -2285,7 +2476,7 @@ export function deriveOpenApiClientOperations(
   }
 
   for (const [rawKey, ext] of Object.entries(overlay.operations)) {
-    const includeInClient = ext.openapiClient ?? true;
+    const includeInClient = ext.openapiClient ?? ext.blobTransport === undefined;
     if (!includeInClient) continue;
     appendEntry(rawKey, "operations", ext.quirks?.allowHidden === true);
   }

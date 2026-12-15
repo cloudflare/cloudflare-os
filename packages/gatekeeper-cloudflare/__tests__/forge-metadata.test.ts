@@ -2374,4 +2374,152 @@ describe("forge metadata compiler & runtime safety policy", () => {
         ?.allowedViews,
     ).toEqual(["events", "calculations"]);
   });
+
+  it("enforces blobTransport direction against OpenAPI request and 2xx response media types", () => {
+    const makeDownloadOpenApi = (withMultipartResponse: boolean): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: "Blob Download Test", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/workers/scripts/{script_name}": {
+          get: {
+            operationId: "getScriptContent",
+            "x-forge-group": "workers.scripts",
+            "x-forge-method-name": "getContent",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "script_name", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "OK",
+                content: withMultipartResponse
+                  ? {
+                      "application/javascript": { schema: { type: "string" } },
+                      "multipart/form-data": { schema: { type: "string" } },
+                    }
+                  : {
+                      "application/json": { schema: { type: "object" } },
+                    },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const baseOverlay = (blobTransport?: Record<string, unknown>) => ({
+      overlay: "1.0.0" as const,
+      slices: {
+        "worker-script": {
+          title: "Worker Script",
+          boundParams: ["account_id", "script_name"],
+          observerStrategy: "per-resource-probe" as const,
+          subresourceFragments: [
+            { name: "account", param: "account_id" },
+            { name: "worker", param: "script_name" },
+          ],
+          remediation: {
+            dashboardPath: "/{account_id}/workers",
+            requiredPermissions: ["Workers Scripts Read"],
+            errorCodes: {},
+          },
+        },
+      },
+      operations: {
+        "GET /accounts/{account_id}/workers/scripts/{script_name}": {
+          family: "Workers Deploy",
+          slice: "worker-script",
+          methodName: "downloadScript",
+          semantics: { access: "read" as const, dataExposure: "content" as const },
+          ...(blobTransport ? { blobTransport } : {}),
+        },
+      },
+    });
+
+    // Multipart 2xx response without responseCodec or blobTransport must fail closed.
+    expect(() =>
+      compileWithForge(makeDownloadOpenApi(true), baseOverlay() as never, {
+        forgePackageVersion: "0.4.0-test",
+      }),
+    ).toThrow(/uses multipart\/binary response transport and must declare blobTransport with direction="download"/);
+
+    // Multipart 2xx response with wrong blobTransport direction="upload" must fail closed.
+    expect(() =>
+      compileWithForge(
+        makeDownloadOpenApi(true),
+        baseOverlay({
+          direction: "upload",
+          mediaTypes: ["multipart/form-data"],
+          maxBytes: 1024,
+          timeoutMs: 30_000,
+          upload: {
+            metadataPartName: "metadata",
+            metadataFilename: "metadata.json",
+            reservedPartNames: ["metadata"],
+            maxParts: 10,
+            maxStoredTotalBytes: 1024,
+            filesSweepGraceMs: 60_000,
+            maxPartPreviewBytes: 512,
+            maxTotalPreviewBytes: 1024,
+            maxDescriptionBytes: 2048,
+            storageStrategy: "action-file-store",
+          },
+        }) as never,
+        { forgePackageVersion: "0.4.0-test" },
+      ),
+    ).toThrow(/declares blobTransport\.direction="upload" but requires direction="download"/);
+
+    // Multipart 2xx response whose blobTransport.mediaTypes omits multipart/form-data must fail closed.
+    expect(() =>
+      compileWithForge(
+        makeDownloadOpenApi(true),
+        baseOverlay({
+          direction: "download",
+          mediaTypes: ["application/javascript"],
+          maxBytes: 1024,
+          timeoutMs: 30_000,
+          download: { binaryMediaTypes: ["application/wasm"], binaryExtensions: [".wasm"] },
+        }) as never,
+        { forgePackageVersion: "0.4.0-test" },
+      ),
+    ).toThrow(/blobTransport\.mediaTypes must include "multipart\/form-data"/);
+
+    // Multipart 2xx response with matching direction="download" compiles cleanly.
+    const compiled = compileWithForge(
+      makeDownloadOpenApi(true),
+      baseOverlay({
+        direction: "download",
+        mediaTypes: ["application/javascript", "multipart/form-data"],
+        maxBytes: 1024,
+        timeoutMs: 30_000,
+        download: {
+          binaryMediaTypes: ["application/wasm"],
+          binaryExtensions: [".wasm"],
+        },
+      }) as never,
+      { forgePackageVersion: "0.4.0-test" },
+    );
+    expect(
+      compiled.operations["GET /accounts/{account_id}/workers/scripts/{script_name}"]?.blobTransport
+        ?.direction,
+    ).toBe("download");
+
+    // Non-multipart JSON response declaring blobTransport must fail.
+    expect(() =>
+      compileWithForge(
+        makeDownloadOpenApi(false),
+        baseOverlay({
+          direction: "download",
+          mediaTypes: ["application/javascript"],
+          maxBytes: 1024,
+          timeoutMs: 30_000,
+          download: {
+            binaryMediaTypes: ["application/wasm"],
+            binaryExtensions: [".wasm"],
+          },
+        }) as never,
+        { forgePackageVersion: "0.4.0-test" },
+      ),
+    ).toThrow(/neither its OpenAPI response media types nor semantics use multipart\/binary transport/);
+  });
 });

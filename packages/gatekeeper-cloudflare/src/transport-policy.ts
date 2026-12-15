@@ -1,10 +1,180 @@
 /**
- * Three-outcome pre-dispatch vs post-dispatch mutation classification and runner
- * driven by declarative `GatekeeperExecutionOutcomeSpec` policy metadata.
+ * Multipart/blob transport policy, binary/MIME detection, and 3-outcome pre-dispatch vs post-dispatch mutation classification
+ * and execution helpers.
  */
 
 import { ActionApplyError, ActionOutcomeUnknownError } from "@gadgets/gatekeeper-kit/actions";
-import type { GatekeeperExecutionOutcomeSpec } from "./metadata/overlay-policy.js";
+import type { ActionFieldSyntax } from "@gadgets/workshop-shared/gatekeeper";
+import type {
+  GatekeeperBlobDownloadSpec,
+  GatekeeperExecutionOutcomeSpec,
+  GatekeeperMultipartUploadSpec,
+} from "./metadata/overlay-policy.js";
+
+// ============================================================================
+// 1. Multipart Upload Validation, Binary/MIME & Preview Helpers
+// ============================================================================
+
+/**
+ * Validates and normalizes an uploaded multipart module/blob part filename
+ * against path-traversal segments, leading slashes, and provider-reserved part names.
+ */
+export function validateUploadBlobPartFilename(
+  raw: string,
+  spec: GatekeeperMultipartUploadSpec,
+): string {
+  const filename = raw;
+  if (!filename || !filename.trim()) {
+    throw new Error("Module filename must be non-empty.");
+  }
+  if (!filename.isWellFormed()) {
+    throw new Error("Module filename must be valid Unicode (no unpaired UTF-16 surrogates).");
+  }
+  if (filename.startsWith("/") || filename.startsWith("\\")) {
+    throw new Error(`Module filename "${filename}" must be a relative path.`);
+  }
+  // A control character in a multipart `filename` parameter can end the header
+  // line early or truncate the name, so the provider would store a different
+  // module than the one the approval card showed.
+  if ([...filename].some((ch) => ch < " " || ch === "\u007f")) {
+    throw new Error("Module filename must not contain control characters.");
+  }
+  // WHATWG FormData encodes `"` as `%22` in Content-Disposition parameters,
+  // which would collide `a"b.js` with `a%22b.js` or break mainModule matching.
+  if (filename.includes('"')) {
+    throw new Error("Module filename must not contain double quotes.");
+  }
+  // Workerd FormData escapes `\` as `\\` in Content-Disposition parameters
+  // while WHATWG FormData leaves it literal, so backslashes cannot round-trip
+  // identically across runtimes or match POSIX Worker module paths.
+  if (filename.includes("\\")) {
+    throw new Error("Module filename must not contain backslashes.");
+  }
+  const lower = filename.toLowerCase();
+  const reserved = [spec.metadataPartName, ...spec.reservedPartNames];
+  if (reserved.some((name) => name.toLowerCase() === lower)) {
+    throw new Error(
+      `Module filename "${filename}" is reserved for multipart upload metadata (${reserved.join(", ")}).`,
+    );
+  }
+  const segments = filename.split(/[\\/]/);
+  for (const seg of segments) {
+    if (!seg || seg === "." || seg === "..") {
+      throw new Error(`Module filename "${filename}" contains an invalid path segment.`);
+    }
+  }
+  return filename;
+}
+
+/**
+ * Returns true when an uploaded text part fits within both the per-part and
+ * cumulative approval-card source preview budgets.
+ */
+export function computeUploadPreviewAllowance(
+  partBytes: number,
+  previewedBytesSoFar: number,
+  spec: GatekeeperMultipartUploadSpec,
+): boolean {
+  if (!Number.isFinite(partBytes) || partBytes < 0) return false;
+  if (!Number.isFinite(previewedBytesSoFar) || previewedBytesSoFar < 0) return false;
+  if (partBytes > spec.maxPartPreviewBytes) return false;
+  return previewedBytesSoFar + partBytes <= spec.maxTotalPreviewBytes;
+}
+
+/** Strips parameters (`; charset=utf-8`) and lowercases an HTTP media type header. */
+export function normalizeMediaType(raw: string | null | undefined): string {
+  if (!raw) return "";
+  return raw.split(";")[0]?.trim().toLowerCase() ?? "";
+}
+
+/**
+ * Infers a deterministic MIME type from a filename extension when an upstream
+ * multipart response omits `Content-Type` on string parts.
+ */
+export function inferContentTypeFromFilename(filename: string): string {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith(".mjs") || lower.endsWith(".js")) return "application/javascript+module";
+  if (lower.endsWith(".ts") || lower.endsWith(".tsx")) return "application/typescript";
+  // Cloudflare's worker-versions-upload-version multipart contract lists text/plain for text
+  // modules and omits application/json from encoding.files.contentType.
+  if (lower.endsWith(".json")) return "text/plain";
+  if (lower.endsWith(".map")) return "application/source-map";
+  if (lower.endsWith(".wasm")) return "application/wasm";
+  if (lower.endsWith(".html") || lower.endsWith(".htm")) return "text/html";
+  if (lower.endsWith(".css")) return "text/css";
+  if (lower.endsWith(".xml")) return "application/xml";
+  if (lower.endsWith(".txt") || lower.endsWith(".md")) return "text/plain";
+  return "application/octet-stream";
+}
+
+/** Maps a filename extension to an `ActionFieldSyntax` hint supported by approval cards. */
+export function inferPreviewSyntaxFromFilename(filename: string): ActionFieldSyntax | undefined {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith(".html") || lower.endsWith(".htm")) return "html";
+  if (lower.endsWith(".md")) return "markdown";
+  if (lower.endsWith(".sql")) return "sql";
+  return undefined;
+}
+
+/**
+ * Classifies whether a downloaded or uploaded blob part is binary (Wasm,
+ * octet-stream, images, etc.) vs UTF-8 text source code.
+ */
+export function isBinaryBlobPart(
+  filename: string,
+  contentType: string | undefined,
+  spec: GatekeeperBlobDownloadSpec,
+): boolean {
+  const lowerFilename = filename.toLowerCase();
+  if (spec.binaryExtensions.some((ext) => lowerFilename.endsWith(ext.toLowerCase()))) {
+    return true;
+  }
+
+  const normalizedType = normalizeMediaType(contentType);
+  if (spec.binaryMediaTypes.some((mediaType) => mediaType.toLowerCase() === normalizedType)) {
+    return true;
+  }
+
+  if (normalizedType.startsWith("text/")) return false;
+  if (
+    normalizedType === "application/javascript" ||
+    normalizedType === "application/javascript+module" ||
+    normalizedType === "application/ecmascript" ||
+    normalizedType === "application/typescript" ||
+    normalizedType === "application/json" ||
+    normalizedType === "application/source-map" ||
+    normalizedType === "application/xml" ||
+    normalizedType === "application/xhtml+xml" ||
+    normalizedType.endsWith("+json") ||
+    normalizedType.endsWith("+xml")
+  ) {
+    return false;
+  }
+
+  return Boolean(normalizedType);
+}
+
+const BASE64_CHUNK_BYTES = 0x8000;
+
+/** Encodes raw bytes to standard base64 in both Node and Cloudflare Workers (`workerd`). */
+export function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let offset = 0; offset < bytes.byteLength; offset += BASE64_CHUNK_BYTES) {
+    const slice = bytes.subarray(offset, Math.min(offset + BASE64_CHUNK_BYTES, bytes.byteLength));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+/** Decodes standard base64 to raw bytes in both Node and Cloudflare Workers (`workerd`). */
+export function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
 
 // ============================================================================
 // 3. Three-Outcome Execution Classification & Mutation Runner
