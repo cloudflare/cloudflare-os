@@ -53,7 +53,7 @@ import { startWithFormat, type StartFormat } from './startWithFormat'
 import { useComposerOffers } from './useComposerOffers'
 import { useDraftUploads } from './useDraftUploads'
 import { useViewing } from './useViewing'
-import { canShowFocus, messageFocusOf, offersUpToNow } from './viewing'
+import { canShowFocus, focusIconsOf, messageFocusOf, offersUpToNow } from './viewing'
 import { useLibrary } from '@/library/OutputsFeedContext'
 import { ConnectResource } from '@/connections/SetUpConnection'
 import { useChatSession } from './useChatSession'
@@ -341,6 +341,15 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     if (canShowFocus(focus, workspaceId, library.status === 'ready' ? library.outputs : undefined, rows)) return onOpenFocus?.(focus)
     setNotice(`${focus.title} can’t be shown here.`)
   })
+  // What each was made as, to draw it with: read only as the rows or the library change, not as
+  // a reply streams in, and the same object for as long as it says the same, so that the rows are
+  // drawn again only as one becomes known, as when the library is read.
+  const focusRows = chat.status === 'ready' ? chat.items : undefined
+  const focusPinned = chat.status === 'ready' ? chat.pinned : undefined
+  const focusOutputs = library.status === 'ready' ? library.outputs : undefined
+  const iconsNow = useMemo(() => focusIconsOf([...(focusRows ?? []), ...(focusPinned ?? [])], workspaceId, focusOutputs), [focusRows, focusPinned, workspaceId, focusOutputs])
+  const [focusIcons, setFocusIcons] = useState(iconsNow)
+  if (JSON.stringify(focusIcons) !== JSON.stringify(iconsNow)) setFocusIcons(iconsNow)
 
   // Whoever answers a question goes on in the draft: what they answered with goes away, and the
   // focus would go with it. Not on a touch screen, where a cursor there brings up the keyboard.
@@ -368,6 +377,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onOpenOutput: onOpenOutput ?? unavailable('Opening outputs'),
       previewOf,
       onOpenFocus: onOpenFocus && openFocus,
+      focusIcons,
       outputHref,
       // What is in the library, which a draft or a worktree is not.
       outputPin: (output) => (output.draft || output.type !== 'gadget' ? undefined : appPinSource({ workspaceId, workpieceId: output.workpieceId, title: output.title, icon: output.format?.icon })),
@@ -390,7 +400,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onRetry: () => (model.status === 'ready' ? actions.retry(model.id) : setProblem(describeModelProblem(model))),
       onContinue: () => setCreditsShown((shown) => ({ ...shown, open: true })),
     }
-  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, onOpenFocus, openFocus, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, inReview, onApproveCreation, sendSuggestion, answering])
+  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, onOpenFocus, openFocus, focusIcons, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, inReview, onApproveCreation, sendSuggestion, answering])
 
   const messages = useMemo(() => {
     // An artefact is shown at the end of its turn, after rows from later messages, so a row's

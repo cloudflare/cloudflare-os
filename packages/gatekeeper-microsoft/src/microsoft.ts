@@ -30,8 +30,10 @@ import { workerVersionTag, resourceTypeUrlPattern, requestedResourceUrlPatterns,
 import {
   PAGE_STYLE, connectHandoffPageHtml, errorPageHtml, escapeHtml, htmlResponse, INVALID_LINK_HTML,
 } from "@gadgets/gatekeeper-kit/connect-pages";
-import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
-import { NONCE_KEY, advanceToOAuth, claimOAuth, putInitiation } from "@gadgets/gatekeeper-kit/connect-handshake";
+import { CacheAuthorityChangedError, KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
+import {
+  advanceToOAuth, claimOAuth, isCurrentConnectAttempt, putInitiation,
+} from "@gadgets/gatekeeper-kit/connect-handshake";
 import { CONNECT_TIMEOUT_MS, NONCE_BYTES, generateNonce } from "@gadgets/gatekeeper-kit/connect-nonce";
 import {
   CredentialCoordinator,
@@ -39,6 +41,7 @@ import {
   CredentialsExpiredError,
   isConnectionSuperseded,
   isCredentialsExpired,
+  scopeAuthority,
   type CredentialsWithIdentity,
   type RejectionVerdict,
 } from "@gadgets/gatekeeper-kit/credentials";
@@ -510,6 +513,7 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
 export class UserAccount extends DurableObject<Env> {
   readonly #creds = new CredentialCoordinator<MicrosoftGrant>(this.ctx.storage.kv, {
     expiresAt: grant => grant.expiresAt,
+    authority: grant => scopeAuthority(grant.scopes),
     vendorId: VENDOR_ID,
   });
 
@@ -543,8 +547,10 @@ export class UserAccount extends DurableObject<Env> {
   // decides observers of its user's own calendars. Partitioned by the connection, which every connect
   // and reconnect replaces, and read through its credentials on every use, so a disconnected
   // account, or one whose grant is dead, serves no answer but throws.
-  readonly #access = KvTtlCache.partitionedBy(this.ctx.storage.kv, this.#self, { name: "access" });
-  readonly #calendarAcl = KvTtlCache.partitionedBy(this.ctx.storage.kv, this.#self, { name: "calendarAcl" });
+  readonly #access = KvTtlCache.partitionedBy(this.ctx.storage.kv, this.#self,
+    { name: "access", onAuthorityChange: "throw" });
+  readonly #calendarAcl = KvTtlCache.partitionedBy(this.ctx.storage.kv, this.#self,
+    { name: "calendarAcl", onAuthorityChange: "throw" });
 
   async setCallback(callback: Fetcher<GatekeeperConnectCallback>, initiationNonce: string,
                     requestedScopes: string[]): Promise<void> {
@@ -567,16 +573,14 @@ export class UserAccount extends DurableObject<Env> {
    */
   async beginOAuthFlow(initiationNonce: string, redirectUri: string):
       Promise<{ oauthNonce: string; scopes: string[]; codeChallenge: string; loginHint?: string } | null> {
-    // Reading the generation below writes one, which an old link to a deleted account must not.
-    if (this.ctx.storage.kv.get(NONCE_KEY) === undefined) return null;
     const pkce = await createPkce();
     const scopes = this.ctx.storage.kv.get<string[]>("requestedScopes") ?? scopesFor(this.env);
-    const oauthNonce = advanceToOAuth<ConnectAttempt>(this.ctx.storage.kv, initiationNonce, Date.now(), {
+    const oauthNonce = advanceToOAuth<ConnectAttempt>(this.ctx.storage.kv, initiationNonce, Date.now(), () => ({
       codeVerifier: pkce.codeVerifier,
       redirectUri,
       startedUnder: this.#creds.connectionGeneration(),
       scopes,
-    });
+    }));
     if (oauthNonce === null) return null;
     const pinned = this.ctx.storage.kv.get<StoredIdentity>("identity");
     return {
@@ -646,6 +650,11 @@ export class UserAccount extends DurableObject<Env> {
               `${pinnedName} and reconnect, or connect ${signedIn} as a separate account.`,
           },
         };
+      }
+      if (!isCurrentConnectAttempt(kv, oauthNonce)
+        || !this.#creds.isCurrentConnection(attempt.startedUnder)) {
+        throw new Error("This Microsoft 365 account was reconnected again while this reconnect was finishing, " +
+          "so this one was discarded.");
       }
       // The reconnect URL is a bearer capability, so the new grant is only staged until the
       // Workshop has confirmed the browser that finished the flow is the owner's.
@@ -730,11 +739,13 @@ export class UserAccount extends DurableObject<Env> {
    */
   async getIdentity(): Promise<StoredIdentity> {
     const stored = this.ctx.storage.kv.get<StoredIdentity>("identity");
-    if (stored === undefined) throw new Error(RECONNECT_MESSAGE);
+    if (stored === undefined || !this.#creds.stored()) throw new CredentialsExpiredError(RECONNECT_MESSAGE);
     if (Date.now() - stored.fetchedAt < IDENTITY_TTL_MS) return stored;
+    const generation = this.#creds.connectionGeneration();
     try {
       const { creds } = await this.#creds.snapshot(this.#refresh, { notify: this.#notify });
       const fresh = await fetchIdentity(creds.accessToken, stored.tenantId);
+      if (!this.#creds.isCurrentConnection(generation)) throw new CredentialsExpiredError(RECONNECT_MESSAGE);
       if (fresh.objectId !== stored.objectId) {
         logger.error("Microsoft identity changed under a pinned connection", { event: "microsoft.identity.changed" });
         return stored;
@@ -745,21 +756,29 @@ export class UserAccount extends DurableObject<Env> {
       this.ctx.storage.kv.put<StoredIdentity>("identity", updated);
       return updated;
     } catch (error) {
+      if (!this.#creds.isCurrentConnection(generation)) throw error;
       logger.warn("failed to refresh the Microsoft identity", { event: "microsoft.identity.refresh.failed", error });
       return stored;
     }
   }
 
   /**
-   * This connection's tenant, user and primary SMTP address (what calendar sharing lists name), or
-   * null when its grant reaches none of the resources. Throws when the connection can't be used,
-   * which says nothing about what its user may see.
+   * This connection's tenant, user and primary SMTP address (what calendar sharing lists name), and
+   * the authority partition its scopes were read under, or null when its grant reaches none of the
+   * resources. Throws when the connection can't be used, which says nothing about what its user may
+   * see, and when that partition moved while it was read.
    */
   async verifiedIdentity(): Promise<VerifiedIdentity | null> {
-    const { creds } = await this.getCredentials();
+    const { creds, generation } = await this.getCredentials();
     if (grantedResourcePatterns(creds.scopes).length === 0) return null;
     const identity = await this.getIdentity();
-    return { tenantId: identity.tenantId, objectId: identity.objectId, ...(identity.email ? { email: identity.email.toLowerCase() } : {}) };
+    // Re-reading the identity can wait on Graph, while a refresh changes the scopes `generation` vouches for.
+    if ((await this.getCredentials()).generation !== generation) {
+      throw new CacheAuthorityChangedError("The Microsoft 365 connection changed while its identity was being read.");
+    }
+    return {
+      tenantId: identity.tenantId, objectId: identity.objectId, ...(identity.email ? { email: identity.email.toLowerCase() } : {}), generation,
+    };
   }
 
   /**
@@ -773,8 +792,8 @@ export class UserAccount extends DurableObject<Env> {
    * denied, while this connection lasts. A calendar's events are decided by its owner's sharing list,
    * not here, so asking about them fails the whole call, as does any other ID this account can't
    * check (one leaving its tenant implicit, where the deployment fixes none, included), and access
-   * it can't determine (an unusable connection, an outage, a reconnect mid-check), which is never
-   * reused.
+   * it can't determine (an unusable connection, an outage, or a reconnect/scope change after the
+   * check establishes its starting snapshot), which is never reused.
    */
   async checkSubresourceAccess(subresources: string[]): Promise<boolean[]> {
     const fixed = fixedTenant(this.env);
@@ -789,41 +808,39 @@ export class UserAccount extends DurableObject<Env> {
       }
       return resource;
     });
-    // Every answer must come from the connection the check began under.
-    const generation = this.#creds.connectionGeneration();
-    const identity = await this.verifiedIdentity();
-    if (identity === null) return subresources.map(() => false);
-    const tenantId = identity.tenantId.toLowerCase();
-    const answers = new Map<string, boolean>();
-    const files = new Map<string, AccessUnit>();
-    const mail = new Map<string, MailUnit>();
-    const schedules = new Map<string, string>();
-    parsed.forEach((resource, index) => {
-      const id = subresources[index]!;
-      // An implicit tenant is the one the deployment fixes, as parsing confirmed there is one.
-      if ((resource.tenantId ?? fixed) !== tenantId) answers.set(id, false);
-      else if (resource.kind === "tenant") answers.set(id, true);
-      else if (resource.kind === "sharepoint") files.set(id, resource.unit);
-      else if (resource.kind === "outlook") mail.set(id, resource.unit);
-      else if (resource.unit.kind === "calendars") answers.set(id, resource.unit.ownerId === identity.objectId.toLowerCase());
-      else if (resource.unit.kind === "availability" && resource.unit.address === identity.email) answers.set(id, true);
-      else if (resource.unit.kind === "availability") schedules.set(id, resource.unit.address);
+    // Every answer must come from the connection and scope set the check began under.
+    return await this.#access.fenced(async access => {
+      const identity = await this.verifiedIdentity();
+      if (identity === null) return subresources.map(() => false);
+      const tenantId = identity.tenantId.toLowerCase();
+      const answers = new Map<string, boolean>();
+      const files = new Map<string, AccessUnit>();
+      const mail = new Map<string, MailUnit>();
+      const schedules = new Map<string, string>();
+      parsed.forEach((resource, index) => {
+        const id = subresources[index]!;
+        // An implicit tenant is the one the deployment fixes, as parsing confirmed there is one.
+        if ((resource.tenantId ?? fixed) !== tenantId) answers.set(id, false);
+        else if (resource.kind === "tenant") answers.set(id, true);
+        else if (resource.kind === "sharepoint") files.set(id, resource.unit);
+        else if (resource.kind === "outlook") mail.set(id, resource.unit);
+        else if (resource.unit.kind === "calendars") answers.set(id, resource.unit.ownerId === identity.objectId.toLowerCase());
+        else if (resource.unit.kind === "availability" && resource.unit.address === identity.email) answers.set(id, true);
+        else if (resource.unit.kind === "availability") schedules.set(id, resource.unit.address);
+      });
+      // One cache load per Graph request ($batch and getSchedule each take twenty), so a failure keeps
+      // what earlier requests learned. The three kinds are asked at once, as the legacy probes are.
+      const asked = await Promise.all([
+        access.cachedMany([...files.keys()], subresourceAccessTtl,
+          ids => this.#graph(api => probeUnits(api, ids.map(id => files.get(id)!))), { batchSize: MAX_BATCH_REQUESTS }),
+        access.cachedMany([...mail.keys()], subresourceAccessTtl,
+          ids => this.#graph(api => probeMailUnits(api, ids.map(id => mail.get(id)!))), { batchSize: MAX_BATCH_REQUESTS }),
+        access.cachedMany([...schedules.keys()], subresourceAccessTtl,
+          ids => this.#graph(api => probeAvailability(api, ids.map(id => schedules.get(id)!))), { batchSize: MAX_SCHEDULE_ADDRESSES }),
+      ]);
+      [files, mail, schedules].forEach((kind, at) => [...kind.keys()].forEach((id, index) => answers.set(id, asked[at]![index]!)));
+      return subresources.map(id => answers.get(id) === true);
     });
-    // One cache load per Graph request ($batch and getSchedule each take twenty), so a failure keeps
-    // what earlier requests learned. The three kinds are asked at once, as the legacy probes are.
-    const asked = await Promise.all([
-      this.#access.cachedMany([...files.keys()], subresourceAccessTtl,
-        ids => this.#graph(api => probeUnits(api, ids.map(id => files.get(id)!))), { batchSize: MAX_BATCH_REQUESTS }),
-      this.#access.cachedMany([...mail.keys()], subresourceAccessTtl,
-        ids => this.#graph(api => probeMailUnits(api, ids.map(id => mail.get(id)!))), { batchSize: MAX_BATCH_REQUESTS }),
-      this.#access.cachedMany([...schedules.keys()], subresourceAccessTtl,
-        ids => this.#graph(api => probeAvailability(api, ids.map(id => schedules.get(id)!))), { batchSize: MAX_SCHEDULE_ADDRESSES }),
-    ]);
-    [files, mail, schedules].forEach((kind, at) => [...kind.keys()].forEach((id, index) => answers.set(id, asked[at]![index]!)));
-    if (this.#creds.connectionGeneration() !== generation) {
-      throw new Error("This Microsoft 365 connection was reconnected while its access was being checked.");
-    }
-    return subresources.map(id => answers.get(id) === true);
   }
 
   /**

@@ -14,10 +14,11 @@ import type { ComposerCommand } from './composerCommand'
 import { ComposerConnectionLines, type ComposerConnection } from './ComposerConnectionLines'
 import { ComposerDictationButton } from './ComposerDictationButton'
 import { ComposerDictationLine } from './ComposerDictationLine'
-import { ComposerFocusContext } from './ComposerFocusContext'
+import { ComposerFocusLine } from './ComposerFocusLine'
 import {
-  appendedText, dictatedText, draftAfterSent, draftAllowed, draftCommand, draftConnections, draftFocus, draftFormat, draftFromKept, draftIsEmpty, draftOf, draftPills,
-  draftWords, keptDraftOf, menuOpenerAt, pillLabel, sameFocus, withoutPill, withoutWordsAt, withLinkForWords, withPill, withPillForWords, wordsAround, type DraftChange,
+  appendedText, dictatedText, draftAfterSent, draftAllowed, draftCommand, draftConnections, draftFormat, draftFromKept, draftIsEmpty, draftOf, draftPills,
+  focusSpoken,
+  draftWords, keptDraftOf, menuOpenerAt, pillLabel, withoutPill, withoutWordsAt, withLinkForWords, withPill, withPillForWords, wordsAround, type DraftChange,
   type DraftDocument, type DraftFocus, type DraftFormat, type DraftLinkPill, type DraftPill, type DraftRegistry, type NewDraftPill,
 } from './composerDraft'
 import { ComposerDraftCopy } from './ComposerDraftCopy'
@@ -123,11 +124,11 @@ export type ComposerProps = {
   format?: { value?: DraftFormat; onChange: (format: DraftFormat | undefined) => void }
   /**
    * What the viewer is looking at beside the draft, such as a gadget and the spot in it, offered
-   * to its message so that "this" means something there: a pill in the draft, which says what
-   * will be sent and is taken off as any other. Each offer (`DraftFocus.offer`) is given a pill
-   * once, so one taken off stays off until another is made; the pill follows what is offered as
-   * that changes, and goes when nothing is, or while the draft goes with a skill. It is no
-   * reason to send by itself, and can go with words that steer the agent.
+   * to its message so that "this" means something there: a line over the draft that says what
+   * will be sent, and takes it off (`ComposerFocusLine`). Each offer
+   * (`DraftFocus.offer`) goes once: one taken off stays off until another is made, and one sent
+   * is not offered again. It follows what is offered as that changes, and goes when nothing is,
+   * or while the draft goes with a skill. It is no reason to send by itself.
    */
   viewing?: DraftFocus
   /**
@@ -226,9 +227,8 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
   const [draft, setDraft] = useState(opensWith)
   const words = draftWords(draft)
   const pills = draftPills(draft)
-  // What the viewer is looking at, where the draft has its pill: what its message will say of it.
-  const focusPill = pills.flatMap((pill) => (pill.itemType === 'focus' ? [pill.data] : []))[0]
   const removalHint = useId()
+  const focusHint = useId()
   // The skill or command the draft goes with, once chosen, the format it starts with, and the
   // connections it gives the chat.
   const command = draftCommand(draft)?.data
@@ -458,28 +458,13 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
     }
   }, [startsKey, draft])
 
-  // What the viewer is looking at is a pill in the draft once for each offer of it, so that one
-  // taken off stays off. While the draft has it, it is the one offered, as it is offered now. It
-  // goes when nothing is offered, and while the draft goes with a skill, which goes alone, after
-  // which it is given again.
-  const offered = command ? undefined : viewing
-  const givenOffer = useRef<number | undefined>(initialDraft?.declinedOffer)
-  useLayoutEffect(() => {
-    const field = editor.current
-    if (!field) return
-    const current = field.getDocument()
-    const pill = draftFocus(current)
-    if (pill && !offered) {
-      givenOffer.current = undefined
-      return change(false, () => apply(field, withoutPill(current, pill.id), 'preserve'))
-    }
-    if (!offered) return
-    const already = givenOffer.current === offered.offer
-    givenOffer.current = offered.offer
-    // Neither is a step to undo: nothing was done in the draft.
-    if (pill && !sameFocus(pill.data, offered)) change(false, () => field.updateItem(pill.id, offered))
-    else if (!pill && !already) change(false, () => apply(field, withPill(current, asPill({ itemType: 'focus', data: offered })), 'preserve'))
-  }, [offered, draft])
+  // What the viewer is looking at goes with the message unless it is taken off, as each offer
+  // is once: taken off, it stays off until another offer is made, and once sent, it is not
+  // offered again. Not while the draft goes with a skill, which goes alone.
+  const [declined, setDeclined] = useState(initialDraft?.declinedOffer)
+  const [spent, setSpent] = useState<number>()
+  const offered = command || viewing?.offer === spent ? undefined : viewing
+  const including = offered !== undefined && offered.offer !== declined
 
   // The + menu is opened by its button, and by a `/` or an `@` typed at the start of a word, which
   // is how a skill or a connection is asked for elsewhere. One typed may be meant as what it is,
@@ -558,7 +543,8 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
 
   // The message went, so its draft is done with: unless stopping the agent has put what was
   // waiting for it in the draft meanwhile. What it starts with is its keeper's to take off.
-  const clearSent = (sent: DraftDocument) => {
+  const clearSent = (sent: DraftDocument, viewed: DraftFocus | undefined) => {
+    if (viewed) setSpent(viewed.offer)
     change(false, (field) => {
       const left = draftAfterSent(field.getDocument(), sent)
       if (left) field.replaceDocument(left, { history: 'reset', selection: 'end' })
@@ -619,18 +605,18 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
           const typed = command || stop || attachments.length || ready.length ? undefined : leadingCommand(commands, text)
           const goesWith = command ?? typed?.command
           const message = [typed ? typed.args : text, attachments.map(({ file }) => file), goesWith, ready.length ? ready : undefined] as const
-          // What the viewer is looking at goes with it where the draft says so, and a skill goes alone.
-          const viewed = goesWith ? undefined : draftFocus(going)?.data
+          // What the viewer is looking at goes with it unless it was taken off, and a skill goes alone.
+          const viewed = goesWith || !including ? undefined : offered
           const sent = viewed ? onSend(...message, viewed) : onSend(...message)
           if (typeof sent === 'boolean') {
-            if (sent) clearSent(going)
+            if (sent) clearSent(going, viewed)
             return
           }
           setSending(true)
           void sent.then(
             (went) => {
               setSending(false)
-              if (went) clearSent(going)
+              if (went) clearSent(going, viewed)
             },
             () => setSending(false),
           )
@@ -670,8 +656,16 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
             })}
           />
           <ComposerNote refusal={refusal} />
-          {/* Keyed by what it is of, so that another spot's opens shut. */}
-          <ComposerFocusContext key={focusPill && `${focusPill.offer}:${focusPill.spot?.anchor}`} focus={focusPill} />
+          <ComposerFocusLine
+            focus={including ? offered : undefined}
+            onRemove={() => {
+              setDeclined(offered?.offer)
+              // Its button goes with it, so the draft is where to carry on from.
+              editor.current?.focus()
+            }}
+          />
+          {/* Said to a screen reader while it is off, as its line goes with its button. */}
+          <span role="status" className="sr-only">{offered && !including ? `The agent won’t see ${focusSpoken(offered)}` : ''}</span>
           <ComposerDictationLine
             id={dictatedId}
             shown={dictation.shown}
@@ -684,12 +678,15 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
             }}
           />
         </div>
-        {/* What the draft holds besides its words, said as it changes: its pills are out of the
-            cursor's reach, so they are not come across by reading the draft. */}
+        {/* What the draft holds besides its words, and what the agent will see beside it, said as
+            they change: its pills are out of the cursor's reach, and the line over it further
+            still, so they are not come across by reading the draft. */}
         <span className="sr-only" role="status">
-          {[...pills.map(pillLabel), ...(attachments.length > 0 ? [attachmentsLabel(attachments)] : [])].join(', ')}
+          {[...(including ? [`Agent sees ${focusSpoken(offered)}`] : []), ...pills.map(pillLabel), ...(attachments.length > 0 ? [attachmentsLabel(attachments)] : [])].join(', ')}
         </span>
         <span id={removalHint} className="sr-only">Backspace at the start of the message removes what it holds, the last added first.</span>
+        {/* Said apart, as it is taken off another way: only once there is nothing else to delete. */}
+        <span id={focusHint} className="sr-only">Backspace in an empty message takes off what the agent sees.</span>
         <div
           ref={editorRef}
           data-expanded={expanded || undefined}
@@ -712,7 +709,7 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
               tabIndex={0}
               placeholder="Ask anything…"
               aria-label="Message"
-              aria-describedby={[pills.length > 0 && removalHint, dictation.shown && dictatedId].filter(Boolean).join(' ') || undefined}
+              aria-describedby={[pills.length > 0 && removalHint, including && focusHint, dictation.shown && dictatedId].filter(Boolean).join(' ') || undefined}
               // A phone's keyboard then labels its return key for sending, which Enter does.
               enterKeyHint="send"
               data-expanded={expanded || undefined}
@@ -746,6 +743,14 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
                 // What it types may open the + menu, once it is in the draft. With whatever else a
                 // keyboard needs for it, but not as a shortcut of the browser's or the app's.
                 about.current = event.metaKey || (event.ctrlKey && !event.altKey) ? 'shortcut' : event.key
+                // Backspace in a draft with nothing in it, not so much as a space, takes off what
+                // the viewer is looking at, as it would the last of the pills it holds. Pressed, not
+                // held: one held to clear the draft stops there. And not one an IME is given.
+                const plain = !event.repeat && !event.isComposing && !event.metaKey && !event.ctrlKey && !event.altKey
+                if (event.key === 'Backspace' && plain && including && attachments.length === 0 && documentLength(editor.current?.getDocument() ?? []) === 0) {
+                  event.preventDefault()
+                  return setDeclined(offered.offer)
+                }
                 // Enter held down sends once.
                 if (event.key === 'Enter' && !event.shiftKey && event.repeat) event.preventDefault()
               }}

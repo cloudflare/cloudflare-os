@@ -752,6 +752,25 @@ export interface AgentHooks {
 // =======================================================================================
 // Agent system prompt and tool descriptions
 
+function modelGuidance(modelId: string): string {
+  if (/(^|\/)gpt-[^/]+$/.test(modelId)) {
+    // Without this advice, GPT-6.3 Astra will write code that appears pre-minified, with
+    // 500+-character lines containing multiple statements, and no whitespace except where strictly
+    // necessary. It seems like OpenAI has RL'd token efficiency a little too hard.
+    //
+    // This is actually bad, even if a human never reads: many code-editing tools are line-based
+    // (e.g. diff, grep) so long lines are difficult even for agents to deal with. Moreover, even
+    // if they are not as important for LLMs as for humans, indentation and blank lines can still
+    // provide useful cues for a model, and they don't really add *that* many tokens.
+    return `
+# Gadget source code
+
+Gadget source code is a persistent, human-readable deliverable. Other engineers and AI agents will read, review, and modify it over time. Write clean, idiomatic, conventionally formatted JavaScript, with normal indentation, spacing, and one statement per line. Do not compress code to save tokens.
+`.trim();
+  }
+  return "";
+}
+
 const COMMUNICATION_GUIDANCE = `
 # Communicating with users
 
@@ -3681,8 +3700,9 @@ async function runAgentPass(
     }
 
     // Split the system prompt into static and dynamic parts for better caching.
+    let guidance = modelGuidance(handle.model.id);
     systemPromptSlots = [
-      SYSTEM_PROMPT,
+      guidance ? `${SYSTEM_PROMPT}\n\n${guidance}` : SYSTEM_PROMPT,
       (standardFormats ? `${standardFormats}\n\n` : "") +
           `${savedWorkspace ?? systemPromptWorkspace}${systemPromptConnections}` +
           (alwaysAvailableResourcesPrompt ? `\n\n${alwaysAvailableResourcesPrompt}` : ""),

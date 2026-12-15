@@ -57,6 +57,10 @@ const words = () => [...(field()?.childNodes ?? [])].filter((node) => !(node ins
 // Its pills, each by its name.
 const pills = () => [...(field()?.querySelectorAll('[data-billow-item] .chip-name') ?? [])].map((name) => name.textContent)
 const type = (keys: string) => userEvent.keyboard(keys)
+// What the line over the draft says the agent will see, or won't: nothing where there is no line.
+const seen = () => container.querySelector('form [aria-label^="Don’t let the agent see"]')?.parentElement?.textContent?.replace(/^Agent sees/, '') ?? null
+// What is said of the line as it changes: nothing as it is first shown.
+const spoken = () => [...container.querySelectorAll('form [role="status"]')].map((each) => each.textContent).filter((text) => text?.startsWith('The agent'))
 
 it('keeps the focus while a message is on its way, and is ready for the next once it has gone', async () => {
   let went!: (went: boolean) => void
@@ -238,9 +242,9 @@ it('keeps nothing again for a change that leaves what is kept as it was, which a
   localStorage.setItem('workshop-app:draft:ada/chat/w/4', JSON.stringify({ at: Date.now() + 1, by: 'another-tab', draft: ['second thoughts'] }))
   // What the viewer is looking at comes and changes, which is no part of what is kept.
   root.render(<Composer onSend={onSend} draftKey="ada/chat/w/4" viewing={budget} />)
-  await expect.poll(pills).toEqual(['Budget'])
+  await expect.poll(seen).toBe('Budget')
   root.render(<Composer onSend={onSend} draftKey="ada/chat/w/4" viewing={cell} />)
-  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+  await expect.poll(seen).toBe('Q3 › cell B7')
   expect(readKeptDraft('ada/chat/w/4')).toEqual(['second thoughts'])
   // Written in again, the draft is this tab's to keep.
   await type('!')
@@ -478,73 +482,103 @@ it('has no microphone where the browser cannot keep what is said on the device',
   expect(button('Send')).not.toBeNull()
 })
 
-it('says what the viewer is looking at as a pill, which goes with the words and is no reason to send by itself', async () => {
+it('says what the agent will see of what the viewer is looking at, which goes with the words and is no reason to send by itself', async () => {
   const onSend = await render({ viewing: cell })
-  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+  await expect.poll(seen).toBe('Q3 › cell B7')
+  expect(pills()).toEqual([])
+  expect(spoken()).toEqual([])
   expect(button('Send')).toHaveProperty('disabled', true)
-  // Offered, not written: the focus stays where it was, and nothing is kept of it.
+  // Offered, not written: the focus stays where it was.
   expect(focused()).toBe('Message')
   await type('why is this so low?{Enter}')
   await expect.poll(() => onSend.mock.calls).toEqual([['why is this so low?', [], undefined, undefined, cell]])
   // It went with that message, and is not given to the next.
   await expect.poll(words).toBe('')
-  expect(pills()).toEqual([])
+  await expect.poll(seen).toBeNull()
+})
+
+it('says what the agent will see to a screen reader with what the draft holds, and keeps a long spot clear of the way to take it off', async () => {
+  container.style.width = '260px'
+  await render({ viewing: { ...cell, spot: { anchor: 's9', label: 'Quarterly numbers for the whole of the northern region › B2' } } })
+  const status = () => [...container.querySelectorAll('form [role="status"]')].map((each) => each.textContent).filter((text) => text?.startsWith('Agent sees'))
+  await expect.poll(status).toEqual(['Agent sees Quarterly numbers for the whole of the northern region › B2, in Budget'])
+  // And how to take it off from the draft, which is not how a pill is.
+  expect((field()?.getAttribute('aria-describedby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent)).toEqual(['Backspace in an empty message takes off what the agent sees.'])
+  const remove = container.querySelector<HTMLElement>('form [aria-label^="Don’t let the agent see"]')!
+  const edge = remove.getBoundingClientRect().left
+  for (const part of remove.previousElementSibling!.querySelectorAll('span')) expect(part.getBoundingClientRect().right).toBeLessThanOrEqual(edge + 0.5)
 })
 
 it('sends what the viewer is looking at with words that steer a working agent', async () => {
   const onSend = await render({ viewing: cell, stop: { waiting: [], onStop: () => false } })
-  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+  await expect.poll(seen).toBe('Q3 › cell B7')
   await type('and this one?{Enter}')
   await expect.poll(() => onSend.mock.calls).toEqual([['and this one?', [], undefined, undefined, cell]])
 })
 
-it('takes what the viewer is looking at off with Backspace, and leaves it off until something else is offered', async () => {
+it('takes what the viewer is looking at off, and leaves it off until something else is offered', async () => {
   const onSend = await render({ viewing: budget })
-  await expect.poll(pills).toEqual(['Budget'])
-  await type('{Backspace}')
-  await expect.poll(pills).toEqual([])
+  await userEvent.click(container.querySelector<HTMLElement>('form [aria-label^="Don’t let the agent see"]')!)
+  await expect.poll(seen).toBeNull()
+  // Said, as its line goes with its button; and the draft is where to carry on from.
+  expect(spoken()).toEqual(['The agent won’t see Budget'])
+  await expect.poll(focused).toBe('Message')
   // The same offer said again, as its gadget is renamed, does not bring it back.
   root.render(<Composer onSend={onSend} viewing={{ ...budget, title: 'Budget 2027' }} />)
   await type('tidy this up')
   await expect.poll(words).toBe('tidy this up')
-  expect(pills()).toEqual([])
+  await expect.poll(seen).toBeNull()
   await type('{Enter}')
   await expect.poll(() => onSend.mock.calls).toEqual([['tidy this up', [], undefined, undefined]])
   // Another is: the viewer has moved to a spot.
   root.render(<Composer onSend={onSend} viewing={cell} />)
-  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+  await expect.poll(seen).toBe('Q3 › cell B7')
 })
 
-it('keeps the pill of what the viewer is looking at as it is said now, and takes it away when nothing is', async () => {
+it('takes what the viewer is looking at off with Backspace in an empty draft, and not while there is anything to delete', async () => {
+  await render({ viewing: cell })
+  // Held to clear the draft, it stops there.
+  await type('ab{Backspace>4/}')
+  await expect.poll(words).toBe('')
+  expect(seen()).toBe('Q3 › cell B7')
+  // A space is something to delete first, and a Backspace an IME is given is the IME's.
+  await type(' {Backspace}')
+  await expect.poll(() => field()?.textContent?.replaceAll('\u200b', '')).toBe('')
+  field()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', isComposing: true, bubbles: true, cancelable: true }))
+  expect(seen()).toBe('Q3 › cell B7')
+  await type('{Backspace}')
+  await expect.poll(seen).toBeNull()
+  expect(spoken()).toEqual(['The agent won’t see Q3 › cell B7, in Budget'])
+})
+
+it('says what the viewer is looking at as it is said now, and nothing when nothing is', async () => {
   const onSend = await render({ viewing: budget })
   await type('about this')
-  await expect.poll(pills).toEqual(['Budget'])
+  await expect.poll(seen).toBe('Budget')
   root.render(<Composer onSend={onSend} viewing={{ ...budget, spot: cell.spot }} />)
-  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
-  // What was written before it changed is undone without the pill going back to what it said then.
-  await type('{Control>}z{/Control}')
-  await expect.poll(words).toBe('')
-  expect(pills()).toEqual(['Budget › Q3 › cell B7'])
+  await expect.poll(seen).toBe('Q3 › cell B7')
+  expect(words()).toBe('about this')
   root.render(<Composer onSend={onSend} />)
-  await expect.poll(pills).toEqual([])
+  await expect.poll(seen).toBeNull()
   expect(focused()).toBe('Message')
 })
 
 it('leaves what the viewer is looking at out of a draft that goes with a skill, and has it back with the skill gone', async () => {
   const onSend = await render({ commands: [brief], viewing: cell })
-  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+  await expect.poll(seen).toBe('Q3 › cell B7')
   await type('/')
   await expect.poll(focused).toBe('Search what to add')
   await type('meeting{Enter}')
   await expect.poll(pills).toEqual(['Meeting Brief'])
+  await expect.poll(seen).toBeNull()
   await type('for Tuesday{Enter}')
   await expect.poll(() => onSend.mock.calls).toEqual([['for Tuesday', [], brief, undefined]])
-  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+  await expect.poll(seen).toBe('Q3 › cell B7')
 })
 
 it('keeps nothing of what the viewer is looking at with a draft', async () => {
   await render({ draftKey: 'ada/chat/w/9', viewing: cell })
-  await expect.poll(pills).toEqual(['Budget › Q3 › cell B7'])
+  await expect.poll(seen).toBe('Q3 › cell B7')
   expect(readKeptDraft('ada/chat/w/9')).toBeUndefined()
   await type('why is this so low?')
   await expect.poll(() => readKeptDraft('ada/chat/w/9')).toEqual(['why is this so low?'])

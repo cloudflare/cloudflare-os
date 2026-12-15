@@ -1,0 +1,43 @@
+/* eslint-disable react/react-in-jsx-scope */
+// What a sent message says its sender was looking at, in Chromium: the card over it, which is a
+// tooltip's doing, says the agent saw it only once the agent has read the message.
+
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { userEvent } from 'vitest/browser'
+import { SentFocus } from './SentFocus'
+import '@/styles.css'
+
+const cell = { title: 'Budget', spot: { label: 'Q3 › cell B7', context: 'Net revenue: 1,204,331' } }
+
+let container: HTMLDivElement
+let root: Root
+
+beforeEach(() => {
+  container = document.body.appendChild(document.createElement('div'))
+  root = createRoot(container)
+})
+
+afterEach(() => {
+  root.unmount()
+  container.remove()
+})
+
+const card = () => document.querySelector('[role="tooltip"]')?.textContent
+
+it('is named by its spot, and its card says the whole of it and that the agent saw it', async () => {
+  root.render(<SentFocus focus={cell} onOpen={() => {}} />)
+  await expect.poll(() => container.querySelector('button')?.textContent).toBe('Q3 › cell B7')
+  await userEvent.hover(container.querySelector('button')!)
+  await expect.poll(card).toContain('Budget › Q3 › cell B7')
+  expect(card()).toContain('Net revenue: 1,204,331')
+  expect(card()).toContain('Agent saw')
+})
+
+it('says only that it was in view, of a message the agent has not read yet or that is still on its way', async () => {
+  root.render(<SentFocus focus={cell} unread onOpen={() => {}} />)
+  await expect.poll(() => container.querySelector('button')).not.toBeNull()
+  await userEvent.hover(container.querySelector('button')!)
+  await expect.poll(card).toContain('Was in view')
+  expect(card()).not.toContain('Agent saw')
+})

@@ -30,12 +30,20 @@ import {
   ActionDescriptionBuilder, buildDescription, codeSpan, sanitizeTitle, type RenderedDescription,
 } from "@gadgets/gatekeeper-kit/action-description";
 import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
+import {
+  advanceToOAuth, claimOAuth, isCurrentConnectAttempt, putInitiation,
+} from "@gadgets/gatekeeper-kit/connect-handshake";
+import { CONNECT_TIMEOUT_MS, NONCE_BYTES, generateNonce } from "@gadgets/gatekeeper-kit/connect-nonce";
 import { connectHandoffPageHtml, htmlResponse } from "@gadgets/gatekeeper-kit/connect-pages";
 import {
   clearCredentialExpiryLatch, notifyCredentialsExpiredOnce,
 } from "@gadgets/gatekeeper-kit/credential-expiry";
 import { commitStagedCredentials, stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
-import { CredentialCoordinator, type RejectionVerdict } from "@gadgets/gatekeeper-kit/credentials";
+import {
+  CredentialCoordinator,
+  isConnectionSuperseded,
+  type RejectionVerdict,
+} from "@gadgets/gatekeeper-kit/credentials";
 import {
   CREDENTIALS_EXPIRED_MESSAGE,
   GitHubApi,
@@ -228,16 +236,14 @@ const logger = obsContext.createLogger({
   component: "gatekeeper.github", vendorId: VENDOR_ID,
 });
 
-type StoredNonce = {
-  value: string;
-  expiresAt: number;
-  stage: "initiation" | "oauth";
+type ConnectAttempt = {
   /**
    * Set when this flow reconnects an existing account, so its grant is staged rather than made
    * live. The mode travels with the flow instead of living on the account: committing one
    * reconnect while another is in flight must not change how that other flow lands.
    */
   reconnect?: true;
+  startedUnder?: string;
 };
 
 type ResourceKind = "repo" | "issue" | "pull";
@@ -679,9 +685,6 @@ type SimulatedPullComparison = {
   pendingCommitIds: GitOid[];
 };
 
-const NONCE_BYTES = 32;
-const INITIATION_NONCE_LIFETIME_MS = 10 * 60 * 1000;
-const OAUTH_NONCE_LIFETIME_MS = 10 * 60 * 1000;
 const ENTITY_CACHE_TTL_MS = 30 * 1000;
 /**
  * How long a workflow run held `pending` by its concurrency group keeps its commit's CI `active`:
@@ -785,22 +788,6 @@ function bytesToStream(bytes: Uint8Array): ReadableStream<Uint8Array> {
       controller.close();
     },
   });
-}
-
-function hexEncode(bytes: Uint8Array): string {
-  return [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
-}
-
-function generateNonce(): string {
-  return hexEncode(crypto.getRandomValues(new Uint8Array(NONCE_BYTES)));
-}
-
-function constantTimeEqual(a: string, b: string): boolean {
-  const encoder = new TextEncoder();
-  const bufA = encoder.encode(a);
-  const bufB = encoder.encode(b);
-  if (bufA.byteLength !== bufB.byteLength) return false;
-  return crypto.subtle.timingSafeEqual(bufA, bufB);
 }
 
 function ensureConfigured(env: Env): void {
@@ -1734,12 +1721,12 @@ export class UserAccount extends DurableObject<Env> {
   // confirmed dead, serves no answer but throws: its access can no longer be determined.
   readonly #access = new KvTtlCache(this.ctx.storage.kv,
     async () => (await this.#creds.snapshot(this.#recovery.refresh, this.#recovery)).generation,
-    { name: "access" });
+    { name: "access", onAuthorityChange: "throw" });
 
   async setCallback(callback: Fetcher<GatekeeperConnectCallback>, initiationNonce: string,
                     requestedScopes?: string[], ephemeral?: boolean): Promise<void> {
     if (!this.#creds.stored()) {
-      await this.ctx.storage.setAlarm(Date.now() + 3600 * 1000);
+      await this.ctx.storage.setAlarm(Date.now() + CONNECT_TIMEOUT_MS);
     }
 
     this.ctx.storage.kv.put("callback", callback);
@@ -1747,35 +1734,18 @@ export class UserAccount extends DurableObject<Env> {
     if (requestedScopes) this.ctx.storage.kv.put<string[]>("requestedScopes", requestedScopes);
     // Auth-only sign-in grants are transient: dropped shortly after the email is read.
     this.ctx.storage.kv.put<boolean>("ephemeral", ephemeral ?? false);
-    this.ctx.storage.kv.put<StoredNonce>("nonce", {
-      value: initiationNonce,
-      expiresAt: Date.now() + INITIATION_NONCE_LIFETIME_MS,
-      stage: "initiation",
-    });
+    putInitiation(this.ctx.storage.kv, initiationNonce, Date.now());
   }
 
   async prepareReconnect(initiationNonce: string): Promise<void> {
-    this.ctx.storage.kv.put<StoredNonce>("nonce", {
-      value: initiationNonce,
-      expiresAt: Date.now() + INITIATION_NONCE_LIFETIME_MS,
-      stage: "initiation",
-      reconnect: true,
-    });
+    putInitiation<Pick<ConnectAttempt, "reconnect">>(this.ctx.storage.kv, initiationNonce, Date.now(),
+      { reconnect: true });
   }
 
   async beginOAuthFlow(initiationNonce: string): Promise<{ oauthNonce: string; scopes: string[] } | null> {
-    const stored = this.ctx.storage.kv.get<StoredNonce>("nonce");
-    if (!stored || stored.stage !== "initiation" || Date.now() >= stored.expiresAt || !constantTimeEqual(stored.value, initiationNonce)) {
-      return null;
-    }
-
-    const oauthNonce = generateNonce();
-    this.ctx.storage.kv.put<StoredNonce>("nonce", {
-      value: oauthNonce,
-      expiresAt: Date.now() + OAUTH_NONCE_LIFETIME_MS,
-      stage: "oauth",
-      reconnect: stored.reconnect,
-    });
+    const oauthNonce = advanceToOAuth<ConnectAttempt>(this.ctx.storage.kv, initiationNonce, Date.now(),
+      () => ({ startedUnder: this.#creds.connectionGeneration() }));
+    if (oauthNonce === null) return null;
     const scopes = this.ctx.storage.kv.get<string[]>("requestedScopes") ?? OAUTH_SCOPES;
     return { oauthNonce, scopes };
   }
@@ -1785,11 +1755,9 @@ export class UserAccount extends DurableObject<Env> {
    * null when the callback's nonce doesn't match.
    */
   async acceptAuthCode(code: string, oauthNonce: string): Promise<ConnectHandoff | null> {
-    const stored = this.ctx.storage.kv.get<StoredNonce>("nonce");
-    if (!stored || stored.stage !== "oauth" || Date.now() >= stored.expiresAt || !constantTimeEqual(stored.value, oauthNonce)) {
-      return null;
-    }
-    this.ctx.storage.kv.delete("nonce");
+    const kv = this.ctx.storage.kv;
+    const attempt = claimOAuth<ConnectAttempt>(kv, oauthNonce, Date.now());
+    if (attempt === null) return null;
 
     ensureConfigured(this.env);
     const clientId = this.env.CLIENT_ID;
@@ -1798,23 +1766,43 @@ export class UserAccount extends DurableObject<Env> {
       throw new Error("GitHub OAuth is not configured.");
     }
 
-    const callback = this.ctx.storage.kv.get<Fetcher<GatekeeperConnectCallback>>("callback");
+    const callback = kv.get<Fetcher<GatekeeperConnectCallback>>("callback");
     if (!callback) {
       throw new Error("Took too long to complete authorization. Please try again.");
     }
 
+    // An attempt begun before `startedUnder` was recorded is fenced from here on instead.
+    const startedUnder = attempt.startedUnder ?? this.#creds.connectionGeneration();
+
     const grant = await exchangeAuthCode(code, clientId, clientSecret, `${getBaseUrl(this.env)}/oauth`);
 
+    if (kv.get("callback") === undefined) {
+      await this.#revokeToken(grant.accessToken);
+      throw new Error("The GitHub account was disconnected while it was being authorized. Please connect it again.");
+    }
+
     let handoff: ConnectHandoff;
-    if (stored.reconnect) {
+    if (attempt.reconnect) {
+      if (!isCurrentConnectAttempt(kv, oauthNonce)
+        || !this.#creds.isCurrentConnection(startedUnder)) {
+        await this.#revokeToken(grant.accessToken);
+        throw new Error("This GitHub account was reconnected again while this reconnect was finishing, so this one was discarded.");
+      }
       // The reconnect URL is a bearer capability, so the new grant is only staged until the Workshop
       // has confirmed the browser that finished the flow is the owner's (see commitReconnect). Bound
       // gadgets keep reading the current token meanwhile. The stage id ties the Workshop's ticket to
       // this grant, so an overlapping reconnect cannot be committed by it.
-      const stageId = stageCredentials(this.ctx.storage.kv, grant, Date.now());
+      const stageId = stageCredentials(kv, grant, Date.now());
       handoff = await callback.reconnectComplete(stageId);
     } else {
-      this.#creds.connect(grant);
+      try {
+        this.#creds.connect(grant, { ifGeneration: startedUnder });
+      } catch (error) {
+        if (!isConnectionSuperseded(error)) throw error;
+        await this.#revokeToken(grant.accessToken);
+        throw new Error("The GitHub account was disconnected while it was being authorized. Please connect it again.",
+          { cause: error });
+      }
       try {
         const props = { userObjectId: this.ctx.id.toString() };
         handoff = await callback.complete(this.ctx.exports.GatekeeperUserImpl({ props }));
@@ -1825,7 +1813,7 @@ export class UserAccount extends DurableObject<Env> {
       // Auth-only sign-in grants are transient: the caller read the email via complete(), so
       // schedule a prompt self-destruct. Only the local copy is dropped, with no provider revoke
       // call: the token grants nothing worth revoking, and this is the sign-in path.
-      if (this.ctx.storage.kv.get<boolean>("ephemeral")) {
+      if (kv.get<boolean>("ephemeral")) {
         await this.ctx.storage.setAlarm(Date.now() + 2 * 60 * 1000);
         return handoff;
       }
@@ -1862,7 +1850,7 @@ export class UserAccount extends DurableObject<Env> {
   async getAccessToken(connectionGeneration?: string): Promise<string | null> {
     if (connectionGeneration !== undefined) {
       // Checked first too, so a caller acting for a replaced connection never refreshes its successor.
-      if (this.#creds.connectionGeneration() !== connectionGeneration) return null;
+      if (!this.#creds.isCurrentConnection(connectionGeneration)) return null;
       const pause = this.#optionalRefreshPause;
       if (pause?.connectionGeneration === connectionGeneration && Date.now() < pause.until) return null;
     }
@@ -1899,13 +1887,15 @@ export class UserAccount extends DurableObject<Env> {
     // GitHub answers for one repository per request, so each is cached on its own, and a later
     // failure keeps what earlier requests learned. One at a time, though a binding's reads all
     // report the same one repository.
-    const answers: boolean[] = [];
-    for (const [index, subresource] of subresources.entries()) {
-      answers.push(await this.#access.cached(subresource,
-        allowed => allowed ? REPO_ACCESS_ALLOWED_TTL_MS : REPO_ACCESS_DENIED_TTL_MS,
-        () => withAccountApi(this, api => hasRepoIdAccess(api, repoIds[index]), { replayable: true })));
-    }
-    return answers;
+    return await this.#access.fenced(async access => {
+      const answers: boolean[] = [];
+      for (const [index, subresource] of subresources.entries()) {
+        answers.push(await access.cached(subresource,
+          allowed => allowed ? REPO_ACCESS_ALLOWED_TTL_MS : REPO_ACCESS_DENIED_TTL_MS,
+          () => withAccountApi(this, api => hasRepoIdAccess(api, repoIds[index]), { replayable: true })));
+      }
+      return answers;
+    });
   }
 
   /**

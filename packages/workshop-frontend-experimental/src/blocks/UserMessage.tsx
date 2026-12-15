@@ -1,12 +1,12 @@
 import { useState } from 'react'
-import { CrosshairIcon, Link04Icon } from '@/components/icons'
+import { Link04Icon } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
 import { Chip } from '@/components/Chip'
 import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
 import { CommandIcon } from './CommandIcon'
 import { commandTitle } from './composerCommand'
-import { focusLabel, linkSite, type FocusName } from './composerDraft'
-import { focusAbout } from './ComposerPill'
+import { linkSite, type FocusName } from './composerDraft'
+import { SentFocus } from './SentFocus'
 import { linkedParts, type ShownPart } from './linkedParts'
 import { MessageAttachment } from './MessageAttachment'
 import { clampParts } from './clampParts'
@@ -26,7 +26,7 @@ export type UserMessageProps = {
   attachments?: UserMessageAttachment[]
   /**
    * What the sender was looking at, which the agent was told with the message: a gadget, by the
-   * title it had then, and the spot in it. A pill ahead of the words, as it was in the draft.
+   * title it had then, and the spot in it. A line over the words, as the composer said it.
    * With `onOpenFocus`, choosing it goes there.
    */
   focus?: FocusName
@@ -41,6 +41,8 @@ export type UserMessageProps = {
   from?: string
   /** Sent while the agent was working, which has not read it yet. It is dimmed until then. */
   unread?: boolean
+  /** On its way, and not known to have gone: what it says was in view is not yet something the agent saw. */
+  pending?: boolean
   onOpenAttachment?: (id: string) => void
   /** Fetches a file's bytes, for a glimpse of it on its tile. */
   loadAttachment?: (id: string) => Promise<Uint8Array>
@@ -105,7 +107,7 @@ const LONG = 600
  * the last. One that runs long is cut short, with "more" right after what is left of it, which
  * shows the rest. Copied, it is what they wrote, whole.
  */
-export const UserMessage = ({ parts, attachments = [], focus, onOpenFocus, describe, from, unread, onOpenAttachment, loadAttachment, joins, onMarkUnread, developerCopies, details }: UserMessageProps) => {
+export const UserMessage = ({ parts, attachments = [], focus, onOpenFocus, describe, from, unread, pending, onOpenAttachment, loadAttachment, joins, onMarkUnread, developerCopies, details }: UserMessageProps) => {
   const [whole, setWhole] = useState(false)
   const linked = linkedParts(parts)
   // A link's pill is as long as its site, which is what it shows.
@@ -119,18 +121,7 @@ export const UserMessage = ({ parts, attachments = [], focus, onOpenFocus, descr
       </button>
     </>
   )
-  const viewed = focus && (
-    <>
-      <Chip
-        icon={<CrosshairIcon aria-hidden="true" />}
-        action={onOpenFocus && { label: `Show ${focusLabel(focus)}`, onClick: onOpenFocus }}
-        about={focusAbout(focus, 'Was in view')}
-      >
-        {focusLabel(focus)}
-      </Chip>
-      {parts.length > 0 && ' '}
-    </>
-  )
+  const viewed = focus && <SentFocus focus={focus} unread={unread || pending} onOpen={onOpenFocus} />
   // The words' bubble, which the focus is in too, and which has the message's actions where it has either.
   const said = parts.length > 0 || focus !== undefined
   return (
@@ -167,7 +158,8 @@ export const UserMessage = ({ parts, attachments = [], focus, onOpenFocus, descr
           >
             {/* On lines a little taller than a reply's, with or without pills, which leave room
                 between pills on lines that follow. */}
-            <div className={cn('leading-[23px]', (focus || linked.some(({ type }) => type !== 'text')) && 'chips-on-dark')}>{viewed}{shown}{more}</div>
+            {viewed}
+            {parts.length > 0 && <div className={cn('leading-[23px]', viewed && 'mt-0.5', linked.some(({ type }) => type !== 'text') && 'chips-on-dark')}>{shown}{more}</div>}
           </MessageBubble>
         )}
       </div>
