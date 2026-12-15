@@ -59,6 +59,13 @@ describe('agentAccessChoices', () => {
     expect(new Set(names).size).toBe(names.length)
   })
 
+  // A gadget can hold a binding from before its name was reserved. The server refuses a new
+  // agent that name, and the dialog shows the name to developers only.
+  it('starts what a gadget knows by a reserved name under a free one', () => {
+    const [, kept] = agentAccessChoices({ gadget: { id: 7, bound: [{ id: 3, name: 'EARLIER_MESSAGES', title: 'Notes', kind: 'service' }] } })
+    expect(kept).toMatchObject({ id: 3, name: 'EARLIER_MESSAGES_2', given: true })
+  })
+
   it('does not offer a gadget that still waits in a chat, which no agent can be given', () => {
     expect(agentAccessChoices({ gadget: { ...GADGET, pending: true } }).map(({ id }) => id)).toEqual([3, 5, 6])
   })
@@ -73,9 +80,10 @@ describe('accessNameProblem', () => {
     expect(accessNameProblem('REPO', ['GADGET'])).toBeUndefined()
   })
 
-  it('refuses one another has, the run’s own files’, and one that is no name', () => {
+  it('refuses one another has, a reserved one, and one that is no name', () => {
     expect(accessNameProblem('REPO', ['REPO'])).toBe('It already has env.REPO. Choose another name.')
-    expect(accessNameProblem('GIT', [])).toBe('It already has env.GIT. Choose another name.')
+    expect(accessNameProblem('GIT', [])).toMatch(/reserved/)
+    expect(accessNameProblem('EARLIER_MESSAGES', [])).toMatch(/reserved/)
     expect(accessNameProblem('', [])).toBe('It needs a name.')
     expect(accessNameProblem('my-repo', [])).toMatch(/^Binding names must be JavaScript identifiers/)
   })

@@ -421,12 +421,20 @@ describe('GadgetSettings', () => {
       { target: 7, targetTitle: 'Todo (this gadget)', name: 'GADGET', enabled: false },
       { target: 5, targetTitle: 'Claude Haiku', name: 'LLM', enabled: false },
     ])
-    expect(agentEnvProblem(rows)).toBeUndefined()
-    expect(agentEnvProblem([{ target: 3, targetTitle: 'X', name: 'GIT', enabled: true }])).toMatch(/reserved/)
+    expect(agentEnvProblem(rows, [])).toBeUndefined()
     expect(agentEnvProblem([
       { target: 3, targetTitle: 'X', name: 'REPO', enabled: true },
       { target: 5, targetTitle: 'Y', name: 'REPO', enabled: true },
-    ])).toMatch(/both named "REPO"/)
+    ], [])).toMatch(/both named "REPO"/)
+    // The server keeps a reserved name for an entry the agent already has, as it was, and for no
+    // other: not one added, pointed elsewhere, or still waiting in a chat.
+    for (const name of ['GIT', 'EARLIER_MESSAGES']) {
+      const row = { target: 3, targetTitle: 'X', name, enabled: true }
+      expect(agentEnvProblem([row], [{ name, target: 3, targetTitle: 'X' }])).toBeUndefined()
+      expect(agentEnvProblem([row], [])).toMatch(/reserved/)
+      expect(agentEnvProblem([row], [{ name, target: 5, targetTitle: 'Y' }])).toMatch(/reserved/)
+      expect(agentEnvProblem([row], [{ name, target: 3, targetTitle: 'X', chatId: 1 }])).toMatch(/reserved/)
+    }
   })
 
   it('renames and deletes through its client, and says so while it is still loading', async () => {

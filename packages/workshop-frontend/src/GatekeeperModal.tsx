@@ -24,6 +24,7 @@ import {
   GatekeeperClient,
   ModelKind,
   Overseer,
+  RESERVED_BINDING_NAMES,
   WorkpieceId,
   validateBindingName,
 } from '@gadgets/workshop-shared/api'
@@ -106,7 +107,7 @@ function validateEditBindingName(
   const trimmed = value.trim()
   if (!trimmed) return 'Binding name cannot be empty.'
   if (trimmed === original) return null
-  if (trimmed === 'GADGET' || trimmed === 'GIT') {
+  if (trimmed === 'GADGET' || RESERVED_BINDING_NAMES.includes(trimmed)) {
     return `The binding name ${trimmed} is reserved.`
   }
   try {
@@ -414,7 +415,8 @@ export default function GatekeeperModal({
     ? spawnerModelPick.modelId
     : getStoredSelectedModel(userId, availableModels) ?? availableModels[0]?.id ?? null
   const [spawnerEnv, setSpawnerEnv] = useState<SpawnerEnvRow[]>([])
-  const spawnerEnvError = validateSpawnerEnv(spawnerEnv)
+  const spawnerEnvError = validateSpawnerEnv(
+    spawnerEnv, editMode?.kind === 'agentSpawner' ? spawnerEnvFromRows(editMode.envRows) : {})
 
   // Read only when the modal opens, so a caller that rebuilds the candidate array on every render
   // doesn't clobber the user's edits.

@@ -5,6 +5,7 @@ import {
   getOpenWorkspaceErrorCode,
   modelKind,
   OPEN_WORKSPACE_ERROR_CODES,
+  RESERVED_BINDING_NAMES,
   type AgentSpawnerConfig,
   type AgentSpawnerEnvEntry,
   type AgentSpawnerInfo,
@@ -229,15 +230,20 @@ export const buildAgentEnvRows = (
   return rows
 }
 
-/** Validates enabled env rows in `EditAgentDialog`: valid JS identifiers, not `GIT`, no duplicates. */
-export const agentEnvProblem = (rows: readonly AgentEnvRow[]): string | undefined => {
+/**
+ * Validates enabled env rows in `EditAgentDialog`: valid JS identifiers, no duplicates, and none
+ * reserved (`RESERVED_BINDING_NAMES`). The server lets an entry the agent has already (`saved`)
+ * keep a name that was reserved since, so one left as it was passes.
+ */
+export const agentEnvProblem = (rows: readonly AgentEnvRow[], saved: readonly AgentSpawnerEnvEntry[]): string | undefined => {
   const seen = new Set<string>()
   for (const row of rows) {
     if (!row.enabled) continue
     const trimmed = row.name.trim()
     if (!row.pending) {
       if (trimmed === '') return 'Every enabled binding needs a name.'
-      if (trimmed === 'GIT') return 'The binding name GIT is reserved.'
+      const held = saved.some((entry) => entry.chatId === undefined && entry.name === trimmed && entry.target === row.target)
+      if (RESERVED_BINDING_NAMES.includes(trimmed) && !held) return `The binding name ${trimmed} is reserved.`
       try {
         validateBindingName(trimmed)
       } catch (error) {

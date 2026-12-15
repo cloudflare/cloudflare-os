@@ -1,3 +1,4 @@
+import { RESERVED_BINDING_NAMES } from '@gadgets/workshop-shared/api'
 import type { AgentAccessChoice, AgentSetup } from '@/blocks/SetUpAgentDialog'
 import { bindingNameProblem, freeBindingName } from '@/gadgets/GadgetSettings'
 import type { WorkspaceConnection } from './workspaceConnections'
@@ -27,9 +28,6 @@ export type ConnectionGadget = {
   pending?: boolean
 }
 
-// What every run has by itself (its files, `env.GIT`), which nothing it is given can be named.
-const OWN_NAMES = ['GIT']
-
 // The name the gadget an agent is made for is given by, as its own code has itself.
 const GADGET_NAME = 'GADGET'
 
@@ -55,11 +53,12 @@ const startingName = ({ kind, vendorId }: WorkspaceConnection) => {
  * What a new agent can be given. Made for a gadget, as the old app's was: the gadget itself and
  * each thing it is bound to, by the names its own code has them, all given unless switched off,
  * so that its agents can do what it can. Then the rest of what the workspace has (`connections`),
- * left out unless switched on. Each once, by its id, under a name none of the others starts with.
+ * left out unless switched on. Each once, by its id, under a name that none of the others starts
+ * with and that is not reserved (`RESERVED_BINDING_NAMES`).
  */
 export const agentAccessChoices = ({ gadget, connections = [] }: { gadget?: ConnectionGadget; connections?: readonly WorkspaceConnection[] }): AgentAccessChoice[] => {
   const choices: AgentAccessChoice[] = []
-  const taken = [...OWN_NAMES]
+  const taken = [...RESERVED_BINDING_NAMES]
   const add = (choice: Omit<AgentAccessChoice, 'name'>, name: string) => {
     if (choices.some(({ id }) => id === choice.id)) return
     const free = freeBindingName(name, taken)
@@ -78,10 +77,12 @@ export const agentAccessChoices = ({ gadget, connections = [] }: { gadget?: Conn
 }
 
 /**
- * Why an agent's runs could not know something by `name`, or nothing where they could: it is not
- * a name code can reach it by, or another thing it is given has it (`taken`), as its own files do.
+ * Why an agent's runs could not know something by `name`, or nothing where they could: it is
+ * reserved (`RESERVED_BINDING_NAMES`), it is not a name code can reach it by, or another thing it
+ * is given has it (`taken`).
  */
-export const accessNameProblem = (name: string, taken: readonly string[]) => bindingNameProblem(name, [...OWN_NAMES, ...taken])
+export const accessNameProblem = (name: string, taken: readonly string[]) =>
+  RESERVED_BINDING_NAMES.includes(name) ? `The name ${name} is reserved. Choose another name.` : bindingNameProblem(name, taken)
 
 /** What an agent is made with (`AgentSpawnerConfig.env`): each thing it was given, by the name its runs know it by. */
 export const agentEnv = (access: AgentSetup['access']): Record<string, number> => Object.fromEntries(access.map(({ id, name }) => [name, id]))

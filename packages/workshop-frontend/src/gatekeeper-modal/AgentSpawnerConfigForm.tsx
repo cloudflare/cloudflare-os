@@ -1,5 +1,5 @@
 import { Checkbox, Select, type PortalContainer } from '@cloudflare/kumo'
-import { AiChatAuthorInfo, WorkpieceId, validateBindingName } from '@gadgets/workshop-shared/api'
+import { AiChatAuthorInfo, RESERVED_BINDING_NAMES, WorkpieceId, validateBindingName } from '@gadgets/workshop-shared/api'
 import { WorkshopInput } from '../components/WorkshopControls'
 import { ConnectionConfigField } from './ConnectionConfigField'
 
@@ -28,15 +28,17 @@ export interface SpawnerEnvRow {
 
 /**
  * Returns a human-readable complaint about the env rows, or null if they're acceptable. Only
- * enabled rows matter: a disabled row is simply not part of the env.
+ * enabled rows matter: a disabled row is simply not part of the env. `saved` is the env of the
+ * spawner being edited, empty for a new one: the server lets an entry of it keep a name that was
+ * reserved since (`RESERVED_BINDING_NAMES`), and refuses that name to any other.
  */
-export function validateSpawnerEnv(rows: SpawnerEnvRow[]): string | null {
+export function validateSpawnerEnv(rows: SpawnerEnvRow[], saved: Record<string, WorkpieceId>): string | null {
   const seen = new Set<string>()
   for (const row of rows) {
     if (!row.enabled) continue
     if (!row.pending) {
-      if (row.name === 'GIT') {
-        return 'The binding name `GIT` is reserved.'
+      if (RESERVED_BINDING_NAMES.includes(row.name) && saved[row.name] !== row.target) {
+        return `The binding name \`${row.name}\` is reserved.`
       }
       try {
         validateBindingName(row.name)
