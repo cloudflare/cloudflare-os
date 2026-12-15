@@ -97,7 +97,7 @@ export async function digest(parts: unknown[]) {
     n.toString(16).padStart(2, "0"),
   ).join("");
 }
-export type WritePermission = "content" | "visitor";
+export type WritePermission = "content" | "visitor" | "media";
 export interface Source {
   origin: string;
   epoch(permission?: WritePermission): Promise<string>;

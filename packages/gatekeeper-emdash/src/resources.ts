@@ -128,7 +128,7 @@ export function requestedScopes(ids: string[], includeOptional = true) {
       case "MediaLibrary":
       case "MediaFolder":
       case "Asset":
-        group = "media:read media:write";
+        group = includeOptional ? "media:read media:write" : "media:read";
         break;
       case "Taxonomies":
         group = "content:read taxonomies:manage";

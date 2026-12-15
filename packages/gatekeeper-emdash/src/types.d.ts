@@ -126,7 +126,11 @@ export interface EmDashCollectionEntry extends EmDashEntry {
   /** Takes the entry offline, retains it as a draft, and cancels its schedule. Pass its revision from read(). */
   unpublish(revision: string): Promise<void>;
 
-  /** Schedules this revision for an ISO 8601 time with a timezone offset. */
+  /**
+   * Schedules publication for an ISO 8601 time with a timezone offset. EmDash
+   * checks the revision when setting the schedule. Later edits can go live
+   * when the scheduled publication runs.
+   */
   schedule(revision: string, at: string): Promise<void>;
 
   /** Drops unpublished edits. Use compare() for the preview and wait for approval before reading fields or references again. */
@@ -405,7 +409,10 @@ export type EmDashAnchor =
       suffix: string;
     };
 
-/** Editorial threads belonging to one entry. Mention a person with <@USER_ID>. */
+/**
+ * Editorial threads belonging to one entry. Mention a person with <@USER_ID>.
+ * Comments and edits must contain 1 to 10,000 characters after trimming.
+ */
 export interface EmDashDiscussion {
   /**
    * Lists open threads by default. Pending threads and replies show their text

@@ -45,7 +45,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           ["asset-only", "media:read media:write"],
           ["admin-only", "admin"],
           ["writer", "content:read content:write"],
-          ["subscriber", "content:read"],
+          ["subscriber", "content:read media:read"],
         ]).get(form.get("code"));
         if (!form.has("code_verifier") || !granted)
           throw Error("missing PKCE verifier or unknown code");
@@ -194,6 +194,11 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       const params = new URL(req.url).searchParams;
       if (params.get("limit") === "50") {
         assert.equal(params.get("q"), "Photo");
+        if (req.headers.get("Authorization") === "Bearer subscriber-token")
+          return Response.json({
+            success: true,
+            data: { items: [{ id: "one", filename: "Photo.jpg" }] },
+          });
         const cursor = path === "media" ? "assets-next" : "folders-next";
         const more = params.has("cursor");
         if (more) assert.equal(params.get("cursor"), cursor);

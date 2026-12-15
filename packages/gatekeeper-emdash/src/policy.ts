@@ -243,6 +243,9 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
       );
     if (warnings.length) summary = warnings.join(" ");
   }
+  if (x.ref.kind === "Entry" && x.method === "schedule")
+    summary =
+      "Schedule publication. EmDash checks the revision only when setting the schedule. Later edits can go live at the scheduled time.";
   if (x.method === "postComment")
     summary =
       "Submit a public visitor comment under the supplied name and email address. It may appear immediately.";

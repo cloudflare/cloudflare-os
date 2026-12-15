@@ -108,10 +108,9 @@ export class EmDashAccount extends McpAccountBase<Env> {
         throw new Error(
           "Visitor comments require confirmed OAuth content:write access. Use the site's comment form.",
         );
-      if (granted && !granted.includes("content:write") && !granted.includes("admin"))
-        throw new Error(
-          "This EmDash connection only allows reading entries. Reconnect with content:write to submit changes.",
-        );
+      const scope = permission === "media" ? "media:write" : "content:write";
+      if (granted && !granted.includes(scope) && !granted.includes("admin"))
+        throw new Error("Reconnect with " + scope + " to submit changes to this resource.");
     }
     if (expectedIdentity && expectedIdentity !== this.#identity())
       throw new Error("EmDash identity changed or could not be verified. Create a fresh binding.");

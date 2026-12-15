@@ -2479,6 +2479,23 @@ describe("domain behavior and observer coverage", () => {
     await posts.child("Entry", story.id).child("Discussion").write("start", { body: "Draft note" });
     expect(queue.submitAction).toHaveBeenCalledTimes(1);
   });
+  it.each(["start", "reply", "editComment"])(
+    "checks and trims %s text before queueing",
+    async (method) => {
+      const { session, queue } = setup();
+      const notes = (await session(collectionEntry)).child("Discussion");
+      const target = method === "start" ? notes : notes.child("Thread", "thread");
+      const write = (body: string) =>
+        target.write(method, method === "editComment" ? { id: "comment", body } : { body });
+      for (const invalid of ["", " \n\t ", "a".repeat(10_001)])
+        await expect(write(invalid)).rejects.toThrow("1 to 10,000");
+      expect(queue.submitAction).not.toHaveBeenCalled();
+      await write("  " + "x".repeat(10_000) + "  ");
+      const description = queue.submitAction.mock.calls[0][1];
+      expect(JSON.stringify(description)).toContain("x".repeat(10_000));
+      expect(JSON.stringify(description)).not.toContain("  x");
+    },
+  );
   it("previews editorial threads and replies only in the current branch and entry", async () => {
     const { session, get, queue, actions } = setup();
     const saved = {
@@ -3314,6 +3331,30 @@ describe("domain behavior and observer coverage", () => {
       expect(queue.submitAction).toHaveBeenCalledTimes(1);
       expect(send).toHaveBeenCalledTimes(transport === "REST" ? 1 : 0);
       expect(tool).toHaveBeenCalledTimes(transport === "MCP" ? 1 : 0);
+    },
+  );
+  it.each(["publish", "unpublish", "schedule", "discardDraft"])(
+    "reports a late %s conflict as a definite refusal over REST and MCP",
+    async (method) => {
+      for (const transport of ["REST", "MCP"]) {
+        const { session, api, queue, send, actions, tool } = setup();
+        const name = method === "discardDraft" ? "content_discard_draft" : "content_" + method;
+        if (transport === "MCP") api.tools = async () => [{ name }];
+        const entry = await session(collectionEntry);
+        await entry.write(
+          method,
+          method === "schedule" ? { revision: "1", at: "2030-01-01T00:00:00Z" } : { revision: "1" },
+        );
+        const [id, description] = queue.submitAction.mock.calls[0];
+        if (method === "schedule") {
+          expect(description.autoApprovable).toBe(false);
+          expect(JSON.stringify(description)).toContain("Later edits can go live");
+        }
+        const dispatch = transport === "MCP" ? tool : send;
+        dispatch.mockRejectedValueOnce(new ProviderError(409, "CONFLICT"));
+        await expect(actions.apply(id)).rejects.toThrow("Read the entry again");
+        expect(dispatch).toHaveBeenCalledTimes(1);
+      }
     },
   );
   it("reports an intervening edit lock as a definite refusal", async () => {

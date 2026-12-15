@@ -327,13 +327,12 @@ export class Actions {
     return result;
   }
   #writeEpoch(method: string) {
-    return this.api.epoch(
-      method === "postComment"
-        ? "visitor"
-        : this.grant.ref.kind === "Entry"
-          ? "content"
-          : undefined,
-    );
+    if (method === "postComment") return this.api.epoch("visitor");
+    const kind = this.grant.ref.kind;
+    if (kind === "Entry") return this.api.epoch("content");
+    if (kind === "Asset" || kind === "MediaFolder" || kind === "MediaLibrary")
+      return this.api.epoch("media");
+    return this.api.epoch();
   }
   async stage(view: View, ref: Ref, method: string, args: Data) {
     if (ref.kind === "Thread" && typeof args.id === "string" && args.id.startsWith("preview:"))
@@ -545,7 +544,7 @@ export class Actions {
         );
       if (
         x.ref.kind === "Entry" &&
-        x.method === "update" &&
+        ["update", "publish", "unpublish", "schedule", "discardDraft"].includes(x.method) &&
         e instanceof ProviderError &&
         e.status === 409 &&
         e.code === "CONFLICT"

@@ -553,12 +553,32 @@ export class Test extends DurableObject {
     if ((await editor.ensureResources(["menu", "taxonomies"])).url)
       throw Error("lost implicit editor permissions");
     const subscriber = await oauthAccount(
-      ["collection", "entry"],
-      "content:read content:write schema:read",
+      ["collection", "entry", "media-library", "media-folder", "asset"],
+      "content:read content:write schema:read media:read media:write",
       "subscriber",
     );
-    if ((await subscriber.describe()).grantedResourceTypeIds.join() !== "entry")
-      throw Error("read-only OAuth grant did not retain just Entry");
+    if (
+      (await subscriber.describe()).grantedResourceTypeIds.toSorted().join() !==
+      "asset,entry,media-folder,media-library"
+    )
+      throw Error("read-only OAuth grant did not retain Entry and media");
+    const mediaReaderFrame = await subscriber.startResourceConfigurator("media-library");
+    using mediaReaderPicker = mediaReaderFrame.ui;
+    const assets = (await mediaReaderPicker.browse(root)).items.find((item) => item.id === "asset");
+    const photos = await mediaReaderPicker.browse({ ...root, parentId: assets.id, query: "Photo" });
+    const photo = await mediaReaderPicker.selected(photos.items[0].id);
+    const { class: assetClass } = await subscriber.getGatekeeperClassFor(photo);
+    const assetBinding = this.ctx.facets.get("subscriber-asset", () => ({ class: assetClass }));
+    const assetQueue = new Queue();
+    using readOnlyAsset = await assetBinding.startSession(assetQueue);
+    if ((await readOnlyAsset.read()).filename !== "x.png") throw Error("missing read-only asset");
+    let mediaDenied = false;
+    try {
+      await readOnlyAsset.update({ caption: "New caption" });
+    } catch (error) {
+      mediaDenied = String(error).includes("media:write");
+    }
+    if (!mediaDenied || assetQueue.actions.length) throw Error("read-only asset permitted a write");
     const readerFrame = await subscriber.startResourceConfigurator("collection");
     using readerPicker = readerFrame.ui;
     const parent = (await readerPicker.browse({ ...root, query: "posts" })).items[0];

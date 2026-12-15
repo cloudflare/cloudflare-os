@@ -158,6 +158,14 @@ export function projectChange(ref: Ref, method: string, args: Data) {
   requireWriteAccess(ref, method, args);
   checkContentKeys(ref, method, args);
   const op = ref.kind + "." + method;
+  if (op === "Discussion.start" || op === "Thread.reply" || op === "Thread.editComment") {
+    const body = typeof args.body === "string" ? args.body.trim() : "";
+    if (!body || body.length > 10_000)
+      throw new ActionApplyError(
+        "Editorial comments must contain 1 to 10,000 characters after trimming.",
+      );
+    return { ...args, body };
+  }
   const shape = actionObjects[op];
   if (!shape || args[shape[0]] === undefined) return args;
   const [param, keys] = shape;
