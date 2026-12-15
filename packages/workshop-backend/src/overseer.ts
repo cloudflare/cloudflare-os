@@ -9862,6 +9862,50 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
+  /**
+   * Renders a gatekeeper-authored static HTML approval preview for pending action `actionId` on
+   * demand, without storing card markup in SQLite. Returns `null` when the workspace is restricted,
+   * the action is not pending (or is a resource creation), its connection is gone or blocked
+   * pending restart, or the gatekeeper provides no card for that action.
+   */
+  async renderActionCard(actionId: number): Promise<string | null> {
+    if (this.storage.containsRestrictedData.get()) return null;
+    let record = this.storage.actions.get(actionId);
+    if (!record || record.type !== "action" || record.state !== "pending") return null;
+    if (typeof record.action !== "number") return null;
+    if (!this.storage.gatekeepers.get(record.gatekeeperId) || !this.gatekeeperUsable(record.gatekeeperId)) {
+      return null;
+    }
+    let description: ActionDescription = {
+      ...record.description,
+      autoApprovable: record.description.autoApprovable === true,
+    };
+    let facet = await this.getGatekeeperFacet(record.gatekeeperId);
+    let rendered: string | null;
+    if (!this.gatekeeperUsable(record.gatekeeperId)) return null;
+    try {
+      rendered = await (facet as Fetcher<Gatekeeper<unknown> &
+        Required<Pick<Gatekeeper<unknown>, "renderActionCard">>>).renderActionCard(
+          record.action, description);
+    } catch (error) {
+      this.logger.warn("renderActionCard failed; falling back to Request card", {
+        event: "action.card.render_failed",
+        gatekeeperId: record.gatekeeperId,
+        actionId,
+        error,
+      });
+      return null;
+    }
+    // Recheck restriction and pending state after awaiting the gatekeeper so a card never slips
+    // past a concurrent sensitive read or approval/denial.
+    if (this.storage.containsRestrictedData.get()) return null;
+    let latest = this.storage.actions.get(actionId);
+    if (!latest || latest.type !== "action" || latest.state !== "pending") return null;
+    if (typeof rendered !== "string") return null;
+    let trimmed = rendered.trim();
+    return trimmed === "" ? null : trimmed;
+  }
+
   // Every gatekeeper session -- GatekeeperClientImpl.openSession and binding loopbacks via
   // startGatekeeperSession alike -- passes through here, so this is where a connection still
   // blocked pending a scope-widening restart is refused (see #gatekeepersPendingRestart). Agent
@@ -16586,6 +16630,10 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     return actionHistoryPage(this.impl.storage, options);
   }
 
+  async renderActionCard(id: number): Promise<string | null> {
+    return this.impl.renderActionCard(id);
+  }
+
   async approveAction(id: number, creation?: CreationApproval): Promise<void> {
     let action = this.impl.storage.actions.get(id);
     if (!action) {
@@ -17901,6 +17949,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
       : Promise<ActionHistoryPage> {
     return {entries: []};
   }
+  async renderActionCard(_id: number): Promise<string | null> { this.#deny(); }
   async approveAction(_id: number): Promise<void> { this.#deny(); }
   async rejectAction(_id: number): Promise<void> { this.#deny(); }
   async acceptStagedActions(): Promise<{outcome: "applied" | "failed"}> { this.#deny(); }

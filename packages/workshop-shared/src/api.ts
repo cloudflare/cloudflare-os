@@ -4490,9 +4490,8 @@ export interface AdminWorkspaceView extends RpcTarget {
   /**
    * One page of the workspace's action log, as Overseer.listActions() pages it. Admin access is
    * never in it (see AdminAccessRecord). Unless the call runs under a grant, every action,
-   * observation and hook entry has an empty `description.description` and no
-   * `description.fields`, `description.cardHtml` or `description.location`: titles, states,
-   * resources and times remain.
+   * observation and hook entry has an empty `description.description` and no `description.fields`
+   * or `description.location`: titles, states, resources and times remain.
    */
   listActions(options?: { beforeId?: number; filter?: ActionHistoryFilter })
       : Promise<ActionHistoryPage>;
@@ -6614,6 +6613,16 @@ export interface Overseer extends RpcTarget {
    */
   listActions(options?: {beforeId?: number, filter?: ActionHistoryFilter})
       : Promise<ActionHistoryPage>;
+
+  /**
+   * Renders a gatekeeper-authored static HTML approval card for pending action `id`, or `null`
+   * when the action is not pending, is a resource creation, belongs to a restricted workspace,
+   * has no gatekeeper card, or its connection has been removed or is unusable.
+   *
+   * Rendered on demand through `Gatekeeper.renderActionCard()` rather than stored in the action
+   * log. Requires workspace build access.
+   */
+  renderActionCard(id: number): Promise<string | null>;
 
   /**
    * Approve an action that is currently in the "pending" state. The action will be performed on
