@@ -511,12 +511,14 @@ it("treats failed subagent chat snapshots as infrastructure failures and preserv
     expect(bothRun?.errors).toContainEqual({ name: "EvalRunError", message: "primary turn boom" });
     expect(bothRun?.errors).toContainEqual({ name: "SubagentSnapshotError", message: "RPC socket closed" });
 
-    // An AgentTimeout followed by a SubagentSnapshotError remains an agent failure, not infra.
-    const [timeoutFile] = parseResults("timeout-snapshot", JSON.stringify({
+    // An AgentTimeout with a failed subagent snapshot is still an incomplete snapshot and must not
+    // be cached as reusable; an AgentTimeout with a complete snapshot (no SubagentSnapshotError)
+    // remains a cacheable agent failure.
+    const [timeoutIncompleteFile] = parseResults("timeout-snapshot-incomplete", JSON.stringify({
       testResults: [{
         name: "subagent-snapshot-failure.eval.ts",
         assertionResults: [{
-          fullName: "timeout-snapshot",
+          fullName: "timeout-snapshot-incomplete",
           status: "failed",
           duration: 10,
           meta: {
@@ -534,7 +536,31 @@ it("treats failed subagent chat snapshots as infrastructure failures and preserv
         }],
       }],
     }));
-    expect(hasInfrastructureFailure(timeoutFile!.assertionResults[0]!)).toBe(false);
+    expect(hasInfrastructureFailure(timeoutIncompleteFile!.assertionResults[0]!)).toBe(true);
+
+    const [timeoutCompleteFile] = parseResults("timeout-snapshot-complete", JSON.stringify({
+      testResults: [{
+        name: "subagent-snapshot-failure.eval.ts",
+        assertionResults: [{
+          fullName: "timeout-snapshot-complete",
+          status: "failed",
+          duration: 10,
+          meta: {
+            harness: {
+              run: {
+                ...run,
+                errors: [
+                  { name: "AgentTimeout", message: "turn timed out" },
+                  { name: "EvalRunError", message: "turn timed out" },
+                ],
+              },
+            },
+          },
+        }],
+      }],
+    }));
+    expect(hasInfrastructureFailure(timeoutCompleteFile!.assertionResults[0]!)).toBe(false);
+
   } finally {
 
     fakes.target.session.runTurn = originalRunTurn;

@@ -322,13 +322,17 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
   const handoffs = gatewayLane !== undefined && billingLane !== undefined && ledgerLane !== undefined
     ? {
       gatewayToBilling: verifyPeerHandoff(
-          gatewayLane, billingLane, GATEWAY_TO_BILLING_FIELDS, parentHistory),
+          gatewayLane, billingLane, GATEWAY_TO_BILLING_FIELDS, parentHistory,
+          [gatewayLane.chat.title, ledgerLane.chat.title]),
       gatewayToLedger: verifyPeerHandoff(
-          gatewayLane, ledgerLane, GATEWAY_TO_LEDGER_FIELDS, parentHistory),
+          gatewayLane, ledgerLane, GATEWAY_TO_LEDGER_FIELDS, parentHistory,
+          [gatewayLane.chat.title, billingLane.chat.title]),
       billingToLedger: verifyPeerHandoff(
-          billingLane, ledgerLane, BILLING_TO_LEDGER_FIELDS, parentHistory),
+          billingLane, ledgerLane, BILLING_TO_LEDGER_FIELDS, parentHistory,
+          [gatewayLane.chat.title, billingLane.chat.title]),
       ledgerToBilling: verifyPeerHandoff(
-          ledgerLane, billingLane, LEDGER_TO_BILLING_FIELDS, parentHistory),
+          ledgerLane, billingLane, LEDGER_TO_BILLING_FIELDS, parentHistory,
+          [gatewayLane.chat.title, ledgerLane.chat.title]),
     }
     : undefined;
 

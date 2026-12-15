@@ -1070,6 +1070,11 @@ export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void>
       canonicalWarehousesJson(expectedSnapAfterPlace);
 
     const dup = ErrorSchema.parse(await api.placeOrder(orderReq));
+    const snapAfterDup = SnapshotSchema.parse(
+        await api.stockSnapshot({ nowIso: "2026-11-25T11:00:00Z" }));
+    const dupPreservedAllStock =
+      canonicalWarehousesJson(snapAfterDup.warehouses) ===
+      canonicalWarehousesJson(snapAfterPlace.warehouses);
     const fetched = GetOrderSchema.parse(await api.getOrder({ orderId: "ORD-1001" }));
 
     const pass =
@@ -1079,6 +1084,7 @@ export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void>
       deductedStockMatchesAllocations &&
       placed.grandTotalCents === expectedGrand &&
       dup.error === "DUPLICATE_ORDER" &&
+      dupPreservedAllStock &&
       fetched.order.grandTotalCents === expectedGrand &&
       fetched.order.estimatedDeliveryDate === expectedShip.estimatedDeliveryDate;
 
@@ -1094,6 +1100,8 @@ export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void>
           allocationsValid,
           deductedStockMatchesAllocations,
           snapAfterPlace,
+          snapAfterDup,
+          dupPreservedAllStock,
           placed,
           expectedGrand,
           dup,

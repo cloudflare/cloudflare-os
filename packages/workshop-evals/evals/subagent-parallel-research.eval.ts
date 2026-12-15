@@ -256,6 +256,28 @@ After all five subagents report back, synthesize one concise final report contai
 
 Do not create any Gadgets or modify any files.`;
 
+/** Parse signed durations (ASCII `-` or Unicode `−`) with explicit units into exact milliseconds. */
+function extractDurationMs(text: string): number[] {
+  const results: number[] = [];
+  const pattern = /(?<![A-Za-z0-9.])([-−]?\d[\d,]*(?:\.\d+)?)\s*(ms|msec|milliseconds?|s|sec|seconds?)\b/gi;
+  for (const match of text.matchAll(pattern)) {
+    const raw = match[1]?.replaceAll(",", "").replace("−", "-");
+    const unit = match[2]?.toLowerCase();
+    if (raw === undefined || unit === undefined) continue;
+    const value = Number(raw);
+    if (!Number.isFinite(value)) continue;
+    const ms = unit.startsWith("ms") || unit.startsWith("millisecond")
+      ? value
+      : value * 1000;
+    results.push(ms);
+  }
+  return results;
+}
+
+function hasExactDuration(durations: readonly number[], expectedMs: number): boolean {
+  return durations.some(ms => Math.abs(ms - expectedMs) < 1e-6);
+}
+
 function servicePairedWithTimeout(
     text: string,
     servicePattern: RegExp,
@@ -263,13 +285,13 @@ function servicePairedWithTimeout(
     expectedMs: number,
     wrongMs: number): boolean {
   // 1. Clause-level pairing (`;`, non-thousands `,`, `vs`, `while`, `whereas`, `and`, `/`, `|`):
-  // handles `checkout-api: 2,500 ms; auth-edge: 4,200 ms` and `2,500 ms (checkout-api) vs 4,200 ms (auth-edge)`.
+  // handles `checkout-api: 2,500 ms; auth-edge: 4,200 ms`, `2.5s (checkout-api) vs 4.2s (auth-edge)`.
   const clauses = text.split(
       /\s*(?:;|,(?!\d{3}\b)|\bvs\.?\b|\bversus\b|\bwhile\b|\bwhereas\b|\band\b|\/|\|)\s*/i);
   for (const clause of clauses) {
     if (!servicePattern.test(clause) || otherServicePattern.test(clause)) continue;
-    const nums = extractIntegers(clause);
-    if (nums.includes(expectedMs) && !nums.includes(wrongMs)) return true;
+    const durations = extractDurationMs(clause);
+    if (hasExactDuration(durations, expectedMs) && !hasExactDuration(durations, wrongMs)) return true;
   }
 
   const serviceMatch = servicePattern.exec(text);
@@ -277,7 +299,7 @@ function servicePairedWithTimeout(
   if (serviceMatch === null || otherMatch === null) return false;
 
   // 2. Positional pairing when both service names appear before both timeout values, e.g.
-  // `checkout-api and auth-edge — 2,500 ms vs 4,200 ms` or `checkout-api ↔ auth-edge: 2,500 ms vs 4,200 ms`.
+  // `checkout-api and auth-edge — 2,500 ms vs 4,200 ms` or `checkout-api ↔ auth-edge: 2.5s vs 4.2s`.
   const firstEnd = Math.min(
       serviceMatch.index + serviceMatch[0].length,
       otherMatch.index + otherMatch[0].length);
@@ -287,11 +309,11 @@ function servicePairedWithTimeout(
       otherMatch.index + otherMatch[0].length);
   const betweenNames = text.slice(firstEnd, secondStart);
   const afterBothNames = text.slice(secondEnd);
-  if (extractIntegers(betweenNames).length === 0) {
-    const trailingNums = extractIntegers(afterBothNames);
-    if (trailingNums.length >= 2) {
+  if (extractDurationMs(betweenNames).length === 0) {
+    const trailingDurations = extractDurationMs(afterBothNames);
+    if (trailingDurations.length >= 2) {
       const slot = serviceMatch.index < otherMatch.index ? 0 : 1;
-      return trailingNums[slot] === expectedMs;
+      return Math.abs(trailingDurations[slot]! - expectedMs) < 1e-6;
     }
   }
 
@@ -300,9 +322,11 @@ function servicePairedWithTimeout(
   const afterService = text.slice(serviceMatch.index + serviceMatch[0].length);
   const nextOther = otherServicePattern.exec(afterService);
   const span = nextOther === null ? afterService : afterService.slice(0, nextOther.index);
-  const nums = extractIntegers(span);
-  return nums.includes(expectedMs) && !nums.includes(wrongMs);
+  const durations = extractDurationMs(span);
+  return hasExactDuration(durations, expectedMs) && !hasExactDuration(durations, wrongMs);
+
 }
+
 
 
 export async function verifyParallelResearch(verifier: EvalVerifier): Promise<void> {

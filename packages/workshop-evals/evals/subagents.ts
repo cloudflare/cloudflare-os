@@ -35,7 +35,16 @@ export type PeerEvent = {
   callbackMethodName?: string;
   /** Non-stdlib method names invoked by an outbound `executeCode` send (correlates runtime args). */
   methodNames?: readonly string[];
+  /** Non-stdlib `(receiver, method)` pairs invoked by an outbound `executeCode` send. */
+  methodCalls?: readonly PeerMethodCall[];
 };
+
+/** One non-stdlib `(receiver, method)` invocation found in executable `executeCode` source. */
+export type PeerMethodCall = {
+  receiver: string;
+  method: string;
+};
+
 
 /**
  * A non-parent chat thread observed inside the eval workspace.
@@ -91,6 +100,7 @@ const NON_PEER_RECEIVERS: Record<string, true> = {
   console: true, Math: true, JSON: true, Object: true, Array: true, Number: true,
   String: true, Date: true, Promise: true, RegExp: true, Map: true, Set: true,
   Error: true, URL: true, Intl: true, crypto: true, SKILLS: true, CONTEXT: true,
+  GIT: true, SCRATCH: true, ATTACHMENTS: true, WORK: true, WORKTREE: true, SPAWNER: true,
 };
 const NON_PEER_METHODS: Record<string, boolean> = {
   split: true, slice: true, trim: true, match: true, matchAll: true, replace: true,
@@ -102,7 +112,8 @@ const NON_PEER_METHODS: Record<string, boolean> = {
   set: true, delete: true, keys: true, values: true, entries: true, parse: true, stringify: true,
   log: true, warn: true, error: true, info: true, debug: true, test: true, exec: true,
   read: true, search: true, list: true, getDocument: true, getSession: true,
-  listCollections: true, listDocuments: true,
+  listCollections: true, listDocuments: true, getAgent: true, getChatToken: true,
+  spawn: true, spawnAgent: true, spawnCallable: true,
 };
 
 function toMs(value: Date | string | number): number {
@@ -390,22 +401,32 @@ export function inboundPeerDeliveries(lane: SubagentLane): PeerEvent[] {
   return events;
 }
 
-function peerMethodCallsInCode(code: string): string[] {
-  // Match `receiver.method(` in executable code only (ignoring comments and string literals)
-  // where neither receiver nor method is a local stdlib/Context helper.
+function peerMethodCallsInCode(code: string): PeerMethodCall[] {
+  // Match `receiver.method(` and `receiver.getAgent().method(` (pipelined SpawnedAgent form) in
+  // executable code only, ignoring comments, string/regex literals, and non-peer receivers/methods.
   const stripped = stripJsStringsAndComments(code);
-  const methods = new Set<string>();
-  const pattern = /(?:\benv\.)?([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
+  const calls: PeerMethodCall[] = [];
+  const seen = new Set<string>();
+  const pattern =
+    /(?:\b(?:env|peers)\.)?([A-Za-z_$][\w$]*)(?:\s*\.\s*getAgent\s*\(\s*\))?\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
   for (const match of stripped.matchAll(pattern)) {
     const receiver = match[1];
     const method = match[2];
     if (receiver !== undefined && method !== undefined &&
         !Object.hasOwn(NON_PEER_RECEIVERS, receiver) &&
         !Object.hasOwn(NON_PEER_METHODS, method)) {
-      methods.add(method);
+      const key = `${receiver}.${method}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        calls.push({ receiver, method });
+      }
     }
   }
-  return [...methods];
+  return calls;
+}
+
+function peerMethodNamesInCode(code: string): string[] {
+  return [...new Set(peerMethodCallsInCode(code).map(call => call.method))];
 }
 
 /**
@@ -428,13 +449,14 @@ export function outboundPeerSends(lane: SubagentLane): PeerEvent[] {
     for (const call of message.toolCalls ?? []) {
       if (call.error !== undefined) continue;
       if (call.toolName === "executeCode") {
-        const methodNames = peerMethodCallsInCode(call.input.code);
-        if (methodNames.length === 0) continue;
+        const methodCalls = peerMethodCallsInCode(call.input.code);
+        if (methodCalls.length === 0) continue;
         events.push({
           timestampMs: stepStartedMs,
           sequence: message.sequence,
           text: call.input.code,
-          methodNames,
+          methodNames: [...new Set(methodCalls.map(entry => entry.method))],
+          methodCalls,
         });
       } else if (PEER_SEND_TOOL.test(call.toolName)) {
         events.push({
@@ -510,7 +532,7 @@ export function parentRelayedBefore(
         // the fact (or a truncated child callback) beforehand; never flag initial spawn calls
         // that share a generic method name like `message(...)` or mention it in prompt strings.
         if (callbackMethodName !== undefined && parentObservedPattern &&
-            peerMethodCallsInCode(call.input.code).includes(callbackMethodName)) {
+            peerMethodNamesInCode(call.input.code).includes(callbackMethodName)) {
           return true;
         }
         // If a parent inspected a truncated callback binding or read a source whose output
@@ -537,11 +559,34 @@ export function parentRelayedBefore(
  * 3. `parentMessages` did not relay the field (literally, via a parent callback binding, or by
  *    invoking the same callback method) before delivery.
  */
+function titleTokens(title: string): string[] {
+  return (title.toLowerCase().match(/[a-z0-9]{4,}/g) ?? [])
+      .filter(token => token !== "lane" && token !== "agent" && token !== "specialist" && token !== "peer");
+}
+
+function receiverTargetsOtherPeer(
+    receiver: string,
+    recipientTitle: string,
+    otherPeerTitles: readonly string[]): boolean {
+  const lower = receiver.toLowerCase();
+  const recipientTokens = new Set(titleTokens(recipientTitle));
+  for (const token of recipientTokens) {
+    if (lower.includes(token)) return false;
+  }
+  for (const otherTitle of otherPeerTitles) {
+    for (const token of titleTokens(otherTitle)) {
+      if (!recipientTokens.has(token) && lower.includes(token)) return true;
+    }
+  }
+  return false;
+}
+
 export function verifyPeerHandoff(
     sender: SubagentLane,
     recipient: SubagentLane,
     fields: readonly PeerFieldRequirement[],
-    parentMessages: readonly AiChatMessage[]): PeerHandoffEvidence {
+    parentMessages: readonly AiChatMessage[],
+    otherPeerTitles: readonly string[] = []): PeerHandoffEvidence {
   const sends = outboundPeerSends(sender);
   const deliveries = inboundPeerDeliveries(recipient);
   const missingFields: string[] = [];
@@ -558,8 +603,13 @@ export function verifyPeerHandoff(
       const send = sends.find(candidate =>
         candidate.timestampMs <= delivery.timestampMs && (
           field.pattern.test(candidate.text) ||
-          (delivery.callbackMethodName !== undefined &&
-            (candidate.methodNames ?? []).includes(delivery.callbackMethodName))
+          (delivery.callbackMethodName !== undefined && (
+            candidate.methodCalls !== undefined
+              ? candidate.methodCalls.some(call =>
+                call.method === delivery.callbackMethodName &&
+                !receiverTargetsOtherPeer(call.receiver, recipient.chat.title, otherPeerTitles))
+              : (candidate.methodNames ?? []).includes(delivery.callbackMethodName)
+          ))
         ));
       if (send !== undefined) {
         matchedSend = send;
@@ -939,8 +989,8 @@ function escapeRegExp(literal: string): string {
  * - `readFile`: non-errored call targeting a matching filename on an allowed (or omitted) workpiece.
  * - `grep`: non-errored call on an allowed (or omitted) workpiece whose output contains real
  *   matches (not empty / `(no matches)`) naming that file (or explicitly scoped to that file).
- * - `executeCode`: non-errored call whose output (e.g. from `env.GIT`) actually includes the file.
  */
+
 export function inspectedFilesInMessages(
     messages: readonly AiChatMessage[],
     filenames: readonly string[],
@@ -976,16 +1026,11 @@ export function inspectedFilesInMessages(
           touched.add(filename);
         }
       }
-    } else if (call.toolName === "executeCode") {
-      const out = (call.output ?? "").trim();
-      if (out === "") continue;
-      for (const filename of filenames) {
-        if (out.includes(filename)) touched.add(filename);
-      }
     }
   }
   return [...touched];
 }
+
 
 /** Extract the value of a labeled line (`- Label: value` or `**Label**: value`) from a reply. */
 export function extractLabeledField(reply: string, labelPattern: RegExp): string | undefined {

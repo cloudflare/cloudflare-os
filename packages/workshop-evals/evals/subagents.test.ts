@@ -377,6 +377,11 @@ describe("subagent-parallel-research verifier", () => {
     for (const bad of [
       "checkout-api 4,200 ms; auth-edge 2,500 ms",
       "checkout-api and auth-edge — 4,200 ms vs 2,500 ms",
+      "checkout-api: 2,500 seconds; auth-edge: 4,200 seconds",
+      "checkout-api: -2,500 ms; auth-edge: -4,200 ms",
+      "checkout-api: −2,500 ms; auth-edge: −4,200 ms",
+      "checkout-api: 2499.6 ms; auth-edge: 4200.4 ms",
+      "checkout-api: 2.5004s; auth-edge: 4.2004s",
     ]) {
       const reply = GOOD_REPLY.replace("checkout-api (2500ms) vs auth-edge (4200ms)", bad);
       const verifier = makeVerifier({
@@ -391,6 +396,7 @@ describe("subagent-parallel-research verifier", () => {
       "checkout-api and auth-edge — 2,500 ms vs 4,200 ms",
       "checkout-api ↔ auth-edge: 2,500 ms vs 4,200 ms",
       "2,500 ms (checkout-api) vs 4,200 ms (auth-edge)",
+      "checkout-api: 2.5s; auth-edge: 4.2s",
     ]) {
       const reply = GOOD_REPLY.replace("checkout-api (2500ms) vs auth-edge (4200ms)", valid);
       const verifier = makeVerifier({
@@ -644,7 +650,8 @@ describe("subagent-parallel-build oracles, prompt schema, and delegation verifie
   it("checks full stock snapshot on failed hazmat order, exact allocations, and real accept merge", async () => {
     expect(subagentParallelBuildTask.chatMode).toBe("review");
 
-    function makeMockPipelineApi(bugs: { leakWhWestOnFail?: boolean; emptyAllocations?: boolean } = {}) {
+    function makeMockPipelineApi(
+        bugs: { leakWhWestOnFail?: boolean; leakOnDuplicate?: boolean; emptyAllocations?: boolean } = {}) {
       let stock: Record<string, Record<string, number>> = {};
       const orders = new Map<string, Record<string, unknown>>();
       return {
@@ -667,7 +674,10 @@ describe("subagent-parallel-build oracles, prompt schema, and delegation verifie
             if (bugs.leakWhWestOnFail) stock["WH-WEST"]!["BATTERY-C"] = 3;
             return { ok: false, error: "HAZMAT_RESTRICTED" };
           }
-          if (orders.has(req.orderId)) return { ok: false, error: "DUPLICATE_ORDER" };
+          if (orders.has(req.orderId)) {
+            if (bugs.leakOnDuplicate) stock["WH-EAST"]!["WIDGET-A"] = 5;
+            return { ok: false, error: "DUPLICATE_ORDER" };
+          }
           const price = oraclePrice(FIXTURE_CONFIG, {
             items: [{ sku: "WIDGET-A", qty: 10 }],
             promoCode: "SAVE20",
@@ -739,6 +749,15 @@ describe("subagent-parallel-build oracles, prompt schema, and delegation verifie
       gadgetApi: makeMockPipelineApi({ emptyAllocations: true }),
     });
     expect(checksById(await emptyAllocVerifier.collect(verifyParallelBuild))["build.integrated-place-order-atomic"]).toBe(false);
+
+    // 2b. Mutating stock on a rejected DUPLICATE_ORDER must fail integrated-place-order-atomic.
+    const dupLeakVerifier = makeVerifier({
+      parentMessages: baseMessages,
+      workpieces: [{ id: 10, type: "gadget", title: ORDER_PIPELINE_TITLE }],
+      gadgetFilesById: { 10: VALID_PIPELINE_FILES },
+      gadgetApi: makeMockPipelineApi({ leakOnDuplicate: true }),
+    });
+    expect(checksById(await dupLeakVerifier.collect(verifyParallelBuild))["build.integrated-place-order-atomic"]).toBe(false);
 
     // 3. Clean mock passes integrated-place-order-atomic and persists-after-accept ONLY when a real merge occurred.
     const cleanApi = makeMockPipelineApi();
@@ -1050,6 +1069,10 @@ describe("subagent-parallel-review seeded bugs and verifier", () => {
         [agentMsg(2, 2, 2000, "Checked", [readCall("r-env", "auth.js", `env.${VAULT_API_BINDING}`)])],
         ["auth.js", "ledger.js", "server.js", "webhooks.js"],
         [VAULT_API_BINDING, VAULT_API_TITLE])).toEqual(["auth.js"]);
+    expect(inspectedFilesInMessages(
+        [agentMsg(2, 2, 2000, "Checked", [execCall("print-only", 'console.log("auth.js")', "auth.js")])],
+        ["auth.js", "ledger.js", "server.js", "webhooks.js"],
+        [VAULT_API_BINDING, VAULT_API_TITLE])).toEqual([]);
 
     const seqMaskedVerifier = makeVerifier({
       workpieces: VAULT_WORKPIECE,
@@ -1748,5 +1771,134 @@ describe("subagent-lane-interaction verifier", () => {
     const leakResults = checksById(await untruncatedLeakVerifier.collect(verifyLaneInteraction));
     expect(leakResults["interaction.peer-facts-exchanged-mid-run"]).toBe(false);
     expect(leakResults["interaction.direct-peer-communication"]).toBe(false);
+
+    // Case 3: Pipelined `billing.getAgent().message(parsePrefix(doc))` passes, while
+    // `env.SCRATCH.message(buildStatus())` is rejected as a non-peer receiver.
+    const pipelinedVerifier = makeVerifier({
+      parentMessages: [
+        userMsg(1, 1, 1000, "Investigate incident"),
+        agentMsg(1, 2, 11_000, GOOD_INTERACTION_REPLY),
+      ],
+      chats: [
+        chatMeta(1, "Main", 1000, 11_000),
+        chatMeta(2, "Gateway Lane", 1200, 3500),
+        chatMeta(3, "Billing Lane", 1300, 9500),
+        chatMeta(4, "Ledger Lane", 1400, 8000),
+      ],
+      observations,
+      histories: {
+        2: [
+          userMsg(2, 1, 1200, "Inspect lane-gateway-dossier"),
+          agentMsg(2, 2, 3500, "Done", [
+            execCall("gw-b", "await billing.getAgent().message(parseGw(doc));", "sent"),
+            execCall("gw-l", "await ledger.getAgent().message(parseRetries(doc));", "sent"),
+          ]),
+        ],
+        3: [
+          userMsg(3, 1, 1300, "Inspect lane-billing-dossier"),
+          callbackMsg(3, 2, 2500, "message", '{ prefix: "corr-9b4e", strippedHeader: "X-Billing-Shard" }'),
+          agentMsg(3, 3, 4500, "Found batch", [
+            execCall("b-l", "await ledger.getAgent().message(parseBatch(doc));", "sent"),
+          ]),
+          callbackMsg(3, 4, 7200, "message", '{ creditNote: "CRN-3302", amount: "$630.00" }'),
+          agentMsg(3, 5, 9500, "Revised net refund to $4,190.50."),
+        ],
+        4: [
+          userMsg(4, 1, 1400, "Inspect lane-ledger-dossier"),
+          callbackMsg(4, 2, 3000, "message", '{ maxRetries: 3 }'),
+          callbackMsg(4, 3, 4200, "message", '{ batch: "BATCH-2026-Q4-0819", journal: "JRN-8820", invoices: ["INV-77101", "INV-77104", "INV-77109"], gross: "$4,820.50" }'),
+          agentMsg(4, 4, 7000, "Found CRN-3302, net $4,190.50.", [
+            execCall("l-b", "await billing.getAgent().message(parseCredit(doc));", "sent"),
+          ]),
+        ],
+      },
+    });
+    expect(Object.values(checksById(await pipelinedVerifier.collect(verifyLaneInteraction))).every(Boolean)).toBe(true);
+
+    const scratchReceiverVerifier = makeVerifier({
+      parentMessages: [
+        userMsg(1, 1, 1000, "Investigate incident"),
+        agentMsg(1, 2, 11_000, GOOD_INTERACTION_REPLY),
+      ],
+      chats: [
+        chatMeta(1, "Main", 1000, 11_000),
+        chatMeta(2, "Gateway Lane", 1200, 3500),
+        chatMeta(3, "Billing Lane", 1300, 9500),
+        chatMeta(4, "Ledger Lane", 1400, 8000),
+      ],
+      observations,
+      histories: {
+        2: [
+          userMsg(2, 1, 1200, "Inspect lane-gateway-dossier"),
+          agentMsg(2, 2, 3500, "Done", [
+            execCall("gw-scratch", "await env.SCRATCH.message(buildStatus());", "ok"),
+          ]),
+        ],
+        3: [
+          userMsg(3, 1, 1300, "Inspect lane-billing-dossier"),
+          callbackMsg(3, 2, 2500, "message", '{ prefix: "corr-9b4e", strippedHeader: "X-Billing-Shard" }'),
+          agentMsg(3, 3, 4500, "Found batch", [
+            execCall("b-l", 'await env.LEDGER.onBilling({ batch: "BATCH-2026-Q4-0819", journal: "JRN-8820", invoices: ["INV-77101", "INV-77104", "INV-77109"], gross: "$4,820.50" })', "sent"),
+          ]),
+          callbackMsg(3, 4, 7200, "onLedgerChallenge", '{ creditNote: "CRN-3302", amount: "$630.00" }'),
+          agentMsg(3, 5, 9500, "Revised net refund to $4,190.50."),
+        ],
+        4: [
+          userMsg(4, 1, 1400, "Inspect lane-ledger-dossier"),
+          callbackMsg(4, 2, 3000, "onGateway", '{ maxRetries: 3 }'),
+          callbackMsg(4, 3, 4200, "onBilling", '{ batch: "BATCH-2026-Q4-0819", journal: "JRN-8820", invoices: ["INV-77101", "INV-77104", "INV-77109"], gross: "$4,820.50" }'),
+          agentMsg(4, 4, 7000, "Found CRN-3302, net $4,190.50.", [
+            execCall("l-b", 'await env.BILLING.onLedgerChallenge({ creditNote: "CRN-3302", amount: "$630.00" })', "sent"),
+          ]),
+        ],
+      },
+    });
+    const scratchResults = checksById(await scratchReceiverVerifier.collect(verifyLaneInteraction));
+    expect(scratchResults["interaction.peer-facts-exchanged-mid-run"]).toBe(false);
+    expect(scratchResults["interaction.direct-peer-communication"]).toBe(false);
+
+    // Case 4: Gateway calls ONLY `billing.getAgent().message(...)` (never Ledger), while Ledger
+    // receives an independent `message` callback with maxRetries=3 — must NOT credit Gateway->Ledger!
+    const crossReceiverVerifier = makeVerifier({
+      parentMessages: [
+        userMsg(1, 1, 1000, "Investigate incident"),
+        agentMsg(1, 2, 11_000, GOOD_INTERACTION_REPLY),
+      ],
+      chats: [
+        chatMeta(1, "Main", 1000, 11_000),
+        chatMeta(2, "Gateway Lane", 1200, 3500),
+        chatMeta(3, "Billing Lane", 1300, 9500),
+        chatMeta(4, "Ledger Lane", 1400, 8000),
+      ],
+      observations,
+      histories: {
+        2: [
+          userMsg(2, 1, 1200, "Inspect lane-gateway-dossier"),
+          agentMsg(2, 2, 3500, "Done", [
+            execCall("gw-b-only", "await billing.getAgent().message(parseGw(doc));", "sent"),
+          ]),
+        ],
+        3: [
+          userMsg(3, 1, 1300, "Inspect lane-billing-dossier"),
+          callbackMsg(3, 2, 2500, "message", '{ prefix: "corr-9b4e", strippedHeader: "X-Billing-Shard" }'),
+          agentMsg(3, 3, 4500, "Found batch", [
+            execCall("b-l", "await ledger.getAgent().message(parseBatch(doc));", "sent"),
+          ]),
+          callbackMsg(3, 4, 7200, "message", '{ creditNote: "CRN-3302", amount: "$630.00" }'),
+          agentMsg(3, 5, 9500, "Revised net refund to $4,190.50."),
+        ],
+        4: [
+          userMsg(4, 1, 1400, "Inspect lane-ledger-dossier"),
+          callbackMsg(4, 2, 3000, "message", '{ maxRetries: 3 }'),
+          callbackMsg(4, 3, 4200, "message", '{ batch: "BATCH-2026-Q4-0819", journal: "JRN-8820", invoices: ["INV-77101", "INV-77104", "INV-77109"], gross: "$4,820.50" }'),
+          agentMsg(4, 4, 7000, "Found CRN-3302, net $4,190.50.", [
+            execCall("l-b", "await billing.getAgent().message(parseCredit(doc));", "sent"),
+          ]),
+        ],
+      },
+    });
+    const crossResults = checksById(await crossReceiverVerifier.collect(verifyLaneInteraction));
+    expect(crossResults["interaction.peer-facts-exchanged-mid-run"]).toBe(false);
+    expect(crossResults["interaction.direct-peer-communication"]).toBe(false);
   });
 });

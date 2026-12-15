@@ -731,12 +731,12 @@ class WorkshopAgentSessionImpl implements WorkshopAgentSession {
   }
 
   async listChats(): Promise<AiChatMetadata[]> {
-    await this.#ready();
+    await this.#readyForRead();
     return this.#workspace.listChats();
   }
 
   async getChatHistory(chatId: number): Promise<AiChatMessage[]> {
-    await this.#ready();
+    await this.#readyForRead();
     return loadAllChatHistory(before => this.#workspace.getChatHistory(chatId, before));
   }
 
@@ -1223,12 +1223,22 @@ class WorkshopAgentSessionImpl implements WorkshopAgentSession {
 
   /** Public operations wait out a reconnection in progress rather than using the dead stubs. */
   async #ready(): Promise<void> {
-    this.#assertNotClosed();
-    if (this.#reconnection !== undefined) await this.#reconnection.then(() => {}, () => {});
+    await this.#readyForRead();
     this.#assertOpen();
   }
 
+  /**
+   * Read-only inspection waits out a reconnection without rejecting a timed-out/cancelled session
+   * so post-turn snapshotting still captures child chat trajectories after `AgentTimeout`.
+   */
+  async #readyForRead(): Promise<void> {
+    this.#assertNotClosed();
+    if (this.#reconnection !== undefined) await this.#reconnection.then(() => {}, () => {});
+    this.#assertNotClosed();
+  }
+
   #assertNotClosed(): void {
+
     if (this.#closed) throw new Error("WorkshopAgentSession is closed");
   }
 }
