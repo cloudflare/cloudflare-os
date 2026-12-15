@@ -73,6 +73,12 @@ export function localRead(r: Ref, method: string, change: Change): Result {
     return { needs, value: { state: "pending", id: change.key, stage: null, progress: null } };
   if (method === "result") return { needs, value: { state: "pending" } };
   if (r.kind === "Entry") {
+    // EmDash copies stored columns and credits, which can differ from both
+    // the supplied fields and the draft returned by the source entry API.
+    if (change.method === "createTranslation")
+      throw new Error(
+        "Wait for EmDash to save the translation before reading its inherited fields and selections.",
+      );
     if (method === "read") return { needs, value: draft(change) };
     if (method === "compare")
       return {
@@ -399,11 +405,8 @@ export function overlay(
     const items = rows(result.value);
     const options = obj(args.options ?? {});
     for (const change of changes) {
-      if (
-        first &&
-        sameResource(r, change) &&
-        ["createDraft", "createTranslation"].includes(change.method)
-      ) {
+      // The title and searchable fields of a translation may be inherited.
+      if (first && sameResource(r, change) && change.method === "createDraft") {
         const item = draft(change);
         if (options.locale && options.locale !== item.locale) continue;
         if (

@@ -986,7 +986,6 @@ export async function checkEdit(
     "canonical",
   ]).some((key) => !!savedSeo[key]);
   let writesGroup = method === "setTerms";
-  if (preview && writesGroup) preview.assignmentGroup = str(item.translationGroup ?? item.id);
   if (method === "update" || (r.single && item.translationGroup && method !== "setTerms")) {
     let model: Data;
     try {
@@ -1073,6 +1072,7 @@ export async function checkEdit(
     live =
       live || (item.status === "published" && (!revisions || !!changes.bylines || !!changes.seo));
   } else live = live || item.status === "published";
+  if (preview && writesGroup) preview.assignmentGroup = str(item.translationGroup ?? item.id);
   if (item.translationGroup && writesGroup) {
     if (r.single)
       throw new ActionApplyError("A shared assignment requires access through the collection.");

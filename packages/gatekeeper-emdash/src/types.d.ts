@@ -71,7 +71,12 @@ export interface EmDashCollection {
   /** Lists the locale variants of a member of this collection. Open a result with getEntry(). */
   translations(entryId: string): Promise<EmDashEntrySummary[]>;
 
-  /** Creates a draft locale variant of an entry in this collection. */
+  /**
+   * Creates a draft locale variant. Wait for EmDash to save it before reading or listing
+   * the translation, since EmDash copies stored shared fields from the source entry.
+   * Supplied taxonomies and references replace shared lists across all locales. Use a
+   * saved source for these replacements and wait for a decision before rereading them.
+   */
   createTranslation(
     entryId: string,
     input: EmDashNewEntry & { locale: string },

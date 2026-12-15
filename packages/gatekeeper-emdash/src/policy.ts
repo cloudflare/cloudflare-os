@@ -143,6 +143,10 @@ export function allowedKinds(grant: Grant) {
   }
   return actions;
 }
+export function replacesSharedLists(args: Data) {
+  const input = obj(args.input);
+  return [input.taxonomies, input.references].some((value) => Object.keys(obj(value ?? {})).length);
+}
 export function verdict(ref: Ref, method: string, args: Data, requiresReview: boolean) {
   // Rule 1 covers destructive operations and removal of existing values.
   if (
@@ -154,11 +158,7 @@ export function verdict(ref: Ref, method: string, args: Data, requiresReview: bo
   // Rule 1 covers whole-section replacements and assignments shared by translations.
   if (ref.kind === "Section" && method === "update" && Object.hasOwn(obj(args.patch), "content"))
     return false;
-  if (method === "createTranslation") {
-    const input = obj(args.input);
-    if ([input.taxonomies, input.references].some((value) => Object.keys(obj(value ?? {})).length))
-      return false;
-  }
+  if (method === "createTranslation" && replacesSharedLists(args)) return false;
   // Rules 1 and 5 cover changing or removing custom fields shared across public bylines.
   if (ref.kind === "Byline" && method === "update" && obj(args.patch).customFields !== undefined)
     return false;
@@ -249,6 +249,9 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (x.ref.kind === "Thread" && x.method === "reply")
     summary =
       "Reply to this editorial thread. EmDash may email the reply to the thread creator and earlier participants.";
+  if (x.method === "createTranslation" && replacesSharedLists(x.args))
+    summary =
+      "Create a draft translation and replace the supplied term or reference lists across all translations, including published entries.";
   if (x.method === "createMenu")
     summary =
       "Create a menu for this locale. It may immediately replace fallback navigation, even if empty.";

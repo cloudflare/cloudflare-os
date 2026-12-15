@@ -899,6 +899,117 @@ describe("queued changes", () => {
       published: null,
     });
   });
+  it("defers a translation until EmDash has copied the stored fields and credits", async () => {
+    const { session, actions, queue, get, send } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const id = await posts.write("createTranslation", {
+      entryId: story.id,
+      input: { locale: "fr", fields: { title: "Nouvelle", slugShared: "ignored" } },
+    });
+    const translation = posts.child("Entry", id);
+    for (const method of ["read", "compare", "references"])
+      await expect(translation.read(method)).rejects.toThrow("save the translation");
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
+    expect(await posts.read("listEntries")).toEqual([]);
+    const saved = {
+      ...story,
+      id: "fr1",
+      locale: "fr",
+      data: { title: "Nouvelle", slugShared: "stored" },
+    };
+    send.mockResolvedValueOnce({ item: saved, _rev: "2" });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    get.mockResolvedValueOnce({ item: saved, _rev: "2" });
+    expect(await translation.read("read")).toMatchObject({ id: saved.id, fields: saved.data });
+  });
+  it("invalidates only shared lists replaced by a pending translation", async () => {
+    const { session, get, actions, queue } = setup();
+    get.mockImplementation(async (path) => {
+      if (path.includes("/terms/")) return { terms: [{ id: "old" }], unresolved: [] };
+      const [, type, id] = path.split("/");
+      return {
+        item: {
+          ...story,
+          type,
+          id,
+          translationGroup: id === "en2" ? "g2" : "g1",
+          references: { related: { children: [] }, untouched: { children: [] } },
+        },
+        _rev: "1",
+      };
+    });
+    const posts = await session({ kind: "Collection", id: "posts" }, "editing");
+    const input = {
+      locale: "de",
+      fields: {},
+      taxonomies: { topics: [], category: ["news"] },
+      references: { related: [] },
+    };
+    await posts.write("createTranslation", { entryId: story.id, input });
+    const [id, description] = queue.submitAction.mock.calls[0];
+    expect(description.autoApprovable).toBe(false);
+    expect(JSON.stringify(description)).toContain("including published entries");
+    const sibling = posts.child("Entry", "fr1");
+    for (const target of [posts.child("Entry", story.id), sibling]) {
+      for (const taxonomy of ["topics", "category"])
+        await expect(target.read("terms", { taxonomy })).rejects.toThrow("read terms() again");
+      await expect(target.read("references")).rejects.toThrow("read references() again");
+      await expect(target.read("references", { field: "related" })).rejects.toThrow(
+        "read references() again",
+      );
+    }
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
+    const saved = { expectedTermIds: ["old"] };
+    expect(await sibling.read("terms", { taxonomy: "tags" })).toMatchObject(saved);
+    expect(await sibling.read("references", { field: "untouched" })).toHaveProperty("untouched");
+    for (const other of [
+      posts.child("Entry", "en2"),
+      await session({ ...collectionEntry, collection: "pages" }, "editing"),
+      await session(collectionEntry, "other"),
+    ])
+      expect(await other.read("terms", { taxonomy: "topics" })).toMatchObject(saved);
+    await actions.reject(id);
+    expect(await sibling.read("terms", { taxonomy: "topics" })).toMatchObject(saved);
+    expect(await sibling.read("references")).toHaveProperty("related");
+  });
+  it.each([false, true])(
+    "checks sibling references during edits with revisions=%s",
+    async (revisions) => {
+      const { session, get } = setup();
+      get.mockImplementation(async (path) => {
+        if (path.startsWith("schema/"))
+          return { item: { ...model, supports: revisions ? ["revisions"] : [] } };
+        if (path.endsWith("/translations")) return { translations: [story] };
+        return {
+          item: { ...story, id: path.split("/")[2], references: { related: { children: [] } } },
+          _rev: "1",
+        };
+      });
+      const posts = await session({ kind: "Collection", id: "posts" }, "editing");
+      const sourceEntry = posts.child("Entry", story.id);
+      await sourceEntry.write("update", {
+        revision: "1",
+        changes: { references: { related: { expected: [], replacement: ["new"] } } },
+      });
+      expect(await sourceEntry.read("references")).toMatchObject({ related: { ids: ["new"] } });
+      const sibling = posts.child("Entry", "fr1");
+      const selection = sibling.read("references", { field: "related" });
+      if (revisions) expect(await selection).toMatchObject({ related: { ids: [] } });
+      else await expect(selection).rejects.toThrow("read references() again");
+    },
+  );
+  it("requires a saved translation source to replace existing shared selections", async () => {
+    const { session, queue } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const entryId = await posts.write("createDraft", { input: { fields: {} } });
+    await expect(
+      posts.write("createTranslation", {
+        entryId,
+        input: { fields: {}, locale: "fr", taxonomies: { topics: [] } },
+      }),
+    ).rejects.toThrow("source entry");
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+  });
   it("previews fields but no SEO-only draft when schema access is denied", async () => {
     const { session, get } = setup();
     const entry = await session(collectionEntry);

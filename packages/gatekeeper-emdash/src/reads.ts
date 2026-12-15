@@ -233,6 +233,46 @@ async function collectRows(load: (cursor?: string) => Promise<Data>, key = "item
   return { items };
 }
 
+function pendingAssignment(
+  change: Change,
+  r: Ref,
+  item: Data,
+  list: "taxonomies" | "references",
+  key?: string,
+) {
+  const sameGroup = change.assignmentGroup === (item.translationGroup ?? item.id);
+  if (change.method === "setTerms")
+    return (
+      list === "taxonomies" &&
+      change.ref.collection === r.collection &&
+      change.args.taxonomy === key &&
+      (change.ref.id === r.id || sameGroup)
+    );
+  let selections;
+  if (
+    change.method === "createTranslation" &&
+    change.ref.id === r.collection &&
+    (sameGroup || change.args.entryId === r.id)
+  ) {
+    selections = obj(change.args.input)[list];
+  } else if (
+    change.method === "update" &&
+    change.ref.kind === "Entry" &&
+    change.ref.collection === r.collection &&
+    sameGroup &&
+    change.ref.id !== r.id &&
+    list === "references"
+  ) {
+    // A save without revisions replaces links for every sibling immediately.
+    // The edited entry itself has a local preview of the supplied IDs.
+    selections = obj(change.args.changes).references;
+  } else return false;
+  const replacements = obj(selections ?? {});
+  return key === undefined
+    ? Object.keys(replacements).length > 0
+    : Object.hasOwn(replacements, key);
+}
+
 export async function lookup(
   api: Source,
   grant: Grant,
@@ -280,13 +320,7 @@ export async function lookup(
     // can differ by locale, so a pending replacement invalidates all of them.
     if (
       action === "Entry.terms" &&
-      pending.some(
-        (change) =>
-          change.method === "setTerms" &&
-          change.ref.collection === r.collection &&
-          change.args.taxonomy === a.taxonomy &&
-          (change.ref.id === r.id || change.assignmentGroup === (item.translationGroup ?? item.id)),
-      )
+      pending.some((change) => pendingAssignment(change, r, item, "taxonomies", str(a.taxonomy)))
     )
       throw new Error(
         "Wait for the term replacement to be decided, then read terms() again for the current selection.",
@@ -469,6 +503,20 @@ export async function lookup(
       const { item, revision } = await entry(api, r, options.richText === "markdown");
       add(revision ? "draft" : "published", r.collection, r.id);
       if (method === "read") return result(details(item, revision));
+      if (
+        pending.some((change) =>
+          pendingAssignment(
+            change,
+            r,
+            item,
+            "references",
+            a.field === undefined ? undefined : str(a.field),
+          ),
+        )
+      )
+        throw new Error(
+          "Wait for the shared reference change to be decided, then read references() again for the current selection.",
+        );
       // The overlay supplies replacements from the caller's own actions.
       // Do not page through or record hidden, superseded targets.
       const replaced = new Set(
