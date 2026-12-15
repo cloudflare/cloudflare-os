@@ -160,7 +160,11 @@ export const AsidePane = (props: AsidePaneProps) => {
   const fileState = useFilePreview(item.kind === 'file' ? item.file : undefined)
   // A gadget's, which a worktree, with no settings of its own, is not.
   const gadget = item.kind === 'output' && item.output.type === 'gadget' ? item.output : undefined
-  const gadgetLook = useGadgetLooks()
+  const listedLook = useGadgetLooks()
+  // The gadget shown says its own look, which the library does not have of one still to be kept.
+  const shownLook = snapshot.look
+  const gadgetLook = (ref: OutputRef) =>
+    (shownLook && gadget && ref.workspaceId === gadget.workspaceId && ref.workpieceId === gadget.workpieceId ? shownLook : listedLook(ref))
   // Where the user is in it, for the address and for the composer to offer a message. Titled only
   // once its workspace has said it is one of its gadgets, which is when a message can name it.
   useGadgetFocus({

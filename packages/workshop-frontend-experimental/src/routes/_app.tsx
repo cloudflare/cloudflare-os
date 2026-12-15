@@ -266,13 +266,16 @@ const AppFrame = () => {
   // its workspace, which they are about; the server checks again.
   const builds = (inWorkspace: string) =>
     workspacesState.status === 'ready' && workspacesState.workspaces.some(({ id, role }) => id === inWorkspace && role !== 'use')
-  const openSettings = (output: AsideOutput, title: string, pickingIcon = false) =>
-    navigate({
-      to: '/app/$itemId/settings',
-      params: { itemId: itemPageId(output.workspaceId, { kind: 'output', workpieceId: output.workpieceId }) },
-      search: {},
-      state: { fromItem: true, gadgetTitle: title, pickingIcon: pickingIcon ? Date.now() : undefined },
-    })
+  const openSettings = (output: AsideOutput, title: string, pickingIcon = false) => {
+    const page = { to: '/app/$itemId/settings', params: { itemId: itemPageId(output.workspaceId, { kind: 'output', workpieceId: output.workpieceId }) } } as const
+    const asked = pickingIcon ? Date.now() : undefined
+    // Asked for where they are already shown, as to change its icon again, it is the same step of
+    // the history: where it was come to from, and its tab, stay as they are.
+    if (router.state.location.pathname === router.buildLocation(page).pathname) {
+      return navigate({ to: '.', search: (search: Record<string, unknown>) => search, state: (state) => ({ ...state, pickingIcon: asked }), replace: true })
+    }
+    return navigate({ ...page, search: {}, state: { fromItem: true, gadgetTitle: title, pickingIcon: asked } })
+  }
   // The chat an update from a gadget's template was proposed in, with the gadget beside it, showing it.
   const openUpdate = (output: AsideOutput, chatId: number) =>
     navigate({

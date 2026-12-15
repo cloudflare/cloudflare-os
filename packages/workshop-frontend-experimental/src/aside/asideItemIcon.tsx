@@ -5,15 +5,14 @@ import { ServiceLogo } from '@/components/ServiceLogo'
 import { attachmentKind } from '@/files/attachmentKind'
 import { ATTACHMENT_KIND_ICONS } from '@/blocks/attachmentKindIcons'
 import type { GadgetLook, OutputRef } from '@/prefs/preferenceFields'
-import { lookOver } from '@/workspaces/useWorkspaceLooks'
 import type { AsideItem, AsideOutput } from './asideItems'
 
 /**
- * How a gadget's icon is drawn, whole: as `lookOf` has it (`useGadgetLooks`), or else as the
- * agent that made it said, or else as its format.
+ * How a gadget's icon is drawn, whole: as `lookOf` has it now (`useGadgetLooks`), or else, where
+ * it has none, as the agent that made it said; and for what that leaves out, as its format.
  */
 export const asideGadgetLook = (output: AsideOutput, lookOf?: (gadget: OutputRef) => GadgetLook | undefined) =>
-  gadgetLookOf(lookOver(output.look, lookOf?.(output)), output.format?.icon)
+  gadgetLookOf(lookOf?.(output) ?? output.look, output.format?.icon)
 
 /**
  * What an item is, as an icon: a gadget's own (`asideGadgetLook`), the file's kind, or the

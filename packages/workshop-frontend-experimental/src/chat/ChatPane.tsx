@@ -31,7 +31,7 @@ import { OutOfCredits } from '@/settings/OutOfCredits'
 import { messageOf } from '@/settings/useAttempt'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
-import { lookOver, useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
+import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { ChatItemView, type ChatItemHandlers } from './ChatItemView'
 import { continuesRun, EMPTY_FEED, outOfCreditsAt, type ActionItem, type ChatItem, type ItemFocus, type MessagePart, type OutputItem } from './chatItems'
@@ -338,7 +338,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   // cannot, such as a connection, which only the old app shows, or a gadget since deleted, says so.
   const library = useLibrary()
   const gadgetLook = useGadgetLooks()
-  const outputLook = useCallback((output: OutputItem) => lookOver(output.look, gadgetLook({ workspaceId, workpieceId: output.workpieceId })), [gadgetLook, workspaceId])
+  const outputLook = useCallback((output: OutputItem) => gadgetLook({ workspaceId, workpieceId: output.workpieceId }) ?? output.look, [gadgetLook, workspaceId])
   const openFocus = useHandler((focus: ItemFocus) => {
     const rows = chat.status === 'ready' ? [...chat.items, ...chat.pinned] : []
     if (canShowFocus(focus, workspaceId, library.status === 'ready' ? library.outputs : undefined, rows)) return onOpenFocus?.(focus)
