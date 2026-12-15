@@ -437,17 +437,18 @@ describe("visual Library thumbnails (Chromium pack-first pool)", () => {
       viewer.userId, viewer.profileId, 10, digestV2)).toBeNull();
   });
 
-  it("backs off on quota denial and dead browsers without burning attempts, preserves retry backoff on re-enqueue, and drains cleanly", async () => {
+  it("reserves foreground export acquisition capacity, backs off on quota/dead browsers without burning attempts, preserves retry backoff on re-enqueue, and drains cleanly", async () => {
     mockState.lightBytes = makeFakeWebp(9);
     mockState.darkBytes = makeFakeWebp(9);
-    mockState.allowAcquisitions = 0;
+    // Reserve the final allowed acquisition (e.g. Workers Free 1/20s) for foreground exports.
+    mockState.allowAcquisitions = 1;
 
     const pool = env.TEST_THUMBNAIL_POOL.getByName("");
     const { owner, workspace, workspaceId } = await setupWorkspace();
     await attachFakeBrowser(workspace, pool);
     await commitGadget(workspace, 10, "App 1");
 
-    // Quota denied -> defers without consuming attempts.
+    // Only 1 acquisition left -> defers without consuming attempts or starving foreground exports.
     await workspace.resolveThumbnailsForUser(owner.userId, owner.profileId, [10], { touchDemandLease: true });
     await vi.waitFor(async () => {
       expect((await pool.getPoolStats()).quotaBlockedUntil).toBeGreaterThan(Date.now());

@@ -2376,17 +2376,14 @@ class OverseerImpl implements AgentHooks {
   // replaces or re-verifies it (see #chatAccessRequired()). Throws, deciding and
   // recording nothing, if a check fails. The single rule for every such handoff, and its
   // exceptions: "Background reads" in docs/observers.md §10.
-  // Synchronous chat-state admission check shared by mayReadChatState() and background thumbnail
+  // Synchronous build-role admission helper shared by mayReadChatState() and background thumbnail
   // admission: never invokes #checkInBackground() or external verifiers.
-  checkLocalChatStateAdmission(
-    userId: string,
+  #checkLocalBuildAdmission(
     profileId: string,
+    gatekeepers: GatekeeperRecord[],
     readers: ChatStateReaders,
   ): "admitted" | "behind" | "denied" {
-    if (!this.ownerId) return "denied";
-    if (userId === this.ownerId) return "admitted";
     if (readers.sharing.getEffectiveAccess(profileId)?.role !== "build") return "denied";
-    let gatekeepers = readers.gatekeepers();
     let choices = this.storage.observers.get(profileId)?.accountChoices ?? {};
     let behind = false;
     for (let gk of gatekeepers) {
@@ -2403,12 +2400,24 @@ class OverseerImpl implements AgentHooks {
       : "denied";
   }
 
+  checkLocalChatStateAdmission(
+    userId: string,
+    profileId: string,
+    readers: ChatStateReaders,
+  ): "admitted" | "behind" | "denied" {
+    if (!this.ownerId) return "denied";
+    if (userId === this.ownerId) return "admitted";
+    return this.#checkLocalBuildAdmission(profileId, readers.gatekeepers(), readers);
+  }
+
   async mayReadChatState(userId: string, profileId: string, readers: ChatStateReaders): Promise<boolean> {
     if (!this.ownerId) return false;
     if (userId === this.ownerId) return true;
     let gatekeepers = readers.gatekeepers();
     for (;;) {
-      let decision = this.checkLocalChatStateAdmission(userId, profileId, readers);
+      // Do not re-check this.ownerId inside the loop: callers (including observer-ledger tests)
+      // check workspace liveness once synchronously before awaiting background verification.
+      let decision = this.#checkLocalBuildAdmission(profileId, gatekeepers, readers);
       if (decision === "admitted") return true;
       if (decision === "denied") return false;
       let check = this.#backgroundChecks.get(profileId);
@@ -6847,28 +6856,24 @@ class OverseerImpl implements AgentHooks {
       gadgetId: WorkpieceId,
       chatId?: number,
       joinAs?: SessionHolder,
-      mutableSession = false,
   ): Promise<RpcStub<any>> {
-    // Durably invalidate thumbnails BEFORE returning ANY mutable facet (mainline or chat context:
-    // both share the gadget's physical DO storage) so edits in an open session or a DO reset
-    // before disposal can never expose a stale preview to a collaborator.
-    let releaseMutableHold = mutableSession
-        ? this.enterMutableThumbnailHold(gadgetId)
-        : undefined;
+    // Every caller of getGadgetFacet (owner/build/use UI, agents, and live exports) receives the
+    // live mutable gadget facet; snapshot exports use getSnapshotFacet(). Durably invalidate
+    // BEFORE returning the facet so edits in an open session or a DO reset before disposal can
+    // never expose a stale preview to a collaborator.
+    let releaseMutableHold = this.enterMutableThumbnailHold(gadgetId);
     let facet: Fetcher<DurableObject>;
     try {
       facet = await this.getGadgetFacetFetcher(gadgetId, chatId);
     } catch (error) {
-      releaseMutableHold?.();
+      releaseMutableHold();
       throw error;
     }
     let leaveSession = joinAs ? this.joinSession(joinAs, gadgetId) : undefined;
-    let onDispose = leaveSession || releaseMutableHold
-        ? () => {
-            leaveSession?.();
-            releaseMutableHold?.();
-          }
-        : undefined;
+    let onDispose = () => {
+      leaveSession?.();
+      releaseMutableHold();
+    };
     return facetRpcStub(facet, onDispose,
         event => this.deliverGadgetLogs(chatId ?? null, [event]));
   }
@@ -8338,7 +8343,7 @@ class OverseerImpl implements AgentHooks {
           this.#holdAgentThumbnail(caller.chatId, target.id);
         }
         let chatId = "chatId" in caller ? caller.chatId : undefined;
-        return this.getGadgetFacet(target.id, chatId, undefined, true);
+        return this.getGadgetFacet(target.id, chatId);
       }
 
       case "gatekeeper":
@@ -9565,6 +9570,8 @@ class OverseerImpl implements AgentHooks {
   // Kept in memory alongside a durable pre-open generation bump so DO resets fail closed too.
   #activeMutableThumbnailHolds = new Map<WorkpieceId, number>();
   #agentThumbnailHolds = new Map<number, Map<WorkpieceId, () => void>>();
+  // Keys with an in-process R2 PUT: skipped by expiry/delete sweeps so DELETE cannot overtake PUT.
+  #inFlightThumbnailUploads = new Set<string>();
 
   #holdAgentThumbnail(chatId: number, gadgetId: WorkpieceId): void {
     let byGadget = this.#agentThumbnailHolds.get(chatId);
@@ -9737,21 +9744,28 @@ class OverseerImpl implements AgentHooks {
 
   async sweepPendingThumbnailR2Deletes(): Promise<void> {
     let now = Date.now();
-    // Promote ONLY expired upload reservations into durable delete work (even during deletion,
-    // wait for expiresAt or in-flight settlement so a late PUT cannot land after deletion).
+    // Promote ONLY expired upload reservations whose PUT is not actively running in this isolate.
     for (let upload of Array.from(this.storage.pendingThumbnailUploads.list())) {
-      if (upload.expiresAt <= now) {
+      if (upload.expiresAt <= now && !this.#inFlightThumbnailUploads.has(upload.key)) {
         this.storage.pendingThumbnailDeletes.put({key: upload.key, createdAt: now});
         this.storage.pendingThumbnailUploads.delete(upload.key);
       }
     }
-    let pending = Array.from(this.storage.pendingThumbnailDeletes.list({limit: 100}));
+    let pending = Array.from(this.storage.pendingThumbnailDeletes.list({limit: 100}))
+      .filter(item => !this.#inFlightThumbnailUploads.has(item.key));
     if (pending.length === 0) return;
     let keys = pending.map(item => item.key);
     try {
       await this.env.BLUEPRINT_CONTENT.delete(keys);
+      // Acknowledge only the exact journal entry handled by this DELETE so a newer re-journaled
+      // cleanup for the same key is never erased.
       this.ctx.storage.transactionSync(() => {
-        for (let key of keys) this.storage.pendingThumbnailDeletes.delete(key);
+        for (let item of pending) {
+          let current = this.storage.pendingThumbnailDeletes.get(item.key);
+          if (current && current.createdAt === item.createdAt) {
+            this.storage.pendingThumbnailDeletes.delete(item.key);
+          }
+        }
       });
     } catch (error) {
       thumbnailLogger.warn("failed to batch-delete orphaned thumbnail R2 objects", {
@@ -10073,18 +10087,24 @@ class OverseerImpl implements AgentHooks {
     this.#updateAlarm();
 
     let r2Start = Date.now();
-    // Wait for ALL R2 PUTs to settle before moving failed keys to delete journal so a still-running
-    // sibling PUT cannot land after its delete sweep completes.
-    let putResults = await Promise.allSettled([
-      this.env.BLUEPRINT_CONTENT.put(lightKey, captureResult.light, {
-        httpMetadata: { contentType: "image/webp" },
-      }),
-      ...(darkKey && captureResult.dark
-        ? [this.env.BLUEPRINT_CONTENT.put(darkKey, captureResult.dark, {
-            httpMetadata: { contentType: "image/webp" },
-          })]
-        : []),
-    ]);
+    for (let key of newKeys) this.#inFlightThumbnailUploads.add(key);
+    let putResults: PromiseSettledResult<R2Object | null>[];
+    try {
+      // Wait for ALL R2 PUTs to settle before moving failed keys to delete journal so a still-running
+      // sibling PUT cannot land after its delete sweep completes.
+      putResults = await Promise.allSettled([
+        this.env.BLUEPRINT_CONTENT.put(lightKey, captureResult.light, {
+          httpMetadata: { contentType: "image/webp" },
+        }),
+        ...(darkKey && captureResult.dark
+          ? [this.env.BLUEPRINT_CONTENT.put(darkKey, captureResult.dark, {
+              httpMetadata: { contentType: "image/webp" },
+            })]
+          : []),
+      ]);
+    } finally {
+      for (let key of newKeys) this.#inFlightThumbnailUploads.delete(key);
+    }
     let failedPut = putResults.find((r): r is PromiseRejectedResult => r.status === "rejected");
     if (failedPut) {
       thumbnailLogger.warn("thumbnail R2 upload failed", {
@@ -19478,7 +19498,7 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
     });
     // The facet stub counts exactly as this capability does (joinedAs): it can outlive this
     // object, and it is the very stub a hook-enable widening's data flows through.
-    return this.impl.getGadgetFacet(this.id, chatId, this.joinedAs, true);
+    return this.impl.getGadgetFacet(this.id, chatId, this.joinedAs);
   }
 
   async getExportFormats(chatId?: number): Promise<GadgetExportFormat[]> {
@@ -19812,7 +19832,7 @@ class UseGadgetClientInterface extends RpcTarget implements GadgetClient {
     });
     // The facet stub counts as a "use" session for its own lifetime, like this interface: it can
     // outlive this object, and it is the very stub a hook-enable widening's data flows through.
-    return this.impl.getGadgetFacet(this.id, undefined, {kind: "use", profileId: this.clientProfileId}, true);
+    return this.impl.getGadgetFacet(this.id, undefined, {kind: "use", profileId: this.clientProfileId});
   }
 
   async getExportFormats(chatId?: number): Promise<GadgetExportFormat[]> {

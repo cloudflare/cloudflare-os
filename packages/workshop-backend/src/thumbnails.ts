@@ -167,6 +167,25 @@ async function closeBrowserSessionById(binding: BrowserRun, sessionId: string): 
   return body.status === "closed" ? "closed" : "closing";
 }
 
+/**
+ * Extracts bounded observability fields from raw Browser Run SDK errors without logging HTTP
+ * response bodies (packages/observability/AGENTS.md).
+ */
+function classifyBrowserError(error: unknown): { failureCategory: string; httpStatus?: number } {
+  const message = error instanceof Error ? error.message : String(error);
+  const statusMatch = message.match(/\bcode:\s*(\d{3})\b|\b([45]\d{2})\b/);
+  const httpStatus = statusMatch ? Number(statusMatch[1] ?? statusMatch[2]) : undefined;
+  if (/Browser time limit exceeded for today/i.test(message)) {
+    return { failureCategory: "free_daily_limit", httpStatus };
+  }
+  if (/\b429\b|Too many requests|rate limit|code:\s*429/i.test(message)) {
+    return { failureCategory: "quota_429", httpStatus };
+  }
+  if (httpStatus && httpStatus >= 500) return { failureCategory: "browser_http_5xx", httpStatus };
+  if (httpStatus && httpStatus >= 400) return { failureCategory: "browser_http_4xx", httpStatus };
+  return { failureCategory: "browser_error", httpStatus };
+}
+
 function classifyQuotaError(error: unknown, now: number): { quota: boolean; blockedUntil: number } {
   const message = error instanceof Error ? error.message : String(error);
   if (/Browser time limit exceeded for today/i.test(message)) {
@@ -625,9 +644,11 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
         const activeSessionCount = Array.isArray(limitInfo.activeSessions) ? limitInfo.activeSessions.length : 0;
         const availableConcurrency = limitInfo.maxConcurrentSessions - activeSessionCount - headroom;
 
-        if (limitInfo.allowedBrowserAcquisitions <= 0 || availableConcurrency <= 0 || nextLaneId >= refreshedMaxLanes) {
+        // Require at least 2 allowed acquisitions so background thumbnails never consume the last
+        // launch slot needed by foreground PDF/HTML exports (including Workers Free's 1/20s cap).
+        if (limitInfo.allowedBrowserAcquisitions < 2 || availableConcurrency <= 0 || nextLaneId >= refreshedMaxLanes) {
           this.#sql.exec(`DELETE FROM lanes WHERE lane_id = ? AND lease_id = ?`, nextLaneId, leaseId);
-          const waitMs = Math.max(5_000, limitInfo.timeUntilNextAllowedBrowserAcquisition || 0);
+          const waitMs = Math.max(5_000, limitInfo.timeUntilNextAllowedBrowserAcquisition || 20_000);
           this.#sql.exec(
             `UPDATE scheduler_state SET quota_blocked_until = MAX(quota_blocked_until, ?) WHERE id = 1`,
             postLimitsNow + waitMs,
@@ -712,7 +733,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
           event: "thumbnails.pool.lane.acquire.failed",
           engine: "chromium",
           laneId: nextLaneId,
-          error,
+          ...classifyBrowserError(error),
         });
         break;
       }
