@@ -1,6 +1,7 @@
 import type { RpcStub } from 'capnweb'
 import type { ActionKind } from '@gadgets/workshop-shared/gatekeeper'
 import type { ActionLogEntry, AiChatMessage, AiChatMetadata, AiChatStreamEvent, AiToolCall, ChatCodeBase, ChatMode, Overseer, CapsuleSpecifier, MessageFocus, MessageFormatRef, SlashCommandChoice, SlashCommandRequest } from '@gadgets/workshop-shared/api'
+import { extractThoughtSummary } from '@gadgets/workshop-shared/chat-activity'
 import {
   EMPTY_FEED,
   itemFocus,
@@ -201,7 +202,7 @@ const liveEntry = (call: LiveCall, reasoning: string | undefined): ToolEntry => 
   type: 'call',
   key: call.toolCallId,
   icon: call.toolName ? toolIcon(call.toolName) : 'terminal',
-  label: liveToolLabel(call.toolName, call.target, call.noun),
+  label: liveToolLabel(call.toolName, call.target, call.noun, call.written),
   reasoning,
   sections: liveToolSections(call),
   running: !call.finished,
@@ -1116,7 +1117,20 @@ export class ChatSession {
       // again for every word written after it.
       const running = this.#streaming === ''
       const was = this.#liveThinking
-      live.push(this.#liveThinking = was && was.text === this.#reasoning && was.running === running ? was : { type: 'thinking', key: 'live:thinking', text: this.#reasoning, running })
+      if (was && was.text === this.#reasoning && was.running === running) {
+        live.push(was)
+      } else {
+        const label = extractThoughtSummary(this.#reasoning, { streaming: running }) ?? undefined
+        live.push(
+          this.#liveThinking = {
+            type: 'thinking',
+            key: 'live:thinking',
+            text: this.#reasoning,
+            ...(label && { label }),
+            running,
+          },
+        )
+      }
     }
     if (this.#streaming) {
       // The views in it are named rather than drawn, until it is a message.

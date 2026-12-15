@@ -61,7 +61,7 @@ export type ToolStepEntry =
       fields: ActionField[]
     }
   /** What was thought before something was said, or has been so far while it is `running`. */
-  | { type: 'thinking'; key: string; text: string; running?: boolean }
+  | { type: 'thinking'; key: string; text: string; label?: string; running?: boolean }
   /** The reply as far as it has been drafted, with the views in it apart where it has any. */
   | { type: 'writing'; key: string; text: string; parts?: AnswerPart[] }
 
@@ -112,7 +112,12 @@ const Detail = ({ entry }: { entry: ToolStepEntry }) => {
 const summaryOf = (entry: ToolStepEntry): { icon: Icon; label: string } => {
   switch (entry.type) {
     case 'thinking':
-      return { icon: Thinking, label: entry.running ? 'Thinking…' : 'Thought' }
+      return {
+        icon: Thinking,
+        label: entry.running
+          ? (entry.label ? `Thinking · ${entry.label}…` : 'Thinking…')
+          : (entry.label ? `Thought · ${entry.label}` : 'Thought'),
+      }
     case 'writing':
       return { icon: Writing, label: 'Writing…' }
     case 'observation':

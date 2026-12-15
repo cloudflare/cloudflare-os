@@ -1,4 +1,5 @@
 import { AI_MODEL_CONNECTION_ID, type ActionLogEntry, type AiChatAuthorInfo, type AiChatMessage, type AiToolCall, type GadgetFocus, type MessageFocus, type ModelKind, type OutputIcon } from '@gadgets/workshop-shared/api'
+import { extractThoughtSummary } from '@gadgets/workshop-shared/chat-activity'
 import type { ActionField, ActionKind } from '@gadgets/workshop-shared/gatekeeper'
 import type { AnswerPart } from '@/blocks/AssistantMessage'
 import { webUrl } from '@gadgets/ui'
@@ -58,7 +59,7 @@ export type ToolEntry =
  */
 export type WorkEntry =
   | ToolEntry
-  | { type: 'thinking'; key: string; text: string; running?: boolean }
+  | { type: 'thinking'; key: string; text: string; label?: string; running?: boolean }
   | { type: 'writing'; key: string; text: string; parts?: AnswerPart[] }
 
 /** One thing that led to a message that was written: a step taken, or what was thought. */
@@ -821,7 +822,13 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
         if (text) {
           // What led to the message goes with it, for whoever asks, and the next lot starts over.
           const trace: TraceEntry[] = thought
-            ? [...work, emitStep<ThinkingEntry>(`thinking:${id}`, [thought], () => ({ type: 'thinking', text: thought }))]
+            ? [
+                ...work,
+                emitStep<ThinkingEntry>(`thinking:${id}`, [thought], () => {
+                  const label = extractThoughtSummary(thought) ?? undefined
+                  return label ? { type: 'thinking', text: thought, label } : { type: 'thinking', text: thought }
+                }),
+              ]
             : work
           const began = workBegan
           items.push(emit<AssistantItem>(`assistant:${id}`, [message, began, ...trace], () => ({

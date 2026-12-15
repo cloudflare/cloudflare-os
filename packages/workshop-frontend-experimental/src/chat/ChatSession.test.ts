@@ -806,6 +806,19 @@ describe('ChatSession', () => {
       }])
     })
 
+    it('updates a streaming executeCode label once its leading // comment line finishes', async () => {
+      const { session, stream } = await working()
+
+      stream(
+        { type: 'toolCallStarted', toolCallId: 'x', toolName: 'executeCode' },
+        { type: 'toolCodeDelta', toolCallId: 'x', delta: '// Fetch open PR' },
+      )
+      expect(ready(session).work).toMatchObject([{ label: 'Running code…', running: true }])
+
+      stream({ type: 'toolCodeDelta', toolCallId: 'x', delta: 's\nexport default async function() {}' })
+      expect(ready(session).work).toMatchObject([{ label: 'Fetch open PRs…', running: true }])
+    })
+
     it('adds what is being written to the steps already taken', async () => {
       const { session, stream } = await working([userMessage(0, 'go'), withCalls(1, [read])])
       const before = ready(session)

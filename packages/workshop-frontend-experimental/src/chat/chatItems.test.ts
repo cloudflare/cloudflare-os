@@ -167,7 +167,7 @@ describe('toChatFeed', () => {
         parts: [{ type: 'text', text: 'Done' }],
         sender: 'Mock Model',
         sentAt: messages[0].timestamp,
-        trace: [{ type: 'thinking', key: 'thinking:0', text: 'Thinking it through' }],
+        trace: [{ type: 'thinking', key: 'thinking:0', text: 'Thinking it through', label: 'Thinking it through' }],
       }])
       expect(result.work).toEqual([])
     })
@@ -277,6 +277,15 @@ describe('toChatFeed', () => {
         { sections: [{ label: 'Code', text: 'run()' }, { label: 'Output', text: '42' }] },
         { error: 'Timed out' },
       ])
+    })
+
+    it('uses the leading // comment of executeCode as its row label', () => {
+      const { work } = feed(agent({
+        toolCalls: [
+          call('executeCode', { code: '// Fetch open pull requests\nexport default async function() {}' }),
+        ],
+      }))
+      expect(work).toMatchObject([{ label: 'Fetch open pull requests' }])
     })
 
     it('keeps each step’s key as more are taken, so what was opened stays open', () => {
