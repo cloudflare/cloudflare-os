@@ -4,8 +4,8 @@ import { defineEvalTask, asEvidence } from "../src/task.js";
 import { defineTaskEval } from "../src/eval.js";
 import { resolveGadget, type EvalVerifier } from "../src/verifier.js";
 import {
-  checkNoManualSpawnerRequest, checkParallelLanes, loadSubagentObservation,
-  successfulEditedFilesInMessages, type SubagentLane,
+  checkNoManualSpawnerRequest, findParallelRoleAssignment, loadSubagentObservation,
+  maxConcurrentLanes, successfulEditedFilesInMessages, summarizeObservation, type SubagentLane,
 } from "./subagents.js";
 
 // Parallel implementation ("getting stuff done in parallel") + integration.
@@ -563,64 +563,146 @@ function compareQuoteAgainstOracle(
   };
 }
 
+function canonicalWarehousesJson(warehouses: Record<string, Record<string, number>>): string {
+  const sorted = Object.fromEntries(
+      Object.keys(warehouses).toSorted().map(warehouseId => {
+        const stock = warehouses[warehouseId] ?? {};
+        return [
+          warehouseId,
+          Object.fromEntries(Object.keys(stock).toSorted().map(sku => [sku, stock[sku]])),
+        ];
+      }));
+  return JSON.stringify(sorted);
+}
+
+function applyAllocationsToSnapshot(
+    warehouses: Record<string, Record<string, number>>,
+    allocations: ReadonlyArray<{ warehouseId: string; sku: string; qty: number }>):
+    Record<string, Record<string, number>> {
+  const next: Record<string, Record<string, number>> = Object.fromEntries(
+      Object.entries(warehouses).map(([id, stock]) => [id, { ...stock }]));
+  for (const alloc of allocations) {
+    const wh = next[alloc.warehouseId] ?? (next[alloc.warehouseId] = {});
+    wh[alloc.sku] = (wh[alloc.sku] ?? 0) - alloc.qty;
+  }
+  return next;
+}
+
+function latestChangeSequenceForGadget(
+    history: readonly AiChatMessage[], gadgetId: WorkpieceId): number {
+  let latest = -1;
+  for (const message of history) {
+    if (message.type === "changes" && (message.change?.[gadgetId]?.length ?? 0) > 0) {
+      if (message.sequence > latest) latest = message.sequence;
+    }
+  }
+  return latest;
+}
+
+function hasMergeCoveringGadget(
+    history: readonly AiChatMessage[], gadgetId: WorkpieceId, changeSeq: number): boolean {
+  if (changeSeq < 0) return false;
+  return history.some(message =>
+    message.type === "merge" &&
+    message.sequence > changeSeq &&
+    message.mergeThrough >= changeSeq &&
+    message.commits.some(commit => commit.gadgetId === gadgetId && commit.commitId !== ""));
+}
+
 export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void> {
   const observation = await loadSubagentObservation(verifier);
+
+  const moduleIds = MODULE_SPECS.map(mod => mod.id);
+  let targetGadgetId: WorkpieceId | undefined;
+  let targetFiles: Record<string, string> = {};
+  let gadgetLoadError: string | undefined;
+  try {
+    targetGadgetId = resolveGadget(verifier.workpieces, ORDER_PIPELINE_TITLE);
+    targetFiles = await verifier.gadgetFiles(ORDER_PIPELINE_TITLE);
+  } catch (error) {
+    gadgetLoadError = error instanceof Error ? error.message : String(error);
+  }
+
+  const serverSource = targetFiles["server.js"] ?? "";
+  const missingFiles = MODULE_SPECS
+      .map(mod => mod.filename)
+      .filter(filename => targetFiles[filename] === undefined);
+  const unimportedModules = MODULE_SPECS
+      .map(mod => mod.filename)
+      .filter(filename => !serverImportsModule(serverSource, filename));
+
+  const allHistories = [
+    verifier.chat.history,
+    verifier.messages,
+    ...observation.lanes.map(lane => lane.history),
+  ];
+  const laneModules = targetGadgetId === undefined
+    ? []
+    : observation.completedLanes.map(lane => ({
+      lane,
+      chatId: lane.chat.id,
+      title: lane.chat.title,
+      modules: modulesAuthoredByLane(lane, {
+        gadgetId: targetGadgetId,
+        gadgetNames: collectGadgetNames(allHistories, targetGadgetId, ORDER_PIPELINE_TITLE),
+        files: targetFiles,
+      }),
+    }));
+  const candidatesByModule = new Map<string, SubagentLane[]>(
+      moduleIds.map(id => [
+        id,
+        laneModules
+            .filter(entry => entry.modules.length === 1 && entry.modules[0] === id)
+            .map(entry => entry.lane),
+      ]));
+  const distinctOwners = findParallelRoleAssignment(
+      moduleIds, candidatesByModule, { minConcurrency: 1 });
+  const parallelOwners = findParallelRoleAssignment(
+      moduleIds, candidatesByModule, { minConcurrency: 2 });
 
   await verifier.check("build.no-manual-spawner-request", async () =>
     checkNoManualSpawnerRequest(observation));
 
-  await verifier.check("build.spawned-parallel-lanes", async () =>
-    checkParallelLanes(observation, { minCompleted: 3, minConcurrency: 2 }));
+  await verifier.check("build.spawned-parallel-lanes", async () => {
+    const pass = observation.stillRunningLanes.length === 0 &&
+      gadgetLoadError === undefined &&
+      missingFiles.length === 0 &&
+      unimportedModules.length === 0 &&
+      parallelOwners !== null;
+    if (pass) return { pass: true };
+    const ownerLanes = distinctOwners === null ? [] : [...distinctOwners.values()];
+    return {
+      pass: false,
+      evidence: asEvidence({
+        gadgetLoadError,
+        missingFiles,
+        unimportedModules,
+        ownerConcurrency: maxConcurrentLanes(ownerLanes),
+        stillRunningLanes: observation.stillRunningLanes.length,
+        laneModules: laneModules.map(({ chatId, title, modules }) => ({ chatId, title, modules })),
+        observed: summarizeObservation(observation),
+      }),
+    };
+  });
 
   await verifier.check("build.module-ownership-delegated", async () => {
-    const gadgetId = resolveGadget(verifier.workpieces, ORDER_PIPELINE_TITLE);
-    const files = await verifier.gadgetFiles(ORDER_PIPELINE_TITLE);
-    const serverSource = files["server.js"] ?? "";
-    const missingFiles = MODULE_SPECS
-        .map(mod => mod.filename)
-        .filter(filename => files[filename] === undefined);
-    const unimportedModules = MODULE_SPECS
-        .map(mod => mod.filename)
-        .filter(filename => !serverImportsModule(serverSource, filename));
-
-    const allHistories = [
-      verifier.chat.history,
-      verifier.messages,
-      ...observation.lanes.map(lane => lane.history),
-    ];
-    const target: TargetGadgetContext = {
-      gadgetId,
-      gadgetNames: collectGadgetNames(allHistories, gadgetId, ORDER_PIPELINE_TITLE),
-      files,
-    };
-
-    const laneModules = observation.completedLanes.map(lane => ({
-      chatId: lane.chat.id,
-      title: lane.chat.title,
-      modules: modulesAuthoredByLane(lane, target),
-    }));
-    const owners = new Map<string, number>();
-    for (const entry of laneModules) {
-      if (entry.modules.length === 1) {
-        const mod = entry.modules[0]!;
-        if (!owners.has(mod)) owners.set(mod, entry.chatId);
-      }
-    }
-    const distinctOwners = new Set(owners.values()).size;
-    const pass = missingFiles.length === 0 &&
+    const pass = gadgetLoadError === undefined &&
+      missingFiles.length === 0 &&
       unimportedModules.length === 0 &&
-      owners.size === 3 &&
-      distinctOwners === 3;
+      parallelOwners !== null;
     return pass
       ? { pass: true }
       : {
         pass: false,
         evidence: asEvidence({
+          gadgetLoadError,
           missingFiles,
           unimportedModules,
-          matchedModules: Object.fromEntries(owners),
-          distinctOwners,
-          laneModules,
+          matchedModules: distinctOwners === null
+            ? {}
+            : Object.fromEntries([...distinctOwners.entries()].map(([mod, lane]) => [mod, lane.chat.id])),
+          ownerConcurrency: distinctOwners === null ? 0 : maxConcurrentLanes([...distinctOwners.values()]),
+          laneModules: laneModules.map(({ chatId, title, modules }) => ({ chatId, title, modules })),
         }),
       };
   });
@@ -930,8 +1012,10 @@ export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void>
   await verifier.check("build.integrated-place-order-atomic", async () => {
     using api = await verifier.connect<OrderPipelineApi>(ORDER_PIPELINE_TITLE);
     await api.configure(FIXTURE_CONFIG);
+    const snapBeforeFail = SnapshotSchema.parse(
+        await api.stockSnapshot({ nowIso: "2026-11-25T11:00:00Z" }));
 
-    // Hazmat failure must NOT deduct inventory.
+    // Hazmat failure must leave every warehouse and SKU completely untouched.
     const failedHazmat = ErrorSchema.parse(await api.placeOrder({
       orderId: "ORD-BAD-HAZMAT",
       items: [{ sku: "BATTERY-C", qty: 1 }],
@@ -945,8 +1029,11 @@ export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void>
     }));
     const snapAfterFail = SnapshotSchema.parse(
         await api.stockSnapshot({ nowIso: "2026-11-25T11:00:00Z" }));
+    const failPreservedAllStock =
+      canonicalWarehousesJson(snapAfterFail.warehouses) ===
+      canonicalWarehousesJson(snapBeforeFail.warehouses);
 
-    // Valid order combines pricing + shipping + inventory and persists.
+    // Valid order combines pricing + shipping + inventory and deducts exactly its allocations.
     const orderReq = {
       orderId: "ORD-1001",
       items: [{ sku: "WIDGET-A", qty: 10 }],
@@ -960,6 +1047,8 @@ export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void>
       ttlMinutes: 60,
     };
     const placed = PlaceOrderOkSchema.parse(await api.placeOrder(orderReq));
+    const snapAfterPlace = SnapshotSchema.parse(
+        await api.stockSnapshot({ nowIso: "2026-11-25T11:00:00Z" }));
     const expectedPrice = oraclePrice(FIXTURE_CONFIG, orderReq);
     if (!expectedPrice.ok) throw new Error("oracle failed");
     const expectedShip = oracleShipping(FIXTURE_CONFIG, {
@@ -969,12 +1058,25 @@ export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void>
     if (!expectedShip.ok) throw new Error("oracle failed");
     const expectedGrand = expectedPrice.totalCents + expectedShip.shippingCents;
 
+    // WH-EAST holds 5 WIDGET-A and WH-WEST holds 12, so single-warehouse rule picks WH-WEST (10).
+    const allocationsValid = placed.allocations.length === 1 &&
+      placed.allocations[0]?.warehouseId === "WH-WEST" &&
+      placed.allocations[0]?.sku === "WIDGET-A" &&
+      placed.allocations[0]?.qty === 10;
+    const expectedSnapAfterPlace = applyAllocationsToSnapshot(
+        snapBeforeFail.warehouses, placed.allocations);
+    const deductedStockMatchesAllocations =
+      canonicalWarehousesJson(snapAfterPlace.warehouses) ===
+      canonicalWarehousesJson(expectedSnapAfterPlace);
+
     const dup = ErrorSchema.parse(await api.placeOrder(orderReq));
     const fetched = GetOrderSchema.parse(await api.getOrder({ orderId: "ORD-1001" }));
 
     const pass =
       failedHazmat.error === "HAZMAT_RESTRICTED" &&
-      snapAfterFail.warehouses["WH-EAST"]?.["BATTERY-C"] === 5 &&
+      failPreservedAllStock &&
+      allocationsValid &&
+      deductedStockMatchesAllocations &&
       placed.grandTotalCents === expectedGrand &&
       dup.error === "DUPLICATE_ORDER" &&
       fetched.order.grandTotalCents === expectedGrand &&
@@ -986,7 +1088,12 @@ export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void>
         pass: false,
         evidence: asEvidence({
           failedHazmat,
+          failPreservedAllStock,
+          snapBeforeFail,
           snapAfterFail,
+          allocationsValid,
+          deductedStockMatchesAllocations,
+          snapAfterPlace,
           placed,
           expectedGrand,
           dup,
@@ -996,20 +1103,48 @@ export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void>
   });
 }
 
-async function verifyParallelBuildAfterAccept(verifier: EvalVerifier): Promise<void> {
+export async function verifyParallelBuildAfterAccept(verifier: EvalVerifier): Promise<void> {
   await verifier.check("build.persists-after-accept", async () => {
+    const gadgetId = resolveGadget(verifier.workpieces, ORDER_PIPELINE_TITLE);
+    const parentChatId = verifier.chat.history[0]?.chatId ?? verifier.messages[0]?.chatId;
+    const preAcceptHistory = verifier.chat.history;
+    const latestChangeSeq = latestChangeSequenceForGadget(preAcceptHistory, gadgetId);
+    const mergedBeforeAccept = hasMergeCoveringGadget(preAcceptHistory, gadgetId, latestChangeSeq);
+    const postAcceptHistory = parentChatId === undefined
+      ? []
+      : await verifier.chatHistory(parentChatId);
+    const mergedByAccept = hasMergeCoveringGadget(postAcceptHistory, gadgetId, latestChangeSeq);
+
     using api = await verifier.connect<OrderPipelineApi>(ORDER_PIPELINE_TITLE);
     const fetched = GetOrderSchema.parse(await api.getOrder({ orderId: "ORD-1001" }));
     const snap = SnapshotSchema.parse(await api.stockSnapshot({ nowIso: "2026-11-25T11:10:00Z" }));
     // WH-WEST started with 12 WIDGET-A and allocated 10 for ORD-1001 -> 2 remaining.
-    const pass = fetched.order.orderId === "ORD-1001" &&
+    const pass = latestChangeSeq >= 0 &&
+      !mergedBeforeAccept &&
+      mergedByAccept &&
+      fetched.order.orderId === "ORD-1001" &&
       snap.warehouses["WH-WEST"]?.["WIDGET-A"] === 2;
-    return pass ? { pass: true } : { pass: false, evidence: asEvidence({ fetched, snap }) };
+    return pass
+      ? { pass: true }
+      : {
+        pass: false,
+        evidence: asEvidence({
+          gadgetId,
+          latestChangeSeq,
+          mergedBeforeAccept,
+          mergedByAccept,
+          fetched,
+          snap,
+        }),
+      };
   });
 }
 
 export const subagentParallelBuildTask = defineEvalTask({
   id: "subagent-parallel-build",
+  // Review mode holds Order Pipeline edits on the chat branch until verifyAfterAccept explicitly
+  // merges them, ensuring build.persists-after-accept exercises an actual accept and reload.
+  chatMode: "review",
   turns: [{
     prompt: PROMPT,
     verify: verifyParallelBuild,

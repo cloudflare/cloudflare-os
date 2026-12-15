@@ -196,8 +196,9 @@ export function hasInfrastructureFailure(assertion: Assertion): boolean {
   const names = new Set(run.errors.map(error => error.name));
   if (names.has("EvalCleanupError")) return true;
   const hasAgentOutcome = names.has("AgentError") || names.has("AgentTimeout");
-  return names.has("EvalRunError") && !hasAgentOutcome;
+  return (names.has("EvalRunError") || names.has("SubagentSnapshotError")) && !hasAgentOutcome;
 }
+
 
 /**
  * Reject a report that cannot be stored for reuse: every eval file must have run, every

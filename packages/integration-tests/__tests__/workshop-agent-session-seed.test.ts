@@ -60,6 +60,7 @@ afterAll(async () => {
 it("seeds a runnable mainline gadget without leaving an extra chat and exposes workspace chat histories", async () => {
   await using session = await openAgentSession(harness.url, {
     modelId: SCRIPTED_MODEL_ID,
+    mode: "review",
     userModel: { profile: SCRIPTED_MODEL_PROFILE, config: SCRIPTED_MODEL_CONFIG },
   });
 
@@ -115,5 +116,26 @@ it("seeds a runnable mainline gadget without leaving an extra chat and exposes w
   if (mainChat === undefined) throw new Error("Expected main chat");
   const loadedHistory = await session.getChatHistory(mainChat.id);
   expect(loadedHistory).toEqual(result.history);
+  // In review mode, extra.js stays unmerged on the chat branch until acceptChanges() runs.
+  expect(loadedHistory.some(msg => msg.type === "merge")).toBe(false);
+
+  await session.acceptChanges();
+  const postAcceptHistory = await session.getChatHistory(mainChat.id);
+  expect(postAcceptHistory.some(msg =>
+    msg.type === "merge" &&
+    msg.commits.some(commit => commit.gadgetId === gadgetId && commit.commitId !== ""))).toBe(true);
+
+  const reopened = await session.openGadget(gadgetId);
+  try {
+    using api = await connectTyped<SeededGadgetApi>(reopened.client, reopened.chatId);
+    expect(await api.ping("after-accept")).toEqual({
+      ok: true,
+      greeting: "hello after-accept",
+      marker: "seeded-helper-ok",
+      calls: 2,
+    });
+  } finally {
+    reopened.client[Symbol.dispose]();
+  }
   expect(model.remainingSteps()).toBe(0);
 });

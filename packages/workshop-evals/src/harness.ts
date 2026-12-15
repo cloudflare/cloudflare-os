@@ -69,7 +69,7 @@ export function createWorkshopHarness(
         const verificationBudget = Math.floor(EVAL_VERIFICATION_BUDGET_MS / task.turns.length);
         const things = usesThings(task) ? new Map<string, Connection>() : undefined;
         opened = await openLocalEvalTarget(
-            access, model, agentTurnBudget, task.modelSettings, things !== undefined);
+            access, model, agentTurnBudget, task.modelSettings, things !== undefined, task.chatMode);
 
         for (const turn of task.turns) {
           if (turn.skills !== undefined) await addSkills(opened.session, turn.skills);
@@ -239,10 +239,10 @@ export function createWorkshopHarness(
               });
             })(), 15_000, "Reading subagent chat snapshots timed out");
           } catch (error) {
-            // Preserve the primary runError if the session already broke; otherwise surface in report.
-            if (runError === undefined) {
-              subagentSnapshotError = error instanceof Error ? error : new Error(String(error));
-            }
+            // Discard partial snapshots and mark the trial as an infrastructure failure while
+            // preserving any earlier runError.
+            childSnapshots.length = 0;
+            subagentSnapshotError = error instanceof Error ? error : new Error(String(error));
           }
         }
         try {
@@ -263,7 +263,8 @@ export function createWorkshopHarness(
         };
       }, measureHistory(history));
       const checks = turns.flatMap(turn => turn.checks);
-      const success = runError === undefined && cleanupError === undefined &&
+      const success = runError === undefined && subagentSnapshotError === undefined &&
+        cleanupError === undefined &&
         turns.length === task.turns.length &&
         turns.every(turn => turn.outcome.status === "completed") &&
         checks.length > 0 && checks.every(check => check.pass);
@@ -271,7 +272,13 @@ export function createWorkshopHarness(
       for (const [key, value] of Object.entries(usage)) {
         if (value !== undefined) usageMetadata[key] = value;
       }
-      if (childSnapshots.length > 0) {
+      if (subagentSnapshotError !== undefined) {
+        // An incomplete subagent snapshot leaves parent-only totals unreliable for the trial.
+        delete usageMetadata.observedCumulativeChatCostUsd;
+        delete usageMetadata.cumulativePromptTokens;
+        delete usageMetadata.cumulativeCacheReadTokens;
+        delete usageMetadata.cumulativeCacheWriteTokens;
+      } else if (childSnapshots.length > 0) {
         // Only publish an aggregated cost/token total when the parent and every child chat that
         // ran a model step reported that field; partial sums would treat missing chats as zero.
         const activeChildChats = childSnapshots
@@ -374,10 +381,12 @@ export function createWorkshopHarness(
         },
       };
 
-      if (runError !== undefined || cleanupError !== undefined) {
-        const error = runError !== undefined && cleanupError !== undefined
-          ? new AggregateError([runError, cleanupError], "Eval run and cleanup failed")
-          : runError ?? cleanupError ?? new Error("Eval failed");
+      const fatalErrors = [runError, subagentSnapshotError, cleanupError].filter(
+          (error): error is Error => error !== undefined);
+      if (fatalErrors.length > 0) {
+        const error = fatalErrors.length > 1
+          ? new AggregateError(fatalErrors, "Eval run failed with multiple errors")
+          : fatalErrors[0]!;
         throw attachHarnessRunToError(error, normalizeHarnessRun(input, result));
       }
       return result;

@@ -31,6 +31,10 @@ export type PeerEvent = {
    * hardcoded in `sourceCode` itself.
    */
   sourceCode?: string;
+  /** `agentCallback.methodName` for inbound RPC deliveries (correlates runtime-computed sends). */
+  callbackMethodName?: string;
+  /** Non-stdlib method names invoked by an outbound `executeCode` send (correlates runtime args). */
+  methodNames?: readonly string[];
 };
 
 /**
@@ -243,20 +247,96 @@ export function summarizeSubagentLane(
  * `bindingName` (necessary because `summarizeArgs` truncates callback strings over 100 chars).
  * Arbitrary `executeCode` stdout (`console.log`) without a callback binding is excluded.
  */
+/**
+ * Replace JS comments and string/template literal bodies with spaces so method-call scanning
+ * ignores spawn prompts and TypeScript doc comments (e.g. `/** Gateway calls billing.onGateway() *\/`).
+ */
+function stripJsStringsAndComments(code: string): string {
+  let out = "";
+  let i = 0;
+  let lastNonWs = "";
+  while (i < code.length) {
+    const ch = code[i]!;
+    const next = code[i + 1];
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < code.length && code[i] !== "\n") i++;
+      out += " ";
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < code.length && !(code[i] === "*" && code[i + 1] === "/")) i++;
+      i += 2;
+      out += " ";
+      continue;
+    }
+    if (ch === "/" && (lastNonWs === "" || "(=,:![!&|?{};\n".includes(lastNonWs))) {
+      // Skip regex literal (including `[...]` character classes and `\/` escapes) so quotes
+      // inside a regex like `doc.replace(/"/g, "")` do not start a fake string literal.
+      i++;
+      let inClass = false;
+      while (i < code.length && (inClass || code[i] !== "/")) {
+        if (code[i] === "\\") { i += 2; continue; }
+        if (code[i] === "[") inClass = true;
+        else if (code[i] === "]") inClass = false;
+        else if (code[i] === "\n") break;
+        i++;
+      }
+      if (i < code.length && code[i] === "/") i++;
+      out += " ";
+      lastNonWs = ")";
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      i++;
+      while (i < code.length && code[i] !== quote) {
+        if (code[i] === "\\") i += 2;
+        else i++;
+      }
+      i++;
+      out += " ";
+      lastNonWs = ")";
+      continue;
+    }
+    out += ch;
+    if (!/\s/.test(ch) || ch === "\n") lastNonWs = ch;
+    i++;
+  }
+  return out;
+}
+
 export function inboundPeerDeliveries(lane: SubagentLane): PeerEvent[] {
   const firstInboundIndex = lane.history.findIndex(isInboundTrigger);
   const events: PeerEvent[] = [];
-  const callbackBindings: Array<{ bindingName: string; timestampMs: number; sequence: number }> = [];
+  // Track ONLY truncated callbacks (`...` from summarizeArgs's 100-char limit); untruncated
+  // callbacks already contain their complete payload in `argsSummary`, so binding-derived
+  // executeCode outputs must not let a recipient mix its own local dossier fields into them.
+  const truncatedCallbackBindings: Array<{
+    bindingName: string;
+    methodName: string;
+    timestampMs: number;
+    sequence: number;
+  }> = [];
 
   lane.history.forEach((message, index) => {
     if (index === firstInboundIndex) return;
     const timestampMs = toMs(message.timestamp);
     if (message.type === "agentCallback") {
       const text = messagePayloadText(message);
-      if (text !== "") events.push({ timestampMs, sequence: message.sequence, text });
-      if (message.bindingName !== undefined) {
-        callbackBindings.push({
+      if (text !== "") {
+        events.push({
+          timestampMs,
+          sequence: message.sequence,
+          text,
+          callbackMethodName: message.methodName,
+        });
+      }
+      if (message.bindingName !== undefined && message.argsSummary.includes("...")) {
+        truncatedCallbackBindings.push({
           bindingName: message.bindingName,
+          methodName: message.methodName,
           timestampMs,
           sequence: message.sequence,
         });
@@ -282,16 +362,16 @@ export function inboundPeerDeliveries(lane: SubagentLane): PeerEvent[] {
           if (output !== "") events.push({ timestampMs, sequence: message.sequence, text: output });
           continue;
         }
-        if (call.toolName === "executeCode" && callbackBindings.length > 0) {
+        if (call.toolName === "executeCode" && truncatedCallbackBindings.length > 0) {
           const output = toolCallOutputText(call);
           if (output === "") continue;
           // Exclude scripts that also read a local Skills/Context source so the lane's own
           // dossier body cannot masquerade as text delivered by a peer callback.
-          if (/\b(?:CONTEXT|SKILLS)\b|\.(?:read|getDocument|getSkill|readSkill|search)\s*\(/i.test(
+          if (/\b(?:CONTEXT|SKILLS|readFile)\b|\.(?:read|getDocument|getSkill|readSkill|search)\s*\(/i.test(
               call.input.code) || /\bEND_MARKER:/.test(output)) {
             continue;
           }
-          const matchingBinding = callbackBindings.find(
+          const matchingBinding = truncatedCallbackBindings.find(
               binding => new RegExp(`\\b${binding.bindingName}\\b`).test(call.input.code));
           if (matchingBinding !== undefined) {
             events.push({
@@ -299,6 +379,7 @@ export function inboundPeerDeliveries(lane: SubagentLane): PeerEvent[] {
               sequence: matchingBinding.sequence,
               text: output,
               sourceCode: call.input.code,
+              callbackMethodName: matchingBinding.methodName,
             });
           }
         }
@@ -309,19 +390,22 @@ export function inboundPeerDeliveries(lane: SubagentLane): PeerEvent[] {
   return events;
 }
 
-function executeCodeCallsPeerMethod(code: string): boolean {
-  // Match `receiver.method(` where neither receiver nor method is a local stdlib/Context helper.
+function peerMethodCallsInCode(code: string): string[] {
+  // Match `receiver.method(` in executable code only (ignoring comments and string literals)
+  // where neither receiver nor method is a local stdlib/Context helper.
+  const stripped = stripJsStringsAndComments(code);
+  const methods = new Set<string>();
   const pattern = /(?:\benv\.)?([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
-  for (const match of code.matchAll(pattern)) {
+  for (const match of stripped.matchAll(pattern)) {
     const receiver = match[1];
     const method = match[2];
     if (receiver !== undefined && method !== undefined &&
         !Object.hasOwn(NON_PEER_RECEIVERS, receiver) &&
         !Object.hasOwn(NON_PEER_METHODS, method)) {
-      return true;
+      methods.add(method);
     }
   }
-  return false;
+  return [...methods];
 }
 
 /**
@@ -344,13 +428,20 @@ export function outboundPeerSends(lane: SubagentLane): PeerEvent[] {
     for (const call of message.toolCalls ?? []) {
       if (call.error !== undefined) continue;
       if (call.toolName === "executeCode") {
-        if (!executeCodeCallsPeerMethod(call.input.code)) continue;
-        events.push({ timestampMs: stepStartedMs, sequence: message.sequence, text: call.input.code });
+        const methodNames = peerMethodCallsInCode(call.input.code);
+        if (methodNames.length === 0) continue;
+        events.push({
+          timestampMs: stepStartedMs,
+          sequence: message.sequence,
+          text: call.input.code,
+          methodNames,
+        });
       } else if (PEER_SEND_TOOL.test(call.toolName)) {
         events.push({
           timestampMs: stepStartedMs,
           sequence: message.sequence,
           text: JSON.stringify(call.input),
+          methodNames: [],
         });
       }
     }
@@ -358,34 +449,49 @@ export function outboundPeerSends(lane: SubagentLane): PeerEvent[] {
   return events;
 }
 
+export type PeerFieldRequirement = {
+  id: string;
+  pattern: RegExp;
+};
+
 export type PeerHandoffEvidence = {
   ok: boolean;
   sentMs: number | null;
   deliveredMs: number | null;
+  missingFields: string[];
   relayedByParent: boolean;
 };
 
 /**
  * True when the parent chat relayed `pattern` via a tool call started at or before `deliveredMs`
- * (either literally in the tool input OR by forwarding a parent `agentCallback` binding whose
- * summary or inspected output matched `pattern`).
+ * (either literally in the tool input, by forwarding a parent `agentCallback` binding whose
+ * summary/output matched `pattern`, or by invoking the same RPC `callbackMethodName`).
  */
 export function parentRelayedBefore(
-    parentMessages: readonly AiChatMessage[], pattern: RegExp, deliveredMs: number): boolean {
+    parentMessages: readonly AiChatMessage[],
+    pattern: RegExp,
+    deliveredMs: number,
+    callbackMethodName?: string): boolean {
   const sorted = parentMessages.toSorted((a, b) => a.sequence - b.sequence);
   const seenBindings = new Set<string>();
   const matchingBindings = new Set<string>();
+  let parentObservedPattern = false;
 
   for (let i = 0; i < sorted.length; i++) {
     const message = sorted[i]!;
     const msgMs = toMs(message.timestamp);
-    if (message.type === "agentCallback" && message.bindingName !== undefined && msgMs <= deliveredMs) {
-      seenBindings.add(message.bindingName);
-      // Track both callbacks whose summary already matches `pattern` AND truncated callbacks
-      // (`...`) whose hidden tail could carry `pattern` if forwarded verbatim without inspection.
-      if (pattern.test(messagePayloadText(message)) || message.argsSummary.includes("...")) {
-        matchingBindings.add(message.bindingName);
+    if (message.type === "agentCallback" && msgMs <= deliveredMs) {
+      const summaryMatched = pattern.test(messagePayloadText(message));
+      const truncated = message.argsSummary.includes("...");
+      // Arm method-level relay detection only when the summary actually matched `pattern`
+      // (or a subsequent tool output revealed `pattern`); still track truncated bindings in
+      // `matchingBindings` so blind forwarding of a truncated binding is caught.
+      if (summaryMatched) parentObservedPattern = true;
+      if (message.bindingName !== undefined) {
+        seenBindings.add(message.bindingName);
+        if (summaryMatched || truncated) matchingBindings.add(message.bindingName);
       }
+
       continue;
     }
 
@@ -399,12 +505,21 @@ export function parentRelayedBefore(
       for (const binding of matchingBindings) {
         if (new RegExp(`\\b${binding}\\b`).test(inputText)) return true;
       }
-      // If a parent inspected a truncated callback binding in executeCode and its output revealed
-      // `pattern`, track that binding so a subsequent forwarding step is caught as a relay.
-      if (call.toolName === "executeCode" && call.error === undefined &&
-          pattern.test(toolCallOutputText(call))) {
-        for (const binding of seenBindings) {
-          if (new RegExp(`\\b${binding}\\b`).test(call.input.code)) matchingBindings.add(binding);
+      if (call.toolName === "executeCode" && call.error === undefined) {
+        // Count a same-method parent call as a relay only when the parent had already observed
+        // the fact (or a truncated child callback) beforehand; never flag initial spawn calls
+        // that share a generic method name like `message(...)` or mention it in prompt strings.
+        if (callbackMethodName !== undefined && parentObservedPattern &&
+            peerMethodCallsInCode(call.input.code).includes(callbackMethodName)) {
+          return true;
+        }
+        // If a parent inspected a truncated callback binding or read a source whose output
+        // revealed `pattern`, mark it observed so a subsequent forwarding step is caught.
+        if (pattern.test(toolCallOutputText(call))) {
+          parentObservedPattern = true;
+          for (const binding of seenBindings) {
+            if (new RegExp(`\\b${binding}\\b`).test(call.input.code)) matchingBindings.add(binding);
+          }
         }
       }
     }
@@ -412,32 +527,68 @@ export function parentRelayedBefore(
   return false;
 }
 
-
 /**
- * Verify a direct peer handoff from `sender` to `recipient`:
- * 1. `sender` actually executed an outbound peer send carrying `pattern`,
- * 2. `recipient` received an inbound peer delivery carrying `pattern` at or after the send step
- *    started (and when read from a truncated callback binding via `executeCode`, the pattern was
- *    not hardcoded in the recipient's own script),
- * 3. `parentMessages` did not relay `pattern` (literally or via a parent callback binding) before
- *    delivery.
+ * Verify a directed peer handoff from `sender` to `recipient` across every required field:
+ * 1. `recipient` received an inbound peer delivery carrying the field (excluding `executeCode`
+ *    outputs whose own script hardcoded the field),
+ * 2. `sender` issued an outbound send at or before delivery that EITHER contains the field in its
+ *    tool input/code OR invoked the same RPC `callbackMethodName` (handling runtime-computed
+ *    arguments such as `await env.BILLING.onGateway(extractPrefix(dossier))`),
+ * 3. `parentMessages` did not relay the field (literally, via a parent callback binding, or by
+ *    invoking the same callback method) before delivery.
  */
 export function verifyPeerHandoff(
-    sender: SubagentLane, recipient: SubagentLane,
-    pattern: RegExp, parentMessages: readonly AiChatMessage[]): PeerHandoffEvidence {
-  const sent = outboundPeerSends(sender).find(event => pattern.test(event.text));
-  const delivered = sent === undefined
-    ? undefined
-    : inboundPeerDeliveries(recipient).find(
-        event => event.timestampMs >= sent.timestampMs &&
-          pattern.test(event.text) &&
-          (event.sourceCode === undefined || !pattern.test(event.sourceCode)));
-  const relayedByParent = delivered !== undefined &&
-    parentRelayedBefore(parentMessages, pattern, delivered.timestampMs);
+    sender: SubagentLane,
+    recipient: SubagentLane,
+    fields: readonly PeerFieldRequirement[],
+    parentMessages: readonly AiChatMessage[]): PeerHandoffEvidence {
+  const sends = outboundPeerSends(sender);
+  const deliveries = inboundPeerDeliveries(recipient);
+  const missingFields: string[] = [];
+  let earliestSentMs: number | null = null;
+  let latestDeliveredMs: number | null = null;
+  let relayedByParent = false;
+
+  for (const field of fields) {
+    let matchedSend: PeerEvent | undefined;
+    let matchedDelivery: PeerEvent | undefined;
+    for (const delivery of deliveries) {
+      if (!field.pattern.test(delivery.text)) continue;
+      if (delivery.sourceCode !== undefined && field.pattern.test(delivery.sourceCode)) continue;
+      const send = sends.find(candidate =>
+        candidate.timestampMs <= delivery.timestampMs && (
+          field.pattern.test(candidate.text) ||
+          (delivery.callbackMethodName !== undefined &&
+            (candidate.methodNames ?? []).includes(delivery.callbackMethodName))
+        ));
+      if (send !== undefined) {
+        matchedSend = send;
+        matchedDelivery = delivery;
+        break;
+      }
+    }
+    if (matchedSend === undefined || matchedDelivery === undefined) {
+      missingFields.push(field.id);
+      continue;
+    }
+    earliestSentMs = earliestSentMs === null
+      ? matchedSend.timestampMs
+      : Math.min(earliestSentMs, matchedSend.timestampMs);
+    latestDeliveredMs = latestDeliveredMs === null
+      ? matchedDelivery.timestampMs
+      : Math.max(latestDeliveredMs, matchedDelivery.timestampMs);
+    if (parentRelayedBefore(
+        parentMessages, field.pattern, matchedDelivery.timestampMs,
+        matchedDelivery.callbackMethodName)) {
+      relayedByParent = true;
+    }
+  }
+
   return {
-    ok: sent !== undefined && delivered !== undefined && !relayedByParent,
-    sentMs: sent?.timestampMs ?? null,
-    deliveredMs: delivered?.timestampMs ?? null,
+    ok: missingFields.length === 0 && !relayedByParent,
+    sentMs: earliestSentMs,
+    deliveredMs: latestDeliveredMs,
+    missingFields,
     relayedByParent,
   };
 }
@@ -510,6 +661,46 @@ export function isConnectedOverlapGraph(
     }
   }
   return visited.size === lanes.length;
+}
+
+/**
+ * Find an assignment of one distinct lane per role whose assigned lanes actually overlap in
+ * execution (`maxConcurrentLanes(selected) >= min(2, roles.length)`, and connected overlap graph
+ * when `requireConnectedOverlap` is true). Prevents unrelated overlapping chats from masking
+ * sequential role owners.
+ */
+export function findParallelRoleAssignment(
+    roles: readonly string[],
+    candidatesByRole: ReadonlyMap<string, readonly SubagentLane[]>,
+    options: { minConcurrency?: number; requireConnected?: boolean } = {}):
+    Map<string, SubagentLane> | null {
+  if (roles.length === 0) return new Map();
+  const minConcurrency = options.minConcurrency ?? Math.min(2, roles.length);
+  const requireConnected = options.requireConnected ?? false;
+  const usedChatIds = new Set<number>();
+  const chosen: Array<[string, SubagentLane]> = [];
+
+  const search = (roleIndex: number): Map<string, SubagentLane> | null => {
+    if (roleIndex === roles.length) {
+      const selected = chosen.map(([, lane]) => lane);
+      if (maxConcurrentLanes(selected) < minConcurrency) return null;
+      if (requireConnected && !isConnectedOverlapGraph(selected)) return null;
+      return new Map(chosen);
+    }
+    const role = roles[roleIndex]!;
+    for (const candidate of candidatesByRole.get(role) ?? []) {
+      if (usedChatIds.has(candidate.chat.id)) continue;
+      usedChatIds.add(candidate.chat.id);
+      chosen.push([role, candidate]);
+      const match = search(roleIndex + 1);
+      if (match !== null) return match;
+      chosen.pop();
+      usedChatIds.delete(candidate.chat.id);
+    }
+    return null;
+  };
+
+  return search(0);
 }
 
 /** Load every non-parent workspace chat, its history, and all paginated workspace read observations. */
@@ -662,19 +853,24 @@ export function parentToolInputsText(verifier: EvalVerifier): string {
  * Successful file edits recorded via `writeFile` or `editFile` in `messages`, optionally filtered
  * by workpiece name. Failed calls (`call.error !== undefined`) are excluded.
  */
+function normalizeWorkpieceName(name: string): string {
+  return name.replace(/^env\./i, "").toLowerCase();
+}
+
 export function successfulEditedFilesInMessages(
     messages: readonly AiChatMessage[],
     workpieceNames?: readonly string[]): string[] {
   const allowed = workpieceNames === undefined
     ? undefined
-    : new Set(workpieceNames.map(name => name.toLowerCase()));
+    : new Set(workpieceNames.map(normalizeWorkpieceName));
   const paths = new Set<string>();
   for (const call of collectToolCalls(messages)) {
     if (call.error !== undefined) continue;
     if ((call.toolName === "writeFile" || call.toolName === "editFile") &&
         typeof call.input.filename === "string") {
       if (allowed !== undefined &&
-          (call.input.workpiece === undefined || !allowed.has(call.input.workpiece.toLowerCase()))) {
+          (call.input.workpiece === undefined ||
+            !allowed.has(normalizeWorkpieceName(call.input.workpiece)))) {
         continue;
       }
       paths.add(call.input.filename);
@@ -682,6 +878,7 @@ export function successfulEditedFilesInMessages(
   }
   return [...paths];
 }
+
 
 /**
  * Any canonical mutations targeting `gadgetId` recorded across `messages`: code changes, added
@@ -692,7 +889,7 @@ export function recordedMutationsForGadget(
     messages: readonly AiChatMessage[],
     gadgetId: WorkpieceId,
     gadgetNames: readonly string[]): string[] {
-  const names = new Set(gadgetNames.map(name => name.toLowerCase()));
+  const names = new Set(gadgetNames.map(normalizeWorkpieceName));
   const mutations: string[] = [];
   for (const message of messages) {
     if (message.type === "changes") {
@@ -713,7 +910,8 @@ export function recordedMutationsForGadget(
       if (call.error !== undefined) continue;
       if ((call.toolName === "writeFile" || call.toolName === "editFile") &&
           typeof call.input.filename === "string") {
-        if (call.input.workpiece === undefined || names.has(call.input.workpiece.toLowerCase())) {
+        if (call.input.workpiece === undefined ||
+            names.has(normalizeWorkpieceName(call.input.workpiece))) {
           mutations.push(`${call.toolName}:${call.input.filename}`);
         }
       } else if (call.toolName === "setGadgetBinding") {
@@ -723,7 +921,7 @@ export function recordedMutationsForGadget(
           : undefined;
         const target = call.input.gadget;
         if (outputGadgetId === gadgetId ||
-            (typeof target === "string" && names.has(target.toLowerCase()))) {
+            (typeof target === "string" && names.has(normalizeWorkpieceName(target)))) {
           mutations.push(`setGadgetBinding:${call.input.name ?? call.input.source}`);
         }
       }
@@ -732,31 +930,57 @@ export function recordedMutationsForGadget(
   return mutations;
 }
 
-/** Every file path successfully read or searched via `readFile`, `grep`, or `executeCode` in `messages`. */
+function escapeRegExp(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Every file in `filenames` actually inspected on one of `allowedWorkpieces`:
+ * - `readFile`: non-errored call targeting a matching filename on an allowed (or omitted) workpiece.
+ * - `grep`: non-errored call on an allowed (or omitted) workpiece whose output contains real
+ *   matches (not empty / `(no matches)`) naming that file (or explicitly scoped to that file).
+ * - `executeCode`: non-errored call whose output (e.g. from `env.GIT`) actually includes the file.
+ */
 export function inspectedFilesInMessages(
-    messages: readonly AiChatMessage[], filenames: readonly string[]): string[] {
+    messages: readonly AiChatMessage[],
+    filenames: readonly string[],
+    allowedWorkpieces?: readonly string[]): string[] {
+  const allowed = allowedWorkpieces === undefined
+    ? undefined
+    : new Set(allowedWorkpieces.map(normalizeWorkpieceName));
+  const workpieceAllowed = (workpiece: string | undefined): boolean =>
+    allowed === undefined || workpiece === undefined ||
+    allowed.has(normalizeWorkpieceName(workpiece));
+
+
   const calls = collectToolCalls(messages);
   const touched = new Set<string>();
   for (const call of calls) {
     if (call.error !== undefined) continue;
     if (call.toolName === "readFile" && typeof call.input.filename === "string") {
+      if (!workpieceAllowed(call.input.workpiece)) continue;
       for (const filename of filenames) {
         if (call.input.filename === filename || call.input.filename.endsWith(`/${filename}`)) {
           touched.add(filename);
         }
       }
     } else if (call.toolName === "grep") {
+      if (!workpieceAllowed(call.input.workpiece)) continue;
       const path = call.input.path ?? "";
-      const out = call.output ?? "";
+      const out = (call.output ?? "").trim();
+      if (out === "" || /^\(?\s*no matches\b/i.test(out)) continue;
       for (const filename of filenames) {
-        if (path === "" || path === filename || path.endsWith(`/${filename}`) || out.includes(filename)) {
+        const fileLinePattern = new RegExp(`(?:^|[\\n/])${escapeRegExp(filename)}:`, "m");
+        const targetedExactFile = path === filename || path.endsWith(`/${filename}`);
+        if (fileLinePattern.test(out) || targetedExactFile) {
           touched.add(filename);
         }
       }
     } else if (call.toolName === "executeCode") {
-      const text = `${call.input.code}\n${call.output ?? ""}`;
+      const out = (call.output ?? "").trim();
+      if (out === "") continue;
       for (const filename of filenames) {
-        if (text.includes(filename)) touched.add(filename);
+        if (out.includes(filename)) touched.add(filename);
       }
     }
   }

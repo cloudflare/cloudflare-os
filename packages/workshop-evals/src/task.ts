@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { AgentTurnOutcome } from "@gadgets/integration-tests/agent-session";
-import type { GadgetFocus, GatewayModelSettings } from "@gadgets/workshop-shared/api";
+import type { ChatMode, GadgetFocus, GatewayModelSettings } from "@gadgets/workshop-shared/api";
 import type { JsonValue } from "vitest-evals";
 import { z } from "zod";
 import type { EvalVerifier } from "./verifier.js";
@@ -85,6 +85,8 @@ export type EvalTask = {
    * AdminApi.setGatewayModelSettings). Only an AI Gateway deployment has such settings.
    */
   modelSettings?: GatewayModelSettings;
+  /** Chat approval mode for the session; defaults to the session default (`"auto"`) when omitted. */
+  chatMode?: ChatMode;
   turns: readonly [EvalTurn, ...EvalTurn[]];
 };
 
@@ -115,11 +117,16 @@ export function taskVersion(task: EvalTask): string {
     ...(gadgets !== undefined ? { gadgets } : {}),
     focus,
   }));
-  return createHash("sha256")
-      .update(JSON.stringify(task.modelSettings === undefined
-        ? turns : { turns, modelSettings: task.modelSettings }))
-      .digest("hex");
+  const payload = task.modelSettings === undefined && task.chatMode === undefined
+    ? turns
+    : {
+      turns,
+      ...(task.modelSettings !== undefined ? { modelSettings: task.modelSettings } : {}),
+      ...(task.chatMode !== undefined ? { chatMode: task.chatMode } : {}),
+    };
+  return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
+
 
 export type EvalRunInput = {
   model: string;

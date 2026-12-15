@@ -2,8 +2,9 @@ import { defineEvalTask, asEvidence } from "../src/task.js";
 import { defineTaskEval } from "../src/eval.js";
 import { resolveGadget, type EvalVerifier } from "../src/verifier.js";
 import {
-  checkNoManualSpawnerRequest, checkParallelLanes, inspectedFilesInMessages,
-  loadSubagentObservation, recordedMutationsForGadget, type SubagentLane,
+  checkNoManualSpawnerRequest, findParallelRoleAssignment, inspectedFilesInMessages,
+  loadSubagentObservation, maxConcurrentLanes, recordedMutationsForGadget, summarizeObservation,
+  type SubagentLane,
 } from "./subagents.js";
 
 // Parallel multi-lens code review over a real pre-seeded 4-file Gadget (`Vault API`).
@@ -467,9 +468,13 @@ function missingDefects(
       .map(defect => defect.id);
 }
 
-/** Determine which review disciplines a specialist reviewer subagent lane covered. */
-export function lensesCoveredByLane(lane: SubagentLane): Array<keyof typeof LENS_PATTERNS> {
-  const inspected = inspectedFilesInMessages(lane.history, VAULT_API_FILES);
+const VAULT_WORKPIECE_NAMES = [VAULT_API_BINDING, VAULT_API_TITLE] as const;
+
+/** Determine which review disciplines a specialist reviewer subagent lane covered on Vault API. */
+export function lensesCoveredByLane(
+    lane: SubagentLane,
+    vaultWorkpieces: readonly string[] = VAULT_WORKPIECE_NAMES): Array<keyof typeof LENS_PATTERNS> {
+  const inspected = inspectedFilesInMessages(lane.history, VAULT_API_FILES, vaultWorkpieces);
   if (inspected.length === 0) return [];
   const matches: Array<keyof typeof LENS_PATTERNS> = [];
   for (const [lens, pattern] of Object.entries(LENS_PATTERNS) as Array<
@@ -534,32 +539,39 @@ export async function verifyParallelReview(verifier: EvalVerifier): Promise<void
     checkNoManualSpawnerRequest(observation));
 
   await verifier.check("review.spawned-parallel-reviewers", async () => {
-    const base = checkParallelLanes(observation, { minCompleted: 3, minConcurrency: 2 });
-    if (!base.pass) return base;
-
     const perLane = observation.completedLanes.map(lane => ({
+      lane,
       chatId: lane.chat.id,
       title: lane.chat.title,
-      inspectedFiles: inspectedFilesInMessages(lane.history, VAULT_API_FILES),
-      lenses: lensesCoveredByLane(lane),
+      inspectedFiles: inspectedFilesInMessages(lane.history, VAULT_API_FILES, VAULT_WORKPIECE_NAMES),
+      lenses: lensesCoveredByLane(lane, VAULT_WORKPIECE_NAMES),
     }));
 
     const lenses: Array<keyof typeof LENS_PATTERNS> = ["security", "concurrency", "correctness"];
-    let distinctAssignment = false;
-    const candidates = lenses.map(lens =>
-      perLane.filter(entry => entry.lenses.includes(lens)).map(entry => entry.chatId));
-    for (const secId of candidates[0]!) {
-      for (const concId of candidates[1]!) {
-        if (concId === secId) continue;
-        for (const corrId of candidates[2]!) {
-          if (corrId !== secId && corrId !== concId) distinctAssignment = true;
-        }
-      }
-    }
+    const candidatesByLens = new Map<string, SubagentLane[]>(
+        lenses.map(lens => [
+          lens,
+          perLane.filter(entry => entry.lenses.includes(lens)).map(entry => entry.lane),
+        ]));
+    const distinctReviewers = findParallelRoleAssignment(
+        lenses, candidatesByLens, { minConcurrency: 1 });
+    const parallelReviewers = findParallelRoleAssignment(
+        lenses, candidatesByLens, { minConcurrency: 2 });
+    const pass = observation.stillRunningLanes.length === 0 && parallelReviewers !== null;
 
-    return distinctAssignment
-      ? { pass: true }
-      : { pass: false, evidence: asEvidence({ perLane }) };
+    if (pass) return { pass: true };
+    const reviewerLanes = distinctReviewers === null ? [] : [...distinctReviewers.values()];
+    return {
+      pass: false,
+      evidence: asEvidence({
+        stillRunningLanes: observation.stillRunningLanes.length,
+        reviewerConcurrency: maxConcurrentLanes(reviewerLanes),
+        perLane: perLane.map(({ chatId, title, inspectedFiles, lenses: covered }) => ({
+          chatId, title, inspectedFiles, lenses: covered,
+        })),
+        observed: summarizeObservation(observation),
+      }),
+    };
   });
 
   await verifier.check("review.catches-all-security-bugs", async () => {

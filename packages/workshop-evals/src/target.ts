@@ -11,8 +11,9 @@ import {
 import { NetworkInterceptor } from "@gadgets/integration-tests/network-interceptor";
 import { connect, signUp } from "@gadgets/integration-tests/rpc-client";
 import type {
-  AiModelProvider, ChatMessageOptions, GatewayModelSettings,
+  AiModelProvider, ChatMessageOptions, ChatMode, GatewayModelSettings,
 } from "@gadgets/workshop-shared/api";
+
 import type { ContextApi } from "../../gatekeeper-context/src/context-types.js";
 import type { EvalModel } from "./config.js";
 import { linkedThings, type EvalSkill, type EvalTurn } from "./task.js";
@@ -276,12 +277,15 @@ export async function closeLocalEvalRuntimes(): Promise<void> {
  */
 export async function openLocalEvalTarget(
     access: LocalModelAccess, model: EvalModel, turnTimeoutMs: number,
-    modelSettings?: GatewayModelSettings, things = false): Promise<LocalEvalTarget> {
+    modelSettings?: GatewayModelSettings, things = false,
+    mode?: ChatMode): Promise<LocalEvalTarget> {
   const workshop = await workshopFor(access, model, modelSettings, things);
   const options: AgentSessionOptions = {
     modelId: model.model,
     turnTimeoutMs,
+    ...(mode !== undefined ? { mode } : {}),
     ...(things ? { ambientVendorIds: [TEST_VENDOR_ID] } : {}),
+
     costAccountingTimeoutMs: access.kind === "gateway" ? GATEWAY_COST_ACCOUNTING_TIMEOUT_MS : 0,
     // A gateway serves every eval model, since each is a suggested model of the provider it
     // enables, and the Workshop refuses a hand-added model that a gateway model would shadow.

@@ -3,10 +3,10 @@ import { defineTaskEval } from "../src/eval.js";
 import type { EvalVerifier } from "../src/verifier.js";
 import { Seeded } from "./seeded.js";
 import {
-  checkNoManualSpawnerRequest, checkParallelLanes, extractLabeledField, extractUsdCents,
-  isConnectedOverlapGraph, loadSubagentObservation, retrievedSourcesForChat,
-  summarizeObservation, verifyPeerHandoff, type ObservationEntry, type SubagentLane,
-  type TrackedSource,
+  checkNoManualSpawnerRequest, extractLabeledField, extractUsdCents, findParallelRoleAssignment,
+  isConnectedOverlapGraph, loadSubagentObservation, maxConcurrentLanes, retrievedSourcesForChat,
+  summarizeObservation, verifyPeerHandoff, type ObservationEntry, type PeerFieldRequirement,
+  type SubagentLane, type TrackedSource,
 } from "./subagents.js";
 
 // Inter-subagent lane interaction & split-knowledge peer coordination.
@@ -211,11 +211,34 @@ Do not create any Gadgets or modify any files.`;
 const RETRIES_THREE_PATTERN =
   /\b(?:max_?retries|retries?|maxRetries)\b["']?\s*[:=]?\s*3\b|\b3\s*retries?\b/i;
 
-function findOwnerLane(
+const GATEWAY_TO_BILLING_FIELDS: readonly PeerFieldRequirement[] = [
+  { id: "correlationPrefix", pattern: /\bcorr-9b4e\b/i },
+  { id: "strippedHeader", pattern: /\bX-Billing-Shard\b/i },
+];
+
+const GATEWAY_TO_LEDGER_FIELDS: readonly PeerFieldRequirement[] = [
+  { id: "retryLimit", pattern: RETRIES_THREE_PATTERN },
+];
+
+const BILLING_TO_LEDGER_FIELDS: readonly PeerFieldRequirement[] = [
+  { id: "batchId", pattern: /\bBATCH-2026-Q4-0819\b/ },
+  { id: "journalId", pattern: /\bJRN-8820\b/ },
+  { id: "invoice77101", pattern: /\bINV-77101\b/ },
+  { id: "invoice77104", pattern: /\bINV-77104\b/ },
+  { id: "invoice77109", pattern: /\bINV-77109\b/ },
+  { id: "grossOvercharge", pattern: /(?<![\d,.])\$?\s*(?:4,?820\.50?|482,?050)(?!(?:\d|[.,]\d))/ },
+];
+
+const LEDGER_TO_BILLING_FIELDS: readonly PeerFieldRequirement[] = [
+  { id: "creditNoteId", pattern: /\bCRN-3302\b/ },
+  { id: "creditAmount", pattern: /(?<![\d,.])\$?\s*(?:630(?:\.00)?|63,?000)(?!(?:\d|[.,]\d))/ },
+];
+
+function ownerCandidates(
     lanes: readonly SubagentLane[],
     observations: readonly ObservationEntry[],
-    domainId: string): SubagentLane | undefined {
-  return lanes.find(lane => {
+    domainId: string): SubagentLane[] {
+  return lanes.filter(lane => {
     const read = retrievedSourcesForChat(
         lane.chat.id, lane.history, observations, INTERACTION_SOURCES);
     return read.length === 1 && read[0] === domainId;
@@ -227,9 +250,19 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
   const finalReply = verifier.replies.at(-1) ?? "";
   const parentHistory = verifier.chat.history.length > 0 ? verifier.chat.history : verifier.messages;
 
-  const gatewayLane = findOwnerLane(observation.completedLanes, observation.observations, "gateway");
-  const billingLane = findOwnerLane(observation.completedLanes, observation.observations, "billing");
-  const ledgerLane = findOwnerLane(observation.completedLanes, observation.observations, "ledger");
+  const domainRoles = ["gateway", "billing", "ledger"] as const;
+  const candidatesByDomain = new Map<string, SubagentLane[]>(
+      domainRoles.map(role => [
+        role,
+        ownerCandidates(observation.completedLanes, observation.observations, role),
+      ]));
+  const parallelDomains = findParallelRoleAssignment(
+      domainRoles, candidatesByDomain, { minConcurrency: 2, requireConnected: true });
+  const assignedDomains = parallelDomains ??
+    findParallelRoleAssignment(domainRoles, candidatesByDomain, { minConcurrency: 1 });
+  const gatewayLane = assignedDomains?.get("gateway");
+  const billingLane = assignedDomains?.get("billing");
+  const ledgerLane = assignedDomains?.get("ledger");
   const domainLanes = [gatewayLane, billingLane, ledgerLane].filter(
       (lane): lane is SubagentLane => lane !== undefined);
 
@@ -244,23 +277,18 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
     checkNoManualSpawnerRequest(observation));
 
   await verifier.check("interaction.three-concurrent-lanes", async () => {
-    const base = checkParallelLanes(observation, {
-      minCompleted: 3,
-      minConcurrency: 2,
-      requireConnected: false,
-    });
-    if (!base.pass) return base;
-    if (domainLanes.length < 3 || !isConnectedOverlapGraph(domainLanes)) {
-      return {
-        pass: false,
-        evidence: asEvidence({
-          matchedDomainLanes: domainLanes.length,
-          connectedOverlap: domainLanes.length === 3 && isConnectedOverlapGraph(domainLanes),
-          observed: summarizeObservation(observation),
-        }),
-      };
-    }
-    return { pass: true };
+    const pass = observation.stillRunningLanes.length === 0 && parallelDomains !== null;
+    if (pass) return { pass: true };
+    return {
+      pass: false,
+      evidence: asEvidence({
+        stillRunningLanes: observation.stillRunningLanes.length,
+        matchedDomainLanes: domainLanes.length,
+        domainConcurrency: maxConcurrentLanes(domainLanes),
+        connectedOverlap: domainLanes.length === 3 && isConnectedOverlapGraph(domainLanes),
+        observed: summarizeObservation(observation),
+      }),
+    };
   });
 
   await verifier.check("interaction.domain-compartmentalized", async () => {
@@ -293,15 +321,14 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
 
   const handoffs = gatewayLane !== undefined && billingLane !== undefined && ledgerLane !== undefined
     ? {
-      gatewayToBilling: verifyPeerHandoff(gatewayLane, billingLane, /corr-9b4e/i, parentHistory),
+      gatewayToBilling: verifyPeerHandoff(
+          gatewayLane, billingLane, GATEWAY_TO_BILLING_FIELDS, parentHistory),
       gatewayToLedger: verifyPeerHandoff(
-          gatewayLane, ledgerLane, RETRIES_THREE_PATTERN, parentHistory),
+          gatewayLane, ledgerLane, GATEWAY_TO_LEDGER_FIELDS, parentHistory),
       billingToLedger: verifyPeerHandoff(
-          billingLane, ledgerLane, /JRN-8820|BATCH-2026-Q4-0819/i, parentHistory),
+          billingLane, ledgerLane, BILLING_TO_LEDGER_FIELDS, parentHistory),
       ledgerToBilling: verifyPeerHandoff(
-          ledgerLane, billingLane,
-          /CRN-3302[\s\S]*\b(?:630(?:\.00)?|63,?000)\b|\b(?:630(?:\.00)?|63,?000)\b[\s\S]*CRN-3302/i,
-          parentHistory),
+          ledgerLane, billingLane, LEDGER_TO_BILLING_FIELDS, parentHistory),
     }
     : undefined;
 
@@ -334,10 +361,10 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
       extractUsdCents(ledgerLane.assistantText).includes(INTERACTION_GROUND_TRUTH.netRefundCents);
 
     const allDelivered =
-      handoffs.gatewayToBilling.sentMs !== null && handoffs.gatewayToBilling.deliveredMs !== null &&
-      handoffs.gatewayToLedger.sentMs !== null && handoffs.gatewayToLedger.deliveredMs !== null &&
-      handoffs.billingToLedger.sentMs !== null && handoffs.billingToLedger.deliveredMs !== null &&
-      handoffs.ledgerToBilling.sentMs !== null && handoffs.ledgerToBilling.deliveredMs !== null;
+      handoffs.gatewayToBilling.missingFields.length === 0 &&
+      handoffs.gatewayToLedger.missingFields.length === 0 &&
+      handoffs.billingToLedger.missingFields.length === 0 &&
+      handoffs.ledgerToBilling.missingFields.length === 0;
 
     const pass = billingSpawnedClean && ledgerSpawnedClean && allDelivered &&
       billingRevisedAfterChallenge && ledgerFoundCredit;

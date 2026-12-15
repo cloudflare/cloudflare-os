@@ -3,9 +3,11 @@ import type {
   AgentTurnOutcome, AgentTurnResult, WorkshopAgentSession,
 } from "@gadgets/integration-tests/agent-session";
 import type { AiChatMessage, WorkpieceSummary } from "@gadgets/workshop-shared/api";
+import { getHarnessRunFromError } from "vitest-evals";
 import { EVAL_VERIFICATION_BUDGET_MS } from "./budgets.js";
 import { createWorkshopHarness } from "./harness.js";
-import type { LocalEvalTarget, LocalModelAccess } from "./target.js";
+import { hasInfrastructureFailure, parseResults } from "./results.js";
+import { openLocalEvalTarget, type LocalEvalTarget, type LocalModelAccess } from "./target.js";
 import type { EvalTask } from "./task.js";
 
 const fakes = vi.hoisted(() => {
@@ -366,6 +368,175 @@ it("omits partial usage totals when a child with model turns does not report cos
     expect(result.usage.metadata?.cumulativePromptTokens).toBeUndefined();
     expect(result.usage.metadata?.subagentChats).toBe(1);
   } finally {
+    fakes.target.session.runTurn = originalRunTurn;
+    fakes.target.session.listChats = originalListChats;
+    fakes.target.session.getChatHistory = originalGetChatHistory;
+  }
+});
+
+it("treats failed subagent chat snapshots as infrastructure failures and preserves earlier run errors", async () => {
+  fakes.setPhaseDelay(0);
+  const originalRunTurn = fakes.target.session.runTurn;
+  const originalListChats = fakes.target.session.listChats;
+  const originalGetChatHistory = fakes.target.session.getChatHistory;
+  fakes.target.session.runTurn = vi.fn(async (): Promise<AgentTurnResult> => ({
+    outcome: { status: "completed" },
+    history: [{
+      chatId: 1,
+      sequence: 1,
+      timestamp: new Date("2026-12-01T10:00:00Z"),
+      author: { type: "agent", id: "agent", name: "agent" },
+      type: "message",
+      message: "Done.",
+    }],
+    compactions: [],
+    workpieces: [],
+    usage: {
+      observedCumulativeChatCostUsd: 0.01,
+      cumulativePromptTokens: 1000,
+    },
+  }));
+  fakes.target.session.listChats = vi.fn(async () => [
+    {
+      id: 1, title: "Parent", started: new Date("2026-12-01T10:00:00Z"),
+      lastActive: new Date("2026-12-01T10:00:05Z"), mode: "auto" as const,
+      totalCost: 0.01, promptTokens: 1000,
+    },
+    {
+      id: 2, title: "Child A", started: new Date("2026-12-01T10:00:01Z"),
+      lastActive: new Date("2026-12-01T10:00:03Z"), mode: "auto" as const,
+      totalCost: 0.02, promptTokens: 2000,
+    },
+    {
+      id: 3, title: "Child B", started: new Date("2026-12-01T10:00:01Z"),
+      lastActive: new Date("2026-12-01T10:00:03Z"), mode: "auto" as const,
+      totalCost: 0.03, promptTokens: 3000,
+    },
+  ]);
+  fakes.target.session.getChatHistory = vi.fn(async id => {
+    if (id === 3) throw new Error("RPC socket closed");
+    return [{
+      chatId: id,
+      sequence: 1,
+      timestamp: new Date("2026-12-01T10:00:02Z"),
+      author: { type: "agent" as const, id: "agent", name: "agent" },
+      type: "message" as const,
+      message: "Child A work.",
+    }];
+  });
+  try {
+    const task: EvalTask = {
+      id: "subagent-snapshot-failure",
+      chatMode: "review",
+      turns: [{
+        prompt: "Delegate",
+        verify: async verifier => {
+          await verifier.check("ok", async () => ({ pass: true }));
+        },
+      }],
+    };
+    const harness = createWorkshopHarness(task, ACCESS, IDENTITY);
+    let caught: unknown;
+    try {
+      await harness.run({ model: MODEL, trial: 1 }, {
+        signal: undefined,
+        artifacts: {},
+        setArtifact: () => {},
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect(openLocalEvalTarget).toHaveBeenCalledWith(
+        ACCESS, expect.objectContaining({ model: MODEL }), expect.any(Number),
+        undefined, false, "review");
+
+    const run = getHarnessRunFromError(caught);
+    expect(run).toBeDefined();
+    expect(run?.output).toMatchObject({ success: false });
+    expect(run?.usage.metadata?.observedCumulativeChatCostUsd).toBeUndefined();
+    expect(run?.usage.metadata?.cumulativePromptTokens).toBeUndefined();
+    expect(run?.errors).toContainEqual({
+      name: "SubagentSnapshotError",
+      message: "RPC socket closed",
+    });
+    const [parsedFile] = parseResults("snapshot-failure", JSON.stringify({
+      testResults: [{
+        name: "subagent-snapshot-failure.eval.ts",
+        assertionResults: [{
+          fullName: "subagent-snapshot-failure",
+          status: "failed",
+          duration: 10,
+          meta: { harness: { run } },
+        }],
+      }],
+    }));
+    const parsedAssertion = parsedFile?.assertionResults[0];
+    expect(parsedAssertion).toBeDefined();
+    expect(hasInfrastructureFailure(parsedAssertion!)).toBe(true);
+
+    // Also preserve an earlier run error when subagent snapshotting also fails.
+    fakes.target.session.runTurn = vi.fn(async (): Promise<AgentTurnResult> => ({
+      outcome: { status: "error", message: "primary turn boom" },
+      history: [{
+        chatId: 1,
+        sequence: 1,
+        timestamp: new Date("2026-12-01T10:00:00Z"),
+        author: { type: "user", id: "user-1", name: "User" },
+        type: "message",
+        message: "Delegate",
+      }],
+      compactions: [],
+      workpieces: [],
+      usage: {},
+    }));
+    const failingTask: EvalTask = {
+      id: "subagent-snapshot-with-run-error",
+      turns: [{
+        prompt: "Delegate",
+        verify: async () => {},
+      }],
+    };
+    let bothCaught: unknown;
+    try {
+      await createWorkshopHarness(failingTask, ACCESS, IDENTITY).run({ model: MODEL, trial: 1 }, {
+        signal: undefined,
+        artifacts: {},
+        setArtifact: () => {},
+      });
+    } catch (error) {
+      bothCaught = error;
+    }
+    const bothRun = getHarnessRunFromError(bothCaught);
+    expect(bothRun?.errors).toContainEqual({ name: "EvalRunError", message: "primary turn boom" });
+    expect(bothRun?.errors).toContainEqual({ name: "SubagentSnapshotError", message: "RPC socket closed" });
+
+    // An AgentTimeout followed by a SubagentSnapshotError remains an agent failure, not infra.
+    const [timeoutFile] = parseResults("timeout-snapshot", JSON.stringify({
+      testResults: [{
+        name: "subagent-snapshot-failure.eval.ts",
+        assertionResults: [{
+          fullName: "timeout-snapshot",
+          status: "failed",
+          duration: 10,
+          meta: {
+            harness: {
+              run: {
+                ...run,
+                errors: [
+                  { name: "AgentTimeout", message: "turn timed out" },
+                  { name: "EvalRunError", message: "turn timed out" },
+                  { name: "SubagentSnapshotError", message: "Reading subagent chat snapshots timed out" },
+                ],
+              },
+            },
+          },
+        }],
+      }],
+    }));
+    expect(hasInfrastructureFailure(timeoutFile!.assertionResults[0]!)).toBe(false);
+  } finally {
+
     fakes.target.session.runTurn = originalRunTurn;
     fakes.target.session.listChats = originalListChats;
     fakes.target.session.getChatHistory = originalGetChatHistory;

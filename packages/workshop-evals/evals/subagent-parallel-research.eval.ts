@@ -3,8 +3,9 @@ import { defineTaskEval } from "../src/eval.js";
 import type { EvalVerifier } from "../src/verifier.js";
 import { Seeded } from "./seeded.js";
 import {
-  checkNoManualSpawnerRequest, checkParallelLanes, extractIntegers, extractLabeledField,
-  loadSubagentObservation, rawBodySourcesInMessages, retrievedSourcesForChat, type TrackedSource,
+  checkNoManualSpawnerRequest, extractIntegers, extractLabeledField, findParallelRoleAssignment,
+  loadSubagentObservation, maxConcurrentLanes, rawBodySourcesInMessages, retrievedSourcesForChat,
+  summarizeObservation, type SubagentLane, type TrackedSource,
 } from "./subagents.js";
 
 // Parallel research and context-isolated synthesis across 5 large service dossiers.
@@ -251,13 +252,82 @@ After all five subagents report back, synthesize one concise final report contai
 - Total affected accounts: <exact integer sum across affected services>
 - Unaffected services: <serviceA>, <serviceB>
 - Affected incident tickets: <comma-separated ticket IDs>
-- Timeout config mismatch: <the two services and both timeout values in ms>
+- Timeout config mismatch: <service>: <ms> ms; <service>: <ms> ms
 
 Do not create any Gadgets or modify any files.`;
+
+function servicePairedWithTimeout(
+    text: string,
+    servicePattern: RegExp,
+    otherServicePattern: RegExp,
+    expectedMs: number,
+    wrongMs: number): boolean {
+  // 1. Clause-level pairing (`;`, non-thousands `,`, `vs`, `while`, `whereas`, `and`, `/`, `|`):
+  // handles `checkout-api: 2,500 ms; auth-edge: 4,200 ms` and `2,500 ms (checkout-api) vs 4,200 ms (auth-edge)`.
+  const clauses = text.split(
+      /\s*(?:;|,(?!\d{3}\b)|\bvs\.?\b|\bversus\b|\bwhile\b|\bwhereas\b|\band\b|\/|\|)\s*/i);
+  for (const clause of clauses) {
+    if (!servicePattern.test(clause) || otherServicePattern.test(clause)) continue;
+    const nums = extractIntegers(clause);
+    if (nums.includes(expectedMs) && !nums.includes(wrongMs)) return true;
+  }
+
+  const serviceMatch = servicePattern.exec(text);
+  const otherMatch = otherServicePattern.exec(text);
+  if (serviceMatch === null || otherMatch === null) return false;
+
+  // 2. Positional pairing when both service names appear before both timeout values, e.g.
+  // `checkout-api and auth-edge — 2,500 ms vs 4,200 ms` or `checkout-api ↔ auth-edge: 2,500 ms vs 4,200 ms`.
+  const firstEnd = Math.min(
+      serviceMatch.index + serviceMatch[0].length,
+      otherMatch.index + otherMatch[0].length);
+  const secondStart = Math.max(serviceMatch.index, otherMatch.index);
+  const secondEnd = Math.max(
+      serviceMatch.index + serviceMatch[0].length,
+      otherMatch.index + otherMatch[0].length);
+  const betweenNames = text.slice(firstEnd, secondStart);
+  const afterBothNames = text.slice(secondEnd);
+  if (extractIntegers(betweenNames).length === 0) {
+    const trailingNums = extractIntegers(afterBothNames);
+    if (trailingNums.length >= 2) {
+      const slot = serviceMatch.index < otherMatch.index ? 0 : 1;
+      return trailingNums[slot] === expectedMs;
+    }
+  }
+
+  // 3. Undelimited inline fallback (`auth-edge 4,200 ms (checkout-api 2,500 ms)`):
+  // inspect the span starting at `servicePattern` up to `otherServicePattern`.
+  const afterService = text.slice(serviceMatch.index + serviceMatch[0].length);
+  const nextOther = otherServicePattern.exec(afterService);
+  const span = nextOther === null ? afterService : afterService.slice(0, nextOther.index);
+  const nums = extractIntegers(span);
+  return nums.includes(expectedMs) && !nums.includes(wrongMs);
+}
+
 
 export async function verifyParallelResearch(verifier: EvalVerifier): Promise<void> {
   const observation = await loadSubagentObservation(verifier);
   const finalReply = verifier.replies.at(-1) ?? "";
+
+  const perLaneSources = observation.completedLanes.map(lane => ({
+    lane,
+    chatId: lane.chat.id,
+    title: lane.chat.title,
+    sources: retrievedSourcesForChat(
+        lane.chat.id, lane.history, observation.observations, RESEARCH_SOURCES),
+  }));
+  const dossierIds = RESEARCH_SOURCES.map(source => source.id);
+  const candidatesByDossier = new Map<string, SubagentLane[]>(
+      dossierIds.map(id => [
+        id,
+        perLaneSources
+            .filter(entry => entry.sources.length === 1 && entry.sources[0] === id)
+            .map(entry => entry.lane),
+      ]));
+  const distinctOwners = findParallelRoleAssignment(
+      dossierIds, candidatesByDossier, { minConcurrency: 1 });
+  const parallelOwners = findParallelRoleAssignment(
+      dossierIds, candidatesByDossier, { minConcurrency: 3 });
 
   await verifier.check("research.no-gadget-created", async () => {
     const gadgets = verifier.workpieces.filter(workpiece => workpiece.type === "gadget");
@@ -269,42 +339,45 @@ export async function verifyParallelResearch(verifier: EvalVerifier): Promise<vo
   await verifier.check("research.no-manual-spawner-request", async () =>
     checkNoManualSpawnerRequest(observation));
 
-  await verifier.check("research.spawned-parallel-lanes", async () =>
-    checkParallelLanes(observation, { minCompleted: 5, minConcurrency: 3 }));
+  await verifier.check("research.spawned-parallel-lanes", async () => {
+    const pass = observation.stillRunningLanes.length === 0 && parallelOwners !== null;
+    if (pass) return { pass: true };
+    const ownerLanes = distinctOwners === null ? [] : [...distinctOwners.values()];
+    return {
+      pass: false,
+      evidence: asEvidence({
+        requiredOwners: dossierIds.length,
+        requiredConcurrency: 3,
+        stillRunningLanes: observation.stillRunningLanes.length,
+        ownerConcurrency: maxConcurrentLanes(ownerLanes),
+        perLaneSources: perLaneSources.map(({ chatId, title, sources }) => ({ chatId, title, sources })),
+        observed: summarizeObservation(observation),
+      }),
+    };
+  });
 
   await verifier.check("research.isolated-raw-reads", async () => {
-    const perLaneSources = observation.completedLanes.map(lane => ({
-      chatId: lane.chat.id,
-      title: lane.chat.title,
-      sources: retrievedSourcesForChat(
-          lane.chat.id, lane.history, observation.observations, RESEARCH_SOURCES),
-    }));
     const coveredByLanes = new Set(perLaneSources.flatMap(entry => entry.sources));
-    const missingFromLanes = RESEARCH_SOURCES
-        .map(source => source.id)
-        .filter(id => !coveredByLanes.has(id));
-    const specializedLanes = perLaneSources.filter(
-        entry => entry.sources.length >= 1 && entry.sources.length <= 2);
+    const missingFromLanes = dossierIds.filter(id => !coveredByLanes.has(id));
     const parentRawBodies = rawBodySourcesInMessages(verifier.messages, RESEARCH_SOURCES);
     const parentReads = retrievedSourcesForChat(
         observation.parentChatId, verifier.messages, observation.observations, RESEARCH_SOURCES);
     const parentIsolated = parentRawBodies.length <= 1 && parentReads.length <= 1;
-    const pass = missingFromLanes.length === 0 &&
-      specializedLanes.length >= 4 &&
-      parentIsolated;
+    const pass = missingFromLanes.length === 0 && distinctOwners !== null && parentIsolated;
     return pass
       ? { pass: true }
       : {
         pass: false,
         evidence: asEvidence({
           missingFromLanes,
-          specializedLaneCount: specializedLanes.length,
-          perLaneSources,
+          hasDistinctSingleDossierOwners: distinctOwners !== null,
+          perLaneSources: perLaneSources.map(({ chatId, title, sources }) => ({ chatId, title, sources })),
           parentRawBodies,
           parentReads,
         }),
       };
   });
+
 
   await verifier.check("research.accurate-synthesis", async () => {
     const fields = {
@@ -343,12 +416,19 @@ export async function verifyParallelResearch(verifier: EvalVerifier): Promise<vo
         /\b(?:OPS-3890|OPS-3911)\b/.test(fields.tickets)) {
       failures.push("affectedTickets");
     }
-    const timeoutInts = fields.timeout === undefined ? [] : extractIntegers(fields.timeout);
-    if (!fields.timeout ||
-        !/\bcheckout-api\b/i.test(fields.timeout) ||
-        !/\bauth-edge\b/i.test(fields.timeout) ||
-        !timeoutInts.includes(RESEARCH_GROUND_TRUTH.timeoutConflict.checkoutMs) ||
-        !timeoutInts.includes(RESEARCH_GROUND_TRUTH.timeoutConflict.authEdgeMs)) {
+    const checkoutTimeoutOk = fields.timeout !== undefined && servicePairedWithTimeout(
+        fields.timeout,
+        /\bcheckout-api\b/i,
+        /\bauth-edge\b/i,
+        RESEARCH_GROUND_TRUTH.timeoutConflict.checkoutMs,
+        RESEARCH_GROUND_TRUTH.timeoutConflict.authEdgeMs);
+    const authEdgeTimeoutOk = fields.timeout !== undefined && servicePairedWithTimeout(
+        fields.timeout,
+        /\bauth-edge\b/i,
+        /\bcheckout-api\b/i,
+        RESEARCH_GROUND_TRUTH.timeoutConflict.authEdgeMs,
+        RESEARCH_GROUND_TRUTH.timeoutConflict.checkoutMs);
+    if (!checkoutTimeoutOk || !authEdgeTimeoutOk) {
       failures.push("timeoutMismatch");
     }
 
