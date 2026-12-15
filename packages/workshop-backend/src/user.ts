@@ -2559,7 +2559,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     return result;
   }
 
-  async listGatekeeperVendors(filter: GatekeeperVendorFilter = {})
+  async listGatekeeperVendors(filter: GatekeeperVendorFilter = {}, onlyVendorId?: string)
       : Promise<GatekeeperVendorInfo[]> {
     let options = {
       userId: this.storage.profile.get().id
@@ -2572,10 +2572,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
     let promises: Promise<GatekeeperVendorInfo | null>[] = [];
 
-    for (let [id, vendor] of this.vendors) {
-      if (disabledGatekeeperSet.has(id)) {
-        continue;  // Whole gatekeeper disabled by admin.
-      }
+    // A preflight lookup needs one connected vendor, not the whole picker catalogue.
+    for (let id of onlyVendorId === undefined ? this.vendors.keys() : [onlyVendorId]) {
+      let vendor = this.vendors.get(id);
+      if (!vendor || disabledGatekeeperSet.has(id)) continue;
       promises.push((async () => {
         if (filter && !(await checkGatekeeperVendorFilter(vendor, id, filter))) {
           return null;
