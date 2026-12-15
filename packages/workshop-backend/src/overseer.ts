@@ -14353,10 +14353,10 @@ class OverseerImpl implements AgentHooks {
   // connection gives no advice; it must not suppress the other connections' warnings.
   async preflightShare(recipientEmails: string[], grant: CollaboratorGrant, callerUserId: string)
       : Promise<PreflightShareResult> {
-    if (grant !== "workspace" && grant.mode === "view") return { connections: [] };
     // Bound the result matrix without silently skipping recipients.
     if (recipientEmails.length > 100) throw new Error("Preflight accepts at most 100 recipients per call.");
     if (recipientEmails.some(e => e.length > 254)) throw new Error("Preflight recipients may be at most 254 characters.");
+    if (grant !== "workspace" && grant.mode === "view") return { connections: [] };
     let emails = [...new Set(recipientEmails.map(e => e.trim().toLowerCase()).filter(Boolean))];
     let scope = this.#observerScope(grant);
     if (!emails.length || !scope.gatekeepers.length) return { connections: [] };
@@ -14395,7 +14395,7 @@ class OverseerImpl implements AgentHooks {
       try {
         let facet = await bounded(this.getGatekeeperFacet(gk.id)) as unknown as
             Fetcher<Gatekeeper<any> & Required<Pick<Gatekeeper<any>, "describeAccess">>>;
-        if (Date.now() >= deadline) return report(() => ({ status: "unknown" }));
+        if (!this.gatekeeperUsable(gk.id) || Date.now() >= deadline) return report(() => ({ status: "unknown" }));
         let evaluate = preflightMatcher(await bounded(facet.describeAccess(ids)), ids);
         return report(email => candidates.has(email) ? evaluate(email) : { status: "unknown" });
       } catch (error) {

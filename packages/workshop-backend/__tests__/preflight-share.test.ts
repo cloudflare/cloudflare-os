@@ -102,13 +102,16 @@ it("checks each supported connection once for its creator, including a legacy bi
       return { describeAccess };
     });
     impl.getGatekeeperFacet = getFacet as unknown as typeof impl.getGatekeeperFacet;
-    expect(await impl.preflightShare([alice], { gadgetId: 10, mode: "view" }, "owner")).toEqual({ connections: [] });
-    await expect(impl.preflightShare(["a".repeat(255)], "workspace", "owner")).rejects.toThrow("254");
+    const view = { gadgetId: 10, mode: "view" } as const;
+    expect(await impl.preflightShare([alice], view, "owner")).toEqual({ connections: [] });
     await impl.preflightShare(["username"], "workspace", "owner");
     expect(getFacet).not.toHaveBeenCalled();
     const batch = Array.from({ length: 96 }, (_, i) => "user" + i + "@example.com");
     batch.push(alice.toUpperCase(), alice, bob, "username");
-    await expect(impl.preflightShare([...batch, alice], "workspace", "owner")).rejects.toThrow("at most 100");
+    for (const grant of ["workspace", view] as const) {
+      await expect(impl.preflightShare(["a".repeat(255)], grant, "owner")).rejects.toThrow("254");
+      await expect(impl.preflightShare([...batch, alice], grant, "owner")).rejects.toThrow("at most 100");
+    }
     const report = await impl.preflightShare(batch, "workspace", "owner");
     expect(getFacet.mock.calls).toEqual([[3], [5]]);
     expect(describeAccess).toHaveBeenCalledExactlyOnceWith([]);
@@ -127,9 +130,15 @@ it("checks each supported connection once for its creator, including a legacy bi
     await impl.preflightShare([alice], "workspace", "collaborator");
     expect(getFacet).toHaveBeenCalledExactlyOnceWith(4);
 
+    describeAccess.mockClear();
+    using usable = vi.spyOn(impl, "gatekeeperUsable");
+    usable.mockReturnValueOnce(false);
+    const blocked = await impl.preflightShare([alice], "workspace", "collaborator");
+    expect(blocked.connections.find(c => c.gatekeeperId === 4)?.recipients[0]?.result.status).toBe("unknown");
+    expect(describeAccess).not.toHaveBeenCalled();
+
     // Acquiring the facet can consume the remaining budget. Do not start a late provider call.
     using clock = vi.spyOn(Date, "now");
-    describeAccess.mockClear();
     getFacet.mockImplementationOnce(async () => {
       clock.mockReturnValue(Date.now() + 5_000);
       return { describeAccess };
