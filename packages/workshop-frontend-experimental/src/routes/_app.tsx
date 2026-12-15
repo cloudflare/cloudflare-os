@@ -438,7 +438,7 @@ const AppFrame = () => {
   const pinnedWorkspaces = joined.filter(({ pinned }) => pinned).map(sidebarWorkspaceOf)
   // The apps pinned, as the library has them, or as they were pinned until it has read them; one
   // it no longer has is not shown. Only what was made as a format has an icon: an app has none.
-  // Each is drawn as the user has it or its agent guessed, or until the library says, as it was pinned.
+  // Each is drawn as the gadget has it, or until the library says, as it was pinned.
   const gadgetLook = useGadgetLooks()
   const { library: outputs, catchingUp: libraryCatchingUp } = useLibrarySnapshot()
   const readOutputs = outputs.status === 'ready' ? outputs.outputs : undefined

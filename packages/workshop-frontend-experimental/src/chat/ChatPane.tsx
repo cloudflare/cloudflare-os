@@ -382,7 +382,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onOpenFocus: onOpenFocus && openFocus,
       focusIcons,
       outputHref,
-      // As the user has it, or else as the agent that made it said.
+      // As the gadget has it now, or else as the agent that made it said.
       outputLook,
       // What is in the library, which a draft or a worktree is not.
       outputPin: (output) => (output.draft || output.type !== 'gadget' ? undefined : appPinSource({ workspaceId, workpieceId: output.workpieceId, title: output.title, icon: output.format?.icon, look: outputLook(output) })),

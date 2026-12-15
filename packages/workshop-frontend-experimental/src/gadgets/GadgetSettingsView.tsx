@@ -56,9 +56,9 @@ export type GadgetSettingsViewProps = {
   title?: string
   /** What it is drawn as, from what it was made as. */
   icon?: FormatIconName
-  /** How its icon is drawn, where the viewer or its agent said, over what `icon` gives it. */
+  /** How its icon is drawn, where the gadget says, over what `icon` gives it. */
   look?: GadgetLook
-  /** Has its icon drawn another way, for the viewer: left out, it is only shown. */
+  /** Has its icon drawn another way, for everyone: left out, it is only shown. */
   onLookChange?: (look: GadgetLook) => void
   /** What its icon can be drawn as starts open, for a page opened to change it. */
   pickingIcon?: boolean
@@ -255,7 +255,7 @@ export const GadgetSettingsView = ({
     <>
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 pb-8">
         <div className="flex flex-col items-center gap-1 pt-8 text-center">
-          {/* Its icon, as it is drawn wherever it is listed, which opens what it can be drawn as. That is the viewer's own, so anyone may choose. */}
+          {/* Its icon, as it is drawn wherever it is listed, which opens what it can be drawn as. It is the gadget's, for everyone, so whoever may rename it may choose. */}
           <span className="mb-2 flex">
             {onLookChange
               ? <GadgetIconPicker look={gadgetLookOf(look, icon)} onLookChange={onLookChange} startsOpen={pickingIcon} />

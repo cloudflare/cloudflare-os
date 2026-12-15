@@ -105,14 +105,12 @@ describe('decoding', () => {
       starredOutputs: JSON.stringify([{ workspaceId: 'w', workpieceId: 2 }, { workspaceId: 'w', workpieceId: 'x' }]),
       workspaceStars: JSON.stringify(['b', 3, 'a']),
       workspaceLooks: JSON.stringify({ a: { shape: 'rocket', color: 'blue' }, b: { shape: 'gone', color: 'red' }, c: 'not a look' }),
-      gadgetLooks: JSON.stringify({ 'w/1': { icon: 'chart', color: 'green' }, 'w/2': { icon: 'gone', color: 'mauve' }, 'w/3': 7 }),
     })
     expect(store.getSnapshot()).toEqual({
       ...EMPTY,
       starredOutputs: [{ workspaceId: 'w', workpieceId: 2 }],
       workspaceStars: ['b', 'a'],
       workspaceLooks: { a: { shape: 'rocket', color: 'blue' }, b: { shape: undefined, color: 'red' } },
-      gadgetLooks: { 'w/1': { icon: 'chart', color: 'green' }, 'w/2': { icon: undefined, color: undefined } },
     })
   })
 

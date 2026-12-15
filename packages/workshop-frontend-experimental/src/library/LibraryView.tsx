@@ -49,7 +49,7 @@ export type LibraryViewProps = {
   onExplore: () => void
   /** How each workspace is drawn, by its id, for a card to show the one it is in. */
   looks?: WorkspaceLooksById
-  /** How an output's own icon is drawn, where the user or its agent said (`useGadgetLooks`). */
+  /** How an output's own icon is drawn, where the gadget says (`useGadgetLooks`). */
   gadgetLook?: (output: OutputSummary) => GadgetLook | undefined
   /** The user, whose picture a card of their own has, as one shared with them has its owner's. */
   me?: { name: string; avatarUrl?: string }

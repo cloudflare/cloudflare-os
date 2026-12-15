@@ -34,20 +34,14 @@ export const MAX_PIN_ORDER = 200 + MAX_PINNED_APPS
 /** The longest title `AppPreferences.pinnedApps` keeps for an app. */
 export const MAX_PINNED_APP_TITLE = 200
 
-/** The most workspaces `AppPreferences.workspaceLooks` holds. */
-export const MAX_WORKSPACE_LOOKS = 200
-
-/** The most gadgets `AppPreferences.gadgetLooks` holds. */
-export const MAX_GADGET_LOOKS = 200
-
 /** The longest string the app keeps in a preference, keys included, in UTF-16 code units. */
 export const MAX_PREFERENCE_LENGTH = 2048
 
 /** Names one output of the user's library: its workspace, and its workpiece there, as on `OutputSummary`. */
 export type OutputRef = { workspaceId: string; workpieceId: number }
 
-// What an icon can be drawn as and in is the server's to list, as an agent guesses among them
-// (`WorkspaceMetadata.look`, `GadgetSummary.look`): the app draws them, and keeps the user's own.
+// What an icon can be drawn as and in is the server's to list, as it keeps each workspace's and
+// each gadget's look (`WorkspaceMetadata.look`, `GadgetSummary.look`): the app draws them.
 export {
   GADGET_ICONS, ICON_COLORS, WORKSPACE_ICON_SHAPES,
   type GadgetIcon, type GadgetLook, type IconColor, type WorkspaceIconShape, type WorkspaceLook,
@@ -62,8 +56,7 @@ export type PinnedChat = { key: string; title: string }
 /**
  * An app, or anything else the library has, pinned to the sidebar: which it is, and its title,
  * format and look as it was pinned, which draw its tile until the library has read it. Only what
- * was made as a format (a Document, …) has `icon`, and only what its agent guessed a look for
- * has `look`.
+ * was made as a format (a Document, …) has `icon`, and only what had a look has `look`.
  */
 export type PinnedAppRef = OutputRef & { title: string; icon?: OutputIcon; look?: GadgetLook }
 
@@ -117,10 +110,12 @@ export type AppPreferences = {
    * comes first; what is here that is not pinned is passed over. At most MAX_PIN_ORDER.
    */
   pinOrder: string[]
-  /** How the user has each workspace's icon drawn, by the workspace's id. At most MAX_WORKSPACE_LOOKS. */
+  /**
+   * How the user had each workspace's icon drawn, by the workspace's id, from when a look was each
+   * user's own. Read for a workspace that has been given none since (`useWorkspaceLooks`), and no
+   * longer written: a look is the workspace's now, the same for everyone.
+   */
   workspaceLooks: Record<string, WorkspaceLook>
-  /** How the user has each gadget's icon drawn, by `<workspaceId>/<workpieceId>`. At most MAX_GADGET_LOOKS. */
-  gadgetLooks: Record<string, GadgetLook>
 }
 
 export const EMPTY_PREFERENCES: AppPreferences = {
@@ -133,7 +128,6 @@ export const EMPTY_PREFERENCES: AppPreferences = {
   pinnedApps: [],
   pinOrder: [],
   workspaceLooks: {},
-  gadgetLooks: {},
 }
 
 const isSavedExport = (value: unknown): value is SavedExport =>
@@ -212,7 +206,6 @@ export const decodePreferences = (stored: StoredPreferences): AppPreferences => 
   pinnedApps: listOfFound(parse(stored.pinnedApps), pinnedAppOf),
   pinOrder: listOf(parse(stored.pinOrder), isString),
   workspaceLooks: looksOf(parse(stored.workspaceLooks), lookOf),
-  gadgetLooks: looksOf(parse(stored.gadgetLooks), gadgetLookOf),
 })
 
 /** `update` as kept in the account: each field it has as JSON text under its own key. */

@@ -26,7 +26,7 @@ export type PinnedApp = {
   title: string
   /** What it was made as (`FormatIcon`). */
   icon?: FormatIconName
-  /** How its icon is drawn, where the user or its agent said (`GadgetIcon`). */
+  /** How its icon is drawn, where the gadget says (`GadgetIcon`). */
   look?: GadgetLook
   /** Its own page, so that it can be opened in another tab. */
   href?: string

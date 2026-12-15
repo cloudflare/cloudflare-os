@@ -19,7 +19,6 @@ import { useHandler } from '@/hooks/useHandler'
 import { useNow } from '@/hooks/useNow'
 import { useUnread } from '@/notifications/UnreadContext'
 import type { WorkspaceLook } from '@/prefs/preferenceFields'
-import { usePreferences } from '@/prefs/UserPreferencesContext'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { SharedAppPane } from './SharedAppPane'
@@ -32,8 +31,8 @@ import { WorkspaceMemberList } from './WorkspaceMemberList'
 import { WorkspaceOptionsTab } from './WorkspaceOptionsTab'
 import { WorkspaceStandingApprovals } from './WorkspaceStandingApprovals'
 import { WorkspaceStorageNotice } from './WorkspaceStorageNotice'
-import { useRemoveWorkspace, useRenameWorkspace, useWorkspaces } from './WorkspacesContext'
-import { setWorkspaceLook, useWorkspaceLooks } from './useWorkspaceLooks'
+import { useRemoveWorkspace, useRenameWorkspace, useSetWorkspaceLook, useWorkspaces } from './WorkspacesContext'
+import { useWorkspaceLooks } from './useWorkspaceLooks'
 import { workspaceLabel } from './workspaceLabel'
 import { membersOnly, workspaceMembers } from './workspaceMembers'
 import { attentionCount, attentionOf } from './activity/overview'
@@ -120,7 +119,6 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
   const narrow = useNarrowScreen()
   const devMode = useDevMode()
   const look = useWorkspaceLooks()[workspaceId]
-  const preferences = usePreferences()
 
   const { user } = useApi()
   const sharing = useSharing(workspaceId, true)
@@ -180,6 +178,7 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
   })
 
   const renameWorkspace = useRenameWorkspace()
+  const setLook = useSetWorkspaceLook()
   // Why the last new title was not kept.
   const [headingProblem, setHeadingProblem] = useState<string>()
   const connection = useConnectionNotice()
@@ -194,7 +193,11 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
     })
   }
   const changeLook = (next: WorkspaceLook) => {
-    if (!connection?.blocked()) setWorkspaceLook(preferences, workspaceId, next)
+    setHeadingProblem(undefined)
+    if (connection?.blocked()) return
+    setLook(workspaceId, next).catch((error: unknown) => {
+      setHeadingProblem(`Couldn’t change the workspace’s icon: ${error instanceof Error ? error.message : String(error)}`)
+    })
   }
 
   return (
@@ -233,7 +236,7 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
     >
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 pb-8">
         <div className="flex flex-col items-center gap-2 pt-8 text-center">
-          {/* Its icon, which opens what it can be drawn as. That is the viewer's own, so anyone may choose. */}
+          {/* Its icon, which opens what it can be drawn as. It is the workspace's, for everyone, as its title is. */}
           {workspace
             ? <WorkspaceIconPicker label={workspaceLabel(workspace.title)} look={look} onLookChange={changeLook} />
             : <WorkspaceIcon label="" />}

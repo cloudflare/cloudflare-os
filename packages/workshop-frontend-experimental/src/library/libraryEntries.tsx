@@ -11,7 +11,7 @@ import { APP } from './libraryList'
  * end, as titles repeat, or what kind it is where the workspace is named as it is, and found by
  * what kind it is ("app", "document"). Choosing one hands it to
  * `onOpen`, which is to go to its own page. Found by typing only: none is offered before that.
- * Each is drawn as its own icon, as `lookOf` has it (`useGadgetLooks`), or else as it was guessed.
+ * Each is drawn as its own icon, as `lookOf` has it, or else as the output itself says.
  */
 export const libraryEntries = (
   outputs: readonly OutputSummary[],

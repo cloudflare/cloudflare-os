@@ -2176,15 +2176,17 @@ any other's the deletion: its Settings tab opens it there.
 
 A workspace's icon is a folder with its initials until it has a look: one of the shapes
 and colours of the shared API (`WorkspaceLook`), named and filled by
-`components/workspaceLook.ts`. The server guesses the shape when the workspace is named
-(`WorkspaceMetadata.look`), never the colour, which starts as the page's opposite so that a list
-of them is not a mix of colours nobody chose, and the user's own, once they choose, is drawn over it, field by
-field (`lookOver`). On its page the icon is a button, as its title is a field
+`components/workspaceLook.ts`. The look is the workspace's (`WorkspaceMetadata.look`), the same
+for everyone who sees it, as its title is. The server guesses the shape when the workspace is
+named, never the colour, which starts as the page's opposite so that a list of them is not a mix
+of colours nobody chose. On its page the icon is a button, as its title is a field
 (`WorkspaceIconPicker`): it opens a menu of the shapes and, under them, the colours
 (`DropdownMenu.SwatchGroup`), which stays open beside the icon so that each choice is seen on it.
-Each look they choose is the user's own, kept in their preferences (`workspaceLooks`, `setWorkspaceLook` in
-`workspaces/useWorkspaceLooks.ts`) and seen by no one else, so it follows them to another
-browser; a shape or colour the app no longer has is read as the first. Whatever draws a
+A choice is sent to the workspace (`useSetWorkspaceLook`, `Overseer.setLook()`), shown at once and
+put back if it is refused. A look was once each user's own, kept in their preferences
+(`workspaceLooks`): that is still drawn for a workspace given none since, under whatever the
+workspace says (`lookOver`), and is no longer written. A shape or colour the app no longer has
+is read as the first. Whatever draws a
 workspace's icon is given its look with its initials (`useWorkspaceLooks`), so that it is the same
 in the sidebar, the lists, a header and a filter.
 
@@ -2197,12 +2199,13 @@ both themes and in every colour. `workspace-icons/` has each as an SVG, beside t
 A gadget has an icon of its own in the same manner (`GadgetIcon`, drawn as a workspace's is by
 `IconLayers`): one of fifty pictures (`GADGET_ICONS`, drawn in `components/gadgetShapes.ts`) in
 one of the same colours, with no letters, which is what tells it from a workspace beside it. The
-agent that creates a gadget says which picture, and no colour (`createGadget`'s `icon`, kept as
-`GadgetSummary.look`), the user's own choice is kept in their preferences (`gadgetLooks`,
-`setGadgetLook`) and drawn over it, and one with neither is drawn as its format, or as an app
-(`gadgetLookOf`). Whatever draws a gadget takes its look from `useGadgetLooks`: a pinned tile, a
-library row, a card in a chat, search, the tab beside a page. It is changed where a workspace's
-is, on the icon at the top of the gadget's settings (`GadgetIconPicker`), which Change icon
+look is the gadget's (`GadgetSummary.look`), the same for everyone who sees it: the agent that
+creates a gadget says which picture, and no colour (`createGadget`'s `icon`), whoever may rename
+it may change either (`GadgetClient.setLook()`), and one with none is drawn as its format, or as
+an app (`gadgetLookOf`). Whatever draws a gadget from something other than its own summary takes
+its look from `useGadgetLooks`, which has it as the library does now: a pinned tile, a card in a
+chat, search, the tab beside a page. It is changed where a workspace's is, on the icon at the top
+of the gadget's settings (`GadgetIconPicker`), which Change icon
 goes to with the picker already open (`pickingIcon` in the route's state), from a pinned
 gadget's menu and from an output's more menu in the Library. A new picture is drawn as one mass as heavy as the others,
 its layers rounded and lighter towards the front, with as few marks as tell it apart at the size

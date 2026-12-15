@@ -19,7 +19,7 @@ export type LibraryRowProps = {
   detail?: string
   /** What it is drawn as, when its blueprint says; otherwise an app. */
   icon?: FormatIconName
-  /** How its icon is drawn, where the user or its agent said, over what `icon` gives it. */
+  /** How its icon is drawn, where the gadget says, over what `icon` gives it. */
   look?: GadgetLook
   /** When it was, as the list it is in puts it. */
   time?: string

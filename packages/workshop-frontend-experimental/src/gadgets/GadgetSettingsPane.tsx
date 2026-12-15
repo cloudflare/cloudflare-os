@@ -15,8 +15,7 @@ import { useTemplateOwner } from '@/library/useTemplateOwner'
 import { templateStore } from '@/library/useTemplates'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
-import { setGadgetLook, useGadgetLooks } from '@/library/useGadgetLooks'
-import { usePreferences } from '@/prefs/UserPreferencesContext'
+import type { GadgetLook } from '@/prefs/preferenceFields'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { GadgetSettingsView, type GadgetSettingsState, type GadgetSettingsTab } from './GadgetSettingsView'
@@ -67,8 +66,6 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, pic
   const workspaces = useWorkspaces()
   const workspace = workspaces.status === 'ready' ? workspaces.workspaces.find(({ id }) => id === workspaceId) : undefined
   const look = useWorkspaceLooks()[workspaceId]
-  const gadgetLook = useGadgetLooks()
-  const preferences = usePreferences()
   const services = useServices()
   const models = useBindableModels()
   const connection = useConnectionNotice()
@@ -116,6 +113,8 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, pic
   useDocumentTitle(namesTab ? (title ? `Settings · ${title}` : 'Gadget settings') : undefined)
   // Why the last thing asked for was not done.
   const [problem, setProblem] = useState<string>()
+  // The look just chosen here, until the gadget itself says it.
+  const [chosenLook, setChosenLook] = useState<GadgetLook>()
   // The service connection currently being edited, kept while closing so the dialog doesn't blank.
   const [serviceEdit, setServiceEdit] = useState<{ open: boolean; info?: ServiceBindingEditInfo }>({ open: false })
   // Sequence counter to ignore superseded readServiceEditInfo() responses if the user clicks Edit again or closes.
@@ -149,9 +148,17 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, pic
         gadgetId={workpieceId}
         title={title}
         icon={gadget?.output?.icon}
-        look={gadgetLook({ workspaceId, workpieceId }) ?? gadget?.look}
+        look={chosenLook ?? gadget?.look}
         pickingIcon={pickingIcon}
-        onLookChange={(next) => { if (!connection?.blocked()) setGadgetLook(preferences, { workspaceId, workpieceId }, next) }}
+        // Shown at once, as it is chosen, and put back if the server refuses.
+        onLookChange={gadget && ((next) => {
+          if (connection?.blocked()) return
+          setChosenLook(next)
+          attempt('change the gadget’s icon', () => settings.setLook(next).catch((error: unknown) => {
+            setChosenLook(undefined)
+            throw error
+          }))
+        })}
         description={blueprint?.description}
         // The template gone, there is nothing to update it from.
         templateUpdate={follows && blueprint !== null ? { status: templateUpdateStatus(follows, blueprint), onUpdate: () => update(false) } : undefined}
