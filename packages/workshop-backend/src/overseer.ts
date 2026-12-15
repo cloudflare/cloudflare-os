@@ -14371,6 +14371,8 @@ class OverseerImpl implements AgentHooks {
       return [];
     });
     let resources = new Map(vendors.map(v => [v.id, v.supportedResources]));
+    // Password accounts can have non-email usernames. Keep them for static warnings, but
+    // return unknown for live checks rather than rejecting the whole batch.
     let candidates = new Set(emails.filter(e => /^[^@\s,;:]+@[^@.\s,;:]+\.[^@\s,;:]+$/.test(e)));
     // Each connection can fan out into several provider requests. Limit concurrent probes;
     // queued connections still share the same deadline.
