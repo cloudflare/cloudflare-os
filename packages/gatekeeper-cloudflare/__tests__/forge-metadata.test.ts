@@ -2522,4 +2522,287 @@ describe("forge metadata compiler & runtime safety policy", () => {
       ),
     ).toThrow(/neither its OpenAPI response media types nor semantics use multipart\/binary transport/);
   });
+
+  it("enforces responseProjection.omitFields on Forge-sensitive read response fields", () => {
+    const settingsOp = CF_OPERATIONS["GET /accounts/{account_id}/workers/scripts/{script_name}/settings"];
+    const versionOp = CF_OPERATIONS["GET /accounts/{account_id}/workers/scripts/{script_name}/versions/{version_id}"];
+    expect(settingsOp?.responseProjection?.omitFields).toContain("result.bindings[].text");
+    expect(versionOp?.responseProjection?.omitFields).toContain(
+      "result.resources.bindings[].text",
+    );
+
+    const openApiWithSensitiveResponse = {
+      openapi: "3.1.0",
+      info: { title: "Sensitive Read Test", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/demo/secret-read": {
+          get: {
+            operationId: "demo_secret_read",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }],
+            responses: {
+              "200": {
+                description: "OK",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      properties: {
+                        success: { type: "boolean" },
+                        result: {
+                          type: "object",
+                          properties: {
+                            id: { type: "string" },
+                            secret_value: { type: "string", "x-forge-sensitive": true },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    const baseOverlay = {
+      overlayVersion: "1",
+      vendor: "cloudflare",
+      slices: {
+        demo: {
+          id: "demo",
+          title: "Demo",
+          boundParams: ["account_id"],
+          subresourceFragments: [{ name: "account", param: "account_id" }],
+          observerStrategy: "account-or-role-check",
+          remediation: {
+            dashboardPath: "/{account_id}/demo",
+            requiredPermissions: ["Demo:Read"],
+            enablementSummary: "Enable Demo",
+            enablementSteps: ["Open Demo"],
+            errorCodes: {},
+          },
+        },
+      },
+      operations: {
+        "GET /accounts/{account_id}/demo/secret-read": {
+          family: "Demo",
+          slice: "demo",
+          methodName: "getSecretRead",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+      },
+    };
+
+    expect(() =>
+      compileWithForge(openApiWithSensitiveResponse as never, baseOverlay as never, {
+        openApiUrl: "synthetic",
+      }),
+    ).toThrow(/exposes Forge-sensitive response fields.*secret_value.*must declare responseProjection\.omitFields/);
+    const validOverlay = {
+      ...baseOverlay,
+      operations: {
+        "GET /accounts/{account_id}/demo/secret-read": {
+          ...baseOverlay.operations["GET /accounts/{account_id}/demo/secret-read"],
+          responseProjection: { omitFields: ["result.secret_value"] },
+        },
+      },
+    };
+    const compiled = compileWithForge(openApiWithSensitiveResponse as never, validOverlay as never, {
+      openApiUrl: "synthetic",
+    });
+    expect(compiled.operations["GET /accounts/{account_id}/demo/secret-read"]?.responseProjection?.omitFields).toEqual([
+      "result.secret_value",
+    ]);
+
+    // Thread #11: non-existent terminal field and Object.prototype keys like toString must fail path validation.
+    const badTerminalOverlay = {
+      ...baseOverlay,
+      operations: {
+        "GET /accounts/{account_id}/demo/secret-read": {
+          ...baseOverlay.operations["GET /accounts/{account_id}/demo/secret-read"],
+          responseProjection: { omitFields: ["result.secret_value", "result.does_not_exist"] },
+        },
+      },
+    };
+    expect(() =>
+      compileWithForge(openApiWithSensitiveResponse as never, badTerminalOverlay as never, {
+        openApiUrl: "synthetic",
+      }),
+    ).toThrow(/responseProjection\.omitFields references path "result\.does_not_exist" not found/);
+
+    const protoKeyOverlay = {
+      ...baseOverlay,
+      operations: {
+        "GET /accounts/{account_id}/demo/secret-read": {
+          ...baseOverlay.operations["GET /accounts/{account_id}/demo/secret-read"],
+          responseProjection: { omitFields: ["result.secret_value", "result.toString"] },
+        },
+      },
+    };
+    expect(() =>
+      compileWithForge(openApiWithSensitiveResponse as never, protoKeyOverlay as never, {
+        openApiUrl: "synthetic",
+      }),
+    ).toThrow(/responseProjection\.omitFields references path "result\.toString" not found/);
+
+    // Thread #20 & #26: OpenAPI response x-forge-sensitive inside additionalProperties and literal dotted keys.
+    const openApiWithMapAndDottedKey = {
+      openapi: "3.1.0",
+      info: { title: "Map & Dotted Test", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/demo/map-read": {
+          get: {
+            operationId: "demo_map_read",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }],
+            responses: {
+              "200": {
+                description: "OK",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      properties: {
+                        success: { type: "boolean" },
+                        result: {
+                          type: "object",
+                          properties: {
+                            env: {
+                              type: "object",
+                              additionalProperties: {
+                                type: "object",
+                                properties: {
+                                  text: { type: "string", "x-forge-sensitive": true },
+                                },
+                              },
+                            },
+                            "a.b": { type: "string", "x-forge-sensitive": true },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    const mapBaseOverlay = {
+      ...baseOverlay,
+      operations: {
+        "GET /accounts/{account_id}/demo/map-read": {
+          family: "Demo",
+          slice: "demo",
+          methodName: "getMapRead",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+      },
+    };
+    expect(() =>
+      compileWithForge(openApiWithMapAndDottedKey as never, mapBaseOverlay as never, {
+        openApiUrl: "synthetic",
+      }),
+    ).toThrow(/result\.env\.\*\.text/);
+
+    // Covering result.env.*.text still rejects literal dotted property "a.b" when omitted as unescaped result.a.b.
+    const unescapedDottedOverlay = {
+      ...baseOverlay,
+      operations: {
+        "GET /accounts/{account_id}/demo/map-read": {
+          ...mapBaseOverlay.operations["GET /accounts/{account_id}/demo/map-read"],
+          responseProjection: { omitFields: ["result.env.*.text", "result.a.b"] },
+        },
+      },
+    };
+    expect(() =>
+      compileWithForge(openApiWithMapAndDottedKey as never, unescapedDottedOverlay as never, {
+        openApiUrl: "synthetic",
+      }),
+    ).toThrow(/responseProjection\.omitFields references path "result\.a\.b" not found/);
+
+    // Covering the entire map ancestor (result.env) and the whole result object satisfies sensitivity.
+    const ancestorCoveredOverlay = {
+      ...baseOverlay,
+      operations: {
+        "GET /accounts/{account_id}/demo/map-read": {
+          ...mapBaseOverlay.operations["GET /accounts/{account_id}/demo/map-read"],
+          responseProjection: { omitFields: ["result"] },
+        },
+      },
+    };
+    expect(
+      compileWithForge(openApiWithMapAndDottedKey as never, ancestorCoveredOverlay as never, {
+        openApiUrl: "synthetic",
+      }).operations["GET /accounts/{account_id}/demo/map-read"]?.responseProjection?.omitFields,
+    ).toEqual(["result"]);
+
+    // Threads #3 & #7 (PR 6): Cyclic $ref schemas and OpenAPI 3.1 keywords fail closed on nested sensitive fields until omitted.
+    const compileDemo = (path: string, resultSchema: unknown, omitFields?: string[], schemas?: Record<string, unknown>) =>
+      compileWithForge(
+        {
+          openapi: "3.1.0",
+          info: { title: "Demo", version: "1.0.0" },
+          ...(schemas ? { components: { schemas } } : {}),
+          paths: {
+            [path]: {
+              get: {
+                operationId: "demo_op",
+                parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }],
+                responses: { "200": { description: "OK", content: { "application/json": { schema: { type: "object", properties: { result: resultSchema } } } } } },
+              },
+            },
+          },
+        } as never,
+        {
+          ...baseOverlay,
+          operations: {
+            [`GET ${path}`]: {
+              family: "Demo",
+              slice: "demo",
+              methodName: "getDemo",
+              semantics: { access: "read", dataExposure: "metadata" },
+              ...(omitFields ? { responseProjection: { omitFields } } : {}),
+            },
+          },
+        } as never,
+        { openApiUrl: "synthetic" },
+      ).operations[`GET ${path}`]?.responseProjection?.omitFields;
+
+    const sens = { type: "string", "x-forge-sensitive": true };
+    const treePath = "/accounts/{account_id}/demo/tree";
+    const treeSchemas = { Node: { type: "object", properties: { secret: sens, next: { $ref: "#/components/schemas/Node" } } } };
+    expect(() => compileDemo(treePath, { $ref: "#/components/schemas/Node" }, undefined, treeSchemas)).toThrow(/result\.next|result\.secret/);
+    expect(() => compileDemo(treePath, { $ref: "#/components/schemas/Node" }, ["result.secret"], treeSchemas)).toThrow(/result\.next/);
+    expect(compileDemo(treePath, { $ref: "#/components/schemas/Node" }, ["result.secret", "result.next"], treeSchemas)).toEqual(["result.next", "result.secret"]);
+
+    const condSchema = JSON.parse('{"type":"object","if":{"properties":{"kind":{"const":"s"}}},"then":{"properties":{"secret":{"type":"string","x-forge-sensitive":true}}}}');
+    const oas31Path = "/accounts/{account_id}/demo/oas31";
+    const oas31Result = {
+      type: "object",
+      properties: {
+        pat: { type: "object", patternProperties: { "^x-": sens } },
+        tup: { type: "array", prefixItems: [{ type: "object", properties: { tok: sens } }] },
+        cond: condSchema,
+        dep: { type: "object", dependentSchemas: { flag: { properties: { key: sens } } } },
+        uneval: { type: "object", unevaluatedProperties: sens },
+      },
+    };
+    expect(() => compileDemo(oas31Path, oas31Result)).toThrow(/result\.pat\.\*|result\.tup\[\]\.tok|result\.cond\.secret|result\.dep\.key|result\.uneval\.\*/);
+    const oas31Omits = ["result.cond.secret", "result.dep.key", "result.pat.*", "result.tup[].tok", "result.uneval.*"];
+    expect(compileDemo(oas31Path, oas31Result, oas31Omits)).toEqual(oas31Omits);
+
+    // Non-200 success (201, 2XX), +json media types, and default responses are checked symmetrically
+    for (const [status, media] of [["201", "application/json"], ["2XX", "application/vnd.api+json"], ["default", "application/json"]] as const) {
+      const doc = {
+        openapi: "3.1.0",
+        info: { title: "Demo", version: "1.0.0" },
+        paths: { "/accounts/{account_id}/demo/secret-read": { get: { operationId: "demo_secret_read", parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }], responses: { [status]: { description: "OK", content: { [media]: { schema: { type: "object", properties: { result: { type: "object", properties: { secret: sens } } } } } } } } } } },
+      };
+      expect(() => compileWithForge(doc as never, baseOverlay as never, { openApiUrl: "synthetic" })).toThrow(/result\.secret.*must declare responseProjection\.omitFields/);
+      const withOmit = { ...baseOverlay, operations: { "GET /accounts/{account_id}/demo/secret-read": { ...baseOverlay.operations["GET /accounts/{account_id}/demo/secret-read"], responseProjection: { omitFields: ["result.secret"] } } } };
+      expect(compileWithForge(doc as never, withOmit as never, { openApiUrl: "synthetic" }).operations["GET /accounts/{account_id}/demo/secret-read"]?.responseProjection?.omitFields).toEqual(["result.secret"]);
+    }
+  });
 });

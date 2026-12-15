@@ -27,7 +27,6 @@ describe("addObserver", () => {
     expect(await hooks.addObserver("admit", WORKER_PROPS, true)).toBeNull();
   });
 
-
   it("refuses rather than admits when the verification itself fails", async () => {
     // The dangerous direction: a 5xx or transport failure must not become "allowed". It surfaces as
     // an error, so sharing fails loudly instead of silently granting access.
@@ -39,7 +38,6 @@ describe("addObserver", () => {
 });
 
 describe("verifyObserverAccess", () => {
-
   it("fails the whole call when an observer's access cannot be determined", async () => {
     const { result } = await hooks.verifyObserverAccess(
       "verify-explode",
@@ -50,7 +48,6 @@ describe("verifyObserverAccess", () => {
 
     expect(result).toContain("verifier exploded");
   });
-
 });
 
 describe("resource description", () => {
@@ -63,7 +60,6 @@ describe("resource description", () => {
     expect(described.title).toBe("api-worker observability");
     expect(described.suggestedBindingName).toBe("WORKER_OBSERVABILITY");
   });
-
 });
 
 describe("read-only enforcement", () => {
@@ -144,7 +140,6 @@ describe("observer checks with connected credentials", () => {
     expect(paths).toEqual(expectedPaths);
   });
 
-
   it("legacy workers-observability.read grant requests fresh Worker consent without interrupting a legacy account binding", async () => {
     const account = env.USER_ACCOUNT.getByName("legacy-consent");
     await runInDurableObject(account, async (_account, { storage }) => {
@@ -160,7 +155,9 @@ describe("observer checks with connected credentials", () => {
     });
     vi.stubGlobal("fetch", fetchSpy);
     const id = account.id.toString();
-    expect(await hooks.ensureResources(id, [ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern])).toEqual({});
+    expect(await hooks.ensureResources(id, [ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern])).toEqual(
+      {},
+    );
     const { url } = await hooks.ensureResources(id, [WORKER_OBSERVABILITY_RESOURCE.urlPattern]);
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(url).toBeDefined();
@@ -170,17 +167,8 @@ describe("observer checks with connected credentials", () => {
     });
   });
 
-
-  it("rejects WORKER_ADMIN_GRANT in ensureResources when only Observability resources are supported", async () => {
+  it("rejects WORKER_ADMIN_GRANT in ensureResources while only read-only resources are supported", async () => {
     const account = env.USER_ACCOUNT.getByName("reject-worker-admin-grant");
-    await runInDurableObject(account, async (_account, { storage }) => {
-      storage.kv.put("refreshToken", "refresh-obs");
-      storage.kv.put("grantedScopes", [
-        ...BILLING_SCOPES,
-        "workers-observability.read",
-        "workers-scripts.metadata_read",
-      ]);
-    });
     const message = await hooks.ensureResourcesError(account.id.toString(), [WORKER_ADMIN_GRANT]);
     expect(message).toMatch(/Unknown resource type/);
   });
@@ -201,7 +189,8 @@ describe("observer checks with connected credentials", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
-        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         if (url.includes("/oauth2/token")) {
           return Response.json({
             access_token: "fresh-narrow-tok",

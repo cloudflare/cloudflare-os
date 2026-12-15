@@ -63,6 +63,10 @@ const OBSERVABILITY_FALLBACK_CONFINEMENT: GatekeeperConfinementSpec = {
   fallbackOperation: OBSERVABILITY_QUERY_OP,
 };
 
+function omitBindingSecrets(prefix: string): readonly string[] {
+  return [`${prefix}.text`, `${prefix}.json`, `${prefix}.key_base64`, `${prefix}.key_jwk`];
+}
+
 export default defineGatekeeperPolicy({
   overlay: "1.0.0",
 
@@ -278,6 +282,7 @@ export default defineGatekeeperPolicy({
       slice: "worker-script",
       methodName: "getSettings",
       semantics: { access: "read", dataExposure: "metadata" },
+      responseProjection: { omitFields: omitBindingSecrets("result.bindings[]") },
     },
 
     "GET /accounts/{account_id}/workers/scripts/{script_name}/subdomain": {
@@ -319,6 +324,7 @@ export default defineGatekeeperPolicy({
       slice: "worker-script",
       methodName: "getVersion",
       semantics: { access: "read", dataExposure: "metadata" },
+      responseProjection: { omitFields: omitBindingSecrets("result.resources.bindings[]") },
     },
 
     "POST /accounts/{account_id}/workers/scripts/{script_name}/versions": {
@@ -390,6 +396,9 @@ export default defineGatekeeperPolicy({
       slice: "worker-script",
       methodName: "listSecrets",
       semantics: { access: "read", dataExposure: "metadata" },
+      responseProjection: {
+        omitFields: ["result[].text", "result[].key_base64", "result[].key_jwk"],
+      },
     },
 
     "PUT /accounts/{account_id}/workers/scripts/{script_name}/secrets": {
@@ -437,6 +446,7 @@ export default defineGatekeeperPolicy({
       slice: "worker-script",
       methodName: "listWorkerResources",
       semantics: { access: "read", dataExposure: "metadata" },
+      responseProjection: { omitFields: ["result[].previews_base_config.env"] },
     },
 
     "POST /accounts/{account_id}/workers/workers": {
@@ -464,6 +474,7 @@ export default defineGatekeeperPolicy({
       slice: "worker-script",
       methodName: "getWorker",
       semantics: { access: "read", dataExposure: "metadata" },
+      responseProjection: { omitFields: ["result.previews_base_config.env"] },
     },
 
     "GET /accounts/{account_id}/workers/workers/{worker_id}/versions": {
@@ -471,6 +482,13 @@ export default defineGatekeeperPolicy({
       slice: "worker-script",
       methodName: "listWorkerVersions",
       semantics: { access: "read", dataExposure: "metadata" },
+      responseProjection: {
+        omitFields: [
+          "result[].assets.jwt",
+          ...omitBindingSecrets("result[].bindings[]"),
+          "result[].env",
+        ],
+      },
     },
 
     "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}": {
@@ -478,6 +496,13 @@ export default defineGatekeeperPolicy({
       slice: "worker-script",
       methodName: "getWorkerVersion",
       semantics: { access: "read", dataExposure: "content" },
+      responseProjection: {
+        omitFields: [
+          "result.assets.jwt",
+          ...omitBindingSecrets("result.bindings[]"),
+          "result.env",
+        ],
+      },
     },
 
     "POST /accounts/{account_id}/workers/workers/{worker_id}/versions": {
