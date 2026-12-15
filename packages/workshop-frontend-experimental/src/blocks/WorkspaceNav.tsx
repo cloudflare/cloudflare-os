@@ -243,27 +243,23 @@ const WorkspaceNavList = ({
     return () => observer.disconnect()
   }, [rail])
   // Making the tiles compact, or not, can change which of the two scrolls, and what starts to
-  // scroll starts at its top: the list is put back where it was, so that a row keeps its place, and
-  // its focus stays in sight.
-  const listAt = useRef<number>(undefined)
+  // scroll starts at its top: the list is put back where it was in what is seen of it, so that the
+  // row at its top is still there, and one that has the focus stays in sight.
   const keepPlace = useRef<number>(undefined)
-  // How far under the nav's top the list's first row is, wherever it is scrolled to.
-  const listTop = () => {
+  // How far the list's first row is under the top of what scrolls, wherever it is scrolled to.
+  const listTop = (scroller: HTMLElement | null) => {
     const row = scrollRef.current?.querySelector('[data-chat-key], [data-workspace-id]')
-    const nav = navRef.current
-    return row && nav ? row.getBoundingClientRect().top - nav.getBoundingClientRect().top : undefined
-  }
-  const onListScroll = () => {
-    listAt.current = listTop()
+    return row && scroller ? row.getBoundingClientRect().top - scroller.getBoundingClientRect().top : undefined
   }
   useLayoutEffect(() => {
     const area = dropRef.current
     const nav = navRef.current
     if (rail || !area || !nav) return
-    // Now, rather than once the area is seen to have another size, which is after it is drawn.
+    // Now, rather than once the area is seen to have another size, which is after it is drawn:
+    // the list is still scrolled as it was, and the tiles' area has yet to start for its new height.
     const tall = pinsAreTall(area, nav)
     if (tall === pinsTall) return
-    keepPlace.current = listAt.current
+    keepPlace.current = listTop(pinsTall ? nav : scrollRef.current)
     setPinsTall(tall)
     // Only as the tiles are made compact or not: what else makes them tall leaves the list at its top.
   }, [compactPins])
@@ -271,18 +267,27 @@ const WorkspaceNavList = ({
     const to = keepPlace.current
     keepPlace.current = undefined
     const scroller = pinsTall ? navRef.current : scrollRef.current
-    // The tiles' area is on its way to its new height (`PinnedWorkspaces`), and takes the list with
-    // it: where the list will be is what counts, and until the area is there, what scrolls may be
-    // too short to be scrolled that far yet.
     const pins = dropRef.current?.parentElement
     const growing = pins?.parentElement
     if (to === undefined || !scroller || !pins || !growing) return
     const settle = () => {
-      const at = listTop()
+      const at = listTop(scroller)
       if (at === undefined) return true
-      scroller.scrollTop += at - to - (growing.offsetHeight - pins.offsetHeight)
-      listAt.current = listTop()
-      return growing.offsetHeight === pins.offsetHeight
+      // Scrolling with the list, the tiles' area is on its way to its new height (`PinnedWorkspaces`)
+      // and takes the list with it: where the list will be is what counts, and until the area is
+      // there, what scrolls may be too short to be scrolled that far yet.
+      const still = pinsTall ? growing.offsetHeight - pins.offsetHeight : 0
+      scroller.scrollTop += at - to - still
+      if (still !== 0) return false
+      // A row with the focus that is past either end of what is seen now is brought back into it.
+      const active = document.activeElement
+      if (active && scrollRef.current?.contains(active)) {
+        const seen = scroller.getBoundingClientRect()
+        const row = active.getBoundingClientRect()
+        if (row.top < seen.top) scroller.scrollTop -= seen.top - row.top
+        else if (row.bottom > seen.bottom) scroller.scrollTop += row.bottom - seen.bottom
+      }
+      return true
     }
     if (settle()) return
     const observer = new ResizeObserver(() => {
@@ -384,7 +389,6 @@ const WorkspaceNavList = ({
       }}
       onContextMenuCapture={press}
       onTouchStartCapture={press}
-      onScroll={onListScroll}
       {...pinTrigger}
       className={cn(
         'flex min-h-0 min-w-0 flex-1 flex-col',
@@ -413,7 +417,6 @@ const WorkspaceNavList = ({
       {/* Scrolled with no scrollbar, expanded or on the rail, with room around it for the rows' focus rings, which scrolling would clip. */}
       <div
         ref={scrollRef}
-        onScroll={onListScroll}
         className={cn(
           '-mx-1 -my-1 flex flex-col gap-0 p-1',
           pinsTall ? 'flex-none' : 'min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none [scrollbar-width:none]',
