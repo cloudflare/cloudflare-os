@@ -10,9 +10,11 @@ import type { UserAiModelRecord } from "./storage-schema/user-storage.js";
 // The model used for quick tasks like title generation in AI Gateway mode while the user has
 // chosen none, and always on a deployment that applies Cloudflare usage limits.
 //
-// This 70B model is quite fast and cheap and produces pretty good titles. The cost is insignificant
-// compared to the actual coding model so there's not much reason to use a smaller model.
-const QUICK_MODEL_ID = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+// Gemma 4 26B A4B stays in the 300 req/min Workers AI tier (available on both Workers Free and
+// Paid accounts, unlike paid-only models capped at 20-50 req/min), offers a 256K context window
+// (vs. Llama 3.3's 24K), and costs $0.10/$0.30 per 1M tokens. Thinking is turned off on quick
+// calls via chat_template_kwargs in ai-models.ts.
+const QUICK_MODEL_ID = "@cf/google/gemma-4-26b-a4b-it";
 
 /**
  * Providers AI Gateway serves: the ones gatewayNativeModel() in ai-models.ts has a route for.
