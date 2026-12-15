@@ -269,6 +269,27 @@ describe("observations", () => {
     check.mockResolvedValueOnce({ generation: "first", allowed: [true] });
     await expect(checkObserverBatches(ids, check)).rejects.toThrow("Incomplete");
   });
+  it.each(["within", "between"])(
+    "restarts every observer probe when OAuth narrows %s batches",
+    async (when) => {
+      const ids = Array.from({ length: 65 }, (_, i) => String(i));
+      let calls = 0;
+      const check = vi.fn(async (batch: string[]) => {
+        calls++;
+        if (calls === 2 && when === "within") return null;
+        return {
+          generation: "same-server",
+          scope: calls === 1 ? "media:read content:read" : "media:read",
+          allowed: batch.map((id) => calls === 1 || id !== "1"),
+        };
+      });
+      expect(await checkObserverBatches(ids, check)).toEqual(ids.map((id) => id !== "1"));
+      expect(check.mock.calls.map(([batch]) => batch[0])).toEqual(["0", "32", "0", "32", "64"]);
+      const unstable = vi.fn(async () => null);
+      expect(await checkObserverBatches(ids, unstable)).toEqual(ids.map(() => false));
+      expect(unstable).toHaveBeenCalledTimes(2);
+    },
+  );
   it("discards observer checks split across two connections to the same site", async () => {
     const { api, get, epoch } = setup();
     const ids = requirements(origin, [["catalog"], ["library"]]);
@@ -3063,6 +3084,47 @@ describe("domain behavior and observer coverage", () => {
       undefined,
     );
   });
+  it("previews the matching working title and slug only in a republishing branch", async () => {
+    const { session, get, queue, actions } = setup();
+    const live = { ...story, status: "published" };
+    const working = { ...live, slug: "new", data: { title: "New title" } };
+    let revision = "1";
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/trash")) return { items: [] };
+      if (path === "content/posts") return { items: [live, { ...live, id: "other" }] };
+      if (path === "content/posts/en1") return { item: working, _rev: revision };
+      if (path === "schema/collections/posts") return { item: model };
+      throw new Error("Unexpected read " + path);
+    });
+    const ref = { kind: "Collection", id: "posts" } as const;
+    const posts = await session(ref, "editing");
+    const other = await session(ref, "reading");
+    await posts.child("Entry", story.id).write("publish", { revision });
+    const list = { options: { status: "published" } };
+    expect(await posts.read("listEntries", list)).toMatchObject([
+      { id: story.id, title: "New title", slug: "new" },
+      { id: "other", title: "News" },
+    ]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)?.[0].subresources).toEqual(
+      requirements(origin, [
+        ["list", "posts"],
+        ["draft", "posts", story.id],
+        ["published", "posts", "other"],
+      ]),
+    );
+    expect(await other.read("listEntries", list)).toMatchObject([
+      { title: "News", slug: "city" },
+      { title: "News" },
+    ]);
+    revision = "2";
+    await expect(posts.read("listEntries", list)).rejects.toThrow("draft changed");
+    expect(queue.authorizeObservation).toHaveBeenCalledTimes(2);
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    expect(await posts.read("listEntries", list)).toMatchObject([
+      { title: "News" },
+      { title: "News" },
+    ]);
+  });
   it("hides the saved draft title only in the listing with a pending discard", async () => {
     const { session, get, queue, actions } = setup();
     const renamed = { ...story, data: { title: "Title from draft revision" } };
@@ -3556,6 +3618,7 @@ describe("domain behavior and observer coverage", () => {
     const { session, queue, actions, send } = setup();
     const taxonomy = (await session({ kind: "Taxonomies" })).child("Taxonomy", "topics");
     await taxonomy.write("update", { patch: { locale: "fr", label: "Sujets" } });
+    expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(true);
     await actions.apply(queue.submitAction.mock.calls[0][0]);
     expect(send).toHaveBeenCalledWith(
       "PUT",
@@ -3595,6 +3658,12 @@ describe("domain behavior and observer coverage", () => {
     const local = { label: "News", labelSingular: "Story" };
     const { locale } = await family.read<Data>("read");
     await family.write("update", { patch: { locale, ...local, ...shared } });
+    const description = queue.submitAction.mock.calls[0][1];
+    expect(description.autoApprovable).toBe(false);
+    expect(JSON.stringify(description)).toContain("every locale");
+    expect(
+      verdict({ kind: "Taxonomy" }, "update", { patch: { locale, collections: [] } }, false),
+    ).toBe(false);
     const all = [
       { ...de, ...shared },
       { ...en, ...local, ...shared },

@@ -482,13 +482,37 @@ export async function lookup(
         : resume && !resume.main
           ? { items: [] }
           : await sizedPage(api, path, params, query.limit);
+      // EmDash lists live columns even with a newer working copy. Only
+      // substitute the draft that matches the publication under review.
+      const publishing = new Map<string, ReturnType<typeof summary>>();
+      if (method === "listEntries" && pending.length) {
+        for (const row of rows(main.items)) {
+          if (row.status !== "published") continue;
+          const change = pending.findLast(
+            (x) =>
+              x.ref.kind === "Entry" &&
+              x.ref.collection === r.id &&
+              x.ref.id === row.id &&
+              x.method === "publish",
+          );
+          if (!change) continue;
+          const working = await entry(api, change.ref);
+          if (!working.revision || working.revision !== change.args.revision)
+            throw new Error(
+              "The draft changed after publication was requested. Read the entry again.",
+            );
+          publishing.set(str(row.id), summary(working.item));
+        }
+      }
       const project = (x: Data) => {
         if (!draft && x.status !== "published") throw new Error("Draft access is required.");
+        const working = publishing.get(str(x.id));
         const publicSummary = publishedOnly && x.status === "published";
         // EmDash uses the collection's draft permission for the whole Trash
         // list. A restore must not invalidate this historical observation.
-        if (!trash) add(draft && !publicSummary ? "draft" : "published", collectionSlug(), x.id);
-        return summary(x);
+        if (!trash)
+          add(working || (draft && !publicSummary) ? "draft" : "published", collectionSlug(), x.id);
+        return working ?? summary(x);
       };
       const candidates = resume
         ? resume.remaining.filter((candidate) => transitions?.includes(candidate))

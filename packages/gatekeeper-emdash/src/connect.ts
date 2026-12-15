@@ -99,7 +99,11 @@ export class EmDashAccount extends McpAccountBase<Env> {
   async checkObserverBatch(ids: string[]) {
     const { endpoint: siteEndpoint, serverId } = this.requireServer();
     const api = new EmDashApi(new URL(siteEndpoint).origin, this);
-    return { generation: serverId, allowed: await canRead(api, ids, serverId) };
+    // A refresh can narrow consent without changing the server ID.
+    const scope = this.grantedOAuthScope();
+    const allowed = await canRead(api, ids, serverId);
+    if (scope !== this.grantedOAuthScope()) return null;
+    return { generation: serverId, scope, allowed };
   }
   #writeDenial(permission: WritePermission) {
     const granted = this.grantedOAuthScope()?.split(" ");

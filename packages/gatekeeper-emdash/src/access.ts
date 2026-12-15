@@ -342,21 +342,32 @@ async function probe(
  * Allow for 100 pages per menu collection and a shared section scan. */
 export async function checkObserverBatches(
   ids: readonly string[],
-  check: (batch: string[]) => Promise<{ generation: string; allowed: boolean[] }>,
+  check: (
+    batch: string[],
+  ) => Promise<{ generation: string; scope?: string; allowed: boolean[] } | null>,
 ) {
   const batchSize = 32;
-  const results: boolean[] = [];
+  // Discard every earlier result on a scope change. Retry once under the
+  // refreshed grant, then deny if the account still cannot give a stable view.
   let generation: string | undefined;
-  for (let i = 0; i < ids.length; i += batchSize) {
-    const batch = ids.slice(i, i + batchSize);
-    const answer = await check(batch);
-    if (answer.allowed.length !== batch.length)
-      throw new Error("Incomplete EmDash observer check.");
-    generation ??= answer.generation;
-    if (!generation || answer.generation !== generation) return ids.map(() => false);
-    results.push(...answer.allowed);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const results: boolean[] = [];
+    let scope: string | undefined;
+    for (let i = 0; i < ids.length; i += batchSize) {
+      const batch = ids.slice(i, i + batchSize);
+      const answer = await check(batch);
+      if (!answer) break;
+      if (answer.allowed.length !== batch.length)
+        throw new Error("Incomplete EmDash observer check.");
+      generation ??= answer.generation;
+      if (!generation || answer.generation !== generation) return ids.map(() => false);
+      if (i === 0) scope = answer.scope;
+      else if (scope !== answer.scope) break;
+      results.push(...answer.allowed);
+    }
+    if (results.length === ids.length) return results;
   }
-  return results;
+  return ids.map(() => false);
 }
 
 export async function canRead(api: Source, ids: string[], generation?: string) {

@@ -159,6 +159,10 @@ export function verdict(ref: Ref, method: string, args: Data, requiresReview: bo
   if (ref.kind === "Section" && method === "update" && Object.hasOwn(obj(args.patch), "content"))
     return false;
   if (method === "createTranslation" && replacesSharedLists(args)) return false;
+  // Rule 1. EmDash hides links to deleted collections on read but still
+  // stores them, so even an apparent addition can remove a saved link.
+  if (ref.kind === "Taxonomy" && method === "update" && obj(args.patch).collections !== undefined)
+    return false;
   // Rules 1 and 5 cover changing or removing custom fields shared across public bylines.
   if (ref.kind === "Byline" && method === "update" && obj(args.patch).customFields !== undefined)
     return false;
@@ -263,6 +267,13 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (x.method === "deleteCollection")
     summary =
       "Permanently delete this collection, all its relations and the reference fields bound to them, including fields in other collections.";
+  if (
+    x.ref.kind === "Taxonomy" &&
+    x.method === "update" &&
+    obj(x.args.patch).collections !== undefined
+  )
+    summary =
+      "Replace the collections linked to this taxonomy in every locale. This can change public term counts and remove links to deleted collections that EmDash hides from the list.";
   if (x.ref.kind === "Taxonomy" && x.method === "deleteTerm")
     summary =
       "Delete this term. If this is the last locale variant, EmDash removes every assignment to the term across the site, including on published entries.";
