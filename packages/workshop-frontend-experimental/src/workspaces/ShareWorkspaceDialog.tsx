@@ -9,7 +9,7 @@ import { resolveSiteName } from '@gadgets/workshop-shared/api'
 import { AccessMenu, Avatar, Banner, Button, Dialog, ListGroup, MemberListItem, ShareNote } from '@gadgets/ui'
 import { CopyLinkButton } from '@/blocks/CopyLinkButton'
 import { InviteField } from '@/blocks/InviteField'
-import { ProtectedResourceList, type ProtectedResourceEntry, type ProtectedResourceSection } from '@/blocks/ProtectedResourceList'
+import { ProtectedResourceList, type ProtectedResourceEntry } from '@/blocks/ProtectedResourceList'
 import { RemovalDialog } from '@/blocks/RemovalDialog'
 import { SnapshotPreview } from '@/blocks/SnapshotPreview'
 import { formatAsideRef } from '@/aside/asideItems'
@@ -562,26 +562,6 @@ const markPrivateEntries = (entries: readonly ProtectedResourceEntry[]): Protect
 const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; resources: ProtectedResource[]; onBack: () => void }) => {
   const privateResources = resources.filter((resource) => resource.ownerOnly)
   const other = resources.filter((resource) => !resource.ownerOnly)
-  const sections: ProtectedResourceSection[] = []
-  if (privateResources.length > 0) {
-    sections.push({
-      key: 'private',
-      title: 'Private',
-      count: privateResources.length,
-      description: privateResources.length === 1
-        ? 'No one else can open this while it’s connected.'
-        : 'No one else can open this while these are connected.',
-      entries: markPrivateEntries(resourceTree(privateResources)),
-    })
-  }
-  if (other.length > 0) {
-    sections.push({
-      key: 'other',
-      title: 'Other protected resources',
-      count: other.length,
-      entries: resourceTree(other),
-    })
-  }
   return (
     <>
       <header className="flex items-center gap-2 p-6 pb-2">
@@ -594,9 +574,28 @@ const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; re
         <p className="text-base text-pretty text-kumo-subtle">
           People you add must verify access to these resources before they can use this {gadget ? 'gadget' : 'workspace'}.
         </p>
-        {privateResources.length > 0
-          ? <ProtectedResourceList sections={sections} />
-          : <ProtectedResourceList entries={resourceTree(other)} />}
+        {privateResources.length > 0 ? (
+          <div className="flex flex-col gap-5">
+            <ProtectedResourceList
+              heading={{
+                title: 'Private',
+                count: privateResources.length,
+                description: privateResources.length === 1
+                  ? 'No one else can open this while it’s connected.'
+                  : 'No one else can open this while these are connected.',
+              }}
+              entries={markPrivateEntries(resourceTree(privateResources))}
+            />
+            {other.length > 0 && (
+              <ProtectedResourceList
+                heading={{ title: 'Other protected resources', count: other.length }}
+                entries={resourceTree(other)}
+              />
+            )}
+          </div>
+        ) : (
+          <ProtectedResourceList entries={resourceTree(other)} />
+        )}
       </div>
     </>
   )

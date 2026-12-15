@@ -25,19 +25,11 @@ export type ProtectedResourceEntry =
   | { kind: 'resource'; resource: ProtectedResourceItem }
   | { kind: 'reason'; key: string; title: string; detail: string; entries: ProtectedResourceEntry[] }
 
-/** A titled subsection of protected resources (for example, Private above everything else). */
-export type ProtectedResourceSection = {
-  key: string
-  title: string
-  /** Resource count shown quietly beside the title. */
-  count?: number
-  description?: string
+export type ProtectedResourceListProps = {
   entries: ProtectedResourceEntry[]
+  /** Optional heading above the group, with its count and subtitle. */
+  heading?: { title: string; count?: number; description?: string }
 }
-
-export type ProtectedResourceListProps =
-  | { entries: ProtectedResourceEntry[]; sections?: never }
-  | { sections: ProtectedResourceSection[]; entries?: never }
 
 const Resource = ({ title, url, service, detail, badge }: Omit<ProtectedResourceItem, 'key'>) => {
   const href = webUrl(url)
@@ -94,37 +86,29 @@ const Entries = ({ entries, under }: { entries: ProtectedResourceEntry[]; under?
 
 /**
  * What someone a workspace or gadget is shared with must be able to see with their own account:
- * each by its name, under its service's logo, linked where it has an address. Supports either a
- * single list (`entries`) or ordered subsections (`sections`).
+ * each by its name, under its service's logo, linked where it has an address.
  */
-export const ProtectedResourceList = (props: ProtectedResourceListProps) => {
-  if ('sections' in props && props.sections) {
-    return (
-      <div className="flex flex-col gap-5">
-        {props.sections.map((section) => (
-          <div key={section.key} className="flex flex-col gap-1.5">
-            <div className="flex min-w-0 flex-col px-3 leading-snug">
-              <h3 className="flex items-center gap-1.5 text-sm font-medium text-kumo-default">
-                <span>{section.title}</span>
-                {section.count !== undefined && (
-                  <span className="font-normal text-kumo-subtle">({section.count})</span>
-                )}
-              </h3>
-              {section.description && (
-                <p className="text-xs text-pretty text-kumo-subtle">{section.description}</p>
-              )}
-            </div>
-            <ListGroup label={section.title}>
-              <Entries entries={section.entries} />
-            </ListGroup>
-          </div>
-        ))}
-      </div>
-    )
-  }
-  return (
-    <ListGroup label="Protected resources">
-      <Entries entries={props.entries} />
+export const ProtectedResourceList = ({ entries, heading }: ProtectedResourceListProps) => {
+  const list = (
+    <ListGroup label={heading?.title ?? 'Protected resources'}>
+      <Entries entries={entries} />
     </ListGroup>
+  )
+  if (!heading) return list
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex min-w-0 flex-col px-3 leading-snug">
+        <h3 className="flex items-center gap-1.5 text-sm font-medium text-kumo-default">
+          <span>{heading.title}</span>
+          {heading.count !== undefined && (
+            <span className="font-normal text-kumo-subtle">({heading.count})</span>
+          )}
+        </h3>
+        {heading.description && (
+          <p className="text-xs text-pretty text-kumo-subtle">{heading.description}</p>
+        )}
+      </div>
+      {list}
+    </div>
   )
 }

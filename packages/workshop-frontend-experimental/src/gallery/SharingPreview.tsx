@@ -16,7 +16,7 @@ import { Building06Icon, UserGroupIcon } from '@/components/icons'
 import { AccessMenu, Banner, Button, ListGroup, MemberListItem, ShareNote } from '@gadgets/ui'
 import { ConfirmAccessForm, type ConfirmAccessIssue, type ConfirmAccessRow } from '@/blocks/ConfirmAccessForm'
 import { InviteField } from '@/blocks/InviteField'
-import { ProtectedResourceList, type ProtectedResourceEntry, type ProtectedResourceSection } from '@/blocks/ProtectedResourceList'
+import { ProtectedResourceList, type ProtectedResourceEntry } from '@/blocks/ProtectedResourceList'
 import { RemovalDialog, type RemovalDialogProps } from '@/blocks/RemovalDialog'
 import { ApiContext, type ApiSession } from '@/rpc/ApiContext'
 import type { SharingOverseer } from '@/workspaces/SharingSession'
@@ -430,32 +430,16 @@ const RESOURCE_LISTS: { label: string; entries: ProtectedResourceEntry[] }[] = [
   },
 ]
 
-const GROUPED_SECTIONS: ProtectedResourceSection[] = [
-  {
-    key: 'private',
-    title: 'Private',
-    count: 1,
-    description: 'No one else can open this while it’s connected.',
-    entries: [
-      {
-        kind: 'resource',
-        resource: {
-          key: 'gmail',
-          title: 'Gmail — ada@example.com',
-          service: GOOGLE,
-          detail: 'Private to your account',
-          badge: 'Private',
-        },
-      },
-    ],
+const PRIVATE_GMAIL: ProtectedResourceEntry = {
+  kind: 'resource',
+  resource: {
+    key: 'gmail',
+    title: 'Gmail — ada@example.com',
+    service: GOOGLE,
+    detail: 'Private to your account',
+    badge: 'Private',
   },
-  {
-    key: 'other',
-    title: 'Other protected resources',
-    count: 3,
-    entries: [BUDGET, REPOS, ADMIN],
-  },
-]
+}
 
 /** Sharing a workspace: the dialog over fake workspaces, and each of the blocks it is made of. */
 export const SharingPreview = () => (
@@ -466,7 +450,16 @@ export const SharingPreview = () => (
     <Section title="ProtectedResourceList (what whoever it is shared with must see for themselves, each under its service’s logo, linked where it has an address; Private resources sorted into their own subsection above everything else)">
       <figure className="flex w-full max-w-md flex-col gap-2 self-start">
         <figcaption className="text-sm text-kumo-subtle">With a private connection (Private · Other protected resources)</figcaption>
-        <ProtectedResourceList sections={GROUPED_SECTIONS} />
+        <div className="flex flex-col gap-5">
+          <ProtectedResourceList
+            heading={{ title: 'Private', count: 1, description: 'No one else can open this while it’s connected.' }}
+            entries={[PRIVATE_GMAIL]}
+          />
+          <ProtectedResourceList
+            heading={{ title: 'Other protected resources', count: 3 }}
+            entries={[BUDGET, REPOS, ADMIN]}
+          />
+        </div>
       </figure>
       {RESOURCE_LISTS.map(({ label, entries }) => (
         <figure key={label} className="flex w-full max-w-md flex-col gap-2 self-start">
