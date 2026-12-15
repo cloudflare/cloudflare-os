@@ -33,22 +33,7 @@ export const WORKERS_METADATA_READ_SCOPE =
 export const OBSERVABILITY_SCOPES: readonly string[] = [
   ...new Set([OBSERVABILITY_SCOPE, WORKERS_METADATA_READ_SCOPE]),
 ];
-/** Read-only source/content scope covering every Workers GET endpoint in the read-only slice. */
-export const WORKERS_CONTENT_READ_SCOPE = "workers-scripts.content_read";
-export const WORKER_SCRIPT_SCOPES: readonly string[] = [
-  WORKERS_METADATA_READ_SCOPE,
-  WORKERS_CONTENT_READ_SCOPE,
-];
-const READ_ONLY_CF_SLICES = {
-  ...CF_SLICES,
-  "worker-script": {
-    ...CF_SLICES["worker-script"],
-    lifecycle: {
-      ...WORKER_SCRIPT_LIFECYCLE,
-      baselineOAuthScopes: WORKER_SCRIPT_SCOPES,
-    },
-  },
-};
+export const WORKER_SCRIPT_SCOPES = WORKER_SCRIPT_LIFECYCLE.baselineOAuthScopes;
 export const WORKER_ADMIN_SCOPE =
   WORKER_SCRIPT_LIFECYCLE.incrementalGrant?.scopes.find((s) => !WORKER_SCRIPT_SCOPES.includes(s)) ??
   "workers-scripts.admin";
@@ -108,9 +93,12 @@ export const WORKER_SCRIPT_RESOURCE: SupportedResource = {
   urlPattern: `${DASHBOARD_ORIGIN}/:accountId/workers/services/view/:scriptName`,
   title: "Cloudflare Worker Script",
   description:
-    "Inspect settings, versions, deployments, and source modules for a single Worker script.",
+    "Upload versions, deploy traffic splits, inspect settings/deployments, and manage secrets for a single Worker script.",
   grantable: true,
-  creatable: false,
+  creatable: true,
+  creationConfigurator: true,
+  creationConfigurationDescription:
+    "a Cloudflare Dashboard account URL (e.g. https://dash.cloudflare.com/<accountId>/workers-and-pages)",
 };
 
 export const OBSERVABILITY_RESOURCES: SupportedResource[] = [
@@ -421,7 +409,7 @@ export function oauthScopesForResources(resourceUrlPatterns?: string[]): string[
   }
   const effectivePatterns =
     resourceUrlPatterns ?? ALL_CLOUDFLARE_RESOURCES.map((resource) => resource.urlPattern);
-  const scopes = computeOAuthScopesForResourcePatterns(READ_ONLY_CF_SLICES, effectivePatterns, {
+  const scopes = computeOAuthScopesForResourcePatterns(CF_SLICES, effectivePatterns, {
     includePrivateGrants: true,
   });
   // Fresh consent for either observability granularity requests both scopes so
@@ -474,31 +462,24 @@ export function grantedObservabilityResourcePatterns(scopes: string[]): string[]
 
 /** All Cloudflare resource URL patterns granted by the given OAuth scopes. */
 export function grantedCloudflareResourcePatterns(scopes: string[]): string[] {
-  const patterns = new Set(
-    computeGrantedResourcePatterns(
-      {
-        "account-observability": CF_SLICES["account-observability"],
-        "worker-observability": CF_SLICES["worker-observability"],
-        "worker-script": {
-          ...READ_ONLY_CF_SLICES["worker-script"],
-          lifecycle: { ...READ_ONLY_CF_SLICES["worker-script"].lifecycle, incrementalGrant: undefined },
-        },
+  return computeGrantedResourcePatterns(
+    {
+      "account-observability": CF_SLICES["account-observability"],
+      "worker-observability": CF_SLICES["worker-observability"],
+      "worker-script": {
+        ...CF_SLICES["worker-script"],
+        lifecycle: { ...WORKER_SCRIPT_LIFECYCLE, incrementalGrant: undefined },
       },
-      scopes,
-    ),
+    },
+    scopes,
   );
-  if (WORKER_SCRIPT_LIFECYCLE.baselineOAuthScopes.every((s) => scopes.includes(s))) {
-    patterns.add(WORKER_SCRIPT_RESOURCE.urlPattern);
-  }
-  return [...patterns];
 }
 
 /**
  * Public resource URL patterns plus any private incremental grants (`WORKER_ADMIN_GRANT`)
- * held by the given OAuth scopes.
+ * held by the given OAuth scopes. Used internally by `ensureResources` and `reconnect` so private
+ * elevation grants are neither re-prompted nor dropped on subsequent expansions.
  */
 export function grantedCloudflarePatternsWithPrivateGrants(scopes: string[]): string[] {
-  const patterns = new Set(grantedCloudflareResourcePatterns(scopes));
-  for (const p of computeGrantedResourcePatterns(READ_ONLY_CF_SLICES, scopes)) patterns.add(p);
-  return [...patterns];
+  return computeGrantedResourcePatterns(CF_SLICES, scopes);
 }

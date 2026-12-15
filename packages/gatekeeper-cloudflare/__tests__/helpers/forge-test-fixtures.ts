@@ -1,8 +1,11 @@
-import type { RawOpenApiDocument } from "../../scripts/forge-compiler.js";
+import { compileWithForge, type RawOpenApiDocument } from "../../scripts/forge-compiler.js";
 import type { GatekeeperOverlayDocument } from "../../src/metadata/overlay-policy.js";
 
 export type TestOverlaySlice = GatekeeperOverlayDocument["slices"][string];
 export type TestOverlayOperation = GatekeeperOverlayDocument["operations"][string];
+export type TestFullReplaceSpec = NonNullable<
+  NonNullable<TestOverlayOperation["stateMapping"]>["fullReplace"]
+>;
 
 export const TEST_FORGE_COMPILE_OPTIONS = { forgePackageVersion: "0.4.0-test" } as const;
 
@@ -203,4 +206,124 @@ export function makeSettingsReadWriteSpec(
     ...(options.components ? { components: options.components } : {}),
     paths,
   };
+}
+
+export interface SettingsReadWriteOverlayOptions {
+  readonly overlay: string;
+  readonly sliceId?: string;
+  readonly readPath?: string;
+  readonly writePath?: string;
+  readonly writeMethod?: "PUT" | "POST" | "PATCH";
+  readonly managedFields?: readonly string[];
+  readonly fullReplace?: Partial<TestFullReplaceSpec>;
+  readonly sliceOverrides?: Partial<TestOverlaySlice>;
+  readonly readOpOverrides?: Partial<TestOverlayOperation>;
+  readonly writeOpOverrides?: Partial<TestOverlayOperation>;
+}
+
+export function makeSettingsReadWriteOverlay(
+  options: SettingsReadWriteOverlayOptions,
+): GatekeeperOverlayDocument {
+  const sliceId = options.sliceId ?? "items";
+  const readPath = options.readPath ?? DEFAULT_ITEM_SETTINGS_PATH;
+  const writePath = options.writePath ?? readPath;
+  const writeMethod = options.writeMethod ?? "PUT";
+  const readOpKey = `GET ${readPath}`;
+  const writeOpKey = `${writeMethod} ${writePath}`;
+  return {
+    overlay: options.overlay,
+    slices: {
+      [sliceId]: makeTestSlice(sliceId, options.sliceOverrides),
+    },
+    operations: {
+      [readOpKey]: makeTestReadOp({ slice: sliceId, ...options.readOpOverrides }),
+      [writeOpKey]: makeTestWriteOp({
+        slice: sliceId,
+        stateMapping: {
+          fetch: [readOpKey],
+          patch: options.writeOpOverrides?.methodName ?? "putItemSettings",
+          fullReplace: {
+            readOperation: readOpKey,
+            managedFields: [...(options.managedFields ?? [])],
+            ...options.fullReplace,
+          },
+        },
+        ...options.writeOpOverrides,
+      }),
+    },
+  };
+}
+
+export interface CompileUploadProjectionOptions {
+  readonly readResultSchema: Record<string, unknown>;
+  readonly writeSchema: Record<string, unknown>;
+  readonly openapi?: string;
+  readonly title?: string;
+  readonly components?: Record<string, unknown>;
+  readonly overlay?: string;
+  readonly writeMethod?: "put" | "post" | "patch";
+  readonly writePath?: string;
+  readonly managedFields?: readonly string[];
+  readonly fullReplace?: Partial<TestFullReplaceSpec>;
+  readonly readOpOverrides?: Partial<TestOverlayOperation>;
+  readonly writeOpOverrides?: Partial<TestOverlayOperation>;
+  readonly sliceOverrides?: Partial<TestOverlaySlice>;
+}
+
+export function compileUploadProjection(options: CompileUploadProjectionOptions) {
+  const writeMethod = options.writeMethod ?? "post";
+  const writePath = options.writePath ?? DEFAULT_ITEM_UPLOAD_PATH;
+  const spec = makeSettingsReadWriteSpec({
+    openapi: options.openapi ?? "3.1.0",
+    title: options.title ?? "Upload Projection Test",
+    writePath,
+    writeMethod,
+    writeOperationId: "uploadItem",
+    readResultSchema: options.readResultSchema,
+    writeSchema: options.writeSchema,
+    ...(options.components ? { components: options.components } : {}),
+  });
+  const overlay = makeSettingsReadWriteOverlay({
+    overlay: options.overlay ?? "upload-projection-test",
+    writePath,
+    writeMethod: writeMethod.toUpperCase() as "PUT" | "POST" | "PATCH",
+    ...(options.managedFields ? { managedFields: options.managedFields } : {}),
+    ...(options.fullReplace ? { fullReplace: options.fullReplace } : {}),
+    ...(options.readOpOverrides ? { readOpOverrides: options.readOpOverrides } : {}),
+    ...(options.writeOpOverrides ? { writeOpOverrides: options.writeOpOverrides } : {}),
+    ...(options.sliceOverrides ? { sliceOverrides: options.sliceOverrides } : {}),
+  });
+  return compileWithForge(spec, overlay, TEST_FORGE_COMPILE_OPTIONS);
+}
+
+export interface CompileUploadPropsOptions
+  extends Omit<CompileUploadProjectionOptions, "readResultSchema" | "writeSchema"> {
+  readonly readProps: Record<string, unknown>;
+  readonly writeProps: Record<string, unknown>;
+  readonly readRequired?: readonly string[];
+  readonly writeRequired?: readonly string[];
+  readonly readAdditionalProperties?: boolean;
+  readonly writeAdditionalProperties?: boolean;
+}
+
+export function compileUploadProps(options: CompileUploadPropsOptions) {
+  return compileUploadProjection({
+    ...options,
+    readResultSchema: {
+      type: "object",
+      ...(options.readRequired ? { required: [...options.readRequired] } : {}),
+      ...(options.readAdditionalProperties !== undefined
+        ? { additionalProperties: options.readAdditionalProperties }
+        : {}),
+      properties: options.readProps,
+    },
+    writeSchema: {
+      type: "object",
+      ...(options.writeRequired ? { required: [...options.writeRequired] } : {}),
+      ...(options.writeAdditionalProperties !== undefined
+        ? { additionalProperties: options.writeAdditionalProperties }
+        : {}),
+      properties: options.writeProps,
+    },
+  });
 }

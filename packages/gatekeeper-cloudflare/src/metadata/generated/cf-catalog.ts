@@ -15,13 +15,13 @@ export const FORGE_PROVENANCE: ForgeCatalogProvenance = {
   "openApiVersion": "4.0.0",
   "openApiUrl": "https://raw.githubusercontent.com/cloudflare/api-schemas/53f3f8467d4b2ee87fd90479a478735f4d287459/openapi.json",
   "openApiSha256": "016897ec570c50ceca9368032d581f16aa2284ecf43b0ea1bd6aa598ff3232cc",
-  "overlaySha256": "2074ad61649a6b1a8be83725b1b3bb5d078dd24b3be6c68e296a1f7bd484247f",
+  "overlaySha256": "37ee0e702e67bdaa24dda8aca928fd7682d2877dad3e3eee4c8943713466f629",
   "totalForgeGroups": 1277,
   "totalForgeMethods": 3205,
   "totalHiddenMethods": 1,
   "totalConfirmationMethods": 240,
   "overlaidOperations": 23,
-  "compiledActions": 10,
+  "compiledActions": 16,
   "compiledSlices": 3
 };
 
@@ -147,8 +147,8 @@ export const CF_SLICES: Readonly<Record<string, SliceMetadataSpec>> = {
         ]
       ],
       "apiTokenGroups": [
-        "Workers Scripts Read",
-        "Workers Scripts Write"
+        "Account: Workers Scripts: Read",
+        "Account: Workers Scripts: Write"
       ],
       "supportsResourceScopedGrants": true
     },
@@ -256,8 +256,21 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "access": "write",
     "dataExposure": "none",
     "actionTags": [
-      "worker.script.delete"
+      "worker.script.delete",
+      "worker.script.force_delete"
     ],
+    "quirks": {
+      "dynamicEvaluator": "worker-script-delete"
+    },
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments"
+      ],
+      "patch": "deleteScript",
+      "staleDiffGuard": true
+    },
     "executionOutcome": {
       "claimBeforeApply": true,
       "retryableHttpStatuses": [
@@ -309,6 +322,15 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.secret.delete"
     ],
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/versions"
+      ],
+      "patch": "deleteSecret",
+      "staleDiffGuard": true
+    },
     "executionOutcome": {
       "claimBeforeApply": true,
       "retryableHttpStatuses": [
@@ -356,8 +378,21 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "access": "write",
     "dataExposure": "none",
     "actionTags": [
-      "worker.resource.delete"
+      "worker.resource.delete",
+      "worker.resource.force_delete"
     ],
+    "quirks": {
+      "dynamicEvaluator": "worker-script-delete"
+    },
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments"
+      ],
+      "patch": "deleteScript",
+      "staleDiffGuard": true
+    },
     "executionOutcome": {
       "claimBeforeApply": true,
       "retryableHttpStatuses": [
@@ -1034,8 +1069,21 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "access": "write",
     "dataExposure": "none",
     "actionTags": [
-      "worker.deployment.deploy"
+      "worker.deployment.deploy",
+      "worker.deployment.rollback"
     ],
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments"
+      ],
+      "patch": "deployVersion",
+      "dependsOn": [
+        "versions[].versionId"
+      ],
+      "staleDiffGuard": true
+    },
     "executionOutcome": {
       "claimBeforeApply": true,
       "retryableHttpStatuses": [
@@ -1085,6 +1133,15 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.subdomain.update"
     ],
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/subdomain"
+      ],
+      "patch": "setSubdomain",
+      "staleDiffGuard": true
+    },
     "executionOutcome": {
       "claimBeforeApply": true,
       "retryableHttpStatuses": [
@@ -1139,8 +1196,121 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "access": "write",
     "dataExposure": "content",
     "actionTags": [
-      "worker.version.upload"
+      "worker.version.upload",
+      "worker.version.upload_config"
     ],
+    "quirks": {
+      "dynamicEvaluator": "worker-version-upload"
+    },
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/subdomain",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/versions",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/versions/{version_id}",
+        "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}"
+      ],
+      "patch": "uploadVersion",
+      "provisionalId": {
+        "prefix": "prov:ver:",
+        "resultField": "provisionalVersionId",
+        "responsePath": "result.id"
+      },
+      "staleDiffGuard": true,
+      "fullReplace": {
+        "readOperation": "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "writePropertyPath": "metadata",
+        "managedFields": [
+          "annotations",
+          "bindings",
+          "keep_bindings",
+          "main_module"
+        ],
+        "verifiedSpecOmissions": {
+          "limits": {
+            "reason": "Wrangler createWorkerUploadForm sends limits in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /workers/workers/{worker_id}/versions.",
+            "schemaFromWriteOperation": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+          },
+          "placement": {
+            "reason": "Wrangler createWorkerUploadForm sends placement in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /workers/workers/{worker_id}/versions.",
+            "schemaFromWriteOperation": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+          }
+        },
+        "ignoredReadFields": {
+          "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+          "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+          "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+          "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+        }
+      },
+      "fullReplaceProjection": {
+        "autoCarryFields": [
+          "cache_options",
+          "compatibility_date",
+          "compatibility_flags",
+          "limits",
+          "placement",
+          "usage_model"
+        ],
+        "managedFields": [
+          "annotations",
+          "bindings",
+          "keep_bindings",
+          "main_module"
+        ],
+        "ignoredReadFields": [
+          "exports_reconciliation",
+          "logpush",
+          "observability",
+          "tags",
+          "tail_consumers"
+        ],
+        "unreadableWriteFields": [
+          "exports",
+          "migrations",
+          "package_dependencies"
+        ],
+        "fieldRules": {
+          "cache_options": {
+            "omitEmptyObject": true,
+            "allowedSubkeys": [
+              "cross_version_cache",
+              "enabled"
+            ],
+            "requiredSubkeys": [
+              "enabled"
+            ]
+          },
+          "compatibility_flags": {
+            "isSetArray": true
+          },
+          "limits": {
+            "omitEmptyObject": true
+          },
+          "placement": {
+            "omitEmptyObject": true,
+            "allowedSubkeys": [
+              "host",
+              "hostname",
+              "mode",
+              "region",
+              "target"
+            ]
+          }
+        },
+        "verifiedSpecOmissions": {
+          "limits": "Wrangler createWorkerUploadForm sends limits in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /workers/workers/{worker_id}/versions.",
+          "placement": "Wrangler createWorkerUploadForm sends placement in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /workers/workers/{worker_id}/versions."
+        },
+        "documentedIgnoredReadFields": {
+          "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+          "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+          "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+          "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+        }
+      }
+    },
     "blobTransport": {
       "direction": "upload",
       "mediaTypes": [
@@ -1209,6 +1379,10 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.script.create"
     ],
+    "stateMapping": {
+      "patch": "createWorker",
+      "staleDiffGuard": false
+    },
     "executionOutcome": {
       "claimBeforeApply": true,
       "retryableHttpStatuses": [
@@ -1268,8 +1442,108 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "access": "write",
     "dataExposure": "content",
     "actionTags": [
-      "worker.resource.version.create"
+      "worker.resource.version.create",
+      "worker.resource.version.create_config",
+      "worker.resource.version.deploy"
     ],
+    "quirks": {
+      "dynamicEvaluator": "worker-version-upload"
+    },
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/workers/{worker_id}",
+        "GET /accounts/{account_id}/workers/workers/{worker_id}/versions",
+        "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings"
+      ],
+      "patch": "uploadVersion",
+      "provisionalId": {
+        "prefix": "prov:ver:",
+        "resultField": "provisionalVersionId",
+        "responsePath": "result.id"
+      },
+      "staleDiffGuard": true,
+      "fullReplace": {
+        "readOperation": "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "managedFields": [
+          "annotations",
+          "bindings",
+          "main_module",
+          "modules"
+        ],
+        "ignoredReadFields": {
+          "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+          "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+          "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+          "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+        }
+      },
+      "fullReplaceProjection": {
+        "autoCarryFields": [
+          "cache_options",
+          "compatibility_date",
+          "compatibility_flags",
+          "limits",
+          "placement",
+          "usage_model"
+        ],
+        "managedFields": [
+          "annotations",
+          "bindings",
+          "main_module",
+          "modules"
+        ],
+        "ignoredReadFields": [
+          "exports_reconciliation",
+          "logpush",
+          "observability",
+          "tags",
+          "tail_consumers"
+        ],
+        "unreadableWriteFields": [
+          "assets",
+          "containers",
+          "env",
+          "exports",
+          "migrations",
+          "package_dependencies"
+        ],
+        "fieldRules": {
+          "cache_options": {
+            "omitEmptyObject": true,
+            "allowedSubkeys": [
+              "cross_version_cache",
+              "enabled"
+            ],
+            "requiredSubkeys": [
+              "enabled"
+            ]
+          },
+          "compatibility_flags": {
+            "isSetArray": true
+          },
+          "limits": {
+            "omitEmptyObject": true
+          },
+          "placement": {
+            "omitEmptyObject": true,
+            "allowedSubkeys": [
+              "host",
+              "hostname",
+              "mode",
+              "region",
+              "target"
+            ]
+          }
+        },
+        "documentedIgnoredReadFields": {
+          "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+          "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+          "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+          "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+        }
+      }
+    },
     "executionOutcome": {
       "claimBeforeApply": true,
       "retryableHttpStatuses": [
@@ -1326,6 +1600,15 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.secret.put"
     ],
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/versions"
+      ],
+      "patch": "putSecret",
+      "staleDiffGuard": true
+    },
     "executionOutcome": {
       "claimBeforeApply": true,
       "retryableHttpStatuses": [
@@ -1376,7 +1659,7 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
     "label": "Deploy Worker version",
     "operationKey": "POST /accounts/{account_id}/workers/scripts/{script_name}/deployments",
     "slice": "worker-script",
-    "delivery": "continue-with-simulation",
+    "delivery": "await-decision",
     "autoApprovable": false,
     "policyHints": {
       "effect": "modify",
@@ -1387,7 +1670,47 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
       "dataExposure": "none"
     },
     "forgeRequiresConfirmation": false,
-    "clampedByForgeConfirmation": false
+    "clampedByForgeConfirmation": false,
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments"
+      ],
+      "patch": "deployVersion",
+      "dependsOn": [
+        "versions[].versionId"
+      ],
+      "staleDiffGuard": true
+    }
+  },
+  "worker.deployment.rollback": {
+    "tag": "worker.deployment.rollback",
+    "label": "Rollback Worker deployment",
+    "operationKey": "POST /accounts/{account_id}/workers/scripts/{script_name}/deployments",
+    "slice": "worker-script",
+    "delivery": "await-decision",
+    "autoApprovable": false,
+    "policyHints": {
+      "effect": "modify",
+      "reversibility": "manual",
+      "blastRadius": "resource",
+      "costImpact": "none",
+      "permissionChange": false,
+      "dataExposure": "none"
+    },
+    "forgeRequiresConfirmation": false,
+    "clampedByForgeConfirmation": false,
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments"
+      ],
+      "patch": "rollbackDeployment",
+      "dependsOn": [],
+      "staleDiffGuard": true
+    }
   },
   "worker.resource.delete": {
     "tag": "worker.resource.delete",
@@ -1406,7 +1729,46 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
     },
     "forgeRequiresConfirmation": true,
     "forgeConfirmationText": "This will permanently delete the Worker and its associated versions and deployments.",
-    "clampedByForgeConfirmation": false
+    "clampedByForgeConfirmation": false,
+    "dynamicEvaluator": "worker-script-delete",
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments"
+      ],
+      "patch": "deleteScript",
+      "staleDiffGuard": true
+    }
+  },
+  "worker.resource.force_delete": {
+    "tag": "worker.resource.force_delete",
+    "label": "Force-delete Worker",
+    "operationKey": "DELETE /accounts/{account_id}/workers/workers/{worker_id}",
+    "slice": "worker-script",
+    "delivery": "await-decision",
+    "autoApprovable": false,
+    "policyHints": {
+      "effect": "destructive",
+      "reversibility": "irreversible",
+      "blastRadius": "account",
+      "costImpact": "none",
+      "permissionChange": false,
+      "dataExposure": "none"
+    },
+    "forgeRequiresConfirmation": true,
+    "forgeConfirmationText": "This will permanently delete the Worker and its associated versions and deployments.",
+    "clampedByForgeConfirmation": false,
+    "dynamicEvaluator": "worker-script-delete",
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments"
+      ],
+      "patch": "deleteScript",
+      "staleDiffGuard": true
+    }
   },
   "worker.resource.version.create": {
     "tag": "worker.resource.version.create",
@@ -1424,7 +1786,331 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
       "dataExposure": "content"
     },
     "forgeRequiresConfirmation": false,
-    "clampedByForgeConfirmation": false
+    "clampedByForgeConfirmation": false,
+    "dynamicEvaluator": "worker-version-upload",
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/workers/{worker_id}",
+        "GET /accounts/{account_id}/workers/workers/{worker_id}/versions",
+        "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings"
+      ],
+      "patch": "uploadVersion",
+      "provisionalId": {
+        "prefix": "prov:ver:",
+        "resultField": "provisionalVersionId",
+        "responsePath": "result.id"
+      },
+      "staleDiffGuard": true,
+      "fullReplace": {
+        "readOperation": "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "managedFields": [
+          "annotations",
+          "bindings",
+          "main_module",
+          "modules"
+        ],
+        "ignoredReadFields": {
+          "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+          "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+          "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+          "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+        }
+      },
+      "fullReplaceProjection": {
+        "autoCarryFields": [
+          "cache_options",
+          "compatibility_date",
+          "compatibility_flags",
+          "limits",
+          "placement",
+          "usage_model"
+        ],
+        "managedFields": [
+          "annotations",
+          "bindings",
+          "main_module",
+          "modules"
+        ],
+        "ignoredReadFields": [
+          "exports_reconciliation",
+          "logpush",
+          "observability",
+          "tags",
+          "tail_consumers"
+        ],
+        "unreadableWriteFields": [
+          "assets",
+          "containers",
+          "env",
+          "exports",
+          "migrations",
+          "package_dependencies"
+        ],
+        "fieldRules": {
+          "cache_options": {
+            "omitEmptyObject": true,
+            "allowedSubkeys": [
+              "cross_version_cache",
+              "enabled"
+            ],
+            "requiredSubkeys": [
+              "enabled"
+            ]
+          },
+          "compatibility_flags": {
+            "isSetArray": true
+          },
+          "limits": {
+            "omitEmptyObject": true
+          },
+          "placement": {
+            "omitEmptyObject": true,
+            "allowedSubkeys": [
+              "host",
+              "hostname",
+              "mode",
+              "region",
+              "target"
+            ]
+          }
+        },
+        "documentedIgnoredReadFields": {
+          "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+          "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+          "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+          "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+        }
+      }
+    }
+  },
+  "worker.resource.version.create_config": {
+    "tag": "worker.resource.version.create_config",
+    "label": "Create Worker version (config change)",
+    "operationKey": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+    "slice": "worker-script",
+    "delivery": "continue-with-simulation",
+    "autoApprovable": false,
+    "policyHints": {
+      "effect": "modify",
+      "reversibility": "manual",
+      "blastRadius": "resource",
+      "costImpact": "none",
+      "permissionChange": true,
+      "dataExposure": "content"
+    },
+    "forgeRequiresConfirmation": false,
+    "clampedByForgeConfirmation": false,
+    "dynamicEvaluator": "worker-version-upload",
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/workers/{worker_id}",
+        "GET /accounts/{account_id}/workers/workers/{worker_id}/versions",
+        "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings"
+      ],
+      "patch": "uploadVersion",
+      "provisionalId": {
+        "prefix": "prov:ver:",
+        "resultField": "provisionalVersionId",
+        "responsePath": "result.id"
+      },
+      "staleDiffGuard": true,
+      "fullReplace": {
+        "readOperation": "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "managedFields": [
+          "annotations",
+          "bindings",
+          "main_module",
+          "modules"
+        ],
+        "ignoredReadFields": {
+          "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+          "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+          "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+          "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+        }
+      },
+      "fullReplaceProjection": {
+        "autoCarryFields": [
+          "cache_options",
+          "compatibility_date",
+          "compatibility_flags",
+          "limits",
+          "placement",
+          "usage_model"
+        ],
+        "managedFields": [
+          "annotations",
+          "bindings",
+          "main_module",
+          "modules"
+        ],
+        "ignoredReadFields": [
+          "exports_reconciliation",
+          "logpush",
+          "observability",
+          "tags",
+          "tail_consumers"
+        ],
+        "unreadableWriteFields": [
+          "assets",
+          "containers",
+          "env",
+          "exports",
+          "migrations",
+          "package_dependencies"
+        ],
+        "fieldRules": {
+          "cache_options": {
+            "omitEmptyObject": true,
+            "allowedSubkeys": [
+              "cross_version_cache",
+              "enabled"
+            ],
+            "requiredSubkeys": [
+              "enabled"
+            ]
+          },
+          "compatibility_flags": {
+            "isSetArray": true
+          },
+          "limits": {
+            "omitEmptyObject": true
+          },
+          "placement": {
+            "omitEmptyObject": true,
+            "allowedSubkeys": [
+              "host",
+              "hostname",
+              "mode",
+              "region",
+              "target"
+            ]
+          }
+        },
+        "documentedIgnoredReadFields": {
+          "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+          "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+          "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+          "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+        }
+      }
+    }
+  },
+  "worker.resource.version.deploy": {
+    "tag": "worker.resource.version.deploy",
+    "label": "Create and deploy Worker version",
+    "operationKey": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+    "slice": "worker-script",
+    "delivery": "await-decision",
+    "autoApprovable": false,
+    "policyHints": {
+      "effect": "modify",
+      "reversibility": "manual",
+      "blastRadius": "resource",
+      "costImpact": "metered",
+      "permissionChange": false,
+      "dataExposure": "public"
+    },
+    "forgeRequiresConfirmation": false,
+    "clampedByForgeConfirmation": false,
+    "dynamicEvaluator": "worker-version-upload",
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/workers/{worker_id}",
+        "GET /accounts/{account_id}/workers/workers/{worker_id}/versions",
+        "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings"
+      ],
+      "patch": "uploadVersion",
+      "provisionalId": {
+        "prefix": "prov:ver:",
+        "resultField": "provisionalVersionId",
+        "responsePath": "result.id"
+      },
+      "staleDiffGuard": true,
+      "fullReplace": {
+        "readOperation": "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "managedFields": [
+          "annotations",
+          "bindings",
+          "main_module",
+          "modules"
+        ],
+        "ignoredReadFields": {
+          "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+          "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+          "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+          "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+        }
+      },
+      "fullReplaceProjection": {
+        "autoCarryFields": [
+          "cache_options",
+          "compatibility_date",
+          "compatibility_flags",
+          "limits",
+          "placement",
+          "usage_model"
+        ],
+        "managedFields": [
+          "annotations",
+          "bindings",
+          "main_module",
+          "modules"
+        ],
+        "ignoredReadFields": [
+          "exports_reconciliation",
+          "logpush",
+          "observability",
+          "tags",
+          "tail_consumers"
+        ],
+        "unreadableWriteFields": [
+          "assets",
+          "containers",
+          "env",
+          "exports",
+          "migrations",
+          "package_dependencies"
+        ],
+        "fieldRules": {
+          "cache_options": {
+            "omitEmptyObject": true,
+            "allowedSubkeys": [
+              "cross_version_cache",
+              "enabled"
+            ],
+            "requiredSubkeys": [
+              "enabled"
+            ]
+          },
+          "compatibility_flags": {
+            "isSetArray": true
+          },
+          "limits": {
+            "omitEmptyObject": true
+          },
+          "placement": {
+            "omitEmptyObject": true,
+            "allowedSubkeys": [
+              "host",
+              "hostname",
+              "mode",
+              "region",
+              "target"
+            ]
+          }
+        },
+        "documentedIgnoredReadFields": {
+          "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+          "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+          "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+          "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+        }
+      }
+    }
   },
   "worker.script.create": {
     "tag": "worker.script.create",
@@ -1442,7 +2128,11 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
       "dataExposure": "none"
     },
     "forgeRequiresConfirmation": false,
-    "clampedByForgeConfirmation": false
+    "clampedByForgeConfirmation": false,
+    "stateMapping": {
+      "patch": "createWorker",
+      "staleDiffGuard": false
+    }
   },
   "worker.script.delete": {
     "tag": "worker.script.delete",
@@ -1461,7 +2151,46 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
     },
     "forgeRequiresConfirmation": true,
     "forgeConfirmationText": "This will permanently delete the Worker script.",
-    "clampedByForgeConfirmation": false
+    "clampedByForgeConfirmation": false,
+    "dynamicEvaluator": "worker-script-delete",
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments"
+      ],
+      "patch": "deleteScript",
+      "staleDiffGuard": true
+    }
+  },
+  "worker.script.force_delete": {
+    "tag": "worker.script.force_delete",
+    "label": "Force-delete Worker script",
+    "operationKey": "DELETE /accounts/{account_id}/workers/scripts/{script_name}",
+    "slice": "worker-script",
+    "delivery": "await-decision",
+    "autoApprovable": false,
+    "policyHints": {
+      "effect": "destructive",
+      "reversibility": "irreversible",
+      "blastRadius": "account",
+      "costImpact": "none",
+      "permissionChange": false,
+      "dataExposure": "none"
+    },
+    "forgeRequiresConfirmation": true,
+    "forgeConfirmationText": "This will permanently delete the Worker script.",
+    "clampedByForgeConfirmation": false,
+    "dynamicEvaluator": "worker-script-delete",
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments"
+      ],
+      "patch": "deleteScript",
+      "staleDiffGuard": true
+    }
   },
   "worker.secret.delete": {
     "tag": "worker.secret.delete",
@@ -1480,7 +2209,16 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
     },
     "forgeRequiresConfirmation": true,
     "forgeConfirmationText": "This will permanently delete the Worker script secret.",
-    "clampedByForgeConfirmation": false
+    "clampedByForgeConfirmation": false,
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/versions"
+      ],
+      "patch": "deleteSecret",
+      "staleDiffGuard": true
+    }
   },
   "worker.secret.put": {
     "tag": "worker.secret.put",
@@ -1498,14 +2236,23 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
       "dataExposure": "none"
     },
     "forgeRequiresConfirmation": false,
-    "clampedByForgeConfirmation": false
+    "clampedByForgeConfirmation": false,
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/versions"
+      ],
+      "patch": "putSecret",
+      "staleDiffGuard": true
+    }
   },
   "worker.subdomain.update": {
     "tag": "worker.subdomain.update",
     "label": "Update Worker subdomain",
     "operationKey": "POST /accounts/{account_id}/workers/scripts/{script_name}/subdomain",
     "slice": "worker-script",
-    "delivery": "continue-with-simulation",
+    "delivery": "await-decision",
     "autoApprovable": false,
     "policyHints": {
       "effect": "modify",
@@ -1516,7 +2263,16 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
       "dataExposure": "public"
     },
     "forgeRequiresConfirmation": false,
-    "clampedByForgeConfirmation": false
+    "clampedByForgeConfirmation": false,
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/subdomain"
+      ],
+      "patch": "setSubdomain",
+      "staleDiffGuard": true
+    }
   },
   "worker.version.upload": {
     "tag": "worker.version.upload",
@@ -1534,6 +2290,244 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
       "dataExposure": "content"
     },
     "forgeRequiresConfirmation": false,
-    "clampedByForgeConfirmation": false
+    "clampedByForgeConfirmation": false,
+    "dynamicEvaluator": "worker-version-upload",
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/subdomain",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/versions",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/versions/{version_id}",
+        "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}"
+      ],
+      "patch": "uploadVersion",
+      "provisionalId": {
+        "prefix": "prov:ver:",
+        "resultField": "provisionalVersionId",
+        "responsePath": "result.id"
+      },
+      "staleDiffGuard": true,
+      "fullReplace": {
+        "readOperation": "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "writePropertyPath": "metadata",
+        "managedFields": [
+          "annotations",
+          "bindings",
+          "keep_bindings",
+          "main_module"
+        ],
+        "verifiedSpecOmissions": {
+          "limits": {
+            "reason": "Wrangler createWorkerUploadForm sends limits in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /workers/workers/{worker_id}/versions.",
+            "schemaFromWriteOperation": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+          },
+          "placement": {
+            "reason": "Wrangler createWorkerUploadForm sends placement in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /workers/workers/{worker_id}/versions.",
+            "schemaFromWriteOperation": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+          }
+        },
+        "ignoredReadFields": {
+          "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+          "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+          "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+          "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+        }
+      },
+      "fullReplaceProjection": {
+        "autoCarryFields": [
+          "cache_options",
+          "compatibility_date",
+          "compatibility_flags",
+          "limits",
+          "placement",
+          "usage_model"
+        ],
+        "managedFields": [
+          "annotations",
+          "bindings",
+          "keep_bindings",
+          "main_module"
+        ],
+        "ignoredReadFields": [
+          "exports_reconciliation",
+          "logpush",
+          "observability",
+          "tags",
+          "tail_consumers"
+        ],
+        "unreadableWriteFields": [
+          "exports",
+          "migrations",
+          "package_dependencies"
+        ],
+        "fieldRules": {
+          "cache_options": {
+            "omitEmptyObject": true,
+            "allowedSubkeys": [
+              "cross_version_cache",
+              "enabled"
+            ],
+            "requiredSubkeys": [
+              "enabled"
+            ]
+          },
+          "compatibility_flags": {
+            "isSetArray": true
+          },
+          "limits": {
+            "omitEmptyObject": true
+          },
+          "placement": {
+            "omitEmptyObject": true,
+            "allowedSubkeys": [
+              "host",
+              "hostname",
+              "mode",
+              "region",
+              "target"
+            ]
+          }
+        },
+        "verifiedSpecOmissions": {
+          "limits": "Wrangler createWorkerUploadForm sends limits in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /workers/workers/{worker_id}/versions.",
+          "placement": "Wrangler createWorkerUploadForm sends placement in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /workers/workers/{worker_id}/versions."
+        },
+        "documentedIgnoredReadFields": {
+          "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+          "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+          "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+          "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+        }
+      }
+    }
+  },
+  "worker.version.upload_config": {
+    "tag": "worker.version.upload_config",
+    "label": "Upload Worker version (config change)",
+    "operationKey": "POST /accounts/{account_id}/workers/scripts/{script_name}/versions",
+    "slice": "worker-script",
+    "delivery": "continue-with-simulation",
+    "autoApprovable": false,
+    "policyHints": {
+      "effect": "modify",
+      "reversibility": "manual",
+      "blastRadius": "resource",
+      "costImpact": "none",
+      "permissionChange": true,
+      "dataExposure": "content"
+    },
+    "forgeRequiresConfirmation": false,
+    "clampedByForgeConfirmation": false,
+    "dynamicEvaluator": "worker-version-upload",
+    "stateMapping": {
+      "fetch": [
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/subdomain",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/versions",
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/versions/{version_id}",
+        "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}"
+      ],
+      "patch": "uploadVersion",
+      "provisionalId": {
+        "prefix": "prov:ver:",
+        "resultField": "provisionalVersionId",
+        "responsePath": "result.id"
+      },
+      "staleDiffGuard": true,
+      "fullReplace": {
+        "readOperation": "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+        "writePropertyPath": "metadata",
+        "managedFields": [
+          "annotations",
+          "bindings",
+          "keep_bindings",
+          "main_module"
+        ],
+        "verifiedSpecOmissions": {
+          "limits": {
+            "reason": "Wrangler createWorkerUploadForm sends limits in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /workers/workers/{worker_id}/versions.",
+            "schemaFromWriteOperation": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+          },
+          "placement": {
+            "reason": "Wrangler createWorkerUploadForm sends placement in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /workers/workers/{worker_id}/versions.",
+            "schemaFromWriteOperation": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+          }
+        },
+        "ignoredReadFields": {
+          "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+          "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+          "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+          "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+        }
+      },
+      "fullReplaceProjection": {
+        "autoCarryFields": [
+          "cache_options",
+          "compatibility_date",
+          "compatibility_flags",
+          "limits",
+          "placement",
+          "usage_model"
+        ],
+        "managedFields": [
+          "annotations",
+          "bindings",
+          "keep_bindings",
+          "main_module"
+        ],
+        "ignoredReadFields": [
+          "exports_reconciliation",
+          "logpush",
+          "observability",
+          "tags",
+          "tail_consumers"
+        ],
+        "unreadableWriteFields": [
+          "exports",
+          "migrations",
+          "package_dependencies"
+        ],
+        "fieldRules": {
+          "cache_options": {
+            "omitEmptyObject": true,
+            "allowedSubkeys": [
+              "cross_version_cache",
+              "enabled"
+            ],
+            "requiredSubkeys": [
+              "enabled"
+            ]
+          },
+          "compatibility_flags": {
+            "isSetArray": true
+          },
+          "limits": {
+            "omitEmptyObject": true
+          },
+          "placement": {
+            "omitEmptyObject": true,
+            "allowedSubkeys": [
+              "host",
+              "hostname",
+              "mode",
+              "region",
+              "target"
+            ]
+          }
+        },
+        "verifiedSpecOmissions": {
+          "limits": "Wrangler createWorkerUploadForm sends limits in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /workers/workers/{worker_id}/versions.",
+          "placement": "Wrangler createWorkerUploadForm sends placement in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /workers/workers/{worker_id}/versions."
+        },
+        "documentedIgnoredReadFields": {
+          "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+          "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+          "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+          "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+        }
+      }
+    }
   }
 };

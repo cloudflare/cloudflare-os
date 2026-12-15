@@ -207,13 +207,17 @@ export const CLOUDFLARE_SLICE_REMEDIATION: Readonly<Record<string, SliceRemediat
   },
   "worker-script": {
     dashboardPath: "/{account_id}/workers-and-pages",
-    requiredPermissions: ["Account: Workers Scripts: Read"],
+    requiredPermissions: [
+      "Account: Workers Scripts: Read",
+      "Account: Workers Scripts: Edit",
+      "Account: Workers Admin (for creating or deleting Workers, or writing Worker secrets)",
+    ],
     enablementSummary:
-      "Workers must be initialized on the account (workers.dev subdomain / Workers plan) and the token must have Workers Scripts Read permissions.",
+      "Workers must be initialized on the account (workers.dev subdomain / Workers plan) and the token must have Workers Scripts permissions (plus Workers Admin when creating or deleting a Worker, or writing Worker secrets).",
     enablementSteps: [
       "Open Workers & Pages in the Cloudflare Dashboard for this account.",
       "Confirm Workers is initialized and within your plan's script limit.",
-      "Reconnect Cloudflare with Workers Scripts Read permissions if needed.",
+      "Reconnect Cloudflare with Workers Scripts Read/Edit permissions if needed.",
     ],
     errorCodes: {
       "10023": {
@@ -222,8 +226,8 @@ export const CLOUDFLARE_SLICE_REMEDIATION: Readonly<Record<string, SliceRemediat
         summary:
           "Cloudflare rejected the Workers request because the credential is not authorized for this action (code 10023).",
         steps: [
-          "Reconnect Cloudflare to grant Workers Scripts Read permission.",
-          "Verify your Cloudflare user role permits reading Workers on this account.",
+          "Reconnect Cloudflare to grant Workers Scripts Read and Write permissions.",
+          "Verify your Cloudflare user role permits managing Workers on this account.",
         ],
         dashboardPath: "/{account_id}/workers-and-pages",
       },

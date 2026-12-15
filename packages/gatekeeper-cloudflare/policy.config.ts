@@ -1,9 +1,15 @@
 /**
- * Declarative Cloudflare Gatekeeper policy config (`policy.config.ts`).
+ * Declarative Cloudflare Gatekeeper security policy (`policy.config.ts`).
  *
  * Mirrors `cloudflare.config.ts` (`defineGadgetsWorker`): pure TypeScript data
  * checked by `tsc`, validated fail-closed against the pinned OpenAPI spec via
  * `@cloudflare/forge`, and compiled into `src/metadata/generated/cf-catalog.ts`.
+ *
+ * Scope: only security & runtime policy invariants that OpenAPI lacks (access,
+ * approval/escalation, confinement, write-only redaction, state-mapping /
+ * full-replace, blob transport, execution outcomes, OAuth scopes, and resource
+ * lifecycles). Configurator UIs live in `src/configurator/*.tsx` and error
+ * remediation copy lives in `src/metadata/remediation.ts`.
  *
  * Run `pnpm --filter @gadgets/cloudflare-gatekeeper run compile:metadata` after
  * editing this file. Never add functions, runtime imports, or `POLICY_TODO`
@@ -15,6 +21,7 @@ import {
   NON_IDEMPOTENT_WRITE_OUTCOME,
   defineGatekeeperPolicy,
   type GatekeeperConfinementSpec,
+  type GatekeeperProvisionalIdSpec,
   type ResourceUrlParamSpec,
 } from "./src/metadata/overlay-policy.ts";
 
@@ -63,6 +70,42 @@ const OBSERVABILITY_FALLBACK_CONFINEMENT: GatekeeperConfinementSpec = {
   fallbackOperation: OBSERVABILITY_QUERY_OP,
 };
 
+const WORKER_SETTINGS_OP = "GET /accounts/{account_id}/workers/scripts/{script_name}/settings";
+const WORKER_SECRETS_OP = "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets";
+const WORKER_DEPLOYMENTS_OP = "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments";
+const WORKER_VERSIONS_OP = "GET /accounts/{account_id}/workers/scripts/{script_name}/versions";
+const WORKER_SUBDOMAIN_OP = "GET /accounts/{account_id}/workers/scripts/{script_name}/subdomain";
+
+const WORKER_VERSION_UPLOAD_FETCH = [
+  WORKER_SETTINGS_OP,
+  WORKER_SECRETS_OP,
+  WORKER_SUBDOMAIN_OP,
+  WORKER_VERSIONS_OP,
+  "GET /accounts/{account_id}/workers/scripts/{script_name}/versions/{version_id}",
+  "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}",
+] as const;
+
+const WORKER_VERSION_PROVISIONAL_ID: GatekeeperProvisionalIdSpec = {
+  prefix: "prov:ver:",
+  resultField: "provisionalVersionId",
+  responsePath: "result.id",
+};
+
+const WORKER_LONG_WRITE_OUTCOME = {
+  ...NON_IDEMPOTENT_WRITE_OUTCOME,
+  timeoutMs: 60000,
+} as const;
+
+const IGNORED_SCRIPT_LEVEL_READ_FIELDS = {
+  logpush:
+    "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+  observability:
+    "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+  tags: "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+  tail_consumers:
+    "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers.",
+} as const;
+
 function omitBindingSecrets(prefix: string): readonly string[] {
   return [`${prefix}.text`, `${prefix}.json`, `${prefix}.key_base64`, `${prefix}.key_jwk`];
 }
@@ -109,10 +152,7 @@ export default defineGatekeeperPolicy({
         scopeParam: "account_id",
         idParam: "worker_name",
         oauthScopes: ["workers-observability.read", "workers-scripts.metadata_read"],
-        apiTokenGroups: [
-          "Account: Workers Observability: Read",
-          "Account: Workers Scripts: Read",
-        ],
+        apiTokenGroups: ["Account: Workers Observability: Read", "Account: Workers Scripts: Read"],
         supportsResourceScopedGrants: true,
       },
       subresourceFragments: [{ name: "account", param: "account_id" }],
@@ -121,10 +161,7 @@ export default defineGatekeeperPolicy({
         urlOrigin: DASH_ORIGIN,
         urlPattern: `${DASH_ORIGIN}/:accountId/workers/services/view/:workerName/production/observability`,
         urlTemplate: "/{accountId}/workers/services/view/{workerName}/production/observability",
-        urlParams: [
-          ACCOUNT_ID_PARAM,
-          { name: "workerName", pattern: "^.+$" },
-        ],
+        urlParams: [ACCOUNT_ID_PARAM, { name: "workerName", pattern: "^.+$" }],
         baselineOAuthScopes: ["workers-observability.read", "workers-scripts.metadata_read"],
         creatable: false,
       },
@@ -142,7 +179,7 @@ export default defineGatekeeperPolicy({
           ["workers-scripts.metadata_read", "workers-scripts.edit"],
           ["workers-scripts.metadata_read", "workers-scripts.edit", "workers-scripts.admin"],
         ],
-        apiTokenGroups: ["Workers Scripts Read", "Workers Scripts Write"],
+        apiTokenGroups: ["Account: Workers Scripts: Read", "Account: Workers Scripts: Write"],
         supportsResourceScopedGrants: true,
       },
       subresourceFragments: [
@@ -277,7 +314,7 @@ export default defineGatekeeperPolicy({
       },
     },
 
-    "GET /accounts/{account_id}/workers/scripts/{script_name}/settings": {
+    [WORKER_SETTINGS_OP]: {
       family: "Workers Deploy",
       slice: "worker-script",
       methodName: "getSettings",
@@ -285,7 +322,7 @@ export default defineGatekeeperPolicy({
       responseProjection: { omitFields: omitBindingSecrets("result.bindings[]") },
     },
 
-    "GET /accounts/{account_id}/workers/scripts/{script_name}/subdomain": {
+    [WORKER_SUBDOMAIN_OP]: {
       family: "Workers Deploy",
       slice: "worker-script",
       methodName: "getSubdomain",
@@ -298,7 +335,7 @@ export default defineGatekeeperPolicy({
       methodName: "setSubdomain",
       semantics: { access: "write", dataExposure: "public" },
       actionKind: { tag: "worker.subdomain.update", label: "Update Worker subdomain" },
-      delivery: "continue-with-simulation",
+      delivery: "await-decision",
       risk: {
         effect: "modify",
         reversibility: "manual",
@@ -309,10 +346,15 @@ export default defineGatekeeperPolicy({
       },
       // Exposes or hides a public *.workers.dev endpoint -> always requires approval.
       autoApprovable: false,
+      stateMapping: {
+        fetch: [WORKER_SETTINGS_OP, WORKER_SECRETS_OP, WORKER_SUBDOMAIN_OP],
+        patch: "setSubdomain",
+        staleDiffGuard: true,
+      },
       executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
     },
 
-    "GET /accounts/{account_id}/workers/scripts/{script_name}/versions": {
+    [WORKER_VERSIONS_OP]: {
       family: "Workers Deploy",
       slice: "worker-script",
       methodName: "listVersions",
@@ -342,7 +384,54 @@ export default defineGatekeeperPolicy({
         permissionChange: false,
         dataExposure: "content",
       },
+      // Uploading an undeployed code-only version is auto-approvable;
+      // worker-version-upload escalates config/binding edits to manual approval.
       autoApprovable: true,
+      variants: {
+        "worker.version.upload_config": {
+          actionKind: {
+            tag: "worker.version.upload_config",
+            label: "Upload Worker version (config change)",
+          },
+          delivery: "continue-with-simulation",
+          risk: {
+            effect: "modify",
+            reversibility: "manual",
+            blastRadius: "resource",
+            costImpact: "none",
+            permissionChange: true,
+            dataExposure: "content",
+          },
+          autoApprovable: false,
+        },
+      },
+      quirks: { dynamicEvaluator: "worker-version-upload" },
+      stateMapping: {
+        fetch: [...WORKER_VERSION_UPLOAD_FETCH],
+        patch: "uploadVersion",
+        provisionalId: WORKER_VERSION_PROVISIONAL_ID,
+        staleDiffGuard: true,
+        fullReplace: {
+          readOperation: WORKER_SETTINGS_OP,
+          writePropertyPath: "metadata",
+          managedFields: ["annotations", "bindings", "keep_bindings", "main_module"],
+          verifiedSpecOmissions: {
+            limits: {
+              reason:
+                "Wrangler createWorkerUploadForm sends limits in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /workers/workers/{worker_id}/versions.",
+              schemaFromWriteOperation:
+                "POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+            },
+            placement: {
+              reason:
+                "Wrangler createWorkerUploadForm sends placement in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /workers/workers/{worker_id}/versions.",
+              schemaFromWriteOperation:
+                "POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+            },
+          },
+          ignoredReadFields: IGNORED_SCRIPT_LEVEL_READ_FIELDS,
+        },
+      },
       blobTransport: {
         direction: "upload",
         mediaTypes: ["multipart/form-data"],
@@ -361,10 +450,10 @@ export default defineGatekeeperPolicy({
           storageStrategy: "action-file-store",
         },
       },
-      executionOutcome: { ...NON_IDEMPOTENT_WRITE_OUTCOME, timeoutMs: 60000 },
+      executionOutcome: WORKER_LONG_WRITE_OUTCOME,
     },
 
-    "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments": {
+    [WORKER_DEPLOYMENTS_OP]: {
       family: "Workers Deploy",
       slice: "worker-script",
       methodName: "listDeployments",
@@ -377,7 +466,7 @@ export default defineGatekeeperPolicy({
       methodName: "deployVersion",
       semantics: { access: "write", dataExposure: "none" },
       actionKind: { tag: "worker.deployment.deploy", label: "Deploy Worker version" },
-      delivery: "continue-with-simulation",
+      delivery: "await-decision",
       risk: {
         effect: "modify",
         reversibility: "manual",
@@ -388,10 +477,35 @@ export default defineGatekeeperPolicy({
       },
       // Production traffic shift -> always requires human approval.
       autoApprovable: false,
+      variants: {
+        rollback: {
+          actionKind: {
+            tag: "worker.deployment.rollback",
+            label: "Rollback Worker deployment",
+          },
+          delivery: "await-decision",
+          risk: {
+            effect: "modify",
+            reversibility: "manual",
+            blastRadius: "resource",
+            costImpact: "none",
+            permissionChange: false,
+            dataExposure: "none",
+          },
+          autoApprovable: false,
+          stateMapping: { patch: "rollbackDeployment", dependsOn: [] },
+        },
+      },
+      stateMapping: {
+        fetch: [WORKER_SETTINGS_OP, WORKER_SECRETS_OP, WORKER_DEPLOYMENTS_OP],
+        patch: "deployVersion",
+        dependsOn: ["versions[].versionId"],
+        staleDiffGuard: true,
+      },
       executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
     },
 
-    "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets": {
+    [WORKER_SECRETS_OP]: {
       family: "Workers Deploy",
       slice: "worker-script",
       methodName: "listSecrets",
@@ -417,6 +531,11 @@ export default defineGatekeeperPolicy({
         dataExposure: "none",
       },
       autoApprovable: false,
+      stateMapping: {
+        fetch: [WORKER_SETTINGS_OP, WORKER_SECRETS_OP, WORKER_VERSIONS_OP],
+        patch: "putSecret",
+        staleDiffGuard: true,
+      },
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
       executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
     },
@@ -437,6 +556,11 @@ export default defineGatekeeperPolicy({
         dataExposure: "none",
       },
       autoApprovable: false,
+      stateMapping: {
+        fetch: [WORKER_SETTINGS_OP, WORKER_SECRETS_OP, WORKER_VERSIONS_OP],
+        patch: "deleteSecret",
+        staleDiffGuard: true,
+      },
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
       executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
     },
@@ -465,6 +589,7 @@ export default defineGatekeeperPolicy({
         dataExposure: "none",
       },
       autoApprovable: false,
+      stateMapping: { patch: "createWorker", staleDiffGuard: false },
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
       executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
     },
@@ -521,7 +646,58 @@ export default defineGatekeeperPolicy({
         dataExposure: "content",
       },
       autoApprovable: true,
-      executionOutcome: { ...NON_IDEMPOTENT_WRITE_OUTCOME, timeoutMs: 60000 },
+      variants: {
+        config: {
+          actionKind: {
+            tag: "worker.resource.version.create_config",
+            label: "Create Worker version (config change)",
+          },
+          delivery: "continue-with-simulation",
+          risk: {
+            effect: "modify",
+            reversibility: "manual",
+            blastRadius: "resource",
+            costImpact: "none",
+            permissionChange: true,
+            dataExposure: "content",
+          },
+          autoApprovable: false,
+        },
+        deploy: {
+          actionKind: {
+            tag: "worker.resource.version.deploy",
+            label: "Create and deploy Worker version",
+          },
+          delivery: "await-decision",
+          risk: {
+            effect: "modify",
+            reversibility: "manual",
+            blastRadius: "resource",
+            costImpact: "metered",
+            permissionChange: false,
+            dataExposure: "public",
+          },
+          autoApprovable: false,
+        },
+      },
+      quirks: { dynamicEvaluator: "worker-version-upload" },
+      stateMapping: {
+        fetch: [
+          "GET /accounts/{account_id}/workers/workers/{worker_id}",
+          "GET /accounts/{account_id}/workers/workers/{worker_id}/versions",
+          "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}",
+          WORKER_SETTINGS_OP,
+        ],
+        patch: "uploadVersion",
+        provisionalId: WORKER_VERSION_PROVISIONAL_ID,
+        staleDiffGuard: true,
+        fullReplace: {
+          readOperation: WORKER_SETTINGS_OP,
+          managedFields: ["annotations", "bindings", "main_module", "modules"],
+          ignoredReadFields: IGNORED_SCRIPT_LEVEL_READ_FIELDS,
+        },
+      },
+      executionOutcome: WORKER_LONG_WRITE_OUTCOME,
     },
 
     "DELETE /accounts/{account_id}/workers/scripts/{script_name}": {
@@ -540,6 +716,30 @@ export default defineGatekeeperPolicy({
         dataExposure: "none",
       },
       autoApprovable: false,
+      variants: {
+        force: {
+          actionKind: {
+            tag: "worker.script.force_delete",
+            label: "Force-delete Worker script",
+          },
+          delivery: "await-decision",
+          risk: {
+            effect: "destructive",
+            reversibility: "irreversible",
+            blastRadius: "account",
+            costImpact: "none",
+            permissionChange: false,
+            dataExposure: "none",
+          },
+          autoApprovable: false,
+        },
+      },
+      quirks: { dynamicEvaluator: "worker-script-delete" },
+      stateMapping: {
+        fetch: [WORKER_SETTINGS_OP, WORKER_SECRETS_OP, WORKER_DEPLOYMENTS_OP],
+        patch: "deleteScript",
+        staleDiffGuard: true,
+      },
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
       executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
     },
@@ -560,6 +760,30 @@ export default defineGatekeeperPolicy({
         dataExposure: "none",
       },
       autoApprovable: false,
+      variants: {
+        force: {
+          actionKind: {
+            tag: "worker.resource.force_delete",
+            label: "Force-delete Worker",
+          },
+          delivery: "await-decision",
+          risk: {
+            effect: "destructive",
+            reversibility: "irreversible",
+            blastRadius: "account",
+            costImpact: "none",
+            permissionChange: false,
+            dataExposure: "none",
+          },
+          autoApprovable: false,
+        },
+      },
+      quirks: { dynamicEvaluator: "worker-script-delete" },
+      stateMapping: {
+        fetch: [WORKER_SETTINGS_OP, WORKER_SECRETS_OP, WORKER_DEPLOYMENTS_OP],
+        patch: "deleteScript",
+        staleDiffGuard: true,
+      },
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
       executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
     },

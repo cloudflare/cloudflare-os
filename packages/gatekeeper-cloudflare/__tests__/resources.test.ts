@@ -133,12 +133,12 @@ describe("Cloudflare observability OAuth scopes", () => {
       ...observabilityScopes,
     ]);
   });
-  it("requests all advertised Cloudflare scopes (observability + Workers read) when resource list is omitted", () => {
+  it("requests all advertised Cloudflare scopes (observability + Workers editor) when resource list is omitted", () => {
     expect(observabilityScopesForResources(undefined)).toEqual(observabilityScopes);
     expect(persistentScopesForResources(undefined)).toEqual([
       ...BILLING_SCOPES,
       ...observabilityScopes,
-      "workers-scripts.content_read",
+      "workers-scripts.edit",
     ]);
   });
 
@@ -229,12 +229,32 @@ describe("All 3 Cloudflare capability resources", () => {
       .toThrow("Unsupported Cloudflare resource URL");
   });
 
-  it("validates creatable names and account URLs", () => {
-    expect(assertCreatableWorkerScriptName("my-worker-1")).toBe("my-worker-1");
-    expect(() => assertCreatableWorkerScriptName("My_Worker")).toThrow(/Invalid Cloudflare Worker name/);
-    expect(workerAccountUrl("0123456789abcdef0123456789abcdef")).toBe(
-      "https://dash.cloudflare.com/0123456789abcdef0123456789abcdef/workers-and-pages",
+  it("marks worker-script as creatable with a creation configurator and validates creatable names and account URLs", () => {
+    expect(WORKER_SCRIPT_RESOURCE.creatable).toBe(true);
+    expect(WORKER_SCRIPT_RESOURCE.creationConfigurator).toBe(true);
+    expect(WORKER_SCRIPT_RESOURCE.creationConfigurationDescription).toContain(
+      "dash.cloudflare.com",
     );
+    expect(ACCOUNT_OBSERVABILITY_RESOURCE.creatable).toBeUndefined();
+    expect(WORKER_OBSERVABILITY_RESOURCE.creatable).toBeUndefined();
+
+    expect(assertCreatableWorkerScriptName("my-new-worker_1")).toBe("my-new-worker_1");
+    expect(assertCreatableWorkerScriptName("  edge-api  ")).toBe("edge-api");
+    expect(assertCreatableWorkerScriptName("a")).toBe("a");
+    expect(assertCreatableWorkerScriptName("a".repeat(63))).toBe("a".repeat(63));
+    expect(() => assertCreatableWorkerScriptName("My-Upper")).toThrow(/lowercase/i);
+    expect(() => assertCreatableWorkerScriptName("-leading-dash")).toThrow();
+    expect(() => assertCreatableWorkerScriptName("_leading-underscore")).toThrow();
+    expect(() => assertCreatableWorkerScriptName("a".repeat(64))).toThrow();
+    expect(() => assertCreatableWorkerScriptName("")).toThrow();
+    expect(() => assertCreatableWorkerScriptName("has space")).toThrow();
+
+    expect(workerAccountUrl(ACCOUNT_ID)).toBe(
+      `https://dash.cloudflare.com/${ACCOUNT_ID}/workers-and-pages`,
+    );
+    expect(parseWorkerCreationConfiguration(workerAccountUrl(ACCOUNT_ID))).toEqual({
+      accountId: ACCOUNT_ID,
+    });
     expect(
       parseWorkerCreationConfiguration(`https://dash.cloudflare.com/${ACCOUNT_ID.toUpperCase()}`),
     ).toEqual({ accountId: ACCOUNT_ID });
@@ -254,13 +274,13 @@ describe("All 3 Cloudflare capability resources", () => {
   });
 
   it("maps observability and Worker script OAuth scopes cleanly", () => {
-    // Requesting only worker-script requests read-only Workers scopes without observability
+    // Requesting only worker-script requests workers-scripts.metadata_read + workers-scripts.edit without observability
     expect(oauthScopesForResources([WORKER_SCRIPT_RESOURCE.urlPattern])).toEqual(
       WORKER_SCRIPT_SCOPES,
     );
     expect(observabilityScopesForResources([WORKER_SCRIPT_RESOURCE.urlPattern])).toEqual([]);
 
-    // Requesting observability requests both observability scopes without workers-scripts.content_read
+    // Requesting observability requests both observability scopes without workers-scripts.edit
     expect(oauthScopesForResources([ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern])).toEqual([
       "workers-observability.read",
       "workers-scripts.metadata_read",
@@ -268,15 +288,15 @@ describe("All 3 Cloudflare capability resources", () => {
     expect(persistentScopesForResources([WORKER_SCRIPT_RESOURCE.urlPattern])).toEqual([
       ...BILLING_SCOPES,
       "workers-scripts.metadata_read",
-      "workers-scripts.content_read",
+      "workers-scripts.edit",
     ]);
 
-    // Omitted resource list requests all advertised Cloudflare resources (observability + Workers read)
+    // Omitted resource list requests all advertised Cloudflare resources (observability + Workers editor)
     // while keeping Workers Admin opt-in; explicit [] requests none.
     expect(oauthScopesForResources()).toEqual([
       "workers-observability.read",
       "workers-scripts.metadata_read",
-      "workers-scripts.content_read",
+      "workers-scripts.edit",
     ]);
     expect(oauthScopesForResources()).not.toContain(WORKER_ADMIN_SCOPE);
     expect(oauthScopesForResources([])).toEqual([]);
@@ -284,17 +304,17 @@ describe("All 3 Cloudflare capability resources", () => {
       WORKER_ADMIN_SCOPE,
     );
 
-    // Private incremental grant helper elevates to Workers Admin when enabled in write slices
+    // Private incremental grant elevates to Workers Admin without forcing it onto standard connects
     expect(isPrivateCloudflareGrant(WORKER_ADMIN_GRANT)).toBe(true);
     expect(isPrivateCloudflareGrant(WORKER_SCRIPT_RESOURCE.urlPattern)).toBe(false);
     expect(oauthScopesForResources([WORKER_ADMIN_GRANT])).toEqual([WORKER_ADMIN_SCOPE]);
     expect(
       oauthScopesForResources([WORKER_SCRIPT_RESOURCE.urlPattern, WORKER_ADMIN_GRANT]),
-    ).toEqual([...WORKER_SCRIPT_SCOPES, WORKER_ADMIN_SCOPE]);
+    ).toEqual(WORKER_CREATION_SCOPES);
     expect(persistentScopesForResources([WORKER_ADMIN_GRANT])).toContain(WORKER_ADMIN_SCOPE);
 
     // Granted scope mapping: legacy workers-observability.read grants account observability only;
-    // both observability scopes grant both; worker-script needs metadata_read + content_read (or edit)
+    // both observability scopes grant both; worker-script needs metadata_read + edit
     expect(grantedCloudflareResourcePatterns(["workers-observability.read"])).toEqual([
       ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern,
     ]);
@@ -309,19 +329,13 @@ describe("All 3 Cloudflare capability resources", () => {
     ]);
     expect(grantedCloudflareResourcePatterns(["workers-scripts.metadata_read"])).toEqual([]);
     expect(
-      grantedCloudflareResourcePatterns([
-        "workers-scripts.metadata_read",
-        "workers-scripts.content_read",
-      ]),
-    ).toEqual([WORKER_SCRIPT_RESOURCE.urlPattern]);
-    expect(
       grantedCloudflareResourcePatterns(["workers-scripts.metadata_read", "workers-scripts.edit"]),
     ).toEqual([WORKER_SCRIPT_RESOURCE.urlPattern]);
     expect(
       grantedCloudflareResourcePatterns([
         "workers-observability.read",
         "workers-scripts.metadata_read",
-        "workers-scripts.content_read",
+        "workers-scripts.edit",
       ]),
     ).toHaveLength(3);
     expect(grantedCloudflareResourcePatterns([...WORKER_CREATION_SCOPES])).toEqual([

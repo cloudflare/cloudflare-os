@@ -30,8 +30,10 @@ import {
 } from "../src/cloudflare.js";
 import {
   ALL_CLOUDFLARE_RESOURCES,
+  WORKER_ADMIN_GRANT,
   WORKER_SCRIPT_RESOURCE,
   accountObservabilityUrl,
+  workerAccountUrl,
   workerObservabilityUrl,
   workerScriptUrl,
 } from "../src/resources.js";
@@ -43,6 +45,7 @@ import {
   cfNotFound,
   cfOk,
   createMockWorkersRouter,
+  readMockVersionUpload,
 } from "./helpers/mock-cf-workers-api.js";
 
 export { default } from "../src/cloudflare.js";
@@ -59,7 +62,10 @@ export type {
   CloudflareWorkerScriptGatekeeperProps,
 } from "../src/cloudflare.js";
 
-
+/**
+ * Undecorated subclass so vitest-pool-workers registers the WorkerEntrypoint in `ctx.exports`
+ * under the capnweb-validate Vite plugin (matching gatekeeper-gitlab/gatekeeper-microsoft).
+ */
 export class TestVendor extends GatekeeperVendor {}
 export const pendingUserWaitUntils: Promise<unknown>[] = [];
 
@@ -86,6 +92,54 @@ export class TestUser extends GatekeeperUserImpl {
 
 export class TestCloudflareVerifier extends CloudflareVerifier {}
 
+/** Test subclass adding read-only KV inspection and stale-record backdating for workerd tests. */
+export class TestInspectableWorkerScriptGatekeeper extends CloudflareWorkerScriptGatekeeper {
+  listFileAllocKeys(): string[] {
+    return [...this.ctx.storage.kv.list<unknown>({ prefix: "WorkerFileAlloc:" })]
+      .map(([k]) => k)
+      .filter((k) => !k.endsWith("totalBytes"));
+  }
+
+  /** Simulates a crash after journal staging (before submitAction completed) so stale-expiry sweep can be tested. */
+  markActionStagedForRestartTest(actionId: number): void {
+    const key = `WorkerScriptActions:action:${actionId}`;
+    const raw = this.ctx.storage.kv.get<Record<string, unknown>>(key);
+    if (raw) {
+      this.ctx.storage.kv.put(key, { ...raw, state: "staged" });
+    }
+  }
+
+  async backdateStagedRecords(staleTimestampMs: number): Promise<void> {
+    for (const [key, raw] of Array.from(
+      this.ctx.storage.kv.list<Record<string, unknown>>({ prefix: "WorkerScriptActions:action:" }),
+    )) {
+      if (!raw || raw.state !== "staged" || !raw.action) continue;
+      const action = raw.action as { payload?: Record<string, unknown> };
+      this.ctx.storage.kv.put(key, {
+        ...raw,
+        action: { ...action, payload: { ...action.payload, stagedAt: staleTimestampMs } },
+      });
+    }
+    for (const [key, raw] of Array.from(
+      this.ctx.storage.kv.list<unknown>({ prefix: "PendingSecret:" }),
+    )) {
+      if (!raw || typeof raw !== "object") continue;
+      this.ctx.storage.kv.put(key, {
+        ...(raw as Record<string, unknown>),
+        createdAt: staleTimestampMs,
+      });
+    }
+    for (const [key, raw] of Array.from(
+      this.ctx.storage.kv.list<unknown>({ prefix: "WorkerFileAlloc:" }),
+    )) {
+      if (key.endsWith("totalBytes") || !raw || typeof raw !== "object") continue;
+      this.ctx.storage.kv.put(key, {
+        ...(raw as Record<string, unknown>),
+        createdAt: staleTimestampMs,
+      });
+    }
+  }
+}
 
 type GatekeeperProps = {
   userObjectId: string;
@@ -100,6 +154,9 @@ export type TestExports = {
   CloudflareWorkerScriptGatekeeper(options: {
     props: CloudflareWorkerScriptGatekeeperProps;
   }): DurableObjectClass<CloudflareWorkerScriptGatekeeper>;
+  TestInspectableWorkerScriptGatekeeper(options: {
+    props: CloudflareWorkerScriptGatekeeperProps;
+  }): DurableObjectClass<TestInspectableWorkerScriptGatekeeper>;
   TestVendor: Fetcher<TestVendor>;
   TestUser(options: { props: { userObjectId: string } }): Fetcher<TestUser>;
   TestCloudflareVerifier(options: {
@@ -277,6 +334,7 @@ async function openWorkerSession<T>(
 }
 
 const V1_UUID = "00000001-0001-4000-8000-000000000001";
+const V2_UUID = "00000002-0002-4000-8000-000000000002";
 
 const mockWorkerBindings = (secretText: string) => [
   { name: "KV_STORE", type: "kv_namespace", namespace_id: "kv-1" },
@@ -324,8 +382,8 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
 
   #workerGatekeeper(facetName: string, props: CloudflareWorkerScriptGatekeeperProps) {
     const exports = this.ctx.exports as unknown as TestExports;
-    return this.ctx.facets.get<CloudflareWorkerScriptGatekeeper>(facetName, () => ({
-      class: exports.CloudflareWorkerScriptGatekeeper({ props }),
+    return this.ctx.facets.get<TestInspectableWorkerScriptGatekeeper>(facetName, () => ({
+      class: exports.TestInspectableWorkerScriptGatekeeper({ props }),
     }));
   }
 
@@ -617,8 +675,7 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     };
   }
 
-
-  async runWorkerReadAndProjectionScenario(
+  async runWorkersDeployScenario(
     userObjectId: string,
     ids: { accountId: string; scriptName: string },
   ) {
@@ -629,7 +686,237 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
       scriptName: ids.scriptName,
       workerId: pinnedWorkerId,
     };
-    const gk = this.#workerGatekeeper("workers-read-projection", props);
+    const gk = this.#workerGatekeeper("workers-deploy-e2e", props);
+    const queue = new RecordingApprovalQueue();
+    const gitCache = new RpcStub(new TestGitCache());
+
+    let uploadedMetadata: Record<string, unknown> | undefined;
+    let uploadedModuleText: string | undefined;
+    const deployBodies: unknown[] = [];
+    let scriptDeleted = false;
+
+    const worker = baseMockWorker(ids.scriptName, {
+      onPostVersions: async (ctx) => {
+        const parsed = await readMockVersionUpload(ctx);
+        uploadedMetadata = parsed.metadata;
+        uploadedModuleText = parsed.moduleTexts.get("index.js");
+        worker.versions = [
+          { id: V2_UUID, number: 2, created_on: "2026-01-16T00:00:00Z" },
+          ...(worker.versions ?? []),
+        ];
+        return cfOk({ id: V2_UUID, number: 2 });
+      },
+      onPostDeployments: async (ctx) => {
+        deployBodies.push(await ctx.json());
+        return cfOk({ id: "33333333-3333-4333-8333-333333333333" });
+      },
+      onDeleteScript: async () => {
+        scriptDeleted = true;
+        return cfOk(null);
+      },
+    });
+
+    return withMockWorkers({ workers: [worker] }, async () => {
+      return openWorkerSession(gk, queue, async (session) => {
+        // 1. All 6 read methods + subresource observation checks
+        const content = await session.getScriptContent();
+        const settings = await session.getSettings();
+        const subdomain = await session.getSubdomain();
+        const versions = await session.listVersions();
+        const versionDetail = await session.getVersion(V1_UUID);
+        const deployments = await session.listDeployments();
+
+        // 2. Code-only uploadVersion: auto-approvable when previewsEnabled is false
+        await session.uploadVersion({
+          mainModule: "index.js",
+          modules: [
+            {
+              filename: "index.js",
+              content: 'export default { fetch() { return new Response("v2"); } };',
+            },
+          ],
+          message: "v2 code",
+        });
+        const codeAction = queue.actions.at(-1)!;
+        await gk.applyAction(codeAction.id, gitCache);
+
+        // 3. Config-change uploadVersion: escalates to manual approval
+        await session.uploadVersion({
+          mainModule: "index.js",
+          modules: [{ filename: "index.js", content: "export default {};" }],
+          compatibilityDate: "2026-02-01",
+          keepBindings: false,
+        });
+        const cfgAction = queue.actions.at(-1)!;
+        await gk.rejectAction(cfgAction.id);
+        const filesAfterReject = await gk.listFileAllocKeys();
+
+        // 4. Deploy canary 80/20 + rollback 100%
+        await session.deployVersion({
+          versions: [
+            { versionId: V1_UUID, percentage: 80 },
+            { versionId: V2_UUID, percentage: 20 },
+          ],
+          message: "20% canary",
+        });
+        const deployAction = queue.actions.at(-1)!;
+        await gk.applyAction(deployAction.id, gitCache);
+
+        await session.rollbackDeployment({ versionId: V1_UUID, message: "revert canary" });
+        const rollbackAction = queue.actions.at(-1)!;
+        await gk.applyAction(rollbackAction.id, gitCache);
+
+        await session.deleteScript();
+        const delScriptAction = queue.actions.at(-1)!;
+        await gk.applyAction(delScriptAction.id, gitCache);
+
+        const obsSubresources = Array.from(
+          new Set(queue.observations.flatMap((o) => o.subresources ?? [])),
+        ).toSorted();
+
+        return {
+          contentFormat: content.format,
+          contentModules: content.modules.length,
+          binaryOmitted:
+            content.modules.find((m) => m.filename === "helper.wasm")?.content === undefined,
+          settingsCompatDate: settings.compatibilityDate,
+          settingsBindingsCount: settings.bindings.length,
+          subdomainEnabled: subdomain.enabled,
+          subdomainPreviewsEnabled: subdomain.previewsEnabled,
+          versionsCount: versions.length,
+          versionBindingsCount: versionDetail.bindings.length,
+          deploymentsCount: deployments.length,
+          obsSubresources,
+          codeUploadTag: codeAction.description.actionKind?.tag,
+          codeUploadAutoApprovable: codeAction.description.autoApprovable,
+          uploadedKeepBindings: Array.isArray(uploadedMetadata?.["keep_bindings"])
+            ? (uploadedMetadata["keep_bindings"] as string[])
+            : [],
+          uploadedLimitsJson: JSON.stringify(uploadedMetadata?.["limits"] ?? null),
+          uploadedModuleText,
+          cfgUploadTag: cfgAction.description.actionKind?.tag,
+          cfgUploadAutoApprovable: cfgAction.description.autoApprovable,
+          filesAfterRejectCount: filesAfterReject.length,
+          deployAutoApprovable: deployAction.description.autoApprovable,
+          rollbackAutoApprovable: rollbackAction.description.autoApprovable,
+          deployBodiesCount: deployBodies.length,
+          delScriptAutoApprovable: delScriptAction.description.autoApprovable,
+          scriptDeleted,
+        };
+      });
+    });
+  }
+
+  async runGuardDriftAndExpiryScenario(
+    userObjectId: string,
+    ids: { accountId: string; scriptName: string },
+  ) {
+    const props: CloudflareWorkerScriptGatekeeperProps = {
+      userObjectId,
+      accountId: ids.accountId,
+      scriptName: ids.scriptName,
+    };
+    const gk = this.#workerGatekeeper("workers-guard-drift", props);
+    const queue = new RecordingApprovalQueue();
+    const gitCache = new RpcStub(new TestGitCache());
+    const worker = baseMockWorker(ids.scriptName, { workerId: "worker-uuid-guard" });
+
+    return withMockWorkers({ workers: [worker] }, async () => {
+      return openWorkerSession(gk, queue, async (session) => {
+        // 1. Single-pending-mutation guard: reject second mutation while first is pending
+        await session.uploadVersion({
+          mainModule: "index.js",
+          modules: [{ filename: "index.js", content: "export default {};" }],
+        });
+        const firstId = queue.actions.at(-1)!.id;
+        let secondPendingError: string | null = null;
+        try {
+          await session.deleteScript();
+        } catch (err) {
+          secondPendingError = err instanceof Error ? err.message : String(err);
+        }
+
+        // 2. Live drift detection: latestVersionId changes before applyAction -> fails closed
+        worker.versions = [{ id: V2_UUID, number: 2 }, ...(worker.versions ?? [])];
+        let driftError: string | null = null;
+        try {
+          await gk.applyAction(firstId, gitCache);
+        } catch (err) {
+          driftError = err instanceof Error ? err.message : String(err);
+        }
+        const filesAfterDriftFail = await gk.listFileAllocKeys();
+
+        // 3. Stale submission expiry cleanup: backdated staged upload & secret blobs get pruned
+        await session.uploadVersion({
+          mainModule: "index.js",
+          modules: [{ filename: "index.js", content: "export default { stale: true };" }],
+        });
+        const staleId = queue.actions.at(-1)!.id;
+        const filesBeforeBackdate = await gk.listFileAllocKeys();
+        await gk.markActionStagedForRestartTest(staleId);
+        await gk.backdateStagedRecords(Date.now() - 48 * 60 * 60 * 1000);
+        // Trigger orphan reconciliation via describe()
+        await gk.describe();
+        const filesAfterExpiry = await gk.listFileAllocKeys();
+
+        // 4. Fail-closed preview gate when previewsEnabled is true
+        worker.subdomain = { enabled: true, previews_enabled: true };
+        await session.uploadVersion({
+          mainModule: "index.js",
+          modules: [{ filename: "index.js", content: "export default {};" }],
+        });
+        const previewAction = queue.actions.at(-1)!;
+        await gk.rejectAction(previewAction.id);
+
+        // 5. Concurrent overlapping mutations serialize and reject the second caller
+        const actionsBeforeRace = queue.actions.length;
+        const [raceUpload, raceDelete] = await Promise.allSettled([
+          session.uploadVersion({
+            mainModule: "index.js",
+            modules: [{ filename: "index.js", content: "export default { race: 1 };" }],
+          }),
+          session.deleteScript(),
+        ]);
+        const raceSucceededCount = [raceUpload, raceDelete].filter(
+          (r) => r.status === "fulfilled",
+        ).length;
+        const raceErrors = [raceUpload, raceDelete]
+          .filter((r): r is PromiseRejectedResult => r.status === "rejected")
+          .map((r) => (r.reason instanceof Error ? r.reason.message : String(r.reason)));
+        const actionsAddedByRace = queue.actions.length - actionsBeforeRace;
+        const raceWinner = queue.actions.at(-1);
+        if (raceWinner && actionsAddedByRace > 0) {
+          await gk.rejectAction(raceWinner.id);
+        }
+
+        return {
+          secondPendingError,
+          driftError,
+          filesAfterDriftFailCount: filesAfterDriftFail.length,
+          filesBeforeBackdateCount: filesBeforeBackdate.length,
+          filesAfterExpiryCount: filesAfterExpiry.length,
+          previewUploadAutoApprovable: previewAction.description.autoApprovable,
+          previewUploadDelivery: previewAction.description.actionKind?.tag,
+          raceSucceededCount,
+          raceErrors,
+          actionsAddedByRace,
+        };
+      });
+    });
+  }
+
+  async runGetScriptContentAndObserverScenario(
+    userObjectId: string,
+    ids: { accountId: string; scriptName: string },
+  ) {
+    const pinnedWorkerId = baseMockWorker(ids.scriptName).workerId!;
+    const props: CloudflareWorkerScriptGatekeeperProps = {
+      userObjectId,
+      accountId: ids.accountId,
+      scriptName: ids.scriptName,
+      workerId: pinnedWorkerId,
+    };
+    const gk = this.#workerGatekeeper("workers-script-content", props);
     const runCase = async <T>(
       worker: MockWorkerConfig,
       fn: (s: CloudflareWorkerScriptSession) => Promise<T>,
@@ -749,6 +1036,25 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
       (s) => s.getScriptContent({ versionId: V1_UUID }),
     );
 
+    // Large upload preview cap & return shape
+    const largeUploadQueue = new RecordingApprovalQueue();
+    const { value: largeUpload } = await runCase(
+      base,
+      async (s) => {
+        const result = await s.uploadVersion({
+          mainModule: "index.js",
+          modules: [{ filename: "index.js", content: "export default {};\n" + "a".repeat(20_000) }],
+        });
+        const action = largeUploadQueue.actions.at(-1)!;
+        await gk.rejectAction(action.id);
+        return {
+          returnKeys: Object.keys(result).toSorted(),
+          descSize: JSON.stringify(action.description).length,
+        };
+      },
+      largeUploadQueue,
+    );
+
     return {
       settingsScriptName: inspection.settings.scriptName,
       settingsCompatDate: inspection.settings.compatibilityDate,
@@ -799,6 +1105,8 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
       deniedError,
       invalidRpcError,
       identityMismatchError,
+      largeUploadReturnKeys: largeUpload.returnKeys,
+      largeUploadDescSize: largeUpload.descSize,
     };
   }
 
@@ -1002,5 +1310,549 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     );
   }
 
+  async runWorkerCreationScenario(
+    adminUserObjectId: string,
+    otherAdminUserObjectId: string,
+    editorOnlyUserObjectId: string,
+    ids: { accountId: string; otherAccountId: string; scriptName: string },
+  ) {
+    const exports = this.ctx.exports as unknown as TestExports;
+    const vendor = exports.TestVendor;
+    const editorUser = exports.TestUser({ props: { userObjectId: editorOnlyUserObjectId } });
 
+    // 1. Invalid name & unsupported type fail closed
+    let invalidNameError: string | null = null;
+    try {
+      await vendor.createResource(WORKER_SCRIPT_RESOURCE.id!, "INVALID_NAME");
+    } catch (err) {
+      invalidNameError = err instanceof Error ? err.message : String(err);
+    }
+
+    // 2. Create pending Worker gatekeeper via GatekeeperVendor.createResource
+    const createResult = await vendor.createResource(WORKER_SCRIPT_RESOURCE.id!, ids.scriptName);
+    const createAutoApprovable = createResult.action.autoApprovable;
+    const pendingFacet = this.ctx.facets.get<CloudflareWorkerScriptGatekeeper>(
+      "pending-worker-create",
+      () => ({
+        class: createResult.class as DurableObjectClass<CloudflareWorkerScriptGatekeeper>,
+      }),
+    );
+    (createResult as unknown as Disposable)[Symbol.dispose]?.();
+    const pendingDesc = await pendingFacet.describe();
+
+    // 3. Pending Worker fails closed on reads and applyAction before creation
+    const queue = new RecordingApprovalQueue();
+    let pendingReadError: string | null = null;
+    await openWorkerSession(pendingFacet, queue, async (s) => {
+      try {
+        await s.getSettings();
+      } catch (err) {
+        pendingReadError = err instanceof Error ? err.message : String(err);
+      }
+      // Queueing uploadVersion on a pending Worker succeeds and injects default compat date
+      await s.uploadVersion({
+        mainModule: "index.js",
+        modules: [{ filename: "index.js", content: "export default {};" }],
+      });
+    });
+    const queuedOnPending = queue.actions.at(-1)!;
+    let pendingApplyError: string | null = null;
+    try {
+      await pendingFacet.applyAction(queuedOnPending.id, new RpcStub(new TestGitCache()));
+    } catch (err) {
+      pendingApplyError = err instanceof Error ? err.message : String(err);
+    }
+
+    // 4. Editor-only approver rejected by applyCreation
+    const editorVerifier = exports.TestCloudflareVerifier({
+      props: { userObjectId: editorOnlyUserObjectId },
+    });
+    const adminVerifier = exports.TestCloudflareVerifier({
+      props: { userObjectId: adminUserObjectId },
+    });
+    const otherAdminVerifier = exports.TestCloudflareVerifier({
+      props: { userObjectId: otherAdminUserObjectId },
+    });
+    const accountUrl = workerAccountUrl(ids.accountId);
+    const otherAccountUrl = workerAccountUrl(ids.otherAccountId);
+
+    let editorOnlyError: string | null = null;
+    try {
+      await pendingFacet.applyCreation(
+        editorVerifier as unknown as Fetcher<GatekeeperUserVerifier>,
+        accountUrl,
+      );
+    } catch (err) {
+      editorOnlyError = err instanceof Error ? err.message : String(err);
+    }
+
+    // 5. Successful applyCreation + idempotent replay + cross-approver/cross-account rejections
+    let createdBody: unknown;
+    let uploadedOnNewWorker = false;
+    const creationRes = await withMockWorkers(
+      {
+        workers: [
+          {
+            scriptName: ids.scriptName,
+            workerId: "new-worker-id-1",
+            subdomain: { enabled: false, previews_enabled: false },
+            versions: [],
+            onPostVersions: async (ctx) => {
+              if (!ctx.pathname.includes("/workers/workers/new-worker-id-1/versions")) {
+                return cfNotFound();
+              }
+              uploadedOnNewWorker = true;
+              return cfOk({ id: V1_UUID, number: 1 });
+            },
+          },
+        ],
+        fallback: async (ctx) => {
+          if (
+            ctx.req.method === "POST" &&
+            ctx.pathname === `/client/v4/accounts/${ids.accountId}/workers/workers`
+          ) {
+            createdBody = await ctx.json();
+            return cfOk({ id: "new-worker-id-1", name: ids.scriptName });
+          }
+          return cfNotFound();
+        },
+      },
+      async () => {
+        const applied = await pendingFacet.applyCreation(
+          adminVerifier as unknown as Fetcher<GatekeeperUserVerifier>,
+          accountUrl,
+        );
+        const replay = await pendingFacet.applyCreation(
+          adminVerifier as unknown as Fetcher<GatekeeperUserVerifier>,
+          accountUrl,
+        );
+        const replayUrl = replay.resourceUrl;
+        (replay as unknown as Disposable)[Symbol.dispose]?.();
+        let diffApproverError: string | null = null;
+        try {
+          await pendingFacet.applyCreation(
+            otherAdminVerifier as unknown as Fetcher<GatekeeperUserVerifier>,
+            accountUrl,
+          );
+        } catch (err) {
+          diffApproverError = err instanceof Error ? err.message : String(err);
+        }
+        let diffAccountError: string | null = null;
+        try {
+          await pendingFacet.applyCreation(
+            adminVerifier as unknown as Fetcher<GatekeeperUserVerifier>,
+            otherAccountUrl,
+          );
+        } catch (err) {
+          diffAccountError = err instanceof Error ? err.message : String(err);
+        }
+        const boundResourceUrl = applied.resourceUrl;
+        this.ctx.facets.abort("pending-worker-create", new Error("replace with bound class"));
+        const boundFacet = this.ctx.facets.get<CloudflareWorkerScriptGatekeeper>(
+          "pending-worker-create",
+          () => ({
+            class: applied.class as DurableObjectClass<CloudflareWorkerScriptGatekeeper>,
+          }),
+        );
+        (applied as unknown as Disposable)[Symbol.dispose]?.();
+        const boundDesc = await boundFacet.describe();
+        // Pre-creation queued uploadVersion applies cleanly once bound via modern JSON endpoint
+        await boundFacet.applyAction(queuedOnPending.id, new RpcStub(new TestGitCache()));
+        return {
+          resourceUrl: boundResourceUrl,
+          replayUrl,
+          diffApproverError,
+          diffAccountError,
+          boundDescUrl: boundDesc.url,
+        };
+      },
+    );
+
+    const adminEnsured = await editorUser.ensureResources([WORKER_ADMIN_GRANT]);
+
+    return {
+      invalidNameError,
+      createAutoApprovable,
+      pendingUrl: pendingDesc.url,
+      pendingReadError,
+      pendingApplyError,
+      queuedOnPendingMentionsDefaultCompat: JSON.stringify(queuedOnPending.description).includes(
+        "2024-09-23",
+      ),
+      editorOnlyError,
+      editorAdminGrantUrl: adminEnsured.url !== undefined,
+      createdBodyJson: JSON.stringify(createdBody ?? null),
+      uploadedOnNewWorker,
+      ...creationRes,
+    };
+  }
+
+  async runRound2RegressionScenario(
+    userObjectId: string,
+    ids: { accountId: string; scriptName: string },
+  ) {
+    const props: CloudflareWorkerScriptGatekeeperProps = {
+      userObjectId,
+      accountId: ids.accountId,
+      scriptName: ids.scriptName,
+      workerId: baseMockWorker(ids.scriptName).workerId!,
+    };
+    const gk = this.#workerGatekeeper("workers-r2", props);
+    // Thread 1: union /settings bindings (kv_namespace) + pinned modern version bindings (r2_bucket)
+    let uploadedMeta: Record<string, unknown> | undefined;
+    const unionWorker = baseMockWorker(ids.scriptName, {
+      settings: {
+        compatibility_date: "2026-01-15",
+        bindings: [{ name: "KV", type: "kv_namespace", namespace_id: "kv-1" }],
+      },
+      versionDetails: {
+        [V1_UUID]: {
+          id: V1_UUID,
+          number: 1,
+          bindings: [{ name: "BUCKET", type: "r2_bucket", bucket_name: "b-1" }],
+          modules: [
+            {
+              name: "index.js",
+              content_type: "application/javascript+module",
+              content_base64: btoa("export default {};"),
+            },
+          ],
+        },
+      },
+      onPostVersions: async (ctx) => {
+        uploadedMeta = (await readMockVersionUpload(ctx)).metadata;
+        return cfOk({ id: V2_UUID, number: 2 });
+      },
+    });
+    const unionRes = await withMockWorkers(
+      { workers: [unionWorker] },
+      async () => {
+        const queue = new RecordingApprovalQueue();
+        return openWorkerSession(gk, queue, async (s) => {
+          await s.uploadVersion({
+            mainModule: "index.js",
+            modules: [{ filename: "index.js", content: "export default {};" }],
+          });
+          const action = queue.actions.at(-1)!;
+          await gk.applyAction(action.id, new RpcStub(new TestGitCache()));
+          return {
+            keepBindings: Array.isArray(uploadedMeta?.["keep_bindings"])
+              ? (uploadedMeta["keep_bindings"] as string[])
+              : [],
+            autoApproved: action.description.autoApprovable,
+          };
+        });
+      },
+    );
+    // Thread 1 (fail-closed): neither /settings nor modern version reports bindings -> manual approval
+    const noBindingsWorker = baseMockWorker(ids.scriptName, {
+      settings: { compatibility_date: "2026-01-15" },
+      versionDetails: {
+        [V1_UUID]: {
+          id: V1_UUID,
+          number: 1,
+          modules: [
+            {
+              name: "index.js",
+              content_type: "application/javascript+module",
+              content_base64: btoa("export default {};"),
+            },
+          ],
+        },
+      },
+    });
+    const failClosedAuto = await withMockWorkers({ workers: [noBindingsWorker] }, async () => {
+      const queue = new RecordingApprovalQueue();
+      return openWorkerSession(gk, queue, async (s) => {
+        await s.uploadVersion({
+          mainModule: "index.js",
+          modules: [{ filename: "index.js", content: "export default {};" }],
+        });
+        const action = queue.actions.at(-1)!;
+        await gk.rejectAction(action.id);
+        return action.description.autoApprovable;
+      });
+    });
+    // Thread 5: uploadVersionAwaitDecision (previews_enabled=true) allows chained deployVersion with provisional ID
+    const chainedDeployOk = await withMockWorkers(
+      {
+        workers: [
+          baseMockWorker(ids.scriptName, { subdomain: { enabled: true, previews_enabled: true } }),
+        ],
+      },
+      async () => {
+        const queue = new RecordingApprovalQueue();
+        return openWorkerSession(gk, queue, async (s) => {
+          const up = await s.uploadVersion({
+            mainModule: "index.js",
+            modules: [{ filename: "index.js", content: "export default {};" }],
+          });
+          const upAction = queue.actions.at(-1)!;
+          const dep = await s.deployVersion({
+            versions: [{ versionId: up.versionId, percentage: 100 }],
+          });
+          const depAction = queue.actions.at(-1)!;
+          await gk.rejectAction(depAction.id);
+          await gk.rejectAction(upAction.id);
+          return {
+            uploadTag: upAction.description.actionKind?.tag,
+            matchesProvisional: dep.versions[0]?.versionId === up.versionId,
+          };
+        });
+      },
+    );
+    // Threads 2 & 6: durable SQLite lease persists across renewal past short TTL and serializes concurrent callers
+    const lockEvents: string[] = [];
+    const { withWorkerMutationLock } = await import("../src/gatekeepers/shared.ts");
+    const first = withWorkerMutationLock(
+      this.ctx.exports,
+      ids.accountId,
+      "lease-test-worker",
+      async () => {
+        lockEvents.push("first-start");
+        await new Promise((r) => setTimeout(r, 180));
+        lockEvents.push("first-end");
+      },
+      100,
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    const second = withWorkerMutationLock(
+      this.ctx.exports,
+      ids.accountId,
+      "lease-test-worker",
+      async () => {
+        lockEvents.push("second-start");
+        lockEvents.push("second-end");
+      },
+      100,
+    );
+    await Promise.all([first, second]);
+    return {
+      keepBindings: unionRes.keepBindings,
+      unionAutoApproved: unionRes.autoApproved,
+      failClosedAuto,
+      chainedDeployOk,
+      lockEvents,
+    };
+  }
+
+  /** PR #1451 Round-3 regression coverage across all 8 review threads. */
+  async runRound3RegressionScenario(
+    adminUserObjectId: string,
+    editorUserObjectId: string,
+    ids: { accountId: string; scriptName: string },
+  ) {
+    const pinnedWorkerId = baseMockWorker(ids.scriptName).workerId!;
+    const gkA = this.#workerGatekeeper("workers-r3-a", {
+      userObjectId: adminUserObjectId,
+      accountId: ids.accountId,
+      scriptName: ids.scriptName,
+      workerId: pinnedWorkerId,
+    });
+    const gkB = this.#workerGatekeeper("workers-r3-b", {
+      userObjectId: adminUserObjectId,
+      accountId: ids.accountId,
+      scriptName: ids.scriptName,
+      workerId: pinnedWorkerId,
+    });
+    const gkEditor = this.#workerGatekeeper("workers-r3-editor", {
+      userObjectId: editorUserObjectId,
+      accountId: ids.accountId,
+      scriptName: ids.scriptName,
+      workerId: pinnedWorkerId,
+    });
+    const gitCache = new RpcStub(new TestGitCache());
+
+    // #1451.1: pinned modern version reports limits omitted from /settings -> carried forward + auto-approved
+    let carriedLimits: { cpu_ms?: number } | null = null;
+    const limitsWorker = baseMockWorker(ids.scriptName, {
+      settings: {
+        compatibility_date: "2026-01-15",
+        compatibility_flags: ["nodejs_compat"],
+        usage_model: "standard",
+        bindings: [{ name: "KV", type: "kv_namespace", namespace_id: "kv-1" }],
+      },
+      versionDetails: {
+        [V1_UUID]: {
+          id: V1_UUID,
+          number: 1,
+          compatibility_date: "2026-01-15",
+          compatibility_flags: ["nodejs_compat"],
+          usage_model: "standard",
+          limits: { cpu_ms: 50 },
+          bindings: [{ name: "KV", type: "kv_namespace", namespace_id: "kv-1" }],
+          modules: [
+            {
+              name: "index.js",
+              content_type: "application/javascript+module",
+              content_base64: btoa("export default {};"),
+            },
+          ],
+        },
+      },
+      onPostVersions: async (ctx) => {
+        const meta = (await readMockVersionUpload(ctx)).metadata;
+        carriedLimits = (meta["limits"] as { cpu_ms?: number } | undefined) ?? null;
+        return cfOk({ id: V2_UUID, number: 2 });
+      },
+    });
+    const limitsRes = await withMockWorkers({ workers: [limitsWorker] }, async () => {
+      const queue = new RecordingApprovalQueue();
+      return openWorkerSession(gkA, queue, async (s) => {
+        const up = await s.uploadVersion({
+          mainModule: "index.js",
+          modules: [{ filename: "index.js", content: "export default {};" }],
+        });
+        const action = queue.actions.at(-1)!;
+        await gkA.applyAction(action.id, gitCache);
+        return {
+          autoApproved: action.description.autoApprovable,
+          limits: carriedLimits,
+          handleA: up.versionId,
+        };
+      });
+    });
+
+    // #1451.2 + #1451.4 + #1451.7 + #1451.8:
+    // - preview-enabled upload keeps live preview status out of approval cards / action history
+    // - pending upload handle is readable via listVersions(), getVersion(), getScriptContent()
+    // - deployVersion/rollbackDeployment keep caller handle in reply + card without disclosing V2_UUID
+    // - upload handle from gkA is refused on gkB (distinct opaque UUID handles per upload)
+    let deployedVersions: Array<{ version_id: string; percentage: number }> = [];
+    const flowWorker = baseMockWorker(ids.scriptName, {
+      subdomain: { enabled: true, previews_enabled: true },
+      versions: [
+        { id: V2_UUID, number: 2, created_on: "2026-01-16T00:00:00Z" },
+        { id: V1_UUID, number: 1, created_on: "2026-01-15T00:00:00Z" },
+      ],
+      onPostVersions: () => cfOk({ id: V2_UUID, number: 3 }),
+      onPostDeployments: async (ctx) => {
+        const body = await ctx.json();
+        deployedVersions =
+          (body["versions"] as Array<{ version_id: string; percentage: number }> | undefined) ?? [];
+        return cfOk({ id: "33333333-3333-4333-8333-333333333333" });
+      },
+    });
+    const flowRes = await withMockWorkers({ workers: [flowWorker] }, async () => {
+      const queue = new RecordingApprovalQueue();
+      return openWorkerSession(gkA, queue, async (s) => {
+        const pendingUp = await s.uploadVersion({
+          mainModule: "index.js",
+          modules: [{ filename: "index.js", content: "export default 'pending-r3';" }],
+          message: "r3 pending",
+          compatibilityDate: "2026-02-01",
+        });
+        const upAction = queue.actions.at(-1)!;
+        const listed = await s.listVersions();
+        const detail = await s.getVersion(pendingUp.versionId);
+        const content = await s.getScriptContent({ versionId: pendingUp.versionId });
+        const historyJson = JSON.stringify(upAction.description);
+        await gkA.rejectAction(upAction.id);
+
+        // #1451.7: resolved handleA stays opaque in deployVersion & rollbackDeployment replies + cards
+        const dep = await s.deployVersion({
+          versions: [{ versionId: limitsRes.handleA, percentage: 100 }],
+        });
+        const depAction = queue.actions.at(-1)!;
+        const depCardJson = JSON.stringify(depAction.description);
+        await gkA.applyAction(depAction.id, gitCache);
+
+        const rb = await s.rollbackDeployment({ versionId: limitsRes.handleA });
+        const rbAction = queue.actions.at(-1)!;
+        const rbCardJson = JSON.stringify(rbAction.description);
+        await gkA.rejectAction(rbAction.id);
+
+        // #1451.8: gkB mints a distinct handle and rejects gkA's handle
+        const queueB = new RecordingApprovalQueue();
+        const crossRes = await openWorkerSession(gkB, queueB, async (sB) => {
+          const upB = await sB.uploadVersion({
+            mainModule: "index.js",
+            modules: [{ filename: "index.js", content: "export default 'b';" }],
+          });
+          const upBAction = queueB.actions.at(-1)!;
+          await gkB.applyAction(upBAction.id, gitCache);
+          let crossErr: string | null = null;
+          try {
+            await sB.deployVersion({
+              versions: [{ versionId: limitsRes.handleA, percentage: 100 }],
+            });
+          } catch (err) {
+            crossErr = err instanceof Error ? err.message : String(err);
+          }
+          return { handleB: upB.versionId, crossErr };
+        });
+
+        return {
+          historyHasPreviewLeak:
+          /Approval reason|publishes runnable code|because Worker preview URLs are enabled|subdomain state unknown/i.test(
+            historyJson,
+          ),
+          listedPendingFirst: listed[0]?.id === pendingUp.versionId,
+          detailId: detail.id,
+          detailCompatDate: detail.compatibilityDate,
+          contentText: content.modules[0]?.content,
+          depReturnedHandle: dep.versions[0]?.versionId === limitsRes.handleA,
+          depCardHasUuid: depCardJson.includes(V2_UUID),
+          depCardHasHandle: depCardJson.includes(limitsRes.handleA),
+          deployedVersions,
+          rbReturnedHandle: rb.versionId === limitsRes.handleA,
+          rbCardHasUuid: rbCardJson.includes(V2_UUID),
+          rbCardHasHandle: rbCardJson.includes(limitsRes.handleA),
+          handlesDistinct: limitsRes.handleA !== crossRes.handleB,
+          crossErr: crossRes.crossErr,
+        };
+      });
+    });
+
+    // #1451.5: legacy first version missing `id` is unknown (NOT versionless) -> escalates to manual approval
+    const missingIdWorker = baseMockWorker(ids.scriptName, {
+      onGetVersions: (_ctx, isModern) =>
+        isModern
+          ? cfOk([])
+          : cfOk({ items: [{ number: 1, created_on: "2026-01-15T00:00:00Z" }] }),
+    });
+    const missingIdAuto = await withMockWorkers({ workers: [missingIdWorker] }, async () => {
+      const queue = new RecordingApprovalQueue();
+      return openWorkerSession(gkA, queue, async (s) => {
+        await s.uploadVersion({
+          mainModule: "index.js",
+          modules: [{ filename: "index.js", content: "export default {};" }],
+        });
+        const action = queue.actions.at(-1)!;
+        await gkA.rejectAction(action.id);
+        return action.description.autoApprovable;
+      });
+    });
+
+    // #1451.6: omitted /secrets result on Editor connection requires Workers Admin for keepBindings:false
+    const missingSecretsWorker = baseMockWorker(ids.scriptName, {
+      onGetSecrets: () => cfOk(undefined),
+    });
+    const missingSecretsErr = await withMockWorkers(
+      { workers: [missingSecretsWorker] },
+      async () => {
+        const queue = new RecordingApprovalQueue();
+        return openWorkerSession(gkEditor, queue, async (s) => {
+          try {
+            await s.uploadVersion({
+              mainModule: "index.js",
+              modules: [{ filename: "index.js", content: "export default {};" }],
+              keepBindings: false,
+            });
+            return null;
+          } catch (err) {
+            return err instanceof Error ? err.message : String(err);
+          }
+        });
+      },
+    );
+
+    return {
+      limitsAutoApproved: limitsRes.autoApproved,
+      carriedLimits: limitsRes.limits,
+      ...flowRes,
+      missingIdAuto,
+      missingSecretsErr,
+    };
+  }
 }

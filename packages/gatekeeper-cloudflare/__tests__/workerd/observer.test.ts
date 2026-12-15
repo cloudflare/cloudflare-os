@@ -167,10 +167,14 @@ describe("observer checks with connected credentials", () => {
     });
   });
 
-  it("rejects WORKER_ADMIN_GRANT in ensureResources while only read-only resources are supported", async () => {
-    const account = env.USER_ACCOUNT.getByName("reject-worker-admin-grant");
-    const message = await hooks.ensureResourcesError(account.id.toString(), [WORKER_ADMIN_GRANT]);
-    expect(message).toMatch(/Unknown resource type/);
+  it("accepts WORKER_ADMIN_GRANT in ensureResources and requests workers-scripts.admin", async () => {
+    const account = env.USER_ACCOUNT.getByName("accept-worker-admin-grant");
+    const { url } = await hooks.ensureResources(account.id.toString(), [WORKER_ADMIN_GRANT]);
+    expect(url).toBeDefined();
+    const nonce = new URL(url!).pathname.split("/").at(-1)!;
+    expect(await account.beginOAuthFlow(nonce)).toMatchObject({
+      scopes: [...BILLING_SCOPES, "workers-scripts.admin"],
+    });
   });
 
 

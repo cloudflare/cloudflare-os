@@ -1,9 +1,17 @@
+// End-to-end workerd tests for all 3 Cloudflare gatekeepers, step-up OAuth, Workers Deploy
+// actions, secret encryption/erasure, single-pending-mutation guard, drift/expiry, and Worker
+// script creation.
+
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { ALL_CLOUDFLARE_RESOURCES } from "../../src/resources.js";
 
 const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
+const OTHER_ACCOUNT_ID = "fedcba9876543210fedcba9876543210";
 const SCRIPT_NAME = "billing-worker";
+const WORKER_NAME = "edge-api";
+
+const hooks = env.TEST_HOOKS.getByName("prod-platform");
 
 async function seedOAuthUser(
   label: string,
@@ -11,7 +19,8 @@ async function seedOAuthUser(
     "offline_access",
     "workers-observability.read",
     "workers-scripts.metadata_read",
-    "workers-scripts.content_read",
+    "workers-scripts.edit",
+    "workers-scripts.admin",
   ],
 ): Promise<string> {
   const id = env.USER_ACCOUNT.idFromName(`prod-${label}`);
@@ -23,7 +32,7 @@ async function seedOAuthUser(
     });
     state.storage.kv.put("grantedScopes", scopes);
     state.storage.kv.put("identity", {
-      id: "cf-user-1",
+      id: `cf-user-${label}`,
       email: "dev@example.com",
       displayName: "dev@example.com",
     });
@@ -32,17 +41,14 @@ async function seedOAuthUser(
   return id.toString();
 }
 
-describe("Cloudflare production platform gatekeepers (workerd) — responseProjection read-only inspection", () => {
-  it("routes all 3 resource URLs through getGatekeeperClassFor with valid types, describe, and fail-closed observer checks", async () => {
-    const userObjectId = await seedOAuthUser("all-gatekeepers");
-    const hooks = env.TEST_HOOKS.getByName("prod-all-gatekeepers");
-
+describe("Cloudflare production platform gatekeepers (workerd)", () => {
+  it("routes all 3 resource URLs through getGatekeeperClassFor with valid types, describe, and fail-closed observer verification", async () => {
+    const userObjectId = await seedOAuthUser("inspect-all");
     const res = await hooks.inspectAllProductionGatekeepers(userObjectId, {
       accountId: ACCOUNT_ID,
       scriptName: SCRIPT_NAME,
-      workerName: SCRIPT_NAME,
+      workerName: WORKER_NAME,
     });
-
     expect(res.entries).toHaveLength(ALL_CLOUDFLARE_RESOURCES.length);
     expect(res.entries.map((e) => e.resourceId)).toEqual(ALL_CLOUDFLARE_RESOURCES.map((r) => r.id));
     for (const entry of res.entries) {
@@ -58,12 +64,14 @@ describe("Cloudflare production platform gatekeepers (workerd) — responseProje
         expect(entry.observerError).toContain("503");
       }
     }
+    const autoByResource = Object.fromEntries(
+      res.entries.map((e) => [e.resourceId, e.autoApprovable.map((a) => a.tag)]),
+    );
+    expect(autoByResource["worker-script"]).toContain("worker.version.upload");
   });
 
-  it("starts all 3 configurator UIs and lists accounts using Cloudflare OAuth", async () => {
+  it("starts all 3 resource configurators and lists accounts using Cloudflare OAuth", async () => {
     const userObjectId = await seedOAuthUser("configurators");
-    const hooks = env.TEST_HOOKS.getByName("prod-configurators");
-
     const res = await hooks.inspectAllConfigurators(userObjectId, ACCOUNT_ID);
     expect(res.frames).toHaveLength(ALL_CLOUDFLARE_RESOURCES.length);
     for (const frame of res.frames) {
@@ -77,27 +85,84 @@ describe("Cloudflare production platform gatekeepers (workerd) — responseProje
       "offline_access",
       "workers-observability.read",
     ]);
-    const hooks = env.TEST_HOOKS.getByName("prod-oauth-elevate");
-
     const res = await hooks.runOAuthScopeElevationScenario(userObjectId);
     expect(res.obsAlreadyGranted).toBe(true);
     expect(res.hasElevateUrl).toBe(true);
     expect(res.requestedScopes).toContain("workers-observability.read");
     expect(res.requestedScopes).toContain("workers-scripts.metadata_read");
-    expect(res.requestedScopes).toContain("workers-scripts.content_read");
-    expect(res.requestedScopes).not.toContain("workers-scripts.edit");
+    expect(res.requestedScopes).toContain("workers-scripts.edit");
     expect(res.partialScopePreserved).toBe(true);
   });
 
-  it("reads settings, version details, deployments, and script content while omitting sensitive secret binding values", async () => {
-    const userObjectId = await seedOAuthUser("read-projection");
-    const hooks = env.TEST_HOOKS.getByName("prod-read-projection");
-
-    const res = await hooks.runWorkerReadAndProjectionScenario(userObjectId, {
+  it("executes Workers Deploy reads, upload tiers, canary deploy/rollback, and destructive actions end-to-end", async () => {
+    const userObjectId = await seedOAuthUser("workers-deploy-e2e");
+    const res = await hooks.runWorkersDeployScenario(userObjectId, {
       accountId: ACCOUNT_ID,
       scriptName: SCRIPT_NAME,
     });
+    expect(res.contentFormat).toBe("multipart");
+    expect(res.contentModules).toBe(2);
+    expect(res.binaryOmitted).toBe(true);
+    expect(res.settingsCompatDate).toBe("2026-01-15");
+    expect(res.settingsBindingsCount).toBe(2);
+    expect(res.subdomainEnabled).toBe(true);
+    expect(res.subdomainPreviewsEnabled).toBe(false);
+    expect(res.versionsCount).toBe(1);
+    expect(res.versionBindingsCount).toBe(2);
+    expect(res.deploymentsCount).toBe(1);
+    const pinnedWorkerId = "worker-uuid-1234";
+    const v1 = "00000001-0001-4000-8000-000000000001";
+    expect(res.obsSubresources).toEqual([
+      `account/${ACCOUNT_ID}/worker-content/${pinnedWorkerId}/version/${v1}`,
+      `account/${ACCOUNT_ID}/worker/${pinnedWorkerId}`,
+      `account/${ACCOUNT_ID}/worker/${pinnedWorkerId}/legacy-version/${v1}`,
+      `account/${ACCOUNT_ID}/worker/${pinnedWorkerId}/version/${v1}`,
+    ]);
+    // Code-only upload auto-approved when previews disabled; preserves inherited bindings + runtime settings
+    expect(res.codeUploadTag).toBe("worker.version.upload");
+    expect(res.codeUploadAutoApprovable).toBe(true);
+    expect(res.uploadedKeepBindings).toEqual(
+      expect.arrayContaining(["kv_namespace", "secret_text", "plain_text", "json"]),
+    );
+    expect(JSON.parse(res.uploadedLimitsJson)).toEqual({ cpu_ms: 50 });
+    expect(res.uploadedModuleText).toContain('Response("v2")');
+    // Config-change upload escalates to manual approval; reject releases staged blobs
+    expect(res.cfgUploadTag).toBe("worker.version.upload_config");
+    expect(res.cfgUploadAutoApprovable).toBe(false);
+    expect(res.filesAfterRejectCount).toBe(0);
+    // Canary deploy + rollback
+    expect(res.deployAutoApprovable).toBe(false);
+    expect(res.rollbackAutoApprovable).toBe(false);
+    expect(res.deployBodiesCount).toBe(2);
+    // Destructive actions require manual approval
+    expect(res.delScriptAutoApprovable).toBe(false);
+    expect(res.scriptDeleted).toBe(true);
+  });
 
+  it("enforces single-pending-mutation guard, live drift detection, stale blob expiry, and fail-closed preview gate", async () => {
+    const userObjectId = await seedOAuthUser("workers-guard-drift");
+    const res = await hooks.runGuardDriftAndExpiryScenario(userObjectId, {
+      accountId: ACCOUNT_ID,
+      scriptName: SCRIPT_NAME,
+    });
+    expect(res.secondPendingError).toMatch(/pending/i);
+    expect(res.driftError).toMatch(/latest version changed/i);
+    expect(res.filesAfterDriftFailCount).toBe(0);
+    expect(res.filesBeforeBackdateCount).toBeGreaterThan(0);
+    expect(res.filesAfterExpiryCount).toBe(0);
+    expect(res.previewUploadAutoApprovable).toBe(false);
+    expect(res.raceSucceededCount).toBe(1);
+    expect(res.actionsAddedByRace).toBe(1);
+    expect(res.raceErrors).toHaveLength(1);
+    expect(res.raceErrors[0]).toMatch(/pending/i);
+  });
+
+  it("reads single-file JS and 0-version empty script content, projects secrets, enforces observer access, and caps upload preview size", async () => {
+    const userObjectId = await seedOAuthUser("workers-content");
+    const res = await hooks.runGetScriptContentAndObserverScenario(userObjectId, {
+      accountId: ACCOUNT_ID,
+      scriptName: SCRIPT_NAME,
+    });
     const pinnedWorkerId = "worker-uuid-1234";
     const v1 = "00000001-0001-4000-8000-000000000001";
     const metaSub = `account/${ACCOUNT_ID}/worker/${pinnedWorkerId}`;
@@ -170,6 +235,8 @@ describe("Cloudflare production platform gatekeepers (workerd) — responseProje
     expect(res.identityMismatchError).toContain("no longer matches its pinned identity");
     expect(res.identityMismatchError).not.toContain("other-secret-worker-id");
     expect(res.identityMismatchError).not.toContain("other-secret-worker-name");
+    expect(res.largeUploadReturnKeys).toEqual(["scriptName", "versionId"]);
+    expect(res.largeUploadDescSize).toBeLessThanOrEqual(28 * 1024);
   });
 
   it("verifies real Worker Script observer access for metadata, source content, version detail, and 503 failure", async () => {
@@ -228,24 +295,102 @@ describe("Cloudflare production platform gatekeepers (workerd) — responseProje
       scriptName: SCRIPT_NAME,
     });
     expect(res.threw).toBe(true);
-    expect(res.error).toContain("Workers Read permission");
+    expect(res.error).toContain("Workers Editor permission");
   });
 
   it("fails closed in CloudflareVerifier when collaborator token refresh fails transiently", async () => {
     const id = env.USER_ACCOUNT.idFromName("prod-verifier-refresh-fail");
     await runInDurableObject(env.USER_ACCOUNT.get(id), (account, state) => {
-      state.storage.kv.put("refreshToken", "refresh-transient");
-      state.storage.kv.put("accessToken", {
-        token: "expired-token",
-        expires: Date.now() - 10_000,
-      });
+      state.storage.kv.put("refreshToken", "refresh-expired");
+      state.storage.kv.put("accessToken", { token: "stale", expires: Date.now() - 60_000 });
       state.storage.kv.put("grantedScopes", ["offline_access", "workers-observability.read"]);
       void account;
     });
-
-    const hooks = env.TEST_HOOKS.getByName("prod-verifier-refresh-fail");
     const res = await hooks.testVerifierRefreshFailure(id.toString(), [ACCOUNT_ID]);
     expect(res.threw).toBe(true);
     expect(res.error).toMatch(/Could not refresh Cloudflare credentials|refresh/i);
+  });
+
+  it("supports creatable worker-script end-to-end (createResource, pending state, applyCreation, post-bind 0-version upload)", async () => {
+    const adminUser = await seedOAuthUser("create-admin");
+    const otherAdminUser = await seedOAuthUser("create-other-admin");
+    const editorOnlyUser = await seedOAuthUser("create-editor-only", [
+      "offline_access",
+      "workers-scripts.metadata_read",
+      "workers-scripts.edit",
+    ]);
+    const res = await hooks.runWorkerCreationScenario(adminUser, otherAdminUser, editorOnlyUser, {
+      accountId: ACCOUNT_ID,
+      otherAccountId: OTHER_ACCOUNT_ID,
+      scriptName: "brand-new-worker",
+    });
+    expect(res.invalidNameError).toBeTruthy();
+    expect(res.createAutoApprovable).toBe(false);
+    expect(res.pendingUrl).toBe("https://dash.cloudflare.com/workers-and-pages");
+    expect(res.pendingReadError).toMatch(/has not been created yet/i);
+    expect(res.pendingApplyError).toMatch(/has not been created yet/i);
+    expect(res.queuedOnPendingMentionsDefaultCompat).toBe(true);
+    expect(res.editorOnlyError).toMatch(/Workers Admin|workers-scripts:admin/i);
+    expect(res.editorAdminGrantUrl).toBe(true);
+    expect(JSON.parse(res.createdBodyJson)).toEqual({
+      name: "brand-new-worker",
+      observability: { enabled: true },
+      subdomain: { enabled: false, previews_enabled: false },
+    });
+    expect(res.resourceUrl).toBe(
+      `https://dash.cloudflare.com/${ACCOUNT_ID}/workers/services/view/brand-new-worker`,
+    );
+    expect(res.replayUrl).toBe(res.resourceUrl);
+    expect(res.diffApproverError).toMatch(/another Cloudflare connection/i);
+    expect(res.diffAccountError).toMatch(/already created in Cloudflare account/i);
+    expect(res.boundDescUrl).toBe(res.resourceUrl);
+    expect(res.uploadedOnNewWorker).toBe(true);
+  });
+
+  it("merges modern version bindings, allows chained deploy on uploadVersionAwaitDecision, and renews durable mutation leases", async () => {
+    const userObjectId = await seedOAuthUser("workers-r2");
+    const res = await hooks.runRound2RegressionScenario(userObjectId, {
+      accountId: ACCOUNT_ID,
+      scriptName: SCRIPT_NAME,
+    });
+    expect(res.keepBindings).toContain("r2_bucket");
+    expect(res.unionAutoApproved).toBe(true);
+    expect(res.failClosedAuto).toBe(false);
+    expect(res.chainedDeployOk.uploadTag).toBe("worker.version.upload_config");
+    expect(res.chainedDeployOk.matchesProvisional).toBe(true);
+    expect(res.lockEvents).toEqual(["first-start", "first-end", "second-start", "second-end"]);
+  });
+
+  it("enforces Round-3 runtime-limit carryover, opaque upload handles, pending read-back, versionless evidence, and secret inventory fail-closed", async () => {
+    const adminUser = await seedOAuthUser("workers-r3-admin");
+    const editorUser = await seedOAuthUser("workers-r3-editor", [
+      "offline_access",
+      "workers-scripts.metadata_read",
+      "workers-scripts.edit",
+    ]);
+    const res = await hooks.runRound3RegressionScenario(adminUser, editorUser, {
+      accountId: ACCOUNT_ID,
+      scriptName: SCRIPT_NAME,
+    });
+    expect(res.limitsAutoApproved).toBe(true);
+    expect(res.carriedLimits).toEqual({ cpu_ms: 50 });
+    expect(res.historyHasPreviewLeak).toBe(false);
+    expect(res.listedPendingFirst).toBe(true);
+    expect(res.detailId).toMatch(/^prov:ver:[0-9a-f-]{36}$/i);
+    expect(res.detailCompatDate).toBe("2026-02-01");
+    expect(res.contentText).toBe("export default 'pending-r3';");
+    expect(res.depReturnedHandle).toBe(true);
+    expect(res.depCardHasUuid).toBe(false);
+    expect(res.depCardHasHandle).toBe(true);
+    expect(res.deployedVersions).toEqual([
+      { version_id: "00000002-0002-4000-8000-000000000002", percentage: 100 },
+    ]);
+    expect(res.rbReturnedHandle).toBe(true);
+    expect(res.rbCardHasUuid).toBe(false);
+    expect(res.rbCardHasHandle).toBe(true);
+    expect(res.handlesDistinct).toBe(true);
+    expect(res.crossErr).toMatch(/not an active upload/i);
+    expect(res.missingIdAuto).toBe(false);
+    expect(res.missingSecretsErr).toMatch(/Workers Admin permission/i);
   });
 });

@@ -528,17 +528,14 @@ describe("worker-script configurator field dependencies and Layer-2 error notice
     expect(patches).toContainEqual({ adminAccess: "granted", grantError: null });
   });
 
-  it("keeps existing-Worker configurator read-only without prompting for Workers Admin elevation", async () => {
+  it("keeps existing-Worker configurator usable without prompting for Workers Admin elevation until requested", async () => {
     const patches: Record<string, unknown>[] = [];
     const ensured: string[][] = [];
-    let adminChecks = 0;
+    let hasAdmin = false;
     const ui = {
       listAccounts: async () => [{ value: ACCOUNT, title: "Prod Account" }],
       listWorkerScripts: async () => [{ value: "billing-worker", title: "billing-worker" }],
-      hasWorkerAdminAccess: async () => {
-        adminChecks += 1;
-        return false;
-      },
+      hasWorkerAdminAccess: async () => hasAdmin,
     };
 
     expect(
@@ -566,9 +563,34 @@ describe("worker-script configurator field dependencies and Layer-2 error notice
       acceptedResourceUrlPatterns: [],
     });
     await new Promise((r) => setTimeout(r, 10));
-    expect(adminChecks).toBe(0);
+    expect(patches).toContainEqual({ adminAccess: "missing" });
     expect(ensured).toEqual([]);
     expect(findNoticeAction(tree)).toBeUndefined();
+
+    const missingTree = workerScriptConfigurator.render({
+      values: {
+        accountId: ACCOUNT,
+        scriptName: "billing-worker",
+        notice: null,
+        adminAccess: "missing",
+        grantError: null,
+      },
+      setValues: (patch) => patches.push(patch),
+      clearFields: () => {},
+      ensureResources: async (patterns) => {
+        ensured.push(patterns);
+        hasAdmin = true;
+        return true;
+      },
+      ui,
+      acceptedResourceUrlPatterns: [],
+    });
+    const grantAction = findNoticeAction(missingTree);
+    expect(grantAction?.label).toBe("Grant Workers Admin");
+    grantAction?.onClick();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(ensured).toEqual([["https://dash.cloudflare.com/workers-and-pages/admin"]]);
+    expect(patches).toContainEqual({ adminAccess: "granted", grantError: null, notice: null });
   });
 
   it("round-trips leading-underscore existing Worker names in worker-script configurator (#1399-P6-4)", () => {
