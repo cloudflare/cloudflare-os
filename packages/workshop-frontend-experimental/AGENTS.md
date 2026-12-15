@@ -2198,8 +2198,8 @@ both themes and in every colour. `workspace-icons/` has each as an SVG, beside t
 `workspace.svg`.
 
 A gadget has an icon of its own in the same manner (`GadgetIcon`, drawn as a workspace's is by
-`IconLayers`): one of fifty pictures (`GADGET_ICONS`, drawn in `components/gadgetShapes.ts`) in
-one of the same colours, with no letters, which is what tells it from a workspace beside it. The
+`IconLayers`): one of fifty pictures (`GADGET_ICONS`, drawn in `components/gadgetShapes.ts`) in one of the same colours, with no letters, which tells it from a workspace's preset shapes beside it.
+ The
 look is the gadget's (`GadgetSummary.look`), the same for everyone who sees it: the agent that
 creates a gadget says which picture, and no colour (`createGadget`'s `icon`), whoever may rename
 it may change either (`GadgetClient.setLook()`), and one with none is drawn as its format, or as

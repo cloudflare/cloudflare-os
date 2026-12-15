@@ -37,7 +37,9 @@ it("draws a custom workspace icon once on chat 0, preserves it across colour/pre
   using collabWs = await collabApi.openWorkspace(id, key);
   await collabWs.getMetadata();
 
-  const chatId = await ws.newChat("A tracker for my sourdough starter", SCRIPTED_MODEL_ID, "auto");
+  const chatId = await ws.newChat("A tracker for my sourdough starter", SCRIPTED_MODEL_ID, "auto", {
+    drawCustomIcon: true,
+  });
   await waitForIdleChat(ws, chatId);
 
   const ownerListed = await waitFor("the custom icon on the owner's workspace listing", async () => {
@@ -83,18 +85,24 @@ it("draws a custom workspace icon once on chat 0, preserves it across colour/pre
   expect(JSON.stringify(iconRequests[0]?.body)).toContain("A tracker for my sourdough starter");
 });
 
-it("human-only chat 0 consumes icon eligibility so later model turns do not draw one", async () => {
-  const model = models.script([{ text: "Noted." }]);
+it("does not draw a custom icon unless requested by chat 0 or when chat 0 is human-only", async () => {
+  const model = models.script([{ text: "Classic reply." }, { text: "Noted." }]);
   using publicApi = connect(harness.url);
-  const [ownerName] = nextUsernames("dyniconhuman");
+  const [ownerName] = nextUsernames("dyniconoptin");
   using ownerApi = await signUp(publicApi, ownerName!);
   await ownerApi.addModel(model.userModel.profile, model.userModel.config);
 
-  using ws = await ownerApi.newWorkspace();
-  const chatId = await ws.newChat("Human note only", null, "auto");
-  await ws.sendChatMessage(chatId, "Now answer with the model", SCRIPTED_MODEL_ID);
+  // Omitting `drawCustomIcon` (classic UI) incurs no background icon draw.
+  using classicWs = await ownerApi.newWorkspace();
+  const classicChat = await classicWs.newChat("Classic workspace prompt", SCRIPTED_MODEL_ID, "auto");
+  await waitForIdleChat(classicWs, classicChat);
+
+  // Opening chat 0 without a model does not draw retroactively on a later model turn.
+  using humanWs = await ownerApi.newWorkspace();
+  const humanChat = await humanWs.newChat("Human note only", null, "auto", { drawCustomIcon: true });
+  await humanWs.sendChatMessage(humanChat, "Now answer with the model", SCRIPTED_MODEL_ID);
   await waitFor("human-chat follow-up reply", async () => model.remainingSteps() === 0 || null);
-  await waitForIdleChat(ws, chatId);
+  await waitForIdleChat(humanWs, humanChat);
 
   expect(model.auxiliaryRequests.filter(request => request.kind === "workspace-icon")).toHaveLength(0);
 });

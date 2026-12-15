@@ -1,7 +1,7 @@
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
 import type { ChatTimelineHead, GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
-import { Overseer, WorkspaceMetadata, WorkspaceLook, WorkspaceLookChange, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetLook, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
+import { Overseer, WorkspaceMetadata, WorkspaceLook, WorkspaceLookChange, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetLook, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, NewChatOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
 import {
   ACCESS_CONFIRMATION_ERROR_CODES, ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_ACCOUNT_CACHE_SECONDS,
   ADMIN_GRANT_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, FEEDBACK_REPORT_ERROR_CODES,
@@ -182,7 +182,18 @@ import {
 
 const logger = createWorkshopLogger("workshop.overseer");
 
+// Strips chat-derived custom artwork (and `"custom"` shape, which falls back to `"folder"` on the
+// client) for recipients who cannot read chat state (`use` role or unverified observers).
+function stripCustomLook(look: WorkspaceLook | undefined): WorkspaceLook | undefined {
+  if (!look || (!look.custom && look.shape !== "custom")) return look;
+  let out: WorkspaceLook = {};
+  if (look.shape && look.shape !== "custom") out.shape = look.shape;
+  if (look.color) out.color = look.color;
+  return out;
+}
+
 function isCountableChatMessage(message: StoredChatMessage): boolean {
+
   return message.type === "message" && message.generatedBySlashCommandSequence === undefined &&
     (!!message.message.trim() || !!message.attachments?.length);
 }
@@ -1805,6 +1816,8 @@ class OverseerImpl implements AgentHooks {
             if (owner && part === "chatAccess") continue;
             let value = part === "outputs" && access
                 ? whole.outputs?.filter(output => accessIncludesGadget(access, output.workpieceId))
+                : part === "look" && access && access.role !== "build"
+                ? stripCustomLook(whole.look)
                 : part === "chatAccess" ? this.#chatAccessRequired(profileId!) : whole[part];
             if (value === undefined) continue;
             let json = canonicalJson(value);
@@ -1907,25 +1920,36 @@ class OverseerImpl implements AgentHooks {
       else if (role === null) await boundedUserUpdate(user.forgetSharedWorkspace(workspaceId));
       else if (role) await boundedUserUpdate(user.updateSharedWorkspaceRole(workspaceId, role));
       event = "workspace.listing.push.failed";
-      // Hook titles and descriptions are free text an agent may have written from a protected
-      // read, so a collaborator is sent them only as chat state is (see mayReadChatState()), with
-      // the readers of the pass that read them; one refused keeps the hooks they hold until the
-      // resync of their next admitted open. A check that fails, or stops at its page budget,
-      // holds back only the hooks, which stay owed for the retry: the rest goes out on the role
-      // alone.
+      // Hook metadata and custom workspace artwork are derived from chat state, so a collaborator
+      // receives them only when admitted to read chat state (see mayReadChatState()), with the
+      // readers of the pass that read them. A check that fails, or stops at its page budget,
+      // holds back only the gated parts, which stay owed for retry while the rest goes out.
       let hooksOwed: Pick<PendingUserUpdate, "hookIds" | "hooksFull"> | undefined;
-      if (listing.hooks && profileId !== undefined && readers) {
+      let lookDeferred = false;
+      let hasCustomLook = Boolean(listing.look?.custom || listing.look?.shape === "custom");
+      if ((listing.hooks || hasCustomLook) && profileId !== undefined && readers && userId !== this.ownerId) {
         let admitted = false;
         try {
           admitted = await this.mayReadChatState(userId, profileId, readers);
         } catch (error) {
-          hooksOwed = listing.hooksFull ? {hooksFull: true} : {hookIds: listing.hooks.map(({id}) => id)};
-          this.logger.warn("hooks deferred", {event: "workspace.listing.hooks.deferred", gadgetId: workspaceId, error});
+          if (listing.hooks) {
+            hooksOwed = listing.hooksFull ? {hooksFull: true} : {hookIds: listing.hooks.map(({id}) => id)};
+            this.logger.warn("hooks deferred", {event: "workspace.listing.hooks.deferred", gadgetId: workspaceId, error});
+          }
+          if (hasCustomLook) {
+            lookDeferred = true;
+            delete listing.look;
+            sent.delete("look");
+          }
           this.restartIfLoopLimited(error);
         }
         if (!admitted) {
           delete listing.hooks;
           delete listing.hooksFull;
+          if (!lookDeferred && listing.look) {
+            listing.look = stripCustomLook(listing.look);
+            sent.set("look", canonicalJson(listing.look));
+          }
         }
       }
       // Re-scoped after the awaits above, as access may have narrowed meanwhile: outputs to
@@ -1951,6 +1975,10 @@ class OverseerImpl implements AgentHooks {
             delete listing[part];
             sent.delete(part);
           }
+          if (listing.look?.custom || listing.look?.shape === "custom") {
+            listing.look = stripCustomLook(listing.look);
+            sent.set("look", canonicalJson(listing.look));
+          }
           delete listing.hooks;
           delete listing.hooksFull;
         }
@@ -1968,9 +1996,13 @@ class OverseerImpl implements AgentHooks {
       // Unless queued again meanwhile: that row supersedes this one, and still holds the hooks.
       if (this.storage.pendingUserUpdates.get(userId)?.seq !== seq) {
         this.#userRetryAt.delete(userId);
-      } else if (hooksOwed) {
-        this.storage.pendingUserUpdates.put({userId, profileId, seq: (seq ?? 0) + 1, ...hooksOwed});
+      } else if (hooksOwed || lookDeferred) {
+        this.storage.pendingUserUpdates.put({
+          userId, profileId, seq: (seq ?? 0) + 1, ...hooksOwed,
+          ...(lookDeferred ? {parts: ["look"]} : {}),
+        });
         this.#userRetryAt.set(userId, Date.now() + 30_000);
+
       } else {
         this.storage.pendingUserUpdates.delete(userId);
         this.#userRetryAt.delete(userId);
@@ -10387,7 +10419,7 @@ class OverseerImpl implements AgentHooks {
     userMeta: UserChatContext,
     initialMessage: string | SlashCommandRequest,
     mode: ChatMode,
-    {capsules, attachments, formats, focus}: ChatMessageOptions = {},
+    {capsules, attachments, formats, focus, drawCustomIcon}: NewChatOptions = {},
   ): Promise<number> {
     if (typeof initialMessage !== "string" && (capsules?.length || attachments?.length || focus)) {
       throw new Error("Slash commands cannot include resources, attachments or a focus.");
@@ -10420,11 +10452,9 @@ class OverseerImpl implements AgentHooks {
       this.storage.chatMeta.put(meta);
       this.storage.chatContext.put({...this.getChatAgentContext(chatId), attachmentsMigrated: true});
 
-      if (chatId === 0 && this.storage.customIcon.get() === "pending" &&
-          !(prepared.message !== undefined && userMeta.aiModel && !prepared.slashCommand)) {
-        // Consume eligibility if chat 0 opens without an initial plain-text agent turn so a
-        // later collaborator turn (e.g. /compact) cannot trigger an icon draw on this message.
-        this.storage.customIcon.put("done");
+      if (chatId === 0 && drawCustomIcon && !this.storage.customIcon.get() &&
+          prepared.message !== undefined && userMeta.aiModel && !prepared.slashCommand) {
+        this.storage.customIcon.put("pending");
       }
 
       this.#commitPreparedChatMessage(
@@ -14811,7 +14841,6 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     this.impl.storage.version.put(OVERSEER_STORAGE_VERSION);
 
     this.impl.storage.createdAt.put(new Date());
-    this.impl.storage.customIcon.put("pending");
     // Outranks whatever the directory still lists under this id (from an earlier life whose
     // removal from the directory failed), as the title's time-based revision does.
     this.impl.storage.titleRev.put(Math.max(this.impl.storage.titleRev.get() + 1, Date.now()));
@@ -17393,7 +17422,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   }
 
   async newChat(initialMessage: string | SlashCommandRequest, chosenModelId: string | null,
-                mode: ChatMode, options?: ChatMessageOptions): Promise<number> {
+                mode: ChatMode, options?: NewChatOptions): Promise<number> {
     let userMeta = await retryOnDoReset(
         () => this.#clientUser.getChatContext(chosenModelId), this.impl.logger);
     return this.impl.newChat(this.#clientUser, userMeta, initialMessage, mode, options);
@@ -18138,7 +18167,8 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   }
   async viewChat(_chatId: number): Promise<RpcStub<{}>> { this.#deny(); }
   async newChat(_initialMessage: string | SlashCommandRequest, _modelId: string | null,
-                _mode: ChatMode, _options?: ChatMessageOptions): Promise<number> {
+                _mode: ChatMode, _options?: NewChatOptions): Promise<number> {
+
     this.#deny();
   }
   async sendChatMessage(_chatId: number, _message: string | SlashCommandRequest,

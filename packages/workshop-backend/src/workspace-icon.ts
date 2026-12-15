@@ -475,9 +475,9 @@ function transformSegs(segs: Seg[], m: Mat, checkPrefit: boolean): Seg[] | null 
   return out;
 }
 
-// Computes signed polygon area of flattened closed subpaths (positive = clockwise in SVG y-down).
-function signedSegsArea(segs: Seg[]): number {
-  let total = 0;
+// Computes signed polygon area for each flattened closed subpath (positive = clockwise in SVG y-down).
+function subpathSignedAreas(segs: Seg[]): number[] {
+  const areas: number[] = [];
   let pts: [number, number][] = [];
   let cx = 0, cy = 0, sx = 0, sy = 0;
   const addPt = (x: number, y: number) => { pts.push([x, y]); };
@@ -488,7 +488,9 @@ function signedSegsArea(segs: Seg[]): number {
         const [x0, y0] = pts[i]!, [x1, y1] = pts[(i + 1) % pts.length]!;
         area += x0 * y1 - x1 * y0;
       }
-      total += area * 0.5;
+      areas.push(area * 0.5);
+    } else if (pts.length > 0) {
+      areas.push(0);
     }
     pts = [];
   };
@@ -525,14 +527,15 @@ function signedSegsArea(segs: Seg[]): number {
     }
   }
   flush();
-  return total;
+  return areas;
 }
 
 // Reverses a single closed subpath so independent primitives share clockwise nonzero winding
 // when concatenated into one layer `<path d>`. Multi-subpath `<path>`s keep authored hole winding.
 function ensureClockwiseSingleSubpath(segs: Seg[]): Seg[] {
   if (segs.filter((s) => s.t === "M").length !== 1) return segs;
-  if (signedSegsArea(segs) >= 0) return segs;
+  const [area = 0] = subpathSignedAreas(segs);
+  if (area >= 0) return segs;
   const first = segs[0];
   if (!first || first.t !== "M") return segs;
   const starts: [number, number][] = [];
@@ -739,8 +742,17 @@ function emitSegs(segs: Seg[]): string | null {
       cx = qx; cy = qy;
     }
   }
-  // Reject collapsed, collinear, or zero-area layers after fitting and quantization.
-  if (Math.abs(signedSegsArea(quantized)) < 0.25) return null;
+  // Check individual subpaths (not net signed sum) so disjoint opposite-wound marks are kept while
+  // collapsed or collinear subpaths are rejected.
+  const areas = subpathSignedAreas(quantized);
+  if (areas.length === 0) return null;
+  let maxArea = 0;
+  for (const a of areas) {
+    const abs = Math.abs(a);
+    if (abs < 0.05) return null;
+    if (abs > maxArea) maxArea = abs;
+  }
+  if (maxArea < 0.25) return null;
   return parts.join("");
 }
 

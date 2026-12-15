@@ -8,8 +8,10 @@ import { sameLiveFields, type LiveWorkspaceFields } from './LiveWorkspace'
 type PendingLookPatch = {
   id: number
   patch: WorkspaceLookChange
-  echoedShape?: boolean
-  echoedColor?: boolean
+  baseShape: WorkspaceLookShape | undefined
+  baseColor: IconColor | undefined
+  settledByFeedShape?: boolean
+  settledByFeedColor?: boolean
 }
 
 type AwaitingLookField<Value> = {
@@ -143,8 +145,9 @@ export class WorkspacesFeed {
    */
   beginLookChange(id: string, patch: WorkspaceLookChange): number {
     const opId = ++this.#lookOpId
+    const authoritative = this.#rows?.get(id)?.look
     const queue = this.#pendingLooks.get(id) ?? []
-    queue.push({ id: opId, patch })
+    queue.push({ id: opId, patch, baseShape: authoritative?.shape, baseColor: authoritative?.color })
     this.#pendingLooks.set(id, queue)
     if (this.#rows) this.#publish(this.#rows)
     return opId
@@ -161,14 +164,14 @@ export class WorkspacesFeed {
     if (accepted && settled) {
       const authoritative = this.#rows?.get(id)?.look
       const awaiting: AwaitingLook = { ...this.#awaitingLooks.get(id) }
-      if (settled.patch.shape !== undefined && !settled.echoedShape) {
+      if (settled.patch.shape !== undefined && !settled.settledByFeedShape) {
         if (awaiting.shape) {
           awaiting.shape = { ...awaiting.shape, values: [...awaiting.shape.values, settled.patch.shape] }
         } else if (authoritative?.shape !== settled.patch.shape) {
           awaiting.shape = { values: [settled.patch.shape], preValue: authoritative?.shape }
         }
       }
-      if (settled.patch.color !== undefined && !settled.echoedColor) {
+      if (settled.patch.color !== undefined && !settled.settledByFeedColor) {
         if (awaiting.color) {
           awaiting.color = { ...awaiting.color, values: [...awaiting.color.values, settled.patch.color] }
         } else if (authoritative?.color !== settled.patch.color) {
@@ -183,6 +186,7 @@ export class WorkspacesFeed {
 
   /**
    * What the open workspace says of itself that the list does not keep. What it says again
+
    * unchanged changes nothing. Stable, for the subscription that calls it.
    */
   live = (id: string, fields: LiveWorkspaceFields) => {
@@ -223,11 +227,25 @@ export class WorkspacesFeed {
           }
           const pending = this.#pendingLooks.get(workspaceId)
           if (pending) {
-            const firstShape = pending.find((op) => op.patch.shape !== undefined && !op.echoedShape)
-            if (firstShape && workspace.look?.shape === firstShape.patch.shape) firstShape.echoedShape = true
-            const firstColor = pending.find((op) => op.patch.color !== undefined && !op.echoedColor)
-            if (firstColor && workspace.look?.color === firstColor.patch.color) firstColor.echoedColor = true
+            const firstShape = pending.find((op) => op.patch.shape !== undefined && !op.settledByFeedShape)
+            if (firstShape) {
+              if (workspace.look?.shape === firstShape.patch.shape) {
+                firstShape.settledByFeedShape = true
+              } else if (workspace.look?.shape !== firstShape.baseShape) {
+                // Feed delivered a conflicting edit (e.g. from another builder) without echoing ours.
+                for (const op of pending) op.settledByFeedShape = true
+              }
+            }
+            const firstColor = pending.find((op) => op.patch.color !== undefined && !op.settledByFeedColor)
+            if (firstColor) {
+              if (workspace.look?.color === firstColor.patch.color) {
+                firstColor.settledByFeedColor = true
+              } else if (workspace.look?.color !== firstColor.baseColor) {
+                for (const op of pending) op.settledByFeedColor = true
+              }
+            }
           }
+
 
         } else {
           rows.delete(workspaceId)

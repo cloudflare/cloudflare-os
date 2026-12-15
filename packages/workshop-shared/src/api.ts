@@ -6990,7 +6990,7 @@ export interface Overseer extends RpcTarget {
    * in a workspace that has read restricted data (`WorkspaceMetadata.containsRestrictedData`).
    */
   newChat(initialMessage: string | SlashCommandRequest, modelId: string | null, mode: ChatMode,
-          options?: ChatMessageOptions): Promise<number>;
+          options?: NewChatOptions): Promise<number>;
 
   /**
    * Send a message to the chat from this client. Sending a message causes the LLM to start
@@ -8903,8 +8903,19 @@ export type AiToolCall = {
 // - Includes inline audit logs from the action.
 // - Actions can be approved or rejected inline.
 
+/** Options for `Overseer.newChat()`, extending `ChatMessageOptions`. */
+export type NewChatOptions = ChatMessageOptions & {
+  /**
+   * Ask the workspace to draw a custom icon in the background from chat 0's opening prompt.
+   * Ignored for later chats, slash commands, human-only chats, or workspaces whose shape is
+   * already pinned.
+   */
+  drawCustomIcon?: boolean;
+};
+
 /** What a chat message carries besides its text. See `Overseer.sendChatMessage()`. */
 export type ChatMessageOptions = {
+
   /** Resources embedded inline in the message. A slash-command request cannot include any. */
   capsules?: CapsuleSpecifier[];
 

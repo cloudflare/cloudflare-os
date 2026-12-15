@@ -69,6 +69,13 @@ describe("parseWorkspaceCustomIcon", () => {
       '<svg viewBox="0 0 64 60"><g id="back"><ellipse cx="32" cy="30" rx="5" ry="24" transform="rotate(30 32 30)"/></g><g id="front"><circle cx="32" cy="30" r="8"/></g></svg>',
     );
     expect(rotatedEllipse).not.toBeNull();
+
+    // Disjoint opposite-wound marks in one path have zero net signed area yet both are visible.
+    const oppositeWoundMarks = parseWorkspaceCustomIcon(
+      '<svg viewBox="0 0 64 60"><g id="back"><rect x="8" y="8" width="48" height="44" rx="8"/></g><g id="marks"><path d="M16 22H24V30H16ZM48 22H40V30H48Z"/></g></svg>',
+    );
+    expect(oppositeWoundMarks).not.toBeNull();
+    expect(oppositeWoundMarks!.marks).toBeTruthy();
   });
 
   it("rejects scripts, styles, forbidden elements, entities, strokes, and fill=none", () => {

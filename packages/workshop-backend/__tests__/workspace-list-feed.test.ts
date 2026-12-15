@@ -167,6 +167,42 @@ it("applies partial setLook patches, protects server-owned custom icons, and pin
   expect((await owner.getWorkspace(workspaceId))?.look).toEqual({shape: "custom", color: "orange", custom});
 });
 
+it("withholds prompt-derived custom artwork from use-only collaborators while keeping it for builders", async () => {
+  const {owner, reader: builder, workspace, workspaceId} = await setup();
+  const {user: viewer, profile: viewerProfile} = await newUser("viewer");
+  const ownerProfile = await owner.whoami();
+  const custom = {
+    layers: ["M1 1H31V29H1Z", "M5 8H27V27H5Z"],
+    marks: "M12 16A4 4 0 1 0 20 16A4 4 0 1 0 12 16Z",
+  };
+
+  await withImpl(workspace, impl => {
+    impl.storage.gadgets.put({type: "gadget", id: 1, title: "App", created: new Date(0), bindingName: "G1", bindings: {}});
+    impl.storage.collaborators.put({profile: viewerProfile,
+      addedBy: [{type: "user", sharer: ownerProfile.id, role: "use", gadgetId: 1, created: new Date()}]});
+  });
+  await viewer.recordSharedWorkspaceOpen(workspaceId, "Plans", ownerProfile, "use", []);
+  using viewerFeed = await subscribed(viewer);
+  using builderFeed = await subscribed(builder);
+
+  // When custom is active, builders receive it while use-only collaborators receive only the colour.
+  await withImpl(workspace, impl => impl.storage.look.put({shape: "custom", color: "teal", custom}));
+  await vi.waitFor(() => expect(builderFeed.updates.updates.at(-1))
+    .toMatchObject([workspaceId, {look: {shape: "custom", color: "teal", custom}}]));
+  await vi.waitFor(() => expect(viewerFeed.updates.updates.at(-1))
+    .toMatchObject([workspaceId, {look: {color: "teal"}}]));
+  expect((await viewer.getWorkspace(workspaceId))?.look).toEqual({color: "teal"});
+
+  // When switched to a preset shape, use-only collaborators get the preset without custom artwork,
+  // while builders keep custom artwork so their picker can switch back.
+  await withImpl(workspace, impl => impl.storage.look.put({shape: "rocket", color: "teal", custom}));
+  await vi.waitFor(() => expect(viewerFeed.updates.updates.at(-1))
+    .toMatchObject([workspaceId, {look: {shape: "rocket", color: "teal"}}]));
+  expect((await viewer.getWorkspace(workspaceId))?.look).toEqual({shape: "rocket", color: "teal"});
+  await vi.waitFor(() => expect(builderFeed.updates.updates.at(-1))
+    .toMatchObject([workspaceId, {look: {shape: "rocket", color: "teal", custom}}]));
+});
+
 
 it("ignores activity from a listing older than one already taken", async () => {
   const {owner, workspaceId} = await setup();

@@ -179,5 +179,22 @@ describe('WorkspacesFeed', () => {
     list.finishLookChange('a', op3, true)
     expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'blue' })
   })
+
+  it('lets a conflicting authoritative edit without an intermediate echo supersede a settled local save', async () => {
+    const { list, server } = started()
+    await server().snapshot([workspace('a', 1, { look: { shape: 'folder' } })])
+
+    const op = list.beginLookChange('a', { color: 'blue' })
+    // Another builder changes the colour to green and the feed delivers green directly without echoing blue.
+    await server().updated('a', workspace('a', 2, { look: { shape: 'folder', color: 'green' } }))
+
+    list.finishLookChange('a', op, true)
+    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'green' })
+
+    // Subsequent updates carrying green continue to display green.
+    await server().updated('a', workspace('a', 3, { title: 'Renamed', look: { shape: 'folder', color: 'green' } }))
+    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'green' })
+  })
 })
+
 

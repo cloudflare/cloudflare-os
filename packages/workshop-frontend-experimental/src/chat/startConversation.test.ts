@@ -37,18 +37,18 @@ describe('startConversation', () => {
     const ids = await startConversation(() => fake.overseer, 'Build me a dashboard', [], 'model-1')
 
     expect(ids).toEqual({ workspaceId: 'abc123', chatId: 7 })
-    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Build me a dashboard', 'model-1', 'review', undefined)
+    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Build me a dashboard', 'model-1', 'review', { drawCustomIcon: true })
   })
 
   it('starts the chat in Auto where asked, unless the workspace has read restricted data', async () => {
     const fake = fakeOverseer()
     await startConversation(() => fake.overseer, 'Hi', [], 'model-1', undefined, undefined, [], undefined, 'auto')
-    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Hi', 'model-1', 'auto', undefined)
+    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Hi', 'model-1', 'auto', { drawCustomIcon: true })
 
     const restricted = fakeOverseer()
     restricted.getMetadata.mockResolvedValue({ id: 'ws-1', title: 'Untitled Workspace', containsRestrictedData: true })
     await startConversation(() => restricted.overseer, 'Hi', [], 'model-1', undefined, undefined, [], undefined, 'auto')
-    expect(restricted.newChat).toHaveBeenCalledExactlyOnceWith('Hi', 'model-1', 'review', undefined)
+    expect(restricted.newChat).toHaveBeenCalledExactlyOnceWith('Hi', 'model-1', 'review', { drawCustomIcon: true })
   })
 
   it('starts the chat with a command the workspace offers, given the words', async () => {
@@ -75,7 +75,7 @@ describe('startConversation', () => {
 
     await startConversation(() => fake.overseer, 'Document about Q3', [], 'model-1', undefined, formats)
 
-    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Document about Q3', 'model-1', 'review', { formats })
+    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Document about Q3', 'model-1', 'review', { formats, drawCustomIcon: true })
   })
 
   it('says what its sender was looking at beside it', async () => {
@@ -84,7 +84,7 @@ describe('startConversation', () => {
 
     await startConversation(() => fake.overseer, 'Why is this so low?', [], 'model-1', undefined, undefined, [], focus)
 
-    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Why is this so low?', 'model-1', 'review', { focus })
+    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Why is this so low?', 'model-1', 'review', { focus, drawCustomIcon: true })
   })
 
   it('uploads the files into the workspace, and starts the chat with them', async () => {
@@ -94,6 +94,7 @@ describe('startConversation', () => {
 
     expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Chart this', 'model-1', 'review', {
       attachments: [{ oid: 'oid-3', mimeType: 'text/csv', name: 'data.csv' }],
+      drawCustomIcon: true,
     })
   })
 
@@ -104,7 +105,8 @@ describe('startConversation', () => {
     await startConversation(() => fake.overseer, 'Chart this', [uploaded], 'model-1')
 
     expect(fake.uploadBlob).not.toHaveBeenCalled()
-    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Chart this', 'model-1', 'review', { attachments: [uploaded] })
+    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Chart this', 'model-1', 'review', { attachments: [uploaded], drawCustomIcon: true })
+
   })
 
   it('opens no workspace for files that are more than a message can carry', async () => {

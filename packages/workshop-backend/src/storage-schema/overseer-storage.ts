@@ -1571,14 +1571,15 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       look: <WorkspaceLook | undefined>undefined,
 
       // Lifecycle of this workspace's background LLM-generated icon:
-      // - `undefined`: pre-existing workspace created before custom icons; never generated.
-      // - `"pending"`: new workspace eligible for one attempt on chat 0's first turn.
-      // - `"done"`: attempt claimed; a completed drawing may publish while still in this state.
+      // - `undefined`: no custom icon requested yet (or pre-existing workspace).
+      // - `"pending"`: chat 0 opened with `drawCustomIcon: true`, awaiting its admitted turn.
+      // - `"done"`: attempt claimed; a completed drawing publishes as `"custom"` while still here.
       // - `"pinned"`: someone explicitly picked a shape via `setLook()`, so automatic guesses and
-      //   in-flight icon drawings leave the chosen shape alone.
+      //   in-flight icon drawings leave the active shape alone.
       customIcon: <"pending" | "done" | "pinned" | undefined>undefined,
 
       // If present, this gadget was migrated from version zero, when a workspace had only one
+
       // gadget. Many stored records that normally contain a `gadgetId` might be missing it; they
 
       // should be treated as referring to this gadget ID.

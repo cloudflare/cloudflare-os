@@ -7,10 +7,8 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { openAgentSession } from "../src/agent-session.js";
 import { startTestGatekeeperHarness, type Harness } from "../src/harness.js";
 import {
-  isAuxiliaryModelRequest, scriptedChatCompletions, SCRIPTED_MODEL_CONFIG, SCRIPTED_MODEL_ID,
-  SCRIPTED_MODEL_PROFILE,
+  scriptedChatCompletions, SCRIPTED_MODEL_CONFIG, SCRIPTED_MODEL_ID, SCRIPTED_MODEL_PROFILE,
 } from "../src/mock-model.js";
-
 import { NetworkInterceptor, type Handler } from "../src/network-interceptor.js";
 
 /** A TCP relay in front of the harness whose live connections the test can cut. */
@@ -50,11 +48,8 @@ const modelRequestArrived = Promise.withResolvers<void>();
 const releaseModel = Promise.withResolvers<void>();
 const gatedModel: Handler = async (url, method, headers, request) => {
   if (method === "POST" && url.pathname.endsWith("/chat/completions")) {
-    const body: unknown = await request.clone().json().catch(() => undefined);
-    if (!isAuxiliaryModelRequest(body)) {
-      modelRequestArrived.resolve();
-      await releaseModel.promise;
-    }
+    modelRequestArrived.resolve();
+    await releaseModel.promise;
   }
   return model.handler(url, method, headers, request);
 };
