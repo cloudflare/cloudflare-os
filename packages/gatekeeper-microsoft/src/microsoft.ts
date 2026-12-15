@@ -796,8 +796,8 @@ export class UserAccount extends DurableObject<Env> {
    * denied, while this connection lasts. A calendar's events are decided by its owner's sharing list,
    * not here, so asking about them fails the whole call, as does any other ID this account can't
    * check (one leaving its tenant implicit, where the deployment fixes none, included), and access
-   * it can't determine (an unusable connection, an outage, a reconnect mid-check), which is never
-   * reused.
+   * it can't determine (an unusable connection, an outage, or a reconnect/scope change after the
+   * check establishes its starting snapshot), which is never reused.
    */
   async checkSubresourceAccess(subresources: string[]): Promise<boolean[]> {
     const fixed = fixedTenant(this.env);

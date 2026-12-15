@@ -1859,8 +1859,9 @@ export class UserAccount extends DurableObject<Env> {
   async getAccessToken(connectionGeneration?: string): Promise<string | null> {
     if (connectionGeneration !== undefined) {
       // Checked first too, so a caller acting for a replaced connection never refreshes its successor,
-      // and a wiped DO is never resurrected by minting a generation key.
-      if (!this.#creds.isCurrentConnection(connectionGeneration)) return null;
+      // and a wiped DO is never resurrected by minting a generation key. `stored()` normalizes a
+      // pre-migration legacy grant without writing on wiped storage.
+      if (this.#creds.stored() === undefined || !this.#creds.isCurrentConnection(connectionGeneration)) return null;
       const pause = this.#optionalRefreshPause;
       if (pause?.connectionGeneration === connectionGeneration && Date.now() < pause.until) return null;
     }

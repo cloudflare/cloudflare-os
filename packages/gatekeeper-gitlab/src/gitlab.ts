@@ -559,8 +559,9 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
    * running job's for up to PROJECT_ACCESS_DENIED_TTL_MS like a denial, while this connection
    * lasts; an item's ID reuses its project's and feature's answers.
    * Throws for an ID it can't check, or when access can't be determined, which is never reused,
-   * including when the connection moved during the check: its answers may then be two GitLab
-   * users' combined. GitLab's own error text is kept out of what it throws, which the Workshop logs
+   * including when the connection or granted scopes moved after the check established its starting
+   * snapshot: its answers may then be two grants' combined. GitLab's own error text is kept out of
+   * what it throws, which the Workshop logs
    * and shows the collaborator: a GitLab failure reads as its status alone.
    */
   async checkSubresourceAccess(subresources: string[]): Promise<boolean[]> {

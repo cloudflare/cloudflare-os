@@ -649,6 +649,8 @@ describe("UserAccount with a non-expiring grant", () => {
       state.storage.kv.put("scopes", ["repo"]);
     });
 
+    const gen = await account.getConnectionGeneration();
+    expect(await account.getAccessToken(gen)).toBe("gho_legacy");
     expect(await account.getAccessToken()).toBe("gho_legacy");
     expect(await account.getScopes()).toEqual(["repo"]);
     expect(github.tokenRequests).toEqual([]);

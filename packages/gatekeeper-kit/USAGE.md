@@ -32,10 +32,15 @@ so a disconnect or newer connect cannot be overwritten during the exchange:
 type ConnectAttempt = { codeVerifier: string; redirectUri: string; startedUnder: string };
 
 const pkce = await createPkce();
-const state = advanceToOAuth<ConnectAttempt>(kv, linkNonce, Date.now(), {
-  codeVerifier: pkce.codeVerifier,
-  redirectUri,
-  startedUnder: this.#creds.connectionGeneration(),
+const state = advanceToOAuth<ConnectAttempt>(kv, linkNonce, Date.now(), () => {
+  // Normalizes any legacy grant before reading the generation, and only runs after the link
+  // nonce validates so an invalid link cannot mint a generation key in a wiped account.
+  this.#creds.stored();
+  return {
+    codeVerifier: pkce.codeVerifier,
+    redirectUri,
+    startedUnder: this.#creds.connectionGeneration(),
+  };
 });
 if (state === null) throw new Error("This connect link has expired. Start again.");
 const authorize = client.authorizationUrl({
@@ -111,8 +116,9 @@ the form is shown and give the form a second one:
 
 ```ts
 // GET /<account>/<linkNonce>
-const formNonce = advanceToOAuth(kv, linkNonce, Date.now(), {
-  startedUnder: this.#creds.connectionGeneration(),
+const formNonce = advanceToOAuth(kv, linkNonce, Date.now(), () => {
+  this.#creds.stored();
+  return { startedUnder: this.#creds.connectionGeneration() };
 });
 if (formNonce === null) throw new Error("This connect link has expired. Start again.");
 return formPageResponse(connectFormHtml({
@@ -157,7 +163,10 @@ for Workshop to call `commitReconnect(stageId)`:
 ```ts
 type ReconnectStage = { grant: Grant; startedUnder: string };
 
-if (this.#creds.connectionGeneration() !== claim.startedUnder) {
+if (
+  !isCurrentConnectAttempt(this.ctx.storage.kv, oauthNonce)
+  || !this.#creds.isCurrentConnection(claim.startedUnder)
+) {
   await disposeMintIfSafe(grant);
   throw new Error("This account's connection changed while reconnecting. Start again.");
 }
