@@ -191,16 +191,15 @@ export class Picker extends RpcTarget implements PickerApi {
           const title = str(model.label || slug);
           if (!matches(title + " " + slug)) return [];
           if (model.titleField) this.#titles.set(slug, str(model.titleField));
+          const scope = "Edit all entries at this slug, including in a replacement collection.";
           return [
             {
               id: api.origin + "/_emdash/admin/content/" + segment(slug),
               title,
-              subtitle: slug,
+              subtitle: entries ? slug : slug + " · " + scope,
               kind: entries ? ("container" as const) : ("leaf" as const),
               selectable: collection,
-              choice: {
-                subtitle: "Edit all entries at this slug, including in a replacement collection.",
-              },
+              choice: { subtitle: scope },
             },
           ];
         }),

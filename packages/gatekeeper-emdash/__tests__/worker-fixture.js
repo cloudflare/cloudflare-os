@@ -291,6 +291,10 @@ export class Test extends DurableObject {
     if (!more.items[0]?.id.endsWith("/sections/late") || more.nextCursor)
       throw Error("missing section on the second page");
     const { items: options } = await groupPicker.browse(root);
+    const leaves = await groupPicker.browse(root, [collection.urlPattern]);
+    const leaf = leaves.items.find((x) => x.id === resourceUrl);
+    if (leaf?.kind !== "leaf" || !leaf.subtitle.includes("replacement collection"))
+      throw Error("collection-only picker omitted the grant scope");
     const entryUrl = resourceUrl + "/one";
     const only = [specs.find((s) => s.id === "entry").urlPattern];
     const { items: containers } = await groupPicker.browse(root, only);

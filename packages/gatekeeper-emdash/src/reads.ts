@@ -604,43 +604,56 @@ export async function lookup(
     case "Taxonomy.termTranslations": {
       const path = "taxonomies/" + id() + "/terms";
       add("term-list", r.id, options.locale ?? locale);
-      const updates = pending.filter(
+      const changes = pending.filter(
         (change) =>
           change.ref.kind === "Taxonomy" &&
           change.ref.id === r.id &&
-          change.method === "updateTerm",
+          (change.method === "updateTerm" || change.method === "createTerm"),
       );
-      // A move in another locale can affect even a one-locale query. Use
-      // the family tree only for previews that need to resolve row IDs.
-      const edited = updates.length
-        ? previewTermUpdates(await termInventory(api, str(r.id)), updates)
+      // A move may name a parent or sibling in another locale. Consult the
+      // unfiltered inventory for group IDs, never for locale membership.
+      const moving = changes.some(
+        (change) => change.method === "updateTerm" && obj(change.args.patch).parentId !== undefined,
+      );
+      const inventory = moving ? await termInventory(api, str(r.id)) : undefined;
+      const preview = changes.length
+        ? previewTermUpdates(inventory ?? new Map(), changes)
         : undefined;
       const project = (x: Data) => {
         add("term", r.id, x.id);
-        return pick(edited?.get(str(x.id)) ?? x, termKeys);
+        return pick(x, termKeys);
       };
+      const edit = (x: Data) => preview?.edit(x) ?? x;
       if (method === "getTerm")
-        return result(project(obj((await api.get(path + "/" + seg(a.slug), { locale })).term)));
+        return result(
+          project(edit(obj((await api.get(path + "/" + seg(a.slug), { locale })).term))),
+        );
       if (method === "termTranslations") {
-        project(edited?.get(str(a.id)) ?? (await memberTerm(api, str(r.id), a.id)));
+        project(inventory?.get(str(a.id)) ?? (await memberTerm(api, str(r.id), a.id)));
         return result(
           rows((await api.tool("taxonomy_term_translations", { id: a.id })).translations).map(
-            project,
+            (term) => project(edit(term)),
           ),
         );
       }
-      const terms = edited
-        ? [...edited.values()]
-        : flattenTerms(rows((await api.get(path, { locale: options.locale })).terms));
+      // EmDash resolves locale aliases and older stored locale codes.
+      const terms =
+        inventory && !options.locale
+          ? [...inventory.values()]
+          : flattenTerms(rows((await api.get(path, { locale: options.locale })).terms));
       const parent = options.parentId
         ? terms.find((term) => term.id === options.parentId)
         : undefined;
-      const parentId = parent ? taxonomyGroup(parent) : options.parentId;
+      const parentId = parent
+        ? taxonomyGroup(parent)
+        : options.parentId
+          ? (preview?.groups.get(str(options.parentId)) ?? options.parentId)
+          : undefined;
       return result(
         terms
+          .map(edit)
           .filter(
             (t) =>
-              (!options.locale || t.locale === options.locale) &&
               (!parentId || t.parentId === parentId) &&
               (!options.search ||
                 str(t.label).toLowerCase().includes(str(options.search).toLowerCase())),

@@ -188,24 +188,32 @@ function simulateMedia(
  * by locale, parent or search, then project away these internal group IDs. */
 export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) {
   const moves = new Map<string, string | null>();
-  const edited = new Map(terms);
+  const local = new Map<string, Data>();
+  const groups = new Map([...terms].map(([id, term]) => [id, taxonomyGroup(term)]));
   for (const change of changes) {
+    if (change.method === "createTerm") {
+      const { translationOf } = obj(change.args.input);
+      const group = translationOf ? groups.get(str(translationOf)) : change.key;
+      if (group) groups.set(change.key, group);
+      continue;
+    }
     const id = str(change.args.id);
-    const term = edited.get(id);
-    if (!term) continue;
     const patch = obj(change.args.patch);
-    edited.set(id, { ...term, ...pick(patch, "label slug description") });
-    if (patch.parentId === undefined) continue;
-    const parent = patch.parentId === null ? null : terms.get(str(patch.parentId));
-    if (parent === undefined)
-      throw new Error("Wait for the parent term to be saved before previewing this move.");
-    moves.set(taxonomyGroup(term), parent && taxonomyGroup(parent));
+    local.set(id, { ...local.get(id), ...pick(patch, "label slug description") });
+    const group = groups.get(id);
+    if (!group || patch.parentId === undefined) continue;
+    const parent = patch.parentId === null ? null : groups.get(str(patch.parentId));
+    // An unavailable parent defers only this move, never unrelated reads.
+    if (parent !== undefined) moves.set(group, parent);
   }
-  for (const [id, term] of edited) {
-    const parentId = moves.get(taxonomyGroup(term));
-    if (parentId !== undefined) edited.set(id, { ...term, parentId });
-  }
-  return edited;
+  return {
+    groups,
+    edit(term: Data): Data {
+      const id = str(term.id);
+      const parentId = moves.get(groups.get(id) ?? taxonomyGroup(term));
+      return { ...term, ...local.get(id), ...(parentId !== undefined && { parentId }) };
+    },
+  };
 }
 
 // The locale selects a definition. It is never itself a mutable field.
@@ -340,7 +348,6 @@ export function overlay(
         )
           continue;
         if (options.date || options.fieldFilters || options.authorId || options.bylines) continue;
-        result.needs.push(["editorial", String(r.id)]);
         items.unshift({
           id: item.id,
           locale: item.locale,
@@ -369,6 +376,7 @@ export function overlay(
       }
     }
     const visible = items.filter((item) => !options.status || item.status === options.status);
+    if (visible.some((item) => temporary(item.id))) result.needs.push(["editorial", String(r.id)]);
     const ids = new Set(visible.map((item) => item.id));
     result.needs = result.needs.filter(
       ([kind, , id]) => (kind !== "draft" && kind !== "published") || ids.has(id),

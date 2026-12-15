@@ -632,6 +632,27 @@ describe("queued changes", () => {
     expect(await other.read("listEntries", { options })).toEqual([]);
     expect(get).toHaveBeenLastCalledWith("content/posts", expect.objectContaining({ status }));
   });
+  it("does not retain draft requirements for a pending create filtered from the page", async () => {
+    const { session, queue, get } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const id = await posts.write("createDraft", { input: { fields: { title: "Pending" } } });
+    const options = { status: "published" };
+    expect(await posts.read("listEntries", { options })).toEqual([]);
+    get.mockResolvedValueOnce({ items: [{ ...story, status: "published" }] });
+    expect(await posts.read("listEntries", { options })).toMatchObject([{ id: story.id }]);
+    const [empty, full] = queue.authorizeObservation.mock.calls.map(([o]) => o.subresources);
+    expect(empty).toEqual(requirements(origin, [["list", "posts"]]));
+    expect(full).toEqual(
+      requirements(origin, [
+        ["list", "posts"],
+        ["published", "posts", story.id],
+      ]),
+    );
+    expect(await posts.read("listEntries")).toMatchObject([{ id }]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["editorial", "posts"]]),
+    );
+  });
   it("keeps empty and populated published pages readable by subscribers", async () => {
     const { session, api, queue, get } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
@@ -1167,7 +1188,11 @@ describe("domain behavior and observer coverage", () => {
         description: "Existing",
       },
     ]);
-    get.mockResolvedValue({ terms });
+    get.mockImplementation(async (_path, params) => ({
+      terms: params?.locale
+        ? terms.filter((t) => t.locale === String(params.locale).toLowerCase())
+        : terms,
+    }));
     const ref: Ref = { kind: "Taxonomy", id: "topics" };
     const taxonomy = await session(ref, "editing");
     const other = await session(ref, "reading");
@@ -1205,6 +1230,33 @@ describe("domain behavior and observer coverage", () => {
     expect(
       await taxonomy.read("listTerms", { options: { locale: "en", parentId: "old-en" } }),
     ).toMatchObject([{ id: "child-en" }]);
+  });
+  it("keeps provider locale aliases and pending term parents through previews", async () => {
+    const { session, get, tool } = setup();
+    const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
+    const child = { id: "child", slug: "enfant", label: "Enfant", locale: "fr", parentId: null };
+    const sibling = { ...child, id: "other", slug: "other", label: "Other", locale: "en" };
+    get.mockImplementation(async (path, params) => {
+      if (path.endsWith("/other")) return { term: sibling };
+      if (!params?.locale) return { terms: [child, sibling] };
+      expect(params.locale).toBe("FR");
+      return { terms: [child] };
+    });
+    tool.mockResolvedValue({ translations: [sibling] });
+    const options = { locale: "FR" };
+    expect(await taxonomy.read("listTerms", { options })).toEqual([child]);
+    const parent = await taxonomy.write("createTerm", {
+      input: { label: "Parent", slug: "parent", locale: "fr" },
+    });
+    await taxonomy.write("updateTerm", {
+      id: "child",
+      patch: { label: "Après", parentId: parent },
+    });
+    expect(await taxonomy.read("listTerms", { options: { ...options, parentId: parent } })).toEqual(
+      [{ ...child, label: "Après", parentId: parent }],
+    );
+    expect(await taxonomy.read("getTerm", { slug: "other", locale: "en" })).toEqual(sibling);
+    expect(await taxonomy.read("termTranslations", { id: "other" })).toEqual([sibling]);
   });
   it("matches a child term using either the parent row or its translation group", async () => {
     const { session, get } = setup();
