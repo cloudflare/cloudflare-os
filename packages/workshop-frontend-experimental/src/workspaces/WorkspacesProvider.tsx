@@ -5,6 +5,7 @@ import type { WorkspaceRemoval } from '@/blocks/WorkspaceMoreMenu'
 import { useApi } from '@/rpc/ApiContext'
 import { WorkspacesFeed } from './WorkspacesFeed'
 import { WorkspacesContext } from './WorkspacesContext'
+import { inTurn } from './inTurn'
 import { muteFor, nextMuteEnd } from './workspaceMute'
 import { removeWorkspace } from './workspaceRemoval'
 
@@ -62,7 +63,11 @@ export const WorkspacesProvider = ({ children }: { children: ReactNode }) => {
     }
   }
   const rename = (id: string, title: string) => optimistic(id, { title }, () => inWorkspace(id, (overseer) => overseer.setTitle(title)))
-  const setLook = (id: string, look: WorkspaceLook) => optimistic(id, { look }, () => inWorkspace(id, (overseer) => overseer.setLook(look)))
+  // One at a time for each workspace: a shape and then a colour are chosen one after the other,
+  // each opens the workspace anew, and one slower to open must not land after the next.
+  const [lookSaves] = useState(() => new Map<string, Promise<unknown>>())
+  const setLook = (id: string, look: WorkspaceLook) =>
+    optimistic(id, { look }, () => inTurn(lookSaves, id, () => inWorkspace(id, (overseer) => overseer.setLook(look))))
   const setMuted = (id: string, duration: MuteDuration | false) => {
     // Counted from now, once: what is shown at once is what the server is given.
     const mute = duration === false ? undefined : muteFor(duration)
