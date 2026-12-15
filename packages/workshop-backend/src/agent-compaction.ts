@@ -494,7 +494,7 @@ function attachmentKind(mimeType: string): AttachmentKind {
  * hold nothing that was said. Each record below `compactedTo` that does is one element, in
  * order: `<message from="user">` (or `gadget`, or `assistant`) for a message, an agent step's
  * tool calls inside it as `<tool>` elements, and `<callback method="...">` for a call delivered
- * to the agent, with the binding replay names for its full arguments (`arguments="env.NAME"`).
+ * to the agent, which starts with the binding replay names for its full arguments.
  * A message's pasted resources are the links replay shows the model (see
  * messageTextWithCapsules), and it ends with the block `focusBlock` gives for what its sender
  * was focused on. An attachment is the note replay gives it (see attachmentNote), which says
@@ -533,11 +533,12 @@ export function renderEarlierMessages(
           {from: message.author.type === "agent" ? "assistant" : message.author.type}, body));
     } else if (message.type === "agentCallback") {
       // The summary cuts long arguments short. Replay names the binding that holds them whole,
-      // and a compaction keeps that binding.
-      records.push(earlierElement("callback", {
-        method: message.methodName,
-        ...(message.bindingName === undefined ? {} : {arguments: `env.${message.bindingName}`}),
-      }, earlierText(message.argsSummary)));
+      // and a compaction keeps that binding. Named in the body, in replay's words: an attribute
+      // is cut to its limit, and the binding's name is as long as the method's.
+      let whole = message.bindingName === undefined
+          ? "" : `Arguments (\`env.${message.bindingName}\`):\n`;
+      records.push(earlierElement("callback", {method: message.methodName},
+          earlierText(whole + message.argsSummary)));
     }
   }
   return records.length === 0 ? undefined : `${records.join("\n\n")}\n`;

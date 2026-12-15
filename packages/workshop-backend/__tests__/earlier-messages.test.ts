@@ -754,13 +754,18 @@ describe("the earlier messages file", () => {
   });
 
   // A callback's summary cuts long arguments short, and replay names the binding that holds
-  // them whole. A compaction keeps that binding.
+  // them whole. A compaction keeps that binding. Its name is as long as the method's, and an
+  // attribute is cut to its limit, so the body has it.
   it("says where the full arguments of a callback are", () => {
-    let text = render([{
+    let callback = (methodName: string): AiChatMessage => ({
       chatId: CHAT, sequence: 0, timestamp: new Date(0), author: USER, type: "agentCallback",
-      methodName: "report", argsSummary: `[0]: "A long report…"`, bindingName: "CALL_1",
-    }], 1);
-    expect(text).toContain(`<callback method="report" arguments="env.CALL_1">`);
+      methodName, argsSummary: `[0]: "A long report…"`, bindingName: `${methodName}_ARGS`,
+    });
+    expect(render([callback("report")], 1)).toContain(
+        `<callback method="report">\nArguments (\`env.report_ARGS\`):\n` +
+        `[0]: "A long report…"\n</callback>`);
+    let long = "m".repeat(209);
+    expect(render([callback(long)], 1)).toContain(`Arguments (\`env.${long}_ARGS\`):`);
   });
 
   // pi refuses a call whose arguments do not fit the tool's schema, or do not parse. Its error
