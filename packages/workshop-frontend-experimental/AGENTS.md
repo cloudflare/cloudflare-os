@@ -1715,7 +1715,7 @@ workspace's connections (`useWorkspaceConnections`) with a switch, off until swi
 made from a gadget's settings, the gadget itself (as `GADGET`) and what the gadget is bound to,
 by the names its own code has them, on unless switched off, as the old app's were. The name its
 runs' code knows each by is shown, and typed over, only in developer mode: two given things
-cannot share one, nor take `GIT`, which every run has for its files (`accessNameProblem`). With
+cannot share one, nor take a reserved one, as `GIT` is, which every run has for its files (`bindingNameProblem`). With
 nothing to give it says it starts with access to nothing. An agent added to a new chat that then
 starts in another workspace is made again there with access to nothing, as what it was given was
 the first workspace's (`startConversation`).
@@ -1922,9 +1922,10 @@ opened from it (`fromItem`). Under them, a tab each (`?tab=`, kept in place in t
   (`listAgentSpawners()`), a model, which its connection is asked to name (`getCreationSpec()`,
   for a model alone), or a service's resource. One is taken away from the gadget, asked for
   twice, and stays in the workspace. Its name is renamed where it is, as a title is
-  (`BindingRow`'s `onRename`, `renameBinding()`): one the code could not reach it by, or that the
-  gadget has another by, is refused with why before anything is asked (`bindingNameProblem`, by the
-  API's own `validateBindingName()`), and stays in the field under why until it is put right or
+  (`BindingRow`'s `onRename`, `renameBinding()`): one the code could not reach it by, that is
+  reserved, or that the gadget has another by, is refused with why before anything is asked
+  (`bindingNameProblem`, by the API's own `validateBindingName()` and `RESERVED_BINDING_NAMES`),
+  and stays in the field under why until it is put right or
   Escape puts it back. One waiting in a chat is that chat's, and is not renamed here. Each tab
   adds to it (Add connection, Add agent, under its list or from its empty state), through the
   chat's own flow (`AddConnection`, given the `gadget`; see The Connections page): a service's

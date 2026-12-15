@@ -46,7 +46,8 @@ const drawnAs = (kind: WorkspaceConnection['kind'] | BoundConnection['kind'], se
 // service's, or what it is, as the code's names are written.
 const startingName = ({ kind, vendorId }: WorkspaceConnection) => {
   const name = kind === 'admin' ? 'ADMIN' : kind === 'agent' ? 'AGENT' : (vendorId ?? '').replace(/[^A-Za-z0-9_]/g, '_').toUpperCase()
-  return bindingNameProblem(name, []) ? 'CONNECTION' : name
+  // (A reserved name is one to start from: `agentAccessChoices` moves it to a free one.)
+  return RESERVED_BINDING_NAMES.includes(name) || !bindingNameProblem(name, []) ? name : 'CONNECTION'
 }
 
 /**
@@ -77,14 +78,6 @@ export const agentAccessChoices = ({ gadget, connections = [] }: { gadget?: Conn
   }
   return choices
 }
-
-/**
- * Why an agent's runs could not know something by `name`, or nothing where they could: it is
- * reserved (`RESERVED_BINDING_NAMES`), it is not a name code can reach it by, or another thing it
- * is given has it (`taken`).
- */
-export const accessNameProblem = (name: string, taken: readonly string[]) =>
-  RESERVED_BINDING_NAMES.includes(name) ? `The name ${name} is reserved. Choose another name.` : bindingNameProblem(name, taken)
 
 /** What an agent is made with (`AgentSpawnerConfig.env`): each thing it was given, by the name its runs know it by. */
 export const agentEnv = (access: AgentSetup['access']): Record<string, number> => Object.fromEntries(access.map(({ id, name }) => [name, id]))

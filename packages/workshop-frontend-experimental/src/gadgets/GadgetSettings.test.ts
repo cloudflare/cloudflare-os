@@ -142,6 +142,9 @@ describe('bindingNameProblem', () => {
     expect(bindingNameProblem('class', [])).toBe('This is a reserved word in JavaScript.')
     expect(bindingNameProblem('constructor', [])).toBe('This name collides with a built-in object property.')
     expect(bindingNameProblem('GITHUB', ['GITHUB'])).toBe('It already has env.GITHUB. Choose another name.')
+    // The server refuses these to a new binding and to a rename, whatever the gadget has.
+    expect(bindingNameProblem('GIT', [])).toMatch(/reserved/)
+    expect(bindingNameProblem('EARLIER_MESSAGES', [])).toMatch(/reserved/)
   })
 })
 
@@ -253,6 +256,7 @@ describe('GadgetSettings', () => {
 
     await expect(settings.renameBinding('GITHUB', 'TRIAGE')).rejects.toThrow(InvalidBindingName)
     await expect(settings.renameBinding('GITHUB', 'my repo')).rejects.toThrow(InvalidBindingName)
+    await expect(settings.renameBinding('GITHUB', 'EARLIER_MESSAGES')).rejects.toThrow(InvalidBindingName)
     expect(gadget.renameBinding).not.toHaveBeenCalled()
 
     await settings.renameBinding('GITHUB', 'REPO')

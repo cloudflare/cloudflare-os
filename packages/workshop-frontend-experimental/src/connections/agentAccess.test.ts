@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { accessNameProblem, agentAccessChoices, agentEnv, type ConnectionGadget } from './agentAccess'
+import { agentAccessChoices, agentEnv, type ConnectionGadget } from './agentAccess'
 import type { WorkspaceConnection } from './workspaceConnections'
 
 const GITHUB = { name: 'GitHub', logoUrl: '/github.svg' }
@@ -88,20 +88,6 @@ describe('agentAccessChoices', () => {
 
   it('calls a gadget with no title what it is', () => {
     expect(agentAccessChoices({ gadget: { id: 7 } })).toEqual([{ id: 7, title: 'This gadget', detail: 'This gadget', kind: 'app', given: true, name: 'GADGET' }])
-  })
-})
-
-describe('accessNameProblem', () => {
-  it('takes a name code can reach it by that nothing else given has', () => {
-    expect(accessNameProblem('REPO', ['GADGET'])).toBeUndefined()
-  })
-
-  it('refuses one another has, a reserved one, and one that is no name', () => {
-    expect(accessNameProblem('REPO', ['REPO'])).toBe('It already has env.REPO. Choose another name.')
-    expect(accessNameProblem('GIT', [])).toMatch(/reserved/)
-    expect(accessNameProblem('EARLIER_MESSAGES', [])).toMatch(/reserved/)
-    expect(accessNameProblem('', [])).toBe('It needs a name.')
-    expect(accessNameProblem('my-repo', [])).toMatch(/^Binding names must be JavaScript identifiers/)
   })
 })
 

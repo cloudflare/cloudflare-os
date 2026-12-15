@@ -7,8 +7,8 @@ import { composerOffers } from '@/chat/composerOffers'
 import { ChatModelDialog } from '@/blocks/ChatModelDialog'
 import { SetUpAgentDialog, type AgentAccessChoice } from '@/blocks/SetUpAgentDialog'
 import { SetUpConnectionDialog, type SetUpConnectionAccount } from '@/blocks/SetUpConnectionDialog'
-import { accessNameProblem } from '@/connections/agentAccess'
 import { ADMIN_CHOICE, AGENT_SERVICE } from '@/connections/connectionChoices'
+import { bindingNameProblem } from '@/gadgets/GadgetSettings'
 import { Button, Dialog } from '@gadgets/ui'
 import { Section } from './Section'
 
@@ -109,7 +109,7 @@ export const SetUpConnectionPreview = () => {
         reason={agentCase === 'asked' ? 'I need an agent that writes a short joke each time the gadget’s button is pressed.' : undefined}
         models={MODELS}
         initialModel="sonnet"
-        access={agentCase === 'asked' ? undefined : { choices: agentCase === 'reading' ? undefined : ACCESS, nameProblem: accessNameProblem, showsNames: agentCase === 'names' }}
+        access={agentCase === 'asked' ? undefined : { choices: agentCase === 'reading' ? undefined : ACCESS, nameProblem: bindingNameProblem, showsNames: agentCase === 'names' }}
         onSetUp={(setup) => later(undefined).then(() => setSaid(`Set up ${setup.name}, thinking with ${setup.modelId}, ${setup.access.length > 0 ? `given ${setup.access.map(({ name }) => `env.${name}`).join(', ')}` : 'given nothing'}.`))}
       />
       <ChatModelDialog

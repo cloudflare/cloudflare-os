@@ -153,7 +153,8 @@ export class InvalidBindingName extends Error {}
 /**
  * Why a binding cannot be renamed to `name`, or nothing where it can: it is blank, it is not a
  * name code can reach it by (`validateBindingName()`, which the server holds it to as well, said
- * here without naming the name again), or the gadget has another by it (`taken`).
+ * here without naming the name again), the server keeps it for its own use
+ * (`RESERVED_BINDING_NAMES`), or the gadget has another by it (`taken`).
  */
 export const bindingNameProblem = (name: string, taken: readonly string[]): string | undefined => {
   if (name === '') return 'It needs a name.'
@@ -163,6 +164,7 @@ export const bindingNameProblem = (name: string, taken: readonly string[]): stri
     const why = messageOf(error).replace(/^Invalid binding name "[^"]*": /, '')
     return why.charAt(0).toUpperCase() + why.slice(1)
   }
+  if (RESERVED_BINDING_NAMES.includes(name)) return `The name ${name} is reserved. Choose another name.`
   if (taken.includes(name)) return `It already has env.${name}. Choose another name.`
   return undefined
 }
