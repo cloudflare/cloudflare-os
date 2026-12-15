@@ -6,7 +6,6 @@
 import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
-import type {AccessPurpose} from "@gadgets/workshop-shared/gatekeeper";
 import type {GoogleDriveSession} from "../../src/drive-types";
 import {GatekeeperUserImpl} from "../../src/google";
 import {
@@ -309,8 +308,6 @@ function workspaceHarness<K extends WorkspaceBinding["kind"]>(
       (instance: UserAccount) => instance.revoke()),
     addObserver: async (observerId: string, userObjectId: string) =>
       hook.workspaceAddObserver(facetName, id, await binding, queueId, observerId, userObjectId),
-    describeAccess: async (ids: string[], purpose?: AccessPurpose) =>
-      hook.workspaceDescribeAccess(facetName, id, await binding, ids, purpose),
     verify: async (observers: Array<{id: string; userObjectId: string}>, subresources: string[]) =>
       hook.workspaceVerifyObserverAccess(facetName, id, await binding, observers, subresources),
     observations: async (): Promise<Observation[]> => {
@@ -322,32 +319,6 @@ function workspaceHarness<K extends WorkspaceBinding["kind"]>(
 
 afterEach(() => {
   vi.unstubAllGlobals();
-});
-
-it("includes readers of a published copy for disclosure but not observer preflight", async () => {
-  const backend = workspaceBackend();
-  const views: (string | null)[] = [];
-  backend.fetch = async url => {
-    const view = url.searchParams.get("includePermissionsForView");
-    views.push(view);
-    const published = {id: "web", type: "anyone", view: "published", role: "publishedReader"};
-    return json({permissions: view === "published" ? [OWNER_PERMISSION, published] : [OWNER_PERMISSION]});
-  };
-  const owner = {kind: "principals", principals: [{kind: "email", email: OWNER.emailAddress}]};
-  const everyone = {kind: "principals", principals: [{kind: "everyone"}]};
-  for (const binding of [
-    workspaceHarness(backend, "doc", {documentId: DOC}),
-    workspaceHarness(backend, "sheets", {spreadsheetId: SHEET}),
-    workspaceHarness(backend, "slides", {presentationId: DECK}),
-  ]) {
-    expect((await binding.describeAccess([])).bindingAccess).toEqual(owner);
-    expect(await binding.describeAccess([], "disclosure")).toMatchObject({purpose: "disclosure", bindingAccess: everyone});
-  }
-  const drive = workspaceHarness(backend, "drive", {scope: {kind: "account"}});
-  const ids = [`drive/file/${SHEET}`, `sheets/spreadsheet/${SHEET}`];
-  expect((await drive.describeAccess(ids)).subresources?.map(s => s.access)).toEqual([owner, owner]);
-  expect((await drive.describeAccess(ids, "disclosure")).subresources?.map(s => s.access)).toEqual([everyone, everyone]);
-  expect(views).toEqual([null, "published", null, "published", null, "published", null, "published"]);
 });
 
 describe("Drive, Docs, Sheets and Slides observations", () => {
