@@ -179,19 +179,8 @@ export function verdict(ref: Ref, method: string, args: Data, requiresReview: bo
     const change = obj(args.changes);
     // Rule 1. EmDash compares only locale-visible credits but replaces all of them.
     if (change.bylines !== undefined) return false;
-    const lists = Object.values(obj(change.references ?? {}));
-    for (const list of lists) {
-      const { expected, replacement } = obj(list);
-      if (
-        Array.isArray(expected) &&
-        expected.some(
-          (item) =>
-            !Array.isArray(replacement) ||
-            !replacement.some((x) => JSON.stringify(x) === JSON.stringify(item)),
-        )
-      )
-        return false;
-    }
+    // Rule 1. Replacing a visible list can also remove links to trashed entries.
+    if (Object.keys(obj(change.references ?? {})).length) return false;
     if (change.replaceBlocks || Object.values(obj(change.fields ?? {})).some((v) => v === null))
       return false;
   }
@@ -241,9 +230,19 @@ export function verdict(ref: Ref, method: string, args: Data, requiresReview: bo
 export function describeAction(grant: Grant, x: Change): ActionPresentation {
   const kind = kindFor(x.ref.kind, x.method);
   let summary = kind.label + " on " + new URL(grant.origin).host + ".";
-  if (x.ref.kind === "Entry" && x.method === "update" && obj(x.args.changes).bylines)
-    summary =
-      "Replace all saved credits. EmDash may remove credits that have no variant in this entry’s locale, even if every visible credit is kept.";
+  if (x.ref.kind === "Entry" && x.method === "update") {
+    const changes = obj(x.args.changes);
+    const warnings = [];
+    if (changes.bylines)
+      warnings.push(
+        "Replace all saved credits. EmDash may remove credits that have no variant in this entry’s locale, even if every visible credit is kept.",
+      );
+    if (Object.keys(obj(changes.references ?? {})).length)
+      warnings.push(
+        "Replace the selected reference lists. EmDash may permanently remove links to trashed entries, even if every visible link is kept.",
+      );
+    if (warnings.length) summary = warnings.join(" ");
+  }
   if (x.method === "postComment")
     summary =
       "Submit a public visitor comment under the supplied name and email address. It may appear immediately.";

@@ -1385,6 +1385,37 @@ describe("domain behavior and observer coverage", () => {
     expect(await ids()).toEqual(["last", id]);
     await expect(taxonomy.read("getTerm", { slug: "middle", locale })).rejects.toThrow("No term");
   });
+  it("rejects deleted reorder members while preserving the remaining translation group's slot", async () => {
+    const { session, get } = setup();
+    const family = await session({ kind: "Taxonomy", id: "topics" });
+    get.mockResolvedValue({
+      terms: [
+        { id: "one", locale: "en" },
+        { id: "fr", translationGroup: "middle", locale: "fr" },
+        { id: "en", translationGroup: "middle", locale: "en" },
+        { id: "three", locale: "en" },
+      ],
+    });
+    const ids = async () => (await family.read<Data[]>("listTerms")).map((row) => row.id);
+    const order = (member: string) =>
+      family.write("reorderTerms", {
+        parentId: null,
+        locale: "en",
+        termIds: ["three", member, "one"],
+      });
+    await family.write("deleteTerm", { id: "fr" });
+    await order("fr");
+    expect(await ids()).toEqual(["one", "en", "three"]);
+    await order("middle");
+    expect(await ids()).toEqual(["three", "en", "one"]);
+    await family.write("deleteTerm", { id: "en" });
+    await family.write("reorderTerms", {
+      parentId: null,
+      locale: "en",
+      termIds: ["one", "middle", "three"],
+    });
+    expect(await ids()).toEqual(["three", "one"]);
+  });
   it("skips the whole reorder after a move out of the sibling group", async () => {
     const { session, get } = setup();
     const family = await session({ kind: "Taxonomy", id: "topics" });
@@ -1712,6 +1743,21 @@ describe("domain behavior and observer coverage", () => {
     expect(await menu.read("read")).toMatchObject({ items: [{ id: "home" }, { id: "other" }] });
     expect(JSON.stringify(queue.submitAction.mock.calls.at(-1))).toContain("every link nested");
   });
+  it("proves published menu targets by ID without scanning old pages", async () => {
+    const { api, get } = setup();
+    get
+      .mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"))
+      .mockImplementation(async (path) => {
+        if (!path.startsWith("content/posts/")) throw Error("unexpected collection scan");
+        return { item: { id: path.split("/").at(-1), type: "posts", status: "published" } };
+      });
+    const ids = requirements(origin, [
+      ["menu-target", "posts", "old"],
+      ["menu-target", "posts", "older"],
+    ]);
+    expect(await canRead(api, ids)).toEqual([true, true]);
+    expect(get).toHaveBeenCalledTimes(3);
+  });
   it("keeps access after menu moves and retargets when the original targets are still public", async () => {
     const { api, get, session, queue } = setup();
     const menu = { id: "nav", name: "main", locale: "en" };
@@ -1735,12 +1781,13 @@ describe("domain behavior and observer coverage", () => {
         ],
       })
       .mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"))
+      .mockResolvedValueOnce({ item: { id: "slug-match", type: "posts", status: "published" } })
       .mockResolvedValueOnce({ items: [{ id: "other", status: "published" }], nextCursor: "more" })
       .mockResolvedValueOnce({
         items: [{ id: "translation", translationGroup: "group", status: "published" }],
       });
     expect(await canRead(api, ids)).toEqual([true, true, true]);
-    expect(get).toHaveBeenCalledTimes(5);
+    expect(get).toHaveBeenCalledTimes(6);
     expect(get).toHaveBeenLastCalledWith("content/posts", {
       cursor: "more",
       status: "published",
@@ -1766,6 +1813,7 @@ describe("domain behavior and observer coverage", () => {
     };
     get
       .mockResolvedValueOnce(changed)
+      .mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"))
       .mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"))
       .mockResolvedValueOnce({ items: [{ id: "public", status: "published" }] });
     expect(await canRead(api, ids)).toEqual([true, false]);
@@ -1910,6 +1958,29 @@ describe("domain behavior and observer coverage", () => {
     expect(await (await session(article)).read("references")).toEqual({
       related: { ids: [], complete: false },
     });
+  });
+  it("reviews an additive reference edit that might drop a hidden trashed target", async () => {
+    const { session, get, queue } = setup();
+    const entry = await session(collectionEntry);
+    const current = { ...story, translationGroup: null, references: { related: { children: [] } } };
+    get.mockImplementation(async (path) =>
+      path.startsWith("schema/")
+        ? {
+            item: {
+              ...model,
+              supports: [],
+              fields: [{ slug: "related", type: "reference", translatable: true }],
+            },
+          }
+        : { item: current, _rev: "1" },
+    );
+    await entry.write("update", {
+      revision: "1",
+      changes: { references: { related: { expected: [], replacement: ["new"] } } },
+    });
+    const description = queue.submitAction.mock.calls[0][1];
+    expect(description.autoApprovable).toBe(false);
+    expect(JSON.stringify(description)).toContain("links to trashed entries");
   });
   it("reviews adding visible bylines because untranslated credits could be removed", async () => {
     const { session, queue } = setup();

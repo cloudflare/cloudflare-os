@@ -294,7 +294,7 @@ export class Actions {
     // their assignments and are omitted from the list of live siblings.
     if (ref.single && method === "setTerms")
       throw new ActionApplyError("Change term assignments through the collection.");
-    const epoch = await this.api.epoch();
+    const epoch = await this.api.epoch(this.grant.ref.kind === "Entry");
     const r = this.#ref(ref, epoch);
     const key = "pending:" + crypto.randomUUID();
     const a = { ...args };
@@ -414,7 +414,7 @@ export class Actions {
     let dispatched = false;
     let releaseFile = false;
     try {
-      if (x.epoch !== (await this.api.epoch()))
+      if (x.epoch !== (await this.api.epoch(this.grant.ref.kind === "Entry")))
         throw new Error("EmDash reconnected. Review this change again.");
       const resume = x.method === "resumeAfterReview";
       const ref = this.#ref(x.ref, x.epoch, !resume);

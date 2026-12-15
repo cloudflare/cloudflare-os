@@ -101,7 +101,14 @@ export class EmDashAccount extends McpAccountBase<Env> {
     const api = new EmDashApi(new URL(siteEndpoint).origin, this);
     return { generation: serverId, allowed: await canRead(api, ids, serverId) };
   }
-  async epoch(expectedIdentity?: string) {
+  async epoch(expectedIdentity?: string, requireContentWrite = false) {
+    if (requireContentWrite) {
+      const granted = this.grantedOAuthScope()?.split(" ");
+      if (granted && !granted.includes("content:write") && !granted.includes("admin"))
+        throw new Error(
+          "This EmDash connection only allows reading entries. Reconnect with content:write to submit changes.",
+        );
+    }
     if (expectedIdentity && expectedIdentity !== this.#identity())
       throw new Error("EmDash identity changed or could not be verified. Create a fresh binding.");
     return this.requireServer().serverId;

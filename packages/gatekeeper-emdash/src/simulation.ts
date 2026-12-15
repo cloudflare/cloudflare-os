@@ -212,9 +212,17 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
       // Unlisted locales keep their positions. Permute only the named slots.
       const ids = change.args.termIds;
       if (!Array.isArray(ids)) continue;
-      const listed = ids.map((id) => groups.get(str(id)) ?? str(id));
+      // A deleted locale's row ID no longer resolves. Its group ID still
+      // resolves if another saved or pending locale belongs to that group.
+      const members = new Map<string, string>();
+      for (const [id, group] of groups) {
+        if (deleted.has(id)) continue;
+        members.set(id, group);
+        members.set(group, group);
+      }
+      const listed = ids.map((id) => members.get(str(id)) ?? "");
       const parentId = change.args.parentId;
-      const parent = parentId ? (groups.get(str(parentId)) ?? str(parentId)) : null;
+      const parent = parentId ? (members.get(str(parentId)) ?? str(parentId)) : null;
       // EmDash rejects the whole reorder when even one member moved.
       if (
         listed.some(

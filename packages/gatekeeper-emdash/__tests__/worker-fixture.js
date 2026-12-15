@@ -508,6 +508,36 @@ export class Test extends DurableObject {
     );
     if ((await editor.ensureResources(["menu", "taxonomies"])).url)
       throw Error("lost implicit editor permissions");
+    const subscriber = await oauthAccount(
+      ["collection", "entry"],
+      "content:read content:write schema:read",
+      "subscriber",
+    );
+    if ((await subscriber.describe()).grantedResourceTypeIds.join() !== "entry")
+      throw Error("read-only OAuth grant did not retain just Entry");
+    const readerFrame = await subscriber.startResourceConfigurator("collection");
+    using readerPicker = readerFrame.ui;
+    const parent = (await readerPicker.browse({ ...root, query: "posts" })).items[0];
+    if (parent.selectable) throw Error("subscriber can bind a collection");
+    const readerLeaf = (await readerPicker.browse({ ...root, parentId: parent.id })).items[0];
+    const chosen = await readerPicker.selected(readerLeaf.id);
+    const { class: readerClass } = await subscriber.getGatekeeperClassFor(chosen);
+    const readerBinding = this.ctx.facets.get("subscriber", () => ({ class: readerClass }));
+    const readerQueue = new Queue();
+    using published = await readerBinding.startSession(readerQueue);
+    if ((await published.read()).status !== "published") throw Error("missing published Entry");
+    let writeDenied = false;
+    try {
+      await published.postComment({
+        body: "Test",
+        authorName: "Test",
+        authorEmail: "visitor@example.org",
+      });
+    } catch (error) {
+      writeDenied = String(error).includes("content:write");
+    }
+    if (!writeDenied || readerQueue.actions.length)
+      throw Error("read-only Entry permitted a write");
     const writer = await oauthAccount(
       ["collection", "entry"],
       "content:read content:write schema:read",

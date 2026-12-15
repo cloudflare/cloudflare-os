@@ -121,7 +121,9 @@ export function requestedScopes(ids: string[], includeOptional = true) {
         // Authors can use the editorial APIs without inspecting the schema.
         group = includeOptional
           ? "content:read content:write schema:read"
-          : "content:read content:write";
+          : kind === "Entry"
+            ? "content:read"
+            : "content:read content:write";
         break;
       case "MediaLibrary":
       case "MediaFolder":

@@ -115,6 +115,17 @@ async function menuAccess(api: Source, collection: string, target: string) {
       if (row.status !== "published") return [];
       return row.translationGroup ? [str(row.id), str(row.translationGroup)] : [str(row.id)];
     },
+    async (id) => {
+      // A menu may reference a stable row or a translation group. A slug
+      // match alone does not prove the recorded target is still visible.
+      try {
+        const item = obj((await api.get(path + "/" + seg(id))).item);
+        return item.id === id && item.type === collection && item.status === "published";
+      } catch (error) {
+        if (error instanceof ProviderError && [403, 404].includes(error.status)) return false;
+        throw error;
+      }
+    },
   );
 }
 
@@ -132,11 +143,16 @@ export async function sectionPage(api: Source, params: Data, limit: number) {
 
 // Share one lazy inventory scan among all IDs in an observer check. The
 // caller discards the scan before checking another account or generation.
-function pagedAccess(load: (cursor?: string) => Promise<Data>, ids: (row: Data) => string[]) {
+function pagedAccess(
+  load: (cursor?: string) => Promise<Data>,
+  ids: (row: Data) => string[],
+  direct?: (id: string) => Promise<boolean>,
+) {
   const visible = new Set<string>();
   let cursor: string | undefined | null;
   const seen = new Set<string>();
   return async (id: string) => {
+    if (!visible.has(id) && (await direct?.(id))) visible.add(id);
     while (!visible.has(id)) {
       if (cursor === null) return false;
       const page = await load(cursor);

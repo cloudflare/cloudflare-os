@@ -45,17 +45,23 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           ["asset-only", "media:read media:write"],
           ["admin-only", "admin"],
           ["writer", "content:read content:write"],
+          ["subscriber", "content:read"],
         ]).get(form.get("code"));
         if (!form.has("code_verifier") || !granted)
           throw Error("missing PKCE verifier or unknown code");
         return Response.json({
-          access_token: "fake-access-token",
+          access_token:
+            form.get("code") === "subscriber" ? "subscriber-token" : "fake-access-token",
           token_type: "Bearer",
           scope: granted,
           expires_in: 3600,
         });
       }
-      if (req.headers.get("Authorization") !== "Bearer fake-access-token")
+      if (
+        !["Bearer fake-access-token", "Bearer subscriber-token"].includes(
+          req.headers.get("Authorization"),
+        )
+      )
         return new Response(null, {
           status: 401,
           headers: {
@@ -232,11 +238,12 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
         titles[owner] = title;
       }
     }
+    const subscriber = req.headers.get("Authorization") === "Bearer subscriber-token";
     const item = {
       id: "one",
       translationGroup: "one",
       type: "posts",
-      status: "draft",
+      status: subscriber ? "published" : "draft",
       data: {
         title: req.headers.get("Authorization") === "Bearer ec_pat_staged" ? "C" : title,
       },
@@ -310,7 +317,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       path === "schema/collections/posts"
         ? { item: { id: "posts1", slug: "posts", fields: [], supports: ["revisions"] } }
         : path === "content/posts/one"
-          ? { item, _rev: title }
+          ? { item, _rev: subscriber ? undefined : title }
           : path === "content/posts"
             ? {
                 items: [item, ...drafts],

@@ -99,7 +99,7 @@ export async function digest(parts: unknown[]) {
 }
 export interface Source {
   origin: string;
-  epoch(): Promise<string>;
+  epoch(requireContentWrite?: boolean): Promise<string>;
   forAction(epoch: string, onDispatch: () => void): Source;
   get(path: string, params?: Data): Promise<Data>;
   send(
@@ -139,12 +139,14 @@ export function endpoint(origin: string) {
 export class EmDashApi implements Source {
   constructor(
     readonly origin: string,
-    private readonly account: ConnectionAccount & { epoch(identity?: string): Promise<string> },
+    private readonly account: ConnectionAccount & {
+      epoch(identity?: string, requireContentWrite?: boolean): Promise<string>;
+    },
     private readonly identity?: string,
     private readonly onDispatch?: () => void,
   ) {}
-  epoch() {
-    return this.account.epoch(this.identity);
+  epoch(requireContentWrite = false) {
+    return this.account.epoch(this.identity, requireContentWrite);
   }
   /** Keep credentials stable from the approval check through the last upload or tool call. */
   forAction(epoch: string, onDispatch: () => void) {
