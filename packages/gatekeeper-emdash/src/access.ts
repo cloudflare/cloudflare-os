@@ -306,10 +306,31 @@ async function probe(
   }
 }
 
-export async function canRead(api: Source, ids: string[]) {
+/** Each RPC gets its own subrequest budget. Allow for up to 100 pages per
+ * menu collection, plus credential lookups and the shared section scan. */
+export async function checkObserverBatches(
+  ids: readonly string[],
+  check: (batch: string[]) => Promise<{ generation: string; allowed: boolean[] }>,
+) {
+  const batchSize = 32;
+  const results: boolean[] = [];
+  let generation: string | undefined;
+  for (let i = 0; i < ids.length; i += batchSize) {
+    const batch = ids.slice(i, i + batchSize);
+    const answer = await check(batch);
+    if (answer.allowed.length !== batch.length)
+      throw new Error("Incomplete EmDash observer check.");
+    generation ??= answer.generation;
+    if (!generation || answer.generation !== generation) return ids.map(() => false);
+    results.push(...answer.allowed);
+  }
+  return results;
+}
+
+export async function canRead(api: Source, ids: string[], generation?: string) {
   // A reconnect installs a fresh server ID even if the site is unchanged.
   // Never combine the old user's permissions with the new user's.
-  const epoch = await api.epoch();
+  const epoch = generation ?? (await api.epoch());
   const results: boolean[] = [];
   const inventories = new Map<string, ReturnType<typeof termInventory>>();
   const sections = pagedAccess(

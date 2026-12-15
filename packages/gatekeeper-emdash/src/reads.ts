@@ -484,12 +484,16 @@ export async function lookup(
           id: r.id,
           limit: a.limit ?? 50,
         }),
-        (x) => ({
-          id: x.id,
-          createdAt: x.createdAt,
-          fields: x.data,
-          author: x.author ? person(obj(x.author)) : null,
-        }),
+        (x) => {
+          if (x.entryId !== r.id || x.collection !== r.collection)
+            throw new Error("EmDash returned a revision for a different entry.");
+          return {
+            id: x.id,
+            createdAt: x.createdAt,
+            fields: x.data,
+            author: x.author ? person(obj(x.author)) : null,
+          };
+        },
       );
     }
     case "Entry.terms": {

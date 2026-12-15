@@ -29,7 +29,7 @@ import { EmDashApi } from "./wire";
 import { Picker, pinGrant } from "./picker";
 import { openSession } from "./capabilities";
 import { Session, Actions, allowedKinds } from "./session";
-import { canRead } from "./access";
+import { canRead, checkObserverBatches } from "./access";
 import types from "./types.txt";
 import resourceHtml from "./generated/resource-configurator-ui.txt";
 import pluginsHtml from "./generated/plugins-configurator-ui.txt";
@@ -152,7 +152,7 @@ export class GatekeeperUserImpl extends McpGatekeeperUserBase<Env> implements Ga
   }
 }
 interface AccessVerifier extends GatekeeperUserVerifier {
-  check(ids: string[]): Promise<boolean[]>;
+  check(ids: string[]): Promise<{ generation: string; allowed: boolean[] }>;
 }
 @validateRpc()
 export class EmDashVerifier
@@ -162,8 +162,9 @@ export class EmDashVerifier
   async check(ids: string[]) {
     const accounts = this.ctx.exports.EmDashAccount;
     const account = accounts.get(accounts.idFromString(this.ctx.props.accountObjectId));
-    const api = new EmDashApi(new URL((await account.getServer()).endpoint).origin, account);
-    return canRead(api, ids);
+    const { endpoint, serverId } = await account.getServer();
+    const api = new EmDashApi(new URL(endpoint).origin, account);
+    return { generation: serverId, allowed: await canRead(api, ids, serverId) };
   }
 }
 
@@ -229,7 +230,8 @@ export class EmDashGatekeeper extends DurableObject<Env, Props> implements Gatek
   async addObserver(_id: string, _verifier: Fetcher<GatekeeperUserVerifier>) {}
   async removeObserver(_id: string) {}
   readonly #verify = observerAccessVerifier({
-    hasCollectionAccess: (verifier: Fetcher<AccessVerifier>, ids) => verifier.check([...ids]),
+    hasCollectionAccess: (verifier: Fetcher<AccessVerifier>, ids) =>
+      checkObserverBatches(ids, (batch) => verifier.check(batch)),
   });
   async verifyObserverAccess(
     observers: { id: string; verifier: Fetcher<GatekeeperUserVerifier> }[],

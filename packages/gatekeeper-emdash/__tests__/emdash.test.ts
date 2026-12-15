@@ -21,7 +21,7 @@ import {
 } from "../src/wire";
 import picker from "../src/configurator/resource-configurator-ui";
 import { lookup } from "../src/reads";
-import { canRead, requirements } from "../src/access";
+import { canRead, checkObserverBatches, requirements } from "../src/access";
 import { allowedKinds, verdict } from "../src/policy";
 import { checkEdit, sendChange, type Change } from "../src/writes";
 import source from "../src/types.d.ts?raw";
@@ -232,6 +232,21 @@ describe("observations", () => {
     queue.authorizeObservation.mockRejectedValueOnce(new Error("denied"));
     await expect((await session(grant.ref)).read("listCollections")).rejects.toThrow("denied");
     expect(get).toHaveBeenCalledTimes(1);
+  });
+  it("checks all 10,000 observer targets in bounded RPCs under one generation", async () => {
+    const ids = Array.from({ length: 10_000 }, (_, i) => String(i));
+    const check = vi.fn(async (batch: string[]) => ({
+      generation: "first",
+      allowed: batch.map((id) => id !== "9876"),
+    }));
+    expect(await checkObserverBatches(ids, check)).toEqual(ids.map((id) => id !== "9876"));
+    expect(check.mock.calls.flatMap(([batch]) => batch)).toEqual(ids);
+    expect(check.mock.calls.every(([batch]) => batch.length <= 32)).toBe(true);
+
+    check.mockResolvedValueOnce({ generation: "previous", allowed: Array<boolean>(32).fill(true) });
+    expect(await checkObserverBatches(ids, check)).toEqual(ids.map(() => false));
+    check.mockResolvedValueOnce({ generation: "first", allowed: [true] });
+    await expect(checkObserverBatches(ids, check)).rejects.toThrow("Incomplete");
   });
   it("discards observer checks split across two connections to the same site", async () => {
     const { api, get, epoch } = setup();
@@ -814,6 +829,18 @@ describe("queued changes", () => {
     expect(await actions.apply(publish)).toEqual([]);
     expect(send).not.toHaveBeenCalled();
   });
+  it("checks every revision against the bound entry and collection", async () => {
+    const { session, tool, queue } = setup();
+    const entry = await session(article);
+    const good = { id: "r1", entryId: story.id, collection: story.type, data: story.data };
+    for (const mismatch of [{ entryId: "other" }, { collection: "pages" }]) {
+      tool.mockResolvedValueOnce({ items: [good, { ...good, ...mismatch }] });
+      await expect(entry.read("revisions")).rejects.toThrow("different entry");
+    }
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
+    tool.mockResolvedValueOnce({ items: [good] });
+    expect(await entry.read("revisions")).toMatchObject([{ id: "r1", fields: story.data }]);
+  });
   it("resolves pending IDs and revisions in order", async () => {
     const { session, actions, queue, send } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
@@ -1112,6 +1139,23 @@ describe("domain behavior and observer coverage", () => {
       await session(collection)
     ).write("createDraft", { input: { fields: { body: [{ _key: "k", _type: "block" }] } } });
     expect(queue.submitAction).toHaveBeenCalledTimes(1);
+  });
+  it("checks for saved term copy before approving or applying a description clear", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const term = { id: "term1", slug: "tag", locale: "en", description: "" };
+    get.mockResolvedValue({ terms: [term] });
+    const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
+    await taxonomy.write("updateTerm", { id: term.id, patch: { description: "" } });
+    const [id, before] = queue.submitAction.mock.calls[0];
+    expect(before.autoApprovable).toBe(true);
+    term.description = "New copy";
+    await expect(actions.apply(id)).rejects.toThrow("manual review");
+    expect(send).not.toHaveBeenCalled();
+    await taxonomy.write("updateTerm", { id: term.id, patch: { description: "  " } });
+    const [reviewId, after] = queue.submitAction.mock.calls[1];
+    expect(after.autoApprovable).toBe(false);
+    await actions.apply(reviewId);
+    expect(send).toHaveBeenCalledTimes(1);
   });
   it("keeps term identity across renames and fallback locales and checks a taxonomy only once", async () => {
     const { session, api, get, tool, queue, actions, send } = setup();
@@ -2316,6 +2360,16 @@ describe("domain behavior and observer coverage", () => {
       expect(tool).toHaveBeenCalledTimes(transport === "MCP" ? 1 : 0);
     },
   );
+  it("reports an intervening edit lock as a definite refusal", async () => {
+    const { session, queue, send, actions } = setup();
+    const entry = await session(article);
+    await entry.write("update", { revision: "1", changes: { fields: { title: "Update" } } });
+    send.mockRejectedValueOnce(new ProviderError(409, "ENTRY_LOCKED"));
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "lockStatus()",
+    );
+    expect(send).toHaveBeenCalledTimes(1);
+  });
   it("marks a rejected term precondition as a definite conflict", async () => {
     const { session, get, queue, send, actions } = setup();
     get.mockResolvedValue({ item: { ...story, translationGroup: null }, _rev: "1" });

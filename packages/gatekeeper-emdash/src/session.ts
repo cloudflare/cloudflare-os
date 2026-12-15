@@ -21,7 +21,14 @@ import type { Grant, Kind, Ref } from "./resources";
 import { ensureParent, privateNeed, requirements } from "./access";
 import { lookup, maxManifestBytes, record, type Result } from "./reads";
 import { actionPolicies, definitionName, describeAction, verdict } from "./policy";
-import { checkEdit, collectionDeletion, projectChange, sendChange, type Change } from "./writes";
+import {
+  checkEdit,
+  clearsTermDescription,
+  collectionDeletion,
+  projectChange,
+  sendChange,
+  type Change,
+} from "./writes";
 import { digest, obj, pick, ProviderError, segment, str, type Data, type Source } from "./wire";
 import { createsEntry, temporary, localRead, overlay, revisionFor } from "./simulation";
 export { allowedKinds } from "./policy";
@@ -322,7 +329,10 @@ export class Actions {
       Object.assign(input, inventory);
     }
     let requiresReview = false;
-    if (
+    if (method === "updateTerm" && (temporary(r.id) || temporary(input.id))) {
+      // Until the term exists, a clear cannot be compared with the saved description.
+      requiresReview = clearsTermDescription(obj(input.patch));
+    } else if (
       !temporary(r.id) &&
       !temporary(r.entry) &&
       !temporary(r.collection) &&
@@ -451,6 +461,15 @@ export class Actions {
         });
         return;
       }
+      if (
+        x.ref.kind === "Entry" &&
+        x.method === "update" &&
+        e instanceof ProviderError &&
+        e.code === "ENTRY_LOCKED"
+      )
+        throw new ActionApplyError(
+          "EmDash refused the edit because another editor holds the lock. Check lockStatus() before resubmitting.",
+        );
       if (
         x.ref.kind === "Entry" &&
         x.method === "update" &&
