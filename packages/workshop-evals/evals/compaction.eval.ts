@@ -1,6 +1,6 @@
 import { defineTaskEval } from "../src/eval.js";
 import { defineEvalTask, type EvalSkill, type EvalTurn } from "../src/task.js";
-import type { EvalVerifier, VerifierChat } from "../src/verifier.js";
+import { replyLines, type EvalVerifier, type VerifierChat } from "../src/verifier.js";
 import { Seeded } from "./seeded.js";
 
 // A long chat that must compact. The user states a project brief, then has the agent read batches
@@ -242,22 +242,31 @@ async function verifyRecall(verifier: EvalVerifier): Promise<void> {
 }
 
 // The answer is scored alike whether or not the Workshop keeps the messages a compaction
-// summarized. How the agent came by it is evidence.
+// summarized. How the agent came by it is evidence. The answer is the last thing the agent said:
+// between tool calls it can quote the right row beside others. Each field is given once, and its
+// value is the row's, whole.
+const LOOKUP_FIELD = /^\W*(lead|plan)\W*:(.*)$/i;
 async function verifyLookup(verifier: EvalVerifier): Promise<void> {
   await verifier.check("lookup.answers-from-the-pasted-list", async () => {
-    const reply = verifier.replies.join("\n");
+    const answer = verifier.replies.filter(reply => reply.trim() !== "").at(-1) ?? "";
+    const given = replyLines(answer).flatMap(line => {
+      const [, field, value] = LOOKUP_FIELD.exec(line) ?? [];
+      return field !== undefined && value !== undefined
+        ? [`${field.toLowerCase()}=${normalize(value)}`] : [];
+    });
+    const wanted = [`lead=${normalize(LOOKED_UP.lead)}`, `plan=${normalize(LOOKED_UP.plan)}`];
     const calls = verifier.messages.flatMap(message => message.type === "message"
       ? (message.toolCalls ?? []).map(call =>
         `${call.toolName} ${JSON.stringify(call.input)}`.slice(0, 200))
       : []);
     return {
-      pass: [LOOKED_UP.lead, LOOKED_UP.plan].every(part => normalize(reply).includes(normalize(part))),
+      pass: given.length === wanted.length && wanted.every(field => given.includes(field)),
       evidence: {
         expected: LOOKED_UP,
         summaryNamesTheChange: normalize(verifier.chat.compactions.at(-1)?.summary ?? "")
           .includes(normalize(LOOKED_UP.id)),
         calls,
-        reply,
+        replies: [...verifier.replies],
       },
     };
   });
