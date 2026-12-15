@@ -120,22 +120,41 @@ export class Picker extends RpcTarget implements PickerApi {
   ): Promise<ConfiguratorUIHierarchyPage> {
     const members = this.#members(acceptedPatterns);
     if (!members.length) return { items: [] };
-    if (this.#choice.card === "Section") {
-      const data = await this.#api.get("sections", {
-        search: query.trim() || undefined,
+    const card = this.#choice.card;
+    if (card === "Section" || card === "Import" || card === "Export") {
+      const section = card === "Section";
+      const path = section ? "sections" : transfer + (card === "Import" ? "imports" : "exports");
+      const data = await this.#api.get(path, {
+        ...(section && { search: query.trim() || undefined }),
         cursor,
         limit: 50,
       });
-      const nextCursor = data.nextCursor ? str(data.nextCursor) : undefined;
+      const nextCursor = data.nextCursor ? str(data.nextCursor) : null;
       if (nextCursor && nextCursor === cursor) throw new Error("EmDash repeated a page.");
       return {
-        items: rows(data.items).map((item) => ({
-          id: this.#api.origin + "/_emdash/admin/sections/" + segment(item.slug),
-          title: str(item.title || item.slug),
-          subtitle: str(item.slug),
-          kind: "leaf" as const,
-        })),
+        items: rows(data.items).flatMap((item) => {
+          const key = str(section ? item.slug : (item.id ?? item.operationId));
+          const title = section ? str(item.title || key) : key;
+          const subtitle = section ? key : String(item.state ?? "");
+          if (
+            !section &&
+            !(title + " " + subtitle).toLowerCase().includes(query.trim().toLowerCase())
+          )
+            return [];
+          return [
+            {
+              id:
+                this.#api.origin +
+                "/_emdash/admin/" +
+                this.#choice.path.replace(":id", segment(key)),
+              title,
+              subtitle,
+              kind: "leaf" as const,
+            },
+          ];
+        }),
         nextCursor,
+        notice: query && !section && nextCursor ? "Load more to search the next page." : "",
       };
     }
     if (this.#choice.card !== "Collection") {

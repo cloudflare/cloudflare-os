@@ -36,13 +36,21 @@ export const transfer = "admin/transfer/";
 export const usage = "admin/media-usage/";
 export const record = (d: Data) => obj(d.item ?? d.operation ?? d.taxonomy ?? d);
 export const assetKeys = "id filename size alt caption folderId";
-function media(x: Data) {
+function publicMediaUrl(origin: string, value: unknown) {
+  if (typeof value !== "string" || !value.trim() || !URL.canParse(value, origin)) return null;
+  const url = new URL(value, origin);
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash)
+    return null;
+  return url.href;
+}
+
+function media(x: Data, origin: string) {
   return {
     ...pick(x, assetKeys),
     contentType: x.mimeType,
     width: x.width ?? undefined,
     height: x.height ?? undefined,
-    url: typeof x.url === "string" && !x.url.includes("?") ? x.url : null,
+    url: publicMediaUrl(origin, x.url),
   };
 }
 export const termKeys = "id slug label locale parentId description";
@@ -457,7 +465,7 @@ export async function lookup(
       return page(d, (x) => {
         if (folder && x.folderId !== folder) throw new Error("Asset has moved.");
         add("asset", x.id);
-        return media(x);
+        return media(x, api.origin);
       });
     }
     case "MediaLibrary.listFolders":
@@ -476,7 +484,7 @@ export async function lookup(
       if (r.folder) add("folder", r.folder);
       add("asset", r.id);
       const x = await asset(api, r);
-      if (method === "read") return result(media(x));
+      if (method === "read") return result(media(x, api.origin));
       add("file", r.id);
       return result((await api.binary(deliveryUrl(api, x))).body);
     }

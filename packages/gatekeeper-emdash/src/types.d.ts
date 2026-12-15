@@ -127,7 +127,8 @@ export interface EmDashEntry {
    * Without schema access, only unscheduled drafts are editable. A direct binding can change
    * the slug, bylines and SEO. Open through a collection to edit fields on a draft that has
    * no other translations, including in trash. Such edits require approval.
-   * On a revisioned collection, save bylines separately from fields and references.
+   * On a revisioned collection, save bylines and SEO separately from changes to fields,
+   * references or the slug when editing a byline or reference list.
    */
   update(revision: string, changes: EmDashEntryChanges): Promise<void>;
 
@@ -652,6 +653,7 @@ export interface EmDashMediaDetails {
   filename: string;
   contentType: string;
   size: number | null;
+  /** Absolute HTTPS delivery URL, or null if missing or signed. */
   url: string | null;
   alt: string | null;
   caption: string | null;

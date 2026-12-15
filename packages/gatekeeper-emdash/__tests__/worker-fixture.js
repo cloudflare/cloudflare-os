@@ -26,6 +26,18 @@ class Queue extends RpcTarget {
     this.observations.push(d);
   }
 }
+const streamFile = (size) => ({
+  filename: "chunked.jpg",
+  contentType: "image/jpeg",
+  size,
+  bytes: new ReadableStream({
+    type: "bytes",
+    start(controller) {
+      for (let i = 0; i < 64; i++) controller.enqueue(new Uint8Array([i]));
+      controller.close();
+    },
+  }),
+});
 async function approve(facet, id) {
   const result = await facet.applyActions({ branch: null }, [id], new RpcTarget());
   if (result.failed || !result.applied.includes(id))
@@ -102,6 +114,18 @@ export class Test extends DurableObject {
       }
       if (queue.observations.length !== 1 || queue.observations[0].subresources.length === 0)
         throw Error("missing read approval for " + spec.id);
+      if (kind === "MediaLibrary") {
+        let mismatch = false;
+        try {
+          using _invalid = await session.upload(streamFile(63));
+        } catch (error) {
+          mismatch = String(error).includes("declared size");
+        }
+        if (!mismatch || queue.actions.length) throw Error("accepted mismatched stream");
+        using file = await session.upload(streamFile(64));
+        if ((await file.read()).size !== 64) throw Error("stream capture lost bytes");
+        await facet.rejectAction(queue.actions[0].id);
+      }
       if (kind === "Administration") {
         await session.updateSettings({ title: "New title" });
         await approve(facet, queue.actions[0].id);
@@ -208,6 +232,19 @@ export class Test extends DurableObject {
     const card = await user.startResourceConfigurator("entry");
     using groupPicker = card.ui;
     const root = { parentId: "root", query: "", cursor: null };
+    for (const type of ["import", "export"]) {
+      const transferCard = await user.startResourceConfigurator(type);
+      using transferPicker = transferCard.ui;
+      const queryPage = { ...root, query: "late-operation" };
+      const page = await transferPicker.browse(queryPage);
+      if (page.items.length || !page.nextCursor) throw Error("lost transfer cursor");
+      const found = await transferPicker.browse({ ...queryPage, cursor: page.nextCursor });
+      if (
+        !found.items[0]?.id.endsWith("/transfer/" + type + "s/late-operation") ||
+        found.nextCursor
+      )
+        throw Error("lost transfer selection");
+    }
     const sectionCard = await user.startResourceConfigurator("section");
     using sectionPicker = sectionCard.ui;
     const filter = { ...root, query: "Footer" };

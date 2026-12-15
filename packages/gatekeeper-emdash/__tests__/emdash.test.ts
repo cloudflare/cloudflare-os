@@ -1527,6 +1527,66 @@ describe("domain behavior and observer coverage", () => {
     await actions.apply(id);
     expect(tool).toHaveBeenCalledWith("byline_delete", { id: "person" }, true);
   });
+  it("reviews removed byline details and rechecks again before applying an empty patch", async () => {
+    const { session, queue, tool, actions } = setup();
+    const byline = await session({ kind: "Byline", id: "author" });
+    const current = { id: "author", bio: "Profile", avatarMediaId: "portrait" };
+    tool.mockResolvedValue({ item: current });
+    await byline.write("update", { patch: { bio: null } });
+    await byline.write("update", { patch: { avatarMediaId: null } });
+    tool.mockResolvedValueOnce({ item: { id: "author", bio: null } });
+    await byline.write("update", { patch: { bio: "" } });
+    expect(queue.submitAction.mock.calls.map(([, d]) => d.autoApprovable)).toEqual([
+      false,
+      false,
+      true,
+    ]);
+    await expect(actions.apply(queue.submitAction.mock.calls[2][0])).rejects.toThrow(
+      "manual review",
+    );
+    expect(tool.mock.calls.every(([name]) => name === "byline_get")).toBe(true);
+  });
+  it("keeps draft fields separate from live list edits with revision support", async () => {
+    const { session, get, queue } = setup();
+    const current = { ...story, references: { related: { children: [] } } };
+    get.mockImplementation(async (path) =>
+      path.startsWith("schema/")
+        ? { item: { ...model, supports: ["revisions"] } }
+        : { item: current, _rev: "1" },
+    );
+    const entry = await session({ ...article, single: false });
+    const list = { expected: [], replacement: [] };
+    for (const changes of [
+      { bylines: list, slug: "a" },
+      { references: { related: list }, seo: { title: "News" } },
+    ])
+      await expect(entry.write("update", { revision: "1", changes })).rejects.toThrow(
+        "Save bylines and SEO separately",
+      );
+    expect(queue.submitAction).not.toHaveBeenCalled();
+  });
+  it("returns absolute media URLs for both metadata and listings and omits signed links", async () => {
+    const { session, get } = setup();
+    const file = { id: "a", url: "/_emdash/api/media/file/photo.jpg" };
+    get.mockResolvedValue({ item: file, items: [file] });
+    const library = await session({ kind: "MediaLibrary" });
+    const asset = library.child("Asset", "a");
+    expect(await asset.read("read")).toMatchObject({ url: origin + file.url });
+    expect(await library.read("list")).toMatchObject([{ url: origin + file.url }]);
+    file.url += "?signature=private";
+    expect(await asset.read("read")).toMatchObject({ url: null });
+  });
+  it("discards a capture when a declared attachment size differs from the bytes", async () => {
+    const { session, queue, store } = setup();
+    const library = await session({ kind: "MediaLibrary" });
+    await expect(
+      library.write("upload", {
+        file: { filename: "a", contentType: "image/jpeg", size: 2, bytes: new Uint8Array([1]) },
+      }),
+    ).rejects.toThrow("declared size");
+    expect(store.get("allocation:totalBytes")).toBe(0);
+    expect(queue.submitAction).not.toHaveBeenCalled();
+  });
   it("requires Bylines to edit potentially shared custom fields", async () => {
     const { session, queue, actions, tool } = setup();
     const direct = await session(parseGrant(base + "/bylines/person", origin).ref);

@@ -170,6 +170,20 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
               },
       });
     }
+    if (path === "admin/transfer/imports" || path === "admin/transfer/exports") {
+      const params = new URL(req.url).searchParams;
+      if (params.get("limit") === "50") {
+        assert.equal(params.has("q"), false);
+        const more = params.get("cursor") === "more-jobs";
+        return Response.json({
+          success: true,
+          data: {
+            items: [{ id: more ? "late-operation" : "new-operation", state: "complete" }],
+            nextCursor: more ? undefined : "more-jobs",
+          },
+        });
+      }
+    }
     if (path === "sections") {
       const params = new URL(req.url).searchParams;
       assert.equal(params.get("search"), "Footer");

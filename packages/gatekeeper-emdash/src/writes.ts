@@ -1,6 +1,14 @@
 import { ActionApplyError } from "@gadgets/gatekeeper-kit/actions";
 import type { ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
-import { asset, collectionPath, ensureParent, entry, entryPath, modelPath } from "./access";
+import {
+  asset,
+  assertId,
+  collectionPath,
+  ensureParent,
+  entry,
+  entryPath,
+  modelPath,
+} from "./access";
 import { record, memberTerm, references, roles, transfer, usage } from "./reads";
 import type { Grant, Ref } from "./resources";
 import {
@@ -819,7 +827,7 @@ async function checkWithoutSchema(api: Source, r: Ref, item: Data, changes: Data
     item.scheduledAt ||
     item.liveRevisionId ||
     changes.references ||
-    (changes.bylines && changes.fields)
+    (changes.bylines && (changes.fields || changes.slug !== undefined))
   )
     throw new ActionApplyError(
       "Without schema access, edit only an unscheduled draft without shared references. Save bylines separately.",
@@ -899,6 +907,16 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
   }
   await ensureParent(api, r);
   if (r.kind === "Asset") await asset(api, r);
+  if (r.kind === "Byline" && method === "update") {
+    // Rule 1. Recheck removals at apply in case the credit has changed.
+    const patch = obj(a.patch);
+    const cleared = ["bio", "avatarMediaId", "websiteUrl", "userId"].filter(
+      (key) => patch[key] === null || (typeof patch[key] === "string" && !patch[key].trim()),
+    );
+    if (!cleared.length) return false;
+    const saved = assertId(record(await api.tool("byline_get", { id: r.id })), r.id);
+    return cleared.some((key) => !!saved[key]);
+  }
   if (r.kind === "Collection" && (method === "createDraft" || method === "createTranslation"))
     await checkPortableText(api, str(r.id), obj(a.input));
   if (r.kind !== "Entry" && r.kind !== "Discussion" && r.kind !== "Thread") return false;
@@ -970,8 +988,15 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
       // Without revisions, EmDash writes shared fields to siblings immediately.
       if (method === "update" && !revisions && shared) writesGroup = true;
     }
-    if (changes.bylines && revisions && Object.keys(touched).length)
-      throw new Error("Save bylines separately from draft fields.");
+    // With expected lists, EmDash will only stage a draft or update
+    // live columns in one save, never both.
+    const checksLists = changes.bylines || changes.references;
+    const draft = changes.fields || changes.references || changes.slug !== undefined;
+    const columns = changes.bylines || changes.seo;
+    if (revisions && checksLists && draft && columns)
+      throw new ActionApplyError(
+        "Save bylines and SEO separately from draft fields, references and slug changes.",
+      );
     live =
       live || (item.status === "published" && (!revisions || !!changes.bylines || !!changes.seo));
   } else live = live || item.status === "published";

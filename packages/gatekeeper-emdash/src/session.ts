@@ -32,27 +32,6 @@ function authorize(queue: Queue, description: Observation) {
   return queue.authorizeObservation(description);
 }
 const maxBytes = 16 * 1024 * 1024;
-async function readFile(input: unknown) {
-  if (input instanceof Uint8Array) {
-    if (input.byteLength > maxBytes) throw new Error("EmDash attachments are limited to 16 MiB.");
-    return input;
-  }
-  if (!(input instanceof ReadableStream)) throw new Error("Expected file bytes.");
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for await (const chunk of input) {
-    if (!(chunk instanceof Uint8Array) || (size += chunk.length) > maxBytes)
-      throw new Error("Expected a byte stream of at most 16 MiB.");
-    chunks.push(chunk);
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return bytes;
-}
 
 const reread =
   "Wait for the change to be applied, then read the entry again before submitting a follow-up edit, publish or schedule.";
@@ -382,12 +361,13 @@ export class Actions {
         ),
         Date.now() - 3600000,
       );
-      const bytes = await readFile(raw);
-      if (file && file.size !== bytes.length)
-        throw new Error("The declared size differs from the supplied file.");
-      change.file = await this.#files.capture(bytes);
+      if (raw instanceof ReadableStream) change.file = await this.#files.captureStream(raw);
+      else if (raw instanceof Uint8Array) change.file = await this.#files.capture(raw);
+      else throw new Error("Expected EmDash file bytes.");
     }
     try {
+      if (file && file.size !== change.file?.size)
+        throw new ActionApplyError("The declared size differs from the supplied file.");
       if ((await this.api.epoch()) !== epoch)
         throw new ActionApplyError("EmDash reconnected. Review this change again.");
       await view.handle.submit(definitionName(r.kind, method, auto), change, {
