@@ -7237,6 +7237,16 @@ export interface Overseer extends RpcTarget {
   preflightShare(recipientEmails: string[], grant: CollaboratorGrant): Promise<PreflightShareResult>;
 
   /**
+   * Which existing collaborators would be blocked if `candidate` were connected to this workspace
+   * (or to `target.gadgetId`, including gadgets that transitively reach it)? Advisory only:
+   * observer verification remains authoritative.
+   */
+  preflightConnect(
+    candidate: PreflightConnectCandidate,
+    target?: PreflightConnectTarget,
+  ): Promise<PreflightConnectResult>;
+
+  /**
    * Share this workspace, or one of its gadgets (see CollaboratorGrant), with another user: invite
    * them as a collaborator by username/email, or grant an existing one more access. The caller must
    * be the owner or a "build" collaborator, since only their grants confer anything.
@@ -10296,6 +10306,29 @@ export type PreflightConnectionReport = {
 /** The advisory results of Overseer.preflightShare(). */
 export type PreflightShareResult = {
   connections: PreflightConnectionReport[];
+};
+
+/** Candidate resource checked by Overseer.preflightConnect() before binding it. */
+export type PreflightConnectCandidate =
+  | { accountId: number; resourceUrl: string }
+  | { vendorId: string; resourceTypeId?: string; urlPattern?: string };
+
+/** Target of a candidate connection in Overseer.preflightConnect(). */
+export type PreflightConnectTarget = {
+  /** Gadget being bound; omitted when connecting to the workspace / chat. */
+  gadgetId?: WorkpieceId;
+};
+
+/** The advisory results of Overseer.preflightConnect(). */
+export type PreflightConnectResult = {
+  /** True when the candidate resource type is statically `ownerOnly` (cannot be shared). */
+  ownerOnly: boolean;
+  /** Existing collaborators who would be locked out if this resource is connected. */
+  blocked: AiChatAuthorInfo[];
+  /** Existing collaborators in scope whose access could not be determined. */
+  unknown: AiChatAuthorInfo[];
+  /** Best-effort HTTPS link to review/share access at the provider when `!ownerOnly`. */
+  shareUrl?: string;
 };
 
 /** Information about a single collaborator, returned by list/add operations. */

@@ -163,3 +163,64 @@ it("checks each supported connection once for its creator, including a legacy bi
     expect(describeAccess).not.toHaveBeenCalled();
   });
 });
+
+it("preflightConnect scopes collaborators (including transitive gadgets) and evaluates static + live access", async () => {
+  await runInDurableObject(env.TEST_OVERSEER.getByName("preflight-connect"), async (instance: OverseerDurableObject) => {
+    const impl = instance.impl;
+    impl.ownerId = "owner";
+    impl.ownerProfileId = "owner";
+
+    const mailResource: SupportedResource = {
+      id: "mail", urlPattern: "https://mail.example/*", title: "Mail", description: "", ownerOnly: true,
+    };
+    const docResource: SupportedResource = {
+      id: "doc", urlPattern: "https://docs.example/*", title: "Doc", description: "", hasAccessDescription: true,
+    };
+
+    const aliceProfile = { id: alice, name: "Alice" };
+    const bobProfile = { id: bob, name: "Bob" };
+    const carolProfile = { id: "carol@example.org", name: "Carol" };
+    const localProfile = { id: "localuser", name: "Local" };
+
+    let collaborators = [
+      { profile: bobProfile, access: { role: "use" as const, gadgetIds: [7] } },
+      { profile: carolProfile, access: { role: "use" as const, gadgetIds: [7], viewOnly: [7] } },
+    ];
+    impl.getSharingManager = (async () => ({
+      listCollaborators: () => collaborators,
+    })) as unknown as typeof impl.getSharingManager;
+    // Gadget 7 is reached by gadget 7 itself and by parent gadget 12.
+    impl.gadgetsReaching = ((id: number) => (id === 7 ? [7, 12] : [id])) as typeof impl.gadgetsReaching;
+
+    const describeResourceAccessFor = vi.fn(async (_accountId: number, url: string) =>
+      url.startsWith("https://mail.example/")
+        ? { resource: mailResource }
+        : { resource: docResource, access: doc },
+    );
+    const listGatekeeperVendors = vi.fn(async () => [{ id: "test", supportedResources: [mailResource, docResource] }]);
+    const clientUser = { describeResourceAccessFor, listGatekeeperVendors } as unknown as Parameters<typeof impl.preflightConnect>[2];
+
+    // Private workspace with only a shared gadget: workspace connect is silent with zero provider calls.
+    expect(await impl.preflightConnect({ vendorId: "test", resourceTypeId: "mail" }, undefined, clientUser))
+      .toEqual({ ownerOnly: false, blocked: [], unknown: [] });
+    expect(listGatekeeperVendors).not.toHaveBeenCalled();
+
+    // Connecting an ownerOnly resource to gadget 7 warns Bob (live use), not Carol (viewOnly).
+    expect(await impl.preflightConnect({ vendorId: "test", resourceTypeId: "mail" }, { gadgetId: 7 }, clientUser))
+      .toEqual({ ownerOnly: true, blocked: [bobProfile], unknown: [] });
+
+    // Transitive reach: parent gadget 12 user is also in scope when connecting to gadget 7.
+    collaborators = [
+      { profile: aliceProfile, access: { role: "build" as const } },
+      { profile: bobProfile, access: { role: "use" as const, gadgetIds: [12] } },
+      { profile: localProfile, access: { role: "build" as const } },
+    ];
+    expect(await impl.preflightConnect({ accountId: 1, resourceUrl: file }, { gadgetId: 7 }, clientUser))
+      .toEqual({ ownerOnly: false, blocked: [bobProfile], unknown: [localProfile], shareUrl: file });
+
+    // Provider failure fails open as unknown rather than blocking.
+    describeResourceAccessFor.mockRejectedValueOnce(new Error("provider down"));
+    expect(await impl.preflightConnect({ accountId: 1, resourceUrl: file }, undefined, clientUser))
+      .toEqual({ ownerOnly: false, blocked: [], unknown: [aliceProfile, localProfile] });
+  });
+});

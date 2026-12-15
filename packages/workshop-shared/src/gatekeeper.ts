@@ -1013,6 +1013,17 @@ export interface GatekeeperUser extends WorkerEntrypoint {
   }>;
 
   /**
+   * Advisory audience of a candidate resource URL before it is bound to a workspace, used by
+   * Overseer.preflightConnect() to warn before connecting a resource collaborators cannot read.
+   * Same fail-open contract as Gatekeeper.describeAccess(): omit `access` (or return `{}`) if
+   * unknown, and avoid provider calls for `ownerOnly` resources.
+   */
+  describeResourceAccess?(url: string): Promise<{
+    resource: SupportedResource;
+    access?: AccessDescription;
+  }>;
+
+  /**
    * Get the UI used to choose a specific resource.
    * `resourceTypeId` is the type's stable vendor-scoped ID. Older gatekeepers without IDs receive
    * their exact current pattern instead. Upgraded implementations accept that legacy form too.

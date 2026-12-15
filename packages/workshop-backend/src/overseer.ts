@@ -16,6 +16,7 @@ import {
   type AdminWorkspaceMethod, type AdminWorkspaceView, type AdminWriteAction, type AdminWriteArgs,
   type AdminWriteRecord, type ObserverBindingPathStep,
   type PreflightConnectionReport, type PreflightResult, type PreflightShareResult,
+  type PreflightConnectCandidate, type PreflightConnectTarget, type PreflightConnectResult,
   type AgentSpawnerEnvEntry, type AgentSpawnerInfo,
   type ChatAccessRequirement, type ChatAttachmentInfo, type ChatListOptions, type WaitingAsk, type WorkspaceSummary,
   type AdminGrantRecord, type FeedbackReportContext,
@@ -24,7 +25,7 @@ import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeC
   MAX_CODE_CHANGE_SIZE, transformCodeChange, validateCodeChangeContent, validateCodeChangeSchema,
   isGitlinkRef, requireTextFiles, submoduleMessage, type BytesRef, type FileContent,
   type CodeContent, type CodeChange } from "@gadgets/workshop-shared/code-change";
-import { type AgentCatalog, type ApplyActionsResult, type BranchId, type BranchView, findResourceType, Gatekeeper, GatekeeperUserVerifier, HookInitiator, ResourceDescription, ApprovalQueue, ActionDescription, ObservationAuthorizer, ObservationDescription, VendorDescription, SupportedResource, resolveRequestedResource, matchesResourceUrlPattern, HookController, HookDescription, ActionKind, GitCache, GitPullHints, type GitPullTransfer, type GitShallowInfo, getResourceTypeId, MAX_BUFFERED_BLOB_SIZE } from "@gadgets/workshop-shared/gatekeeper";
+import { type AccessDescription, type AgentCatalog, type ApplyActionsResult, type BranchId, type BranchView, findResourceType, Gatekeeper, GatekeeperUserVerifier, HookInitiator, ResourceDescription, ApprovalQueue, ActionDescription, ObservationAuthorizer, ObservationDescription, VendorDescription, SupportedResource, resolveRequestedResource, matchesResourceUrlPattern, HookController, HookDescription, ActionKind, GitCache, GitPullHints, type GitPullTransfer, type GitShallowInfo, getResourceTypeId, MAX_BUFFERED_BLOB_SIZE } from "@gadgets/workshop-shared/gatekeeper";
 import {
   DurableObject, WorkerEntrypoint, RpcStub as NativeRpcStub,
   RpcTarget as NativeRpcTarget, restore,
@@ -14418,6 +14419,72 @@ class OverseerImpl implements AgentHooks {
     return { connections };
   }
 
+  // Advisory check before connecting a candidate resource to the workspace or a gadget.
+  // Owns collaborator scoping (owner exempt, viewOnly excluded, transitive gadgetsReaching()
+  // included) and reuses preflightMatcher() for live provider audiences.
+  async preflightConnect(
+      candidate: PreflightConnectCandidate,
+      target: PreflightConnectTarget | undefined,
+      clientUser: Pick<DurableObjectStub<UserDurableObject>, "describeResourceAccessFor" | "listGatekeeperVendors">)
+      : Promise<PreflightConnectResult> {
+    let sharing = await this.getSharingManager();
+    let reaching = target?.gadgetId !== undefined ? this.gadgetsReaching(target.gadgetId) : undefined;
+    let affected = sharing.listCollaborators().filter(({ access }) =>
+      access.role === "build" || (reaching !== undefined && reaching.some(id => accessIncludesLiveGadget(access, id))),
+    );
+    if (!affected.length) return { ownerOnly: false, blocked: [], unknown: [] };
+
+    let deadline = Date.now() + 5_000;
+    let bounded = <T>(request: Promise<T>) =>
+      withTimeout(request, Math.max(1, deadline - Date.now()), "Connect preflight timed out.");
+    let resource: SupportedResource | undefined;
+    let access: AccessDescription | undefined;
+    try {
+      if ("accountId" in candidate) {
+        let described = await bounded(clientUser.describeResourceAccessFor(candidate.accountId, candidate.resourceUrl));
+        resource = described.resource;
+        access = described.access;
+      } else {
+        let vendors = await bounded(clientUser.listGatekeeperVendors({ vendorIds: [candidate.vendorId] }));
+        resource = findResourceType(vendors[0]?.supportedResources ?? [], candidate.resourceTypeId, candidate.urlPattern);
+      }
+    } catch (error) {
+      this.logger.warn("Could not describe candidate resource access", {
+        event: "sharing.preflight_connect.failed",
+        error: error instanceof Error ? error.name : typeof error,
+      });
+      return { ownerOnly: false, blocked: [], unknown: affected.map(c => c.profile) };
+    }
+
+    if (resource?.ownerOnly) {
+      return { ownerOnly: true, blocked: affected.map(c => c.profile), unknown: [] };
+    }
+    if (!access) {
+      return { ownerOnly: false, blocked: [], unknown: affected.map(c => c.profile) };
+    }
+
+    let evaluate = preflightMatcher(access, []);
+    let emailPattern = /^[^@\s,;:]+@[^@.\s,;:][^@\s,;:]*\.[^@\s,;:]+$/;
+    let blocked: AiChatAuthorInfo[] = [];
+    let unknown: AiChatAuthorInfo[] = [];
+    let shareUrl: string | undefined;
+    for (let { profile } of affected) {
+      let normalized = profile.id.trim().toLowerCase();
+      if (!emailPattern.test(normalized)) {
+        unknown.push(profile);
+        continue;
+      }
+      let verdict = evaluate(normalized);
+      if (verdict.status === "denied") {
+        blocked.push(profile);
+        shareUrl ??= verdict.resources?.[0]?.url;
+      } else if (verdict.status === "unknown") {
+        unknown.push(profile);
+      }
+    }
+    return { ownerOnly: false, blocked, unknown, ...(shareUrl ? { shareUrl } : {}) };
+  }
+
   // Render the observer verification failures as one line per binding, naming the connection and the
   // account that was refused: `<resourceTitle> (<account label>) — <reason>`. Cold path only (we're
   // about to deny the open), so the extra User DO round trip per failure is fine. Discloses nothing
@@ -17616,6 +17683,12 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     return this.impl.preflightShare(recipientEmails, grant, this.#clientUser.id.toString());
   }
 
+  async preflightConnect(
+      candidate: PreflightConnectCandidate,
+      target?: PreflightConnectTarget): Promise<PreflightConnectResult> {
+    return this.impl.preflightConnect(candidate, target, this.#clientUser);
+  }
+
   async addCollaborator(username: string, grant: CollaboratorGrant, note?: string)
       : Promise<CollaboratorInfo | null> {
     if (grant !== "workspace" && grant.mode === "view") await this.impl.requireSnapshotSharing();
@@ -18090,6 +18163,9 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   async listCollaborators(): Promise<CollaboratorInfo[]> { this.#deny(); }
   async preflightShare(_recipientEmails: string[], _grant: CollaboratorGrant)
       : Promise<PreflightShareResult> { this.#deny(); }
+  async preflightConnect(
+      _candidate: PreflightConnectCandidate,
+      _target?: PreflightConnectTarget): Promise<PreflightConnectResult> { this.#deny(); }
   async addCollaborator(_username: string, _grant: CollaboratorGrant, _note?: string)
       : Promise<CollaboratorInfo | null> { this.#deny(); }
   async removeCollaborator(_profileId: string, _keepUsers: string[], _gadgetId?: WorkpieceId,

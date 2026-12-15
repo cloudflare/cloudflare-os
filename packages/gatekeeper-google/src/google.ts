@@ -1548,6 +1548,27 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
     }
   }
 
+  async describeResourceAccess(url: string): Promise<{
+    resource: SupportedResource;
+    access?: AccessDescription;
+  }> {
+    let target = parseResourceUrl(url);
+    let resource = RESOURCE_BY_KIND[target.kind];
+    if (resource.ownerOnly) return { resource };
+    let bound: FileSubresource | undefined;
+    switch (target.kind) {
+      case "doc": bound = { kind: "document", fileId: target.documentId }; break;
+      case "sheets": bound = { kind: "spreadsheet", fileId: target.spreadsheetId }; break;
+      case "slides": bound = { kind: "presentation", fileId: target.presentationId }; break;
+      case "driveFile": bound = { kind: "file", fileId: target.fileId }; break;
+      case "driveFolder": bound = { kind: "folder", fileId: target.folderId }; break;
+      default: return { resource };
+    }
+    let tokens = new AccessTokenCache(this.#configuratorAccess().getToken);
+    let access = await describeDriveAccess(opts => tokens.get(opts), bound, []);
+    return { resource, access };
+  }
+
   /**
    * What a configurator reaches the account through. A grant is read on every call, since a private
    * one arrives through a pop-up while the dialog is open.
