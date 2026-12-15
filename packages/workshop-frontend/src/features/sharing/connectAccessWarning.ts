@@ -47,8 +47,8 @@ const formatNames = (names: readonly string[]) => {
 export const ownerOnlyConnectNotice = (names: readonly string[], gadget = false): ConnectNotice | undefined => {
   if (names.length === 0) return undefined
   return {
-    title: `${formatNames(names)} won’t be able to ${gadget ? 'use this gadget live' : 'open this workspace'}`,
-    description: 'This resource is private to your account.',
+    title: gadget ? 'This locks down live use of this gadget' : 'This locks down the workspace',
+    description: `This resource is private to one account. ${formatNames(names)} won’t be able to ${gadget ? 'use this gadget live' : 'open this workspace'}.`,
   }
 }
 

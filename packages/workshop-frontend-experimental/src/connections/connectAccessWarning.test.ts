@@ -34,20 +34,20 @@ describe('ownerOnlyConnectNotice', () => {
 
   it('formats 1, 2, and 3+ affected collaborators for workspace and gadget targets', () => {
     expect(ownerOnlyConnectNotice(['Bob'])).toEqual({
-      title: 'Bob won’t be able to open this workspace',
-      description: 'This resource is private to your account.',
+      title: 'This locks down the workspace',
+      description: 'This resource is private to one account. Bob won’t be able to open this workspace.',
     })
     expect(ownerOnlyConnectNotice(['Bob', 'Ryan'], true)).toEqual({
-      title: 'Bob and Ryan won’t be able to use this gadget live',
-      description: 'This resource is private to your account.',
+      title: 'This locks down live use of this gadget',
+      description: 'This resource is private to one account. Bob and Ryan won’t be able to use this gadget live.',
     })
     expect(ownerOnlyConnectNotice(['Bob', 'Ryan', 'Carol'])).toEqual({
-      title: 'Bob, Ryan and 1 other won’t be able to open this workspace',
-      description: 'This resource is private to your account.',
+      title: 'This locks down the workspace',
+      description: 'This resource is private to one account. Bob, Ryan and 1 other won’t be able to open this workspace.',
     })
     expect(ownerOnlyConnectNotice(['Bob', 'Ryan', 'Carol', 'Dana'])).toEqual({
-      title: 'Bob, Ryan and 2 others won’t be able to open this workspace',
-      description: 'This resource is private to your account.',
+      title: 'This locks down the workspace',
+      description: 'This resource is private to one account. Bob, Ryan and 2 others won’t be able to open this workspace.',
     })
   })
 })
