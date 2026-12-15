@@ -19,18 +19,22 @@ export const affectedCollaborators = (
   viewerId: string,
   ownerId: string | undefined,
   gadgetId?: number,
-): string[] =>
-  collaborators
-    .filter(({ profile, access }) => {
-      if (sameId(profile.id, viewerId)) return false
-      if (ownerId && sameId(profile.id, ownerId)) return false
-      if (access.role === 'build') return true
-      return gadgetId !== undefined
+): string[] => {
+  const names: string[] = []
+  let viewerAffected = false
+  for (const { profile, access } of collaborators) {
+    if (ownerId && sameId(profile.id, ownerId)) continue
+    const affected = access.role === 'build'
+      || (gadgetId !== undefined
         && access.role === 'use'
         && access.gadgetIds.includes(gadgetId)
-        && access.viewOnly?.includes(gadgetId) !== true
-    })
-    .map(({ profile }) => profile.name)
+        && access.viewOnly?.includes(gadgetId) !== true)
+    if (!affected) continue
+    if (sameId(profile.id, viewerId)) viewerAffected = true
+    else names.push(profile.name)
+  }
+  return viewerAffected ? ['You', ...names] : names
+}
 
 const formatNames = (names: readonly string[]) => {
   if (names.length === 1) return names[0]!
@@ -58,10 +62,11 @@ export const useWorkspaceConnectWarning = ({ workspaceId, enabled, gadgetId }: {
   gadgetId?: number
 }): ConnectNotice | undefined => {
   const { api, user, reconnecting } = useApi()
+  const viewerId = user?.id
   const [notice, setNotice] = useState<ConnectNotice>()
 
   useEffect(() => {
-    if (!enabled || !workspaceId || reconnecting) {
+    if (!enabled || !workspaceId || !viewerId || reconnecting) {
       setNotice(undefined)
       return
     }
@@ -71,13 +76,13 @@ export const useWorkspaceConnectWarning = ({ workspaceId, enabled, gadgetId }: {
     Promise.all([overseer.getMetadata(), overseer.listCollaborators()]).then(
       ([metadata, collaborators]) => {
         if (!current) return
-        const names = affectedCollaborators(collaborators, user.id, metadata.owner?.id, gadgetId)
+        const names = affectedCollaborators(collaborators, viewerId, metadata.owner?.id ?? viewerId, gadgetId)
         setNotice(ownerOnlyConnectNotice(names, gadgetId !== undefined))
       },
       () => { if (current) setNotice(undefined) },
     ).finally(() => overseer[Symbol.dispose]())
     return () => { current = false }
-  }, [api, user.id, reconnecting, workspaceId, enabled, gadgetId])
+  }, [api, viewerId, reconnecting, workspaceId, enabled, gadgetId])
 
   return enabled ? notice : undefined
 }

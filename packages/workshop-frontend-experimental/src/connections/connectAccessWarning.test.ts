@@ -18,12 +18,12 @@ describe('affectedCollaborators', () => {
       person('dana', 'Dana', { role: 'use', gadgetIds: [9] }),
     ]
 
-    // Owner adding to workspace: only other build collaborators.
-    expect(affectedCollaborators(collaborators, 'ada', undefined)).toEqual(['Bob'])
-    // Non-owner build collaborator adding to workspace: owner is excluded.
-    expect(affectedCollaborators(collaborators, 'bob', 'ada')).toEqual([])
+    // Owner adding to workspace: only non-owner build collaborators.
+    expect(affectedCollaborators(collaborators, 'ada', 'ada')).toEqual(['Bob'])
+    // Non-owner build collaborator adding to workspace: owner is excluded, viewer is warned about self-lockout.
+    expect(affectedCollaborators(collaborators, 'bob', 'ada')).toEqual(['You'])
     // Owner adding to gadget 7: build collaborators + live gadget 7 users (not view-only, not gadget 9).
-    expect(affectedCollaborators(collaborators, 'ada', undefined, 7)).toEqual(['Bob', 'Ryan'])
+    expect(affectedCollaborators(collaborators, 'ada', 'ada', 7)).toEqual(['Bob', 'Ryan'])
   })
 })
 
