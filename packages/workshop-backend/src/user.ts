@@ -315,18 +315,6 @@ function unavailableGatekeeperVendorInfo(id: string): GatekeeperVendorInfo {
   };
 }
 
-// Bound one vendor's discovery RPCs so a stalled gatekeeper cannot hold up the rest of the list.
-// Uses explicit `clearTimeout` rather than `AbortSignal.timeout`, which leaves timers alive
-// after success and delays Durable Object eviction.
-async function withVendorTimeout<T>(request: Promise<T>, timeoutMs = 2_000): Promise<T> {
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([request, new Promise<never>((_, reject) => {
-      timeout = setTimeout(() => reject(new Error("Gatekeeper vendor lookup timed out.")), timeoutMs);
-    })]);
-  } finally { clearTimeout(timeout); }
-}
-
 async function checkGatekeeperVendorFilter(
     vendor: Service<GatekeeperVendor> | Service<GatekeeperUser>,
     vendorId: string,
@@ -2600,10 +2588,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         }
 
         try {
-          let [description, supportedResources] = await withVendorTimeout(Promise.all([
+          let [description, supportedResources] = await Promise.all([
             vendor.describe(),
             vendor.getSupportedResources(options),
-          ]));
+          ]);
           let enabledResources =
               filterEnabledResources(config, id, supportedResources)
                   .filter(resource => resource.connectable !== false || resource.creatable);

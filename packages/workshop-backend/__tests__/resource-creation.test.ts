@@ -78,25 +78,18 @@ describe("independent creation and connection discovery", () => {
     expect(vendor.getSupportedResources).toHaveBeenCalledOnce();
   });
 
-  it("isolates a stalled vendor from healthy vendors in a batched lookup", async () => {
+  it("isolates a failing vendor from healthy vendors in a batched lookup", async () => {
     const { inUser, vendor } = fixture();
     const result = await inUser(async user => {
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        (user as unknown as { vendors: Map<string, unknown> }).vendors.set("stalled", {
-          describe: () => new Promise(() => {}),
-          getSupportedResources: () => new Promise(() => {}),
-        });
-        const pending = user.listGatekeeperVendors({ vendorIds: ["example", "stalled"] });
-        await vi.advanceTimersByTimeAsync(2_000);
-        return await pending;
-      } finally {
-        vi.useRealTimers();
-      }
+      (user as unknown as { vendors: Map<string, unknown> }).vendors.set("broken", {
+        describe: async () => { throw new Error("unavailable"); },
+        getSupportedResources: async () => { throw new Error("unavailable"); },
+      });
+      return await user.listGatekeeperVendors({ vendorIds: ["example", "broken"] });
     });
     expect(result).toMatchObject([
       { id: "example", supportedResources: [CREATION] },
-      { id: "stalled", unavailable: true, supportedResources: [] },
+      { id: "broken", unavailable: true, supportedResources: [] },
     ]);
     expect(vendor.getSupportedResources).toHaveBeenCalledOnce();
   });

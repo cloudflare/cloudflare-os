@@ -14364,16 +14364,14 @@ class OverseerImpl implements AgentHooks {
     let deadline = Date.now() + 5_000;
     let bounded = <T>(request: Promise<T>) =>
       withTimeout(request, Math.max(1, deadline - Date.now()), "Share preflight timed out.");
-    // Discover only the vendors in scope in one User DO call; User DO bounds each vendor
-    // independently so a stalled vendor cannot suppress healthy ones.
+    // Discover only the vendors in scope in one bounded User DO call.
     let vendorIds = [...new Set(scope.gatekeepers.flatMap(({ creationSpec }) =>
         creationSpec.type === "gatekeeper" ? [creationSpec.vendorId] : []))];
     let resources = new Map<string, SupportedResource[]>();
     if (vendorIds.length > 0) {
       try {
-        let vendors = await withTimeout(
-            this.#ownerUserStub().listGatekeeperVendors({ vendorIds }),
-            2_500, "User DO handoff timed out.");
+        let vendors = await boundedUserUpdate(
+            this.#ownerUserStub().listGatekeeperVendors({ vendorIds }));
         for (let vendor of vendors) resources.set(vendor.id, vendor.supportedResources);
       } catch (error) {
         this.logger.warn("Could not discover resources for sharing", {
