@@ -113,12 +113,15 @@ export function projectChange(ref: Ref, method: string, args: Data) {
         : link.type === "collection"
           ? "referenceCollection"
           : "referenceId";
-    if (!str(link[destination]).trim()) throw new Error("Provide a complete menu destination.");
+    if (
+      !str(link[destination]).trim() ||
+      (link.referenceId !== undefined && !str(link.referenceId).trim()) ||
+      (link.referenceCollection !== undefined && !str(link.referenceCollection).trim())
+    )
+      throw new Error("Provide a complete menu destination.");
     const target = only(
       link,
-      destination === "referenceId"
-        ? "type referenceId referenceCollection"
-        : "type " + destination,
+      destination === "url" ? "type url" : "type referenceId referenceCollection",
     );
     return { ...args, patch: { ...appearance, ...target } };
   }
@@ -866,10 +869,21 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
     // Rule 1. EmDash accepts keyed subsets and [] without replaceBlocks.
     // Compare keys on both submission and apply, including an empty selection.
     for (const field of fields) {
-      if (field.type !== "blocks") continue;
+      if (field.type !== "blocks" && field.type !== "portableText") continue;
       const slug = str(field.slug);
       if (!Object.hasOwn(touched, slug)) continue;
-      const saved = rows(obj(item.data ?? {})[slug] ?? []);
+      const previous = obj(item.data ?? {})[slug];
+      const next = touched[slug];
+      if (field.type === "portableText") {
+        const populated = Array.isArray(previous) ? previous.length > 0 : !!previous;
+        if (
+          populated &&
+          (Array.isArray(next) ? !next.length : typeof next === "string" && !next.trim())
+        )
+          removesBlocks = true;
+        continue;
+      }
+      const saved = rows(previous ?? []);
       const kept = new Set(rows(touched[slug] ?? []).map((block) => block._key));
       if (saved.some((block) => !block._key || !kept.has(str(block._key)))) removesBlocks = true;
     }

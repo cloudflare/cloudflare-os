@@ -500,7 +500,7 @@ describe("queued changes", () => {
     ).rejects.toThrow("Unexpected property");
     expect(queue.submitAction).toHaveBeenCalledTimes(2);
   });
-  it("retries only the revision lookup when a create has already returned an ID", async () => {
+  it("retains a created ID without granting a later editor's revision to a queued publish", async () => {
     const { session, actions, queue, send, get } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
     const key = await posts.write("createDraft", { input: { fields: { title: "News" } } });
@@ -509,14 +509,37 @@ describe("queued changes", () => {
     await draft.write("publish", { revision });
     const [[create], [publish]] = queue.submitAction.mock.calls;
     send.mockResolvedValueOnce({ item: story });
-    get.mockRejectedValueOnce(new ProviderError(503, "UNAVAILABLE"));
-    await expect(actions.apply(create)).rejects.toThrow("503");
-    expect(await draft.read("read")).toMatchObject({ id: "en1", status: "published" });
     await actions.apply(create);
+    get.mockResolvedValue({ item: story, _rev: "another-editor" });
+    await expect(actions.apply(publish)).rejects.toThrow("read the entry again");
     expect(send).toHaveBeenCalledTimes(1);
-    await actions.apply(publish);
-    expect(send.mock.calls[1][1]).toBe("content/posts/en1/publish");
-    expect(send.mock.calls[1][2]).toMatchObject({ _rev: "1" });
+    expect(await draft.read("read")).toMatchObject({
+      id: "en1",
+      revision: "another-editor",
+      status: "draft",
+    });
+  });
+  it("never adopts the revision returned by an update for publishing or scheduling", async () => {
+    const { session, queue, send, actions, store } = setup();
+    const entry = await session(article);
+    const key = await entry.write("update", {
+      revision: "1",
+      changes: { fields: { title: "Our edit" } },
+    });
+    const { revision } = await entry.read<{ revision: string }>("read");
+    expect(revision).toMatch(/^preview:/);
+    await expect(entry.write("publish", { revision })).rejects.toThrow("read the entry again");
+    await expect(entry.write("schedule", { revision, at: "2030-01-01T00:00:00Z" })).rejects.toThrow(
+      "read the entry again",
+    );
+    send.mockResolvedValueOnce({
+      item: { ...story, data: { title: "Their edit" } },
+      _rev: "another-editor",
+    });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(store.has("answer:" + key)).toBe(false);
+    await expect(entry.write("publish", { revision })).rejects.toThrow("read the entry again");
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
   });
   it("keeps a queued draft retryable when MCP refuses it before dispatch", async () => {
     const { api, session, queue, actions, send } = setup();
@@ -1011,6 +1034,32 @@ describe("domain behavior and observer coverage", () => {
   it("sanitizes invalid provider JSON before logging", () => {
     expect(() => parseJson("private response")).toThrow(/^EmDash returned invalid JSON\.$/);
   });
+  it("requires review when clearing a saved Portable Text body", async () => {
+    const { session, queue, get } = setup();
+    const entry = await session(article);
+    const current = { ...story, data: { body: [{ _type: "block", _key: "saved" }] } };
+    const fields = [{ type: "portableText", slug: "body", translatable: true }];
+    get.mockImplementation(async (path) =>
+      path.startsWith("schema/") ? { item: { ...model, fields } } : { item: current, _rev: "1" },
+    );
+    for (const body of [[], "  ", "Updated body"])
+      await entry.write("update", { revision: "1", changes: { fields: { body } } });
+    expect(queue.submitAction.mock.calls.map(([, d]) => d.autoApprovable)).toEqual([
+      false,
+      false,
+      true,
+    ]);
+  });
+  it("reviews creation of localized navigation that may displace a fallback menu", async () => {
+    const { session, queue } = setup();
+    const layout = await session({ kind: "Layout" });
+    await layout.write("createMenu", {
+      input: { name: "primary", locale: "fr", label: "Principal" },
+    });
+    expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(false);
+    expect(JSON.stringify(queue.submitAction.mock.calls[0][1])).toContain("fallback navigation");
+    expect(verdict({ kind: "Layout" }, "createMenu", {}, false)).toBe(false);
+  });
   it("requires review to remove saved blocks while allowing edits that preserve keys", async () => {
     const { session, queue, get } = setup();
     const entry = await session(article);
@@ -1085,7 +1134,7 @@ describe("domain behavior and observer coverage", () => {
       menu.write("updateItem", { id, patch: { link: { type: "post" } } }),
     ).rejects.toThrow();
     expect(queue.submitAction).not.toHaveBeenCalled();
-    const link = { type: "post", referenceId: "new" };
+    const link = { type: "collection", referenceCollection: "books", referenceId: "new" };
     await menu.write("updateItem", { id, patch: { link } });
     const result = await menu.read<{ items: Data[] }>("read");
     expect(result.items[0]).toMatchObject(link);
@@ -1513,14 +1562,14 @@ describe("domain behavior and observer coverage", () => {
       const entry = await session(article);
       await entry.write("update", { revision: "1", changes: { fields: { title: "Update" } } });
       const revision = (await entry.read<{ revision: string }>("read")).revision;
-      await entry.write("publish", { revision });
+      await expect(entry.write("publish", { revision })).rejects.toThrow("read the entry again");
       const conflict = new ProviderError(409, "CONFLICT");
       if (transport === "MCP") tool.mockRejectedValueOnce(conflict);
       else send.mockRejectedValueOnce(conflict);
       await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
         "Read the entry again",
       );
-      await expect(actions.apply(queue.submitAction.mock.calls[1][0])).rejects.toThrow();
+      expect(queue.submitAction).toHaveBeenCalledTimes(1);
       expect(send).toHaveBeenCalledTimes(transport === "REST" ? 1 : 0);
       expect(tool).toHaveBeenCalledTimes(transport === "MCP" ? 1 : 0);
     },

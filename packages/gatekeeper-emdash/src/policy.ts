@@ -24,7 +24,7 @@ const eligible: Partial<Record<Kind, string>> = {
   Byline: "update",
   Taxonomies: "create",
   Taxonomy: "update createTerm updateTerm reorderTerms",
-  Layout: "createSection createWidgetArea createMenu",
+  Layout: "createSection createWidgetArea",
   Menu: "rename",
   Section: "update",
   Administration: "invalidateCache",
@@ -53,6 +53,7 @@ const reviewOnly: Partial<Record<Kind, string>> = {
   Taxonomy: "delete deleteTerm",
   Section: "delete",
   // Rules 1 and 5 cover removal and deployment of live navigation, widgets and routes.
+  Layout: "createMenu",
   Menu: "addItem updateItem deleteItem reorder replaceItems delete",
   WidgetArea: "addWidget updateWidget deleteWidget reorder delete",
   Redirects: "update delete pruneMissingPages clearMissingPages",
@@ -237,6 +238,9 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (x.method === "postComment")
     summary =
       "Submit a public visitor comment under the supplied name and email address. It may appear immediately.";
+  if (x.method === "createMenu")
+    summary =
+      "Create a menu for this locale. It may immediately replace fallback navigation, even if empty.";
   if (x.ref.kind === "Menu" && x.method === "deleteItem")
     summary = "Remove this menu item and every link nested under it.";
   if (x.method === "deleteCollection")

@@ -18,12 +18,12 @@ import {
 import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
 import type { Grant, Kind, Ref } from "./resources";
-import { privateNeed, requirements, entry } from "./access";
+import { privateNeed, requirements } from "./access";
 import { lookup, record, type Result } from "./reads";
 import { actionPolicies, definitionName, describeAction, verdict } from "./policy";
 import { checkEdit, collectionDeletion, projectChange, sendChange, type Change } from "./writes";
 import { digest, obj, pick, ProviderError, segment, str, type Data, type Source } from "./wire";
-import { temporary, localRead, overlay, revisionFor } from "./simulation";
+import { createsEntry, temporary, localRead, overlay, revisionFor } from "./simulation";
 export { allowedKinds } from "./policy";
 
 type Queue = RpcStub<ApprovalQueue>;
@@ -54,7 +54,9 @@ async function readFile(input: unknown) {
   return bytes;
 }
 
-type Answer = { epoch: string; id?: string; revision?: string; result?: Data };
+const reread =
+  "Wait for the change to be applied, then read the entry again before submitting a follow-up edit, publish or schedule.";
+type Answer = { epoch: string; id?: string; revision?: string | null; result?: Data };
 function reviewKey(r: Ref) {
   return "review:" + r.kind + ":" + str(r.id);
 }
@@ -127,7 +129,7 @@ export class Actions {
           delivery,
           claimBeforeApply: true,
           describe: (x, host) => describeAction(host.grant, x),
-          provides: (x) => [x.key, revisionFor(x)],
+          provides: (x) => (createsEntry(x) ? [x.key, revisionFor(x)] : [x.key]),
           dependsOn: dependencies,
           apply: (x, host) => host.#execute(x),
           reject: async (x, host) => host.#files.delete(x.file),
@@ -140,7 +142,9 @@ export class Actions {
       afterResolve: (host) => host.#cache.invalidateAll(),
       isResolvedReference: (host, ref) => {
         const answer = host.storage.kv.get<Answer>("answer:" + ref.replace(/^revision:/, ""));
-        return !!(ref.startsWith("revision:") ? answer?.revision : answer?.id);
+        // A null revision is a settled refusal. Let the dependent action
+        // report it instead of waiting for a prerequisite that has finished.
+        return ref.startsWith("revision:") ? answer?.revision !== undefined : !!answer?.id;
       },
     },
   );
@@ -175,6 +179,7 @@ export class Actions {
       const stored = this.#answer(rev ? value.slice(9) : value, epoch);
       const resolved = rev ? stored?.revision : stored?.id;
       if (resolved) return resolved;
+      if (required && rev && stored?.revision === null) throw new ActionApplyError(reread);
       if (required)
         throw new Error("A prerequisite EmDash action has not completed. Read the resource again.");
     }
@@ -288,6 +293,8 @@ export class Actions {
     return overlay(base, r, method, args, relevant, !cursor);
   }
   async stage(view: View, ref: Ref, method: string, args: Data) {
+    if (typeof args.revision === "string" && args.revision.startsWith("preview:"))
+      throw new ActionApplyError(reread);
     // Even a new entry has a translation group. Trashed translations keep
     // their assignments and are omitted from the list of live siblings.
     if (ref.single && method === "setTerms")
@@ -410,13 +417,6 @@ export class Actions {
       const api = this.api.forAction(x.epoch, () => {
         dispatched = true;
       });
-      // A create can return an ID without a revision. If fetching the revision
-      // was interrupted, retry only that read, never the creation.
-      const prior = this.#answer(x.key, x.epoch);
-      if (prior?.id) {
-        await this.#finishCreation(api, x.key, ref.id, prior);
-        return;
-      }
       const requiresReview = await checkEdit(api, ref, x.method, args);
       if (x.auto && !verdict(ref, x.method, args, requiresReview))
         throw new ActionApplyError("This change now requires manual review. Submit it again.");
@@ -428,13 +428,7 @@ export class Actions {
       if (x.method === "call") answer.result = { state: "complete", ...d };
       else {
         answer.id = resume && ref.kind === "Export" ? str(record(d).id) : keyFor(x.method, d, args);
-        if (typeof d._rev === "string") answer.revision = d._rev;
-        else if (["createDraft", "createTranslation", "duplicate"].includes(x.method)) {
-          this.storage.kv.put("answer:" + x.key, answer);
-          dispatched = false;
-          await this.#finishCreation(api, x.key, ref.id, answer);
-          return;
-        }
+        if (createsEntry(x)) answer.revision = typeof d._rev === "string" && d._rev ? d._rev : null;
       }
       this.storage.transactionSync(() => {
         if (resume) this.storage.kv.delete(reviewKey(ref));
@@ -502,11 +496,6 @@ export class Actions {
     } finally {
       if (releaseFile || dispatched) this.#files.delete(x.file);
     }
-  }
-  async #finishCreation(api: Source, key: string, collection: string | undefined, answer: Answer) {
-    const { revision } = await entry(api, { kind: "Entry", collection, id: answer.id });
-    if (!revision) throw new Error("Cannot read the created draft's revision.");
-    this.storage.kv.put("answer:" + key, { ...answer, revision });
   }
 }
 

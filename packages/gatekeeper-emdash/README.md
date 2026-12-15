@@ -42,7 +42,7 @@ Open an entry through its collection to change term assignments, edit shared ref
 
 Search returns only published entries. Use `collection.listEntries({ status: "draft" })` for drafts.
 
-Use `compare()` on collections that support revisions. Publishing and scheduling are separate operations. A review chat previews its own pending drafts, edits and list changes. Other chats see the stored content until the change is staged for the workspace or approved. Search indexing, generated values, plugin output and transfer progress require a response from the site. Rejection discards the pending change. EmDash has no universal undo operation.
+Use `compare()` on collections that support revisions. After an edit is applied, read the saved entry again before publishing or scheduling. A revision beginning with `preview:` cannot identify the saved draft, since EmDash may reread a newer edit before returning the response. A review chat previews its own pending drafts, edits and list changes. Other chats see the stored content until the change is staged for the workspace or approved. Search indexing, generated values, plugin output and transfer progress require a response from the site. Rejection discards the pending change. EmDash has no universal undo operation.
 
 ## Actions that need a decision
 

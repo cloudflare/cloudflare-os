@@ -7,7 +7,10 @@ import type { Result } from "./reads";
 export function temporary(value: unknown): value is string {
   return typeof value === "string" && /^pending:[a-f0-9-]{36}$/.test(value);
 }
-export const revisionFor = (x: Change) => "revision:" + x.key;
+/** Only creation returns a token computed from the inserted row. Updates can return another editor's intervening draft. */
+export const createsEntry = (x: Change) =>
+  x.method === "createDraft" || x.method === "createTranslation";
+export const revisionFor = (x: Change) => (createsEntry(x) ? "revision:" : "preview:") + x.key;
 function same(r: Ref, x: Change) {
   return (
     r.kind === x.ref.kind &&

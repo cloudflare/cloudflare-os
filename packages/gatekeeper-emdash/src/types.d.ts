@@ -101,6 +101,8 @@ export interface EmDashEntry {
    * Reads the latest version visible to the connected account. Readers with draft access get
    * the working copy. Other readers get published content. The default rich text format is
    * Portable Text, which preserves custom blocks. Choose Markdown for a text rendition.
+   * A revision starting with "preview:" is for display only. After the edit is applied,
+   * read the entry again before updating, publishing or scheduling it.
    */
   read(options?: { richText?: "portableText" | "markdown" }): Promise<EmDashEntryDetails>;
 
@@ -132,6 +134,7 @@ export interface EmDashEntry {
   /**
    * Makes the working copy live. Pass its revision from read() or compare(). Publishing shared field
    * changes across translations requires access through the collection.
+   * After an update, wait for approval and review the saved entry before publishing.
    */
   publish(revision: string, options?: { publishedAt?: string }): Promise<void>;
 
@@ -978,7 +981,7 @@ export interface EmDashMenuItem {
   cssClasses?: string;
 }
 
-/** Change appearance alone or supply the entire new destination in link. */
+/** Supply the entire new destination in link. Omit a collection's referenceId only to link to its archive. */
 export interface EmDashMenuItemChanges {
   label?: string;
   target?: string;
@@ -986,7 +989,7 @@ export interface EmDashMenuItemChanges {
   cssClasses?: string;
   link?:
     | { type: "custom"; url: string }
-    | { type: "collection"; referenceCollection: string }
+    | { type: "collection"; referenceCollection: string; referenceId?: string }
     | { type: "page" | "post" | "taxonomy"; referenceId: string; referenceCollection?: string };
 }
 
