@@ -116,12 +116,12 @@ export const MessageBlocksPreview = () => {
           />
           <UserMessage
             parts={[{ type: 'text', text: 'Why is this so low?' }]}
-            focus={{ title: 'Budget', spot: { label: 'Q3 › cell B7', context: 'Net revenue: 1,204,331\nLast quarter: 1,872,004' } }}
+            focus={{ title: 'Budget', look: { icon: 'wallet', color: 'green' }, spot: { label: 'Q3 › cell B7', context: 'Net revenue: 1,204,331\nLast quarter: 1,872,004' } }}
             onOpenFocus={() => say('show Budget at Q3 › cell B7')}
           />
           <UserMessage
             parts={[{ type: 'text', text: 'Make this paragraph shorter, and say who signs it off.' }]}
-            focus={{ title: 'Quarterly platform review for the leadership offsite', spot: { label: 'Section 4 › Hiring plan for the fourth quarter › second paragraph', context: 'We plan to open six roles across the platform teams, two of them senior, and to backfill the on-call rota before the end of the year.' } }}
+            focus={{ title: 'Quarterly platform review for the leadership offsite', look: { icon: 'document' }, spot: { label: 'Section 4 › Hiring plan for the fourth quarter › second paragraph', context: 'We plan to open six roles across the platform teams, two of them senior, and to backfill the on-call rota before the end of the year.' } }}
             onOpenFocus={() => say('show the review at its paragraph')}
           />
           <UserMessage
@@ -144,7 +144,7 @@ export const MessageBlocksPreview = () => {
             onOpenFocus={() => say('show Budget at Q3 › cell C1')}
             unread
           />
-          <UserMessage parts={[{ type: 'text', text: 'What should we do with this?' }]} focus={{ title: 'Slides', spot: { label: 'Slide 3' } }} />
+          <UserMessage parts={[{ type: 'text', text: 'What should we do with this?' }]} focus={{ title: 'Slides', look: { icon: 'slides', color: 'purple' }, spot: { label: 'Slide 3' } }} />
         </Column>
       </Section>
       <Section title="Message details (a click on the message shows a bubble under it of what there is to know about it, folding to their first line before they leave: a reply that took no steps, one with steps to open, one's own message, another person's, one not read yet; a click or the chevron puts them away; the brain button on a reply that took steps shows them above it, apart from the details)">

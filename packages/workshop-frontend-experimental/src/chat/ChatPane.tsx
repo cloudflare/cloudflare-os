@@ -53,7 +53,7 @@ import { startWithFormat, type StartFormat } from './startWithFormat'
 import { useComposerOffers } from './useComposerOffers'
 import { useDraftUploads } from './useDraftUploads'
 import { useViewing } from './useViewing'
-import { canShowFocus, focusIconsOf, messageFocusOf, offersUpToNow } from './viewing'
+import { canShowFocus, focusLooksOf, messageFocusOf, offersUpToNow } from './viewing'
 import { useLibrary } from '@/library/OutputsFeedContext'
 import { useGadgetLooks } from '@/library/useGadgetLooks'
 import { ConnectResource } from '@/connections/SetUpConnection'
@@ -344,15 +344,15 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     if (canShowFocus(focus, workspaceId, library.status === 'ready' ? library.outputs : undefined, rows)) return onOpenFocus?.(focus)
     setNotice(`${focus.title} can’t be shown here.`)
   })
-  // What each was made as, to draw it with: read only as the rows or the library change, not as
+  // How each is drawn: read only as the rows or the library change, not as
   // a reply streams in, and the same object for as long as it says the same, so that the rows are
   // drawn again only as one becomes known, as when the library is read.
   const focusRows = chat.status === 'ready' ? chat.items : undefined
   const focusPinned = chat.status === 'ready' ? chat.pinned : undefined
   const focusOutputs = library.status === 'ready' ? library.outputs : undefined
-  const iconsNow = useMemo(() => focusIconsOf([...(focusRows ?? []), ...(focusPinned ?? [])], workspaceId, focusOutputs), [focusRows, focusPinned, workspaceId, focusOutputs])
-  const [focusIcons, setFocusIcons] = useState(iconsNow)
-  if (JSON.stringify(focusIcons) !== JSON.stringify(iconsNow)) setFocusIcons(iconsNow)
+  const looksNow = useMemo(() => focusLooksOf([...(focusRows ?? []), ...(focusPinned ?? [])], workspaceId, focusOutputs), [focusRows, focusPinned, workspaceId, focusOutputs])
+  const [focusLooks, setFocusLooks] = useState(looksNow)
+  if (JSON.stringify(focusLooks) !== JSON.stringify(looksNow)) setFocusLooks(looksNow)
 
   // Whoever answers a question goes on in the draft: what they answered with goes away, and the
   // focus would go with it. Not on a touch screen, where a cursor there brings up the keyboard.
@@ -380,7 +380,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onOpenOutput: onOpenOutput ?? unavailable('Opening outputs'),
       previewOf,
       onOpenFocus: onOpenFocus && openFocus,
-      focusIcons,
+      focusLooks,
       outputHref,
       // As the gadget has it now, or else as the agent that made it said.
       outputLook,
@@ -405,7 +405,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onRetry: () => (model.status === 'ready' ? actions.retry(model.id) : setProblem(describeModelProblem(model))),
       onContinue: () => setCreditsShown((shown) => ({ ...shown, open: true })),
     }
-  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, onOpenFocus, openFocus, focusIcons, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, inReview, onApproveCreation, sendSuggestion, answering, outputLook])
+  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, onOpenFocus, openFocus, focusLooks, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, inReview, onApproveCreation, sendSuggestion, answering, outputLook])
 
   const messages = useMemo(() => {
     // An artefact is shown at the end of its turn, after rows from later messages, so a row's

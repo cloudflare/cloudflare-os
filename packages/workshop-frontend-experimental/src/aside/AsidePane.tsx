@@ -32,7 +32,7 @@ import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
 import { formatActivity, webUrl } from '@gadgets/ui'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { useWorkspaceChats } from '@/workspaces/useWorkspaceChats'
-import { asideItemIcon } from './asideItemIcon'
+import { asideGadgetLook, asideItemIcon } from './asideItemIcon'
 import { formatAsideRef, isApp, type AsideFile, type AsideItem, type AsideOutput } from './asideItems'
 import type { GadgetUi } from './GadgetConnection'
 import { GadgetAskDock } from './GadgetAskDock'
@@ -160,11 +160,12 @@ export const AsidePane = (props: AsidePaneProps) => {
   const fileState = useFilePreview(item.kind === 'file' ? item.file : undefined)
   // A gadget's, which a worktree, with no settings of its own, is not.
   const gadget = item.kind === 'output' && item.output.type === 'gadget' ? item.output : undefined
+  const gadgetLook = useGadgetLooks()
   // Where the user is in it, for the address and for the composer to offer a message. Titled only
   // once its workspace has said it is one of its gadgets, which is when a message can name it.
   useGadgetFocus({
     connection,
-    gadget: gadget && { workspaceId: gadget.workspaceId, gadgetId: gadget.workpieceId, title: snapshot.title, pendingChatId: snapshot.pendingChatId, icon: gadget.format?.icon },
+    gadget: gadget && { workspaceId: gadget.workspaceId, gadgetId: gadget.workpieceId, title: snapshot.title, pendingChatId: snapshot.pendingChatId, look: asideGadgetLook(gadget, gadgetLook) },
     spot: props.spot,
     frame,
     narrow: narrow === true,
@@ -343,7 +344,6 @@ export const AsidePane = (props: AsidePaneProps) => {
   const fromChat = ownPage?.fromChat
   const readChats = workspaceChats.status === 'ready' ? workspaceChats.chats : []
   const preferences = usePreferencesSnapshot()
-  const gadgetLook = useGadgetLooks()
   // The one it came from is the way back, first, and not offered again among the rest.
   const chats = home && workspaceChats.status !== 'loading'
     // Where they could not be read, there are none to offer, and Chat starts a new one.

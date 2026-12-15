@@ -1,5 +1,6 @@
 import { documentLength, type BillowDocument, type ItemDefinition, type ItemNode, type ModelRange } from '@/billow'
 import { isFormatIconName, type FormatIconName } from '@/components/FormatIcon'
+import type { GadgetLook } from '@/prefs/preferenceFields'
 import type { ComposerCommand } from './composerCommand'
 import type { ComposerConnection } from './ComposerConnectionLines'
 import { withDictated } from './dictation'
@@ -16,9 +17,10 @@ export type DraftLink = { url: string }
 
 /**
  * What someone is looking at, as it is said to people: a gadget, by its title, and where its page
- * said one, the spot in it, by its label, with what is there as the agent is told.
+ * said one, the spot in it, by its label, with what is there as the agent is told. `look` is how
+ * its gadget's icon is drawn: as an app's, without one.
  */
-export type FocusName = { title: string; spot?: { label: string; context?: string }; icon?: FormatIconName }
+export type FocusName = { title: string; spot?: { label: string; context?: string }; look?: GadgetLook }
 
 /**
  * What the viewer is looking at beside a draft, which its message can say, so that "this" means
@@ -31,8 +33,8 @@ export type DraftFocus = {
   gadgetId: number
   /** The gadget's title. */
   title: string
-  /** What it was made as, which the pane draws it with (`FormatIcon`): nothing for an app. */
-  icon?: FormatIconName
+  /** How the pane draws its icon (`GadgetIcon`): as an app's, without one. */
+  look?: GadgetLook
   /** Where in it: what names the spot to the gadget, what names it to people, and what is there, as the agent is told. */
   spot?: { anchor: string; label: string; context?: string }
 }

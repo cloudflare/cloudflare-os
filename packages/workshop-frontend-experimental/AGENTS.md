@@ -816,7 +816,7 @@ to a new composer, which is told the offer it had turned down (`initialDraft.dec
 that it does not take it up again. What the spot's page said is there (`spot.context`) is sent
 with it and not said on the line: it is what is on screen at the spot. A sent message says its
 focus the same way, a line over its words (`SentFocus`), whose card has what the agent was told
-was there, and with the icon of what its gadget was made as (`focusIconsOf`). The same gadget
+was there, and with its gadget's icon (`focusLooksOf`). The same gadget
 through another connection, as in another chat, is another version of it: what the last one's
 page said of the spot is dropped (`useGadgetFocus`), and its link is copied with the spot it is
 shown at (`?at=`). The same spot said again, or the gadget's page starting over where it was, is

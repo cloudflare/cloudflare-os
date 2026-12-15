@@ -91,11 +91,13 @@ export const useGadgetFocus = ({ connection, gadget, spot, frame, narrow }: {
 
   const title = gadget?.title
   const pendingChatId = gadget?.pendingChatId
-  const icon = gadget?.icon
+  // By what it says, not the object that says it, which is another each time it is drawn.
+  const icon = gadget?.look?.icon
+  const color = gadget?.look?.color
   useEffect(() => {
-    paneFocus.show(workspaceId === undefined || gadgetId === undefined ? undefined : { workspaceId, gadgetId, title, pendingChatId, icon })
+    paneFocus.show(workspaceId === undefined || gadgetId === undefined ? undefined : { workspaceId, gadgetId, title, pendingChatId, look: { icon, color } })
     paneFocus.addressed(anchor)
-  }, [workspaceId, gadgetId, title, pendingChatId, icon, anchor])
+  }, [workspaceId, gadgetId, title, pendingChatId, icon, color, anchor])
 
   const isNarrow = useRef(narrow)
   useLayoutEffect(() => {
