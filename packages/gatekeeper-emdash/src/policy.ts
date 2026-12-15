@@ -13,7 +13,7 @@ const eligible: Partial<Record<Kind, string>> = {
   // Rule 1 allows restore. EmDash clears the live revision and schedule and restores a draft.
   TrashedEntry: "restore",
   Discussion: "start updateAnchors",
-  Thread: "reply editComment setStatus",
+  Thread: "editComment setStatus",
   Schema: "createCollection reorderCollections registerOrphan createBlockType",
   CollectionModel: "update addField updateField reorderFields",
   BlockType: "update",
@@ -44,7 +44,8 @@ const reviewOnly: Partial<Record<Kind, string>> = {
   Entry: "restoreRevision postComment publish unpublish schedule unschedule discardDraft trash",
   // Rule 1 covers permanent deletion, replacement and cleanup.
   TrashedEntry: "deletePermanently",
-  Thread: "deleteComment delete",
+  // Rule 2 covers email to earlier participants, even on replies without mentions.
+  Thread: "reply deleteComment delete",
   Schema: "deleteCollection",
   CollectionModel: "deleteField",
   MediaFolder: "delete",
@@ -104,7 +105,7 @@ export function* actionPolicies() {
 const children: Partial<Record<Kind, Kind[]>> = {
   Site: ["Collection", "MediaLibrary", "Bylines", "Taxonomies", "Layout"],
   Collection: ["Entry", "TrashedEntry"],
-  Entry: ["Discussion", "TrashedEntry"],
+  Entry: ["Discussion"],
   Discussion: ["Thread"],
   Schema: ["CollectionModel", "BlockType"],
   MediaLibrary: ["MediaFolder", "Asset"],
@@ -136,7 +137,8 @@ export function allowedKinds(grant: Grant) {
   for (const k of seen) {
     for (const child of children[k] ?? []) seen.add(child);
     for (const m of eligible[k]?.split(" ") ?? []) {
-      if (m === "setTerms" && grant.ref.kind === "Entry") continue;
+      if (grant.ref.kind === "Entry" && ["setTerms", "acquireLock", "releaseLock"].includes(m))
+        continue;
       actions.push(kindFor(k, m));
     }
   }
@@ -244,6 +246,9 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (x.method === "postComment")
     summary =
       "Submit a public visitor comment under the supplied name and email address. It may appear immediately.";
+  if (x.ref.kind === "Thread" && x.method === "reply")
+    summary =
+      "Reply to this editorial thread. EmDash may email the reply to the thread creator and earlier participants.";
   if (x.method === "createMenu")
     summary =
       "Create a menu for this locale. It may immediately replace fallback navigation, even if empty.";

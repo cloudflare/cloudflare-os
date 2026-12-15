@@ -889,7 +889,7 @@ describe("queued changes", () => {
   });
   it("does not reuse a queued write after reconnect", async () => {
     const { session, actions, epoch, queue, send } = setup();
-    await (await session(article)).write("trash");
+    await (await session({ ...article, single: false })).write("trash");
     epoch.mockResolvedValue("second");
     await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow("replaced");
     expect(send).not.toHaveBeenCalled();
@@ -1706,17 +1706,90 @@ describe("domain behavior and observer coverage", () => {
     await actions.apply(queue.submitAction.mock.calls[0][0]);
     expect(send.mock.calls[0].slice(0, 3)).toEqual(["PUT", "sections/hero", change.patch]);
   });
-  it("keeps edit leases stable across turns and separate across branches", async () => {
+  it("limits unversioned operations to entries opened through the collection", async () => {
     const { session, queue, actions, send } = setup();
-    send.mockResolvedValue({ heldByCaller: true });
+    const direct = await session(article);
+    const entryTypes = sessionTypes(source, "Entry");
+    const collectionTypes = sessionTypes(source, "Collection");
+    for (const method of ["trash", "unschedule", "acquireLock", "releaseLock"]) {
+      expect(entryTypes).not.toContain(method + "(");
+      expect(collectionTypes).toContain(method + "(");
+      await expect(direct.write(method)).rejects.toThrow("through its collection");
+    }
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    await posts.child("Entry", story.id).write("trash");
+    expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(false);
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(send.mock.calls[0].slice(0, 2)).toEqual(["DELETE", "content/posts/en1"]);
+  });
+  it("reviews replies that can email earlier participants without a mention", async () => {
+    const { session, queue } = setup();
+    const ref: Ref = { kind: "Thread", id: "thread", collection: "posts", entry: story.id };
+    const thread = await session(ref);
+    await thread.write("reply", { body: "The draft looks good." });
+    const description = queue.submitAction.mock.calls[0][1];
+    expect(description.autoApprovable).toBe(false);
+    expect(JSON.stringify(description)).toContain("may email");
+    expect(allowedKinds({ ...grant, ref: article }).map((x) => x.tag)).not.toContain(
+      "emdash-thread-reply",
+    );
+  });
+  it("preserves a full 8 MiB export manifest and cancels overflow before authorizing reads", async () => {
+    const { api, session, queue } = setup();
+    const job = await session({ kind: "Export", id: "job" });
+    const limit = 8 * 1024 * 1024;
+    const bytes = new Uint8Array(limit).fill(0xab);
+    bytes[0] = 0;
+    bytes[limit - 1] = 0xff;
+    const cancel = vi.fn();
+    const oversized = new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes);
+        controller.enqueue(new Uint8Array([1]));
+      },
+      cancel,
+    });
+    vi.mocked(api.binary)
+      .mockResolvedValueOnce(new Response(bytes))
+      .mockResolvedValueOnce(new Response(oversized));
+    const saved = await job.read<Uint8Array>("manifest");
+    expect(saved.byteLength).toBe(limit);
+    expect(saved.every((value, i) => value === bytes[i])).toBe(true);
+    await expect(job.read("manifest")).rejects.toThrow(ResponseTooLargeError);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(queue.authorizeObservation).toHaveBeenCalledTimes(1);
+    const transfers = await session({ kind: "Transfers" });
+    await expect(
+      transfers.write("createImport", { manifest: new Uint8Array(limit + 1) }),
+    ).rejects.toThrow("8 MiB");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+  });
+  it("keeps edit leases stable across turns and separate across branches", async () => {
+    const { session, queue, actions, send, get } = setup();
+    const ref = { ...article, single: false };
+    let lease: unknown;
+    send.mockImplementation(async (method, _path, data, params) => {
+      if (method === "POST") {
+        lease = obj(data).token;
+        return { heldByCaller: true };
+      }
+      return { released: params?.token === lease };
+    });
     const edit = async (method: string, branch: string) => {
-      const turn = await session(article, branch);
+      const turn = await session(ref, branch);
       await turn.write(method);
       turn.close();
       await actions.apply(queue.submitAction.mock.calls.at(-1)![0], branch);
     };
     await edit("acquireLock", "chat:1");
-    await edit("releaseLock", "chat:2");
+    get
+      .mockResolvedValueOnce({ item: story, _rev: "1" })
+      .mockResolvedValueOnce({ heldByCaller: true, enabled: true, room: false });
+    const status = await (await session(ref, "chat:2")).read("lockStatus");
+    expect(status).toMatchObject({ heldByAccount: true });
+    expect(status).not.toHaveProperty("heldByCaller");
+    await expect(edit("releaseLock", "chat:2")).rejects.toThrow("not released");
     await edit("releaseLock", "chat:1");
     const [acquire, other, release] = send.mock.calls;
     expect(obj(acquire[2]).token).toEqual(expect.any(String));
@@ -1725,7 +1798,7 @@ describe("domain behavior and observer coverage", () => {
   });
   it("records refusal when EmDash responded but did not grant the edit lock", async () => {
     const { session, queue, actions, send } = setup();
-    const entry = await session(article);
+    const entry = await session({ ...article, single: false });
     await entry.write("acquireLock");
     send.mockResolvedValueOnce({ heldByCaller: false, enabled: true });
     await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(

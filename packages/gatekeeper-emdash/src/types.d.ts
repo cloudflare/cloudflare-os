@@ -88,6 +88,18 @@ export interface EmDashCollection {
 
 /** An entry opened through a collection, with access to shared term assignments. */
 export interface EmDashCollectionEntry extends EmDashEntry {
+  /** Moves this entry to trash and returns its recovery capability. */
+  trash(): Promise<EmDashTrashedEntry>;
+
+  /** Cancels the pending publication. */
+  unschedule(): Promise<void>;
+
+  /** Takes or refreshes this chat's lease on this binding. An explicit takeover replaces the holder. */
+  acquireLock(options?: { takeover?: boolean }): Promise<void>;
+
+  /** Releases this chat's lease. Reports a failed action if it has expired or belongs to another chat. */
+  releaseLock(): Promise<void>;
+
   /** Replaces terms across the translation group. Pass expectedTermIds from terms() and retain the IDs to keep in termIds. */
   setTerms(taxonomy: string, termIds: string[], expectedTermIds: string[]): Promise<void>;
 }
@@ -145,14 +157,8 @@ export interface EmDashEntry {
   /** Schedules this revision for an ISO 8601 time with a timezone offset. */
   schedule(revision: string, at: string): Promise<void>;
 
-  /** Cancels the pending publication. */
-  unschedule(): Promise<void>;
-
   /** Drops unpublished edits. Use compare() for the preview and wait for approval before reading fields or references again. */
   discardDraft(revision: string): Promise<void>;
-
-  /** Moves this entry to trash and returns its recovery capability. */
-  trash(): Promise<EmDashTrashedEntry>;
 
   /** Lists up to 50 recent revisions, newest first. */
   revisions(limit?: number): Promise<EmDashRevision[]>;
@@ -172,12 +178,6 @@ export interface EmDashEntry {
 
   /** Reports who holds the edit lock, including a co-editing room. */
   lockStatus(): Promise<EmDashLock>;
-
-  /** Takes or refreshes this chat's lease on this binding. An explicit takeover replaces the holder. */
-  acquireLock(options?: { takeover?: boolean }): Promise<void>;
-
-  /** Releases this chat's lease, including one acquired on a previous turn. */
-  releaseLock(): Promise<void>;
 
   /** Opens private editorial review threads on this entry. */
   discussion(): Promise<EmDashDiscussion>;
@@ -368,7 +368,8 @@ export interface EmDashRevision {
 /** Current lock information. */
 export interface EmDashLock {
   enabled: boolean;
-  heldByCaller: boolean;
+  /** The connected user holds the lock. A different chat or browser may own the lease. */
+  heldByAccount: boolean;
   room: boolean;
   holder: { userId: string; name: string | null; acquiredAt: string; expiresAt: string } | null;
 }
@@ -432,7 +433,7 @@ export interface EmDashThreadDetails {
 
 /** One editorial thread. Comment IDs must belong to this thread. */
 export interface EmDashThread {
-  /** Adds a reply. */
+  /** Adds a reply after approval. EmDash can email an excerpt to previous participants. */
   reply(body: string): Promise<void>;
 
   /** Edits a reply the connected account may edit. */
@@ -1375,7 +1376,7 @@ export interface EmDashTransfers {
   /** Reopens an import by the saved request ID or its EmDash operation ID. */
   getImport(id: string): Promise<EmDashImport>;
 
-  /** Stages an import using the original manifest.json bytes. */
+  /** Stages an import using the original manifest.json bytes, up to 8 MiB. */
   createImport(manifest: Uint8Array): Promise<EmDashImport>;
 }
 
@@ -1422,7 +1423,7 @@ export interface EmDashExport {
   /** Advances a pending or running export by one bounded step. Stop after one step. Read status() on the next turn before advancing again. */
   advance(): Promise<void>;
 
-  /** Reads the completed export's original manifest bytes. Download access is required. */
+  /** Reads the completed export's original manifest bytes, up to 8 MiB. Download access is required. */
   manifest(): Promise<Uint8Array>;
 
   /** Streams one file named in this export's manifest. */

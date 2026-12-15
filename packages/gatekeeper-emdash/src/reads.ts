@@ -1,3 +1,4 @@
+import { readBytesCapped } from "@gadgets/gatekeeper-kit/response-body";
 import {
   asset,
   deliveryUrl,
@@ -36,6 +37,8 @@ import {
 type TransitionCursor = { main?: string; scan: string; remaining: string[] };
 export type Result = { value: unknown; needs: Need[]; cursor?: string | TransitionCursor };
 export const roles = ["", "subscriber", "contributor", "author", "editor", "admin"];
+/** EmDash transfer packages permit at most 8 MiB for manifest.json. */
+export const maxManifestBytes = 8 * 1024 * 1024;
 export const transfer = "admin/transfer/";
 export const usage = "admin/media-usage/";
 export const record = (d: Data) => obj(d.item ?? d.operation ?? d.taxonomy ?? d);
@@ -458,8 +461,12 @@ export async function lookup(
     case "Entry.lockStatus": {
       protect();
       const d = await api.get(current() + "/lock");
+      // EmDash lock routes also accept slugs. Recheck a direct binding
+      // before disclosing a status response that lacks the entry ID.
+      if (r.single) await entry(api, r);
       return result({
-        ...pick(d, "enabled room heldByCaller"),
+        ...pick(d, "enabled room"),
+        heldByAccount: d.heldByCaller,
         holder: d.holder
           ? { ...pick(obj(d.holder), "userId acquiredAt expiresAt"), name: obj(d.holder).userName }
           : null,
@@ -854,7 +861,7 @@ export async function lookup(
     }
     case "Export.manifest":
       return result(
-        new Uint8Array(await (await api.binary(operation() + "/manifest")).arrayBuffer()),
+        await readBytesCapped(await api.binary(operation() + "/manifest"), maxManifestBytes),
       );
     case "Export.file":
     case "Export.archive":

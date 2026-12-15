@@ -105,6 +105,15 @@ function requireWriteAccess(ref: Ref, method: string, args: Data) {
     throw new ActionApplyError(
       "This collection ID binding is read-only. Bind the collection by slug to edit it.",
     );
+  // These entry routes resolve IDs or slugs without a revision precondition.
+  if (
+    ref.kind === "Entry" &&
+    ref.single &&
+    ["trash", "unschedule", "acquireLock", "releaseLock"].includes(method)
+  )
+    throw new ActionApplyError(
+      "Open this entry through its collection for trash, unscheduling and lock changes.",
+    );
   if (ref.pin && ["Menu", "Section", "WidgetArea"].includes(ref.kind))
     throw new ActionApplyError("Edit menus, sections and widget areas through Layout.");
   if (ref.kind === "Taxonomy") {
@@ -491,8 +500,14 @@ export async function sendChange(
         );
       return lock;
     }
-    case "Entry.releaseLock":
-      return del(path() + "/lock", { token: change.lease });
+    case "Entry.releaseLock": {
+      const result = await del(path() + "/lock", { token: change.lease });
+      if (result.released !== true)
+        throw new ActionApplyError(
+          "The edit lock was not released. This chat has no matching active lease.",
+        );
+      return result;
+    }
     case "Entry.postComment":
       return post(
         "comments/" + seg(r.collection) + "/" + id(),

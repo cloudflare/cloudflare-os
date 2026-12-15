@@ -38,7 +38,7 @@ await article.update(before.revision, { fields: { title: "An editor's guide" } }
 const preview = await article.compare();
 ```
 
-Open an entry through its collection to change term assignments, edit shared reference links, or publish or schedule an entry with shared fields. Even on a single-language site, a direct Entry binding can only read term assignments. Use the name and locale returned by listMenus() when opening a menu. Direct Menu, Section and Widget Area grants are read-only. EmDash writes by name or slug, so use Layout to edit or delete these resources. Rebind direct section links after a rename.
+Open an entry through its collection to move it to trash, cancel a scheduled publication, acquire or release an edit lock, change term assignments, edit shared reference links, or publish or schedule an entry with shared fields. Even on a single-language site, a direct Entry binding can only read term assignments. Use the name and locale returned by listMenus() when opening a menu. Direct Menu, Section and Widget Area grants are read-only. EmDash writes by name or slug, so use Layout to edit or delete these resources. Rebind direct section links after a rename.
 
 A direct Taxonomy grant reads the definitions and terms in one family. Open the family through Taxonomies to change it. Pass the locale returned by read() to update(). Labels apply only to that locale. Hierarchy and collection assignments apply to every locale.
 
@@ -49,7 +49,7 @@ Use `compare()` on collections that support revisions. After an edit is applied,
 ## Actions that need a decision
 
 - Posting a visitor comment requires review. The author name, email, and text are supplied by the caller. A site can publish the comment immediately. If it requires a browser submission, use the site's own form.
-- Publishing, changing deployed redirects, replacing menus and executing imports require review. Restoring a trashed entry returns it to an unscheduled draft.
+- Publishing, replying to editorial threads (which may email participants), changing deployed redirects, replacing menus and executing imports require review. Restoring a trashed entry returns it to an unscheduled draft.
 - A plugin call or transfer step needs a response before work can continue. For a plugin call, save `await call.getId()` before yielding. On the next turn, use `await tools.getCall(id).result()`. For a transfer, save its `getId()` result before yielding. On the next turn, reopen it with `getExport(id)` or `getImport(id)` and read `status()`. A pending response is a reason to wait. Repeating the call would create another action.
 - Duplicate entries have no history or terms to read until EmDash creates them. After replacing a menu, wait for EmDash to assign item IDs before addressing individual items.
 
@@ -58,7 +58,7 @@ Use `compare()` on collections that support revisions. After an edit is applied,
 - The Worker uses [MCP](https://docs.emdashcms.com/reference/mcp-server/) with dynamic OAuth registration and PKCE. A REST-only site can connect with a personal token. Markdown reads, revision history, bylines, some translation and menu operations, and plugins require the corresponding MCP tools.
 - The [REST API](https://docs.emdashcms.com/reference/rest-api/) supplies additional routes, conditional list edits and binary transfers. An ambiguous write is never replayed on a different transport. Check the site before resubmitting an interrupted write. Operations without an atomic precondition can race with edits made in EmDash.
 - Transfers require explicit source and destination access. When status is `awaitingReview`, an administrator reviews the request on the site. Resume the same operation after approval. Downloading a package still requires download access. Visitor challenges and decisions on transfer approval requests stay with EmDash.
-- Each queued file or manifest is limited to 16 MiB, with 64 MiB total per binding. Uploads to signed storage targets carry no site credentials. If a submission loses its reply, the Worker asks Workshop whether it holds the action and keeps the file until the outcome is known. The site can impose stricter limits.
+- Import and export manifests are limited to 8 MiB. Other queued files are limited to 16 MiB, with 64 MiB total per binding. Uploads to signed storage targets carry no site credentials. If a submission loses its reply, the Worker asks Workshop whether it holds the action and keeps the file until the outcome is known. The site can impose stricter limits.
 - Collaborators must prove access to the observed resources on the same site. Sensitive information such as administration data, transfer packages and plugin responses remains private to the connection owner.
 
 ## Development

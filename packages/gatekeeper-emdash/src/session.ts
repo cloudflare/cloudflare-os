@@ -19,7 +19,7 @@ import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
 import type { Grant, Kind, Ref } from "./resources";
 import { ensureParent, privateNeed, requirements } from "./access";
-import { lookup, record, type Result } from "./reads";
+import { lookup, maxManifestBytes, record, type Result } from "./reads";
 import { actionPolicies, definitionName, describeAction, verdict } from "./policy";
 import { checkEdit, collectionDeletion, projectChange, sendChange, type Change } from "./writes";
 import { digest, obj, pick, ProviderError, segment, str, type Data, type Source } from "./wire";
@@ -362,6 +362,12 @@ export class Actions {
       change.review = review;
     }
     if (raw !== undefined) {
+      if (
+        method === "createImport" &&
+        raw instanceof Uint8Array &&
+        raw.byteLength > maxManifestBytes
+      )
+        throw new ActionApplyError("EmDash manifests are limited to 8 MiB.");
       this.#files.pruneUnreferenced(
         new Set(
           this.#journal
