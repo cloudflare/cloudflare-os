@@ -6880,6 +6880,16 @@ export interface Overseer extends RpcTarget {
   viewChat(chatId: number): Promise<RpcStub<{}>>;
 
   /**
+   * Return short human-readable titles for the requested settled work phases and turn rollups in
+   * `chatId`, keyed by `activityTitleKey()`. Already-persisted spans are served from storage
+   * without a model call; missing spans are named in one batched request on the caller's quick
+   * model (or the deployment's quick model in AI Gateway mode) while the chat is idle, then
+   * persisted for later reads. Spans that cannot be named (chat still active, no quick model
+   * configured, or model failure) are omitted from the result.
+   */
+  nameChatActivity(chatId: number, spans: ChatActivitySpan[]): Promise<Record<string, string>>;
+
+  /**
    * Lists the slash commands available in this workspace: the built-in ones, and those of the
    * Gatekeepers currently attached to it, including ambient ones.
    */
@@ -7823,6 +7833,27 @@ export type AiChatHistoryPage = {
      */
     proposedChange?: CodeChange;
   };
+
+  /**
+   * Persisted quick-model titles for settled work phases and turn rollups whose first message
+   * falls in this page, keyed by `activityTitleKey()`. Absent when none have been generated.
+   */
+  activityTitles?: Record<string, string>;
+};
+
+/**
+ * Identifies one settled collapsed work phase or multi-phase turn rollup in a chat by its
+ * inclusive message sequence span.
+ */
+export type ChatActivitySpan = {
+  /** Whether this span is a single collapsed work phase or a multi-phase turn rollup. */
+  kind: "phase" | "rollup";
+
+  /** First message sequence (inclusive) contained in the span. */
+  firstSequence: number;
+
+  /** Last message sequence (inclusive) contained in the span. */
+  lastSequence: number;
 };
 
 /**

@@ -3,6 +3,8 @@
  * from agent code-mode calls and thinking traces.
  */
 
+import type { ChatActivitySpan } from "./api.js";
+
 const MAX_CODE_INTENT_CHARS = 72;
 const MAX_THOUGHT_SUMMARY_CHARS = 64;
 
@@ -20,11 +22,23 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /["'`]?\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|secret|password|passwd)\b["'`]?\s*[:=]\s*["'`]?[^\s"'`,;)}\]]{8,}["'`]?/i,
 ];
 
-function containsSecret(text: string): boolean {
+/**
+ * Returns true when `text` matches a conservative credential or secret assignment pattern.
+ * Used to fail closed before promoting freeform text into visible headers or quick-model prompts.
+ */
+export function containsCredentialPattern(text: string): boolean {
   for (const pattern of SECRET_PATTERNS) {
     if (pattern.test(text)) return true;
   }
   return false;
+}
+
+/**
+ * Canonical wire key identifying one settled work phase or multi-phase turn rollup by its
+ * inclusive message sequence span.
+ */
+export function activityTitleKey(span: ChatActivitySpan): string {
+  return `${span.kind === "rollup" ? "r" : "p"}:${span.firstSequence}:${span.lastSequence}`;
 }
 
 function trimTrailingChars(text: string, chars: string): string {
@@ -126,10 +140,10 @@ export function extractCodeIntent(
   if (CODE_PRAGMA_RE.test(firstLine) || PLACEHOLDER_COMMENT_RE.test(firstLine)) return null;
 
   const rawComment = firstLine.slice(2);
-  if (containsSecret(rawComment)) return null;
+  if (containsCredentialPattern(rawComment)) return null;
 
   const cleaned = trimTrailingChars(rawComment.replace(/\s+/g, " ").trim(), ".;:").trim();
-  if (cleaned.length < 2 || containsSecret(cleaned)) return null;
+  if (cleaned.length < 2 || containsCredentialPattern(cleaned)) return null;
   return clipAtWordBoundary(cleaned, MAX_CODE_INTENT_CHARS);
 }
 
@@ -140,12 +154,12 @@ const GENERIC_THOUGHT_HEADING_RE = /^(?:thinking|thought|reasoning|plan|notes?)$
 function cleanHeading(raw: string): { text: string | null; blocked: boolean } {
   // Check both before and after Markdown cleanup so underscore tokens (`ghp_...`), quoted JSON
   // assignments (`"apiKey": "..."`), and formatted keys (`**password**: ...`) all fall back safely.
-  if (containsSecret(raw)) return { text: null, blocked: true };
+  if (containsCredentialPattern(raw)) return { text: null, blocked: true };
   const cleaned = trimTrailingChars(
     stripMarkdownLinks(raw).replace(/[`*_~]/g, "").replace(/\s+/g, " ").trim(),
     ".:",
   ).trim();
-  if (containsSecret(cleaned)) return { text: null, blocked: true };
+  if (containsCredentialPattern(cleaned)) return { text: null, blocked: true };
   if (cleaned.length < 2 || GENERIC_THOUGHT_HEADING_RE.test(cleaned)) {
     return { text: null, blocked: false };
   }
@@ -196,7 +210,7 @@ export function extractThoughtSummary(reasoning: unknown): string | null {
   }
 
   if (!firstProseLine) return null;
-  if (containsSecret(firstProseLine)) return null;
+  if (containsCredentialPattern(firstProseLine)) return null;
 
   const stripped = stripMarkdownLinks(
     firstProseLine.replace(/^(?:>+\s*|[-*+]\s+|\d+\.\s+)/, ""),
@@ -204,8 +218,7 @@ export function extractThoughtSummary(reasoning: unknown): string | null {
     .replace(/[`*_~]/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  if (stripped.length < 2 || containsSecret(stripped)) return null;
-
+  if (stripped.length < 2 || containsCredentialPattern(stripped)) return null;
   const sentenceEnd = stripped.search(/[.!?](?:\s|$)/);
   let clause = stripped;
   if (sentenceEnd >= 12 && sentenceEnd < MAX_THOUGHT_SUMMARY_CHARS) {

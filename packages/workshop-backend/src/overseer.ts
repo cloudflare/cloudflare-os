@@ -1,5 +1,5 @@
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
-import type { ChatTimelineHead, GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
+import type { ChatActivitySpan, ChatTimelineHead, GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
 import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
 import {
@@ -49,6 +49,11 @@ import type { UserAiModelRecord, WorkspaceOutputEntry } from "./storage-schema/u
 import {
   LISTING_PARTS, type ListingPart, type WorkspaceListing,
 } from "./workspace-listing.js";
+import {
+  nameChatActivitySpans,
+  readPageActivityTitles,
+  type ActivityTitleQuickModel,
+} from "./activity-titles.js";
 import { filesEqual, threeWayMerge, type MergeResult } from "./three-way-merge";
 import {
   GitCacheImpl, WorkspaceGitCache, assertNoNul, assertNotGitlink, assertOverlayRoomAt,
@@ -1165,6 +1170,10 @@ class OverseerImpl implements AgentHooks {
   // Per-chat in-memory state for running agents.
   #liveChats = new Map<number, LiveChatContext>();
   #chatSubscribers: Set<RpcStub<AiChatSubscriber>> = new Set();
+  // Single-flight reservations (`chatId:key`) and latest-writer tokens (`chatId:firstSeq:kind`)
+  // for in-progress quick-model activity title lookups.
+  #activityTitleInFlight = new Map<string, Promise<string | undefined>>();
+  #activityAnchorOwner = new Map<string, symbol>();
   readonly cacheWarmer: ChatCacheWarmer;
 
   #autoApprovalDrainer: AutoApprovalDrainer;
@@ -1450,6 +1459,7 @@ class OverseerImpl implements AgentHooks {
   // removes them itself.)
   destroyLiveChat(chatId: number) {
     this.cacheWarmer.end(chatId, "deleted");
+    this.#clearActivityTitleState(chatId);
     this.#resumeErrors.delete(chatId);
     this.#unregisterRunningAgent(chatId);
     let meta = this.storage.chatMeta.get(chatId);
@@ -1472,6 +1482,41 @@ class OverseerImpl implements AgentHooks {
     for (let chatId of Array.from(this.#liveChats.keys())) {
       this.destroyLiveChat(chatId);
     }
+    this.#activityTitleInFlight.clear();
+    this.#activityAnchorOwner.clear();
+  }
+
+  #clearActivityTitleState(chatId: number): void {
+    const prefix = `${chatId}:`;
+    for (const key of this.#activityTitleInFlight.keys()) {
+      if (key.startsWith(prefix)) this.#activityTitleInFlight.delete(key);
+    }
+    for (const key of this.#activityAnchorOwner.keys()) {
+      if (key.startsWith(prefix)) this.#activityAnchorOwner.delete(key);
+    }
+  }
+
+
+  async nameChatActivity(
+    chatId: number,
+    spans: readonly ChatActivitySpan[],
+    getCallerQuickModel: () => Promise<ActivityTitleQuickModel | undefined>,
+  ): Promise<Record<string, string>> {
+    return nameChatActivitySpans(
+      {
+        env: this.env,
+        gadgetId: this.ctx.id.toString(),
+        storage: this.storage,
+        inFlight: this.#activityTitleInFlight,
+        anchorOwner: this.#activityAnchorOwner,
+        isDeleted: () => !this.ownerId || this.storage.deleting.get(),
+        getChatMetaOrThrow: (id) => this.getChatMetaOrThrow(id),
+        nextChatSequencePeek: (id) => this.nextChatSequencePeek(id),
+        getCallerQuickModel,
+      },
+      chatId,
+      spans,
+    );
   }
 
   // Register a newly-started (or resumed) agent turn. Called at the start of `startAgent` /
@@ -1661,6 +1706,8 @@ class OverseerImpl implements AgentHooks {
     });
     this.#listingAcks.clear();
     this.#userRetryAt.clear();
+    this.#activityTitleInFlight.clear();
+    this.#activityAnchorOwner.clear();
     this.ownerId = undefined;
     this.#accountGrant = undefined;
     this.#userUpdatesRetryAt = 0;
@@ -15769,6 +15816,7 @@ function chatHistoryPage(impl: OverseerImpl, chatId: number, beforeSequence?: nu
   })];
   // Newest first, so the images in view when the chat opens are the ones that come inline.
   let inlineBytes = inlineImages && {left: MAX_CLIENT_INLINE_PAGE_BYTES};
+  let activityTitles = readPageActivityTitles(impl.storage, chatId, result);
   return {
     messages: result.toReversed().map((msg) => chatMessageForClient(impl, msg, inlineBytes))
         .toReversed(),
@@ -15777,6 +15825,7 @@ function chatHistoryPage(impl: OverseerImpl, chatId: number, beforeSequence?: nu
       summary: checkpoint.summary,
       proposedChange: checkpoint.proposedChange,
     },
+    ...(activityTitles ? { activityTitles } : {}),
   };
 }
 
@@ -17071,11 +17120,13 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         if (msg.type === "changes" && msg.change) bytes += codeChangeSerializedSize(msg.change);
       }
       result.reverse();
+      let activityTitles = readPageActivityTitles(this.impl.storage, chatId, result);
       return {
         // Never inline image bytes here: up to 200 messages of 4 MiB images each would exceed the
         // 32 MiB RPC limit. Clients fetch them with getChatAttachmentContent().
         messages: result.map((msg) => chatMessageForClient(this.impl, msg, {left: 0})),
         nextBeforeSequence: hasMore ? result[0].sequence : undefined,
+        ...(activityTitles ? { activityTitles } : {}),
       };
     }
     return chatHistoryPage(this.impl, chatId, beforeSequence);
@@ -17205,6 +17256,15 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     }));
   }
 
+  async nameChatActivity(chatId: number, spans: ChatActivitySpan[]): Promise<Record<string, string>> {
+    return this.impl.nameChatActivity(chatId, spans, async () => {
+      let userMeta = await retryOnDoReset(
+          () => this.#clientUser.getChatContext(null), this.impl.logger);
+      return userMeta.quickModel
+          ? { config: userMeta.quickModel, initiator: userMeta.profile } : undefined;
+    });
+  }
+
   async newChat(initialMessage: string | SlashCommandRequest, chosenModelId: string | null,
                 mode: ChatMode, options?: ChatMessageOptions): Promise<number> {
     let userMeta = await retryOnDoReset(
@@ -17290,6 +17350,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     for (let checkpoint of Array.from(
         this.impl.storage.chatCompactions.list({prefix: chatKeyPrefix(chatId)}))) {
       this.impl.storage.chatCompactions.deleteRecord(checkpoint);
+    }
+    for (let title of this.impl.storage.chatActivityTitles.list({prefix: chatKeyPrefix(chatId)})) {
+      this.impl.storage.chatActivityTitles.deleteRecord(title);
     }
 
     // The chat's change stream: rows (retired included), the straggler-bridge boundary, and the
@@ -17949,6 +18012,10 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
     this.#deny();
   }
   async viewChat(_chatId: number): Promise<RpcStub<{}>> { this.#deny(); }
+  async nameChatActivity(
+      _chatId: number, _spans: ChatActivitySpan[]): Promise<Record<string, string>> {
+    this.#deny();
+  }
   async newChat(_initialMessage: string | SlashCommandRequest, _modelId: string | null,
                 _mode: ChatMode, _options?: ChatMessageOptions): Promise<number> {
     this.#deny();

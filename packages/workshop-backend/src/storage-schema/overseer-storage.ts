@@ -25,7 +25,7 @@ import {
   type AiChatMessage,
   type AlwaysAvailableResource,
   type AiChatMetadata, type BlueprintBindingAnnotation, type BlueprintMetadata,
-  type BlueprintOutput, type ChatGadgetPinRecord, type ChatTimelineHead, type CollaboratorRole, type GadgetUpstream,
+  type BlueprintOutput, type ChatActivitySpan, type ChatGadgetPinRecord, type ChatTimelineHead, type CollaboratorRole, type GadgetUpstream,
   type GatekeeperCreationSpec, type PermissionEdge, type WorkpieceId,
 } from "@gadgets/workshop-shared/api";
 import type { CodeChange } from "@gadgets/workshop-shared/code-change";
@@ -715,6 +715,16 @@ export function chatKey(chatId: number, ...rest: [number, ...number[]]): string 
  */
 export function chatKeyPrefix(chatId: number, ...leading: number[]): string {
   return [chatId, ...leading].map(keyString).join(".") + ".";
+}
+
+/**
+ * Persisted quick-model title for one settled work phase or multi-phase turn rollup. Keyed by
+ * `(chatId, firstSequence, kindCode)` with `lastSequence` inside so regrouping with the same
+ * start sequence overwrites in place, bounding storage to at most two rows per message.
+ */
+export interface ChatActivityTitleRecord extends ChatActivitySpan {
+  chatId: number;
+  title: string;
 }
 
 /**
@@ -1913,6 +1923,15 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
         uniqueIndexes: {
           byTimestamp(msg: StoredChatMessage) { return msg.timestamp.valueOf(); }
         }
+      }),
+
+      // Persisted quick-model titles for collapsed work phases and turn rollups, kept outside
+      // `chats` so messages stay append-only and naming triggers no unread fan-out or model replay.
+      // Keyed by (chatId, firstSequence, kindCode) so history pages read only their own sequence
+      // range and deleteChat() sweeps by chatKeyPrefix(chatId). Needs no storage version bump.
+      chatActivityTitles: collection<ChatActivityTitleRecord>()({
+        primaryKey: (r: ChatActivityTitleRecord) =>
+            chatKey(r.chatId, r.firstSequence, r.kind === "rollup" ? 1 : 0),
       }),
 
       // READ-ONLY LEGACY: pre-git-storage live drafts. Retained only as migration input (the
