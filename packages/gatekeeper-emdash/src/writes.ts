@@ -98,9 +98,18 @@ function only(value: unknown, keys: string) {
   return projected;
 }
 
-// The media mutation endpoints accept an asset ID but no folder precondition.
-// Checking membership before the request cannot constrain a concurrent move.
-function requireAssetWrite(ref: Ref) {
+function requireWriteAccess(ref: Ref, method: string, args: Data) {
+  // These endpoints address resources by name. A preliminary GET cannot
+  // enforce a pinned ID on the mutation, including for older queued actions.
+  if (ref.pin && ["Menu", "Section", "WidgetArea"].includes(ref.kind))
+    throw new ActionApplyError("Edit menus, sections and widget areas through Layout.");
+  if (ref.kind === "Taxonomy") {
+    if (ref.pin) throw new ActionApplyError("Edit this family and its terms through Taxonomies.");
+    const locale = obj(args.patch ?? {}).locale;
+    if (method === "update" && (typeof locale !== "string" || !locale.trim()))
+      throw new ActionApplyError("Pass the taxonomy locale returned by read().");
+  }
+  // The media endpoints accept an asset ID but cannot enforce folder membership.
   if (ref.kind === "Asset" && ref.folder)
     throw new ActionApplyError("Open the asset directly or through the media library to edit it.");
 }
@@ -122,7 +131,7 @@ function checkContentKeys(ref: Ref, method: string, args: Data) {
 }
 
 export function projectChange(ref: Ref, method: string, args: Data) {
-  requireAssetWrite(ref);
+  requireWriteAccess(ref, method, args);
   checkContentKeys(ref, method, args);
   const op = ref.kind + "." + method;
   const shape = actionObjects[op];
@@ -326,7 +335,7 @@ export async function sendChange(
   bytes?: Uint8Array,
 ): Promise<Data> {
   const { ref: r, method, args: a, review } = change;
-  requireAssetWrite(r);
+  requireWriteAccess(r, method, a);
   checkContentKeys(r, method, a);
   const path = () => entryPath(r),
     id = () => seg(r.id);
@@ -898,6 +907,7 @@ function clearedKeys(patch: Data, keys: string[]) {
 
 /** Recheck the saved item, including changes to publication state after submission. */
 export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
+  requireWriteAccess(r, method, a);
   if (
     r.kind === "Byline" &&
     r.single &&

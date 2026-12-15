@@ -9,7 +9,7 @@ export interface EmDashSite {
   /** Searches published entries. Use getCollection(slug).listEntries() for other statuses. */
   search(query: string, options?: EmDashSearchOptions): Promise<EmDashCursor<EmDashSearchHit>>;
 
-  /** Returns autocomplete suggestions from the site's search index. */
+  /** Returns autocomplete suggestions with absolute links when a public route exists. */
   suggest(
     query: string,
     locale?: string,
@@ -294,6 +294,7 @@ export interface EmDashSearchHit {
   locale: string;
   title?: string;
   excerpt?: string;
+  /** Absolute URL on the connected site when a public route exists. */
   url?: string;
   score: number;
 }
@@ -850,7 +851,7 @@ export interface EmDashTaxonomies {
   list(locale?: string): Promise<EmDashTaxonomyInfo[]>;
 
   /** Opens a taxonomy family by name. */
-  get(name: string): Promise<EmDashTaxonomy>;
+  get(name: string): Promise<EmDashEditableTaxonomy>;
 
   /** Creates a definition or a locale variant in a taxonomy family. */
   create(input: {
@@ -861,28 +862,16 @@ export interface EmDashTaxonomies {
     hierarchical?: boolean;
     collections?: string[];
     translationOf?: string;
-  }): Promise<EmDashTaxonomy>;
+  }): Promise<EmDashEditableTaxonomy>;
 }
 
-/** A taxonomy across its locales. A locale selects the variant for each localized operation. */
+/** Read-only access to a taxonomy across its locales. Use Taxonomies to make changes. */
 export interface EmDashTaxonomy {
   /** Reads one definition, defaulting to the site's locale. */
   read(locale?: string): Promise<EmDashTaxonomyInfo>;
 
   /** Lists all localized definitions in this family. */
   translations(): Promise<EmDashTaxonomyInfo[]>;
-
-  /** Changes a localized label or the hierarchy and collection assignments shared across the family. */
-  update(patch: {
-    locale?: string;
-    label?: string;
-    labelSingular?: string | null;
-    hierarchical?: boolean;
-    collections?: string[];
-  }): Promise<void>;
-
-  /** Deletes this taxonomy in every locale, all its terms and their assignments. */
-  delete(): Promise<void>;
 
   /** Lists terms in one locale. Pass a localized term ID or a parent group ID to list its children. */
   listTerms(options?: {
@@ -893,6 +882,24 @@ export interface EmDashTaxonomy {
 
   /** Reads a term by slug in its locale. */
   getTerm(slug: string, locale?: string): Promise<EmDashTermSummary>;
+
+  /** Lists the translated variants of a member term. */
+  termTranslations(id: string): Promise<EmDashTermSummary[]>;
+}
+
+/** A taxonomy opened through Taxonomies. Writes target its current name. */
+export interface EmDashEditableTaxonomy extends EmDashTaxonomy {
+  /** Pass the locale returned by read(). Labels are local. Hierarchy and collection assignments apply to every variant. */
+  update(patch: {
+    locale: string;
+    label?: string;
+    labelSingular?: string | null;
+    hierarchical?: boolean;
+    collections?: string[];
+  }): Promise<void>;
+
+  /** Deletes this taxonomy in every locale, all its terms and their assignments. */
+  delete(): Promise<void>;
 
   /** Creates a term in this taxonomy. */
   createTerm(input: {
@@ -912,9 +919,6 @@ export interface EmDashTaxonomy {
 
   /** Removes a term belonging to this taxonomy. */
   deleteTerm(id: string): Promise<void>;
-
-  /** Lists the translated variants of a member term. */
-  termTranslations(id: string): Promise<EmDashTermSummary[]>;
 
   /** Sets the manual order for one sibling group. Use null for top-level terms. */
   reorderTerms(locale: string, parentId: string | null, termIds: string[]): Promise<void>;

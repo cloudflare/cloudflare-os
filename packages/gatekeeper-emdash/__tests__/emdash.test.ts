@@ -1376,6 +1376,29 @@ describe("domain behavior and observer coverage", () => {
     expect(await canRead(api, ids)).toEqual([true, true]);
     expect(get).toHaveBeenLastCalledWith("content/posts/draft/revisions/editors");
   });
+  it.each(["search", "suggest"])(
+    "resolves site routes for %s without fabricating public links",
+    async (method) => {
+      const { session, get } = setup();
+      get.mockResolvedValue({
+        items: [
+          "/fr/posts/nouvelles",
+          undefined,
+          "",
+          "//other.example/private",
+          "javascript:void(0)",
+          "https://bad@news.example.com/private",
+        ].map((url, i) => ({ id: String(i), collection: "posts", title: "News", url })),
+      });
+      const readers = [await session({ kind: "Site" })];
+      if (method === "search") readers.push(await session({ kind: "Collection", id: "posts" }));
+      for (const reader of readers) {
+        const [first, ...rest] = await reader.read<Data[]>(method, { query: "news" });
+        expect(first.url).toBe(origin + "/fr/posts/nouvelles");
+        for (const item of rest) expect(item).not.toHaveProperty("url");
+      }
+    },
+  );
   it("does not silently return published search hits for a draft query", async () => {
     const { session, get } = setup();
     for (const ref of [grant.ref, { kind: "Collection", id: "posts" } as const]) {
@@ -2068,6 +2091,78 @@ describe("domain behavior and observer coverage", () => {
       { label: "Sujets" },
       { locale: "fr" },
     );
+  });
+  it("previews local labels on the target definition and shared fields on all locales", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const directory = await session({ kind: "Taxonomies" });
+    const family = directory.child("Taxonomy", "topics");
+    const de = {
+      id: "de-1",
+      name: "topics",
+      locale: "de",
+      label: "Themen",
+      labelSingular: "Thema",
+    };
+    const en = {
+      id: "en-1",
+      name: "topics",
+      locale: "en",
+      label: "Topics",
+      labelSingular: "Topic",
+    };
+    get.mockImplementation(async (path, params) => {
+      if (path === "taxonomies") return { taxonomies: [de, en] };
+      if (path.endsWith("/translations")) return { translations: [de, en] };
+      return { taxonomy: params?.locale === "de" ? de : en };
+    });
+    await expect(family.write("update", { patch: { label: "News" } })).rejects.toThrow("locale");
+    await expect(family.write("update", { patch: { label: "News", locale: "" } })).rejects.toThrow(
+      "locale",
+    );
+    const shared = { hierarchical: true, collections: ["posts"] };
+    const local = { label: "News", labelSingular: "Story" };
+    const { locale } = await family.read<Data>("read");
+    await family.write("update", { patch: { locale, ...local, ...shared } });
+    const all = [
+      { ...de, ...shared },
+      { ...en, ...local, ...shared },
+    ];
+    expect(await family.read("read")).toMatchObject(all[1]);
+    expect(await family.read("read", { locale: "de" })).toMatchObject(all[0]);
+    expect(await family.read("translations")).toMatchObject(all);
+    expect(await directory.read("list")).toMatchObject(all);
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(send).toHaveBeenCalledWith(
+      "PUT",
+      "taxonomies/topics",
+      { ...local, ...shared },
+      { locale: "en" },
+    );
+  });
+  it("requires Taxonomies for name-based writes and rechecks the pin after a term read", async () => {
+    const { session, get, queue } = setup();
+    const ref: Ref = { kind: "Taxonomy", id: "topics", pin: "family" };
+    const direct = await session(ref);
+    expect(scopes("Taxonomy")).toEqual(["content:read"]);
+    expect(allowedKinds({ ...grant, ref })).toEqual([]);
+    expect(sessionTypes(source, "Taxonomy")).not.toContain("createTerm(");
+    expect(sessionTypes(source, "Taxonomies")).toContain("interface EmDashEditableTaxonomy ");
+    for (const method of [
+      "update",
+      "delete",
+      "createTerm",
+      "updateTerm",
+      "deleteTerm",
+      "reorderTerms",
+    ])
+      await expect(direct.write(method)).rejects.toThrow("through Taxonomies");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    get
+      .mockResolvedValueOnce({ taxonomy: { translationGroup: "family" } })
+      .mockResolvedValueOnce({ terms: [{ id: "private", label: "Other" }] })
+      .mockResolvedValueOnce({ taxonomy: { translationGroup: "replacement" } });
+    await expect(direct.read("listTerms")).rejects.toThrow("taxonomy changed");
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
   });
   it("allows a taxonomy locale change but refuses a replacement translation group", async () => {
     const { get, session } = setup();

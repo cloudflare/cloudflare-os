@@ -66,6 +66,17 @@ export const menuKeys = "id name label locale";
 export const taxonomyKeys = "id name label labelSingular locale hierarchical collections";
 const bylineKeys =
   "id displayName slug locale userId isGuest bio avatarMediaId websiteUrl customFields";
+// Search returns locale-aware site paths, not gadget-relative routes.
+function searchLink(api: Source, path: unknown) {
+  if (typeof path !== "string" || !path.trim()) return {};
+  try {
+    const url = new URL(path, api.origin);
+    if (url.origin === api.origin && !url.username && !url.password) return { url: url.href };
+  } catch {
+    // A malformed route does not make the match unusable.
+  }
+  return {};
+}
 const summary = (x: Data) => {
   const title = obj(x.data ?? {}).title;
   return {
@@ -285,9 +296,11 @@ export async function lookup(
         if (collection && x.collection !== collection)
           throw new Error("Search returned an unrelated collection.");
         add("published", x.collection, x.id);
-        return suggest
-          ? pick(x, "id collection title url")
-          : { ...pick(x, "id collection slug locale title url score"), excerpt: x.snippet };
+        return {
+          ...pick(x, "id collection title"),
+          ...searchLink(api, x.url),
+          ...(!suggest && { ...pick(x, "slug locale score"), excerpt: x.snippet }),
+        };
       });
     }
     case "Collection.listEntries":

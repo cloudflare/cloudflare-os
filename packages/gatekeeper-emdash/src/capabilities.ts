@@ -713,8 +713,8 @@ class Taxonomies extends RpcTarget implements T.EmDashTaxonomies {
     return this.#s.read("list", { locale });
   }
 
-  async get(name: string): Promise<T.EmDashTaxonomy> {
-    return new Taxonomy(this.#s.child("Taxonomy", name));
+  async get(name: string): Promise<T.EmDashEditableTaxonomy> {
+    return new EditableTaxonomy(this.#s.child("Taxonomy", name));
   }
 
   async create(input: {
@@ -725,9 +725,9 @@ class Taxonomies extends RpcTarget implements T.EmDashTaxonomies {
     hierarchical?: boolean;
     collections?: string[];
     translationOf?: string;
-  }): Promise<T.EmDashTaxonomy> {
+  }): Promise<T.EmDashEditableTaxonomy> {
     const idCreated = await this.#s.write("create", { input });
-    return new Taxonomy(this.#s.child("Taxonomy", idCreated));
+    return new EditableTaxonomy(this.#s.child("Taxonomy", idCreated));
   }
 }
 
@@ -750,8 +750,44 @@ class Taxonomy extends RpcTarget implements T.EmDashTaxonomy {
     return this.#s.read("translations");
   }
 
-  async update(patch: {
+  async listTerms(options?: {
     locale?: string;
+    search?: string;
+    parentId?: string;
+  }): Promise<T.EmDashCursor<T.EmDashTermSummary>> {
+    return new Pages(this.#s.pages("listTerms", { options }));
+  }
+
+  async getTerm(slug: string, locale?: string): Promise<T.EmDashTermSummary> {
+    return this.#s.read("getTerm", { slug, locale });
+  }
+
+  async termTranslations(id: string): Promise<T.EmDashTermSummary[]> {
+    return this.#s.read("termTranslations", { id });
+  }
+}
+
+@validateRpc()
+class EditableTaxonomy extends RpcTarget implements T.EmDashEditableTaxonomy {
+  #s: Session;
+  constructor(session: Session) {
+    super();
+    this.#s = session;
+  }
+  [Symbol.dispose]() {
+    this.#s.close();
+  }
+
+  async read(locale?: string): Promise<T.EmDashTaxonomyInfo> {
+    return this.#s.read("read", { locale });
+  }
+
+  async translations(): Promise<T.EmDashTaxonomyInfo[]> {
+    return this.#s.read("translations");
+  }
+
+  async update(patch: {
+    locale: string;
     label?: string;
     labelSingular?: string | null;
     hierarchical?: boolean;

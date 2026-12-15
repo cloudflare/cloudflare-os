@@ -1,7 +1,7 @@
 import type { Ref } from "./resources";
 import { privateNeed, type Need } from "./access";
 import type { Change } from "./writes";
-import { obj, rows, type Data } from "./wire";
+import { obj, pick, rows, type Data } from "./wire";
 import type { Result } from "./reads";
 
 export function temporary(value: unknown): value is string {
@@ -184,6 +184,12 @@ function simulateMedia(
   }
 }
 
+// The locale selects a definition. It is never itself a mutable field.
+function editTaxonomy(row: Data, patch: Data) {
+  Object.assign(row, pick(patch, "hierarchical collections"));
+  if (row.locale === patch.locale) Object.assign(row, pick(patch, "label labelSingular"));
+}
+
 /** Only overlay values supplied by the caller. Search rankings, computed defaults,
  * translation fallbacks and other provider-only values wait for the real response. */
 function simulateList(
@@ -252,6 +258,13 @@ function simulateList(
         const label = obj(a.settings ?? a.patch).label;
         if (label) items[i].label = label;
       }
+    }
+    if (
+      x.ref.kind === "Taxonomy" &&
+      (op === "Taxonomies.list" || (op === "Taxonomy.translations" && owned))
+    ) {
+      for (const item of items)
+        if (item.name === x.ref.id && x.method === "update") editTaxonomy(item, obj(a.patch));
     }
     if (op === "CollectionModel.listFields" && owned) {
       const i = items.findIndex((y) => y.slug === a.slug);
@@ -407,7 +420,8 @@ export function overlay(
     } else if (method === "read" || method === "settings") {
       if (x.method === "delete") throw new Error("This resource was deleted.");
       const value = obj(result.value);
-      if (x.method === "update" || x.method === "updateSettings")
+      if (r.kind === "Taxonomy" && x.method === "update") editTaxonomy(value, obj(x.args.patch));
+      else if (x.method === "update" || x.method === "updateSettings")
         Object.assign(value, obj(x.args.patch ?? x.args.changes ?? x.args.settings ?? {}));
       if (x.method === "rename") Object.assign(value, x.args);
       if (x.method === "replaceItems")

@@ -125,7 +125,7 @@ function kindFor(kind: Kind, method: string): ActionKind {
   };
 }
 export function allowedKinds(grant: Grant) {
-  if (children.Layout?.includes(grant.ref.kind)) return [];
+  if (grant.ref.kind === "Taxonomy" || children.Layout?.includes(grant.ref.kind)) return [];
   const seen = new Set<Kind>([grant.ref.kind]);
   const actions: ActionKind[] = [];
   for (const k of seen) {

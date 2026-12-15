@@ -18,7 +18,7 @@ import {
 import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
 import type { Grant, Kind, Ref } from "./resources";
-import { privateNeed, requirements } from "./access";
+import { ensureParent, privateNeed, requirements } from "./access";
 import { lookup, record, type Result } from "./reads";
 import { actionPolicies, definitionName, describeAction, verdict } from "./policy";
 import { checkEdit, collectionDeletion, projectChange, sendChange, type Change } from "./writes";
@@ -267,6 +267,14 @@ export class Actions {
           ? await this.#cache.cached(r.kind + "-" + method, 15000, load)
           : await load();
     }
+    // Terms carry only a taxonomy name. Make sure that name still refers
+    // to the same family after fetching its tree or translated terms.
+    if (
+      r.kind === "Taxonomy" &&
+      r.pin &&
+      ["listTerms", "getTerm", "termTranslations"].includes(method)
+    )
+      await ensureParent(this.api, r);
     if ((await this.api.epoch()) !== epoch)
       throw new Error("Your EmDash account changed during this read.");
     return overlay(base, r, method, args, relevant, !cursor);

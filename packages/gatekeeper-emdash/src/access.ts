@@ -80,10 +80,6 @@ export async function ensureParent(api: Source, r: Ref) {
     assertId(obj((await api.get(modelPath(slug))).item), r.collectionId);
   }
   if (r.pin) {
-    // Name-only mutations cannot enforce the pin, even after a GET.
-    // Also reject writes staged by older versions of the gatekeeper.
-    if (["Menu", "Section", "WidgetArea"].includes(r.kind))
-      throw new Error("Edit menus, sections and widget areas through Layout.");
     const path =
       r.kind === "Taxonomy"
         ? "taxonomies/"

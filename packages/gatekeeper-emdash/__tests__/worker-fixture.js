@@ -156,7 +156,7 @@ export class Test extends DurableObject {
         using completed = await finalSession.getExport(requestId);
         if ((await completed.status()).id !== "one") throw Error("approved export ID lost");
       }
-      if (["Menu", "Section", "WidgetArea"].includes(kind)) {
+      if (["Menu", "Section", "WidgetArea", "Taxonomy"].includes(kind)) {
         let refused = false;
         try {
           await session.delete();
@@ -164,6 +164,13 @@ export class Test extends DurableObject {
           refused = true;
         }
         if (!refused || queue.actions.length) throw Error("writable direct " + kind);
+      }
+      if (kind === "Taxonomies") {
+        using family = await session.get("one");
+        const { locale } = await family.read();
+        await family.update({ locale, label: "Changed" });
+        if ((await family.read(locale)).label !== "Changed") throw Error("lost taxonomy preview");
+        await facet.rejectAction(queue.actions[0].id);
       }
       if (kind === "Layout") {
         let refused = false;

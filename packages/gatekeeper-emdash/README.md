@@ -17,7 +17,7 @@ Only a **Schema** binding can delete a collection. Approval lists the relations,
 | Article | `https://news.example.com/_emdash/admin/content/posts/{entryId}` |
 | Localized menu | `https://news.example.com/_emdash/admin/menus/main/en` |
 
-Use the picker to generate binding URLs. They identify resources to Workshop and can differ from the site's dashboard routes. The 26 resource types appear on 19 cards. For example, the collection picker can select either one entry or its collection. Types share a picker only when they request the same scopes. Each binding still grants just the selected resource.
+Use the picker to generate binding URLs. They identify resources to Workshop and can differ from the site's dashboard routes. The 26 resource types appear on 20 cards. For example, the collection picker can select either one entry or its collection. Types share a picker only when they request the same scopes. Each binding still grants just the selected resource.
 
 Open a collection to browse its entries. Search matches the titles and IDs on each page, including renamed drafts. Choose **Load more** to search additional pages. An author or contributor without schema access can enter the exact collection slug or paste a binding URL. When the schema is available the gatekeeper pins the collection ID. Without it, a Collection binding follows the slug, including a replacement collection using that slug. Use an Entry link to bind a specific ID. Without schema access, a direct Entry binding can change the slug, bylines and SEO on an unscheduled draft. Field edits require a Collection binding, an unscheduled draft with no other translations (including in trash), and approval. EmDash checks the writer’s ownership and permissions.
 
@@ -39,6 +39,8 @@ const preview = await article.compare();
 ```
 
 Open an entry through its collection to change term assignments, edit shared reference links, or publish or schedule an entry with shared fields. Even on a single-language site, a direct Entry binding can only read term assignments. Use the name and locale returned by listMenus() when opening a menu. Direct Menu, Section and Widget Area grants are read-only. EmDash writes by name or slug, so use Layout to edit or delete these resources. Rebind direct section links after a rename.
+
+A direct Taxonomy grant reads the definitions and terms in one family. Open the family through Taxonomies to change it. Pass the locale returned by read() to update(). Labels apply only to that locale. Hierarchy and collection assignments apply to every locale.
 
 Search returns only published entries. Use `collection.listEntries({ status: "draft" })` for drafts.
 

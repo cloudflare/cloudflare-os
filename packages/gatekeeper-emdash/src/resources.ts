@@ -20,7 +20,11 @@ const definitions = {
   Bylines: ["bylines", "Bylines", "Manage the directory of author credits."],
   Byline: ["bylines/:id", "Author credit", "Manage a single byline."],
   Taxonomies: ["taxonomies", "Taxonomies", "Manage classifications and terms."],
-  Taxonomy: ["taxonomies/:id", "Taxonomy", "Manage one term tree and its translations."],
+  Taxonomy: [
+    "taxonomies/:id",
+    "Taxonomy",
+    "Read one term tree and its translations. Use Taxonomies for edits.",
+  ],
   Layout: ["layout", "Layout", "Menus, reusable sections and widget areas."],
   Menu: ["menus/:id/:locale", "Menu", "Read one localized menu. Use Layout to edit menus."],
   Section: ["sections/:id", "Section", "Read one reusable section. Use Layout to edit sections."],
@@ -73,7 +77,6 @@ const groupedWith: Partial<Record<Root, Root>> = {
   Byline: "Bylines",
   CollectionModel: "Schema",
   BlockType: "Schema",
-  Taxonomy: "Taxonomies",
 };
 function resourceId(kind: Root) {
   return kind.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase();
@@ -117,9 +120,9 @@ export function requestedScopes(ids: string[], includeOptional = true) {
         group = "media:read media:write";
         break;
       case "Taxonomies":
-      case "Taxonomy":
         group = "content:read taxonomies:manage";
         break;
+      case "Taxonomy":
       case "Menu":
       case "WidgetArea":
       case "Section":
