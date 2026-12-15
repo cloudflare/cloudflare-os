@@ -48,6 +48,17 @@ export async function waitForClientModule(): Promise<void> {
   await globalThis.__workshopExportModulePromise;
 }
 
+/**
+ * Waits for the Gadget client module and returns `"module_error"` on page-module rejection so
+ * callers can distinguish gadget bootstrap failures from CDP / destroyed-context errors.
+ */
+export function waitForThumbnailClientModule(): Promise<"ok" | "module_error"> {
+  return globalThis.__workshopExportModulePromise.then(
+    () => "ok" as const,
+    () => "module_error" as const,
+  );
+}
+
 // Functions that run in the isolated realm:
 
 /** Waits until the rendered DOM has remained unchanged for the requested interval. */

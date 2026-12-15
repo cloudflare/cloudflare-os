@@ -15,6 +15,8 @@ const MIN_RETRY_MS = 2_000
 const MAX_RETRY_MS = 60_000
 const SHARED_REVALIDATE_MS = 30_000
 const MAX_SHARED_POLLS = 12
+const MAX_FETCH_RETRIES = 3
+const FETCH_RETRY_BASE_MS = 3_000
 const VIEWPORT_MARGIN = '200px'
 
 const readDocumentDarkMode = (): boolean => {
@@ -84,6 +86,8 @@ export const useLibraryThumbnails = ({
   const visibilityEpochRef = useRef(new Map<string, number>())
   const sharedPollCountsRef = useRef(new Map<string, number>())
   const pendingTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  const fetchRetryCountsRef = useRef(new Map<string, number>())
+  const fetchRetryTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>())
   const inFlightKeysRef = useRef(new Set<string>())
   const fetchQueueRef = useRef<Array<{
     outputKey: string
@@ -148,11 +152,14 @@ export const useLibraryThumbnails = ({
     }
     resolvedSignatureRef.current.clear()
     sharedPollCountsRef.current.clear()
+    fetchRetryCountsRef.current.clear()
     inFlightKeysRef.current.clear()
     fetchQueueRef.current = []
     pendingResolveKeysRef.current.clear()
     for (const timer of pendingTimersRef.current.values()) clearTimeout(timer)
     pendingTimersRef.current.clear()
+    for (const timer of fetchRetryTimersRef.current.values()) clearTimeout(timer)
+    fetchRetryTimersRef.current.clear()
     bump()
   }, [api, user.id, reconnecting, enabled, bump])
 
@@ -162,6 +169,8 @@ export const useLibraryThumbnails = ({
       sessionScopeRef.current += 1
       for (const timer of pendingTimersRef.current.values()) clearTimeout(timer)
       pendingTimersRef.current.clear()
+      for (const timer of fetchRetryTimersRef.current.values()) clearTimeout(timer)
+      fetchRetryTimersRef.current.clear()
       for (const observer of observersByRootRef.current.values()) observer.disconnect()
       observersByRootRef.current.clear()
     }
@@ -199,11 +208,43 @@ export const useLibraryThumbnails = ({
           )
           if (next.scope !== sessionScopeRef.current) return
           if (bytes && bytes.byteLength > 0) {
+            fetchRetryCountsRef.current.delete(next.cacheKey)
             putCachedOutputThumbnail(next.cacheKey, bytes)
             bump()
           }
         } catch {
-          // Transient RPC failure keeps Sketch fallback until next visible retry or update.
+          // Retry transient byte-read failures for visible cards with bounded exponential backoff.
+          if (
+            next.scope === sessionScopeRef.current &&
+            enabledRef.current &&
+            !reconnectingRef.current &&
+            visibleKeysRef.current.has(next.outputKey)
+          ) {
+            const attempt = (fetchRetryCountsRef.current.get(next.cacheKey) ?? 0) + 1
+            if (attempt <= MAX_FETCH_RETRIES) {
+              fetchRetryCountsRef.current.set(next.cacheKey, attempt)
+              clearTimeout(fetchRetryTimersRef.current.get(next.cacheKey))
+              const delay = FETCH_RETRY_BASE_MS * (2 ** (attempt - 1))
+              const timer = setTimeout(() => {
+                fetchRetryTimersRef.current.delete(next.cacheKey)
+                if (
+                  next.scope !== sessionScopeRef.current ||
+                  !enabledRef.current ||
+                  reconnectingRef.current ||
+                  !visibleKeysRef.current.has(next.outputKey)
+                ) return
+                const currentOutput = outputsByKeyRef.current.get(next.outputKey)
+                if (!currentOutput) return
+                const currentMeta = metaFor(currentOutput)
+                if (!currentMeta || currentMeta.digest !== next.digest) return
+                if (getCachedOutputThumbnail(next.cacheKey) || inFlightKeysRef.current.has(next.cacheKey)) return
+                inFlightKeysRef.current.add(next.cacheKey)
+                fetchQueueRef.current.push(next)
+                drainFetchQueue()
+              }, delay)
+              fetchRetryTimersRef.current.set(next.cacheKey, timer)
+            }
+          }
         } finally {
           inFlightKeysRef.current.delete(next.cacheKey)
           activeFetchesRef.current -= 1
@@ -322,20 +363,44 @@ export const useLibraryThumbnails = ({
                 const delay = Math.min(MAX_RETRY_MS, Math.max(MIN_RETRY_MS, status.retryAfterMs ?? 4_000))
                 scheduleResolve(delay)
               }
-            } else if (output.owner && status.thumbnail && visibleKeysRef.current.has(key)) {
-              // Periodically revalidate visible shared previews so live edits, redactions, or
-              // revocations refresh or clear the card even while it stays in the viewport.
+            } else if (output.owner && visibleKeysRef.current.has(key)) {
+              // Periodically revalidate visible shared previews (both active and transiently empty
+              // responses) so live edits, redactions, or recovery refresh or clear the card.
               sharedPollCountsRef.current.delete(key)
               scheduleResolve(SHARED_REVALIDATE_MS)
             }
           }
           if (sharedChanged) bump()
         } catch {
+          let clearedShared = false
           for (const key of sliceKeys) {
-            if ((visibilityEpochRef.current.get(key) ?? 0) === targetEpochs.get(key)) {
-              resolvedSignatureRef.current.delete(key)
+            if ((visibilityEpochRef.current.get(key) ?? 0) !== targetEpochs.get(key)) continue
+            resolvedSignatureRef.current.delete(key)
+            const output = outputsByKeyRef.current.get(key)
+            if (output?.owner) {
+              if (sharedMetaRef.current.delete(key)) clearedShared = true
+              if (visibleKeysRef.current.has(key)) {
+                clearTimeout(pendingTimersRef.current.get(key))
+                const expectedEpoch = targetEpochs.get(key) ?? 0
+                const timer = setTimeout(() => {
+                  pendingTimersRef.current.delete(key)
+                  if (
+                    scope !== sessionScopeRef.current ||
+                    !enabledRef.current ||
+                    !visibleKeysRef.current.has(key) ||
+                    (visibilityEpochRef.current.get(key) ?? 0) !== expectedEpoch
+                  ) return
+                  pendingResolveKeysRef.current.add(key)
+                  if (!resolveBatchQueuedRef.current) {
+                    resolveBatchQueuedRef.current = true
+                    queueMicrotask(flushResolveBatch)
+                  }
+                }, SHARED_REVALIDATE_MS)
+                pendingTimersRef.current.set(key, timer)
+              }
             }
           }
+          if (clearedShared) bump()
         }
       })()
     }
