@@ -1,8 +1,12 @@
 // Fixture for the suites that need real Durable Object storage rather than the cloning Node fake.
 
 import { DurableObject, RpcTarget, WorkerEntrypoint, type RpcStub } from "cloudflare:workers";
+import type {
+  ApplyActionsResult, ApprovalQueue, BranchView, Gatekeeper, GitCache,
+} from "@gadgets/workshop-shared/gatekeeper";
 import { HookRegistry } from "../../src/hook-registry";
 import { ObserverTracker } from "../../src/observers";
+import { GatekeeperTestHost } from "../../src/testing";
 export { ConformanceAccount, ConformanceResource, ConformanceVerifier } from "./conformance/gatekeeper";
 export { BranchGatekeeper } from "./branch-gatekeeper";
 
@@ -127,6 +131,117 @@ export class HookHost extends DurableObject {
 
   received(message: string): void {
     this.#received.push(message);
+  }
+}
+
+type ScriptedApply = { kind: "result"; result: ApplyActionsResult } | { kind: "throw"; message: string };
+type ScriptedReject =
+  | { kind: "result"; result: void | { restart?: boolean; rejected?: number[] } }
+  | { kind: "throw"; message: string };
+
+type FacetCall = [op: "stage" | "apply", branch: BranchView, actions: number[]];
+
+class ScriptedCursor extends RpcTarget {
+  readonly #onDispose: () => void;
+
+  constructor(onDispose: () => void) {
+    super();
+    this.#onDispose = onDispose;
+  }
+
+  nextPage(): { items: string[] } {
+    return { items: ["a", "b"] };
+  }
+
+  [Symbol.dispose](): void {
+    this.#onDispose();
+  }
+}
+
+class ScriptedSession extends RpcTarget {
+  readonly #queue: RpcStub<ApprovalQueue>;
+  readonly #facet: ScriptedGatekeeperFacet;
+
+  constructor(queue: RpcStub<ApprovalQueue>, facet: ScriptedGatekeeperFacet) {
+    super();
+    this.#queue = queue.dup();
+    this.#facet = facet;
+  }
+
+  [Symbol.dispose](): void {
+    this.#queue[Symbol.dispose]();
+  }
+
+  async submit(actionId: number, title = `Action ${actionId}`): Promise<void> {
+    await this.#queue.submitAction(actionId, {
+      title, description: `${title}.`, autoApprovable: true, implementsRevert: false,
+    });
+  }
+
+  async holds(actionId: number): Promise<boolean> {
+    return await this.#queue.holdsAction(actionId);
+  }
+
+  async scriptApply(script: ScriptedApply): Promise<void> {
+    this.#facet.nextApply = script;
+  }
+
+  async scriptReject(script: ScriptedReject): Promise<void> {
+    this.#facet.nextReject = script;
+  }
+
+  list(): ScriptedCursor {
+    this.#facet.openCursors += 1;
+    return new ScriptedCursor(() => { this.#facet.openCursors -= 1; });
+  }
+
+  listWrapped(): { cursor: ScriptedCursor } {
+    return { cursor: this.list() };
+  }
+
+  openCursors(): number {
+    return this.#facet.openCursors;
+  }
+
+  /** The stage and apply calls the facet received since the last take. */
+  takeCalls(): FacetCall[] {
+    return this.#facet.calls.splice(0);
+  }
+}
+
+/** Minimal gatekeeper facet for exercising GatekeeperTestHost and RecordingQueue transitions. */
+export class ScriptedGatekeeperFacet extends DurableObject {
+  nextApply: ScriptedApply = { kind: "result", result: { applied: [] } };
+  nextReject: ScriptedReject = { kind: "result", result: undefined };
+  openCursors = 0;
+  calls: FacetCall[] = [];
+
+  async startSession(queue: RpcStub<ApprovalQueue>, _branch?: BranchView): Promise<ScriptedSession> {
+    return new ScriptedSession(queue, this);
+  }
+
+  async applyActions(
+    branch: BranchView, actions: number[], _cache: RpcStub<GitCache>,
+  ): Promise<ApplyActionsResult> {
+    this.calls.push(["apply", branch, actions]);
+    if (this.nextApply.kind === "throw") throw new Error(this.nextApply.message);
+    return this.nextApply.result;
+  }
+
+  async stageActions(branch: BranchView, actions: number[]): Promise<void> {
+    this.calls.push(["stage", branch, actions]);
+  }
+
+  async rejectAction(_action: number): Promise<void | { restart?: boolean; rejected?: number[] }> {
+    if (this.nextReject.kind === "throw") throw new Error(this.nextReject.message);
+    return this.nextReject.result;
+  }
+}
+
+/** GatekeeperTestHost subclass backed by ScriptedGatekeeperFacet. */
+export class TestHostFixture extends GatekeeperTestHost<Record<string, never>> {
+  protected gatekeeperClass(props: Record<string, never>): DurableObjectClass<Gatekeeper<any>> {
+    return this.ctx.exports.ScriptedGatekeeperFacet({ props }) as unknown as DurableObjectClass<Gatekeeper<any>>;
   }
 }
 
