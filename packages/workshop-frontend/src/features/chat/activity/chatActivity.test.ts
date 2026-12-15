@@ -4,7 +4,7 @@ import { extractCodeIntent, extractThoughtSummary } from "@gadgets/workshop-shar
 import { buildChatDisplayEntries } from "../../../ChatInterface";
 import {
   describeExecuteCodeClassic,
-  describeExecuteCodeFallback,
+  describeObservationLabel,
   describeProvisionalBatch,
   describeProvisionalCallLabel,
   stepKeyForCall,
@@ -60,18 +60,22 @@ function execCall(id: string, code: string, error?: string): AiToolCall {
   };
 }
 
-function observationMsg(sequence: number, title: string): ObservationChatMessage {
+function observationMsg(
+  sequence: number,
+  title: string,
+  options?: { from?: "agent" | "gadget"; resourceTitle?: string },
+): ObservationChatMessage {
   const createdAt = new Date(1_700_000_000_000 + sequence * 1000);
   const actionLog: ObservationChatMessage["actionLog"] = {
     id: sequence,
     type: "observation",
     gatekeeperId: 1,
     chatId: 7,
-    from: "agent",
-    resourceTitle: title,
+    from: options?.from ?? "agent",
+    resourceTitle: options?.resourceTitle ?? title,
     createdAt,
     state: "approved",
-    description: { title, description: `Read ${title}`, fields: [] },
+    description: { title, description: `Observed ${title}`, fields: [] },
   };
   return {
     type: "action",
@@ -157,17 +161,15 @@ describe("extractCodeIntent", () => {
 });
 
 describe("extractThoughtSummary", () => {
-  it("extracts the first heading when settled and the latest heading when streaming", () => {
+  it("extracts the first explicit standalone heading from a completed thought", () => {
     const trace = "**Inspecting PR rules**\nChecking REVIEW.md.\n\n**Updating layout**\nChanging ChatInterface.";
     expect(extractThoughtSummary(trace)).toBe("Inspecting PR rules");
-    expect(extractThoughtSummary(trace, { streaming: true })).toBe("Updating layout");
   });
 
-  it("falls back to the first clean sentence when settled and returns null for unheaded streaming prose", () => {
+  it("falls back to the first clean sentence when no heading is present", () => {
     expect(extractThoughtSummary("Let me check the config file first. Then I will edit main.ts.")).toBe(
       "Let me check the config file first",
     );
-    expect(extractThoughtSummary("Let me check the config file", { streaming: true })).toBeNull();
   });
 
   it("skips generic headings like Thinking", () => {
@@ -190,31 +192,25 @@ describe("extractThoughtSummary", () => {
   });
 });
 
-describe("describeExecuteCodeFallback & describeExecuteCodeClassic", () => {
-  it("humanizes up to two env binding method calls without leaking raw JS", () => {
+describe("describeExecuteCodeClassic & describeObservationLabel", () => {
+  it("uses the leading // comment as written and falls back to Ran code without leaking raw JS", () => {
     expect(
-      describeExecuteCodeFallback(
+      describeExecuteCodeClassic(
+        "// Fetch open PRs for cloudflare-os\nexport default async () => {}",
+      ),
+    ).toEqual({ label: "Fetch open PRs for cloudflare-os", hasIntent: true });
+    expect(
+      describeExecuteCodeClassic(
         "const r = await env.GITHUB_CLOUDFLARE_CLOUDFLARE_OS.get_pull_request({ number: 1093 });",
       ),
-    ).toBe("Get pull request");
-    expect(
-      describeExecuteCodeFallback(
-        "await env.GITHUB.list_pull_requests(); await env.GITHUB.rpc.getReviewComments();",
-      ),
-    ).toBe("List pull requests, get review comments");
-    expect(
-      describeExecuteCodeFallback(
-        "await env.A.one(); await env.A.two(); await env.A.three();",
-      ),
-    ).toBeNull();
-    expect(describeExecuteCodeClassic("const x = 1 + 2;")).toEqual({
-      label: "Ran code",
-      hasIntent: false,
-    });
+    ).toEqual({ label: "Ran code", hasIntent: false });
   });
 
-  it("ignores prototype properties like toString and constructor", () => {
-    expect(describeExecuteCodeFallback("env.FOO.toString(); env.FOO.constructor();")).toBeNull();
+  it("uses descriptive observation titles verbatim and synthesizes Read only for resource fallback", () => {
+    expect(describeObservationLabel(observationMsg(1, "Fetched example.com"))).toBe("Fetched example.com");
+    expect(
+      describeObservationLabel(observationMsg(2, "", { resourceTitle: "GitHub PR #1093" })),
+    ).toBe("Read GitHub PR #1093");
   });
 });
 
@@ -318,7 +314,23 @@ describe("summarizeWorkItems", () => {
     expect(gadgetSummary.title).toBe("Used the gadget 2 times");
   });
 
-  it("formats live provisional executeCode calls with their streamed intent", () => {
+  it("omits duplicate observation clauses that repeat a webFetch tool clause", () => {
+    const items: WorkActivityItem[] = [
+      {
+        kind: "call",
+        key: stepKeyForCall("wf1"),
+        call: { toolCallId: "wf1", toolName: "webFetch", input: { url: "https://example.com/docs" } },
+      },
+      {
+        kind: "observation",
+        key: stepKeyForObservation(7, 2),
+        message: observationMsg(2, "Fetched example.com"),
+      },
+    ];
+    expect(summarizeWorkItems(items).title).toBe("Fetched example.com");
+  });
+
+  it("formats live provisional executeCode calls with their streamed intent verbatim", () => {
     expect(
       describeProvisionalCallLabel({
         toolCallId: "x",
@@ -327,7 +339,7 @@ describe("summarizeWorkItems", () => {
         code: "// Fetch open PRs\nexport default",
         output: "",
       }),
-    ).toBe("Fetching open PRs");
+    ).toBe("Fetch open PRs");
     expect(
       describeProvisionalBatch([
         { toolCallId: "x1", toolName: "readFile", target: "src/a.ts", code: "", output: "" },
@@ -569,5 +581,44 @@ describe("buildChatDisplayEntries activity grouping & rollups", () => {
       { isAgentActive: true, hasLiveWorkAfter: true },
     );
     expect(startingFourth.map((e) => e.type)).toEqual(["message", "turnRollup"]);
+  });
+
+  it("keeps gadget-initiated observations outside agent work runs so they cannot swallow the final answer", () => {
+    const messages: AiChatMessage[] = [
+      msg(0, { author: USER, message: "Build a widget" }),
+      msg(1, { message: "Reading config.", toolCalls: [readCall("c1", "src/a.ts")] }),
+      msg(2, { message: "Updating widget.", toolCalls: [editCall("c2", "src/a.ts")] }),
+      msg(3, { message: "Your widget is ready." }),
+      observationMsg(4, "Read calendar", { from: "gadget" }),
+    ];
+
+    const entries = buildChatDisplayEntries(messages, new Map());
+    expect(entries.some((e) => e.type === "turnRollup")).toBe(false);
+    expect(entries.map((e) => e.type)).toEqual([
+      "message",
+      "message",
+      "message",
+      "message",
+      "message",
+    ]);
+    expect(entries[3]).toMatchObject({
+      type: "message",
+      message: { sequence: 3, message: "Your widget is ready." },
+    });
+  });
+
+  it("keeps a 3rd trailing prose+tool message outside rollup when live provisional calls extend it", () => {
+    const messages: AiChatMessage[] = [
+      msg(0, { author: USER, message: "Long run" }),
+      msg(1, { message: "Step 1.", toolCalls: [readCall("c1", "src/a.ts")] }),
+      msg(2, { message: "Step 2.", toolCalls: [readCall("c2", "src/b.ts")] }),
+      msg(3, { message: "Step 3.", toolCalls: [readCall("c3", "src/c.ts")] }),
+    ];
+
+    const extending = buildChatDisplayEntries(messages, new Map(), [], undefined, {
+      isAgentActive: true,
+      hasLiveWorkAfter: true,
+    });
+    expect(extending.map((e) => e.type)).toEqual(["message", "message", "message", "message"]);
   });
 });

@@ -1120,7 +1120,8 @@ export class ChatSession {
       if (was && was.text === this.#reasoning && was.running === running) {
         live.push(was)
       } else {
-        const label = extractThoughtSummary(this.#reasoning, { streaming: running }) ?? undefined
+        // Only summarize once reasoning settles so long streamed thoughts never re-scan per token.
+        const label = running ? undefined : (extractThoughtSummary(this.#reasoning) ?? undefined)
         live.push(
           this.#liveThinking = {
             type: 'thinking',

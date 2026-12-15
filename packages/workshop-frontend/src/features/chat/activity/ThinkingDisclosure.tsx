@@ -32,9 +32,10 @@ export const ThinkingDisclosure = memo(function ThinkingDisclosure({
   renderMarkdown,
   compact = false,
 }: ThinkingDisclosureProps) {
-  const summary = extractThoughtSummary(reasoning, { streaming: live });
+  // Skip scanning while tokens stream in so long thoughts never pay quadratic work per delta.
+  const summary = live ? null : extractThoughtSummary(reasoning);
   const label = live
-    ? (summary ? `Thinking · ${summary}…` : "Thinking…")
+    ? "Thinking…"
     : (summary ? `Thought · ${summary}` : "Thought");
 
   const body = (

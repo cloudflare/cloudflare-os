@@ -59,7 +59,6 @@ import {
   Trash,
   DotsThreeVertical,
   LinkSimple,
-  Plug,
   Plus,
   Swap,
   ArrowUUpLeft,
@@ -1284,8 +1283,15 @@ type ChatDisplayEntry =
 
 type RolledUpDisplayEntry = Extract<ChatDisplayEntry, { type: "workRun" | "message" }>;
 
-function isObservationActionMessage(msg: AiChatMessage): msg is ObservationChatMessage {
-  return msg.type === "action" && msg.actionLog?.type === "observation";
+// Only agent-initiated observations belong inside the agent's work run. Gadget-initiated
+// observations (`from === "gadget"`) happen independently when the user interacts with a gadget
+// and must stay separate entries that terminate any preceding agent work run.
+function isAgentObservationMessage(msg: AiChatMessage): msg is ObservationChatMessage {
+  return (
+    msg.type === "action" &&
+    msg.actionLog?.type === "observation" &&
+    msg.actionLog.from === "agent"
+  );
 }
 
 type WorkMessageParts = {
@@ -1311,7 +1317,7 @@ function isEmptyAssistantMessage(msg: AiChatMessage): boolean {
 // Assistant steps with tool calls (even when accompanied by reasoning), observation actions, and
 // gadget uses belong to a collapsible work run rather than separate transcript rows.
 function getWorkOnlyMessageParts(msg: AiChatMessage, isStartOfRun: boolean): WorkMessageParts | null {
-  if (isObservationActionMessage(msg)) {
+  if (isAgentObservationMessage(msg)) {
     return {
       toolCalls: [],
       items: [{ kind: "observation", key: stepKeyForObservation(msg.chatId, msg.sequence), message: msg }],
@@ -1405,6 +1411,18 @@ function entryLastTimestamp(entry: RolledUpDisplayEntry): Date {
   return entry.type === "workRun" ? entry.lastMessageTimestamp : entry.message.timestamp;
 }
 
+// Matches the committed grouping rule: live provisional calls extend the trailing entry when it
+// is a `workRun` or a durable `message` that already carries tool calls.
+function canAttachLiveWorkToEntry(entry: ChatDisplayEntry | undefined): boolean {
+  if (!entry) return false;
+  if (entry.type === "workRun") return true;
+  return (
+    entry.type === "message" &&
+    !entry.streaming &&
+    Boolean(entry.toolCalls && entry.toolCalls.length > 0)
+  );
+}
+
 function isRollupEligible(entry: ChatDisplayEntry): entry is RolledUpDisplayEntry {
   if (entry.type === "workRun") {
     return entry.workSummary !== null && entry.workSummary.workCount > 0;
@@ -1475,10 +1493,10 @@ function rollUpDisplayEntries(
     const touchesLiveEnd = Boolean(options.isAgentActive) && j - 1 === lastDurableIndex;
 
     if (touchesLiveEnd) {
-      // Provisional calls following a trailing `workRun` extend that same active phase rather than
-      // starting a new independent group, so keep the trailing `workRun` outside any rollup.
+      // Provisional calls extending the trailing entry (a `workRun` or a `message` with tool calls)
+      // belong to that same active group rather than starting a new independent group.
       const liveStartsNewGroup =
-        Boolean(options.hasLiveWorkAfter) && run[run.length - 1].type !== "workRun";
+        Boolean(options.hasLiveWorkAfter) && !canAttachLiveWorkToEntry(run[run.length - 1]);
       if (liveStartsNewGroup) {
         const workGroups = run.reduce((sum, item) => sum + entryWorkGroupCount(item), 0);
         if (workGroups >= ROLLUP_MIN_WORK_GROUPS) {
@@ -5013,7 +5031,7 @@ function ChatInterface({
         continue;
       }
 
-      if (isObservationActionMessage(m) || m.type === "useGadget") {
+      if (isAgentObservationMessage(m) || m.type === "useGadget") {
         lastVisibleWorkSeq = m.sequence;
         attachPendingTurnChanges();
         continue;
@@ -5092,7 +5110,7 @@ function ChatInterface({
         continue;
       }
 
-      if (isObservationActionMessage(m) || m.type === "useGadget") {
+      if (isAgentObservationMessage(m) || m.type === "useGadget") {
         lastVisibleWorkSeq = m.sequence;
         attachCreations();
         continue;
@@ -6505,8 +6523,23 @@ function ChatInterface({
                               )}
                             </div>
                           ) : (() => {
-                            const messageWorkSummary = entry.workSummary ?? null;
+                            const isMergedLiveMessage =
+                              isAgentActive &&
+                              provisionalToolCalls.length > 0 &&
+                              entryIndex === displayEntries.length - 1 &&
+                              canAttachLiveWorkToEntry(entry);
+                            const mergedMessageLiveCalls: readonly ProvisionalToolCallLike[] | undefined =
+                              isMergedLiveMessage ? provisionalToolCalls : undefined;
                             const messageWorkItems = entry.workItems ?? [];
+                            const messageWorkSummary = entry.workSummary ?? (mergedMessageLiveCalls
+                              ? {
+                                  phaseKey: phaseKeyForProvisional(mergedMessageLiveCalls),
+                                  title: describeProvisionalBatch(mergedMessageLiveCalls),
+                                  workCount: 0,
+                                  failedCount: 0,
+                                  isSingle: false,
+                                }
+                              : null);
                             const hasMessageText = msg.message.trim().length > 0;
                             const reasoningText = msg.reasoning?.trim() ? msg.reasoning : null;
                             const showReasoning = showThinkingTraces && reasoningText !== null;
@@ -6634,6 +6667,7 @@ function ChatInterface({
                             {messageWorkSummary ? (
                               <WorkPhaseRow
                                 items={messageWorkItems}
+                                provisionalCalls={mergedMessageLiveCalls}
                                 summary={messageWorkSummary}
                                 open={expandedToolCalls.has(messageWorkSummary.phaseKey)}
                                 expandedKeys={expandedToolCalls}
@@ -6715,18 +6749,6 @@ function ChatInterface({
                           />
                         )}
 
-                        {msg.type === "useGadget" && (
-                          <div className="max-w-[860px] text-[14px] leading-5 tracking-[-0.25px] text-kumo-subtle">
-                            <Tooltip content={`Used the gadget at ${formatFullTimestamp(msg.timestamp)}`} asChild>
-                              <span className="inline-flex items-center gap-3 px-1.5 py-1">
-                                <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center text-kumo-inactive" aria-hidden="true">
-                                  <Plug size={16} />
-                                </span>
-                                <span>Used the gadget</span>
-                              </span>
-                            </Tooltip>
-                          </div>
-                        )}
 
                         {msg.type === "error" &&
                           (() => {
@@ -6928,9 +6950,9 @@ function ChatInterface({
                         displayEntries.length > 0
                           ? displayEntries[displayEntries.length - 1]
                           : null;
-                      const mergedIntoLastWorkRun =
-                        provisionalToolCalls.length > 0 && lastEntry?.type === "workRun";
-                      const unmergedProvisionalToolCalls = mergedIntoLastWorkRun
+                      const mergedIntoLastEntry =
+                        provisionalToolCalls.length > 0 && canAttachLiveWorkToEntry(lastEntry ?? undefined);
+                      const unmergedProvisionalToolCalls = mergedIntoLastEntry
                         ? []
                         : provisionalToolCalls;
 

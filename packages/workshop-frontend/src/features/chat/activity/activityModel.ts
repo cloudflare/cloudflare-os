@@ -47,86 +47,13 @@ export type WorkActivitySummary = {
 
 export const ROLLUP_MIN_WORK_GROUPS = 3;
 
-// Uses a Set rather than an object literal because `then` triggers unicorn/no-thenable and
-// prototype names (`toString`, `constructor`) would collide on plain objects.
-const IGNORED_ENV_METHODS = new Set<string>([
-  "fetch",
-  "constructor",
-  "hasOwnProperty",
-  "isPrototypeOf",
-  "propertyIsEnumerable",
-  "toLocaleString",
-  "toString",
-  "valueOf",
-  "then",
-  "catch",
-  "finally",
-  "keys",
-  "values",
-  "entries",
-  "map",
-  "filter",
-  "forEach",
-  "reduce",
-  "slice",
-  "join",
-  "push",
-  "pop",
-  "length",
-  "log",
-  "warn",
-  "error",
-  "info",
-]);
-
-const ENV_CALL_RE = /\benv\.[A-Z0-9_]+(?:\.rpc)?\.([a-zA-Z][a-zA-Z0-9_]*)\s*\(/g;
-
-function humanizeIdentifier(identifier: string): string {
-  const words = identifier
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/_+/g, " ")
-    .trim()
-    .toLowerCase();
-  return words ? words[0].toUpperCase() + words.slice(1) : identifier;
-}
-
-/**
- * Fallback label for historical or uncommented `executeCode` calls.
- * Extracts up to 2 distinct `env.<BINDING>(.rpc)?.<method>(` targets as plain words and never
- * surfaces raw JavaScript syntax.
- */
-export function describeExecuteCodeFallback(code: unknown): string | null {
-  if (typeof code !== "string" || code.length === 0) return null;
-  const methods: string[] = [];
-  const seen = new Set<string>();
-  ENV_CALL_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = ENV_CALL_RE.exec(code)) !== null) {
-    const raw = match[1];
-    if (IGNORED_ENV_METHODS.has(raw)) continue;
-    const humanized = humanizeIdentifier(raw);
-    const key = humanized.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    methods.push(humanized);
-    if (methods.length > 2) return null;
-  }
-  if (methods.length === 0) return null;
-  if (methods.length === 1) return methods[0];
-  return `${methods[0]}, ${lowerFirst(methods[1])}`;
-}
-
-/** User-facing one-line label for an `executeCode` call (settled or streaming). */
+/** User-facing one-line label for an `executeCode` call (uses its leading `//` comment or plain fallback). */
 export function describeExecuteCodeClassic(
   code: unknown,
   options?: { streaming?: boolean },
 ): { label: string; hasIntent: boolean } {
   const intent = extractCodeIntent(code, options);
   if (intent) return { label: intent, hasIntent: true };
-  if (!options?.streaming) {
-    const fallback = describeExecuteCodeFallback(code);
-    if (fallback) return { label: fallback, hasIntent: true };
-  }
   return { label: options?.streaming ? "Running code" : "Ran code", hasIntent: false };
 }
 
@@ -235,10 +162,12 @@ export function describeToolCallLabel(
   }
 }
 
-/** Label for an observation action row. */
+/** Label for an observation action row, keeping already-descriptive titles verbatim. */
 export function describeObservationLabel(observation: ObservationChatMessage): string {
   const log = observation.actionLog;
-  return `Read ${log.description.title || log.resourceTitle || "resource"}`;
+  const title = log.description.title.trim();
+  if (title) return title;
+  return `Read ${log.resourceTitle || "resource"}`;
 }
 
 /** Stable expansion key for an individual nested step inside a work group. */
@@ -278,66 +207,7 @@ export function phaseKeyForProvisional(calls: readonly ProvisionalToolCallLike[]
   return first ? `phase:call:${first.toolCallId}` : "phase:live";
 }
 
-const GERUND_VERBS: Readonly<Record<string, string>> = {
-  add: "Adding",
-  analyze: "Analyzing",
-  build: "Building",
-  calculate: "Calculating",
-  check: "Checking",
-  clean: "Cleaning",
-  collect: "Collecting",
-  compare: "Comparing",
-  compute: "Computing",
-  count: "Counting",
-  create: "Creating",
-  delete: "Deleting",
-  export: "Exporting",
-  extract: "Extracting",
-  fetch: "Fetching",
-  filter: "Filtering",
-  find: "Finding",
-  fix: "Fixing",
-  format: "Formatting",
-  generate: "Generating",
-  get: "Fetching",
-  inspect: "Inspecting",
-  list: "Listing",
-  load: "Loading",
-  merge: "Merging",
-  parse: "Parsing",
-  post: "Posting",
-  pull: "Pulling",
-  query: "Querying",
-  read: "Reading",
-  remove: "Removing",
-  render: "Rendering",
-  resolve: "Resolving",
-  review: "Reviewing",
-  run: "Running",
-  save: "Saving",
-  scan: "Scanning",
-  search: "Searching",
-  send: "Sending",
-  set: "Setting",
-  summarize: "Summarizing",
-  sync: "Syncing",
-  test: "Testing",
-  update: "Updating",
-  upload: "Uploading",
-  validate: "Validating",
-  verify: "Verifying",
-  write: "Writing",
-};
-
 type FileIdentity = { path: string; base: string; workpiece?: string };
-
-function toOngoingIntent(intent: string): string {
-  const space = intent.indexOf(" ");
-  if (space <= 0) return intent;
-  const first = intent.slice(0, space);
-  const gerund = GERUND_VERBS[first.toLowerCase()];
-  return gerund ? `${gerund}${intent.slice(space)}` : intent;
-}
 
 function addUnique(list: string[], seen: Set<string>, value: string | null | undefined) {
   if (!value) return;
@@ -449,11 +319,7 @@ export function summarizeWorkItems(
 
   for (const item of workItems) {
     if (item.kind === "observation") {
-      addUnique(
-        observations,
-        seenObservations,
-        item.message.actionLog.description.title || item.message.actionLog.resourceTitle || "resource",
-      );
+      addUnique(observations, seenObservations, describeObservationLabel(item.message));
       continue;
     }
     if (item.kind === "useGadget") {
@@ -585,9 +451,14 @@ export function summarizeWorkItems(
   }
 
   if (observations.length > 0 && clauses.length < 2) {
-    clauses.push(
-      observations.length === 1 ? `Read ${observations[0]}` : `Read ${observations.length} resources`,
+    const distinctObservations = observations.filter(
+      (obs) => !clauses.some((clause) => clause.toLowerCase() === obs.toLowerCase()),
     );
+    if (distinctObservations.length === 1) {
+      clauses.push(distinctObservations[0]);
+    } else if (distinctObservations.length > 1) {
+      clauses.push(`Read ${distinctObservations.length} resources`);
+    }
   }
 
   if (plainCodeRuns > 0 && clauses.length < 2) {
@@ -658,9 +529,7 @@ function summarizeFailedAttempts(failedCalls: readonly AiToolCall[]): string {
 export function describeProvisionalCallLabel(call: ProvisionalToolCallLike): string {
   if (call.outputFormat) return `Creating ${call.outputFormat.noun}`;
   if (call.toolName === "executeCode") {
-    const intent = extractCodeIntent(call.code, { streaming: true });
-    if (intent) return toOngoingIntent(intent);
-    return "Running code";
+    return extractCodeIntent(call.code, { streaming: true }) ?? "Running code";
   }
   const target = call.target ?? undefined;
   switch (call.toolName) {

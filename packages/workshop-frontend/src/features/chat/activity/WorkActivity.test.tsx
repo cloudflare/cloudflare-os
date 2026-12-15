@@ -98,7 +98,7 @@ describe("ThinkingDisclosure", () => {
       />,
     );
 
-    expect(findButtonByText(container, /Thinking · Step one…/i)).not.toBeNull();
+    expect(findButtonByText(container, /^Thinking…$/)).not.toBeNull();
     expect(container.textContent).toContain("Drafting plan...");
   });
 });
