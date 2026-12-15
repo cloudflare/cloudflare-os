@@ -35,22 +35,8 @@ export { allowedKinds } from "./policy";
 
 type Queue = RpcStub<ApprovalQueue>;
 type Observation = ObservationDescription & { subresources: string[] };
-async function authorize(queue: Queue, description: Observation) {
-  // Workshop limits each observation to 10,000 IDs and 500,000 UTF-16
-  // code units. Authorize every part before disclosing any of this read.
-  const ids = description.subresources;
-  let start = 0;
-  let size = 0;
-  for (let i = 0; i < ids.length; i++) {
-    if (ids[i].length > 2048) throw new Error("An EmDash resource ID exceeds the Workshop limit.");
-    if (i - start === 10_000 || size + ids[i].length > 500_000) {
-      await queue.authorizeObservation({ ...description, subresources: ids.slice(start, i) });
-      start = i;
-      size = 0;
-    }
-    size += ids[i].length;
-  }
-  await queue.authorizeObservation({ ...description, subresources: ids.slice(start) });
+function authorize(queue: Queue, description: Observation) {
+  return queue.authorizeObservation(description);
 }
 const maxBytes = 16 * 1024 * 1024;
 
@@ -600,6 +586,16 @@ export class Session {
   }
   async #deliver<T>(result: Result, method: string): Promise<T> {
     const subresources = requirements(this.actions.grant.origin, result.needs);
+    // Workshop records every successful authorization immediately. A single
+    // return value must never leave a partial record if a later check fails.
+    if (
+      method === "references" &&
+      (subresources.length > 10_000 ||
+        subresources.reduce((total, id) => total + id.length, 0) > 500_000)
+    )
+      throw new Error(
+        "The reference inventory exceeds Workshop's observation limit. Use references(field) to read one field at a time.",
+      );
     try {
       await authorize(this.view.queue, {
         title: "Read EmDash " + this.ref.kind,

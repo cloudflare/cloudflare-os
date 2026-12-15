@@ -489,12 +489,15 @@ export function overlay(
         const v = obj(result.value);
         if (x.method === "update") {
           v.revision = revisionFor(x);
-          // Credits and SEO update live columns. They leave both snapshots
-          // and the provider's comparison of them untouched.
-          if (!x.stagesDraft) continue;
+          // No schema decision exists for a provisional entry or when the
+          // account cannot read the model. Even then, exclude credits and SEO.
+          const patch = obj(x.args.changes);
+          const stagesDraft =
+            x.stagesDraft ?? !!(patch.fields || patch.references || patch.slug !== undefined);
+          if (!stagesDraft) continue;
           v.draft = {
             ...obj(v.draft ?? v.published ?? {}),
-            ...obj(obj(x.args.changes).fields ?? {}),
+            ...obj(patch.fields ?? {}),
           };
           v.hasChanges = true;
         }

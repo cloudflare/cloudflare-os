@@ -882,6 +882,39 @@ describe("queued changes", () => {
       await session(collectionEntry)
     ).write("update", { revision: "1", changes: { fields: history[0].fields } });
   });
+  it("keeps read and compare in sync when a new draft is edited before approval", async () => {
+    const { session } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const id = await posts.write("createDraft", {
+      input: { fields: { title: "Before", text: "Retained" } },
+    });
+    const entry = posts.child("Entry", id);
+    const { revision } = await entry.read<Data>("read");
+    await entry.write("update", { revision, changes: { fields: { title: "After" } } });
+    const edited = await entry.read<Data>("read");
+    expect(edited.fields).toEqual({ title: "After", text: "Retained" });
+    expect(await entry.read("compare")).toMatchObject({
+      draft: edited.fields,
+      hasChanges: true,
+      published: null,
+    });
+  });
+  it("previews fields but no SEO-only draft when schema access is denied", async () => {
+    const { session, get } = setup();
+    const entry = await session(collectionEntry);
+    get.mockImplementation(async (path) => {
+      if (path.startsWith("schema/")) throw new ProviderError(403, "INSUFFICIENT_SCOPE");
+      if (path.endsWith("/compare")) return { live: null, draft: null, hasChanges: false };
+      return { item: { ...story, translationGroup: null }, _rev: "1" };
+    });
+    await entry.write("update", { revision: "1", changes: { seo: { title: "Search" } } });
+    expect(await entry.read("compare")).toMatchObject({ draft: null, hasChanges: false });
+    await entry.write("update", { revision: "1", changes: { fields: { title: "After" } } });
+    expect(await entry.read("compare")).toMatchObject({
+      draft: { title: "After" },
+      hasChanges: true,
+    });
+  });
   it("resolves pending IDs and revisions in order", async () => {
     const { session, actions, queue, send } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
@@ -1877,40 +1910,35 @@ describe("domain behavior and observer coverage", () => {
     }
     expect(get).not.toHaveBeenCalled();
   });
-  it("bounds observation batches and only fetches the requested reference field", async () => {
-    const { session, queue, get } = setup();
-    const references = Object.fromEntries(
-      Array.from({ length: 11 }, (_, i) => [
-        "f" + i,
-        {
-          children: Array.from({ length: 1000 }, (_target, j) => ({
-            collection: "pages",
-            id: i + "-" + j + "x".repeat(30),
-          })),
-        },
-      ]),
-    );
-    get.mockResolvedValue({ item: { ...story, references }, _rev: "1" });
-    const entry = await session(collectionEntry);
-    const one = await entry.read<Data>("references", { field: "f2" });
-    expect(Object.keys(one)).toEqual(["f2"]);
-    expect(obj(one.f2).ids).toHaveLength(1000);
-    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toHaveLength(1001);
-    queue.authorizeObservation.mockClear();
-    const all = await entry.read<Data>("references");
-    expect(Object.keys(all)).toHaveLength(11);
-    const observations = queue.authorizeObservation.mock.calls.map(([obs]) => obs.subresources!);
-    expect(observations.length).toBeGreaterThan(1);
-    expect(observations.flat()).toHaveLength(11001);
-    for (const batch of observations) {
-      expect(batch.length).toBeLessThanOrEqual(10_000);
-      expect(batch.join("").length).toBeLessThanOrEqual(500_000);
-    }
-    queue.authorizeObservation
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error("last batch denied"));
-    await expect(entry.read("references")).rejects.toThrow("last batch denied");
-  });
+  it.each([7, 11])(
+    "rejects %i oversized reference fields without leaving a partial observation",
+    async (count) => {
+      const { session, queue, get } = setup();
+      const references = Object.fromEntries(
+        Array.from({ length: count }, (_, i) => [
+          "f" + i,
+          {
+            children: Array.from({ length: 1000 }, (_target, j) => ({
+              collection: "pages",
+              id: i + "-" + j + "x".repeat(30),
+            })),
+          },
+        ]),
+      );
+      get.mockResolvedValue({ item: { ...story, references }, _rev: "1" });
+      const entry = await session(collectionEntry);
+      const one = await entry.read<Data>("references", { field: "f2" });
+      expect(Object.keys(one)).toEqual(["f2"]);
+      expect(obj(one.f2).ids).toHaveLength(1000);
+      expect(queue.authorizeObservation.mock.calls[0][0].subresources).toHaveLength(1001);
+      queue.authorizeObservation.mockClear();
+      await expect(entry.read("references")).rejects.toThrow("references(field)");
+      expect(queue.authorizeObservation).not.toHaveBeenCalled();
+      const next = await entry.read<Data>("references", { field: "f4" });
+      expect(Object.keys(next)).toEqual(["f4"]);
+      expect(queue.authorizeObservation).toHaveBeenCalledTimes(1);
+    },
+  );
   it("returns stored bylines and ordered reference IDs without the expanded target data", async () => {
     const { session, get } = setup();
     const saved = {
