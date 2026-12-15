@@ -20,7 +20,7 @@
     "test:run": "vitest run"
   },
   "peerDependencies": {
-    "@cloudflare/kumo": "^2.19.0",
+    "@cloudflare/kumo": "^2.20.0",
     "react": "^19.3.1"
   },
   "dependencies": {
@@ -32,9 +32,9 @@
     "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
-    "@cloudflare/kumo": "^2.19.0",
+    "@cloudflare/kumo": "^2.20.0",
     "@gadgets/scripts": "workspace:*",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "jsdom": "^31.0.1",
     "motion": "^14.14.0",
