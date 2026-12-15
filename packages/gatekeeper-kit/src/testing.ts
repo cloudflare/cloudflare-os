@@ -518,6 +518,9 @@ type BranchGatekeeperFacet = Fetcher<Gatekeeper<any> &
  *
  * A test worker subclasses it to name the gatekeeper's class, and adds what its suites need
  * besides, such as minting a verifier or binding a hook, over {@link gatekeeper} and {@link queue}.
+ * A hook whose subscription mints its delivery stub with `ctx.restore()` also needs a stand-in for
+ * that on the facet: the test pool's Durable Object wrappers don't forward `[restore]`, so the call
+ * fails before `bindHook()` reaches the queue.
  */
 export abstract class GatekeeperTestHost<Props, Env = unknown> extends DurableObject<Env> {
   readonly #queues = new Map<string, RecordingQueue>();
@@ -533,7 +536,10 @@ export abstract class GatekeeperTestHost<Props, Env = unknown> extends DurableOb
     return this.ctx.facets.get(facetName, () => ({ class: this.gatekeeperClass(props) }));
   }
 
-  /** Makes a facet's approval queue: a subclass's, where its sessions ask more than a recording one answers. */
+  /**
+   * Makes a facet's approval queue: a subclass's, where its sessions ask more than a recording one
+   * answers; for a subscription that calls `ctx.restore()` first, see {@link GatekeeperTestHost}.
+   */
   protected newQueue(): RecordingQueue {
     return new RecordingQueue();
   }
