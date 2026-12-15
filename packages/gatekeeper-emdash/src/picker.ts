@@ -5,7 +5,7 @@ import type {
 import { RpcTarget } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
 import { type Grant, parseGrant, resources } from "./resources";
-import { entry, sectionPage, modelPath, taxonomyGroup, asset, collectionPath } from "./access";
+import { entry, sizedPage, modelPath, taxonomyGroup, asset, collectionPath } from "./access";
 import { lookup, record, transfer } from "./reads";
 import { type Source, ProviderError, plugins, str, rows, segment, obj, type Data } from "./wire";
 import type { PickerApi } from "./configurator/picker-types";
@@ -176,7 +176,7 @@ export class Picker extends RpcTarget implements PickerApi {
     if (card === "Section" || card === "Import" || card === "Export") {
       const section = card === "Section";
       const data = section
-        ? await sectionPage(this.#api, { search: query.trim() || undefined, cursor }, 50)
+        ? await sizedPage(this.#api, "sections", { search: query.trim() || undefined, cursor }, 50)
         : await this.#api.get(transfer + (card === "Import" ? "imports" : "exports"), {
             cursor,
             limit: 50,
@@ -262,7 +262,7 @@ export class Picker extends RpcTarget implements PickerApi {
     const titleField = this.#titles.get(slug) ?? "title";
     // The provider applies q before overlaying saved revisions. Match the
     // displayed values on this page and let the user request the next one.
-    const page = await api.get(collectionPath(slug), { limit: 8, cursor });
+    const page = await sizedPage(api, collectionPath(slug), { cursor }, 8);
     const items = rows(page.items).flatMap((item) => {
       const data = obj(item.data);
       const title = String(data[titleField] ?? data.title ?? item.slug ?? item.id);

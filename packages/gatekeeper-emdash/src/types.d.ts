@@ -65,7 +65,7 @@ export interface EmDashCollection {
   /** Lists distinct authors of entries in this collection. */
   listAuthors(): Promise<EmDashPerson[]>;
 
-  /** Creates a draft copy inside this collection. */
+  /** Copies the stored entry to a draft. Wait for EmDash to generate its title and slug before reading it. */
   duplicate(entryId: string): Promise<EmDashCollectionEntry>;
 
   /** Lists the locale variants of a member of this collection. Open a result with getEntry(). */

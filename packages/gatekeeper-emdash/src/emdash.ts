@@ -25,7 +25,7 @@ import { generateNonce } from "@gadgets/mcp-shared/connect-nonce";
 import { observerAccessVerifier } from "@gadgets/gatekeeper-kit/observers";
 import { baseUrl } from "./connect";
 import { resources, parseGrant, sessionTypes, type Grant, type Root } from "./resources";
-import { EmDashApi } from "./wire";
+import { digest, EmDashApi } from "./wire";
 import { Picker, pinGrant } from "./picker";
 import { openSession } from "./capabilities";
 import { Session, Actions, allowedKinds } from "./session";
@@ -101,11 +101,20 @@ export class GatekeeperUserImpl extends McpGatekeeperUserBase<Env> implements Ga
     return supported();
   }
   override async describe(): Promise<AccountDescription> {
-    const [account, grantedResourceTypeIds] = await Promise.all([
-      super.describe(),
-      this.#account().grants(),
+    // Workshop deduplicates accounts by uniqueName. Two independent grants
+    // can share a site and user. Only the account object survives a reconnect.
+    const account = this.#account();
+    const [server, grantedResourceTypeIds, hash] = await Promise.all([
+      account.getServer(),
+      account.grants(),
+      digest(["emdash-grant", this.ctx.props.accountObjectId]),
     ]);
-    return { ...account, grantedResourceTypeIds };
+    return {
+      displayName: server.serverName,
+      uniqueName: new URL(server.endpoint).host + " · " + hash.slice(0, 16),
+      avatar,
+      grantedResourceTypeIds,
+    };
   }
   override async ensureResources(resourceTypeIds: string[]) {
     const ids = requestedIds({ resourceTypeIds });

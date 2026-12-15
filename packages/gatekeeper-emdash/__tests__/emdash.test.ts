@@ -719,6 +719,46 @@ describe("queued changes", () => {
     ).toEqual([true, true, false]);
     pages.close();
   });
+  it("shrinks full entry pages without losing filters or skipping a cursor", async () => {
+    const { get, session, queue } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    get.mockImplementation(async (path, params) => {
+      expect(path).toBe("content/posts");
+      expect(params).toMatchObject({ status: "published", q: "story", locale: "en" });
+      if (params?.cursor === "second" && Number(params.limit) > 10)
+        throw new ResponseTooLargeError();
+      return {
+        items: [{ ...story, status: "published", id: params?.cursor ?? "first" }],
+        nextCursor: params?.cursor === "last" ? undefined : params?.cursor ? "last" : "second",
+      };
+    });
+    const pager = posts.pages("listEntries", {
+      options: { status: "published", query: "story", locale: "en" },
+    });
+    for (const id of ["first", "second", "last"])
+      expect(await pager.next()).toMatchObject([{ id }]);
+    expect(queue.authorizeObservation).toHaveBeenCalledTimes(3);
+    expect(await pager.next()).toBeNull();
+    expect(get.mock.calls.map(([, p]) => [p?.cursor, p?.limit])).toEqual([
+      [undefined, 40],
+      ["second", 40],
+      ["second", 20],
+      ["second", 10],
+      ["last", 40],
+    ]);
+    pager.close();
+  });
+  it("stops shrinking at one entry and propagates other errors without retrying", async () => {
+    const { get, session, queue } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    get.mockRejectedValue(new ResponseTooLargeError());
+    await expect(posts.read("listTrash")).rejects.toThrow(ResponseTooLargeError);
+    expect(get.mock.calls.map(([, p]) => p?.limit)).toEqual([40, 20, 10, 5, 2, 1]);
+    get.mockClear().mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
+    await expect(posts.read("listTrash")).rejects.toThrow(ProviderError);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
+  });
   it("retains filtered pages and their cursor if a supplemental scan is too large", async () => {
     const { get, session } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
@@ -808,16 +848,25 @@ describe("queued changes", () => {
     expect(send).toHaveBeenCalledWith("PUT", "admin/transfer/imports/im1/files/data/a", bytes);
     expect(store.get("allocation:totalBytes")).toBe(0);
   });
-  it("does not serve the source history or terms on an unfinished duplicate", async () => {
-    const { session, tool } = setup();
+  it("waits for EmDash to copy the stored row and generate the duplicate's title and slug", async () => {
+    const { session, tool, get, queue, actions, send } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
     const key = await posts.write("duplicate", { entryId: "en1" });
     const copy = posts.child("Entry", key);
-    expect(await copy.read("read")).toMatchObject({ id: key, title: "News", status: "draft" });
-    expect(await copy.read("compare")).toMatchObject({ published: null, draft: story.data });
-    for (const method of ["revisions", "terms", "lockStatus"])
+    for (const method of ["read", "compare", "revisions", "terms", "references", "lockStatus"])
       await expect(copy.read(method)).rejects.toThrow("duplicate");
     expect(tool).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
+    const saved = { ...story, id: "copy", slug: "stored-copy", data: { title: "Stored (Copy)" } };
+    send.mockResolvedValueOnce({ item: saved });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    get.mockResolvedValueOnce({ item: saved, _rev: "1" });
+    expect(await copy.read("read")).toMatchObject({
+      id: "copy",
+      title: "Stored (Copy)",
+      slug: "stored-copy",
+    });
   });
   it("waits for assigned item IDs after a whole-menu replacement", async () => {
     const { session, queue, get } = setup();

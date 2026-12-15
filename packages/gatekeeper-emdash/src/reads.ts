@@ -11,7 +11,7 @@ import {
   flattenTerms,
   termInventory,
   modelPath,
-  sectionPage,
+  sizedPage,
   taxonomyGroup,
   privateNeed,
   type Need,
@@ -443,7 +443,7 @@ export async function lookup(
         ? await all(path, params, "translations")
         : resume && !resume.main
           ? { items: [] }
-          : await api.get(path, params);
+          : await sizedPage(api, path, params, query.limit);
       const project = (x: Data) => {
         if (!draft && x.status !== "published") throw new Error("Draft access is required.");
         const publicSummary = publishedOnly && x.status === "published";
@@ -470,15 +470,19 @@ export async function lookup(
       if (!remaining.size) return page(main, project);
       // These are full content records, so a supplemental page can hit the
       // response limit independently of the filtered results. In that case
-      // end only the optional preview scan and keep the provider's cursor.
+      // keep the provider's cursor even if a single record is too large.
       let extra: Data;
       try {
-        extra = await api.get(path, {
-          ...params,
-          status: undefined,
-          cursor: resume?.scan,
-          limit: 8,
-        });
+        extra = await sizedPage(
+          api,
+          path,
+          {
+            ...params,
+            status: undefined,
+            cursor: resume?.scan,
+          },
+          8,
+        );
       } catch {
         return page(main, project);
       }
@@ -867,8 +871,9 @@ export async function lookup(
       add(path);
       return page(
         sections
-          ? await sectionPage(
+          ? await sizedPage(
               api,
+              path,
               { ...pick(options, "search source"), cursor: query.cursor },
               query.limit,
             )

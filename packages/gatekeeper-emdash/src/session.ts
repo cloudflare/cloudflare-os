@@ -233,33 +233,7 @@ export class Actions {
       const create = relevant.find((x) => x.key === r.id);
       if (!create)
         throw new Error("The creating action is no longer pending. Reopen the resource.");
-      if (create.method === "duplicate") {
-        // Only the copied content is known. The new entry has its own history and relationships.
-        if (r.kind !== "Entry" || !["read", "compare"].includes(method))
-          throw new Error("Wait for the duplicate to be created before reading related data.");
-        const source: Ref = {
-          kind: "Entry",
-          collection: r.collection,
-          id: str(create.args.entryId),
-        };
-        base = await lookup(this.api, this.grant, source, "read", args);
-        base.needs.push(["editorial", str(r.collection)]);
-        if (method === "read")
-          Object.assign(obj(base.value), {
-            id: r.id,
-            status: "draft",
-            revision: revisionFor(create),
-            publishedAt: undefined,
-            scheduledAt: undefined,
-          });
-        else
-          base.value = {
-            hasChanges: true,
-            published: null,
-            draft: obj(base.value).fields,
-            revision: revisionFor(create),
-          };
-      } else base = localRead(r, method, create);
+      base = localRead(r, method, create);
     } else {
       const transitions =
         method === "listEntries" && obj(args.options ?? {}).status

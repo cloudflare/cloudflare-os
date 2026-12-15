@@ -73,6 +73,10 @@ export function localRead(r: Ref, method: string, change: Change): Result {
     return { needs, value: { state: "pending", id: change.key, stage: null, progress: null } };
   if (method === "result") return { needs, value: { state: "pending" } };
   if (r.kind === "Entry") {
+    if (change.method === "duplicate")
+      throw new Error(
+        "Wait for EmDash to create the duplicate from the stored row and generate its title and slug.",
+      );
     // EmDash copies stored columns and credits, which can differ from both
     // the supplied fields and the draft returned by the source entry API.
     if (change.method === "createTranslation")

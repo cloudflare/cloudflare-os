@@ -139,6 +139,14 @@ it.skipIf(!instance)("holds a gadget's EmDash edit for review and saves only app
     (await listConnectedAccounts(api)).find(a => a.vendorId === "emdash") ?? null);
 
   expect(account.description.grantedResourceTypeIds).toEqual(["collection", "entry"]);
+  expect(account.description.uniqueName).toContain(new URL(site).host);
+  const confirmMedia = await authorize(await api.connectAccount("emdash", card("media-library")));
+  await confirmMedia();
+  const media = await waitFor("separate EmDash media account", async () =>
+    (await listConnectedAccounts(api)).find(a => a.vendorId === "emdash" && a.id !== account.id) ?? null);
+  expect(media.description.uniqueName).toBeTruthy();
+  expect(media.description.uniqueName).not.toBe(account.description.uniqueName);
+  expect(media.description.grantedResourceTypeIds).toEqual(card("media-library"));
   expect(await api.ensureAccountResources(account.id, ["entry"])).toBeNull();
   const expansion = await api.ensureAccountResources(account.id, card("users"));
   if (!expansion) throw new Error("Expected separate consent for Users");
@@ -152,6 +160,12 @@ it.skipIf(!instance)("holds a gadget's EmDash edit for review and saves only app
   await waitFor("confirmed Users grant", async () => (await grants())?.includes("users") || null);
   expect(await grants()).toEqual(["collection", "entry", "users"]);
   const ws = stack.use(await api.newWorkspace());
+  const after = await listConnectedAccounts(api);
+  expect(after.find(a => a.id === account.id)?.description.uniqueName).toBe(account.description.uniqueName);
+  expect(after.find(a => a.id === media.id)?.description).toEqual(media.description);
+  const mediaBinding = await ws.newGatekeeper(media.id, site + "/_emdash/admin/media");
+  if (!mediaBinding) throw new Error("Missing separate media grant");
+  stack.use(mediaBinding);
   const frame = await api.startResourceConfigurator(account.id, "collection");
   const picker = stack.use(frame.ui as typeof frame.ui & RpcStub<PickerApi>);
   const { items: [posts] } = await picker.browse({ parentId: "root", query: "Posts", cursor: null });
@@ -192,8 +206,8 @@ it.skipIf(!instance)("holds a gadget's EmDash edit for review and saves only app
   const openDesk = async () => stack.use(await gadget.connectToGadget(chat) as Desk);
   let desk = await openDesk();
   const pending = () => waitFor("one pending edit", async () => {
-    const { entries } = await ws.listActions({ filter: "pending" });
-    return entries.length === 1 ? entries[0]! : null;
+    const { entries: edits } = await ws.listActions({ filter: "pending" });
+    return edits.length === 1 ? edits[0]! : null;
   });
 
   // The preview includes the pending edit, while a direct EmDash read sees the original.

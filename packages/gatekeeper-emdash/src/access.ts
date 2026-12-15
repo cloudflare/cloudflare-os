@@ -129,11 +129,12 @@ async function menuAccess(api: Source, collection: string, target: string) {
   );
 }
 
-/** Lists contain full block trees. On overflow, retry the same cursor with fewer sections. */
-export async function sectionPage(api: Source, params: Data, limit: number) {
+/** Full content records and section trees can exceed the response cap together.
+ * On overflow, retry the same cursor with fewer rows, down to one. */
+export async function sizedPage(api: Source, path: string, params: Data, limit: number) {
   for (;;) {
     try {
-      return await api.get("sections", { ...params, limit });
+      return await api.get(path, { ...params, limit });
     } catch (error) {
       if (!(error instanceof ResponseTooLargeError) || limit <= 1) throw error;
       limit = Math.floor(limit / 2);
@@ -350,7 +351,7 @@ export async function canRead(api: Source, ids: string[], generation?: string) {
   const results: boolean[] = [];
   const inventories = new Map<string, ReturnType<typeof termInventory>>();
   const sections = pagedAccess(
-    (cursor) => sectionPage(api, { cursor }, 20),
+    (cursor) => sizedPage(api, "sections", { cursor }, 20),
     (row) => [str(row.id)],
   );
   const targets = new Map<string, Awaited<ReturnType<typeof menuAccess>>>();
