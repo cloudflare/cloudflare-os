@@ -1291,8 +1291,13 @@ describe("domain behavior and observer coverage", () => {
       label: "News",
       locale: "en",
     };
+    const siblings = [
+      { id: "first", parentId: "new", label: "Z", locale: "en" },
+      { id: "second", parentId: "new", label: "A", locale: "en" },
+    ];
     const terms = [
       en,
+      ...siblings,
       { id: "new-en", translationGroup: "new", label: "World", locale: "en" },
       { id: "new-fr", translationGroup: "new", label: "Monde", locale: "fr" },
     ];
@@ -1311,21 +1316,47 @@ describe("domain behavior and observer coverage", () => {
     });
     const options = { locale: "en", parentId: "new-en" };
     expect(await editing.read("listTerms", { options })).toMatchObject([
+      ...siblings,
       { id: en.id, parentId: "new" },
     ]);
-    expect(await other.read("listTerms", { options })).toEqual([]);
+    expect(await other.read("listTerms", { options })).toEqual(siblings);
     expect(
       await editing.read("listTerms", {
         options: { locale: "fr", parentId: "new", search: "Actu" },
       }),
     ).toMatchObject([{ id, parentId: "new" }]);
-    expect(await editing.read("termTranslations", { id: en.id })).toMatchObject([
+    const saved = await editing.read("termTranslations", { id: en.id });
+    expect(saved).toMatchObject([
       { id: en.id, parentId: "new" },
       { id, parentId: "new" },
     ]);
+    expect(await editing.read("termTranslations", { id })).toEqual(saved);
+    expect(tool).toHaveBeenLastCalledWith("taxonomy_term_translations", { id: en.id });
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toContain(
+      requirements(origin, [["term", "topics", en.id]])[0],
+    );
     expect(JSON.stringify(queue.authorizeObservation.mock.calls)).not.toContain(id);
     await actions.reject(queue.submitAction.mock.calls[0][0]);
-    expect(await editing.read("listTerms", { options })).toEqual([]);
+    expect(await editing.read("listTerms", { options })).toEqual(siblings);
+    await expect(editing.read("termTranslations", { id })).rejects.toThrow("Wait for EmDash");
+  });
+  it("keeps a provisional translation group local until a saved variant exists", async () => {
+    const { session, get, tool, queue } = setup();
+    get.mockResolvedValue({ terms: [] });
+    const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
+    const sourceId = await taxonomy.write("createTerm", {
+      input: { locale: "en", label: "News", slug: "news" },
+    });
+    const translatedId = await taxonomy.write("createTerm", {
+      input: { locale: "fr", label: "Actu", slug: "actu", translationOf: sourceId },
+    });
+    for (const id of [sourceId, translatedId])
+      expect(await taxonomy.read("termTranslations", { id })).toMatchObject([
+        { id: sourceId },
+        { id: translatedId },
+      ]);
+    expect(tool).not.toHaveBeenCalled();
+    expect(JSON.stringify(queue.authorizeObservation.mock.calls)).not.toContain("pending:");
   });
   it("keeps provider locale aliases and pending term parents through previews", async () => {
     const { session, get, tool } = setup();

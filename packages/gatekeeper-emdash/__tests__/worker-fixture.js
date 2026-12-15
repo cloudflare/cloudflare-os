@@ -12,6 +12,17 @@ export class Callback extends WorkerEntrypoint {
     return { ticket: "example", targetOrigin: "https://app.example.org" };
   }
 }
+class CountingVerifier extends RpcTarget {
+  calls = 0;
+  constructor(verifier) {
+    super();
+    this.verifier = verifier;
+  }
+  async check(ids) {
+    this.calls++;
+    return this.verifier.check(ids);
+  }
+}
 class Queue extends RpcTarget {
   observations = [];
   actions = [];
@@ -348,14 +359,18 @@ export class Test extends DurableObject {
     );
     if (deniedAccess.allowedObserverIds.length) throw new Error("unexpected observer access");
     const viewer = await connect("ec_pat_viewer");
+    const readerChecks = new CountingVerifier(observer);
+    const viewerChecks = new CountingVerifier(await viewer.user.getVerifier());
     const result = await facet.verifyObserverAccess(
       [
-        { id: "reader", verifier: observer },
-        { id: "viewer", verifier: await viewer.user.getVerifier() },
+        { id: "reader", verifier: readerChecks },
+        { id: "viewer", verifier: viewerChecks },
       ],
       // Exercise more than one account batch over a single verifier call.
       Array.from({ length: 33 }, () => q.observations[0].subresources).flat(),
     );
+    if (readerChecks.calls !== 1 || viewerChecks.calls !== 1)
+      throw new Error("Expected one verifier call per observer across all account batches.");
     if (result.allowedObserverIds.includes("viewer")) throw Error("observer without draft access");
     if (!result.allowedObserverIds.includes("reader")) throw new Error("verification failed");
     if (mode === "MCP") await this.checkResources(user, specs);

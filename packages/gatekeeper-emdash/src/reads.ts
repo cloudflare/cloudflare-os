@@ -18,7 +18,7 @@ import {
 } from "./access";
 import type { Grant, Ref } from "./resources";
 import type { Change } from "./writes";
-import { previewTermUpdates } from "./simulation";
+import { previewTermUpdates, temporary } from "./simulation";
 import {
   filePath,
   obj,
@@ -704,14 +704,20 @@ export async function lookup(
           project(edit(obj((await api.get(path + "/" + seg(a.slug), { locale })).term))),
         );
       if (method === "termTranslations") {
-        project(inventory?.get(str(a.id)) ?? (await memberTerm(api, str(r.id), a.id)));
-        const group = preview?.groups.get(str(a.id));
-        const translations = rows(
-          (await api.tool("taxonomy_term_translations", { id: a.id })).translations,
-        );
+        const requested = str(a.id);
+        const group = preview?.groups.get(requested);
+        const member = temporary(requested) ? preview?.anchors.get(requested) : requested;
+        const translations: Data[] = [];
+        if (member) {
+          project(inventory?.get(member) ?? (await memberTerm(api, str(r.id), member)));
+          const data = await api.tool("taxonomy_term_translations", { id: member });
+          translations.push(...rows(data.translations));
+        }
         const pendingTranslations = created.filter(
           (row) => group && group === preview?.groups.get(str(row.id)),
         );
+        if (!member && !pendingTranslations.length)
+          throw new Error("Wait for EmDash to create the term before opening its translations.");
         return result([...translations, ...pendingTranslations].map((term) => project(edit(term))));
       }
       // EmDash resolves locale aliases and older stored locale codes.
@@ -727,17 +733,19 @@ export async function lookup(
         : options.parentId
           ? (preview?.groups.get(str(options.parentId)) ?? options.parentId)
           : undefined;
-      return result(
-        [...terms, ...created.filter((t) => !options.locale || options.locale === t.locale)]
-          .map(edit)
-          .filter(
-            (t) =>
-              (!parentId || t.parentId === parentId) &&
-              (!options.search ||
-                str(t.label).toLowerCase().includes(str(options.search).toLowerCase())),
-          )
-          .map(project),
-      );
+      const visible = [
+        ...terms,
+        ...created.filter((t) => !options.locale || options.locale === t.locale),
+      ]
+        .map(edit)
+        .filter(
+          (t) =>
+            (!parentId || t.parentId === parentId) &&
+            (!options.search ||
+              str(t.label).toLowerCase().includes(str(options.search).toLowerCase())),
+        );
+      if (preview) visible.sort((left, right) => preview.position(left) - preview.position(right));
+      return result(visible.map(project));
     }
     case "Layout.listMenus":
     case "Layout.menuTranslations": {

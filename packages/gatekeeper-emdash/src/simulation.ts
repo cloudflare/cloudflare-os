@@ -191,7 +191,9 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
   const local = new Map<string, Data>();
   const groups = new Map([...terms].map(([id, term]) => [id, taxonomyGroup(term)]));
   const created: Data[] = [];
-  for (const change of changes) {
+  const anchors = new Map<string, string>();
+  const positions = new Map<string, number>();
+  for (const [index, change] of changes.entries()) {
     const creating = change.method === "createTerm";
     const id = creating ? change.key : str(change.args.id);
     const patch = obj(creating ? change.args.input : change.args.patch);
@@ -200,6 +202,9 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
       const group = source ? groups.get(source) : id;
       if (!group) continue;
       groups.set(id, group);
+      const anchor = source && (anchors.get(source) ?? (terms.has(source) ? source : undefined));
+      if (anchor) anchors.set(id, anchor);
+      if (!source) positions.set(group, index + 1);
       // A new translation inherits its group's parent unless explicitly moved.
       if (source && !moves.has(group)) {
         const parent = terms.get(source)?.parentId;
@@ -215,11 +220,20 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
     if (!group || patch.parentId === undefined) continue;
     const parent = patch.parentId === null ? null : groups.get(str(patch.parentId));
     // An unavailable parent defers only this move, never unrelated reads.
-    if (parent !== undefined) moves.set(group, parent);
+    if (parent === undefined) continue;
+    const previous = moves.has(group) ? moves.get(group) : (terms.get(id)?.parentId ?? null);
+    // EmDash appends the entire translation group on an actual move. An
+    // explicit assignment to the current parent leaves that position intact.
+    if (parent !== previous) positions.set(group, index + 1);
+    moves.set(group, parent);
   }
   return {
     groups,
     created,
+    anchors,
+    position(term: Data) {
+      return positions.get(groups.get(str(term.id)) ?? taxonomyGroup(term)) ?? 0;
+    },
     edit(term: Data): Data {
       const id = str(term.id);
       const parentId = moves.get(groups.get(id) ?? taxonomyGroup(term));
