@@ -362,6 +362,10 @@ export const useLibraryThumbnails = ({
                 sharedPollCountsRef.current.set(key, polls)
                 const delay = Math.min(MAX_RETRY_MS, Math.max(MIN_RETRY_MS, status.retryAfterMs ?? 4_000))
                 scheduleResolve(delay)
+              } else if (output.owner) {
+                // After fast polls expire (e.g. long open editor), keep slow 30s revalidation so
+                // the shared card recovers as soon as the editor closes and a fresh capture lands.
+                scheduleResolve(SHARED_REVALIDATE_MS)
               }
             } else if (output.owner && visibleKeysRef.current.has(key)) {
               // Periodically revalidate visible shared previews (both active and transiently empty
@@ -372,6 +376,7 @@ export const useLibraryThumbnails = ({
           }
           if (sharedChanged) bump()
         } catch {
+          if (scope !== sessionScopeRef.current) return
           let clearedShared = false
           for (const key of sliceKeys) {
             if ((visibilityEpochRef.current.get(key) ?? 0) !== targetEpochs.get(key)) continue
