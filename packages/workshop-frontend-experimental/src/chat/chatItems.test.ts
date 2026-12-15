@@ -205,7 +205,8 @@ describe('toChatFeed', () => {
       const catalog: MessageDraft = { type: 'catalogChange', resources: [], author: AGENT }
       // What the agent is told of an action someone denied, which the action's own card says.
       const denied: MessageDraft = { type: 'actionDenied', actionId: 1, title: 'Edit "Sheet1"', author: AGENT }
-      expect(rows(feed(nudge, catalog, denied, agent(), agent({ reasoning: 'only thinking' })))).toEqual([])
+      const note: MessageDraft = { type: 'earlierMessagesNote', author: AGENT }
+      expect(rows(feed(nudge, catalog, denied, note, agent(), agent({ reasoning: 'only thinking' })))).toEqual([])
     })
 
     it('gives a kind it does not know a quiet row instead of failing', () => {

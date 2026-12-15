@@ -5,7 +5,7 @@ import { timelineReadRanges } from "./timelineReadRanges";
 const message = (sequence: number, body: AiChatMessageBody = {type: "message", message: "Visible"}): AiChatMessage =>
   ({chatId: 1, sequence, timestamp: new Date(), author: {type: "agent", id: "test", name: "Test"}, ...body});
 
-it("places catalog gaps before the next visible row without changing its mark-unread position", () => {
+it("places agent-only gaps before the next visible row without changing its mark-unread position", () => {
   expect(
     timelineReadRanges(
       [9, 11],
@@ -13,7 +13,7 @@ it("places catalog gaps before the next visible row without changing its mark-un
         message(9),
         message(10, {type: "catalogChange", resources: []}),
         message(11),
-        message(12, {type: "catalogChange", resources: []}),
+        message(12, {type: "earlierMessagesNote"}),
       ],
     ),
   ).toEqual([

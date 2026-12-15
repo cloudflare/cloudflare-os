@@ -780,6 +780,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
       // For the model alone; the full Workshop shows nothing for them either. That an action was
       // denied is told to the agent (`actionDenied`), and its own card says so to the reader.
       case 'catalogChange':
+      case 'earlierMessagesNote':
       case 'agentNudge':
       case 'actionDenied':
         break
