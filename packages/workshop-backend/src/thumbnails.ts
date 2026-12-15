@@ -482,13 +482,12 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
         this.#wakeAlarm = onWake;
         waiters.push(woken);
 
-        let timer: ReturnType<typeof setTimeout> | undefined;
+        // Always arm a bounded timer so a stalled workspace RPC or R2 publication cannot hang the
+        // alarm past ALARM_BUDGET_MS or prevent reclaiming an expired 60s claim lease.
         const capDelay = Math.max(0, Math.min(deadlineAt - now, nextDelayMs ?? (deadlineAt - now)));
-        if (nextDelayMs !== null || !hasActiveWork) {
-          const { promise: timed, resolve: onTimer } = Promise.withResolvers<void>();
-          timer = setTimeout(onTimer, capDelay);
-          waiters.push(timed);
-        }
+        const { promise: timed, resolve: onTimer } = Promise.withResolvers<void>();
+        const timer = setTimeout(onTimer, capDelay);
+        waiters.push(timed);
         try {
           await Promise.race(waiters);
         } finally {
@@ -513,6 +512,12 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
     if (boundedDue > 0 && activeOrAcquiring < desired && lanes.length < maxLanes) {
       const acquireAt = Math.max(now, state.next_acquire_allowed_at, state.quota_blocked_until);
       if (acquireAt - now <= 5_000) targets.push(acquireAt);
+    }
+    const earliestClaimed = this.#sql.exec<{ claimed_at: number }>(
+      `SELECT claimed_at FROM pending_captures WHERE claim_id IS NOT NULL ORDER BY claimed_at ASC LIMIT 1`,
+    ).toArray()[0];
+    if (earliestClaimed) {
+      targets.push(earliestClaimed.claimed_at + CLAIM_LEASE_MS);
     }
     if (targets.length === 0) return null;
     return Math.max(0, Math.min(...targets) - now);
@@ -973,6 +978,9 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
     let totalInFlight = this.#totalInFlight();
     const desiredLanes = this.#computeDesiredLanes(remainingDue, totalInFlight, maxLanes);
 
+    // Pack and scale down by USABLE lane rank (ignoring retiring lanes) so a retiring Lane 0 never
+    // causes a healthy Lane 1 to be closed while work is still waiting.
+    let usableRank = 0;
     for (const lane of sorted) {
       if (lane.closing) continue;
       if (lane.retiring) {
@@ -980,7 +988,8 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
         continue;
       }
 
-      const excessUpperLane = lane.laneId >= desiredLanes && now - lane.startedAt >= SCALE_DOWN_HYSTERESIS_MS;
+      const rank = usableRank++;
+      const excessUpperLane = rank >= desiredLanes && now - lane.startedAt >= SCALE_DOWN_HYSTERESIS_MS;
       if (remainingDue > 0 && !excessUpperLane) {
         while (lane.inFlight < SLOTS_PER_LANE && remainingDue > 0) {
           const job = this.#sql.exec<PendingCaptureRow>(
@@ -1030,7 +1039,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
 
       if (lane.inFlight === 0) {
         const shouldRetireUpper = lane.laneId >= 1 && (
-          remainingDue === 0 || (lane.laneId >= desiredLanes && now - lane.startedAt >= SCALE_DOWN_HYSTERESIS_MS)
+          remainingDue === 0 || (rank >= desiredLanes && now - lane.startedAt >= SCALE_DOWN_HYSTERESIS_MS)
         );
         const lastBusyAt = laneRowsByLease.get(lane.leaseId)?.last_busy_at ?? lane.startedAt;
         const lane0IdleExpired = lane.laneId === 0 && remainingDue === 0 &&

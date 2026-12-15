@@ -148,7 +148,12 @@ export const useLibraryThumbnails = ({
     sessionScopeRef.current += 1
     if (accountChanged || apiChanged || reconnecting) {
       clearOutputThumbnailCache()
+    }
+    // Always drop shared authorization metadata when leaving Cards mode too so returning never
+    // flashes pre-redaction pixels before a fresh live authorization response arrives.
+    if (sharedMetaRef.current.size > 0) {
       sharedMetaRef.current.clear()
+      bump()
     }
     resolvedSignatureRef.current.clear()
     sharedPollCountsRef.current.clear()
@@ -450,12 +455,17 @@ export const useLibraryThumbnails = ({
     visibilityEpochRef.current.set(key, (visibilityEpochRef.current.get(key) ?? 0) + 1)
     resolvedSignatureRef.current.delete(key)
     sharedPollCountsRef.current.delete(key)
+    // Require fresh live authorization when a shared card re-enters the viewport (cached WebP
+    // bytes stay in LRU for instant reuse once the fresh resolve confirms the same digest).
+    if (sharedMetaRef.current.delete(key)) {
+      bump()
+    }
     const timer = pendingTimersRef.current.get(key)
     if (timer) {
       clearTimeout(timer)
       pendingTimersRef.current.delete(key)
     }
-  }, [])
+  }, [bump])
 
   const observerForRoot = useCallback((root: Element | null): IntersectionObserver => {
     const existing = observersByRootRef.current.get(root)

@@ -2827,8 +2827,15 @@ class OverseerImpl implements AgentHooks {
         this.markListingDirty("outputs");
         if (record.type === "gadget" && !record.pending &&
             (old.pending || old.type !== "gadget" || old.commitId !== record.commitId)) {
-          this.markThumbnailDirty(record.id, {codeChanged: true});
-          this.#scheduleEagerThumbnailEnqueue(record.id);
+          let clientEntry = record.commitId
+            ? this.gitCache.localPathEntryAtCommit(record.commitId, "client.js")
+            : undefined;
+          if (!clientEntry || (clientEntry.kind !== "file" && clientEntry.kind !== "executable")) {
+            this.#withdrawGadgetThumbnail(record.id);
+          } else {
+            this.markThumbnailDirty(record.id, {codeChanged: true});
+            this.#scheduleEagerThumbnailEnqueue(record.id);
+          }
         }
       },
       remove: () => this.markListingDirty("outputs"),
@@ -9688,11 +9695,14 @@ class OverseerImpl implements AgentHooks {
   }
 
   /**
-   * Durably invalidates before granting a potentially mutating session/agent/hook hold, tracks
-   * active holds in memory so eager capture waits for quiescence, and bumps again on release.
+   * Tracks active mutable holds in memory and durably bumps generation only when an existing
+   * thumbnail record exists to fence, so opening an uncaptured gadget never issues storage writes
+   * that could fail at the Durable Object storage limit.
    */
   enterMutableThumbnailHold(gadgetId: WorkpieceId): () => void {
-    this.markThumbnailDirty(gadgetId, { codeChanged: false });
+    if (this.storage.gadgetThumbnails.get(gadgetId)) {
+      this.markThumbnailDirty(gadgetId, { codeChanged: false });
+    }
     this.#activeMutableThumbnailHolds.set(
         gadgetId, (this.#activeMutableThumbnailHolds.get(gadgetId) ?? 0) + 1);
     let released = false;
@@ -9702,13 +9712,33 @@ class OverseerImpl implements AgentHooks {
       let next = (this.#activeMutableThumbnailHolds.get(gadgetId) ?? 1) - 1;
       if (next <= 0) {
         this.#activeMutableThumbnailHolds.delete(gadgetId);
-        // Bump generation on close so edits persisted right before close are captured cleanly.
-        this.markThumbnailDirty(gadgetId, { codeChanged: false });
+        // Bump generation on close only when fencing an existing preview or when eager capture is active.
+        if (this.storage.gadgetThumbnails.get(gadgetId)) {
+          this.markThumbnailDirty(gadgetId, { codeChanged: false });
+        }
         this.#scheduleEagerThumbnailEnqueue(gadgetId);
       } else {
         this.#activeMutableThumbnailHolds.set(gadgetId, next);
       }
     };
+  }
+
+  /**
+   * Withdraws a published thumbnail and journals its R2 keys for deletion when a kept commit
+   * removes `client.js` from a gadget.
+   */
+  #withdrawGadgetThumbnail(gadgetId: WorkpieceId): void {
+    let existing = this.storage.gadgetThumbnails.get(gadgetId);
+    if (!existing) return;
+    let workspaceId = this.ctx.id.toString();
+    let now = Date.now();
+    if (existing.captureId) {
+      this.#journalThumbnailDeletesLocked(workspaceId, gadgetId, existing.captureId, existing.hasDark, now);
+    }
+    this.storage.gadgetThumbnails.delete(gadgetId);
+    this.#cancelPoolThumbnailsBestEffort(workspaceId, gadgetId);
+    this.markListingDirty("outputs");
+    this.#updateAlarm();
   }
 
   #hasThumbnailBrowser(): boolean {
