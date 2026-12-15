@@ -137,9 +137,7 @@ export function allowedKinds(grant: Grant) {
   for (const k of seen) {
     for (const child of children[k] ?? []) seen.add(child);
     for (const m of eligible[k]?.split(" ") ?? []) {
-      if (grant.ref.kind === "Entry" && ["setTerms", "acquireLock", "releaseLock"].includes(m))
-        continue;
-      if (grant.ref.kind === "Entry" && k === "Discussion") continue;
+      if (grant.ref.kind === "Entry" && (k === "Entry" || k === "Discussion")) continue;
       actions.push(kindFor(k, m));
     }
   }
@@ -260,6 +258,9 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (x.method === "deleteCollection")
     summary =
       "Permanently delete this collection, all its relations and the reference fields bound to them, including fields in other collections.";
+  if (x.ref.kind === "Taxonomy" && x.method === "deleteTerm")
+    summary =
+      "Delete this term. If this is the last locale variant, EmDash removes every assignment to the term across the site, including on published entries.";
   if (x.ref.kind === "Bylines" && x.method === "delete")
     summary =
       "Delete this byline. If this is the last locale variant, EmDash removes all credits to it and clears primary bylines across the site, including published entries.";

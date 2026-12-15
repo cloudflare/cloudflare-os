@@ -105,14 +105,12 @@ function requireWriteAccess(ref: Ref, method: string, args: Data) {
     throw new ActionApplyError(
       "This collection ID binding is read-only. Bind the collection by slug to edit it.",
     );
-  // These entry routes resolve IDs or slugs without a revision precondition.
-  if (
-    ref.kind === "Entry" &&
-    ref.single &&
-    ["trash", "unschedule", "acquireLock", "releaseLock"].includes(method)
-  )
+  // REST and MCP both resolve the ID or slug again. A revision contains
+  // a version and timestamp, not the entry ID. Only the visitor form and
+  // a restore by verified revision ID avoid that lookup.
+  if (ref.kind === "Entry" && ref.single && !["postComment", "restoreRevision"].includes(method))
     throw new ActionApplyError(
-      "Open this entry through its collection for trash, unscheduling and lock changes.",
+      "Open this entry through its collection to edit, publish, schedule, discard, trash or change locks and terms.",
     );
   if (ref.single && ref.kind === "Discussion" && (method === "start" || method === "updateAnchors"))
     throw new ActionApplyError(
@@ -852,12 +850,6 @@ async function transferStep(api: Source, name: string, args: Data, rest: () => P
 }
 
 async function checkWithoutSchema(api: Source, r: Ref, item: Data, changes: Data) {
-  // Creating a translation leaves the original revision unchanged. A
-  // membership check cannot contain an unknown field in a single-entry grant.
-  if (r.single && changes.fields)
-    throw new ActionApplyError(
-      "Editing fields without schema access requires a Collection binding.",
-    );
   if (
     item.status !== "draft" ||
     item.scheduledAt ||
@@ -1020,8 +1012,6 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
             "The reference selection changed. Read references() again before saving.",
           );
       }
-      if (r.single)
-        throw new ActionApplyError("A shared field requires access through the collection.");
     }
     const revisions = Array.isArray(model.supports) && model.supports.includes("revisions");
     const touched = { ...obj(changes.fields ?? {}), ...obj(changes.references ?? {}) };

@@ -86,10 +86,38 @@ export interface EmDashCollection {
   getTrashedEntry(id: string): Promise<EmDashTrashedEntry>;
 }
 
-/** An entry opened through a collection, with access to shared term assignments. */
+/** An entry opened through a collection for editing and publication. */
 export interface EmDashCollectionEntry extends EmDashEntry {
   /** Opens the discussion with permission to start threads on this collection's entries. */
   discussion(): Promise<EmDashCollectionDiscussion>;
+
+  /**
+   * Saves the supplied field values or slug. Omitted values keep their current contents.
+   * Pass the revision from read(). On a conflict, read again and reconcile the changes.
+   * By default the edit must stay in draft. Set allowLiveChanges to edit a published entry
+   * in a collection without revisions, or to edit content already scheduled for publication.
+   * Without schema access only unscheduled drafts are editable. Field edits then require
+   * approval and a draft that has no other translations, including in trash.
+   * On a revisioned collection, save bylines and SEO separately from changes to fields,
+   * references or the slug when editing a byline or reference list.
+   */
+  update(revision: string, changes: EmDashEntryChanges): Promise<void>;
+
+  /**
+   * Makes the working copy live. Pass its revision from read() or compare(). Publishing can
+   * also update shared fields on other translations.
+   * After an update, wait for approval and review the saved entry before publishing.
+   */
+  publish(revision: string, options?: { publishedAt?: string }): Promise<void>;
+
+  /** Takes the entry offline, retains it as a draft, and cancels its schedule. Pass its revision from read(). */
+  unpublish(revision: string): Promise<void>;
+
+  /** Schedules this revision for an ISO 8601 time with a timezone offset. */
+  schedule(revision: string, at: string): Promise<void>;
+
+  /** Drops unpublished edits. Use compare() for the preview and wait for approval before reading fields or references again. */
+  discardDraft(revision: string): Promise<void>;
 
   /** Moves this entry to trash and returns its recovery capability. */
   trash(): Promise<EmDashTrashedEntry>;
@@ -114,7 +142,7 @@ export interface EmDashCollectionEntry extends EmDashEntry {
   setTerms(taxonomy: string, termIds: string[], expectedTermIds: string[]): Promise<void>;
 }
 
-/** Editorial access to one entry in one locale. */
+/** Inspect one entry and its discussion. Open it through a collection to edit or publish. */
 export interface EmDashEntry {
   /** Describes this entry's collection fields. Requires schema read access. */
   getSchema(): Promise<EmDashCollectionSchema>;
@@ -131,7 +159,7 @@ export interface EmDashEntry {
   /**
    * Compares the saved live and draft revisions. Either snapshot is null when absent.
    * Field values use their native format. Requires draft access. Use read() for collections
-   * without revision history, and pass the revision from this comparison to publish().
+   * without revision history. Through a collection you can pass this revision to publish().
    */
   compare(): Promise<{
     hasChanges: boolean;
@@ -139,36 +167,6 @@ export interface EmDashEntry {
     draft: EmDashFields | null;
     revision: string;
   }>;
-
-  /**
-   * Saves the supplied field values or slug. Omitted values keep their current contents.
-   * Pass the revision from read(). On a conflict, read again and reconcile the changes.
-   * By default the edit must stay in draft. Set allowLiveChanges to edit a published entry
-   * in a collection without revisions, or to edit content already scheduled for publication.
-   * An edit that would change another translation requires access through the collection.
-   * Without schema access, only unscheduled drafts are editable. A direct binding can change
-   * the slug, bylines and SEO. Open through a collection to edit fields on a draft that has
-   * no other translations, including in trash. Such edits require approval.
-   * On a revisioned collection, save bylines and SEO separately from changes to fields,
-   * references or the slug when editing a byline or reference list.
-   */
-  update(revision: string, changes: EmDashEntryChanges): Promise<void>;
-
-  /**
-   * Makes the working copy live. Pass its revision from read() or compare(). Publishing shared field
-   * changes across translations requires access through the collection.
-   * After an update, wait for approval and review the saved entry before publishing.
-   */
-  publish(revision: string, options?: { publishedAt?: string }): Promise<void>;
-
-  /** Takes the entry offline, retains it as a draft, and cancels its schedule. Pass its revision from read(). */
-  unpublish(revision: string): Promise<void>;
-
-  /** Schedules this revision for an ISO 8601 time with a timezone offset. */
-  schedule(revision: string, at: string): Promise<void>;
-
-  /** Drops unpublished edits. Use compare() for the preview and wait for approval before reading fields or references again. */
-  discardDraft(revision: string): Promise<void>;
 
   /** Lists up to 50 recent revisions, newest first. */
   revisions(limit?: number): Promise<EmDashRevision[]>;

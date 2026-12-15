@@ -9,7 +9,11 @@ const definitions = {
     "Collection by slug",
     "Edit entries at this slug, including in any collection that replaces the current one.",
   ],
-  Entry: ["content/:collection/:id", "Entry", "Edit one article or page in one language."],
+  Entry: [
+    "content/:collection/:id",
+    "Entry",
+    "Review one article or page by ID. Open it through a collection to edit or publish.",
+  ],
   MediaLibrary: ["media", "Media library", "Organize assets and folders."],
   MediaFolder: [
     "media/folders/:id",

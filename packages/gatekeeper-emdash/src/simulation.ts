@@ -198,6 +198,9 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
   for (const group of groups.values()) {
     if (!positions.has(group)) positions.set(group, positions.size - terms.size);
   }
+  const parents = new Map<string, string | null>();
+  for (const term of terms.values())
+    parents.set(taxonomyGroup(term), term.parentId ? str(term.parentId) : null);
   const deleted = new Set<string>();
   let renamed = false;
   for (const [index, change] of changes.entries()) {
@@ -210,7 +213,17 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
       const ids = change.args.termIds;
       if (!Array.isArray(ids)) continue;
       const listed = ids.map((id) => groups.get(str(id)) ?? str(id));
-      if (listed.some((group) => !positions.has(group)) || new Set(listed).size !== listed.length)
+      const parentId = change.args.parentId;
+      const parent = parentId ? (groups.get(str(parentId)) ?? str(parentId)) : null;
+      // EmDash rejects the whole reorder when even one member moved.
+      if (
+        listed.some(
+          (group) =>
+            !positions.has(group) ||
+            (moves.has(group) ? moves.get(group) : parents.get(group)) !== parent,
+        ) ||
+        new Set(listed).size !== listed.length
+      )
         continue;
       const slots = listed.map((group) => positions.get(group)!).toSorted((a, b) => a - b);
       listed.forEach((group, i) => positions.set(group, slots[i]));
@@ -226,7 +239,10 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
       groups.set(id, group);
       const anchor = source && (anchors.get(source) ?? (terms.has(source) ? source : undefined));
       if (anchor) anchors.set(id, anchor);
-      if (!source) positions.set(group, index + 1);
+      if (!source) {
+        positions.set(group, index + 1);
+        parents.set(group, null);
+      }
       // A new translation inherits its group's parent unless explicitly moved.
       if (source && !moves.has(group)) {
         const parent = terms.get(source)?.parentId;

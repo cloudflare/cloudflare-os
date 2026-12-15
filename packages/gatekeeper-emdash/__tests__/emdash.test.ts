@@ -33,6 +33,7 @@ import type {
 const origin = "https://news.example.com";
 const base = origin + "/_emdash/admin";
 const article: Ref = { kind: "Entry", collection: "posts", id: "en1", locale: "en", single: true };
+const collectionEntry: Ref = { ...article, single: false };
 const model = {
   id: "c1",
   slug: "posts",
@@ -287,7 +288,7 @@ describe("observations", () => {
 describe("queued changes", () => {
   it("simulates edits before applying, supplies the version, then prevents duplicate execution", async () => {
     const { session, actions, send, queue } = setup();
-    const s = await session(article);
+    const s = await session(collectionEntry);
     await s.write("update", { revision: "1", changes: { fields: { title: "A new story" } } });
     expect(send).not.toHaveBeenCalled();
     expect(await s.read("read")).toMatchObject({
@@ -310,7 +311,7 @@ describe("queued changes", () => {
     const { session, actions, queue, send } = setup();
     queue.submitAction.mockRejectedValueOnce(new Error("lost reply"));
     queue.holdsAction.mockResolvedValueOnce(true);
-    const editor = await session(article);
+    const editor = await session(collectionEntry);
     await editor.write("update", { revision: "1", changes: { fields: { title: "Recovered" } } });
     const [id] = queue.submitAction.mock.calls[0];
     expect(queue.holdsAction).toHaveBeenCalledWith(id);
@@ -537,7 +538,7 @@ describe("queued changes", () => {
   });
   it("never adopts the revision returned by an update for publishing or scheduling", async () => {
     const { session, queue, send, actions, store } = setup();
-    const entry = await session(article);
+    const entry = await session(collectionEntry);
     const key = await entry.write("update", {
       revision: "1",
       changes: { fields: { title: "Our edit" } },
@@ -812,7 +813,9 @@ describe("queued changes", () => {
   });
   it("rejects a stale edit at decision time", async () => {
     const { session, actions, queue, get, send } = setup();
-    await (await session(article)).write("update", { revision: "1", changes: { slug: "new" } });
+    await (
+      await session(collectionEntry)
+    ).write("update", { revision: "1", changes: { slug: "new" } });
     get.mockResolvedValueOnce({ item: story, _rev: "2" });
     await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow("changed");
     expect(send).not.toHaveBeenCalled();
@@ -832,14 +835,29 @@ describe("queued changes", () => {
   it("checks every revision against the bound entry and collection", async () => {
     const { session, tool, queue } = setup();
     const entry = await session(article);
-    const good = { id: "r1", entryId: story.id, collection: story.type, data: story.data };
+    const fields = { ...story.data, body: [{ _type: "block", _key: "one" }] };
+    const good = {
+      id: "r1",
+      entryId: story.id,
+      collection: story.type,
+      data: {
+        ...fields,
+        _references: { linked: ["hidden"] },
+        _referencesBaseline: { linked: [] },
+        _slug: "old",
+      },
+    };
     for (const mismatch of [{ entryId: "other" }, { collection: "pages" }]) {
       tool.mockResolvedValueOnce({ items: [good, { ...good, ...mismatch }] });
       await expect(entry.read("revisions")).rejects.toThrow("different entry");
     }
     expect(queue.authorizeObservation).not.toHaveBeenCalled();
     tool.mockResolvedValueOnce({ items: [good] });
-    expect(await entry.read("revisions")).toMatchObject([{ id: "r1", fields: story.data }]);
+    const history = await entry.read<Data[]>("revisions");
+    expect(history[0].fields).toEqual(fields);
+    await (
+      await session(collectionEntry)
+    ).write("update", { revision: "1", changes: { fields: history[0].fields } });
   });
   it("resolves pending IDs and revisions in order", async () => {
     const { session, actions, queue, send } = setup();
@@ -887,28 +905,33 @@ describe("queued changes", () => {
     expect(verdict(section, "update", { patch: { label: "About" } }, false)).toBe(true);
     expect(verdict(section, "update", { patch: { content: [] } }, false)).toBe(false);
   });
-  it("checks shared fields when scheduling a single locale, including at apply", async () => {
-    const { session, get, queue, actions, send } = setup();
-    const entry = await session(article);
-    const schedule = () => entry.write("schedule", { revision: "1", at: "2030-01-01T00:00:00Z" });
-    // The working copy was edited in EmDash, without a preceding gatekeeper update.
-    await expect(schedule()).rejects.toThrow("shared field");
-    expect(queue.submitAction).not.toHaveBeenCalled();
-    get.mockResolvedValueOnce({ item: { ...story, translationGroup: null }, _rev: "1" });
-    await schedule();
-    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
-      "shared field",
-    );
+  it("refuses old pinned entry actions at dispatch even when the revision matches", async () => {
+    const { api, send, tool } = setup();
+    for (const method of ["publish", "unpublish", "schedule", "discardDraft", "update"]) {
+      const action = {
+        ref: article,
+        method,
+        args: { revision: "1", changes: { slug: "old" } },
+        key: "old",
+        epoch: "first",
+        auto: false,
+        createdAt: "",
+      };
+      await expect(sendChange(api, { ...grant, ref: article }, action)).rejects.toThrow(
+        "through its collection",
+      );
+    }
     expect(send).not.toHaveBeenCalled();
+    expect(tool).not.toHaveBeenCalled();
   });
   it("rechecks grant and publication effects", async () => {
     const { api, get } = setup();
     await expect(
       checkEdit(api, article, "update", { changes: { fields: { slugShared: "x" } } }),
-    ).rejects.toThrow("shared field");
+    ).rejects.toThrow("through its collection");
     get.mockResolvedValueOnce({ item: { ...story, status: "scheduled" }, _rev: "1" });
     await expect(
-      checkEdit(api, article, "update", { changes: { fields: { title: "live" } } }),
+      checkEdit(api, collectionEntry, "update", { changes: { fields: { title: "live" } } }),
     ).rejects.toThrow("allowLiveChanges");
     expect(verdict(article, "publish", {}, false)).toBe(false);
     expect(verdict({ kind: "PluginTools" }, "call", {}, false)).toBe(false);
@@ -1034,7 +1057,7 @@ describe("MCP and REST adapters", () => {
     api.tools = async () => [{ name: "content_update" }];
     tool.mockRejectedValueOnce(new Error("connection interrupted"));
     await (
-      await session(article)
+      await session(collectionEntry)
     ).write("update", {
       revision: "1",
       changes: { fields: { title: "pending: rewrites" } },
@@ -1145,7 +1168,7 @@ describe("domain behavior and observer coverage", () => {
     const forbidden = { fields: { _private: [] } };
     const collection: Ref = { kind: "Collection", id: "posts" };
     for (const [ref, method, args] of [
-      [article, "update", { revision: "1", changes: forbidden }],
+      [collectionEntry, "update", { revision: "1", changes: forbidden }],
       [collection, "createDraft", { input: forbidden }],
       [collection, "createTranslation", { entryId: "en1", input: forbidden }],
     ] as const) {
@@ -1228,7 +1251,7 @@ describe("domain behavior and observer coverage", () => {
   });
   it("requires review for removed repeater rows and rechecks the list on apply", async () => {
     const { session, get, queue, actions, send } = setup();
-    const entry = await session(article);
+    const entry = await session(collectionEntry);
     const row = { question: "Where?" };
     const current = { ...story, data: { faq: [row, row] } };
     const fields = [{ type: "repeater", slug: "faq", translatable: true }];
@@ -1361,6 +1384,38 @@ describe("domain behavior and observer coverage", () => {
     await taxonomy.write("deleteTerm", { id: "middle" });
     expect(await ids()).toEqual(["last", id]);
     await expect(taxonomy.read("getTerm", { slug: "middle", locale })).rejects.toThrow("No term");
+  });
+  it("skips the whole reorder after a move out of the sibling group", async () => {
+    const { session, get } = setup();
+    const family = await session({ kind: "Taxonomy", id: "topics" });
+    const locale = "en";
+    const terms = [
+      { id: "parent", translationGroup: "p", locale },
+      { id: "other", translationGroup: "q", locale },
+      ...["one", "two", "three"].map((id) => ({ id, parentId: "p", locale })),
+    ];
+    get.mockResolvedValue({ terms });
+    const children = async () =>
+      (await family.read<Data[]>("listTerms", { options: { locale, parentId: "parent" } })).map(
+        (term) => term.id,
+      );
+    const order = { locale, parentId: "parent", termIds: ["three", "two", "one"] };
+    await family.write("reorderTerms", order);
+    expect(await children()).toEqual(["three", "two", "one"]);
+    Object.assign(terms[3], { parentId: "q" });
+    expect(await children()).toEqual(["one", "three"]);
+    await family.write("updateTerm", { id: "two", patch: { parentId: "parent" } });
+    await family.write("reorderTerms", order);
+    expect(await children()).toEqual(order.termIds);
+  });
+  it("explains the site-wide effect of deleting the final localized term", async () => {
+    const { session, queue } = setup();
+    const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
+    await taxonomy.write("deleteTerm", { id: "term" });
+    const description = queue.submitAction.mock.calls[0][1];
+    expect(description.autoApprovable).toBe(false);
+    expect(JSON.stringify(description)).toContain("last locale variant");
+    expect(JSON.stringify(description)).toContain("including on published entries");
   });
   it("moves every variant when adding a translation under a different parent", async () => {
     const { session, get, tool, queue, actions } = setup();
@@ -1508,7 +1563,7 @@ describe("domain behavior and observer coverage", () => {
   it("reviews cleared or partially removed Portable Text and allows a keyed edit", async () => {
     const { session, queue, get, api } = setup();
     api.tools = async () => [{ name: "content_update" }];
-    const entry = await session(article);
+    const entry = await session(collectionEntry);
     const block = { _type: "block", _key: "saved" };
     const embed = { _type: "image", _key: "picture" };
     const current = { ...story, data: { body: [block, embed] } };
@@ -1538,7 +1593,7 @@ describe("domain behavior and observer coverage", () => {
   });
   it("requires review to remove saved blocks while allowing edits that preserve keys", async () => {
     const { session, queue, get } = setup();
-    const entry = await session(article);
+    const entry = await session(collectionEntry);
     const first = { _key: "first", _type: "intro" };
     const second = { _key: "second", _type: "copy" };
     const current = { ...story, data: { blocks: [first, second] } };
@@ -1773,7 +1828,7 @@ describe("domain behavior and observer coverage", () => {
       _rev: "v3",
     };
     get.mockImplementation(async (path) => (path.startsWith("schema/") ? { item: model } : saved));
-    const e = await session(article);
+    const e = await session(collectionEntry);
     expect(await e.read("read")).toMatchObject({
       bylines: [{ bylineId: "b", roleLabel: "Editor" }],
       revision: "v3",
@@ -1858,7 +1913,7 @@ describe("domain behavior and observer coverage", () => {
   });
   it("reviews adding visible bylines because untranslated credits could be removed", async () => {
     const { session, queue } = setup();
-    const entry = await session(article);
+    const entry = await session(collectionEntry);
     await entry.write("update", {
       revision: "1",
       changes: { bylines: { expected: [], replacement: [{ bylineId: "visible" }] } },
@@ -1935,13 +1990,15 @@ describe("domain behavior and observer coverage", () => {
     const edit = { changes: { references: { related: { expected: [], replacement: ["other"] } } } };
     for (const method of ["update", "publish", "schedule", "restoreRevision"]) {
       const args = method === "update" ? edit : {};
-      await expect(checkEdit(api, article, method, args)).rejects.toThrow("shared field");
+      await expect(checkEdit(api, article, method, args)).rejects.toThrow(
+        method === "restoreRevision" ? "shared field" : "through its collection",
+      );
       await expect(checkEdit(api, { ...article, single: false }, method, args)).resolves.toBe(
         false,
       );
     }
     await expect(
-      checkEdit(api, article, "update", { changes: { fields: { title: "Local" } } }),
+      checkEdit(api, collectionEntry, "update", { changes: { fields: { title: "Local" } } }),
     ).resolves.toBe(false);
   });
   it("verifies read and listed sections after a rename without following a reused slug", async () => {
@@ -2030,15 +2087,31 @@ describe("domain behavior and observer coverage", () => {
     await actions.apply(queue.submitAction.mock.calls[0][0]);
     expect(send.mock.calls[0].slice(0, 3)).toEqual(["PUT", "sections/hero", change.patch]);
   });
-  it("limits unversioned operations to entries opened through the collection", async () => {
+  it("limits all ID-or-slug writes to entries opened through the collection", async () => {
     const { session, queue, actions, send } = setup();
     const direct = await session(article);
     const entryTypes = sessionTypes(source, "Entry");
     const collectionTypes = sessionTypes(source, "Collection");
-    for (const method of ["trash", "unschedule", "acquireLock", "releaseLock"]) {
-      expect(entryTypes).not.toContain(method + "(");
+    expect(allowedKinds({ ...grant, ref: article }).map((action) => action.tag)).not.toContain(
+      "emdash-entry-update",
+    );
+    for (const method of [
+      "trash",
+      "unschedule",
+      "acquireLock",
+      "releaseLock",
+      "publish",
+      "unpublish",
+      "schedule",
+      "discardDraft",
+      "update",
+    ]) {
+      expect(entryTypes).not.toContain(method + "(revision:");
+      expect(entryTypes).not.toContain(method + "(): Promise");
       expect(collectionTypes).toContain(method + "(");
-      await expect(direct.write(method)).rejects.toThrow("through its collection");
+      await expect(
+        direct.write(method, { revision: "1", changes: { slug: "new" } }),
+      ).rejects.toThrow("through its collection");
     }
     expect(queue.submitAction).not.toHaveBeenCalled();
     const posts = await session({ kind: "Collection", id: "posts" });
@@ -2217,7 +2290,7 @@ describe("domain behavior and observer coverage", () => {
   });
   it.each([true, false])("reviews cleared SEO fields with schema access = %s", async (schema) => {
     const { session, queue, actions, send, get } = setup();
-    const entry = await session(article);
+    const entry = await session(collectionEntry);
     const saved: Data = {
       title: "Headline",
       description: "Summary",
@@ -2293,7 +2366,7 @@ describe("domain behavior and observer coverage", () => {
         ? { live, draft, hasChanges: true }
         : { item: { ...story, status: "published", data: draft }, _rev: "1" },
     );
-    const entry = await session(article, "discard");
+    const entry = await session(collectionEntry, "discard");
     await entry.write("discardDraft", { revision: "1" });
     await expect(entry.read("read")).rejects.toThrow("draft discard");
     await expect(entry.read("references")).rejects.toThrow("draft discard");
@@ -2306,7 +2379,7 @@ describe("domain behavior and observer coverage", () => {
     expect(queue.authorizeObservation.mock.calls[0][0].subresources).toContain(
       requirements(origin, [["comparison", "posts", "en1"]])[0],
     );
-    const other = await session(article, "other");
+    const other = await session(collectionEntry, "other");
     expect(await other.read("read")).toMatchObject({ fields: draft });
     await actions.reject(queue.submitAction.mock.calls[0][0]);
     expect(await entry.read("read")).toMatchObject({ fields: draft });
@@ -2406,14 +2479,11 @@ describe("domain behavior and observer coverage", () => {
   });
   it("never treats an unchanged revision as proof that fields are confined to one entry", async () => {
     const { session, get, queue } = setup();
-    get
-      .mockResolvedValueOnce({ item: story, _rev: "1" })
-      .mockRejectedValueOnce(new ProviderError(403, "INSUFFICIENT_SCOPE"));
     const entry = await session(article);
     await expect(
       entry.write("update", { revision: "1", changes: { fields: { title: "New draft" } } }),
-    ).rejects.toThrow("Collection binding");
-    expect(get).toHaveBeenCalledTimes(2);
+    ).rejects.toThrow("through its collection");
+    expect(get).not.toHaveBeenCalled();
     expect(queue.submitAction).not.toHaveBeenCalled();
   });
   it("pins the owner's collection but requires schema access only for a disclosed schema", async () => {
@@ -2491,7 +2561,7 @@ describe("domain behavior and observer coverage", () => {
   });
   it("reports an expected byline or reference conflict as a definite refusal", async () => {
     const { session, queue, actions, send } = setup();
-    const entry = await session(article);
+    const entry = await session(collectionEntry);
     await entry.write("update", {
       revision: "1",
       changes: { bylines: { expected: [], replacement: [{ bylineId: "writer" }] } },
@@ -2512,7 +2582,7 @@ describe("domain behavior and observer coverage", () => {
     async (transport) => {
       const { session, api, queue, send, actions, tool } = setup();
       if (transport === "MCP") api.tools = async () => [{ name: "content_update" }];
-      const entry = await session(article);
+      const entry = await session(collectionEntry);
       await entry.write("update", { revision: "1", changes: { fields: { title: "Update" } } });
       const revision = (await entry.read<{ revision: string }>("read")).revision;
       await expect(entry.write("publish", { revision })).rejects.toThrow("read the entry again");
@@ -2529,7 +2599,7 @@ describe("domain behavior and observer coverage", () => {
   );
   it("reports an intervening edit lock as a definite refusal", async () => {
     const { session, queue, send, actions } = setup();
-    const entry = await session(article);
+    const entry = await session(collectionEntry);
     await entry.write("update", { revision: "1", changes: { fields: { title: "Update" } } });
     send.mockRejectedValueOnce(new ProviderError(409, "ENTRY_LOCKED"));
     await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(

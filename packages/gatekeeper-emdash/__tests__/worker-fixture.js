@@ -531,19 +531,27 @@ export class Test extends DurableObject {
         await article.update(before.revision, { fields: { title: "New title" } });
         if (queue.actions[0].autoApprovable) throw Error("unverified field scope needs review");
       } else {
-        let fieldDenied = false;
-        try {
-          await owner.update(before.revision, { fields: { title: "Outside scope" } });
-        } catch {
-          fieldDenied = true;
+        for (const attempt of [
+          () => owner.update(before.revision, { fields: { title: "Outside scope" } }),
+          () => owner.update(before.revision, { slug: "outside-scope" }),
+          () => owner.publish(before.revision),
+        ]) {
+          let refused = false;
+          try {
+            await attempt();
+          } catch {
+            refused = true;
+          }
+          if (!refused || queue.actions.length) throw Error("single entry queued an edit");
         }
-        if (!fieldDenied || queue.actions.length) throw Error("single entry queued a field edit");
-        await owner.update(before.revision, { slug: "edited" });
+        continue;
       }
       await approve(binding, queue.actions[0].id);
       const saved = await handle.read();
-      if (saved.title !== "New title" || (!article && saved.slug !== "edited"))
-        throw Error("content-only edit failed");
+      if (saved.title !== "New title") throw Error("content-only edit failed");
+      await article.update(saved.revision, { slug: "edited" });
+      await approve(binding, queue.actions[1].id);
+      if ((await handle.read()).slug !== "edited") throw Error("collection slug edit failed");
     }
     if ((await oauthUser.describe()).grantedResourceTypeIds.join() !== "asset")
       throw Error("reported scopes withheld by provider");

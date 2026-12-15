@@ -493,7 +493,7 @@ export async function lookup(
           return {
             id: x.id,
             createdAt: x.createdAt,
-            fields: x.data,
+            fields: clean(x.data) ?? {},
             author: x.author ? person(obj(x.author)) : null,
           };
         },
