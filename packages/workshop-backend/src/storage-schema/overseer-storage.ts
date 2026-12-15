@@ -1566,11 +1566,21 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       title: "Untitled Workspace",
 
       // How to draw the workspace's icon (WorkspaceMetadata.look): as the model that names the
-      // workspace guessed with the name, or as someone set it. Absent until either.
+      // workspace guessed with the name, as the background icon generator drew it, or as someone
+      // set it. Absent until one of those runs.
       look: <WorkspaceLook | undefined>undefined,
+
+      // Lifecycle of this workspace's background LLM-generated icon:
+      // - `undefined`: pre-existing workspace created before custom icons; never generated.
+      // - `"pending"`: new workspace eligible for one attempt on chat 0's first turn.
+      // - `"done"`: attempt claimed; a completed drawing may publish while still in this state.
+      // - `"pinned"`: someone explicitly picked a shape via `setLook()`, so automatic guesses and
+      //   in-flight icon drawings leave the chosen shape alone.
+      customIcon: <"pending" | "done" | "pinned" | undefined>undefined,
 
       // If present, this gadget was migrated from version zero, when a workspace had only one
       // gadget. Many stored records that normally contain a `gadgetId` might be missing it; they
+
       // should be treated as referring to this gadget ID.
       //
       // Additionally, the specified gadget ID is named specially in certain contexts:

@@ -5743,10 +5743,32 @@ export const WORKSPACE_ICON_SHAPES = ["folder", "briefcase", "notepad", "stack",
 export type WorkspaceIconShape = typeof WORKSPACE_ICON_SHAPES[number];
 
 /**
- * How a workspace's icon is drawn: as what, and in which colour. What is left out is the first of
- * each.
+ * Server-generated vector geometry for a workspace's custom icon, drawn through `IconLayers` in
+ * the same `32×30` box and colour palette as the preset shapes.
  */
-export type WorkspaceLook = {shape?: WorkspaceIconShape; color?: IconColor};
+export type WorkspaceCustomIcon = {
+  /** Closed SVG path `d` strings painted back-to-front in the icon's colour (1–3 layers). */
+  layers: string[];
+  /** Optional SVG path `d` string for foreground marks painted in the icon's ink colour. */
+  marks?: string;
+};
+
+/** One of `WORKSPACE_ICON_SHAPES`, or `"custom"` to draw the workspace's generated icon. */
+export type WorkspaceLookShape = WorkspaceIconShape | "custom";
+
+/**
+ * How a workspace's icon is drawn: as what, and in which colour. What is left out is the first of
+ * each. When the server has drawn a custom icon for the workspace, its geometry is carried in
+ * `custom` and kept even while a preset shape is active so the picker can switch back to it.
+ */
+export type WorkspaceLook = {
+  shape?: WorkspaceLookShape;
+  color?: IconColor;
+  custom?: WorkspaceCustomIcon;
+};
+
+/** The client-writable fields of `WorkspaceLook` accepted by `Overseer.setLook()`. */
+export type WorkspaceLookChange = Pick<WorkspaceLook, "shape" | "color">;
 
 /**
  * The pictures a gadget's icon may be drawn as, each named for what it shows, in the order they
@@ -6368,13 +6390,16 @@ export interface Overseer extends RpcTarget {
 
   /**
    * Change how the workspace's icon is drawn, for everyone who sees it (see
-   * `WorkspaceMetadata.look`). `look` replaces the one it has, whole.
+   * `WorkspaceMetadata.look`). Updates only the supplied `shape` and/or `color` fields,
+   * preserving the other field and any server-generated `custom` icon. Passing `shape: "custom"`
+   * fails unless the workspace already has a stored custom icon.
    */
-  setLook(look: WorkspaceLook): Promise<void>;
+  setLook(look: WorkspaceLookChange): Promise<void>;
 
   /**
    * Instruct the workspace to delete itself, removing it from the User's workspace list and
    * deleting all data. Further method calls will fail.
+
    *
    * TODO: Implement undelete, maybe using PITR...
    */

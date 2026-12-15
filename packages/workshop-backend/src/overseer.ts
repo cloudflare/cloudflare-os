@@ -1,7 +1,7 @@
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
 import type { ChatTimelineHead, GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
-import { Overseer, WorkspaceMetadata, WorkspaceLook, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetLook, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
+import { Overseer, WorkspaceMetadata, WorkspaceLook, WorkspaceLookChange, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetLook, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
 import {
   ACCESS_CONFIRMATION_ERROR_CODES, ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_ACCOUNT_CACHE_SECONDS,
   ADMIN_GRANT_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, FEEDBACK_REPORT_ERROR_CODES,
@@ -46,6 +46,7 @@ import {
   type StoredActionDescription, type WorkpieceRecord, type WorktreeRecord,
 } from "./storage-schema/overseer-storage";
 import { LOOK_PROMPT, parseTitleAndLook } from "./workspace-look";
+import { parseWorkspaceCustomIcon, workspaceIconPrompt } from "./workspace-icon";
 import type { UserAiModelRecord, WorkspaceOutputEntry } from "./storage-schema/user-storage";
 import {
   LISTING_PARTS, type ListingPart, type WorkspaceListing,
@@ -66,7 +67,7 @@ import {
   migrateToHeldStaging, migrateToMultiGadget, migrateToRejectedOrphans, migrateToSpawnerBindings,
   migrateToWorkpieceTypes,
 } from "./storage-schema/overseer-migrations";
-import type { Usage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
 import {
   AiModelGatekeeperProps,
   getModel,
@@ -1641,6 +1642,9 @@ class OverseerImpl implements AgentHooks {
   // Each user's send in flight, by User DO id. One at a time per user, so each user's updates
   // arrive in order; a slow or unreachable User DO holds up no one else's.
   #userSends = new Map<string, Promise<void>>();
+  // Serializes background BYOK balance refreshes so an earlier fetch cannot overwrite a newer one.
+  #balanceRefresh: Promise<void> | undefined;
+  #balanceRefreshPending = false;
   // When a user whose send failed is due again, by User DO id, for passes some change starts; the
   // alarm's passes try them regardless, as does one a caller waits on (see userUpdateAttempt()).
   #userRetryAt = new Map<string, number>();
@@ -10416,6 +10420,13 @@ class OverseerImpl implements AgentHooks {
       this.storage.chatMeta.put(meta);
       this.storage.chatContext.put({...this.getChatAgentContext(chatId), attachmentsMigrated: true});
 
+      if (chatId === 0 && this.storage.customIcon.get() === "pending" &&
+          !(prepared.message !== undefined && userMeta.aiModel && !prepared.slashCommand)) {
+        // Consume eligibility if chat 0 opens without an initial plain-text agent turn so a
+        // later collaborator turn (e.g. /compact) cannot trigger an icon draw on this message.
+        this.storage.customIcon.put("done");
+      }
+
       this.#commitPreparedChatMessage(
           chatId, timestamp, userMeta.profile, prepared, capsules, canonicalAttachments, formats,
           focus, scratchWorktree, scratchWorktree?.commitId);
@@ -10994,6 +11005,19 @@ class OverseerImpl implements AgentHooks {
         let controller = liveChat.cancelController;
         controller.signal.throwIfAborted();
 
+        // Draw the workspace's custom icon once, in the background, billed the way this turn just
+        // decided to bill. Checked after usage admission and cancellation so a blocked or stopped
+        // turn never starts a background request.
+        if (chatId === 0 && this.ownerId && !this.storage.deleting.get() &&
+            this.storage.customIcon.get() === "pending") {
+          let subject = this.#workspaceIconSubject();
+          this.storage.customIcon.put("done");
+          if (subject !== undefined) {
+            this.ctx.waitUntil(
+                this.#drawWorkspaceIcon(subject, aiModel.config, initiator, byokRouting));
+          }
+        }
+
         await this.#migrateChatAttachments(chatId);
         lastRequest = await runAgent(
             this, chosenModel, chatId, aiModel.profile, controller.signal, initiator, aiModel.config);
@@ -11056,7 +11080,7 @@ class OverseerImpl implements AgentHooks {
         // on both the success and error paths — an "insufficient funds" failure is exactly when an
         // up-to-date balance matters most.
         if (byokOwnerStub) {
-          this.ctx.waitUntil(refreshCachedBalance(this.env, byokOwnerStub));
+          this.#scheduleBalanceRefresh();
         }
 
         // Reap any provisional gadget this turn created whose creating step never reached its
@@ -12567,10 +12591,124 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
-  // Keep the look the naming model guessed, where the workspace has none: a guess never replaces
-  // one it already has, such as one someone set while the model was asked.
+  // Keep the shape the naming model guessed while the workspace has no shape and nobody has
+  // pinned one, preserving any colour already chosen.
   guessLook(look: WorkspaceLook | undefined): void {
-    if (look && !this.storage.look.get()) this.storage.look.put(look);
+    if (!look?.shape || this.storage.customIcon.get() === "pinned") return;
+    let current = this.storage.look.get();
+    if (current?.shape) return;
+    this.storage.look.put({...current, shape: look.shape});
+  }
+
+  // Returns the user's plain opening text from chat 0's first record, stripping declared capsule
+  // spans so embedded attachment/binding placeholders never enter the icon prompt. Non-message,
+  // non-user, and slash-command expansion openings return undefined.
+  #workspaceIconSubject(): string | undefined {
+    let record = this.storage.chats.get(chatKey(0, 0));
+    if (!record || record.type !== "message" || record.author.type !== "user" ||
+        record.generatedBySlashCommandSequence !== undefined) {
+      return undefined;
+    }
+    let text = record.message;
+    if (record.capsules?.length) {
+      let spans = record.capsules.toSorted((a, b) => a.position - b.position);
+
+      let parts: string[] = [];
+      let cursor = 0;
+      for (let span of spans) {
+        let start = Math.max(cursor, Math.min(text.length, span.position));
+        let end = Math.max(start, Math.min(text.length, span.position + span.length));
+        if (start > cursor) parts.push(text.slice(cursor, start));
+        cursor = end;
+      }
+      if (cursor < text.length) parts.push(text.slice(cursor));
+      text = parts.join(" ");
+    }
+    let trimmed = text.trim();
+    return trimmed || undefined;
+  }
+
+  #scheduleBalanceRefresh(): void {
+    if (!this.ownerId) return;
+    if (this.#balanceRefresh) {
+      this.#balanceRefreshPending = true;
+      return;
+    }
+    let loop = (async () => {
+      try {
+        do {
+          this.#balanceRefreshPending = false;
+          let ownerId = this.ownerId;
+          if (!ownerId || this.storage.deleting.get()) break;
+          let ownerStub = this.users.get(this.users.idFromString(ownerId));
+          await refreshCachedBalance(this.env, ownerStub);
+        } while (this.#balanceRefreshPending);
+      } finally {
+        this.#balanceRefresh = undefined;
+      }
+    })();
+    this.#balanceRefresh = loop;
+    this.ctx.waitUntil(loop);
+  }
+
+  // Draws the workspace's custom icon once with chat 0's model from the opening prompt, then
+  // stores it in `storage.look` so the existing listing pipeline fans it out live.
+  async #drawWorkspaceIcon(
+    subject: string, modelConfig: AiModelConfig, initiator: AiChatAuthorInfo,
+    userGateway: UserGatewayRouting | undefined,
+  ): Promise<void> {
+    let model: ReturnType<typeof getModel> | undefined;
+    let result: AssistantMessage | undefined;
+    try {
+      model = getModel(this.env, modelConfig, initiator, {
+        userGateway,
+        metadata: { source: "workspace-icon", gadgetId: this.ctx.id.toString(), chatId: 0 },
+      });
+      let written = await completeText(model, {
+        prompt: workspaceIconPrompt(subject),
+        maxTokens: Math.min(1200, model.model.maxTokens),
+        onResult: (msg) => { result = msg; },
+      });
+      if (result?.stopReason !== "stop") {
+        this.logger.warn("workspace icon did not finish cleanly", {
+          event: "workspace.icon.incomplete", outcome: "stopped",
+        });
+        return;
+      }
+      let custom = parseWorkspaceCustomIcon(written);
+      if (!custom) {
+        this.logger.warn("workspace icon rejected", { event: "workspace.icon.rejected" });
+        return;
+      }
+      let status = this.storage.customIcon.get();
+      if (!this.ownerId || this.storage.deleting.get() ||
+          (status !== "done" && status !== "pinned") || !this.storage.chatMeta.get(0)) {
+        return;
+      }
+      // If the user already pinned a shape while the draw ran, store `custom` for the picker
+      // without overriding their active selection.
+      this.storage.look.put({
+        ...this.storage.look.get(),
+        ...(status === "pinned" ? {} : { shape: "custom" }),
+        custom,
+      });
+    } catch (err) {
+      // Omit raw provider error bodies so a refusal echoing the user's prompt cannot reach logs.
+      this.logger.warn("failed to draw workspace icon", {
+        event: "workspace.icon.draw.failed",
+        outcome: "error",
+        ...(err instanceof AgentTurnError && err.statusCode !== undefined
+          ? { statusCode: err.statusCode } : {}),
+      });
+    } finally {
+      if (model && this.ownerId && !this.storage.deleting.get() && this.storage.chatMeta.get(0)) {
+        this.#addRequestCost(
+            0, result?.usage, model.lastResponse?.aiGatewayLogId, model.aiGatewayLogRoute, false);
+      }
+      if (userGateway && this.ownerId) {
+        this.#scheduleBalanceRefresh();
+      }
+    }
   }
 
   // Generate a title for the whole gadget, called only after code starts being written.
@@ -14673,6 +14811,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     this.impl.storage.version.put(OVERSEER_STORAGE_VERSION);
 
     this.impl.storage.createdAt.put(new Date());
+    this.impl.storage.customIcon.put("pending");
     // Outranks whatever the directory still lists under this id (from an earlier life whose
     // removal from the directory failed), as the title's time-based revision does.
     this.impl.storage.titleRev.put(Math.max(this.impl.storage.titleRev.get() + 1, Date.now()));
@@ -16077,11 +16216,23 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     await this.impl.userUpdateAttempt(ownerId);
   }
 
-  async setLook(look: WorkspaceLook): Promise<void> {
+  async setLook(look: WorkspaceLookChange): Promise<void> {
     let ownerId = this.impl.ownerId;
     if (!ownerId) throw new Error("Workspace has been deleted.");
-    // The validator lets through properties the type does not declare, so only its own are kept.
-    this.impl.storage.look.put({shape: look.shape, color: look.color});
+    let current = this.impl.storage.look.get();
+    if (look.shape === "custom" && !current?.custom) {
+      throw new Error("Workspace has no custom icon.");
+    }
+    // The validator lets through properties the type does not declare, so only writable fields
+    // are read; omitted fields and the server-generated `custom` icon are preserved.
+    let shape = look.shape ?? current?.shape;
+    let color = look.color ?? current?.color;
+    this.impl.storage.look.put({
+      ...(shape !== undefined ? {shape} : {}),
+      ...(color !== undefined ? {color} : {}),
+      ...(current?.custom !== undefined ? {custom: current.custom} : {}),
+    });
+    if (look.shape !== undefined) this.impl.storage.customIcon.put("pinned");
     // Awaited for the owner as setTitle() awaits the title.
     await this.impl.userUpdateAttempt(ownerId);
   }
@@ -17890,7 +18041,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   // --- Denied methods (build-only) ---
 
   async setTitle(_title: string): Promise<void> { this.#deny(); }
-  async setLook(_look: WorkspaceLook): Promise<void> { this.#deny(); }
+  async setLook(_look: WorkspaceLookChange): Promise<void> { this.#deny(); }
   async deleteSelf(): Promise<void> { this.#deny(); }
   async getAdminGrant(): Promise<AdminAccessGrant | null> { this.#deny(); }
   async grantAdminAccess(_options?: { reportId?: string }): Promise<AdminAccessGrant> {

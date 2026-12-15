@@ -1,4 +1,4 @@
-import type { Message, ProviderHeaders, Usage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message, ProviderHeaders, Usage } from "@earendil-works/pi-ai";
 import type { ModelHandle } from "./ai-models.js";
 
 /**
@@ -87,6 +87,11 @@ export async function completeText(handle: ModelHandle, args: {
    * cache write.
    */
   cache?: boolean;
+  /**
+   * Called with the settled provider message before stop-reason handling, so callers that track
+   * usage or require `stopReason === "stop"` see both even when the call ends in error or length.
+   */
+  onResult?: (message: AssistantMessage) => void;
 }): Promise<string> {
   const messages: Message[] = args.messages ??
       [{ role: "user", content: args.prompt ?? "", timestamp: Date.now() }];
@@ -101,9 +106,11 @@ export async function completeText(handle: ModelHandle, args: {
     ...(args.cache ? {} : { cacheRetention: "none" }),
   });
   const message = await stream.result();
+  args.onResult?.(message);
   if (message.stopReason === "error" || message.stopReason === "aborted") {
     // Surface a cancellation as the abort reason, like a directly-aborted request would.
     args.signal?.throwIfAborted();
+
     const errorMessage = message.errorMessage ?? "The model request failed.";
     throw new AgentTurnError(errorMessage, httpStatusFromError(errorMessage, handle.lastResponse));
   }

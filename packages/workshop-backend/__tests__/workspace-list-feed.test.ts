@@ -130,6 +130,44 @@ it("mirrors a workspace's look, guessed or set by a client, to its owner and to 
   await withImpl(workspace, impl => expect(impl.storage.look.get()).toEqual(look));
 });
 
+it("applies partial setLook patches, protects server-owned custom icons, and pins user shapes", async () => {
+  const {owner, workspace, workspaceId} = await setup();
+  const ownerId = owner.id.toString(), ownerProfileId = (await owner.whoami()).id;
+  const custom = {
+    layers: ["M1 1H31V29H1Z", "M5 8H27V27H5Z"],
+    marks: "M12 16A4 4 0 1 0 20 16A4 4 0 1 0 12 16Z",
+  };
+
+  await runInDurableObject(env.TEST_OVERSEER.get(workspace.id), async (instance: OverseerDurableObject) => {
+    instance["impl"].ensureAmbientCapsules = async () => {};
+    using notifyClosed = new NativeRpcStub<() => void>(() => {});
+    using client = await instance.open(ownerId, ownerProfileId, notifyClosed);
+
+    // Selecting `"custom"` before the server has generated one fails; client cannot forge `custom`.
+    await expect(client.setLook({shape: "custom"})).rejects.toThrow(/no custom icon/i);
+    await client.setLook({color: "teal", custom} as Parameters<typeof client.setLook>[0]);
+    expect(instance["impl"].storage.look.get()).toEqual({color: "teal"});
+    // Choosing a colour alone does not pin the shape, so a preset guess can still fill it.
+    instance["impl"].guessLook({shape: "rocket"});
+    expect(instance["impl"].storage.look.get()).toEqual({shape: "rocket", color: "teal"});
+
+    // Server publishes a custom icon while preserving the chosen colour.
+    instance["impl"].storage.look.put({...instance["impl"].storage.look.get(), shape: "custom", custom});
+    await client.setLook({color: "orange"});
+    expect(instance["impl"].storage.look.get()).toEqual({shape: "custom", color: "orange", custom});
+
+    // Switching to a preset keeps `custom` stored and pins the shape; user can switch back to custom.
+    await client.setLook({shape: "house"});
+    expect(instance["impl"].storage.look.get()).toEqual({shape: "house", color: "orange", custom});
+    expect(instance["impl"].storage.customIcon.get()).toBe("pinned");
+    await client.setLook({shape: "custom"});
+    expect(instance["impl"].storage.look.get()).toEqual({shape: "custom", color: "orange", custom});
+  });
+
+  expect((await owner.getWorkspace(workspaceId))?.look).toEqual({shape: "custom", color: "orange", custom});
+});
+
+
 it("ignores activity from a listing older than one already taken", async () => {
   const {owner, workspaceId} = await setup();
   const newer = new Date(Date.now() + 60_000), older = new Date(Date.now() + 30_000);
