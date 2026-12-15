@@ -25,6 +25,8 @@ export type ProtectedResourceEntry =
 
 export type ProtectedResourceListProps = {
   entries: ProtectedResourceEntry[]
+  /** Optional heading above the group, with its count and subtitle. */
+  heading?: { title: string; count?: number; description?: string }
 }
 
 const Resource = ({ title, url, service, detail }: Omit<ProtectedResourceItem, 'key'>) => {
@@ -34,7 +36,7 @@ const Resource = ({ title, url, service, detail }: Omit<ProtectedResourceItem, '
       <ServiceLogo name={service.name} src={service.logoUrl} color={service.color} small />
       <span className="flex min-w-0 flex-1 flex-col leading-snug">
         <span className="truncate font-medium text-kumo-default">{title}</span>
-        <span className="truncate text-kumo-subtle">{detail ?? service.name}</span>
+        <span className="truncate text-sm text-kumo-subtle">{detail ?? service.name}</span>
       </span>
     </>
   )
@@ -67,13 +69,25 @@ const Entries = ({ entries, under }: { entries: ProtectedResourceEntry[]; under?
 
 /**
  * What someone a workspace or gadget is shared with must be able to see with their own account:
- * each by its name, under its service's logo, linked where it has an address. Where the entries
- * say why a resource is asked about, it is a tree: what a gadget, an agent or an automation puts
- * in scope hangs under its name and what it is, as deep as the way to it goes, so one reached
- * more than one way is listed under each.
+ * each by its name, under its service's logo, linked where it has an address.
  */
-export const ProtectedResourceList = ({ entries }: ProtectedResourceListProps) => (
-  <ListGroup label="Protected resources">
-    <Entries entries={entries} />
-  </ListGroup>
+export const ProtectedResourceList = ({ entries, heading }: ProtectedResourceListProps) => (
+  <div className="flex flex-col gap-1.5">
+    {heading && (
+      <div className="flex min-w-0 flex-col px-3 leading-snug">
+        <h3 className="flex items-center gap-1.5 text-sm font-medium text-kumo-default">
+          <span>{heading.title}</span>
+          {heading.count !== undefined && (
+            <span className="font-normal text-kumo-subtle">({heading.count})</span>
+          )}
+        </h3>
+        {heading.description && (
+          <p className="text-xs text-pretty text-kumo-subtle">{heading.description}</p>
+        )}
+      </div>
+    )}
+    <ListGroup label={heading?.title ?? 'Protected resources'}>
+      <Entries entries={entries} />
+    </ListGroup>
+  </div>
 )

@@ -18,7 +18,11 @@ import { ShareWarning } from './ShareWarning'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useServerConfig } from '@/rpc/serverConfig'
-import { ACCESS_LABELS, canChange, covers, holdsOnlyView, inviteRefusal, protectedResources, resourceTree, sharedPage, shareStanding, snapshotFixPrompt, type GadgetAccess, type ProtectedResource, type ShareTarget } from './sharingRules'
+import {
+  ACCESS_LABELS, canChange, covers, holdsOnlyView, inviteRefusal, protectedResources, resourceTree,
+  sharedPage, shareStanding, snapshotFixPrompt, type GadgetAccess, type ProtectedResource,
+  type ShareTarget,
+} from './sharingRules'
 import { useInvite } from './useInvite'
 import { useRemoval } from './useRemoval'
 import { useSharing } from './useSharing'
@@ -540,27 +544,48 @@ const Snapshot = ({ workspaceId, gadget, workspaceTitle, owner, expanded, onExpa
 
 /**
  * What a workspace reads that someone it is shared with must be able to see with their own
- * account, in the share dialog's place: each by its name, under its service's logo, linked where it
- * has an address, which is what to give them access to first. A gadget's are under what puts each
- * in scope (`resourceTree`): what it reads itself, then what its agents, the gadgets they use and
- * its automations do.
+ * account, sorted with statically private (`ownerOnly`) resources first, followed by everything
+ * else (each preserving the gadget's `resourceTree` paths).
  */
-const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; resources: ProtectedResource[]; onBack: () => void }) => (
-  <>
-    <header className="flex items-center gap-2 p-6 pb-2">
-      <Button variant="ghost" icon={<ArrowLeft01Icon weight="bold" />} aria-label="Back to sharing" onClick={onBack} className="-ms-2 text-kumo-subtle hover:text-kumo-default" />
-      {/* A heading rather than the dialog's title, which stays the sharing's, kept under it. */}
-      <h2 className="min-w-0 flex-1 truncate text-lg font-medium text-kumo-default">Protected resources</h2>
-      <CloseButton />
-    </header>
-    <div className="appears flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pb-6">
-      <p className="text-base text-pretty text-kumo-subtle">
-        People you add must verify access to these resources before they can use this {gadget ? 'gadget' : 'workspace'}.
-      </p>
-      <ProtectedResourceList entries={resourceTree(resources)} />
-    </div>
-  </>
-)
+const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; resources: ProtectedResource[]; onBack: () => void }) => {
+  const privateResources = resources.filter((resource) => resource.ownerOnly)
+  const other = resources.filter((resource) => !resource.ownerOnly)
+  return (
+    <>
+      <header className="flex items-center gap-2 p-6 pb-2">
+        <Button variant="ghost" icon={<ArrowLeft01Icon weight="bold" />} aria-label="Back to sharing" onClick={onBack} className="-ms-2 text-kumo-subtle hover:text-kumo-default" />
+        {/* A heading rather than the dialog's title, which stays the sharing's, kept under it. */}
+        <h2 className="min-w-0 flex-1 truncate text-lg font-medium text-kumo-default">Protected resources</h2>
+        <CloseButton />
+      </header>
+      <div className="appears flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-6 pb-6">
+        <p className="text-base text-pretty text-kumo-subtle">
+          People you add must verify access to these resources before they can use this {gadget ? 'gadget' : 'workspace'}.
+        </p>
+        {privateResources.length > 0 && (
+          <ProtectedResourceList
+            heading={{
+              title: 'Private',
+              count: privateResources.length,
+              description: gadget
+                ? 'These resources prevent other people from using this gadget live.'
+                : 'These resources prevent other people from opening this workspace.',
+            }}
+            entries={resourceTree(privateResources)}
+          />
+        )}
+        {other.length > 0 && (
+          <ProtectedResourceList
+            heading={privateResources.length > 0
+              ? { title: 'Other protected resources', count: other.length }
+              : undefined}
+            entries={resourceTree(other)}
+          />
+        )}
+      </div>
+    </>
+  )
+}
 
 /**
  * Who a workspace, or one of its gadgets, is shared with, and the way to share it with more, over
