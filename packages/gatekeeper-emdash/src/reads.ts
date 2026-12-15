@@ -43,7 +43,12 @@ import {
 // The transition scan has its own provider cursor. Never pass a cursor for
 // one status filter to a query with a different filter.
 type TransitionCursor = { main?: string; scan: string; remaining: string[] };
-export type Result = { value: unknown; needs: Need[]; cursor?: string | TransitionCursor };
+export type Result = {
+  value: unknown;
+  needs: Need[];
+  cursor?: string | TransitionCursor;
+  staleActions?: Set<string>;
+};
 export const roles = ["", "subscriber", "contributor", "author", "editor", "admin"];
 /** EmDash transfer packages permit at most 8 MiB for manifest.json. */
 export const maxManifestBytes = 8 * 1024 * 1024;
@@ -281,12 +286,12 @@ function pendingAssignment(
 ) {
   const sameGroup = change.assignmentGroup === (item.translationGroup ?? item.id);
   if (
-    change.promotedReferences &&
+    change.affectedReferences &&
     list === "references" &&
     change.ref.collection === r.collection &&
     (sameGroup || change.ref.id === r.id)
   )
-    return key === undefined || change.promotedReferences.includes(key);
+    return key === undefined || change.affectedReferences.includes(key);
   if (change.method === "setTerms")
     return (
       list === "taxonomies" &&
@@ -337,10 +342,16 @@ export async function lookup(
   const add = (kind: string, ...ids: unknown[]) =>
     needs.push([kind, ...ids.filter((x) => x !== undefined && x !== null).map(str)]);
   const protect = () => needs.push(privateNeed(r));
+  const staleActions = new Set<string>();
   const result = (value: unknown, d?: Data): Result => {
     if (!needs.length && action !== "Entry.comments")
       throw new Error("Missing EmDash read permissions.");
-    return { value, needs, cursor: d?.nextCursor ? str(d.nextCursor) : undefined };
+    return {
+      value,
+      needs,
+      cursor: d?.nextCursor ? str(d.nextCursor) : undefined,
+      ...(staleActions.size && { staleActions }),
+    };
   };
   const page = (data: Data, project: (x: Data) => unknown) =>
     result(rows(data.items).map(project), data);
@@ -357,7 +368,7 @@ export async function lookup(
     if (!item.draftRevisionId) return item;
     const snapshotId = str(item.draftRevisionId);
     const snapshot = await draftSnapshot(api, target, snapshotId);
-    add("snapshot", target.collection, target.id, snapshotId);
+    // The checked entry's draft requirement covers its snapshots, even after pruning.
     // REST overlays draft fields, but leaves the old URL on the live row.
     const slug = snapshot._slug;
     return typeof slug === "string" || slug === null ? { ...item, slug } : item;
@@ -502,24 +513,29 @@ export async function lookup(
       // EmDash lists live columns even with a newer working copy. Only
       // substitute the draft that matches the publication under review.
       const publishing = new Map<string, ReturnType<typeof summary>>();
-      const preparePublications = async (items: Data[]) => {
+      const prepareTransitions = async (items: Data[]) => {
         if (method !== "listEntries" || !pending.length) return;
         for (const row of items) {
-          if (row.status !== "published" && !row.draftRevisionId) continue;
-          const change = pending.findLast(
+          const changes = pending.filter(
             (x) =>
               x.ref.kind === "Entry" &&
               x.ref.collection === r.id &&
               x.ref.id === row.id &&
-              x.method === "publish",
+              ["publish", "unpublish", "schedule"].includes(x.method),
           );
-          if (!change) continue;
-          const working = await entry(api, change.ref);
-          if (!working.revision || working.revision !== change.args.revision) continue;
-          publishing.set(str(row.id), summary(await publication(change.ref, working.item)));
+          if (!changes.length) continue;
+          const working = await entry(api, changes[0].ref);
+          for (const change of changes) {
+            if (!working.revision || working.revision !== change.args.revision) {
+              staleActions.add(change.key);
+              continue;
+            }
+            if (change.method === "publish")
+              publishing.set(str(row.id), summary(await publication(change.ref, working.item)));
+          }
         }
       };
-      await preparePublications(rows(main.items));
+      await prepareTransitions(rows(main.items));
       const project = (x: Data) => {
         if (!draft && x.status !== "published") throw new Error("Draft access is required.");
         const working = publishing.get(str(x.id));
@@ -565,11 +581,12 @@ export async function lookup(
       const entering = rows(extra.items).filter(
         (item) => remaining.delete(str(item.id)) && item.status !== options.status,
       );
-      await preparePublications(entering);
+      await prepareTransitions(entering);
       const mainCursor = main.nextCursor ? str(main.nextCursor) : undefined;
       return {
         value: [...items, ...entering].map(project),
         needs,
+        staleActions,
         cursor:
           remaining.size && extra.nextCursor
             ? { main: mainCursor, scan: str(extra.nextCursor), remaining: [...remaining] }

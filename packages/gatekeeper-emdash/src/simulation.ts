@@ -510,6 +510,7 @@ export function overlay(
     const items = rows(result.value);
     const options = obj(args.options ?? {});
     for (const change of changes) {
+      if (base.staleActions?.has(change.key)) continue;
       // The title and searchable fields of a translation may be inherited.
       if (first && sameResource(r, change) && change.method === "createDraft") {
         const item = draft(change);
@@ -551,8 +552,7 @@ export function overlay(
     if (visible.some((item) => temporary(item.id))) result.needs.push(["editorial", String(r.id)]);
     const ids = new Set(visible.map((item) => item.id));
     result.needs = result.needs.filter(
-      ([kind, , id]) =>
-        (kind !== "draft" && kind !== "published" && kind !== "snapshot") || ids.has(id),
+      ([kind, , id]) => (kind !== "draft" && kind !== "published") || ids.has(id),
     );
     result.value = visible;
   }
@@ -578,6 +578,12 @@ export function overlay(
       throw new Error("This byline was deleted.");
     if (!sameResource(r, x)) continue;
     if (r.kind === "Entry") {
+      if (
+        (method === "read" || method === "compare") &&
+        ["publish", "unpublish", "schedule"].includes(x.method) &&
+        obj(base.value).revision !== x.args.revision
+      )
+        continue;
       // The comparison includes live fields, but not the live slug, rich-text
       // rendition or full reference list. Never present discarded draft data.
       if (x.method === "discardDraft" && (method === "read" || method === "references"))

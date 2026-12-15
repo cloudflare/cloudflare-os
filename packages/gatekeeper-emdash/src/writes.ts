@@ -32,7 +32,7 @@ import {
 export interface ChangePreview {
   stagesDraft?: boolean;
   assignmentGroup?: string;
-  promotedReferences?: string[];
+  affectedReferences?: string[];
 }
 
 export interface Change extends ChangePreview {
@@ -1084,18 +1084,33 @@ export async function checkEdit(
       live || (item.status === "published" && (!revisions || !!changes.bylines || !!changes.seo));
   } else live = live || item.status === "published";
   if (preview && (method === "publish" || method === "restoreRevision")) {
-    // The compare endpoint merges inherited links into the staged selection.
-    // Only the raw snapshot identifies the fields publication will replace.
-    const snapshot =
-      method === "restoreRevision"
-        ? obj((await recentRevision(api, r, a.revisionId)).data)
-        : item.draftRevisionId
-          ? await draftSnapshot(api, r, str(item.draftRevisionId))
-          : undefined;
-    const fields = Object.keys(obj(snapshot?._references ?? {}));
-    if (fields.length) {
-      preview.assignmentGroup = str(item.translationGroup ?? item.id);
-      preview.promotedReferences = fields;
+    // A revisioned restore replaces only this entry's draft. Publication
+    // and a non-revisioned restore can write the group's live links.
+    const current = item.draftRevisionId
+      ? await draftSnapshot(api, r, str(item.draftRevisionId))
+      : undefined;
+    const fields = new Set(Object.keys(obj(current?._references ?? {})));
+    let shared = method === "publish";
+    if (method === "restoreRevision") {
+      const selected = await recentRevision(api, r, a.revisionId);
+      if (selected.kind !== "recovery") {
+        for (const field of Object.keys(obj(obj(selected.data)._references ?? {})))
+          fields.add(field);
+        if (fields.size) {
+          try {
+            const schema = record(await api.get(modelPath(r.collection), { includeFields: true }));
+            shared = !Array.isArray(schema.supports) || !schema.supports.includes("revisions");
+          } catch (error) {
+            if (!(error instanceof ProviderError && error.status === 403)) throw error;
+            // With no schema evidence, don't promise that a sibling list is unchanged.
+            shared = true;
+          }
+        }
+      }
+    }
+    if (fields.size) {
+      if (shared) preview.assignmentGroup = str(item.translationGroup ?? item.id);
+      preview.affectedReferences = [...fields];
     }
   }
   if (preview && writesGroup) preview.assignmentGroup = str(item.translationGroup ?? item.id);

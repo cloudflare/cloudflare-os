@@ -963,6 +963,7 @@ describe("queued changes", () => {
     await posts.child("Entry", story.id).write("publish", { revision: "1" });
     get.mockClear().mockImplementation(async (path, options) => {
       if (path.endsWith("/trash")) return { items: [] };
+      if (path === "content/posts/en1") return { item: story, _rev: "1" };
       if (options?.status === "published")
         return { items: [{ ...story, id: "already-live", status: "published" }] };
       if (!options?.cursor) return { items: [{ ...story, id: "private" }], nextCursor: "more" };
@@ -1153,7 +1154,7 @@ describe("queued changes", () => {
   it.each(["publish", "restoreRevision"])(
     "withholds only references promoted by a pending %s",
     async (method) => {
-      const { session, get, tool, queue, actions, api } = setup();
+      const { session, get, tool, queue, actions } = setup();
       const snapshot = {
         id: "d1",
         entryId: "fr1",
@@ -1162,6 +1163,7 @@ describe("queued changes", () => {
       };
       get.mockImplementation(async (path) => {
         if (path === "revisions/d1") return { item: snapshot };
+        if (path === "schema/collections/posts") return { item: { ...model, supports: [] } };
         const id = path.split("/")[2];
         return {
           item: {
@@ -1179,13 +1181,10 @@ describe("queued changes", () => {
       const french = posts.child("Entry", "fr1");
       const sibling = posts.child("Entry", story.id);
       const args = method === "publish" ? { revision: "1" } : { revisionId: "d1" };
-      const ids = requirements(origin, [["snapshot", "posts", "fr1", "d1"]]);
       snapshot.entryId = "unrelated";
-      expect(await canRead(api, ids)).toEqual([false]);
       await expect(french.write(method, args)).rejects.toThrow("revision");
       expect(queue.submitAction).not.toHaveBeenCalled();
       snapshot.entryId = "fr1";
-      expect(await canRead(api, ids)).toEqual([true]);
       await french.write(method, args);
       for (const entry of [french, sibling]) {
         await expect(entry.read("references", { field: "related" })).rejects.toThrow(
@@ -1200,6 +1199,41 @@ describe("queued changes", () => {
       expect(await sibling.read("references")).toHaveProperty("related");
     },
   );
+  it("withholds discarded and restored reference fields only on the entry whose draft changes", async () => {
+    const { session, get, tool, queue, actions } = setup();
+    const old = {
+      collection: "posts",
+      entryId: story.id,
+      id: "old",
+      data: { _references: { restored: [] } },
+    };
+    const draft = { ...old, id: "current", data: { _references: { discarded: [] } } };
+    get.mockImplementation(async (path) => {
+      if (path === "revisions/current") return { item: draft };
+      if (path === "schema/collections/posts") return { item: model };
+      const id = path.split("/")[2];
+      const empty = { children: [] };
+      return {
+        item: {
+          ...story,
+          id,
+          draftRevisionId: id === story.id ? "current" : null,
+          references: { discarded: empty, restored: empty, untouched: empty },
+        },
+        _rev: "1",
+      };
+    });
+    tool.mockResolvedValue({ items: [draft, old] });
+    const posts = await session({ kind: "Collection", id: "posts" }, "editing");
+    const entry = posts.child("Entry", story.id);
+    await entry.write("restoreRevision", { revisionId: old.id });
+    for (const field of ["discarded", "restored"])
+      await expect(entry.read("references", { field })).rejects.toThrow("read references() again");
+    expect(await entry.read("references", { field: "untouched" })).toHaveProperty("untouched");
+    expect(await posts.child("Entry", "fr1").read("references")).toHaveProperty("discarded");
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    expect(await entry.read("references")).toHaveProperty("discarded");
+  });
   it("invalidates only shared lists replaced by a pending translation", async () => {
     const { session, get, actions, queue } = setup();
     get.mockImplementation(async (path) => {
@@ -3134,6 +3168,47 @@ describe("domain behavior and observer coverage", () => {
       undefined,
     );
   });
+  it.each(["publish", "schedule"])(
+    "keeps a draft on the correct pages after %s goes stale",
+    async (method) => {
+      const { session, get, queue, actions, send } = setup();
+      let revision = "1";
+      get.mockImplementation(async (path, params) => {
+        if (path.endsWith("/trash")) return { items: [] };
+        if (path === "content/posts")
+          return { items: params?.status && params.status !== "draft" ? [] : [story] };
+        return { item: story, _rev: revision };
+      });
+      const posts = await session({ kind: "Collection", id: "posts" });
+      const entry = posts.child("Entry", story.id);
+      await entry.write(
+        method,
+        method === "publish" ? { revision } : { revision, at: "2030-01-01T00:00:00Z" },
+      );
+      const status = method === "publish" ? "published" : "scheduled";
+      revision = "2";
+      expect(await posts.read("listEntries", { options: { status } })).toEqual([]);
+      expect(await posts.read("listEntries", { options: { status: "draft" } })).toMatchObject([
+        { id: story.id, status: "draft" },
+      ]);
+      expect(await entry.read("read")).toMatchObject({ status: "draft", revision });
+      await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+        "entry changed",
+      );
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+  it("uses the entry's draft permission after a publication snapshot is pruned", async () => {
+    const { api, get } = setup();
+    const ids = requirements(origin, [
+      ["draft", "posts", story.id],
+      ["snapshot", "posts", story.id, "pruned"],
+    ]);
+    expect(await canRead(api, ids)).toEqual([true, true]);
+    get.mockResolvedValue({ item: { ...story, status: "published" } });
+    expect(await canRead(api, ids)).toEqual([false, false]);
+    expect(get.mock.calls.every(([path]) => path === "content/posts/en1")).toBe(true);
+  });
   it("previews the matching working title and slug only in a republishing branch", async () => {
     const { session, get, queue, actions } = setup();
     const live = { ...story, status: "published" };
@@ -3165,7 +3240,6 @@ describe("domain behavior and observer coverage", () => {
     expect(queue.authorizeObservation.mock.calls.at(-1)?.[0].subresources).toEqual(
       requirements(origin, [
         ["list", "posts"],
-        ["snapshot", "posts", story.id, "d1"],
         ["draft", "posts", story.id],
         ["published", "posts", "other"],
       ]),

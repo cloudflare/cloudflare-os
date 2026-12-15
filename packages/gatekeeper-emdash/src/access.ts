@@ -242,18 +242,17 @@ async function probe(
       return drafts(api, a);
     case "reference-target":
     case "published":
+    // Older publication previews included the snapshot ID. EmDash can
+    // prune that row, but requires the same draft access to read its data.
+    case "snapshot":
     case "draft": {
       const data = await api.get(collectionPath(a) + "/" + seg(b));
       const item = obj(data.item);
       if (item.id !== b || item.type !== a) return false;
-      if (kind === "draft") return !!data._rev;
+      if (kind === "draft" || kind === "snapshot") return !!data._rev;
       if (kind === "published") return item.status === "published";
       // The target ID alone is visible with either published or draft access.
       return item.status === "published" || !!data._rev;
-    }
-    case "snapshot": {
-      const snapshot = obj((await api.get("revisions/" + seg(c))).item);
-      return snapshot.id === c && snapshot.collection === a && snapshot.entryId === b;
     }
     case "comparison":
       return read(collectionPath(a) + "/" + seg(b) + "/compare");
