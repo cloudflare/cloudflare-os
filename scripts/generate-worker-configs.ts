@@ -97,13 +97,16 @@ export async function renderWorkerConfig(dir: string): Promise<string> {
 }
 
 /**
- * Regenerates every Worker's wrangler.jsonc, writing only files whose content changed. With
- * `check`, writes nothing. Returns the repo-relative paths that differed.
+ * Regenerates Worker wrangler.jsonc files (every Worker when `dirs` is omitted), writing only
+ * files whose content changed. With `check`, writes nothing. Returns the repo-relative paths that
+ * differed.
  */
-export async function generateWorkerConfigs({ check }: { check: boolean }): Promise<string[]> {
-  const dirs = workerConfigDirs();
-  const rendered = await Promise.all(dirs.map(renderWorkerConfig));
-  return dirs.flatMap((dir, i) => {
+export async function generateWorkerConfigs(
+  { check, dirs }: { check: boolean; dirs?: readonly string[] },
+): Promise<string[]> {
+  const targets = dirs ?? workerConfigDirs();
+  const rendered = await Promise.all(targets.map(renderWorkerConfig));
+  return targets.flatMap((dir, i) => {
     const path = join(dir, GENERATED_NAME);
     if (existsSync(path) && readFileSync(path, "utf8") === rendered[i]) return [];
     const rel = relative(ROOT, path);
