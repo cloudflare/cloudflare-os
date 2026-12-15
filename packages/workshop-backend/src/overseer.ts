@@ -12555,7 +12555,7 @@ class OverseerImpl implements AgentHooks {
       // apply the same title as the chat itself.
       if (namesWorkspace()) {
         this.storage.title.put(result);
-        if (look) this.storage.look.put(look);
+        this.guessLook(look);
       }
 
       // TODO: Should we track costs for title generation? It's pretty negligible.
@@ -12565,6 +12565,12 @@ class OverseerImpl implements AgentHooks {
         event: "chat.title.generate.failed", chatId, error: err,
       });
     }
+  }
+
+  // Keep the look the naming model guessed, where the workspace has none: a guess never replaces
+  // one it already has, such as one someone set while the model was asked.
+  guessLook(look: WorkspaceLook | undefined): void {
+    if (look && !this.storage.look.get()) this.storage.look.put(look);
   }
 
   // Generate a title for the whole gadget, called only after code starts being written.
@@ -12596,7 +12602,7 @@ class OverseerImpl implements AgentHooks {
       }));
       if (title && this.ownerId) {
         this.storage.title.put(title);
-        if (look) this.storage.look.put(look);
+        this.guessLook(look);
       }
     } catch (err) {
       // Oh well, just leave the title as-is.
@@ -16074,7 +16080,8 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   async setLook(look: WorkspaceLook): Promise<void> {
     let ownerId = this.impl.ownerId;
     if (!ownerId) throw new Error("Workspace has been deleted.");
-    this.impl.storage.look.put(look);
+    // The validator lets through properties the type does not declare, so only its own are kept.
+    this.impl.storage.look.put({shape: look.shape, color: look.color});
     // Awaited for the owner as setTitle() awaits the title.
     await this.impl.userUpdateAttempt(ownerId);
   }
@@ -18681,7 +18688,8 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
 
   async setLook(look: GadgetLook): Promise<void> {
     let record = this.impl.getGadgetRecord(this.id);
-    record.look = look;
+    // Only its declared properties, as Overseer.setLook() keeps.
+    record.look = {icon: look.icon, color: look.color};
     this.impl.storage.gadgets.put(record);
   }
 

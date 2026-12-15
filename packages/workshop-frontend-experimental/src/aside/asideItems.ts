@@ -162,7 +162,7 @@ export const outputPage = ({ workspaceId, workpieceId, output }: OutputSummary) 
  * arrives. `pickingIcon` opens them on what its icon can be drawn as.
  */
 export const outputSettings = ({ workspaceId, workpieceId, title }: OutputSummary, pickingIcon = false) =>
-  ({ to: '/app/$itemId/settings', params: { itemId: itemPageId(workspaceId, { kind: 'output', workpieceId }) }, search: {}, state: { gadgetTitle: title, pickingIcon } }) as const
+  ({ to: '/app/$itemId/settings', params: { itemId: itemPageId(workspaceId, { kind: 'output', workpieceId }) }, search: {}, state: { gadgetTitle: title, pickingIcon: pickingIcon ? Date.now() : undefined } }) as const
 
 /** Where a shown item is on its own: nowhere for a connection, which is shown beside a chat alone. */
 export const pageOf = (workspaceId: string, item: AsideItem) =>

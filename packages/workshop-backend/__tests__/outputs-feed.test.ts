@@ -99,10 +99,11 @@ it("pushes a gadget's look, once a client sets it, to a subscribed user", async 
     using notifyClosed = new NativeRpcStub<() => void>(() => {});
     using client = await instance.open(ownerId, profileId, notifyClosed);
     using gadget = await client.getGadget(10);
-    await gadget.setLook(look);
+    // Only what a look is made of is kept, whatever else a client sends with it.
+    await gadget.setLook({...look, extra: new Map()} as typeof look);
   });
   await vi.waitFor(() => expect(updates.updates.at(-1)).toMatchObject([workspaceId, [{workpieceId: 10, title: "Budget", look}]]));
-  expect((await user.listOutputs()).outputs).toMatchObject([{workpieceId: 10, look}]);
+  expect((await user.listOutputs()).outputs[0]?.look).toEqual(look);
 });
 
 it("drops a shared workspace's outputs when access is revoked", async () => {

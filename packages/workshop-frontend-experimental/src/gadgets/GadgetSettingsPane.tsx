@@ -31,8 +31,8 @@ export type GadgetSettingsPaneProps = {
   workpieceId: number
   /** The title to show until the gadget's own arrives, e.g. from the gadget it was opened from. */
   initialTitle?: string
-  /** It was opened to change its icon: what the icon can be drawn as starts open. */
-  pickingIcon?: boolean
+  /** It was opened to change its icon (`HistoryState.pickingIcon`): what the icon can be drawn as starts open, and opens again for each time it is asked. */
+  pickingIcon?: number
   tab: GadgetSettingsTab
   onTabChange: (tab: GadgetSettingsTab) => void
   /** Back to the gadget itself. */
@@ -113,8 +113,11 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, pic
   useDocumentTitle(namesTab ? (title ? `Settings · ${title}` : 'Gadget settings') : undefined)
   // Why the last thing asked for was not done.
   const [problem, setProblem] = useState<string>()
-  // The look just chosen here, until the gadget itself says it.
+  // The look just chosen here, until the gadget itself says it: what it says from then on, as
+  // when someone else changes its icon, is what is shown.
   const [chosenLook, setChosenLook] = useState<GadgetLook>()
+  const saidLook = gadget?.look
+  if (chosenLook && saidLook?.icon === chosenLook.icon && saidLook?.color === chosenLook.color) setChosenLook(undefined)
   // The service connection currently being edited, kept while closing so the dialog doesn't blank.
   const [serviceEdit, setServiceEdit] = useState<{ open: boolean; info?: ServiceBindingEditInfo }>({ open: false })
   // Sequence counter to ignore superseded readServiceEditInfo() responses if the user clicks Edit again or closes.
@@ -155,7 +158,8 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, pic
           if (connection?.blocked()) return
           setChosenLook(next)
           attempt('change the gadget’s icon', () => settings.setLook(next).catch((error: unknown) => {
-            setChosenLook(undefined)
+            // Only this choice is put back: one made since stands.
+            setChosenLook((chosen) => (chosen === next ? undefined : chosen))
             throw error
           }))
         })}

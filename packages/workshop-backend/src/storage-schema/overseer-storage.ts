@@ -238,8 +238,8 @@ export type GadgetRecord = {
   output?: BlueprintOutput;
 
   /**
-   * How to draw the gadget's icon, as the agent that created it guessed (GadgetSummary.look).
-   * Purely descriptive, like `output`.
+   * How to draw the gadget's icon (GadgetSummary.look): as the agent that created it guessed, or
+   * as someone set it since. Purely descriptive, like `output`.
    */
   look?: GadgetLook;
 
@@ -1565,8 +1565,8 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // The workspace title. (Each chat, gatekeeper, and gadget has its own title, elsewhere.)
       title: "Untitled Workspace",
 
-      // How to draw the workspace's icon, guessed by the model that names the workspace, with the
-      // name (WorkspaceMetadata.look). Absent until it names one.
+      // How to draw the workspace's icon (WorkspaceMetadata.look): as the model that names the
+      // workspace guessed with the name, or as someone set it. Absent until either.
       look: <WorkspaceLook | undefined>undefined,
 
       // If present, this gadget was migrated from version zero, when a workspace had only one

@@ -271,7 +271,7 @@ const AppFrame = () => {
       to: '/app/$itemId/settings',
       params: { itemId: itemPageId(output.workspaceId, { kind: 'output', workpieceId: output.workpieceId }) },
       search: {},
-      state: { fromItem: true, gadgetTitle: title, pickingIcon },
+      state: { fromItem: true, gadgetTitle: title, pickingIcon: pickingIcon ? Date.now() : undefined },
     })
   // The chat an update from a gadget's template was proposed in, with the gadget beside it, showing it.
   const openUpdate = (output: AsideOutput, chatId: number) =>

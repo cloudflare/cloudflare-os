@@ -105,7 +105,7 @@ it("mirrors a workspace's look, guessed or set by a client, to its owner and to 
   using ownerFeed = await subscribed(owner);
   using readerFeed = await subscribed(reader);
   const guessed = {shape: "rocket"} as const;
-  await withImpl(workspace, impl => impl.storage.look.put(guessed));
+  await withImpl(workspace, impl => impl.guessLook(guessed));
   await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1))
     .toMatchObject([workspaceId, {id: workspaceId, look: guessed}]));
   await vi.waitFor(() => expect(readerFeed.updates.updates.at(-1))
@@ -117,12 +117,17 @@ it("mirrors a workspace's look, guessed or set by a client, to its owner and to 
     instance["impl"].ensureAmbientCapsules = async () => {};
     using notifyClosed = new NativeRpcStub<() => void>(() => {});
     using client = await instance.open(ownerId, ownerProfileId, notifyClosed);
-    await client.setLook(look);
+    // Only what a look is made of is kept, whatever else a client sends with it.
+    await client.setLook({...look, extra: new Map()} as typeof look);
   });
   // The owner's list has it by the time setLook() returns, as it has a new title.
-  expect(await owner.getWorkspace(workspaceId)).toMatchObject({title: "Plans", look});
+  expect((await owner.getWorkspace(workspaceId))?.look).toEqual(look);
   await vi.waitFor(() => expect(readerFeed.updates.updates.at(-1))
     .toMatchObject([workspaceId, {id: workspaceId, look}]));
+
+  // A later guess, as from naming the workspace again, leaves the look someone set.
+  await withImpl(workspace, impl => impl.guessLook({shape: "cloud"}));
+  await withImpl(workspace, impl => expect(impl.storage.look.get()).toEqual(look));
 });
 
 it("ignores activity from a listing older than one already taken", async () => {
