@@ -49,15 +49,16 @@ function gatekeeper(props: Props) {
   return { gk: new LinearGatekeeperImpl(ctx as never, {} as never), map };
 }
 
-/** A session's approval queue, recording every observation it authorizes. */
+/** A session's approval queue, recording every observation and submitted action. */
 function recordingQueue() {
   const observations: Record<string, unknown>[] = [];
+  const actions: Array<{ id: number; description: Record<string, unknown> }> = [];
   const queue = {
     dup: () => queue,
     authorizeObservation: async (observation: Record<string, unknown>) => void observations.push(observation),
-    submitAction: async () => {},
+    submitAction: async (id: number, description: Record<string, unknown>) => void actions.push({ id, description }),
   };
-  return { queue: queue as never, observations };
+  return { queue: queue as never, observations, actions };
 }
 
 /** Stubs Linear's GraphQL endpoint; `route` answers with `data`, or a Response sent as it is. */
@@ -404,5 +405,74 @@ describe("UserAccount.checkSubresourceAccess", () => {
     const { account: acct } = account();
     await expect(acct.checkSubresourceAccess(["workspace/acme", "workspace/acme/project/P"])).rejects.toThrow();
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("action field display hints", () => {
+  it("annotates issue create, state transition diffs, and comments while keeping audit IDs marked", async () => {
+    const states = [
+      { id: "state-todo", name: "Todo", type: "unstarted" },
+      { id: "state-prog", name: "In Progress", type: "started" },
+    ];
+    linearApi((query) => {
+      if (query.includes("teams(")) {
+        return { teams: { nodes: [{ id: "team-1", key: "ENG", name: "Engineering" }] } };
+      }
+      if (query.includes("states(")) {
+        return { team: { states: { nodes: states } } };
+      }
+      if (query.includes("labels(")) {
+        return { team: { labels: { nodes: [{ id: "lbl-1", name: "bug" }] } } };
+      }
+      if (query.includes("issue(")) {
+        return {
+          issue: {
+            id: "issue-1", identifier: "ENG-42", title: "Fix retries", description: "Old body",
+            url: "https://linear.app/acme/issue/ENG-42", priority: 2,
+            team: { id: "team-1", key: "ENG", name: "Engineering" },
+            state: states[0], assignee: null, labels: { nodes: [] }, parent: null, project: null,
+          },
+        };
+      }
+      return {};
+    });
+
+    const { gk } = gatekeeper({ resourceKind: "team", teamKeyOrId: "ENG" });
+    const { queue, actions } = recordingQueue();
+    const session = (await gk.startSession(queue)) as unknown as LinearTeam;
+
+    await session.createIssue({
+      title: "Add resource cards",
+      descriptionMarkdown: "Show tickets natively.",
+      state: "In Progress",
+      priority: "high",
+      labels: ["bug"],
+    });
+    const issue = (await session.getIssue("ENG-42")) as unknown as LinearIssue;
+    await issue.setState("In Progress");
+    await issue.postComment("Looks good");
+
+    expect(actions).toHaveLength(3);
+    expect(actions[0]!.description.descriptionIsComplete).toBe(true);
+    expect(actions[0]!.description.fields).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: "Team ID", display: { role: "audit" } }),
+      expect.objectContaining({ label: "Title", value: "Add resource cards", display: expect.objectContaining({ role: "title" }) }),
+      expect.objectContaining({ label: "Description", value: "Show tickets natively.", display: { role: "body" } }),
+      expect.objectContaining({ label: "State", value: "In Progress", display: { role: "status", tone: "info" } }),
+      expect.objectContaining({ label: "Labels", items: ["bug"], display: expect.objectContaining({ role: "detail" }) }),
+      expect.objectContaining({ label: "Label IDs", items: ["lbl-1"], display: { role: "audit" } }),
+    ]));
+
+    expect(actions[1]!.description.fields).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: "Issue ID", display: { role: "audit" } }),
+      expect.objectContaining({ label: "Current state", value: "Todo", display: { tone: "neutral", diff: { id: "state", side: "before" } } }),
+      expect.objectContaining({ label: "New state", value: "In Progress", display: expect.objectContaining({ role: "status", tone: "info", diff: { id: "state", side: "after" } }) }),
+      expect.objectContaining({ label: "New state ID", display: { role: "audit" } }),
+    ]));
+
+    expect(actions[2]!.description.fields).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: "Issue ID", display: { role: "audit" } }),
+      expect.objectContaining({ label: "Comment", value: "Looks good", display: expect.objectContaining({ role: "body" }) }),
+    ]));
   });
 });

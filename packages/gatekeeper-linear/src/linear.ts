@@ -17,6 +17,7 @@ import {
   SupportedResource,
   ResourceConfiguratorFrame,
   workerVersionTag,
+  type ActionFieldTone,
   type ActionKind,
   resourceTypeUrlPattern,
 } from "@gadgets/workshop-shared/gatekeeper";
@@ -2321,8 +2322,8 @@ class LinearIssueImpl extends RpcTarget implements LinearIssue {
         previous: { title: issue.title }, patch: { title }, title: `Set title of ${issue.identifier}` },
       { title: `Rename ${issue.identifier}`,
         ...onIssue(issue, label => `Change the title of ${label}.`)
-          .inline("Current title", issue.title)
-          .inline("New title", title)
+          .inline("Current title", issue.title, { diff: { id: "title", side: "before" } })
+          .inline("New title", title, { role: "title", icon: LINEAR_ISSUE_ICON, diff: { id: "title", side: "after" } })
           .finish(),
         implementsRevert: true },
     );
@@ -2337,7 +2338,7 @@ class LinearIssueImpl extends RpcTarget implements LinearIssue {
         title: `Edit description of ${issue.identifier}` },
       { title: `Edit description of ${issue.identifier}`,
         ...onIssue(issue, label => `Replace the description of ${label}.`)
-          .verbatim("New description", descriptionMarkdown, "markdown")
+          .verbatim("New description", descriptionMarkdown, "markdown", { role: "body", icon: LINEAR_ISSUE_ICON })
           .finish(),
         implementsRevert: true },
     );
@@ -2357,9 +2358,17 @@ class LinearIssueImpl extends RpcTarget implements LinearIssue {
         title: `Move ${issue.identifier} to ${target.name}` },
       { title: `Move ${issue.identifier} to ${target.name}`,
         ...onIssue(issue, label => `Change the state of ${label}.`)
-          .inline("Current state", issue.state?.name ?? "Unknown")
-          .inline("New state", target.name)
-          .inline("New state ID", target.id)
+          .inline("Current state", issue.state?.name ?? "Unknown", {
+            tone: workflowStateTone(issue.state?.type),
+            diff: { id: "state", side: "before" },
+          })
+          .inline("New state", target.name, {
+            role: "status",
+            tone: workflowStateTone(target.type),
+            icon: LINEAR_ISSUE_ICON,
+            diff: { id: "state", side: "after" },
+          })
+          .inline("New state ID", target.id, { role: "audit" })
           .finish(),
         implementsRevert: true },
     );
@@ -2397,7 +2406,7 @@ class LinearIssueImpl extends RpcTarget implements LinearIssue {
         title: `Set priority of ${issue.identifier}` },
       { title: `Set priority of ${issue.identifier} to ${priority}`,
         ...onIssue(issue, label => `Change the priority of ${label}.`)
-          .inline("Priority", priority)
+          .inline("Priority", priority, { role: "detail", tone: PRIORITY_TONE[priority], icon: LINEAR_ISSUE_ICON })
           .finish(),
         implementsRevert: true },
     );
@@ -2482,7 +2491,7 @@ class LinearIssueImpl extends RpcTarget implements LinearIssue {
       { title: `Set due date of ${issue.identifier}`,
         ...(date
           ? onIssue(issue, label => `Set the due date of ${label}.`)
-            .inline("Due date", date).finish()
+            .inline("Due date", date, { role: "detail", icon: LINEAR_ISSUE_ICON }).finish()
           : onIssue(issue, label => `Clear the due date of ${label}.`)
             .finish()),
         implementsRevert: true },
@@ -2550,7 +2559,7 @@ class LinearIssueImpl extends RpcTarget implements LinearIssue {
       { kind: "postComment", issueRef: issue.id, body: bodyMarkdown, synthetic, title: `Comment on ${issue.identifier}` },
       { title: `Comment on ${issue.identifier}`,
         ...onIssue(issue, label => `Post a comment on ${label}.`)
-          .verbatim("Comment", bodyMarkdown, "markdown")
+          .verbatim("Comment", bodyMarkdown, "markdown", { role: "body", icon: LINEAR_COMMENT_ICON })
           .finish(),
         implementsRevert: true },
     );
@@ -2621,31 +2630,73 @@ const PROVISIONAL_LABEL_NOTE =
   "_An ID starting with `~label:` stands for a label that an earlier pending action creates. " +
   "Applying this action uses the ID Linear assigns to that label._";
 
+const LINEAR_ISSUE_ICON = {
+  url: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%235E6AD2'/%3E%3Ccircle cx='8' cy='8' r='4' fill='none' stroke='%23fff' stroke-width='1.8'/%3E%3C/svg%3E",
+};
+
+const LINEAR_COMMENT_ICON = {
+  url: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%235E6AD2'/%3E%3Cpath d='M4 5.2h8v4.8H7.2L5 11.8V10H4z' fill='%23fff'/%3E%3C/svg%3E",
+};
+
+const WORKFLOW_STATE_TONE: Record<string, ActionFieldTone> = {
+  triage: "warning",
+  backlog: "neutral",
+  unstarted: "neutral",
+  started: "info",
+  completed: "success",
+  canceled: "danger",
+};
+
+const PRIORITY_TONE: Record<LinearPriority, ActionFieldTone> = {
+  none: "neutral",
+  low: "neutral",
+  medium: "warning",
+  high: "warning",
+  urgent: "danger",
+};
+
+function workflowStateTone(type: string | undefined): ActionFieldTone {
+  return (type && WORKFLOW_STATE_TONE[type]) || "neutral";
+}
+
 // Opens the description of an action on an existing issue: the gatekeeper's summary, naming the
 // issue by its identifier and title, then the exact ID the stored action applies to.
 function onIssue(issue: RawIssue, summary: (label: string) => string): ActionDescriptionBuilder {
-  const builder = buildDescription(summary(issueLabel(issue))).inline("Issue ID", issue.id);
+  const builder = buildDescription(summary(issueLabel(issue)))
+    .inline("Issue ID", issue.id, { role: "audit" });
   if (isProvisionalIssueId(issue.id)) builder.prose(PROVISIONAL_ISSUE_NOTE);
   return builder;
 }
 
 // Names a resolved user exactly. Display names need not be unique, so the ID and email go beside it.
-function describeAssignee(builder: ActionDescriptionBuilder, user: RawUser): ActionDescriptionBuilder {
-  builder.inline("Assignee", user.displayName ?? user.name).inline("Assignee ID", user.id);
-  if (user.email) builder.inline("Assignee email", user.email);
+function describeAssignee(
+  builder: ActionDescriptionBuilder, user: RawUser, withIcon = true,
+): ActionDescriptionBuilder {
+  builder
+    .inline("Assignee", user.displayName ?? user.name, { role: "detail", ...(withIcon ? { icon: LINEAR_ISSUE_ICON } : {}) })
+    .inline("Assignee ID", user.id, { role: "audit" });
+  if (user.email) builder.inline("Assignee email", user.email, { role: "detail" });
   return builder;
 }
 
 // Names resolved labels by name, then lists the exact IDs the action sends.
-function describeLabels(builder: ActionDescriptionBuilder, labels: readonly RawLabel[]): ActionDescriptionBuilder {
-  builder.list("Labels", labels.map(l => l.name)).list("Label IDs", labels.map(l => l.id));
+function describeLabels(
+  builder: ActionDescriptionBuilder, labels: readonly RawLabel[], withIcon = true,
+): ActionDescriptionBuilder {
+  builder
+    .list("Labels", labels.map(l => l.name), { role: "detail", ...(withIcon ? { icon: LINEAR_ISSUE_ICON } : {}) })
+    .list("Label IDs", labels.map(l => l.id), { role: "audit" });
   if (labels.some(l => isProvisionalLabelId(l.id))) builder.prose(PROVISIONAL_LABEL_NOTE);
   return builder;
 }
 
 // Names a parent issue by identifier, then gives the exact ID the action sends.
-function describeParent(builder: ActionDescriptionBuilder, parent: NonNullable<RawIssue["parent"]>): ActionDescriptionBuilder {
-  builder.inline("Parent issue", parent.identifier).inline("Parent issue ID", parent.id);
+function describeParent(
+  builder: ActionDescriptionBuilder, parent: NonNullable<RawIssue["parent"]>, withIcon = true,
+): ActionDescriptionBuilder {
+  builder
+    .inline("Parent issue", parent.identifier, { role: "detail", ...(withIcon ? { icon: LINEAR_ISSUE_ICON } : {}) })
+    .inline("Parent issue ID", parent.id, { role: "audit" });
   if (isProvisionalIssueId(parent.id)) builder.prose(PROVISIONAL_ISSUE_NOTE);
   return builder;
 }
@@ -2653,10 +2704,10 @@ function describeParent(builder: ActionDescriptionBuilder, parent: NonNullable<R
 // Every field the new label will carry. Color and description are sent only when given.
 function describeCreateLabel(team: RawTeam, name: string, options: LinearCreateLabelOptions | undefined): RenderedDescription {
   const builder = buildDescription(`Create a new label in team ${plainInline(team.key)}.`)
-    .inline("Team ID", team.id)
-    .inline("Name", name);
-  if (options?.color !== undefined) builder.inline("Color", options.color);
-  if (options?.description !== undefined) builder.verbatim("Description", options.description);
+    .inline("Team ID", team.id, { role: "audit" })
+    .inline("Name", name, { role: "title", icon: LINEAR_ISSUE_ICON });
+  if (options?.color !== undefined) builder.inline("Color", options.color, { role: "detail" });
+  if (options?.description !== undefined) builder.verbatim("Description", options.description, undefined, { role: "body" });
   return builder.finish();
 }
 
@@ -2674,17 +2725,21 @@ function describeCreateIssue(
   },
 ): RenderedDescription {
   const builder = buildDescription(`Create a new issue in team ${plainInline(team.key)}.`)
-    .inline("Team ID", team.id)
-    .inline("Provisional ID", provisionalId)
-    .inline("Title", options.title)
-    .verbatim("Description", options.descriptionMarkdown ?? "", "markdown");
-  if (resolved.stateObj) builder.inline("State", resolved.stateObj.name).inline("State ID", resolved.stateObj.id);
-  if (resolved.assigneeObj) describeAssignee(builder, resolved.assigneeObj);
-  if (resolved.labelObjs.length) describeLabels(builder, resolved.labelObjs);
-  if (options.priority) builder.inline("Priority", options.priority);
-  if (options.projectId) builder.inline("Project ID", options.projectId);
-  if (options.dueDate) builder.inline("Due date", options.dueDate);
-  if (resolved.parentObj) describeParent(builder, resolved.parentObj);
+    .inline("Team ID", team.id, { role: "audit" })
+    .inline("Provisional ID", provisionalId, { role: "audit" })
+    .inline("Title", options.title, { role: "title", icon: LINEAR_ISSUE_ICON })
+    .verbatim("Description", options.descriptionMarkdown ?? "", "markdown", { role: "body" });
+  if (resolved.stateObj) {
+    builder
+      .inline("State", resolved.stateObj.name, { role: "status", tone: workflowStateTone(resolved.stateObj.type) })
+      .inline("State ID", resolved.stateObj.id, { role: "audit" });
+  }
+  if (resolved.assigneeObj) describeAssignee(builder, resolved.assigneeObj, false);
+  if (resolved.labelObjs.length) describeLabels(builder, resolved.labelObjs, false);
+  if (options.priority) builder.inline("Priority", options.priority, { role: "detail", tone: PRIORITY_TONE[options.priority] });
+  if (options.projectId) builder.inline("Project ID", options.projectId, { role: "audit" });
+  if (options.dueDate) builder.inline("Due date", options.dueDate, { role: "detail" });
+  if (resolved.parentObj) describeParent(builder, resolved.parentObj, false);
   return builder.finish();
 }
 

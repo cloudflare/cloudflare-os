@@ -6,6 +6,7 @@ import {
   workerVersionTag,
   type AccountDescription,
   type ActionDescription,
+  type ActionFieldTone,
   type ActionKind,
   type ConnectHandoff,
   type Cursor,
@@ -471,6 +472,24 @@ function remainingLabels(action: RemoveLabelsAction): string[] {
     label => !action.labels.some(removed => removed.toLowerCase() === label.toLowerCase()));
 }
 
+const GITHUB_ISSUE_ICON = {
+  url: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231F883D'/%3E%3Ccircle cx='8' cy='8' r='4' fill='none' stroke='%23fff' stroke-width='1.5'/%3E%3Ccircle cx='8' cy='8' r='1.3' fill='%23fff'/%3E%3C/svg%3E",
+};
+
+const GITHUB_PR_ICON = {
+  url: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%238250DF'/%3E%3Ccircle cx='5.2' cy='4.8' r='1.4' fill='%23fff'/%3E%3Ccircle cx='5.2' cy='11.2' r='1.4' fill='%23fff'/%3E%3Ccircle cx='10.8' cy='11.2' r='1.4' fill='%23fff'/%3E%3Cpath d='M5.2 6.2v3.6M10.8 9.8V7.2c0-1.3-1-2.4-2.4-2.4H7.2' fill='none' stroke='%23fff' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E",
+};
+
+const GITHUB_COMMENT_ICON = {
+  url: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%2357606A'/%3E%3Cpath d='M4 5.2h8v4.8H7.2L5 11.8V10H4z' fill='%23fff'/%3E%3C/svg%3E",
+};
+
+const REVIEW_DECISION_TONE: Record<string, ActionFieldTone> = {
+  approve: "success",
+  requestChanges: "danger",
+  comment: "neutral",
+};
+
 /**
  * The approver-facing text for a staged action, rendered from the payload that will be applied so
  * every body, title, label and commit message the agent wrote is there to read in full. A push is
@@ -484,65 +503,78 @@ function describeGitHubAction(action: GitHubAction): RenderedDescription {
     case "createIssue": {
       const { options } = action;
       return noteReferenceRewrite(buildDescription(`Create a new issue in ${repo}.`)
-        .inline("Provisional ID", action.provisionalId)
-        .inline("Title", options.title)
-        .verbatim("Body", options.bodyMarkdown ?? "", "markdown")
-        .list("Labels", options.labels ?? [])
-        .list("Assignees", options.assignees ?? []), options.bodyMarkdown)
+        .inline("Provisional ID", action.provisionalId, { role: "audit" })
+        .inline("Title", options.title, { role: "title", icon: GITHUB_ISSUE_ICON })
+        .verbatim("Body", options.bodyMarkdown ?? "", "markdown", { role: "body" })
+        .list("Labels", options.labels ?? [], { role: "detail" })
+        .list("Assignees", options.assignees ?? [], { role: "detail" }), options.bodyMarkdown)
         .finish();
     }
     case "createPullRequest": {
       const { options } = action;
       return noteReferenceRewrite(buildDescription(
         `Create a new ${options.draft ? "draft " : ""}pull request in ${repo}.`)
-        .inline("Provisional ID", action.provisionalId)
-        .inline("Title", options.title)
-        .inline("Head branch", options.head)
-        .inline("Base branch", options.base)
-        .verbatim("Body", options.bodyMarkdown ?? "", "markdown"), options.bodyMarkdown)
+        .inline("Provisional ID", action.provisionalId, { role: "audit" })
+        .inline("Title", options.title, { role: "title", icon: GITHUB_PR_ICON })
+        .inline("Head branch", options.head, { role: "detail" })
+        .inline("Base branch", options.base, { role: "detail" })
+        .verbatim("Body", options.bodyMarkdown ?? "", "markdown", { role: "body" }), options.bodyMarkdown)
         .finish();
     }
-    case "setTitle":
+    case "setTitle": {
+      const icon = action.targetKind === "pull" ? GITHUB_PR_ICON : GITHUB_ISSUE_ICON;
       return buildDescription(`Change the title of #${action.targetId}.`)
-        .inline("Current title", action.previousTitle)
-        .inline("New title", action.title)
+        .inline("Current title", action.previousTitle, { diff: { id: "title", side: "before" } })
+        .inline("New title", action.title, { role: "title", icon, diff: { id: "title", side: "after" } })
         .finish();
-    case "setBody":
+    }
+    case "setBody": {
+      const icon = action.targetKind === "pull" ? GITHUB_PR_ICON : GITHUB_ISSUE_ICON;
       return noteReferenceRewrite(
         buildDescription(`Replace the Markdown body of #${action.targetId}.`)
-          .verbatim("New body", action.bodyMarkdown, "markdown"), action.bodyMarkdown)
+          .verbatim("New body", action.bodyMarkdown, "markdown", { role: "body", icon }), action.bodyMarkdown)
         .finish();
-    case "addLabels":
+    }
+    case "addLabels": {
+      const icon = action.targetKind === "pull" ? GITHUB_PR_ICON : GITHUB_ISSUE_ICON;
       return buildDescription(`Add labels to #${action.targetId}.`)
-        .list("Labels", action.labels)
+        .list("Labels", action.labels, { role: "detail", icon })
         .finish();
-    case "removeLabels":
+    }
+    case "removeLabels": {
+      const icon = action.targetKind === "pull" ? GITHUB_PR_ICON : GITHUB_ISSUE_ICON;
       return buildDescription(
         `Remove labels from #${action.targetId} by replacing its labels with the resulting set ` +
         "below, computed from its labels when this was staged. Any label added after this was " +
         "staged is removed too, and any other label removed since is added back.")
-        .list("Remove", action.labels)
-        .list("Resulting labels", remainingLabels(action))
+        .list("Remove", action.labels, { role: "detail", icon })
+        .list("Resulting labels", remainingLabels(action), { role: "detail" })
         .finish();
+    }
     case "changeState": {
       if (action.state !== "closed") {
         return buildDescription(`Reopen #${action.targetId}.`).finish();
       }
+      const icon = action.targetKind === "pull" ? GITHUB_PR_ICON : GITHUB_ISSUE_ICON;
       const builder = buildDescription(`Close #${action.targetId}.`);
-      if (action.reason) builder.inline("Reason", action.reason);
+      if (action.reason) builder.inline("Reason", action.reason, { role: "detail", icon });
       return builder.finish();
     }
     case "postComment":
       return noteReferenceRewrite(
         buildDescription(`Post a new Markdown comment on #${action.targetId}.`)
-          .verbatim("Comment", action.bodyMarkdown, "markdown"), action.bodyMarkdown)
+          .verbatim("Comment", action.bodyMarkdown, "markdown", { role: "body", icon: GITHUB_COMMENT_ICON }), action.bodyMarkdown)
         .finish();
     case "postReview": {
       const { review } = action;
       const builder = buildDescription(`Submit a review for pull request #${action.pullId}.`)
-        .inline("Decision", review.decision)
-        .inline("Reviewed head", review.revision.headSha)
-        .verbatim("Body", review.bodyMarkdown ?? "", "markdown");
+        .inline("Decision", review.decision, {
+          role: "status",
+          tone: REVIEW_DECISION_TONE[review.decision] ?? "neutral",
+          icon: GITHUB_PR_ICON,
+        })
+        .inline("Reviewed head", review.revision.headSha, { role: "audit" })
+        .verbatim("Body", review.bodyMarkdown ?? "", "markdown", { role: "body" });
       for (const [index, comment] of (review.diffComments ?? []).entries()) {
         const { target } = comment;
         // Every coordinate apply sends: a multi-line range carries its own start side.
@@ -552,9 +584,9 @@ function describeGitHubAction(action: GitHubAction): RenderedDescription {
             ? `${target.startLine}${target.startSide ? ` (${target.startSide})` : ""}-`
             : ""}${target.line} (${target.side})`;
         builder
-          .inline(`Diff comment ${index + 1} on`, where)
-          .inline(`Diff comment ${index + 1} provisional ID`, comment.provisionalCommentId)
-          .verbatim(`Diff comment ${index + 1}`, comment.bodyMarkdown, "markdown");
+          .inline(`Diff comment ${index + 1} on`, where, { role: "detail" })
+          .inline(`Diff comment ${index + 1} provisional ID`, comment.provisionalCommentId, { role: "audit" })
+          .verbatim(`Diff comment ${index + 1}`, comment.bodyMarkdown, "markdown", { role: "detail" });
       }
       return noteReferenceRewrite(builder, review.bodyMarkdown,
         ...(review.diffComments ?? []).map(comment => comment.bodyMarkdown)).finish();
@@ -562,18 +594,22 @@ function describeGitHubAction(action: GitHubAction): RenderedDescription {
     case "replyToDiffComment":
       return noteReferenceRewrite(
         buildDescription(`Reply to a diff discussion thread on pull request #${action.pullId}.`)
-          .inline("Thread", action.commentId)
-          .inline("Provisional ID", action.provisionalCommentId)
-          .verbatim("Reply", action.bodyMarkdown, "markdown"), action.bodyMarkdown)
+          .inline("Thread", action.commentId, { role: "key", icon: GITHUB_COMMENT_ICON })
+          .inline("Provisional ID", action.provisionalCommentId, { role: "audit" })
+          .verbatim("Reply", action.bodyMarkdown, "markdown", { role: "body" }), action.bodyMarkdown)
         .finish();
     case "mergePullRequest": {
       const options = action.options ?? {};
       const builder = buildDescription(`Merge pull request #${action.pullId}.`)
-        .inline("Head commit", action.expectedHeadSha);
-      if (options.method !== undefined) builder.inline("Method", options.method);
-      if (options.commitTitle !== undefined) builder.verbatim("Commit title", options.commitTitle);
+        .inline("Head commit", action.expectedHeadSha, { role: "audit" });
+      if (options.method !== undefined) {
+        builder.inline("Method", options.method, { role: "status", tone: "info", icon: GITHUB_PR_ICON });
+      }
+      if (options.commitTitle !== undefined) {
+        builder.verbatim("Commit title", options.commitTitle, undefined, { role: "title", icon: GITHUB_PR_ICON });
+      }
       if (options.commitMessage !== undefined) {
-        builder.verbatim("Commit message", options.commitMessage);
+        builder.verbatim("Commit message", options.commitMessage, undefined, { role: "body" });
       }
       return builder.finish();
     }
