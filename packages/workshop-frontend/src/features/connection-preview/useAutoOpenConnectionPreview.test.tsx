@@ -58,7 +58,8 @@ const mount = async () => {
 it('opens a connection at its first read and at each change queued after', async () => {
   const { server, opened, described } = await mount()
 
-  await server.emit(read(1, onDoc))
+  // A person's read, as a connection's slash command makes, is work as the agent's is.
+  await server.emit(read(1, { ...onDoc, from: 'user' }))
   expect(opened).toEqual([{ gatekeeperId: DOC, title: 'Notes' }])
 
   // A later read starts no work.
