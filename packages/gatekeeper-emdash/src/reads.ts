@@ -521,7 +521,7 @@ export async function lookup(
               x.ref.kind === "Entry" &&
               x.ref.collection === r.id &&
               x.ref.id === row.id &&
-              ["publish", "unpublish", "schedule", "discardDraft"].includes(x.method),
+              ["update", "publish", "unpublish", "schedule", "discardDraft"].includes(x.method),
           );
           if (!changes.length) continue;
           const working = await entry(api, changes[0].ref);
@@ -602,7 +602,9 @@ export async function lookup(
       add(revision ? "draft" : "published", r.collection, r.id);
       for (const change of pending)
         if (
-          change.method === "discardDraft" &&
+          (change.method === "discardDraft" ||
+            change.method === "update" ||
+            change.method === "publish") &&
           sameResource(r, change) &&
           change.args.revision !== revision
         )
@@ -615,25 +617,34 @@ export async function lookup(
           );
         return result(details(publishing ? await publication(r, item) : item, revision));
       }
-      if (
-        pending.some((change) =>
-          pendingAssignment(
+      for (const change of pending) {
+        if (
+          staleActions.has(change.key) ||
+          !pendingAssignment(
             change,
             r,
             item,
             "references",
             a.field === undefined ? undefined : str(a.field),
-          ),
+          )
         )
-      )
+          continue;
+        if (
+          change.ref.id !== r.id &&
+          change.ref.kind === "Entry" &&
+          change.args.revision !== undefined &&
+          (await entry(api, change.ref)).revision !== change.args.revision
+        )
+          continue;
         throw new Error(
           "Wait for the shared reference change to be decided, then read references() again for the current selection.",
         );
+      }
       // The overlay supplies replacements from the caller's own actions.
       // Do not page through or record hidden, superseded targets.
       const replaced = new Set(
         pending.flatMap((change) =>
-          change.method === "update" && sameResource(r, change)
+          !staleActions.has(change.key) && change.method === "update" && sameResource(r, change)
             ? Object.keys(obj(obj(change.args.changes).references ?? {}))
             : [],
         ),

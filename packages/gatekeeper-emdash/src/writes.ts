@@ -16,6 +16,7 @@ import {
 import { record, memberTerm, references, roles, transfer, usage } from "./reads";
 import type { Grant, Ref } from "./resources";
 import {
+  digest,
   filePath,
   ProviderError,
   obj,
@@ -32,6 +33,7 @@ import {
 export interface ChangePreview {
   stagesDraft?: boolean;
   restoreBaseline?: string;
+  restoreLinks?: string;
   assignmentGroup?: string;
   affectedReferences?: string[];
 }
@@ -376,6 +378,37 @@ async function recentRevision(api: Source, r: Ref, id: unknown) {
   return revision;
 }
 
+// The comparison's live side contains raw translation groups, including
+// links hidden from ordinary entry reads. The draft side merges overrides.
+async function restoreLinks(api: Source, r: Ref, selected: Data) {
+  const historical = obj(obj(selected.data)._references ?? {});
+  const fields = Object.keys(historical).toSorted();
+  if (!fields.length) return undefined;
+  const incomplete =
+    "EmDash did not expose all live links for this revision. Restore it in EmDash.";
+  try {
+    const schema = record(await api.get(modelPath(r.collection), { includeFields: true }));
+    if (Array.isArray(schema.supports) && schema.supports.includes("revisions")) return "draft";
+    const { live } = await api.get(entryPath(r) + "/compare");
+    const links = obj(obj(live ?? {})._references ?? {});
+    const baseline = fields.map((field) => {
+      const groups = links[field];
+      if (
+        !Object.hasOwn(links, field) ||
+        !Array.isArray(groups) ||
+        groups.some((id) => typeof id !== "string" || !id)
+      )
+        throw new ActionApplyError(incomplete);
+      return [field, groups, historical[field]];
+    });
+    return digest(baseline);
+  } catch (error) {
+    if (error instanceof ProviderError && [403, 404].includes(error.status))
+      throw new ActionApplyError(incomplete);
+    throw error;
+  }
+}
+
 export async function sendChange(
   api: Source,
   grant: Grant,
@@ -500,7 +533,11 @@ export async function sendChange(
     case "TrashedEntry.deletePermanently":
       return del(path() + "/permanent");
     case "Entry.restoreRevision": {
-      await recentRevision(api, r, a.revisionId);
+      const selected = await recentRevision(api, r, a.revisionId);
+      if ((await restoreLinks(api, r, selected)) !== change.restoreLinks)
+        throw new ActionApplyError(
+          "The live reference selection changed. Review the links before restoring this revision.",
+        );
       // revision_restore has no current-revision precondition. Check after
       // reading history to minimize the gap before the provider's write.
       if (!change.restoreBaseline || (await entry(api, r)).revision !== change.restoreBaseline)
@@ -1095,20 +1132,9 @@ export async function checkEdit(
         throw new ActionApplyError("Read the current draft before restoring a revision.");
       preview.restoreBaseline = revision;
       const selected = await recentRevision(api, r, a.revisionId);
-      if (selected.kind !== "recovery") {
-        for (const field of Object.keys(obj(obj(selected.data)._references ?? {})))
-          fields.add(field);
-        if (fields.size) {
-          try {
-            const schema = record(await api.get(modelPath(r.collection), { includeFields: true }));
-            shared = !Array.isArray(schema.supports) || !schema.supports.includes("revisions");
-          } catch (error) {
-            if (!(error instanceof ProviderError && error.status === 403)) throw error;
-            // With no schema evidence, don't promise that a sibling list is unchanged.
-            shared = true;
-          }
-        }
-      }
+      for (const field of Object.keys(obj(obj(selected.data)._references ?? {}))) fields.add(field);
+      preview.restoreLinks = await restoreLinks(api, r, selected);
+      shared = !!preview.restoreLinks && preview.restoreLinks !== "draft";
     }
     if (fields.size) {
       if (shared) preview.assignmentGroup = str(item.translationGroup ?? item.id);

@@ -580,7 +580,7 @@ export function overlay(
     if (r.kind === "Entry") {
       if (
         (method === "read" || method === "compare") &&
-        ["publish", "unpublish", "schedule", "discardDraft"].includes(x.method) &&
+        ["update", "publish", "unpublish", "schedule", "discardDraft"].includes(x.method) &&
         obj(base.value).revision !== x.args.revision
       )
         continue;

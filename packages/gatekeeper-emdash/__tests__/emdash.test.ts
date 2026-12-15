@@ -1077,6 +1077,41 @@ describe("queued changes", () => {
     await expect((await session(article)).read("revisions", { limit: 51 })).rejects.toThrow("50");
     expect(tool).not.toHaveBeenCalled();
   });
+  it("does not mask current fields or reference targets behind a stale edit", async () => {
+    const { session, queue, get } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const entry = posts.child("Entry", story.id);
+    let revision = "1";
+    get.mockImplementation(async (path) => {
+      if (path.startsWith("schema/")) return { item: model };
+      const changed = revision === "2";
+      const data = { title: changed ? "Newer" : "News" };
+      if (path.endsWith("/compare")) return { live: null, draft: data, hasChanges: true };
+      if (path.endsWith("/trash")) return { items: [] };
+      const children = changed ? [{ collection: "posts", id: "fresh" }] : [];
+      const item = { ...story, data, references: { related: { children } } };
+      if (path === "content/posts") return { items: [item] };
+      return { item, _rev: revision };
+    });
+    await entry.write("update", {
+      revision,
+      changes: {
+        fields: { title: "Proposed" },
+        references: { related: { expected: [], replacement: ["old"] } },
+      },
+    });
+    expect(await entry.read("references")).toMatchObject({ related: { ids: ["old"] } });
+    revision = "2";
+    expect(await entry.read("read")).toMatchObject({ title: "Newer", revision });
+    expect(await entry.read("compare")).toMatchObject({ draft: { title: "Newer" }, revision });
+    expect(await posts.read("listEntries")).toMatchObject([{ title: "Newer" }]);
+    expect(await entry.read("references", { field: "related" })).toMatchObject({
+      related: { ids: ["fresh"] },
+    });
+    expect(queue.authorizeObservation.mock.calls.at(-1)?.[0].subresources).toContain(
+      requirements(origin, [["reference-target", "posts", "fresh"]])[0],
+    );
+  });
   it("rejects a stale edit at decision time", async () => {
     const { session, actions, queue, get, send } = setup();
     await (
@@ -1177,6 +1212,7 @@ describe("queued changes", () => {
       };
       get.mockImplementation(async (path) => {
         if (path === "revisions/d1") return { item: snapshot };
+        if (path.endsWith("/compare")) return { live: { _references: { related: [] } } };
         if (path === "schema/collections/posts") return { item: { ...model, supports: [] } };
         const id = path.split("/")[2];
         return {
@@ -1213,6 +1249,53 @@ describe("queued changes", () => {
       expect(await sibling.read("references")).toHaveProperty("related");
     },
   );
+  it("refuses missing or changed live link selections even when the restore revision still matches", async () => {
+    const { session, get, tool, actions, queue } = setup();
+    const entry = await session(collectionEntry);
+    let live: Data | null = null;
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/compare")) return { live };
+      if (path.startsWith("schema/")) return { item: { ...model, supports: [] } };
+      return { item: story, _rev: "1" };
+    });
+    const old = {
+      id: "old",
+      entryId: story.id,
+      collection: "posts",
+      data: { _references: { related: ["older"] } },
+    };
+    tool.mockResolvedValue({ items: [old] });
+    const restore = () => entry.write("restoreRevision", { revisionId: old.id });
+    await expect(restore()).rejects.toThrow("all live links");
+    live = { _references: { other: [] } };
+    await expect(restore()).rejects.toThrow("all live links");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    live = { _references: { related: ["current"], other: [] } };
+    await restore();
+    live = { _references: { related: ["current", "added-by-sibling"] } };
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "live reference selection changed",
+    );
+    expect(tool.mock.calls.every(([name]) => name === "revision_list")).toBe(true);
+    await restore();
+    live = { _references: { related: ["current", "added-by-sibling"], other: ["another"] } };
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    expect(tool.mock.calls.at(-1)?.[0]).toBe("revision_restore");
+  });
+  it("reports a restore conflict at the provider as a definite rejection", async () => {
+    const { session, tool, actions, queue } = setup();
+    const entry = await session(collectionEntry);
+    const old = { id: "old", collection: "posts", entryId: story.id, data: {} };
+    tool.mockImplementation(async (name) => {
+      if (name === "revision_list") return { items: [old] };
+      throw new ProviderError(409, "CONFLICT");
+    });
+    await entry.write("restoreRevision", { revisionId: old.id });
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "Read the entry again",
+    );
+    expect(tool.mock.calls.at(-1)?.[0]).toBe("revision_restore");
+  });
   it("rechecks the entry after looking up the restore target before dispatch", async () => {
     const { session, get, tool, actions, queue } = setup();
     const entry = await session(collectionEntry);

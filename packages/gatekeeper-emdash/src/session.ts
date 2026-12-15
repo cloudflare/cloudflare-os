@@ -539,11 +539,16 @@ export class Actions {
         return;
       }
       if (x.ref.kind === "Entry" && e instanceof ProviderError) {
-        const conditional = ["update", "publish", "unpublish", "schedule", "discardDraft"].includes(
-          x.method,
-        );
+        const conditional = [
+          "update",
+          "publish",
+          "unpublish",
+          "schedule",
+          "discardDraft",
+          "restoreRevision",
+        ].includes(x.method);
         if (
-          (conditional || ["unschedule", "trash", "restoreRevision"].includes(x.method)) &&
+          (conditional || ["unschedule", "trash"].includes(x.method)) &&
           e.code === "ENTRY_LOCKED"
         )
           throw new ActionApplyError(
