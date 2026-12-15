@@ -100,6 +100,19 @@ it("mirrors the workspace's rename and activity to its owner", async () => {
     .toMatchObject({title: "Roadmap", lastActive, totalCost: 2.5}));
 });
 
+it("mirrors the look guessed for a workspace to its owner and to a collaborator", async () => {
+  const {owner, reader, workspace, workspaceId} = await setup();
+  using ownerFeed = await subscribed(owner);
+  using readerFeed = await subscribed(reader);
+  const look = {shape: "rocket"} as const;
+  await withImpl(workspace, impl => impl.storage.look.put(look));
+  await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1))
+    .toMatchObject([workspaceId, {id: workspaceId, look}]));
+  await vi.waitFor(() => expect(readerFeed.updates.updates.at(-1))
+    .toMatchObject([workspaceId, {id: workspaceId, look}]));
+  expect(await owner.getWorkspace(workspaceId)).toMatchObject({title: "Plans", look});
+});
+
 it("ignores activity from a listing older than one already taken", async () => {
   const {owner, workspaceId} = await setup();
   const newer = new Date(Date.now() + 60_000), older = new Date(Date.now() + 30_000);

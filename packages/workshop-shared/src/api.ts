@@ -5554,6 +5554,14 @@ export type WorkspaceMetadata = {
   /** Total cost of AI inference in dollars, if known. */
   totalCost?: number;
 
+  /**
+   * How to draw the workspace's icon, as whoever named the workspace guessed from what it is for
+   * (see `WorkspaceLook`): its shape, the colour being left as it starts. Absent until it is
+   * named for what is done in it. A guess only: a look a user chooses is their own, kept in their
+   * preferences, and is drawn in its place.
+   */
+  look?: WorkspaceLook;
+
   /** Whether the user has pinned this workspace to the top of their list. */
   pinned?: boolean;
 
@@ -5626,7 +5634,7 @@ export type WorkspaceMetadata = {
 
   // TODO:
   // - created / modified / activity times
-  // - icon? thumbnail?
+  // - thumbnail?
 }
 
 /**
@@ -5713,6 +5721,54 @@ export function isOutputIcon(value: unknown): value is OutputIcon {
 }
 
 /**
+ * The colours a workspace's or a gadget's icon may be drawn in, in the order they are offered in.
+ * The first, the page's opposite, is the one an icon is in until another is chosen. Like
+ * `OUTPUT_ICONS`, a closed set of keys: the colours themselves live in the frontend.
+ */
+export const ICON_COLORS = ["contrast", "red", "orange", "green", "teal", "blue", "purple",
+    "pink"] as const;
+
+/** One of `ICON_COLORS`. */
+export type IconColor = typeof ICON_COLORS[number];
+
+/**
+ * The shapes a workspace's icon may be drawn as, in the order they are offered in. The folder is
+ * first: it is the one until another is chosen.
+ */
+export const WORKSPACE_ICON_SHAPES = ["folder", "briefcase", "notepad", "stack", "window", "house",
+    "building", "rocket", "cloud", "cone", "bulb", "robot"] as const;
+
+/** One of `WORKSPACE_ICON_SHAPES`. */
+export type WorkspaceIconShape = typeof WORKSPACE_ICON_SHAPES[number];
+
+/**
+ * How a workspace's icon is drawn: as what, and in which colour. What is left out is the first of
+ * each.
+ */
+export type WorkspaceLook = {shape?: WorkspaceIconShape; color?: IconColor};
+
+/**
+ * The pictures a gadget's icon may be drawn as, each named for what it shows, in the order they
+ * are offered in. The app window is first: it is the one until another is chosen.
+ */
+export const GADGET_ICONS = [
+  "app", "document", "spreadsheet", "slides", "notebook", "checklist", "kanban", "gantt", "calendar", "timer",
+  "gauge", "chart", "pulse", "target", "database", "flow", "form", "code", "bug", "search",
+  "calculator", "wallet", "receipt", "bag", "package", "people", "chat", "mail", "bell", "lock",
+  "book", "cap", "flask", "pencil", "palette", "image", "video", "music", "mic", "sparkle",
+  "gamepad", "trophy", "star", "heart", "food", "dumbbell", "plant", "plane", "map", "globe",
+] as const;
+
+/** One of `GADGET_ICONS`. */
+export type GadgetIcon = typeof GADGET_ICONS[number];
+
+/**
+ * How a gadget's icon is drawn: as what, and in which colour. What is left out is the first of
+ * each.
+ */
+export type GadgetLook = {icon?: GadgetIcon; color?: IconColor};
+
+/**
  * What instantiating a blueprint produces: a Document, a Spreadsheet, a Workflow, etc. Declared
  * by the blueprint's author (see `BlueprintMetadata.output`), inherited by every gadget instantiated
  * from it, and used wherever that gadget is shown in place of generic gadget.
@@ -5792,6 +5848,9 @@ export type OutputSummary = {
    * gadget built from scratch, which displays as a generic app.
    */
   output?: BlueprintOutput;
+
+  /** How to draw its icon, as its creator guessed (see `GadgetSummary.look`). */
+  look?: GadgetLook;
 
   title: string;
   workspaceTitle: string;
@@ -8635,6 +8694,9 @@ export type AiToolCall = {
      * proposed changes) instead of empty.
      */
     blueprintId?: string;
+
+    /** What the agent has the gadget's icon drawn as, if it says (see `GadgetSummary.look`). */
+    icon?: GadgetIcon;
   };
 
   /**
@@ -9224,6 +9286,14 @@ export type GadgetSummary = {
    * from. Absent means a generic app. The UI names and draws the workpiece from this.
    */
   output?: BlueprintOutput;
+
+  /**
+   * How to draw the gadget's icon, as the agent that created it guessed from what it is (see
+   * `GadgetLook`): its picture, the colour being left as it starts. Absent for a gadget created
+   * without one. A guess only: a look a user chooses is their own, kept in their preferences, and
+   * is drawn in its place.
+   */
+  look?: GadgetLook;
 
   /**
    * The gadget's head commit (40-hex hash) in the workspace's git object store -- i.e. its
