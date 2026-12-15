@@ -6,8 +6,8 @@ const definitions = {
   Site: ["", "Editorial site", "Content, media, bylines, taxonomy and layout."],
   Collection: [
     "content/:collection",
-    "Collection",
-    "Edit entries, translations and term assignments in one collection.",
+    "Collection by slug",
+    "Edit entries at this slug, including in any collection that replaces the current one.",
   ],
   Entry: ["content/:collection/:id", "Entry", "Edit one article or page in one language."],
   MediaLibrary: ["media", "Media library", "Organize assets, folders and usage."],
@@ -36,8 +36,8 @@ const definitions = {
   Schema: ["schema", "Schema", "Manage collections, fields and block definitions."],
   CollectionModel: [
     "schema/collections/:id",
-    "Collection model",
-    "Configure the fields of one collection.",
+    "Collection model by slug",
+    "Configure fields at this slug, including in any collection that replaces the current one.",
   ],
   BlockType: ["schema/block-types/:id", "Block type", "Manage a reusable block and its versions."],
   Moderation: ["comments", "Moderation", "Review visitor comments and moderate submissions."],
@@ -65,6 +65,7 @@ export type Ref = {
   folder?: string;
   entry?: string;
   pin?: string;
+  /** Legacy ID pins remain read-only. New collections are granted by slug. */
   collectionId?: string;
   single?: boolean;
 };

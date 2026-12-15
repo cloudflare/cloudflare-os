@@ -259,7 +259,8 @@ export class Actions {
                 : [],
             )
           : undefined;
-      const load = () => lookup(this.api, this.grant, r, method, args, cursor, transitions);
+      const load = () =>
+        lookup(this.api, this.grant, r, method, args, cursor, transitions, relevant);
       // Only stable, small catalogs are cached. ACL-sensitive members and binary
       // streams are resolved at the time of each read, including folder membership.
       base =

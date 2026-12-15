@@ -36,6 +36,9 @@ export default {
     return ui.selected(values.value?.trim() ?? "");
   },
   render({ values, ui, setValues, acceptedResourceUrlPatterns }) {
+    const bySlug =
+      values.value &&
+      /\/_emdash\/admin\/(?:content|schema\/collections)\/[^/?#]+\/?$/.test(values.value.trim());
     return (
       <Section>
         <RadioCards
@@ -49,7 +52,10 @@ export default {
             {
               value: "url",
               title: "Use a link",
-              description: "Paste the exact resource URL for this connection.",
+              description:
+                bySlug && values.mode === "url"
+                  ? "This grants access to the collection at this slug, even if another collection replaces it."
+                  : "Paste the exact resource URL for this connection.",
             },
           ]}
           onChange={(mode) => setValues({ mode, value: null })}

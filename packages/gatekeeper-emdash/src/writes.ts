@@ -101,6 +101,10 @@ function only(value: unknown, keys: string) {
 function requireWriteAccess(ref: Ref, method: string, args: Data) {
   // These endpoints address resources by name. A preliminary GET cannot
   // enforce a pinned ID on the mutation, including for older queued actions.
+  if (ref.collectionId)
+    throw new ActionApplyError(
+      "This collection ID binding is read-only. Bind the collection by slug to edit it.",
+    );
   if (ref.pin && ["Menu", "Section", "WidgetArea"].includes(ref.kind))
     throw new ActionApplyError("Edit menus, sections and widget areas through Layout.");
   if (ref.kind === "Taxonomy") {

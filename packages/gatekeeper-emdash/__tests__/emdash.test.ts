@@ -615,7 +615,7 @@ describe("queued changes", () => {
     const pager = posts.pages("listEntries", { options });
     expect(await pager.next()).toEqual([]);
     expect(queue.authorizeObservation.mock.calls.at(-1)?.[0].subresources).toEqual(
-      requirements(origin, [["editorial", "posts"]]),
+      requirements(origin, [[status === "published" ? "list" : "editorial", "posts"]]),
     );
     expect(await pager.next()).toMatchObject([
       { id: "matching", status },
@@ -623,14 +623,41 @@ describe("queued changes", () => {
     ]);
     expect(queue.authorizeObservation.mock.calls.at(-1)?.[0].subresources).toEqual(
       requirements(origin, [
-        ["editorial", "posts"],
-        ["draft", "posts", "matching"],
+        [status === "published" ? "list" : "editorial", "posts"],
+        [status === "published" ? "published" : "draft", "posts", "matching"],
         ["draft", "posts", story.id],
       ]),
     );
     expect(await pager.next()).toBeNull();
     expect(await other.read("listEntries", { options })).toEqual([]);
     expect(get).toHaveBeenLastCalledWith("content/posts", expect.objectContaining({ status }));
+  });
+  it("keeps empty and populated published pages readable by subscribers", async () => {
+    const { session, api, queue, get } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const saved = { ...story, status: "published" };
+    get
+      .mockResolvedValueOnce({ items: [], nextCursor: "after" })
+      .mockResolvedValueOnce({ items: [saved] });
+    const pages = posts.pages("listEntries", { options: { status: "published" } });
+    expect(await pages.next()).toEqual([]);
+    expect(await pages.next()).toMatchObject([{ id: saved.id }]);
+    const [empty, populated] = queue.authorizeObservation.mock.calls.map(([o]) => o.subresources!);
+    expect(empty).toEqual(requirements(origin, [["list", "posts"]]));
+    expect(populated).toEqual(
+      requirements(origin, [
+        ["list", "posts"],
+        ["published", "posts", story.id],
+      ]),
+    );
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/trash")) throw new ProviderError(403, "FORBIDDEN");
+      return path === "content/posts" ? { items: [saved] } : { item: saved };
+    });
+    expect(
+      await canRead(api, [...populated, ...requirements(origin, [["draft", "posts", story.id]])]),
+    ).toEqual([true, true, false]);
+    pages.close();
   });
   it("retains filtered pages and their cursor if a supplemental scan is too large", async () => {
     const { get, session } = setup();
@@ -1125,6 +1152,59 @@ describe("domain behavior and observer coverage", () => {
       "manual review",
     );
     expect(send).not.toHaveBeenCalled();
+  });
+  it("moves the whole term group before filtering and keeps translated text local", async () => {
+    const { session, queue, get, actions } = setup();
+    const terms = ["fr", "en"].flatMap((locale) => [
+      { id: "old-" + locale, locale, translationGroup: "old", label: "Old" },
+      { id: "new-" + locale, locale, translationGroup: "new", label: "New" },
+      {
+        id: "child-" + locale,
+        locale,
+        translationGroup: "child",
+        parentId: "old",
+        label: "Before",
+        description: "Existing",
+      },
+    ]);
+    get.mockResolvedValue({ terms });
+    const ref: Ref = { kind: "Taxonomy", id: "topics" };
+    const taxonomy = await session(ref, "editing");
+    const other = await session(ref, "reading");
+    await taxonomy.write("updateTerm", {
+      id: "child-fr",
+      patch: { parentId: "new-fr", label: "Après", description: "Après" },
+    });
+    for (const locale of ["fr", "en"]) {
+      const options = { locale, parentId: "old-" + locale };
+      expect(await taxonomy.read("listTerms", { options })).toEqual([]);
+      expect(await other.read("listTerms", { options })).toMatchObject([
+        { id: "child-" + locale, label: "Before" },
+      ]);
+      const visible = await taxonomy.read<Data[]>("listTerms", {
+        options: {
+          locale,
+          parentId: "new-" + locale,
+          search: locale === "fr" ? "Après" : "Before",
+        },
+      });
+      expect(visible).toMatchObject([
+        {
+          id: "child-" + locale,
+          parentId: "new",
+          label: locale === "fr" ? "Après" : "Before",
+          description: locale === "fr" ? "Après" : "Existing",
+        },
+      ]);
+      expect(visible[0]).not.toHaveProperty("translationGroup");
+      expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toContain(
+        requirements(origin, [["term", "topics", "child-" + locale]])[0],
+      );
+    }
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    expect(
+      await taxonomy.read("listTerms", { options: { locale: "en", parentId: "old-en" } }),
+    ).toMatchObject([{ id: "child-en" }]);
   });
   it("matches a child term using either the parent row or its translation group", async () => {
     const { session, get } = setup();
@@ -2237,6 +2317,25 @@ describe("domain behavior and observer coverage", () => {
     expect(await canRead(api, observed)).toEqual([false, true]);
     expect(send).not.toHaveBeenCalled();
     page.close();
+  });
+  it("refuses mutations of a legacy ID-pinned collection, including queued writes", async () => {
+    const { session, api, queue, send } = setup();
+    const ref: Ref = { kind: "Collection", id: "posts", collectionId: model.id };
+    const posts = await session(ref);
+    expect(allowedKinds({ ...grant, ref })).toEqual([]);
+    const byId = await session({ ...ref, kind: "CollectionModel" });
+    await expect(
+      posts.write("createDraft", { input: { fields: { title: "Draft" } } }),
+    ).rejects.toThrow("by slug");
+    await expect(posts.child("Entry", story.id).write("trash")).rejects.toThrow("by slug");
+    await expect(byId.write("addField", { field: { slug: "first" } })).rejects.toThrow("by slug");
+    await expect(
+      checkEdit(api, { ...ref, kind: "CollectionModel" }, "update", {
+        settings: { label: "Name" },
+      }),
+    ).rejects.toThrow("by slug");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
   it("rechecks the model ID before a previously bound collection is used", async () => {
     const { session, get } = setup();

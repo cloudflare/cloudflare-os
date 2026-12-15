@@ -101,6 +101,11 @@ export class Test extends DurableObject {
       const facet = this.ctx.facets.get("test-" + spec.id, () => ({ class: binding }));
       const description = await facet.describe();
       const kind = description.tsType.slice("EmDash".length);
+      if (
+        ["Collection", "CollectionModel"].includes(kind) &&
+        !description.snippet.includes("replaces")
+      )
+        throw Error("missing scope of collection grant");
       if (!(await facet.getTypeScriptTypes()).includes("interface " + description.tsType + " "))
         throw Error("no types for " + spec.id);
       const queue = new Queue();
@@ -252,6 +257,8 @@ export class Test extends DurableObject {
       const {
         items: [posts],
       } = await picker.browse({ parentId: "root", query: "Posts", cursor: null });
+      if (!posts.choice?.subtitle.includes("replacement collection"))
+        throw Error("missing slug grant explanation");
       return await picker.selected(posts.id);
     };
     const resourceUrl = await choosePosts(collection.id);

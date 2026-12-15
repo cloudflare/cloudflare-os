@@ -16,6 +16,8 @@ import {
   type Need,
 } from "./access";
 import type { Grant, Ref } from "./resources";
+import type { Change } from "./writes";
+import { previewTermUpdates } from "./simulation";
 import {
   filePath,
   obj,
@@ -186,6 +188,7 @@ export async function lookup(
   a: Data = {},
   cursor?: Result["cursor"],
   transitions?: string[],
+  pending: Change[] = [],
 ): Promise<Result> {
   // For reads of a pinned row, check the actual response. Names and slugs
   // can be reassigned between a preliminary probe and the read.
@@ -308,10 +311,13 @@ export async function lookup(
     case "Collection.translations": {
       const trash = method === "listTrash",
         translations = method === "translations";
-      const draft = trash || (await drafts(api, collectionSlug()));
+      const publishedOnly = method === "listEntries" && options.status === "published";
+      const draft =
+        trash ||
+        ((!publishedOnly || !!transitions?.length) && (await drafts(api, collectionSlug())));
       if (!draft && options.status && options.status !== "published")
         throw new Error("Draft access is required.");
-      add(draft ? "editorial" : "list", collectionSlug());
+      add(draft && !publishedOnly ? "editorial" : "list", collectionSlug());
       const date = obj(options.date ?? {});
       const path =
         collectionPath(collectionSlug()) +
@@ -335,7 +341,12 @@ export async function lookup(
           : await api.get(path, params);
       const project = (x: Data) => {
         if (!draft && x.status !== "published") throw new Error("Draft access is required.");
-        add(trash ? "trashed" : draft ? "draft" : "published", collectionSlug(), x.id);
+        const publicSummary = publishedOnly && x.status === "published";
+        add(
+          trash ? "trashed" : draft && !publicSummary ? "draft" : "published",
+          collectionSlug(),
+          x.id,
+        );
         return summary(x);
       };
       const candidates = resume
@@ -593,30 +604,43 @@ export async function lookup(
     case "Taxonomy.termTranslations": {
       const path = "taxonomies/" + id() + "/terms";
       add("term-list", r.id, options.locale ?? locale);
+      const updates = pending.filter(
+        (change) =>
+          change.ref.kind === "Taxonomy" &&
+          change.ref.id === r.id &&
+          change.method === "updateTerm",
+      );
+      // A move in another locale can affect even a one-locale query. Use
+      // the family tree only for previews that need to resolve row IDs.
+      const edited = updates.length
+        ? previewTermUpdates(await termInventory(api, str(r.id)), updates)
+        : undefined;
       const project = (x: Data) => {
         add("term", r.id, x.id);
-        return pick(x, termKeys);
+        return pick(edited?.get(str(x.id)) ?? x, termKeys);
       };
       if (method === "getTerm")
         return result(project(obj((await api.get(path + "/" + seg(a.slug), { locale })).term)));
       if (method === "termTranslations") {
-        project(await memberTerm(api, str(r.id), a.id));
+        project(edited?.get(str(a.id)) ?? (await memberTerm(api, str(r.id), a.id)));
         return result(
           rows((await api.tool("taxonomy_term_translations", { id: a.id })).translations).map(
             project,
           ),
         );
       }
-      const d = await api.get(path, { locale: options.locale });
-      const terms = flattenTerms(rows(d.terms));
+      const terms = edited
+        ? [...edited.values()]
+        : flattenTerms(rows((await api.get(path, { locale: options.locale })).terms));
       const parent = options.parentId
         ? terms.find((term) => term.id === options.parentId)
         : undefined;
-      const parentId = parent ? (parent.translationGroup ?? parent.id) : options.parentId;
+      const parentId = parent ? taxonomyGroup(parent) : options.parentId;
       return result(
         terms
           .filter(
             (t) =>
+              (!options.locale || t.locale === options.locale) &&
               (!parentId || t.parentId === parentId) &&
               (!options.search ||
                 str(t.label).toLowerCase().includes(str(options.search).toLowerCase())),

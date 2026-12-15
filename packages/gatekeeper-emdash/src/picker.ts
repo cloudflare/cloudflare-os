@@ -26,10 +26,11 @@ export async function pinGrant(api: Source, parsed: ReturnType<typeof parseGrant
     case "Collection":
     case "CollectionModel":
       try {
-        ref.collectionId = str(record(await api.get(modelPath(ref.id))).id);
+        // Check existence. EmDash has no ID precondition on collection
+        // writes, so the picker grants the explicitly selected slug.
+        str(record(await api.get(modelPath(ref.id))).id);
       } catch (error) {
-        // Only a new editorial grant can use a slug when schema access
-        // is withheld. A pinned grant must always recheck its original ID.
+        // Editorial users may lack permission to inspect schema.
         if (kind !== "Collection" || !(error instanceof ProviderError && error.status === 403))
           throw error;
         rows((await api.get(collectionPath(ref.id), { limit: 1 })).items);
@@ -198,9 +199,7 @@ export class Picker extends RpcTarget implements PickerApi {
               kind: entries ? ("container" as const) : ("leaf" as const),
               selectable: collection,
               choice: {
-                subtitle: notice
-                  ? "Applies to the collection at this slug, even if it is replaced."
-                  : "Edit all entries, translations and term assignments.",
+                subtitle: "Edit all entries at this slug, including in a replacement collection.",
               },
             },
           ];
@@ -303,7 +302,15 @@ export class Picker extends RpcTarget implements PickerApi {
       const title = String(
         x.label ?? x.title ?? x.displayName ?? x.filename ?? x.name ?? x.slug ?? id,
       );
-      const subtitle = [collection, id, x.locale, x.state].filter(Boolean).join(" · ");
+      const subtitle = [
+        collection,
+        id,
+        x.locale,
+        x.state,
+        kind === "CollectionModel" && "Applies to any replacement at this slug.",
+      ]
+        .filter(Boolean)
+        .join(" · ");
       if ((title + " " + subtitle).toLowerCase().includes(query.toLowerCase()))
         options.push({ value, title, subtitle });
     };

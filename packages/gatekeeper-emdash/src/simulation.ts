@@ -1,7 +1,7 @@
 import type { Ref } from "./resources";
-import { privateNeed, type Need } from "./access";
+import { privateNeed, taxonomyGroup, type Need } from "./access";
 import type { Change } from "./writes";
-import { obj, pick, rows, type Data } from "./wire";
+import { obj, pick, rows, str, type Data } from "./wire";
 import type { Result } from "./reads";
 
 export function temporary(value: unknown): value is string {
@@ -184,6 +184,30 @@ function simulateMedia(
   }
 }
 
+/** Parent links use translation groups. Resolve both sides before filtering
+ * by locale, parent or search, then project away these internal group IDs. */
+export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) {
+  const moves = new Map<string, string | null>();
+  const edited = new Map(terms);
+  for (const change of changes) {
+    const id = str(change.args.id);
+    const term = edited.get(id);
+    if (!term) continue;
+    const patch = obj(change.args.patch);
+    edited.set(id, { ...term, ...pick(patch, "label slug description") });
+    if (patch.parentId === undefined) continue;
+    const parent = patch.parentId === null ? null : terms.get(str(patch.parentId));
+    if (parent === undefined)
+      throw new Error("Wait for the parent term to be saved before previewing this move.");
+    moves.set(taxonomyGroup(term), parent && taxonomyGroup(parent));
+  }
+  for (const [id, term] of edited) {
+    const parentId = moves.get(taxonomyGroup(term));
+    if (parentId !== undefined) edited.set(id, { ...term, parentId });
+  }
+  return edited;
+}
+
 // The locale selects a definition. It is never itself a mutable field.
 function editTaxonomy(row: Data, patch: Data) {
   Object.assign(row, pick(patch, "hierarchical collections"));
@@ -280,8 +304,7 @@ function simulateList(
       const i = items.findIndex((y) => y.id === (x.ref.kind === "Byline" ? x.ref.id : a.id));
       if (i < 0) continue;
       if (x.method === "delete" || x.method === "deleteTerm") items.splice(i, 1);
-      else if (x.method === "update" || x.method === "updateTerm")
-        Object.assign(items[i], obj(a.patch));
+      else if (x.method === "update") Object.assign(items[i], obj(a.patch));
       else if (x.method === "setEnabled") items[i].disabled = !a.enabled;
       else if (x.method === "setStatus") items[i].status = a.status;
     }

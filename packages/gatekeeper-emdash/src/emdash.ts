@@ -190,7 +190,9 @@ export class EmDashGatekeeper extends DurableObject<Env, Props> implements Gatek
     return {
       url,
       title: [resource.title, selection, new URL(origin).host].filter(Boolean).join(" · "),
-      snippet: resource.description,
+      snippet: ref.collectionId
+        ? "Read-only access to the original collection ID. Bind by slug for edits."
+        : resource.description,
       suggestedBindingName: "EMDASH_" + ref.kind.toUpperCase(),
       tsType: "EmDash" + ref.kind,
     };

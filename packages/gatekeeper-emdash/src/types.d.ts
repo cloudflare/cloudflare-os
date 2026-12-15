@@ -28,7 +28,7 @@ export interface EmDashSite {
   layout(): Promise<EmDashLayout>;
 }
 
-/** Editorial access to one collection and its entries. */
+/** Editorial access follows the collection slug, including any replacement at that slug. */
 export interface EmDashCollection {
   /** Describes the fields available when creating or editing an entry. Requires schema read access. */
   getSchema(): Promise<EmDashCollectionSchema>;
@@ -560,7 +560,7 @@ export interface EmDashStoredField extends EmDashFieldDefinition {
   blockTypes?: EmDashBlockTypeDetails[];
 }
 
-/** Schema management for one collection. */
+/** Schema management follows the collection slug, including any replacement at that slug. */
 export interface EmDashCollectionModel {
   /** Reads the collection settings, field order, and constraints. */
   read(): Promise<EmDashCollectionSchema & EmDashCollectionSettings>;
