@@ -99,18 +99,16 @@ describe('decoding', () => {
     expect(store.getSnapshot()).toEqual({ ...EMPTY, savedExports: { good: { accountId: 1, url: 'u', name: 'n' } } })
   })
 
-  it('reads outputs, workspace ids and looks, leaving out what is of another shape and a shape or colour there no longer is', async () => {
+  it('reads outputs and workspace ids, leaving out what is of another shape', async () => {
     const { store, server } = started()
     await server().updated({
       starredOutputs: JSON.stringify([{ workspaceId: 'w', workpieceId: 2 }, { workspaceId: 'w', workpieceId: 'x' }]),
       workspaceStars: JSON.stringify(['b', 3, 'a']),
-      workspaceLooks: JSON.stringify({ a: { shape: 'rocket', color: 'blue' }, b: { shape: 'gone', color: 'red' }, c: 'not a look' }),
     })
     expect(store.getSnapshot()).toEqual({
       ...EMPTY,
       starredOutputs: [{ workspaceId: 'w', workpieceId: 2 }],
       workspaceStars: ['b', 'a'],
-      workspaceLooks: { a: { shape: 'rocket', color: 'blue' }, b: { shape: undefined, color: 'red' } },
     })
   })
 

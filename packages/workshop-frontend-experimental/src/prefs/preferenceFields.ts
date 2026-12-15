@@ -1,6 +1,6 @@
 import {
-  GADGET_ICONS, ICON_COLORS, WORKSPACE_ICON_SHAPES, isOutputIcon,
-  type GadgetLook, type OutputIcon, type UserPreferences as StoredPreferences, type WorkspaceLook,
+  GADGET_ICONS, ICON_COLORS, isOutputIcon,
+  type GadgetLook, type OutputIcon, type UserPreferences as StoredPreferences,
 } from '@gadgets/workshop-shared/api'
 import { isRecord } from './stored'
 
@@ -110,12 +110,6 @@ export type AppPreferences = {
    * comes first; what is here that is not pinned is passed over. At most MAX_PIN_ORDER.
    */
   pinOrder: string[]
-  /**
-   * How the user had each workspace's icon drawn, by the workspace's id, from when a look was each
-   * user's own. Read for a workspace that has been given none since (`useWorkspaceLooks`), and no
-   * longer written: a look is the workspace's now, the same for everyone.
-   */
-  workspaceLooks: Record<string, WorkspaceLook>
 }
 
 export const EMPTY_PREFERENCES: AppPreferences = {
@@ -127,7 +121,6 @@ export const EMPTY_PREFERENCES: AppPreferences = {
   pinnedChats: [],
   pinnedApps: [],
   pinOrder: [],
-  workspaceLooks: {},
 }
 
 const isSavedExport = (value: unknown): value is SavedExport =>
@@ -148,16 +141,11 @@ const isOutputRef = (value: unknown): value is OutputRef =>
 
 const isOneOf = <Value extends string>(values: readonly Value[]) => (value: unknown): value is Value =>
   values.includes(value as Value)
-const isShape = isOneOf(WORKSPACE_ICON_SHAPES)
 const isGadgetIcon = isOneOf(GADGET_ICONS)
 const isColor = isOneOf(ICON_COLORS)
 
-// A shape or a colour there no longer is, is left out, which leaves that workspace the first of
+// A picture or a colour there no longer is, is left out, which leaves that gadget the first of
 // them rather than losing what else was chosen for it.
-const lookOf = ({ shape, color }: Record<string, unknown>): WorkspaceLook =>
-  ({ shape: isShape(shape) ? shape : undefined, color: isColor(color) ? color : undefined })
-
-// As `lookOf`, for a gadget's.
 const gadgetLookOf = ({ icon, color }: Record<string, unknown>): GadgetLook =>
   ({ icon: isGadgetIcon(icon) ? icon : undefined, color: isColor(color) ? color : undefined })
 
@@ -182,10 +170,6 @@ const parse = (text: string | undefined): unknown => {
 const entriesOf = <Value>(value: unknown, keep: (entry: unknown) => entry is Value): Record<string, Value> =>
   isRecord(value) ? Object.fromEntries(Object.entries(value).filter((entry): entry is [string, Value] => keep(entry[1]))) : {}
 
-// Each look kept under an id, read as `read` finds it.
-const looksOf = <Look>(value: unknown, read: (look: Record<string, unknown>) => Look): Record<string, Look> =>
-  Object.fromEntries(Object.entries(entriesOf(value, isRecord)).map(([id, look]) => [id, read(look)]))
-
 const isString = (value: unknown): value is string => typeof value === 'string'
 
 const listOf = <Value>(value: unknown, keep: (entry: unknown) => entry is Value): Value[] =>
@@ -205,7 +189,6 @@ export const decodePreferences = (stored: StoredPreferences): AppPreferences => 
   pinnedChats: listOfFound(parse(stored.pinnedChats), pinnedChatOf),
   pinnedApps: listOfFound(parse(stored.pinnedApps), pinnedAppOf),
   pinOrder: listOf(parse(stored.pinOrder), isString),
-  workspaceLooks: looksOf(parse(stored.workspaceLooks), lookOf),
 })
 
 /** `update` as kept in the account: each field it has as JSON text under its own key. */

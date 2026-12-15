@@ -2183,10 +2183,8 @@ of colours nobody chose. On its page the icon is a button, as its title is a fie
 (`WorkspaceIconPicker`): it opens a menu of the shapes and, under them, the colours
 (`DropdownMenu.SwatchGroup`), which stays open beside the icon so that each choice is seen on it.
 A choice is sent to the workspace (`useSetWorkspaceLook`, `Overseer.setLook()`), shown at once and
-put back if it is refused. A look was once each user's own, kept in their preferences
-(`workspaceLooks`): that is still drawn for a workspace given none since, under whatever the
-workspace says (`lookOver`), and is no longer written. A shape or colour the app no longer has
-is read as the first. Whatever draws a
+put back if it is refused. A shape or colour the app does not have is drawn as the first.
+Whatever draws a
 workspace's icon is given its look with its initials (`useWorkspaceLooks`), so that it is the same
 in the sidebar, the lists, a header and a filter.
 
