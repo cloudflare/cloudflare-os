@@ -567,7 +567,8 @@ export abstract class GatekeeperTestHost<Props, Env = unknown> extends DurableOb
   /**
    * The gatekeeper facet named `facetName`, made with `props` on first use and remade with those
    * same props whenever a stub it minted restores it; later `props` are ignored. A facet keeps its
-   * storage, so each scenario takes a fresh name.
+   * storage, so each scenario takes a fresh name. The first lookup pins the props before the class
+   * is resolved, so where it throws, retry under a fresh name rather than with corrected props.
    */
   protected async gatekeeper(facetName: string, props: Props): Promise<Fetcher<Gatekeeper<any>>> {
     // A record, so props that are `undefined` are stored too; a transaction, so two first uses in
