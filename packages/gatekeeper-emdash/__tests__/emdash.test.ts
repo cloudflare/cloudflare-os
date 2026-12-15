@@ -998,6 +998,33 @@ describe("domain behavior and observer coverage", () => {
       unresolved: [{ translationGroup: "translation", availableLocales: ["fr", "de"] }],
     });
   });
+  it("never treats an unchanged revision as proof that fields are confined to one entry", async () => {
+    const { session, get, queue } = setup();
+    get
+      .mockResolvedValueOnce({ item: story, _rev: "1" })
+      .mockRejectedValueOnce(new ProviderError(403, "INSUFFICIENT_SCOPE"));
+    const entry = await session(article);
+    await expect(
+      entry.write("update", { revision: "1", changes: { fields: { title: "New draft" } } }),
+    ).rejects.toThrow("Collection binding");
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(queue.submitAction).not.toHaveBeenCalled();
+  });
+  it("pins the owner's collection but requires schema access only for a disclosed schema", async () => {
+    const { session, queue, api, get } = setup();
+    const entry = await session({ ...article, single: false, collectionId: model.id });
+    await entry.read("read");
+    await entry.read("getSchema");
+    expect(get).toHaveBeenNthCalledWith(1, "schema/collections/posts");
+    const [content, schema] = queue.authorizeObservation.mock.calls.map(([o]) => o.subresources!);
+    expect(content).toEqual(requirements(origin, [["draft", "posts", story.id]]));
+    expect(schema).toEqual(requirements(origin, [["model", "posts", model.id]]));
+    get.mockImplementation(async (path) => {
+      if (path.startsWith("schema/")) throw new ProviderError(403, "INSUFFICIENT_SCOPE");
+      return { item: story, _rev: "1" };
+    });
+    expect(await canRead(api, [...content, ...schema])).toEqual([true, false]);
+  });
   it("rechecks the entire translation group before applying an edit without schema access", async () => {
     const { session, get, queue, actions, send } = setup();
     const check = () =>
@@ -1006,8 +1033,9 @@ describe("domain behavior and observer coverage", () => {
         .mockRejectedValueOnce(new ProviderError(403, "INSUFFICIENT_SCOPE"))
         .mockResolvedValueOnce({ translationGroup: "g1", translations: [story] });
     check().mockResolvedValueOnce({ items: [] });
-    const entry = await session(article);
+    const entry = await session({ ...article, single: false });
     await entry.write("update", { revision: "1", changes: { fields: { title: "New draft" } } });
+    expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(false);
     check()
       .mockResolvedValueOnce({ items: [], nextCursor: "more" })
       .mockResolvedValueOnce({ items: [{ id: "other", translationGroup: "g1" }] });
@@ -1022,7 +1050,7 @@ describe("domain behavior and observer coverage", () => {
       .mockResolvedValueOnce({ item: story, _rev: "1" })
       .mockRejectedValueOnce(new ProviderError(403, "INSUFFICIENT_SCOPE"))
       .mockResolvedValueOnce({ translationGroup: "g1", translations: [story, { id: "other" }] });
-    const entry = await session(article);
+    const entry = await session({ ...article, single: false });
     await expect(
       entry.write("update", { revision: "1", changes: { fields: { title: "New draft" } } }),
     ).rejects.toThrow("isolated draft");
@@ -1031,7 +1059,7 @@ describe("domain behavior and observer coverage", () => {
   it("can still check a menu target after the collection table has been removed", async () => {
     const { get, api } = setup();
     get.mockImplementation(async (path) => {
-      if (path === "content/removed/id/revisions/editors") return { items: [] };
+      if (path === "content/removed/id/revisions/editors") return { items: [null] };
       throw new ProviderError(500, "CONTENT_LIST_ERROR");
     });
     const ids = requirements(origin, [["menu-target", "removed", "id"]]);

@@ -166,7 +166,6 @@ export async function lookup(
   await ensureParent(api, r);
   const action = r.kind + "." + method;
   const needs: Need[] = [];
-  if (r.collectionId) needs.push(["model", str(r.collection ?? r.id), r.collectionId]);
   const add = (kind: string, ...ids: unknown[]) =>
     needs.push([kind, ...ids.filter((x) => x !== undefined && x !== null).map(str)]);
   const protect = () => needs.push(privateNeed(r));

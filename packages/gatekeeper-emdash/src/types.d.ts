@@ -120,7 +120,9 @@ export interface EmDashEntry {
    * By default the edit must stay in draft. Set allowLiveChanges to edit a published entry
    * in a collection without revisions, or to edit content already scheduled for publication.
    * An edit that would change another translation requires access through the collection.
-   * Without schema access, edit only unscheduled drafts without other translations, including in trash.
+   * Without schema access, only unscheduled drafts are editable. A direct binding can change
+   * the slug, bylines and SEO. Open through a collection to edit fields on a draft that has
+   * no other translations, including in trash. Such edits require approval.
    * On a revisioned collection, save bylines separately from fields and references.
    */
   update(revision: string, changes: EmDashEntryChanges): Promise<void>;

@@ -390,10 +390,23 @@ export class Test extends DurableObject {
       using article = link === ownCollection ? await owner.getEntry("one") : null;
       const handle = article ?? owner;
       const before = await handle.read();
-      const title = before.title + " edited";
-      await handle.update(before.revision, { fields: { title } });
+      if (article) {
+        await article.update(before.revision, { fields: { title: "New title" } });
+        if (queue.actions[0].autoApprovable) throw Error("unverified field scope needs review");
+      } else {
+        let denied = false;
+        try {
+          await owner.update(before.revision, { fields: { title: "Outside scope" } });
+        } catch {
+          denied = true;
+        }
+        if (!denied || queue.actions.length) throw Error("single entry queued a field edit");
+        await owner.update(before.revision, { slug: "edited" });
+      }
       await approve(binding, queue.actions[0].id);
-      if ((await handle.read()).title !== title) throw Error("content-only edit failed");
+      const saved = await handle.read();
+      if (saved.title !== "New title" || (!article && saved.slug !== "edited"))
+        throw Error("content-only edit failed");
     }
     if ((await oauthUser.describe()).grantedResourceTypeIds.join() !== "asset")
       throw Error("reported scopes withheld by provider");

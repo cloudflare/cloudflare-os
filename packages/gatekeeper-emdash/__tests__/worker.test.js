@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { assert, test, vi } from "vitest";
 
 test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", async (mode) => {
+  let writerSlug = "one";
   const titles = { site: "A", writer: "Own draft" };
   const drafts = [];
   vi.stubGlobal("fetch", async (url, init) => {
@@ -193,11 +194,17 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
         return Response.json({ success: true, data: { label: "New label" } });
     }
     if (req.method === "PUT") {
-      assert.equal(mode, "REST");
       const body = await req.json();
       assert.equal(body._rev, title);
-      title = body.data.title;
-      titles[owner] = title;
+      if (body.slug) {
+        assert.equal(owner, "writer");
+        assert.equal(body.data, undefined);
+        writerSlug = body.slug;
+      } else {
+        assert.equal(mode, "REST");
+        title = body.data.title;
+        titles[owner] = title;
+      }
     }
     const item = {
       id: "one",
@@ -211,7 +218,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       authorId: owner === "writer" ? "editor" : null,
       createdAt: "2026-01-01",
       updatedAt: "2026-01-01",
-      slug: "one",
+      slug: owner === "writer" ? writerSlug : "one",
       locale: "en",
     };
     const collection = {
@@ -293,5 +300,6 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
     verified: true,
   });
   assert.equal(titles.site, "B");
-  assert.equal(titles.writer, "Own draft edited edited");
+  assert.equal(titles.writer, "New title");
+  assert.equal(writerSlug, "edited");
 });

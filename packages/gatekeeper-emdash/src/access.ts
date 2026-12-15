@@ -99,7 +99,7 @@ async function menuAccess(api: Source, collection: string, target: string) {
   // The revision editors route tests the menu's draft permission. It reads
   // the global revisions table even if the collection has since been dropped.
   try {
-    rows((await api.get(path + "/" + seg(target) + "/revisions/editors")).items);
+    await api.get(path + "/" + seg(target) + "/revisions/editors");
     return async () => true;
   } catch (error) {
     if (!(error instanceof ProviderError && [403, 404].includes(error.status))) throw error;

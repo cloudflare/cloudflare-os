@@ -19,7 +19,7 @@ A **Site** binding covers editorial work. Schema management, moderation, adminis
 
 Use the picker to generate binding URLs. They identify resources to Workshop and can differ from the site's dashboard routes. The 26 resource types appear on 19 cards. For example, the collection picker can select either one entry or its collection. Types share a picker only when they request the same scopes. Each binding still grants just the selected resource.
 
-Open a collection to browse its entries. Search matches the titles and IDs on each page, including renamed drafts. Choose **Load more** to search additional pages. An author or contributor without schema access can enter the exact collection slug or paste a binding URL. When the schema is available the gatekeeper pins the collection ID. Without it, a Collection binding follows the slug, including a replacement collection using that slug. Use an Entry link to bind a specific ID. Without schema access, field edits require an unscheduled draft with no other translations, including in trash. EmDash checks the writer’s ownership and permissions.
+Open a collection to browse its entries. Search matches the titles and IDs on each page, including renamed drafts. Choose **Load more** to search additional pages. An author or contributor without schema access can enter the exact collection slug or paste a binding URL. When the schema is available the gatekeeper pins the collection ID. Without it, a Collection binding follows the slug, including a replacement collection using that slug. Use an Entry link to bind a specific ID. Without schema access, a direct Entry binding can change the slug, bylines and SEO on an unscheduled draft. Field edits require a Collection binding, an unscheduled draft with no other translations (including in trash), and approval. EmDash checks the writer’s ownership and permissions.
 
 Workshop requests the permissions for the selected card. If you connect all resource types, this includes administration. Workshop limits new bindings to the selected types and respects narrower scopes returned by OAuth. For personal tokens, the site enforces its own token scopes on each call. Adding a card can open a new consent flow.
 
@@ -27,7 +27,7 @@ On OAuth reconnect, the permissions selected last time are checked by default. Y
 
 ## Edit an article
 
-With an `EmDashEntry` session named `article`, pass the revision you read back to EmDash when editing. Re-read and reconcile on a revision conflict. Keep Portable Text arrays for lossless edits to fields with embeds or custom blocks.
+With an entry named `article` opened through a collection, pass the revision you read back to EmDash when editing. Re-read and reconcile on a revision conflict. Keep Portable Text arrays for lossless edits to fields with embeds or custom blocks.
 
 ```ts
 const before = await article.read();

@@ -674,10 +674,13 @@ async function transferStep(api: Source, name: string, args: Data, rest: () => P
   return route(api, name, args, rest, true);
 }
 
-// Without schema access an ordinary field might also change translations.
-// Require an isolated draft, checking both lists because deleting a translation
-// hides it from /translations without removing it from the shared group.
-async function checkIsolatedDraft(api: Source, r: Ref, item: Data, changes: Data) {
+async function checkWithoutSchema(api: Source, r: Ref, item: Data, changes: Data) {
+  // Creating a translation leaves the original revision unchanged. A
+  // membership check cannot contain an unknown field in a single-entry grant.
+  if (r.single && changes.fields)
+    throw new ActionApplyError(
+      "Editing fields without schema access requires a Collection binding.",
+    );
   if (
     item.status !== "draft" ||
     item.scheduledAt ||
@@ -688,7 +691,8 @@ async function checkIsolatedDraft(api: Source, r: Ref, item: Data, changes: Data
     throw new ActionApplyError(
       "Without schema access, edit only an unscheduled draft without shared references. Save bylines separately.",
     );
-  if (item.translationGroup === null) return;
+  // Slug, bylines and SEO belong to this entry alone.
+  if (!changes.fields || item.translationGroup === null) return;
   const group = str(item.translationGroup);
   const data = await api.get(entryPath(r) + "/translations");
   const translations = rows(data.translations);
@@ -760,8 +764,10 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
     } catch (error) {
       if (method !== "update" || !(error instanceof ProviderError && error.status === 403))
         throw error;
-      await checkIsolatedDraft(api, r, item, changes);
-      return false;
+      await checkWithoutSchema(api, r, item, changes);
+      // Rule 5. A collection field might propagate to a translation added
+      // during the save. Require a decision even for an isolated draft.
+      return !!changes.fields;
     }
     const fields = rows(model.fields);
     const revisions = Array.isArray(model.supports) && model.supports.includes("revisions");
