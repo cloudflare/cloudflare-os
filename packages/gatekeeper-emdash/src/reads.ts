@@ -521,7 +521,7 @@ export async function lookup(
               x.ref.kind === "Entry" &&
               x.ref.collection === r.id &&
               x.ref.id === row.id &&
-              ["publish", "unpublish", "schedule"].includes(x.method),
+              ["publish", "unpublish", "schedule", "discardDraft"].includes(x.method),
           );
           if (!changes.length) continue;
           const working = await entry(api, changes[0].ref);
@@ -600,6 +600,13 @@ export async function lookup(
     case "Entry.references": {
       const { item, revision } = await entry(api, r, options.richText === "markdown");
       add(revision ? "draft" : "published", r.collection, r.id);
+      for (const change of pending)
+        if (
+          change.method === "discardDraft" &&
+          sameResource(r, change) &&
+          change.args.revision !== revision
+        )
+          staleActions.add(change.key);
       if (method === "read") {
         const publishing =
           revision &&

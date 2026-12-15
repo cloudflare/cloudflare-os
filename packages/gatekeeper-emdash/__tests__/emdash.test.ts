@@ -247,12 +247,26 @@ describe("observations", () => {
     get.mockResolvedValue({ items: [], nextCursor: "repeat" });
     await expect(schema.read("listBlockTypes")).rejects.toThrow("complete list");
   });
-  it("does not let cached metadata bypass authorization", async () => {
+  it.each(["listCollections", "listBlockTypes"])(
+    "rechecks %s after OAuth narrows on the same connection",
+    async (method) => {
+      const { session, get, queue } = setup();
+      const schema = await session({ kind: "Schema" });
+      get
+        .mockResolvedValueOnce({ items: [model] })
+        .mockRejectedValueOnce(new ProviderError(403, "INSUFFICIENT_SCOPE"));
+      expect(await schema.read(method)).toHaveLength(1);
+      await expect(schema.read(method)).rejects.toThrow("INSUFFICIENT_SCOPE");
+      expect(queue.authorizeObservation).toHaveBeenCalledTimes(1);
+      expect(get).toHaveBeenCalledTimes(2);
+    },
+  );
+  it("authorizes every catalog observation", async () => {
     const { session, get, queue } = setup();
     await (await session(grant.ref)).read("listCollections");
     queue.authorizeObservation.mockRejectedValueOnce(new Error("denied"));
     await expect((await session(grant.ref)).read("listCollections")).rejects.toThrow("denied");
-    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledTimes(2);
   });
   it("checks all 10,000 observer targets in bounded RPCs under one generation", async () => {
     const ids = Array.from({ length: 10_000 }, (_, i) => String(i));
@@ -1199,6 +1213,22 @@ describe("queued changes", () => {
       expect(await sibling.read("references")).toHaveProperty("related");
     },
   );
+  it("rechecks the entry after looking up the restore target before dispatch", async () => {
+    const { session, get, tool, actions, queue } = setup();
+    const entry = await session(collectionEntry);
+    let revision = "1";
+    get.mockImplementation(async () => ({ item: story, _rev: revision }));
+    const history = { items: [{ id: "old", entryId: story.id, collection: "posts", data: {} }] };
+    tool.mockResolvedValueOnce(history).mockImplementationOnce(async () => {
+      revision = "2";
+      return history;
+    });
+    await entry.write("restoreRevision", { revisionId: "old" });
+    const [id, description] = queue.submitAction.mock.calls[0];
+    expect(JSON.stringify(description)).toContain("simultaneous edit");
+    await expect(actions.apply(id)).rejects.toThrow("entry changed before the restore");
+    expect(tool.mock.calls.map(([name]) => name)).toEqual(["revision_list", "revision_list"]);
+  });
   it("requires Collection for a restore and withholds the old revision in the editing branch", async () => {
     const { session, queue, actions, tool, get, send } = setup();
     const direct = await session(article);
@@ -3349,6 +3379,28 @@ describe("domain behavior and observer coverage", () => {
       });
     },
   );
+  it("shows the newer draft and references when a discard can no longer apply", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const entry = posts.child("Entry", story.id);
+    await entry.write("discardDraft", { revision: "1" });
+    const draft = { title: "New edit" };
+    const item = { ...story, data: draft, references: { related: { children: [] } } };
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/compare")) return { live: null, draft, hasChanges: true };
+      if (path.endsWith("/trash")) return { items: [] };
+      if (path === "content/posts") return { items: [item] };
+      return { item, _rev: "2" };
+    });
+    expect(await entry.read("read")).toMatchObject({ fields: draft, revision: "2" });
+    expect(await entry.read("compare")).toMatchObject({ draft, hasChanges: true, revision: "2" });
+    expect(await entry.read("references")).toHaveProperty("related");
+    expect(await posts.read("listEntries")).toMatchObject([{ title: draft.title }]);
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "entry changed",
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
   it("does not present discarded draft fields or references as a live preview", async () => {
     const { session, get, queue, actions } = setup();
     const live = { title: "Live title" },

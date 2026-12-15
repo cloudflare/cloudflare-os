@@ -576,11 +576,11 @@ export function overlay(
       x.args.id === r.id
     )
       throw new Error("This byline was deleted.");
-    if (!sameResource(r, x)) continue;
+    if (!sameResource(r, x) || base.staleActions?.has(x.key)) continue;
     if (r.kind === "Entry") {
       if (
         (method === "read" || method === "compare") &&
-        ["publish", "unpublish", "schedule"].includes(x.method) &&
+        ["publish", "unpublish", "schedule", "discardDraft"].includes(x.method) &&
         obj(base.value).revision !== x.args.revision
       )
         continue;

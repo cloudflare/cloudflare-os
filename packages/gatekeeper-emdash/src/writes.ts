@@ -31,6 +31,7 @@ import {
 
 export interface ChangePreview {
   stagesDraft?: boolean;
+  restoreBaseline?: string;
   assignmentGroup?: string;
   affectedReferences?: string[];
 }
@@ -500,6 +501,12 @@ export async function sendChange(
       return del(path() + "/permanent");
     case "Entry.restoreRevision": {
       await recentRevision(api, r, a.revisionId);
+      // revision_restore has no current-revision precondition. Check after
+      // reading history to minimize the gap before the provider's write.
+      if (!change.restoreBaseline || (await entry(api, r)).revision !== change.restoreBaseline)
+        throw new ActionApplyError(
+          "The entry changed before the restore. Read it again and review the new draft.",
+        );
       return tool("revision_restore", { revisionId: a.revisionId });
     }
     case "Entry.setTerms":
@@ -1084,6 +1091,9 @@ export async function checkEdit(
     const fields = new Set(Object.keys(obj(current?._references ?? {})));
     let shared = method === "publish";
     if (method === "restoreRevision") {
+      if (!revision)
+        throw new ActionApplyError("Read the current draft before restoring a revision.");
+      preview.restoreBaseline = revision;
       const selected = await recentRevision(api, r, a.revisionId);
       if (selected.kind !== "recovery") {
         for (const field of Object.keys(obj(obj(selected.data)._references ?? {})))

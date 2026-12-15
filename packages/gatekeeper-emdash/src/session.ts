@@ -16,7 +16,6 @@ import {
   type TaggedAction,
 } from "@gadgets/gatekeeper-kit/actions";
 import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
-import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
 import { optionalWritePermission, type Grant, type Kind, type Ref } from "./resources";
 import { ensureParent, entry, privateNeed, requirements, type TrashPage } from "./access";
 import { includeIncomingMedia, lookup, maxManifestBytes, record, type Result } from "./reads";
@@ -145,7 +144,6 @@ export class Actions {
     {
       fence: "authority",
       vendorId: "emdash",
-      afterResolve: (host) => host.#cache.invalidateAll(),
       isResolvedReference: (host, ref) => {
         const answer = host.storage.kv.get<Answer>("answer:" + ref.replace(/^revision:/, ""));
         // A null revision is a settled refusal. Let the dependent action
@@ -157,7 +155,6 @@ export class Actions {
   readonly #journal: ActionJournal<TaggedAction<Changes>>;
   readonly bound: BoundActionSet<Changes>;
   readonly #files: ActionFileStore;
-  readonly #cache: KvTtlCache;
   constructor(
     readonly storage: DurableObjectStorage,
     readonly api: Source,
@@ -171,7 +168,6 @@ export class Actions {
       maxFileBytes: maxBytes,
       maxTotalBytes: 64 * 1024 * 1024,
     });
-    this.#cache = new KvTtlCache(storage.kv, () => api.epoch(), { name: "emdash" });
   }
   #answer(key: string, epoch: string) {
     const answer = this.storage.kv.get<Answer>("answer:" + key);
@@ -285,14 +281,8 @@ export class Actions {
             )
           : undefined;
       const saved = destination !== undefined && r.folder ? { ...r, folder: undefined } : r;
-      const load = () =>
-        lookup(this.api, this.grant, saved, method, args, cursor, transitions, relevant);
-      // Only stable, small catalogs are cached. ACL-sensitive members and binary
-      // streams are resolved at the time of each read, including folder membership.
-      base =
-        method === "listCollections" || method === "listBlockTypes"
-          ? await this.#cache.cached(r.kind + "-" + method, 15000, load)
-          : await load();
+      // Even schema catalogs can lose access on refresh within the same connection.
+      base = await lookup(this.api, this.grant, saved, method, args, cursor, transitions, relevant);
     }
     if (
       !cursor &&
@@ -356,6 +346,8 @@ export class Actions {
       throw new ActionApplyError("Change term assignments through the collection.");
     const epoch = await this.#writeEpoch(method);
     const r = this.#ref(ref, epoch);
+    if (method === "restoreRevision" && temporary(r.id))
+      throw new ActionApplyError("Wait for the entry to be saved before restoring a revision.");
     if (method === "setTerms" && temporary(r.id))
       throw new ActionApplyError(
         "Wait for the entry to be created, then read terms() before replacing assignments.",
