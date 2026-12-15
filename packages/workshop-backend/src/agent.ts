@@ -754,6 +754,14 @@ export interface AgentHooks {
 
 function modelGuidance(modelId: string): string {
   if (/(^|\/)gpt-[^/]+$/.test(modelId)) {
+    // Without this advice, GPT-6.3 Astra will write code that appears pre-minified, with
+    // 500+-character lines containing multiple statements, and no whitespace except where strictly
+    // necessary. It seems like OpenAI has RL'd token efficiency a little too hard.
+    //
+    // This is actually bad, even if a human never reads: many code-editing tools are line-based
+    // (e.g. diff, grep) so long lines are difficult even for agents to deal with. Moreover, even
+    // if they are not as important for LLMs as for humans, indentation and blank lines can still
+    // provide useful cues for a model, and they don't really add *that* many tokens.
     return `
 # Gadget source code
 
