@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type Ref } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import {
   Alert02Icon, ArrowLeft01Icon, ArrowRight01Icon, Building06Icon, Cancel01Icon, SquareLock01Icon,
@@ -11,6 +11,7 @@ import { CopyLinkButton } from '@/blocks/CopyLinkButton'
 import { InviteField } from '@/blocks/InviteField'
 import { ProtectedResourceList } from '@/blocks/ProtectedResourceList'
 import { RemovalDialog } from '@/blocks/RemovalDialog'
+import { RemoveResourceDialog } from '@/blocks/RemoveResourceDialog'
 import { SnapshotPreview } from '@/blocks/SnapshotPreview'
 import { formatAsideRef } from '@/aside/asideItems'
 import { describeModelProblem, useDefaultModel } from '@/chat/useDefaultModel'
@@ -48,6 +49,8 @@ export type ShareWorkspaceDialogProps = {
 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+const nonAmbientIds = (resource?: ProtectedResource) =>
+  resource?.needs.filter((need) => !need.ambient).map((need) => need.gatekeeperId) ?? []
 
 type ContentProps = Omit<ShareWorkspaceDialogProps, 'open' | 'onOpenChange' | 'gadget'> & {
   target: ShareTarget
@@ -128,6 +131,13 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     ...collaborators.filter(({ access }) => covers(access, target) && !(gadget && inviteAccess === 'use' && holdsOnlyView(access, gadget.gadgetId))).map(({ profile }) => profile.id),
   ])
   const removal = useRemoval({ session, people: [user, ...(standing ? [standing.owner] : []), ...collaborators] })
+  const [removingResource, setRemovingResource] = useState<ProtectedResource>()
+  const resourcesBackRef = useRef<HTMLButtonElement>(null)
+  const mainCloseRef = useRef<HTMLButtonElement>(null)
+  const loadRemovingChats = useCallback(
+    () => session.chatsUsingResource(nonAmbientIds(removingResource)),
+    [session, removingResource],
+  )
 
   const setLink = (access: GadgetAccess | 'off') => {
     if (linkPending || connection?.blocked()) return
@@ -219,12 +229,20 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   }
 
   const what = gadget?.title ?? title
-  const resourcesShown = subpage === 'resources' && resources !== undefined
+  const resourcesShown = subpage === 'resources' && resources !== undefined && resources.length > 0
   const snapshotShown = subpage === 'snapshot' && snapshotOffered && gadget !== undefined
 
   return (
     <>
-      {resourcesShown && <ProtectedResources gadget={gadget !== undefined} resources={resources} onBack={() => setSubpage(undefined)} />}
+      {resourcesShown && (
+        <ProtectedResources
+          gadget={gadget !== undefined}
+          resources={resources}
+          backRef={resourcesBackRef}
+          onBack={() => setSubpage(undefined)}
+          onRemove={!gadget && standing?.canShare ? (resource) => { if (!connection?.blocked()) setRemovingResource(resource) } : undefined}
+        />
+      )}
       {snapshotShown && standing && (
         <Snapshot
           workspaceId={workspaceId}
@@ -255,7 +273,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                   : 'People you add can create chats, edit gadgets, and invite other users.'}
             </Dialog.Description>
           </div>
-          <CloseButton />
+          <CloseButton buttonRef={mainCloseRef} />
         </header>
 
         {/* Room at its top for the field's focus ring, which its scrolling would otherwise cut off. */}
@@ -453,13 +471,29 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
       </div>
       {/* Within it, so that it is the one Escape and a click outside put away. */}
       {removal.dialog && <RemovalDialog {...removal.dialog} gadget={gadget?.title} />}
+      <RemoveResourceDialog
+        open={removingResource !== undefined}
+        onOpenChange={(open) => { if (!open) setRemovingResource(undefined) }}
+        title={removingResource?.title ?? ''}
+        loadChats={loadRemovingChats}
+        onConfirm={async (chatIds) => {
+          if (connection?.blocked()) throw new Error('Not connected. Try again once it’s back.')
+          await session.removeResource(nonAmbientIds(removingResource), chatIds)
+          const next = session.getSnapshot()
+          const empty = next.status === 'ready' && protectedResources(next.requirements ?? [], next.vendors)?.length === 0
+          setRemovingResource(undefined)
+          if (empty) setSubpage(undefined)
+          // The trigger row was unmounted by the refresh; keep focus inside the sharing dialog.
+          requestAnimationFrame(() => (empty ? mainCloseRef.current : resourcesBackRef.current)?.focus({ preventScroll: true }))
+        }}
+      />
     </>
   )
 }
 
 // The dialog's own close, at the end of each page's header.
-const CloseButton = () => (
-  <Dialog.Close render={(props) => <Button {...props} variant="ghost" icon={<Cancel01Icon weight="bold" />} aria-label="Close" className="text-kumo-subtle hover:text-kumo-default focus-visible:text-kumo-default" />} />
+const CloseButton = ({ buttonRef }: { buttonRef?: Ref<HTMLButtonElement> }) => (
+  <Dialog.Close render={(props) => <Button {...props} ref={buttonRef} variant="ghost" icon={<Cancel01Icon weight="bold" />} aria-label="Close" className="text-kumo-subtle hover:text-kumo-default focus-visible:text-kumo-default" />} />
 )
 
 // How long the dialog takes to glide to a page's height (`SurfaceGlide`), and a little.
@@ -547,13 +581,25 @@ const Snapshot = ({ workspaceId, gadget, workspaceTitle, owner, expanded, onExpa
  * account, sorted with statically private (`ownerOnly`) resources first, followed by everything
  * else (each preserving the gadget's `resourceTree` paths).
  */
-const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; resources: ProtectedResource[]; onBack: () => void }) => {
+const ProtectedResources = ({ gadget, resources, backRef, onBack, onRemove }: {
+  gadget: boolean
+  resources: ProtectedResource[]
+  backRef?: Ref<HTMLButtonElement>
+  onBack: () => void
+  onRemove?: (resource: ProtectedResource) => void
+}) => {
   const privateResources = resources.filter((resource) => resource.ownerOnly)
   const other = resources.filter((resource) => !resource.ownerOnly)
+  const handleRemove = onRemove
+    ? (key: string) => {
+        const resource = resources.find((candidate) => candidate.key === key)
+        if (resource) onRemove(resource)
+      }
+    : undefined
   return (
     <>
       <header className="flex items-center gap-2 p-6 pb-2">
-        <Button variant="ghost" icon={<ArrowLeft01Icon weight="bold" />} aria-label="Back to sharing" onClick={onBack} className="-ms-2 text-kumo-subtle hover:text-kumo-default" />
+        <Button ref={backRef} variant="ghost" icon={<ArrowLeft01Icon weight="bold" />} aria-label="Back to sharing" onClick={onBack} className="-ms-2 text-kumo-subtle hover:text-kumo-default" />
         {/* A heading rather than the dialog's title, which stays the sharing's, kept under it. */}
         <h2 className="min-w-0 flex-1 truncate text-lg font-medium text-kumo-default">Protected resources</h2>
         <CloseButton />
@@ -572,6 +618,7 @@ const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; re
                 : 'These resources prevent other people from opening this workspace.',
             }}
             entries={resourceTree(privateResources)}
+            onRemove={handleRemove}
           />
         )}
         {other.length > 0 && (
@@ -580,6 +627,7 @@ const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; re
               ? { title: 'Other protected resources', count: other.length }
               : undefined}
             entries={resourceTree(other)}
+            onRemove={handleRemove}
           />
         )}
       </div>
