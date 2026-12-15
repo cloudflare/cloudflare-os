@@ -279,6 +279,8 @@ export class TestHostFixture extends GatekeeperTestHost<FixtureProps> {
     const facet = await this.gatekeeper(facetName, props) as unknown as Fetcher<ScriptedGatekeeperFacet>;
     using minted = await facet.mintEcho(tag);
     this.ctx.storage.kv.put("echo", minted);
+    // Read back the committed token, not the pending write's live stub.
+    await this.ctx.storage.sync();
     this.ctx.facets.abort(facetName, new Error("aborted by the test"));
     using restored = this.ctx.storage.kv.get<RpcStub<Echo>>("echo")!;
     return await restored.echo();
