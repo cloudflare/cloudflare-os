@@ -4358,10 +4358,12 @@ async function runAgentPass(
       parameters: Type.Object({
         code: Type.String({
           description:
-              "Code to execute. This must be a complete self-contained JavaScript module " +
-              "which exports a single async function, like so:\n" +
+              "Code to execute. Begin with a short single-line `//` comment stating what the " +
+              "code does (2-8 plain words), followed by a complete self-contained JavaScript " +
+              "module which exports a single async function, like so:\n" +
               "\n" +
               "```\n" +
+              "// List open pull requests\n" +
               "export default async function(self, env, ctx) {\n" +
               "  // ... code to execute ...\n" +
               "}\n" +
