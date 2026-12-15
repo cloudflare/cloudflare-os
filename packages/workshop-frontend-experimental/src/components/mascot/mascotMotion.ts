@@ -12,6 +12,8 @@ const SHAKE_LEAD = 0.05
 export type MascotMotion = {
   /** Grow in, or shrink away. It starts out not shown. */
   setShown: (shown: boolean) => void
+  /** How far it has come, on the clock of coming and going: for `presence` of the one that takes its place. */
+  presence: () => number
   setEmotion: (emotion: MascotEmotion) => void
   /** How far from its edge a pointer starts to draw it, in multiples of its own size. */
   setReach: (reach: number) => void
@@ -115,16 +117,16 @@ const sampleOutlines = () => {
 }
 
 /**
- * Animates the mascot drawn inside `frame` until stopped. It starts idle and not shown, and has
- * drawn that by the time this returns. Every frame is written straight to the SVG, so nothing
- * here renders React.
+ * Animates the mascot drawn inside `frame` until stopped. It starts idle and not shown, as far
+ * along as `options.presence` says (not at all, unless told), and has drawn that by the time this
+ * returns. Every frame is written straight to the SVG, so nothing here renders React.
  *
  * The drawing is found by its `data-part` attributes: the `figure` that moves as a whole, the
  * `lobe` paths of the body (the clip's four, then the visible four), the two `sparkle` groups and
  * two `face` groups (outside the body, then inside it), each face's left and right `eye`, and the
  * `drop` paths of the rain.
  */
-export const startMascotMotion = (frame: HTMLElement, options: { swells?: boolean } = {}): MascotMotion => {
+export const startMascotMotion = (frame: HTMLElement, options: { swells?: boolean; presence?: number } = {}): MascotMotion => {
   const parts = <T extends Element>(name: string) => [...frame.querySelectorAll<T>(`[data-part="${name}"]`)]
   const figure = parts<HTMLElement>('figure')[0]
   const lobePaths = parts<SVGPathElement>('lobe')
@@ -134,8 +136,9 @@ export const startMascotMotion = (frame: HTMLElement, options: { swells?: boolea
   const drops = parts<SVGPathElement>('drop')
 
   let shown = false
-  // The clock of coming and going: 0 is gone, `ARRIVED` is all there.
-  let presence = 0
+  // The clock of coming and going: 0 is gone, `ARRIVED` is all there. One that takes the place of
+  // another (`options.presence`) starts as far along as that one was.
+  let presence = Math.max(0, Math.min(ARRIVED, options.presence ?? 0))
   let onScreen = true
   let emotion: MascotEmotion = 'idle'
   let held = false
@@ -764,9 +767,10 @@ export const startMascotMotion = (frame: HTMLElement, options: { swells?: boolea
   }
   animate(performance.now())
 
-  // Off screen there is nothing to draw, so the loop rests until the mascot is back in view.
-  const visibility = new IntersectionObserver(([entry]) => {
-    onScreen = entry.isIntersecting
+  // Off screen there is nothing to draw, so the loop rests until the mascot is back in view. Going
+  // out and coming back within a moment is told in one go, oldest first: where it is is the last.
+  const visibility = new IntersectionObserver((entries) => {
+    onScreen = entries.at(-1)!.isIntersecting
     if (onScreen) return wake()
     cancelAnimationFrame(request)
     request = 0
@@ -778,6 +782,7 @@ export const startMascotMotion = (frame: HTMLElement, options: { swells?: boolea
       shown = next
       wake()
     },
+    presence: () => presence,
     setEmotion: (next) => { emotion = next },
     setReach: (next) => { reach = next },
     setOnShake: (next) => { onShake = next },

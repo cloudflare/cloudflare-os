@@ -174,7 +174,7 @@ describe('removalOutcome', () => {
 
 const need = (gatekeeperId: number, vendorId: string): ObserverBindingNeed => ({ gatekeeperId, vendorId, resourceTitle: `Connection ${gatekeeperId}` })
 const vendor = (id: string, displayName: string, autoProvisionsAccount = false) =>
-  ({ id, description: { displayName, autoProvisionsAccount } }) as unknown as GatekeeperVendorInfo
+  ({ id, supportedResources: [], description: { displayName, autoProvisionsAccount } }) as unknown as GatekeeperVendorInfo
 
 describe('protectedResources', () => {
   const vendors = [vendor('google', 'Google'), vendor('scheduler', 'Scheduled Tasks', true)]
@@ -200,6 +200,22 @@ describe('protectedResources', () => {
   it('tells resources without an address apart by their titles, and waits for the services', () => {
     expect(protectedResources([need(1, 'google'), need(2, 'google'), { ...need(3, 'google'), resourceTitle: 'Connection 1' }], vendors)?.map(({ needs }) => needs.length)).toEqual([2, 1])
     expect(protectedResources([need(5, 'google')], undefined)).toBeUndefined()
+  })
+
+  it('keeps the owner-only hint and product icon when grouping bindings, falling back to vendor branding', () => {
+    const google = {
+      ...vendors[0],
+      description: { ...vendors[0].description, logo: { url: '/google.svg' }, color: '#4285f4' },
+      supportedResources: [
+        { id: 'gmail', urlPattern: 'https://mail.google.com/*', title: 'Mailbox', description: '', ownerOnly: true, icon: { url: '/gmail.svg' } },
+        { id: 'docs', urlPattern: 'https://docs.google.com/*', title: 'Doc', description: '' },
+      ],
+    }
+    const inbox = { ...need(1, 'Google'), resourceTitle: 'Inbox' }
+    const resources = protectedResources([inbox, { ...inbox, gatekeeperId: 2, resourceTypeId: 'gmail' }, doc], [google])
+    expect(resources?.filter(resource => resource.ownerOnly).map(resource => resource.title)).toEqual(['Inbox'])
+    expect(resources?.[0]?.service).toEqual({ name: 'Google', logoUrl: '/gmail.svg' })
+    expect(resources?.[1]?.service).toEqual({ name: 'Google', logoUrl: '/google.svg', color: '#4285f4' })
   })
 
   it('lists names as a sentence does', () => {

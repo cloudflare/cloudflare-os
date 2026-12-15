@@ -6,6 +6,10 @@
 // "Continue with ..." button alongside the normal username/password form (unless password auth is
 // disabled). All OFF by default.
 
+import { createWorkshopLogger } from "../observability";
+
+const logger = createWorkshopLogger("workshop.auth");
+
 /**
  * Parse the AUTH_GATEKEEPERS allowlist into a list of gatekeeper vendor ids (lowercased). These are
  * the gatekeepers permitted to drive sign-in; a vendor must also actually advertise `providesAuth`
@@ -30,32 +34,54 @@ export function hasAuthGatekeepers(env: Cloudflare.Env): boolean {
  * name.
  */
 export function isDeploymentAdmin(env: Cloudflare.Env, name: string | undefined): boolean {
-  let admins: unknown = env.ADMINS;
-  if (!name || !admins) return false;
-
-  if (typeof admins === "string") {
-    // Admins should be a JSON binding of array type, but `.env` doesn't actually let you
-    // specify JSON bindings, so we also support a string that parses as JSON array.
-    admins = JSON.parse(admins);
-  }
-
-  if (!Array.isArray(admins)) {
-    throw new TypeError("ADMINS must be configured as an array of usernames.");
-  }
-
-  let lowered = asciiLowerCase(name);
-  return admins.some(admin => typeof admin === "string" && asciiLowerCase(admin) === lowered);
+  if (!name || !env.ADMINS) return false;
+  let admins = parseUserList(env.ADMINS);
+  if (!admins) throw new TypeError("ADMINS must be configured as an array of usernames.");
+  return listsUser(admins, name);
 }
 
 /**
- * Whether two user names are one deployment admin: equal once the case of ASCII letters is
- * folded, which is how isDeploymentAdmin() matches a name against the ADMINS list. An account is
- * named by its email as the identity provider spelled it, so two accounts whose names differ
- * only by case match one entry of the list and count as one admin wherever two are required.
+ * Whether the user `name` is a super admin: a deployment admin (isDeploymentAdmin()) whom the
+ * SUPER_ADMINS binding also lists, in ADMINS's format and matched as ADMINS is. Only a super admin
+ * approves a request to read a workspace's content without its owner. Unset or empty, it names no
+ * one; a value that is not a list of strings names no one either, and is logged as an error (once
+ * per isolate, never the value), so that a misconfigured list fails closed rather than throwing.
  */
-export function sameDeploymentAdmin(a: string, b: string): boolean {
-  return asciiLowerCase(a) === asciiLowerCase(b);
+export function isSuperAdmin(env: Cloudflare.Env, name: string | undefined): boolean {
+  // Only an absent or blank binding is unset: a JSON binding of null, false or 0 is malformed.
+  let raw: unknown = env.SUPER_ADMINS;
+  if (!isDeploymentAdmin(env, name) || raw === undefined || raw === "") return false;
+  let superAdmins = parseUserList(raw);
+  if (!superAdmins?.every(entry => typeof entry === "string")) {
+    if (!reportedInvalidSuperAdmins) {
+      reportedInvalidSuperAdmins = true;
+      logger.error("SUPER_ADMINS is not an array of usernames, so there are no super admins",
+          { event: "admin.access.config.invalid" });
+    }
+    return false;
+  }
+  return listsUser(superAdmins!, name!);
 }
+
+let reportedInvalidSuperAdmins = false;
+
+// A list of usernames bound as a JSON array or, since `.env` cannot carry a JSON binding, as a
+// string that parses as one. Undefined for anything else.
+function parseUserList(raw: unknown): unknown[] | undefined {
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return undefined;
+    }
+  }
+  return Array.isArray(raw) ? raw : undefined;
+}
+
+const listsUser = (list: unknown[], name: string) => {
+  let lowered = asciiLowerCase(name);
+  return list.some(entry => typeof entry === "string" && asciiLowerCase(entry) === lowered);
+};
 
 // Only ASCII letters are folded: toLowerCase() also folds some other characters onto ASCII ones,
 // such as the Kelvin sign onto "k", which would let a look-alike name match an admin's.

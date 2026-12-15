@@ -92,7 +92,7 @@ export const TemplateStoreView = ({ tab, onTabChange, templates, status, list, o
   const shown = list.narrow(current === DISCOVER_TAB || current === ALL_TEMPLATES_TAB ? templates : templates.filter((template) => templateType(template).id === current))
   // The front is in an order of its own, so it has no use for the control that chooses one.
   const { search, order, filter } = list.controls
-  const toolbar = <ListToolbar noun="templates" search={search} filter={filter} {...(front ? {} : { order })} searchExpanded={!narrow} at={narrow ? 'bottom' : 'top'} />
+  const toolbar = <ListToolbar noun="blueprints" search={search} filter={filter} {...(front ? {} : { order })} searchExpanded={!narrow} at={narrow ? 'bottom' : 'top'} />
 
   // With none there is nothing to look through: no tabs or controls, and the empty state in the middle.
   const nothing = !status && templates.length === 0
@@ -113,7 +113,7 @@ export const TemplateStoreView = ({ tab, onTabChange, templates, status, list, o
             <HeaderBubble className="min-w-0">
               <h1 aria-current="page" className="flex h-(--control-size) min-w-0 items-center gap-2 rounded-full bg-kumo-base pr-(--control-pad) pl-(--control-pad-icon) text-(length:--control-text) font-medium text-kumo-default ring-1 ring-kumo-line [&>svg]:size-[1.125em] [&>svg]:shrink-0">
                 <DiscoverCircleIcon aria-hidden="true" />
-                <span className="truncate">Templates</span>
+                <span className="truncate">Blueprints</span>
               </h1>
             </HeaderBubble>
           </nav>
@@ -123,8 +123,8 @@ export const TemplateStoreView = ({ tab, onTabChange, templates, status, list, o
               <HeaderBubble origin="end">
                 {/* Its icon alone on a narrow screen, where Create template is a word shorter to make room for it. */}
                 {narrow
-                  ? <Button icon={Upload01Icon} aria-label="Upload template" title="Upload template" disabled={uploading} onClick={chooseFile} />
-                  : <Button icon={Upload01Icon} title="Upload a template saved as a .gadget file" disabled={uploading} onClick={chooseFile}>{uploading ? 'Uploading…' : 'Upload'}</Button>}
+                  ? <Button icon={Upload01Icon} aria-label="Upload blueprint" title="Upload blueprint" disabled={uploading} onClick={chooseFile} />
+                  : <Button icon={Upload01Icon} title="Upload a blueprint saved as a .gadget file" disabled={uploading} onClick={chooseFile}>{uploading ? 'Uploading…' : 'Upload'}</Button>}
               </HeaderBubble>
             )}
             <HeaderBubble origin="end">
@@ -156,13 +156,13 @@ export const TemplateStoreView = ({ tab, onTabChange, templates, status, list, o
           {problem && <p role="alert" className="px-4 text-center text-base text-kumo-danger">{problem}</p>}
           <EmptyState
             icon={Layout01Icon}
-            title="No templates yet"
+            title="No blueprints yet"
             description={onUpload
-              ? 'Templates are apps shared to start from, by you or others in this deployment. Make one from an app of yours with Create template, or upload one saved as a file.'
-              : 'Templates are apps shared to start from, by you or others in this deployment. Make one from an app of yours with Create template.'}
+              ? 'Blueprints are gadgets shared to start from, by you or others in this deployment. Make one from a gadget of yours with Create blueprint, or upload one saved as a file.'
+              : 'Blueprints are gadgets shared to start from, by you or others in this deployment. Make one from a gadget of yours with Create blueprint.'}
             actions={[
               { label: 'Back to library', icon: ArrowLeft01Icon, onClick: onBack },
-              ...(onUpload ? [{ label: uploading ? 'Uploading…' : 'Upload template', icon: Upload01Icon, onClick: chooseFile }] : []),
+              ...(onUpload ? [{ label: uploading ? 'Uploading…' : 'Upload blueprint', icon: Upload01Icon, onClick: chooseFile }] : []),
             ]}
           />
         </div>
@@ -174,7 +174,7 @@ export const TemplateStoreView = ({ tab, onTabChange, templates, status, list, o
             <div className="pb-6">
               <PromoCarousel
                 title="Start from what your organization already uses"
-                description="Templates your team has made and shared, ready to set up in a workspace of your own."
+                description="Blueprints your team has made and shared, ready to set up in a workspace of your own."
                 items={promoted(templates).slice(0, PROMOTED).map((template) => ({
                   key: template.id,
                   title: template.metadata.title,
@@ -187,14 +187,14 @@ export const TemplateStoreView = ({ tab, onTabChange, templates, status, list, o
             </div>
           )}
           {/* Over the search, as the library's are: the tab is what is looked through, and the search narrows it. */}
-          <Tabs value={current} onValueChange={onTabChange} tabs={tabs} aria-label="Templates" scrolls align="start" className="gap-4">
+          <Tabs value={current} onValueChange={onTabChange} tabs={tabs} aria-label="Blueprints" scrolls align="start" className="gap-4">
             {/* The one panel, whichever tab it is of, so that what is typed in the search is not let go of from one to the next. */}
             <Tabs.Panel value={current} className="flex flex-col gap-6">
               {!narrow && toolbar}
-              {status && 'loading' in status && <p role="status" className="appears-late px-4 text-base text-kumo-subtle">Loading templates…</p>}
+              {status && 'loading' in status && <p role="status" className="appears-late px-4 text-base text-kumo-subtle">Loading blueprints…</p>}
               {status && 'failed' in status && (
                 <p className="flex items-center gap-3 px-4 text-base text-kumo-subtle">
-                  Couldn’t load templates: {status.failed}
+                  Couldn’t load blueprints: {status.failed}
                   <Button variant="ghost" onClick={status.onRetry}>Try again</Button>
                 </p>
               )}
@@ -214,7 +214,7 @@ export const TemplateStoreView = ({ tab, onTabChange, templates, status, list, o
                   ))}
                 </div>
               )}
-              {!front && templates.length > 0 && shown.length === 0 && <NoMatches noun="templates" onShowAll={list.showAll} />}
+              {!front && templates.length > 0 && shown.length === 0 && <NoMatches noun="blueprints" onShowAll={list.showAll} />}
               {!front && shown.length > 0 && (
                 // Another tab or order is another list, cut to rather than moved to card by card.
                 <div key={`${current}:${list.order.id}`}>

@@ -175,8 +175,8 @@ export const LibraryView = ({
             <HeaderBubble origin="end">
               {/* A word of it at least on a narrow screen, where New is its icon alone: a compass by itself says little. */}
               {narrow
-                ? <Button icon={DiscoverCircleIcon} aria-label="Explore templates" onClick={onExplore}>Explore</Button>
-                : <Button icon={DiscoverCircleIcon} onClick={onExplore}>Explore templates</Button>}
+                ? <Button icon={DiscoverCircleIcon} aria-label="Explore blueprints" onClick={onExplore}>Explore</Button>
+                : <Button icon={DiscoverCircleIcon} onClick={onExplore}>Explore blueprints</Button>}
             </HeaderBubble>
             <HeaderBubble origin="end">{startNew}</HeaderBubble>
           </div>
@@ -189,12 +189,12 @@ export const LibraryView = ({
           <EmptyState
             icon={LibrariesIcon}
             title="Nothing in your library yet"
-            description="The apps, documents and other things your chats make are kept here, to open, star and share. Ask for something in a chat, or start from a template."
+            description="The gadgets and other things your chats make are kept here, to open, star and share. Ask for something in a chat, or start from a blueprint."
             actions={[
               formats.length > 0
                 ? { label: 'Make something', icon: PlusSignIcon, variant: 'primary', menu: newItems }
                 : { label: 'Make something', icon: PlusSignIcon, variant: 'primary', onClick: () => onNew() },
-              { label: 'Explore templates', icon: DiscoverCircleIcon, onClick: onExplore },
+              { label: 'Explore blueprints', icon: DiscoverCircleIcon, onClick: onExplore },
             ]}
           />
         </div>

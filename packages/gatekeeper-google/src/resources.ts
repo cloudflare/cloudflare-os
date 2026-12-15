@@ -28,6 +28,12 @@ export const IDENTITY_SCOPES = [
 ];
 
 
+/** Simple stand-in SVG icon (not Google's own mark), matching `fileIcon` below. */
+const shapeIcon = (color: string, path: string): AvatarImage => ({
+  url: `data:image/svg+xml,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="${color}" fill-rule="evenodd" d="${path}"/></svg>`)}`,
+});
+
 /** A whole Gmail mailbox, optionally narrowed to one search or label. */
 export const GMAIL_RESOURCE: SupportedResource = {
   id: "gmail",
@@ -35,6 +41,8 @@ export const GMAIL_RESOURCE: SupportedResource = {
   title: "Gmail Mailbox",
   description: "Read email and, after approval, send or manage messages, drafts, and labels.",
   grantable: true,
+  ownerOnly: true,
+  icon: shapeIcon("#EA4335", "M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm0 2v.4l8 5.2 8-5.2V7l-8 5-8-5z"),
 };
 
 /**
@@ -164,6 +172,8 @@ export const GOOGLE_CHAT_RESOURCE: SupportedResource = {
       "or group chats with them. Covers direct messages as well as spaces, so it cannot be " +
       "shared with collaborators — connect a single conversation for that.",
   grantable: true,
+  ownerOnly: true,
+  icon: shapeIcon("#00AC47", "M4 4h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H8l-4 3V6a2 2 0 0 1 2-2zm3 6v2h10v-2H7zm0 4v2h7v-2H7z"),
 };
 
 /**

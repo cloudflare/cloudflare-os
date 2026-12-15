@@ -1,6 +1,6 @@
 import type { RpcStub } from 'capnweb'
 import type { ActionKind } from '@gadgets/workshop-shared/gatekeeper'
-import type { ActionLogEntry, AiChatMessage, AiChatMetadata, AiChatStreamEvent, AiToolCall, ChatCodeBase, Overseer, CapsuleSpecifier, MessageFocus, MessageFormatRef, SlashCommandChoice, SlashCommandRequest } from '@gadgets/workshop-shared/api'
+import type { ActionLogEntry, AiChatMessage, AiChatMetadata, AiChatStreamEvent, AiToolCall, ChatCodeBase, ChatMode, Overseer, CapsuleSpecifier, MessageFocus, MessageFormatRef, SlashCommandChoice, SlashCommandRequest } from '@gadgets/workshop-shared/api'
 import {
   EMPTY_FEED,
   itemFocus,
@@ -19,7 +19,7 @@ import { ChatCode, NotSent } from './code/ChatCode'
 import type { StreamRow } from './code/changeStream'
 import { epochCode } from './code/epochCode'
 import { proposedChanges, type ProposedChanges } from './proposedChanges'
-import { COMPACTING, THINKING, toolStatus, WRITING } from './statusWords'
+import { COMPACTING, SAVING, THINKING, toolStatus, WRITING } from './statusWords'
 import { liveToolLabel, liveToolSections, toolIcon } from './toolCalls'
 import { messageOptions } from './messageOptions'
 import { messageFiles } from './messageFiles'
@@ -94,6 +94,11 @@ export type ChatSnapshot =
       pinned: ChatFeed['pinned']
       /** The chat's changes wait to be kept or discarded; never while its agent works. */
       keep: KeepAsk | undefined
+      /**
+       * How its changes are kept (`AiChatMetadata.mode`): the one last asked for, at once, while
+       * that is on its way. Undefined until the chat's metadata arrives.
+       */
+      mode: ChatMode | undefined
       /** Why the last send failed, until the next send. */
       sendError: string | undefined
       /** Why the last thing asked of a row (approve, deny, retry, a hook's switch) failed, until the next. */
@@ -128,6 +133,7 @@ type Calls =
   | 'disableHook'
   | 'setChatTitle'
   | 'mergeChanges'
+  | 'setChatMode'
   | 'updateChatFromMainline'
   | 'revertChanges'
   | 'submitCodeChange'
@@ -266,6 +272,11 @@ export class ChatSession {
   // is not connected to again.
   #deleted = false
   #agentActive = false
+  #mode: ChatMode | undefined
+  // The mode last asked for, shown in place of the metadata's until the ask is answered.
+  #modeAsked: { mode: ChatMode } | undefined
+  // How many times a mode was chosen (`setMode`), for an answer that would choose one after another.
+  #modesChosen = 0
   // Set once a live metadata update was applied, so the metadata read on loading cannot overwrite it.
   #liveMetadata = false
   #messages = new Map<number, AiChatMessage>()
@@ -306,6 +317,10 @@ export class ChatSession {
   // The steps since the last message with the step being written joined on, rebuilt only when
   // either changes.
   #work: WorkEntry[] | undefined
+  // Its reply is written and it is applying what the turn queued, being in Auto (`#rebuildFeed`).
+  #saving = false
+  // The thinking of the step being written, as last given (`#liveWork`).
+  #liveThinking: Extract<WorkEntry, { type: 'thinking' }> | undefined
   #generation: number | undefined
   #sendError: string | undefined
   #actionError: string | undefined
@@ -322,7 +337,13 @@ export class ChatSession {
   // What they do is read one after another so two never race.
   #proposed = ''
   #proposedActions = 0
+  // Answers to the question about the changes under way (`#answer`), and the chat as last heard of
+  // meanwhile, to look at once they are carried out.
+  #answering = 0
+  #held: { run: number; chat: AiChatMetadata } | undefined
   #reading: Promise<void> = Promise.resolve()
+  // Settles once the chat's pending actions are listed for this connection (`#readPendingActions`).
+  #actionsListed: Promise<unknown> = Promise.resolve()
   // What the user is asked to keep, and the wait before asking, from when the turn ended.
   #keep: KeepAsk | undefined
   // The epoch it is asked over, to say again what it is as more is written into it.
@@ -623,21 +644,93 @@ export class ChatSession {
    * conflicts, which then wait with the rest. An action that could not be carried out is not
    * tried again: nothing kept elsewhere is why.
    */
-  keepChanges = () => this.#ask(async (overseer) => {
-    const { outcome } = await overseer.mergeChanges(this.chatId)
+  keepChanges = () => {
+    const through = this.#shownThrough()
+    return this.#answer((overseer) => this.#merge(overseer, through))
+  }
+
+  /**
+   * Keeps the chat's changes, as `keepChanges` does, and once they are kept has it keep what it
+   * changes from now on by itself (Auto), which the workspace may refuse with why. Changes nothing
+   * where they could not be kept.
+   */
+  keepAlways = () => {
+    const through = this.#shownThrough()
+    const chosen = this.#modesChosen
+    return this.#answer(async (overseer) => {
+      await this.#merge(overseer, through)
+      // Not over a mode chosen while they were being kept, which is the one last asked for.
+      if (this.#modesChosen === chosen) await overseer.setChatMode(this.chatId, 'auto')
+    })
+  }
+
+  /**
+   * The last action shown waiting as the answer is given, or -1 with none: keeping applies none
+   * after it (`MergeChangesOptions.through`), as one that arrives meanwhile was never looked at.
+   */
+  #shownThrough() {
+    return [...this.#feed.items, ...this.#feed.pinned].reduce((last, item) => (item.kind === 'action' && item.state === 'pending' ? Math.max(last, item.actionId) : last), -1)
+  }
+
+  async #merge(overseer: ChatOverseer, through: number) {
+    const { outcome } = await overseer.mergeChanges(this.chatId, { through })
     if (outcome === 'merged') return
     if (outcome === 'failed') throw new Error(KEEP_FAILED)
     const { conflictPaths } = await overseer.updateChatFromMainline(this.chatId)
     if (conflictPaths.length) throw new Error('The latest accepted changes conflict with these. Look over the files, then keep them.')
-    const retried = await overseer.mergeChanges(this.chatId)
+    const retried = await overseer.mergeChanges(this.chatId, { through })
     if (retried.outcome === 'failed') throw new Error(KEEP_FAILED)
     if (retried.outcome !== 'merged') throw new Error('Someone else’s changes landed meanwhile. Try again.')
-  })
+  }
+
+  /**
+   * Changes how the chat's changes are kept from now on (`ChatMode`), shown at once, and put back
+   * with why where the workspace refuses it. Keeps and discards nothing by itself: in Auto, what
+   * waits is kept at the end of the next turn.
+   */
+  setMode = (mode: ChatMode) => {
+    // Not before it has loaded, or while it reconnects: nothing would be asked of the workspace.
+    if (!this.#loaded || mode === (this.#modeAsked?.mode ?? this.#mode)) return Promise.resolve()
+    const asked = (this.#modeAsked = { mode })
+    this.#modesChosen++
+    this.#publishReady()
+    return this.#ask(async (overseer) => {
+      await overseer.setChatMode(this.chatId, mode)
+      // Its metadata says so too, which may come after the answer.
+      this.#mode = mode
+    }).finally(() => {
+      // A later ask is still on its way, and answers for itself.
+      if (this.#modeAsked !== asked) return
+      this.#modeAsked = undefined
+      if (this.#loaded) this.#publishReady()
+    })
+  }
 
   /** Throws away everything the chat proposes, as asked (`keep`). */
-  discardChanges = () => this.#ask((overseer) => overseer.revertChanges(this.chatId, 0))
+  discardChanges = () => this.#answer((overseer) => overseer.revertChanges(this.chatId, 0))
 
   rejectAction = (actionId: number) => this.#ask((overseer) => overseer.rejectAction(actionId))
+
+  /**
+   * Denies some of the actions that wait to be kept, and keeps nothing: the rest wait as they
+   * did. The latest first, one after another, so that none is denied from under one made on top
+   * of it, which its service would then have to make again, or deny along with it.
+   */
+  rejectActions = (actionIds: readonly number[]) => this.#ask(async (overseer) => {
+    for (const actionId of actionIds.toSorted((a, b) => b - a)) await overseer.rejectAction(actionId)
+  })
+
+  /**
+   * Denies the actions keeping would apply (`actionIds`), and keeps what is left, which is code
+   * private to the chat alone (a worktree's), as Review would have kept it but for them.
+   */
+  denyActions = (actionIds: readonly number[]) => {
+    const through = this.#shownThrough()
+    return this.#answer(async (overseer) => {
+      await Promise.all(actionIds.map((actionId) => overseer.rejectAction(actionId)))
+      await this.#merge(overseer, through)
+    })
+  }
 
   denyConnection = (requestId: string) => this.#ask((overseer) => overseer.denyConnectionRequest(requestId))
 
@@ -698,6 +791,25 @@ export class ChatSession {
       this.#actionError = messageOf(error)
     }
     if (run === this.#run) this.#publishReady()
+  }
+
+  /**
+   * Answers what is asked about the changes (`keep`), which is held as it is until the answer is
+   * carried out: its parts land one by one (the actions, then the code), and each would otherwise
+   * take the question away and ask again about what is left, for a moment, before the next.
+   */
+  #answer(call: (overseer: ChatOverseer) => Promise<unknown>) {
+    const proposed = this.#proposed
+    this.#answering++
+    return this.#ask(call).finally(() => {
+      if (--this.#answering > 0) return
+      const held = this.#held
+      this.#held = undefined
+      if (!held || held.run !== this.#run) return
+      // Against what was asked about, so that what changed meanwhile, all of it, is seen as such.
+      this.#proposed = proposed
+      this.#offerKeep(held.run, held.chat, false)
+    })
   }
 
   /** A message as the server sent it, written out in full, for someone looking into what happened. Nothing for one not loaded. */
@@ -958,12 +1070,20 @@ export class ChatSession {
       agentActive: this.#agentActive,
       steers: this.#steers,
       compactedTo: this.#compactedTo,
+      automatic: this.#mode === 'auto',
+      awaited: this.#awaitingDecision === true,
       outputFormats: this.#outputFormats,
       waitingBefore,
       isRun: this.#agent !== undefined,
     }
     this.#feed = toChatFeed(loaded, context, this.#feed)
     this.#work = undefined
+    // In Auto the turn ends by applying what it queued, which can take the services a while,
+    // after the reply is written: the agent has said its last (a reply that calls nothing, with
+    // nothing sent since for it to read), and something waits that the chat applies by itself.
+    const last = loaded.at(-1)
+    this.#saving = context.automatic && last?.type === 'message' && last.author.type === 'agent' && !last.toolCalls?.length &&
+      !this.#steers.some(({ unread }) => unread) && this.#feed.items.some((item) => item.kind === 'action' && item.goesAhead)
   }
 
   #discardProvisional() {
@@ -991,7 +1111,13 @@ export class ChatSession {
     const withCall = this.#streaming === '' && this.#calls.length > 0
     const live: WorkEntry[] = []
     // It is still thinking only until it starts to write.
-    if (this.#reasoning && !withCall) live.push({ type: 'thinking', key: 'live:thinking', text: this.#reasoning, running: this.#streaming === '' })
+    if (this.#reasoning && !withCall) {
+      // The same entry for as long as it says the same, so that what was thought is not drawn
+      // again for every word written after it.
+      const running = this.#streaming === ''
+      const was = this.#liveThinking
+      live.push(this.#liveThinking = was && was.text === this.#reasoning && was.running === running ? was : { type: 'thinking', key: 'live:thinking', text: this.#reasoning, running })
+    }
     if (this.#streaming) {
       // The views in it are named rather than drawn, until it is a message.
       const parts = answerParts(this.#streaming, { streaming: true })
@@ -1005,7 +1131,8 @@ export class ChatSession {
     if (this.#compacting) return COMPACTING
     const call = this.#calls.at(-1)
     if (call) return toolStatus(call.toolName, call.noun)
-    return this.#streaming === '' ? THINKING : WRITING
+    if (this.#streaming !== '') return WRITING
+    return this.#reasoning === '' && this.#saving ? SAVING : THINKING
   }
 
   #reset() {
@@ -1084,6 +1211,7 @@ export class ChatSession {
       pinned: this.#feed.pinned,
       sendError: this.#sendError,
       keep: this.#agentActive ? undefined : this.#keep,
+      mode: this.#modeAsked?.mode ?? this.#mode,
       actionError: this.#actionError,
       hasEarlier: this.#nextBeforeSequence !== undefined,
       loadingEarlier: this.#loadingEarlier,
@@ -1114,7 +1242,7 @@ export class ChatSession {
         (chat) => this.#live(run, () => this.#applyReadChat(run, chat)),
         (error) => this.#lost(run, error),
       )
-      this.#readPendingActions(run, overseer).then(
+      this.#actionsListed = this.#readPendingActions(run, overseer).then(
         (pending) => this.#live(run, () => {
           // The records that changed while the pages were read, over them: one decided goes, one
           // still pending keeps its place, and one newly pending is added.
@@ -1258,13 +1386,19 @@ export class ChatSession {
    * until it is made.
    */
   #offerKeep(run: number, chat: AiChatMetadata, turnEnded: boolean) {
+    if (turnEnded) this.#turnEndedAt = Date.now()
+    // Being answered: looked at again once the answer is carried out (`#answer`), unless the agent
+    // is at work again, which ends the question at once.
+    if (this.#answering > 0) {
+      this.#held = chat.activeAgent ? undefined : { run, chat }
+      if (this.#held) return
+    }
     const workpieces = (chat.proposedChangeWorkpieces ?? []).join()
     const actions = chat.pendingActions ?? 0
     const proposed = workpieces === '' && actions === 0 ? '' : `${workpieces};${actions};${chat.awaitingDecision === true}`
     const changed = proposed !== this.#proposed
     this.#proposed = proposed
     this.#proposedActions = actions
-    if (turnEnded) this.#turnEndedAt = Date.now()
     // Kept, discarded, or worked on again: what was asked no longer stands.
     if (changed || chat.activeAgent || chat.awaitingDecision) this.#stopAsking()
     if (proposed === '' || chat.activeAgent || chat.awaitingDecision || !(turnEnded || changed)) return
@@ -1273,6 +1407,9 @@ export class ChatSession {
       // What is asked about is what has been loaded, should the start of the epoch be out of reach.
       // Actions alone are counted by the metadata, with nothing to read back for.
       if (workpieces !== '') await this.#loadedSince(run, epoch)
+      // Nor before every action that waits is listed: one from before the loaded messages is shown
+      // only then, and keeping applies it with the rest.
+      if (actions > 0) await this.#actionsListed
       if (run === this.#run && !this.#agentActive) this.#askToKeep(epoch)
     })
   }
@@ -1324,6 +1461,7 @@ export class ChatSession {
     this.#requiresParticipation = chat.notificationsRequireParticipation === true
     this.#agentActive = chat.activeAgent !== undefined
     this.#awaitingDecision = chat.awaitingDecision === true
+    this.#mode = chat.mode
     this.#compactedTo = chat.compactedTo
     const { viewerId } = this.options
     const queue = (chat.queuedSteers ?? []).map(({ text, author, focus }): PendingSteer => ({

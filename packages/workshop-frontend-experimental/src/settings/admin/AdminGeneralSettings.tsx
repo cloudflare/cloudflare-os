@@ -111,7 +111,7 @@ export const AdminGeneralSettings = () => {
               title="Banner"
               description="A bar across the very top of the app, signed in or not, which can be put away. Markdown, so it can link. Leave empty for none."
               value={view.banner.text}
-              placeholder="New: templates can be imported. [Learn more](https://example.com)"
+              placeholder="New: blueprints can be imported. [Learn more](https://example.com)"
               maxLength={MAX_ANNOUNCEMENT_LENGTH}
               onSave={(text) => save(() => change((shown) => ({ ...shown, banner: { ...shown.banner, text } }), (admin) => admin.setBanner(text, view.banner.color)))}
             />

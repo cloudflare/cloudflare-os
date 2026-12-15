@@ -85,7 +85,7 @@ export const TemplatePageView = ({ template, status, starred, onStarredChange, o
   const header = (
     <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5">
       <HeaderBubble name="templates-back">
-        <Button icon={ArrowLeft01Icon} aria-label="Back to Templates" title="Back to Templates" onClick={onBack} />
+        <Button icon={ArrowLeft01Icon} aria-label="Back to Blueprints" title="Back to Blueprints" onClick={onBack} />
       </HeaderBubble>
       {template && (
         // Cut off where there is not room for all of it.
@@ -102,10 +102,10 @@ export const TemplatePageView = ({ template, status, starred, onStarredChange, o
     return (
       <PageLayout header={header}>
         {status && 'loading' in status
-          ? <p role="status" className="appears-late pt-8 text-center text-base text-kumo-subtle">Loading the template…</p>
+          ? <p role="status" className="appears-late pt-8 text-center text-base text-kumo-subtle">Loading the blueprint…</p>
           : (
               <div className="mx-auto flex w-full max-w-3xl flex-col items-center gap-2 pt-8 text-center">
-                <h1 className="text-xl font-medium text-kumo-default">{status ? 'Couldn’t load the template' : 'Template not found'}</h1>
+                <h1 className="text-xl font-medium text-kumo-default">{status ? 'Couldn’t load the blueprint' : 'Blueprint not found'}</h1>
                 <p className="max-w-md text-base text-kumo-subtle">{status ? status.failed : 'It may have been taken down by whoever created it.'}</p>
               </div>
             )}
@@ -136,11 +136,11 @@ export const TemplatePageView = ({ template, status, starred, onStarredChange, o
           <div className="ms-auto flex items-center gap-2">
             {owner && (
               <>
-                {owner.onEdit && <Button icon={PenIcon} aria-label="Edit template" title="Edit" disabled={owner.busy} onClick={() => setEditing(true)} />}
+                {owner.onEdit && <Button icon={PenIcon} aria-label="Edit blueprint" title="Edit" disabled={owner.busy} onClick={() => setEditing(true)} />}
                 <ConfirmMenu
                   icon={Delete02Icon}
-                  aria-label="Delete template"
-                  title="Delete template?"
+                  aria-label="Delete blueprint"
+                  title="Delete blueprint?"
                   description="It’s removed for everyone, including anyone with its link. What people already made from it stays as it is. This can’t be undone."
                   confirmLabel="Delete"
                   disabled={owner.busy}
@@ -155,7 +155,7 @@ export const TemplatePageView = ({ template, status, starred, onStarredChange, o
               onClick={() => onStarredChange(!starred)}
             />
             {more && <TemplateMoreMenu title={title} {...more} />}
-            <Button variant="primary" disabled={!onUse} onClick={onUse}>Use template</Button>
+            <Button variant="primary" disabled={!onUse} onClick={onUse}>Use blueprint</Button>
           </div>
         </div>
 

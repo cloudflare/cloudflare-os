@@ -52,6 +52,10 @@ function WorkspaceChat() {
     (output: OutputItem) => aside.show(formatAsideRef({ kind: 'output', workpieceId: output.workpieceId }), { workspaceId, chatId }),
     [aside, workspaceId, chatId],
   )
+  const openConnection = useCallback(
+    ({ gatekeeperId, item }: { gatekeeperId: number; item?: string }) => aside.show(formatAsideRef({ kind: 'connection', gatekeeperId, item }), { workspaceId, chatId }),
+    [aside, workspaceId, chatId],
+  )
   // What a sent message says its sender was looking at: the gadget beside the chat, at that spot,
   // which the composer then offers again, as the message has it.
   const openFocus = useCallback(
@@ -97,6 +101,7 @@ function WorkspaceChat() {
       headerEnd={<ChatLibraryPicker workspaceId={workspaceId} chatId={chatId} />}
       onOpenAttachment={openAttachment}
       onOpenOutput={openOutput}
+      onOpenConnection={openConnection}
       onOpenFocus={openFocus}
       outputHref={outputHref}
       onSetUpConnection={setUpConnection}

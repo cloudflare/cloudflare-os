@@ -1861,7 +1861,7 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
         primaryKey: (r) => `${r.gatekeeperId}:${r.actionKind.tag}`,
       }),
 
-      // The grants a second admin's approval gave deployment admins to read this workspace's
+      // The grants a super admin's approval gave deployment admins to read this workspace's
       // content (see AdminAccessGrant), live and ended, by id. The owner's own grant is
       // `ownerAdminGrant`. No member-facing path writes, deletes or returns a record here:
       // nothing a member can call may change because an approval gave a grant. The collection

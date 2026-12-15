@@ -79,12 +79,12 @@ describe('scenarios', () => {
     expect(answer.trace.some((step) => step.type === 'call' && step.error)).toBe(true)
   })
 
-  it('approval: a decision stays where it was made, a rule approves the next of its kind, and what does not block waits under the answer', async () => {
+  it('approval: a decision stays where it was made, a rule approves the next of its kind, and what does not block stays where it was made', async () => {
     // Decisions are placed by when they were made, so the clock has to move between the steps.
     vi.useFakeTimers({ toFake: ['Date'] })
     const chat = await open(scenario('approval'))
     const { session, overseer, ready, rows } = chat
-    const pending = () => of(ready().pinned, 'action')
+    const pending = () => of(ready().pinned, 'action').filter(({ state }) => state === 'pending')
     const untilWaiting = () => {
       later()
       while (!overseer.player.getSnapshot().waitingFor && overseer.player.getSnapshot().position < overseer.player.getSnapshot().total) overseer.player.step()
@@ -100,25 +100,31 @@ describe('scenarios', () => {
     const { rule } = pending()[0]
     await overseer.setAutoApprovedActionKind(rule!.gatekeeperId, rule!.actionKind)
 
-    // The post does not suspend the turn: the agent wrote on, and the card is still below it all.
+    // The post does not suspend the turn: the agent wrote on, with the card where it was made, and
+    // nothing under the turn for the reply's steps to pass.
+    const waits = () => of(ready().items, 'action').filter(({ waitsForKeep }) => waitsForKeep)
     const whilePending: string[] = []
+    const underTurn: string[] = []
     while (overseer.player.getSnapshot().position < overseer.player.getSnapshot().total) {
       overseer.player.step()
-      if (pending().length && ready().activity === 'Typing') whilePending.push(pending()[0].title)
+      if (waits().length && ready().activity === 'Typing') whilePending.push(waits()[0].title)
+      if (waits().length) underTurn.push(...pending().map(({ title }) => title))
     }
     expect(new Set(whilePending)).toEqual(new Set(['Post to #platform']))
-    expect(rows().map(({ kind }) => kind)).toEqual(['user', 'assistant', 'action', 'assistant', 'action', 'action', 'assistant', 'assistant', 'action'])
+    expect(underTurn).toEqual([])
+    const order = rows().map(({ key }) => key)
+    expect(rows().map(({ kind }) => kind)).toEqual(['user', 'assistant', 'action', 'assistant', 'action', 'action', 'assistant', 'action', 'assistant'])
 
-    // Denied after the agent had written on, the card stays below what was written while it waited.
+    // Denied after the agent had written on, the card stays where it is.
     later()
-    await session.rejectAction(pending()[0].actionId)
+    await session.rejectAction(waits()[0].actionId)
     expect(ready().pinned).toEqual([])
-    expect(rows().map(({ kind }) => kind).slice(-3)).toEqual(['assistant', 'assistant', 'action'])
+    expect(rows().map(({ key }) => key)).toEqual(order)
     // The two labels were decided by the rule as they were made.
     expect(of(rows(), 'action').map(({ resolution }) => resolution)).toEqual([
       'Approved by Ada Lovelace',
-      'Auto-approved (Ada Lovelace’s rule)',
-      'Auto-approved (Ada Lovelace’s rule)',
+      'Auto-approved',
+      'Auto-approved',
       'Denied by Ada Lovelace',
     ])
   })
@@ -198,6 +204,31 @@ describe('scenarios', () => {
     expect(ready().sendError).toBeUndefined()
     await playThrough(overseer)
     expect(rows().map(({ kind }) => kind).slice(before)).toEqual(['user', 'assistant'])
+  })
+
+  it('auto-edits: each action is in the conversation from when it is made, and is applied there as the turn ends', async () => {
+    vi.useFakeTimers()
+    const { overseer, ready } = await open(scenario('auto-edits'))
+    const actions = () => ready().items.filter((item) => item.kind === 'action')
+    const pinned = new Set<string>()
+    await playThrough(overseer, () => ready().pinned.forEach(({ kind }) => pinned.add(kind)))
+
+    // Written out, and not yet applied: nothing is asked, and the agent is still at it.
+    const made = actions()
+    expect(made.map(({ state, goesAhead }) => [state, goesAhead])).toEqual([['pending', true], ['pending', true], ['pending', true]])
+    // Its reply is written: what is left is applying them, which it says rather than thinking again.
+    expect(ready()).toMatchObject({ agentActive: true, keep: undefined, activity: 'Saving changes' })
+    const order = ready().items.map(({ key }) => key)
+
+    await vi.advanceTimersByTimeAsync(700)
+    expect(actions().map(({ resolution }) => resolution)).toEqual(['Auto-approved', undefined, undefined])
+    expect(ready().agentActive).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(actions().map(({ resolution }) => resolution)).toEqual(['Auto-approved', 'Auto-approved', 'Auto-approved'])
+    expect(ready().items.map(({ key }) => key)).toEqual(order)
+    expect(ready()).toMatchObject({ agentActive: false, keep: undefined })
+    expect([...pinned]).toEqual([])
   })
 
   it('workspace-restart: the conversation stays as it is while the workspace is down, then is read again and carries on', async () => {

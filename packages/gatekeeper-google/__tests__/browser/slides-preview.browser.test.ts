@@ -257,8 +257,8 @@ it('draws an image Google serves no picture of as no more than its outline, and 
   await expect.poll(() => at('broken').matches('.none')).toBe(true)
   expect(called('readPicture')).toEqual([['broken', 's1']])
 
-  // As saved too, where the picture a change puts in is not.
-  all('.card[data-slide="s1"] .views button')[1].click()
+  // Before too, where the picture a change puts in is not.
+  all('.card[data-slide="s1"] .views button')[0].click()
   await expect.poll(() => at('inserted')).toBeNull()
   expect([placed('plain'), placed('described'), placed('replaced')]).toEqual([undefined, undefined, undefined])
   expect(named('s1')).toEqual(['Description', 'Image replaced'])
@@ -356,12 +356,7 @@ it('rings what a pending change touches, names it under the slide, and shows the
 
   expect(doc.getElementById('stale')!.title).toBe('1 change no longer fits this presentation and is not shown.')
   // The reason is in what it shows, for whoever cannot point at it.
-  expect(doc.getElementById('stale')!.textContent).toBe('1 change no longer applies')
-  // Each changed element is a stop, and so are the notes.
-  expect(doc.getElementById('nav')!.getAttribute('aria-label')).toBe('5 changed places')
-  doc.querySelector<HTMLElement>('#nav button[aria-label="Next change"]')!.click()
-  expect(doc.querySelector('.change.here')!.lastChild!.textContent).toBe('Text edited')
-  expect(doc.querySelector('.spot.here')!.textContent).toBe('1')
+  expect(doc.getElementById('stale')!.textContent).toBe('1 change is out of date')
   // A name lights its ring while it has the pointer or the focus.
   const [chip] = all('.card[data-slide="s1"] .change')
   chip.focus()
@@ -369,18 +364,56 @@ it('rings what a pending change touches, names it under the slide, and shows the
   chip.blur()
   expect(card('s1').querySelector('.spot')!.classList.contains('lit')).toBe(false)
 
-  const [after, before] = all('.card[data-slide="s1"] .views button')
+  const [before, after] = all('.card[data-slide="s1"] .views button')
+  expect([before.textContent, after.textContent]).toEqual(['Before', 'After'])
   expect([after.getAttribute('aria-pressed'), before.getAttribute('aria-pressed')]).toEqual(['true', 'false'])
   before.focus()
   before.click()
   await expect.poll(() => card('s1').querySelector('.sheet > .stage:last-child [data-id="title"]')!.textContent).toBe('Old title')
   // The buttons are the ones that were there, so the one pressed keeps the keyboard's focus.
-  expect(all('.card[data-slide="s1"] .views button')).toEqual([after, before])
+  expect(all('.card[data-slide="s1"] .views button')).toEqual([before, after])
   expect(doc.activeElement).toBe(before)
   expect([after.getAttribute('aria-pressed'), before.getAttribute('aria-pressed')]).toEqual(['false', 'true'])
   // What is added is not on the saved slide; the rest is ringed where it is saved.
   expect(named('s1')).toEqual(['Text edited', 'Moved', 'Deleted (gone)'])
   expect(card('s2').querySelector('.views')).toBeNull()
+})
+
+it('offers to show its changes, on at first, and draws the deck clean as it will be with them off', async () => {
+  const saved = slide([box('title', 40, 30, 'Old title'), box('gone', 40, 300, 'Going')], 'Say hello')
+  const { card, doc, all } = await draw({
+    saved: listed('Old title', 'Agenda', 'Spare'),
+    slides: [{ ...listed('New title')[0] }, listed('', 'Agenda')[1]],
+    changes: [edit(4, 's1', 'title'), { id: 5, type: 'deleteSlide', slideIds: ['s3'], slideId: 's3' }],
+    drawings: {
+      s1: { saved, drawing: slide([box('title', 40, 30, 'New title', { changes: [{ id: 4, op: 'editText' }] })], 'Say goodbye') },
+    },
+  })
+  const look = (node: Element) => frame!.contentWindow!.getComputedStyle(node)
+  const toggle = doc.querySelector<HTMLElement>('.switch')!
+  expect([toggle.hidden, toggle.getAttribute('role'), toggle.textContent, toggle.getAttribute('aria-checked')])
+    .toEqual([false, 'switch', 'Show changes', 'true'])
+  all('.card[data-slide="s1"] .views button')[0].click()
+  await expect.poll(() => card('s1').querySelector('.sheet > .stage:last-child [data-id="title"]')!.textContent).toBe('Old title')
+
+  toggle.click()
+  expect([toggle.getAttribute('aria-checked'), doc.body.classList.contains('clean')]).toEqual(['false', true])
+  // Nothing marked, and what the changes take away is not drawn.
+  for (const selector of ['.marks > .spot', '.changes', '.tag.changed', '.views']) {
+    const found = all(`.card[data-slide="s1"] ${selector}`)
+    expect([selector, found.length > 0, found.every(node => look(node).display === 'none')]).toEqual([selector, true, true])
+  }
+  expect(all('.card.gone, .film.gone').map(node => [node.className, look(node).display]))
+    .toEqual([['card gone', 'none'], ['film gone', 'none']])
+  const notes = card('s1').querySelector('.notes')!
+  expect([...notes.querySelectorAll('del')].every(node => look(node).display === 'none')).toBe(true)
+  // A slide shown as it was is shown as it will be.
+  await expect.poll(() => card('s1').querySelector('.sheet > .stage:last-child [data-id="title"]')!.textContent).toBe('New title')
+})
+
+it('offers no switch for a deck with no changes', async () => {
+  const { doc } = await draw({ saved: listed('Title', 'Agenda'), drawings: {} })
+  expect(doc.querySelector<HTMLElement>('.switch')?.hidden ?? true).toBe(true)
 })
 
 it('rings nothing for what a change moves off the slide, and says so under the slide it was on', async () => {
@@ -395,11 +428,11 @@ it('rings nothing for what a change moves off the slide, and says so under the s
   const [chip] = all('.card[data-slide="s1"] .change')
   const [spot] = all('.card[data-slide="s1"] .spot')
   expect([chip.title, chip.classList.contains('off'), getComputedStyle(spot).visibility]).toEqual(['Off the slide', true, 'hidden'])
-  // Where the navigator stops for it is on its own slide, not the next one down.
+  // Its ring is on its own slide, not the next one down.
   expect(spot.getBoundingClientRect().top).toBeLessThan(card('s1').querySelector('.marks')!.getBoundingClientRect().bottom)
 
-  // As saved it is on the slide, and ringed there.
-  all('.card[data-slide="s1"] .views button')[1].click()
+  // Before, it is on the slide, and ringed there.
+  all('.card[data-slide="s1"] .views button')[0].click()
   await expect.poll(() => [chip.title, getComputedStyle(spot).visibility]).toEqual(['', 'visible'])
 })
 
@@ -461,15 +494,14 @@ it('rings a table whole for a change to the text of one of its cells', async () 
 })
 
 it('rings the whole slide for a change to its background, among the elements changed on it', async () => {
-  const { doc, card, named } = await draw({
+  const { card, named } = await draw({
     saved: listed('Cover'),
     changes: [edit(1, 's1', 's1-title'), { id: 2, type: 'updateSlides', slideIds: ['s1'], changes: [{ op: 'setBackground', slideId: 's1' }] }],
     drawings: { s1: { drawing: { ...retitled('s1').drawing, background: { color: '#20124d' } }, saved: retitled('s1').saved } },
   })
 
-  // The background is the slide's first place to stop at, ringed around the slide.
+  // The background is the slide's first change, ringed around the slide.
   expect(named('s1')).toEqual(['Background', 'Text edited'])
-  expect(doc.getElementById('nav')!.getAttribute('aria-label')).toBe('2 changed places')
   const [ring, sheet] = ['.spot', '.sheet'].map(found => card('s1').querySelector(found)!.getBoundingClientRect())
   await expect.poll(() => card('s1').querySelector('.spot')!.getBoundingClientRect().width).toBeGreaterThan(sheet.width)
   expect([ring.left < sheet.left, ring.top < sheet.top]).toEqual([true, true])
@@ -523,11 +555,9 @@ it('lists slides that are added, deleted, moved and skipped where they belong, e
   expect(notes.scrollHeight).toBe(notes.clientHeight)
   expect(card('new').classList.contains('added')).toBe(true)
   expect(film('new').classList.contains('added')).toBe(true)
-  // A slide changed as a whole is a stop of its own.
-  expect(doc.getElementById('nav')!.getAttribute('aria-label')).toBe('4 changed places')
 
   // Each thumbnail is ringed in the color of what is to happen to it, and the one being read in
-  // blue, with the only glow there is. The outline has no dots.
+  // ink. The outline has no dots.
   doc.scrollingElement!.scrollTo({ top: 0, behavior: 'instant' })
   await expect.poll(() => film('s1').getAttribute('aria-current')).toBe('true')
   const ink = (name: string) => {
@@ -541,19 +571,8 @@ it('lists slides that are added, deleted, moved and skipped where they belong, e
   const rings = () => all('.film').map(node => getComputedStyle(node.querySelector('.mini')!).boxShadow)
   // Once each has eased into its ring.
   await expect.poll(() => rings().slice(1)).toEqual([ring('--gone-ink'), ring('--edit-ink'), ring('--edit-ink'), ring('--mark-ink')])
-  await expect.poll(() => rings()[0]).toMatch(/ 0px 0px 0px 2px, .+ 0px 0px 0px 5px$/)
-  expect(rings()[0].startsWith(`${ring('--link')}, `)).toBe(true)
+  await expect.poll(() => rings()[0]).toBe(ring('--ink'))
   expect(all('#outline [data-touched]')).toEqual([])
-})
-
-it('offers the presentation itself in Google Slides, in a tab of its own', async () => {
-  const { doc } = await draw({ saved: listed('One'), drawings: {} })
-  const original = doc.getElementById('original')!
-
-  expect(original.hidden).toBe(false)
-  expect(['href', 'target', 'rel', 'title', 'aria-label'].map(name => original.getAttribute(name))).toEqual([
-    'https://docs.google.com/presentation/d/deck/edit', '_blank', 'noopener noreferrer', 'Open in Google Slides', 'Open in Google Slides',
-  ])
 })
 
 it('steps from slide to slide with a navigator at the foot of the frame, counting the slides there will be', async () => {
@@ -731,10 +750,10 @@ it('keeps no more than 100 slides drawn, and draws one let go of again from what
   expect(card('s1').querySelector('.notes')?.textContent).toBe('Speaker notesMind the gap')
 })
 
-it('keeps no more than 100 slides drawn when changes touch more than that, and keeps each change a place to step to', async () => {
+it('keeps no more than 100 slides drawn when changes touch more than that, and keeps each change marked', async () => {
   const saved = listed(...Array.from({ length: 130 }, (_, n) => `Slide ${n + 1}`))
   const touched = saved.slice(0, 110).map(({ id }) => id)
-  const { doc, all, card, called, refresh } = await draw({ saved, pageSize: { width: 720, height: 30 },
+  const { all, card, called, refresh } = await draw({ saved, pageSize: { width: 720, height: 30 },
     changes: touched.map((id, n) => edit(n + 1, id, `${id}-title`)),
     drawings: Object.fromEntries(touched.map(id => [id, retitled(id)])) })
   const waits = (id: string) => card(id).querySelector('.sheet')!.classList.contains('wait')
@@ -743,8 +762,6 @@ it('keeps no more than 100 slides drawn when changes touch more than that, and k
     await expect.poll(() => waits(`s${n}`)).toBe(false)
   }
   await expect.poll(() => all('.sheet:not(.wait)').length).toBeLessThanOrEqual(100)
-  // Every change is a place, whether its slide was read with the deck, read as it came near, or let go of since.
-  expect(doc.getElementById('nav')!.getAttribute('aria-label')).toBe('110 changed places')
   expect(waits('s1')).toBe(true)
 
   // Drawn again from what was read, a change touching it still marked on it.
@@ -764,12 +781,10 @@ it('keeps no more than 100 slides drawn when changes touch more than that, and k
   const keeping = (ids: string[]) => ({ changes: ids.map(id => edit(Number(id.slice(1)), id, `${id}-title`)),
     drawings: Object.fromEntries(ids.map(id => [id, retitled(id)])) })
   await refresh(keeping(touched.slice(1)))
-  await expect.poll(() => doc.getElementById('nav')!.getAttribute('aria-label')).toBe('109 changed places')
   expect([all('.fresh'), waits('s110')]).toEqual([[], true])
 
-  // Its change withdrawn, it is read again as it now is, and is no place to step to.
+  // Its change withdrawn, it is read again as it now is, and marked no longer.
   await refresh(keeping(touched.slice(1, 109)))
-  await expect.poll(() => doc.getElementById('nav')!.getAttribute('aria-label')).toBe('108 changed places')
   card('s110').scrollIntoView()
   await expect.poll(() => waits('s110')).toBe(false)
   expect([card('s110').querySelector('.sheet')!.textContent, card('s110').querySelectorAll('.spot').length]).toEqual(['s110', 0])
@@ -808,46 +823,6 @@ it('keeps the filmstrip where the reader scrolled it while the view stays on one
   toggle.click()
   toggle.click()
   await expect.poll(() => [doc.getElementById('outline')!.hidden, strip.scrollTop]).toEqual([false, 0])
-})
-
-it('moves the mark of the change stepped to from a slide still to be read onto what its drawing rings', async () => {
-  const touched = Array.from({ length: 55 }, (_, n) => `s${n + 1}`)
-  const { doc, all, card } = await draw({ saved: listed(...touched.map(id => `Slide ${id.slice(1)}`)),
-    changes: touched.map((id, n) => edit(n + 1, id, `${id}-title`)),
-    drawings: Object.fromEntries(touched.map(id => [id, retitled(id)])) })
-  const step = (label: string) => doc.querySelector<HTMLElement>(`#nav button[aria-label="${label}"]`)!.click()
-  expect(card('s55').querySelector('.sheet')!.classList.contains('wait')).toBe(true)
-
-  // From the start, a step back is to the last change, on a slide not read with the deck.
-  step('Previous change')
-  expect(all('.here')).toEqual([card('s55')])
-  await expect.poll(() => card('s55').querySelector('.spot')).not.toBeNull()
-  expect(all('.here')).toContain(card('s55').querySelector('.spot'))
-  expect(all('.here')).not.toContain(card('s55'))
-
-  // Only the change stepped to next is marked.
-  step('Next change')
-  expect(all('.here').length).toBeGreaterThan(0)
-  expect(all('.here').every(node => card('s1').contains(node))).toBe(true)
-})
-
-it('marks no slide it stepped to once a refresh takes away the change there, though the slide is still drawn', async () => {
-  const saved = listed('One', 'Two', 'Three')
-  const skip = (id: number, slideId: string) => ({ id, type: 'setSlidesSkipped', slideIds: [slideId], skipped: true })
-  const { doc, all, card, refresh } = await draw({
-    saved, slides: saved.map((info, n) => ({ ...info, skipped: n < 2 })), changes: [skip(1, 's1'), skip(2, 's2')], drawings: {},
-  })
-  const step = () => doc.querySelector<HTMLElement>('#nav button[aria-label="Next change"]')!.click()
-  step()
-  expect(all('.here')).toEqual([card('s1')])
-
-  const node = card('s1')
-  await refresh({ slides: saved.map((info, n) => ({ ...info, skipped: n === 1 })), changes: [skip(2, 's2')] })
-  expect([card('s1'), doc.getElementById('nav')!.getAttribute('aria-label'), all('.here')]).toEqual([node, '1 changed place', []])
-  step()
-  expect(all('.here')).toEqual([card('s2')])
-  await refresh({ slides: saved, changes: [] })
-  expect(all('.here')).toEqual([])
 })
 
 it('shows no notes a refresh withdrew the change to on a slide let go of, until the slide is read again', async () => {
@@ -1109,7 +1084,7 @@ it('reads a picture a master puts behind its slides once, for every slide and co
 
 it('leaves no mark of a change that was withdrawn while its slide was being read', async () => {
   const deck: Deck = { saved: listed('One', 'Two'), drawings: {} }
-  const { ask, refresh, card, film, all, doc } = await draw(deck)
+  const { ask, refresh, card, film, all } = await draw(deck)
   const held = Promise.withResolvers<void>()
 
   // The change is queued and its slide asked for, and before that answers the change is rejected.
@@ -1126,7 +1101,6 @@ it('leaves no mark of a change that was withdrawn while its slide was being read
   expect(card('s2').querySelector('.sheet [data-id="s2-title"]')!.textContent).toBe('s2')
   expect(card('s2').querySelector('.views')).toBeNull()
   expect(film('s2').classList.contains('changed')).toBe(false)
-  expect(doc.getElementById('nav')!.hidden).toBe(true)
 })
 
 it('sets a list\'s numbers in reading order, each ending where the first line of its item starts, in either direction', async () => {
@@ -1232,6 +1206,24 @@ it('keeps its floating buttons off the slides in a narrow pane', async () => {
   const strip = frame!.contentWindow!.getComputedStyle(doc.body, '::before')
   expect([strip.position, strip.height]).toEqual(['fixed', '52px'])
   expect(doc.documentElement.scrollWidth).toBeLessThanOrEqual(380)
+})
+
+it('stands its slide navigator clear of the card a Workshop lays across a narrow frame, as far as the Workshop says it covers', async () => {
+  const { doc } = await draw({
+    saved: listed('One', 'Two'),
+    changes: [edit(1, 's1', 's1-title')],
+    drawings: { s1: retitled('s1') },
+  }, 380)
+  const pager = doc.getElementById('pager')!
+  // A Workshop that says nothing lays its card there.
+  expect(frame!.contentWindow!.getComputedStyle(pager).bottom).toBe('132px')
+  // One that says it covers none of the foot has it stand at the foot itself.
+  frame!.contentWindow!.postMessage({ type: 'foot', covers: 0 }, '*')
+  await expect.poll(() => frame!.contentWindow!.getComputedStyle(pager).bottom).toBe('12px')
+  // Only the Workshop's own answer counts, and only a number.
+  frame!.contentWindow!.postMessage({ type: 'foot', covers: 'lots' }, '*')
+  await new Promise(done => setTimeout(done, 50))
+  expect(frame!.contentWindow!.getComputedStyle(pager).bottom).toBe('12px')
 })
 
 it('follows a link only from a slide no pending change touches', async () => {
@@ -1360,17 +1352,15 @@ describe('shapes whose outlines are still on their way', () => {
     // Opening scrolls to the first change: where that leaves the page is where it should stay.
     await new Promise(resolve => setTimeout(resolve, 800))
     const [spot, chip, top] = [card('s1').querySelector('.spot'), card('s1').querySelector('.change'), doc.scrollingElement!.scrollTop]
-    const stops = doc.getElementById('nav')!.getAttribute('aria-label')
 
     deck.drawings.s1 = edited([PATH])
     await expect.poll(() => shape().querySelector('path')?.getAttribute('d'), { timeout: 6000 }).toBe('M0 50 L50 0 L100 50 Z')
 
     expect(reads(called)).toEqual(['s1,s2', 's1'])
     expect(shape().classList.contains('wait')).toBe(false)
-    expect(card('s1').querySelector('.views [aria-pressed="true"]')!.textContent).toBe('As saved')
+    expect(card('s1').querySelector('.views [aria-pressed="true"]')!.textContent).toBe('Before')
     expect(card('s1').querySelector('.sheet [data-id="label"]')!.textContent).toBe('Old')
     expect([card('s1').querySelector('.spot'), card('s1').querySelector('.change'), doc.scrollingElement!.scrollTop]).toEqual([spot, chip, top])
-    expect(doc.getElementById('nav')!.getAttribute('aria-label')).toBe(stops)
     expect(card('s1').querySelector('.sheet .first')).toBeNull()
   })
 
@@ -1414,7 +1404,7 @@ describe('shapes whose outlines are still on their way', () => {
 
 it('reads again only the slides a change touches, now or before', async () => {
   const deck: Deck = { saved: listed('One', 'Two', 'Three'), drawings: {} }
-  const { called, refresh, card, doc } = await draw(deck)
+  const { called, refresh, card } = await draw(deck)
   expect(called('readSlideDrawings')).toEqual([[['s1', 's2', 's3']]])
 
   await refresh({
@@ -1423,13 +1413,11 @@ it('reads again only the slides a change touches, now or before', async () => {
   })
   expect(called('readSlideDrawings').slice(1)).toEqual([[['s2']]])
   expect(card('s2').querySelector('.spot')!.classList.contains('fresh')).toBe(true)
-  expect(doc.getElementById('nav')!.getAttribute('aria-label')).toBe('1 changed place')
 
   // Once the change is gone the slide is read once more, as it now is saved.
   await refresh({ changes: [], drawings: {} })
   expect(called('readSlideDrawings').slice(2)).toEqual([[['s2']]])
   expect(card('s2').querySelector('.spot')).toBeNull()
-  expect(doc.getElementById('nav')!.hidden).toBe(true)
 })
 
 it('draws every slide again on pages of another size', async () => {
@@ -1582,25 +1570,6 @@ it('takes the reader to no change a refresh reads for the first time, there sinc
   await refresh(keeping(touched.slice(1)))
   await expect.poll(() => card('s51').querySelector('.spot')).not.toBeNull()
   expect([all('.fresh'), doc.scrollingElement!.scrollTop]).toEqual([[], top])
-})
-
-it('steps through the slides as they are drawn when only some could be read again', async () => {
-  // Two slides too large to read together, so each is read by itself.
-  const deck: Deck = {
-    saved: listed('One', 'Two'), changes: [edit(1, 's1', 's1-title'), edit(1, 's2', 's2-title')],
-    drawings: { s1: retitled('s1'), s2: retitled('s2') }, weights: { s1: 2, s2: 2 },
-  }
-  const { doc, card, ask } = await draw(deck)
-  const spot = card('s1').querySelector('.spot')
-
-  // The first is read and drawn again, and the read of the second fails.
-  await ask({ failDrawings: ids => ids[0] === 's2' ? 'Google Slides did not answer.' : undefined })
-  await expect.poll(() => doc.getElementById('missed')!.hidden).toBe(false)
-  expect(card('s1').querySelector('.spot')).not.toBe(spot)
-
-  // The navigator stops at the ring now drawn on the first, not at the one that was.
-  doc.querySelector<HTMLElement>('#nav button[aria-label="Next change"]')!.click()
-  expect(doc.querySelector('.spot.here')).toBe(card('s1').querySelector('.spot'))
 })
 
 it('watches the size of a slide\'s stages no longer once the slide is gone', async () => {
@@ -1797,7 +1766,7 @@ it('keeps the slide it led to at the top when a refresh takes away the slides be
 
 it('tells its host the slide the reader is on, and goes to one its host names', async () => {
   // Its host sends it to the slide the reader left, which it opens on, not on its first change.
-  const { doc, all, card, said, go } = await draw({
+  const { all, card, said, go } = await draw({
     saved: listed('One', 'Two', 'Three', 'Four', 'Five', 'Six'),
     changes: [edit(1, 's1', 's1-title')],
     drawings: { s1: { ...retitled('s1'), saved: slide([box('s1-title', 20, 20, 's1'), box('s1-old', 300, 200, 'Old')]) }, s2: { drawing: slide([
@@ -1840,25 +1809,22 @@ it('tells its host the slide the reader is on, and goes to one its host names', 
   expect(await go('s2#gone')).toBe(true)
   expect(said.at(-1)).toEqual(second)
   // An element a pending change wrote in is told as not yet approved, and by what it is, not by
-  // its words. As saved it is told as Google Slides has it.
+  // its words. Before, it is told as Google Slides has it.
   const first = (view: string) => {
     [...card('s1').querySelectorAll<HTMLElement>('.views button')].find(button => button.textContent === view)?.click()
     // The slide as it was drawn fades out under the one that takes its place.
     ;[...card('s1').querySelectorAll<HTMLElement>('.sheet [data-id="s1-title"]')].at(-1)!.click()
     return said.at(-1)
   }
-  expect(first('With changes')).toEqual(
+  expect(first('After')).toEqual(
     { anchor: 's1#s1-title', label: 'Slide 1 › Shape', context: '(shown with changes not yet approved)\nEdited' })
-  expect(first('As saved')).toEqual({ anchor: 's1#s1-title', label: 'Slide 1 › “s1”', context: 's1' })
+  expect(first('Before')).toEqual({ anchor: 's1#s1-title', label: 'Slide 1 › “s1”', context: 's1' })
   // It stays picked through a switch to the other copy of its slide, which draws it too.
   card('s1').querySelector<HTMLElement>('.views button[aria-pressed="false"]')!.click()
   expect(said.at(-1)).toEqual({ anchor: 's1#s1-title', label: 'Slide 1 › Shape', context: '(shown with changes not yet approved)\nEdited' })
   // One a pending change deletes is still there to be asked about, and is told as going.
   ;[...card('s1').querySelectorAll<HTMLElement>('.sheet [data-id="s1-old"]')].at(-1)!.click()
   expect(said.at(-1)).toEqual({ anchor: 's1#s1-old', label: 'Slide 1 › “Old”, being deleted', context: 'Old' })
-  // A step to a change leads to its slide, in place of what was picked, though both show.
-  doc.querySelector<HTMLElement>('#nav button[aria-label="Next change"]')!.click()
-  expect([said.at(-1), doc.querySelector('.chosen')]).toEqual([{ anchor: 's1', label: 'Slide 1' }, null])
   ;[...card('s1').querySelectorAll<HTMLElement>('.sheet .stage')].at(-1)!.click()
   // The reader's own move is told too.
   frame!.contentWindow!.scrollTo(0, 0)
@@ -2032,7 +1998,7 @@ it('tells text selected in a slide\'s notes with that slide, though the view is 
   await expect.poll(() => said.at(-1)).toEqual(first)
 })
 
-it('lets go of text selected for a step to a change, the filmstrip or a change\'s name, and tells the slide led to', async () => {
+it('lets go of text selected for the filmstrip or a change\'s name, and tells the slide led to', async () => {
   const saved = listed('One', 'Two', 'Three')
   saved[0].hasSpeakerNotes = true
   const { doc, card, said } = await draw({
@@ -2045,9 +2011,6 @@ it('lets go of text selected for a step to a change, the filmstrip or a change\'
     await expect.poll(() => said.at(-1)).toEqual({ anchor: 's1', label: 'Slide 1', context: 'Old notes' })
   }
 
-  await select()
-  doc.querySelector<HTMLElement>('#nav button[aria-label="Next change"]')!.click()
-  expect([said.at(-1), selection.isCollapsed]).toEqual([{ anchor: 's2', label: 'Slide 2' }, true])
   await select()
   doc.querySelectorAll<HTMLElement>('.film')[2].click()
   expect([said.at(-1), selection.isCollapsed]).toEqual([{ anchor: 's3', label: 'Slide 3' }, true])

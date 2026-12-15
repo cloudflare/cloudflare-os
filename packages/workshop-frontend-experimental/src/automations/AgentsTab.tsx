@@ -52,7 +52,7 @@ export const AgentsTab = ({ state, onRetry, onOpenAgent, agentHref, now, onAddAg
         tinted
         icon={RoboticIcon}
         title="No agents yet"
-        description="An app can have agents of its own that work while you’re away, such as one that answers each email that arrives. Ask for one in a chat."
+        description="A gadget can have agents of its own that work while you’re away, such as one that answers each email that arrives. Ask for one in a chat."
         actions={onAddAgent && [{ label: 'Add agent', icon: PlusSignIcon, variant: 'primary', onClick: onAddAgent }]}
       />
     )

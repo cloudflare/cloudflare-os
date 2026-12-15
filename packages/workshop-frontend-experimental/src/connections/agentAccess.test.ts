@@ -22,7 +22,7 @@ const CONNECTIONS: WorkspaceConnection[] = [
 describe('agentAccessChoices', () => {
   it('gives an agent made for a gadget the gadget and what it is bound to, by the names its code has them', () => {
     expect(agentAccessChoices({ gadget: GADGET })).toEqual([
-      { id: 7, title: 'Tip jar', detail: 'This app', kind: 'app', given: true, name: 'GADGET' },
+      { id: 7, title: 'Tip jar', detail: 'This gadget', kind: 'app', given: true, name: 'GADGET' },
       { id: 3, title: 'cloudflare/gadgets', detail: 'GitHub', service: GITHUB, given: true, name: 'REPO' },
       { id: 5, title: 'Claude Haiku', detail: 'AI model', kind: 'model', given: true, name: 'LLM' },
       { id: 6, title: 'Triage', detail: 'Agent', kind: 'agent', given: true, name: 'TRIAGE' },
@@ -64,7 +64,7 @@ describe('agentAccessChoices', () => {
   })
 
   it('calls a gadget with no title what it is', () => {
-    expect(agentAccessChoices({ gadget: { id: 7 } })).toEqual([{ id: 7, title: 'This app', detail: 'This app', kind: 'app', given: true, name: 'GADGET' }])
+    expect(agentAccessChoices({ gadget: { id: 7 } })).toEqual([{ id: 7, title: 'This gadget', detail: 'This gadget', kind: 'app', given: true, name: 'GADGET' }])
   })
 })
 

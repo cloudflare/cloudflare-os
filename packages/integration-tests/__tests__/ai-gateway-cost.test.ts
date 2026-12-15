@@ -306,7 +306,7 @@ it("an admin's reasoning levels reach a model's chat turns, its own ahead of the
 
   const before = await scripted();
   expect(before).toMatchObject(
-      { reasoningLevels: ["off", "high", "max"], runtimeKnown: true, defaultReasoning: null });
+      { reasoningLevels: ["low", "high", "max"], runtimeKnown: true, defaultReasoning: null });
   expect(before).not.toHaveProperty("settings");
   // With nothing set, the request names no effort at all.
   expect(await turnEffort()).toBeUndefined();

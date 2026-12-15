@@ -1,5 +1,5 @@
 import type { RpcPromise } from 'capnweb'
-import type { GatekeeperClient, MessageFocus, MessageFormatRef, Overseer } from '@gadgets/workshop-shared/api'
+import type { ChatMode, GatekeeperClient, MessageFocus, MessageFormatRef, Overseer } from '@gadgets/workshop-shared/api'
 import type { ComposerCommand } from '@/blocks/composerCommand'
 import type { AddedConnection, ConnectionSource } from '@/connections/AddConnection'
 import { withCapsules } from './capsules'
@@ -71,6 +71,7 @@ export const startConversation = async (
   formats?: MessageFormatRef[],
   connections: readonly DraftConnection[] = [],
   focus?: MessageFocus,
+  mode: ChatMode = 'review',
 ): Promise<{ workspaceId: string; chatId: number }> => {
   // Before `open`, which may create a workspace, so that none is made for a message that cannot be sent.
   assertAttachable(files)
@@ -79,12 +80,15 @@ export const startConversation = async (
     // Every call rides on the workspace, which may still be being created. Read once, as both the
     // result and the connections wait on it.
     const metadata = overseer.getMetadata().then((read) => read)
+    // A workspace that has read sensitive data permits no Auto, which it would refuse the chat for.
+    // Asked as the chat is made, so that nothing waits on the workspace that is not then waited on.
+    const allowed = async (): Promise<ChatMode> => (mode === 'auto' && (await metadata).containsRestrictedData ? 'review' : mode)
     const [chatId, { id: workspaceId }] = await Promise.all([
       command
         ? overseer.listSlashCommands().then((choices) => {
             const request = slashRequestFor(choices, command, text)
             if (!request) throw new Error(missingCommand(command))
-            return overseer.newChat(request, modelId, 'review')
+            return allowed().then((chosen) => overseer.newChat(request, modelId, chosen))
           })
         : Promise.all([
             uploadAttachments(overseer, files),
@@ -97,7 +101,7 @@ export const startConversation = async (
             }),
           ]).then(([attachments, made]) => {
             const { text: written, capsules } = withCapsules(text, made)
-            return overseer.newChat(written, modelId, 'review', messageOptions({ capsules, attachments, formats, focus }))
+            return allowed().then((chosen) => overseer.newChat(written, modelId, chosen, messageOptions({ capsules, attachments, formats, focus })))
           }),
       metadata,
     ])

@@ -31,7 +31,7 @@ export const EmptyStatePreview = () => {
             <EmptyState
               icon={LibrariesIcon}
               title="Nothing in your library yet"
-              description="The apps, documents and other things your chats make are kept here, to open, star and share. Ask for something in a chat, or start from a template."
+              description="The gadgets and other things your chats make are kept here, to open, star and share. Ask for something in a chat, or start from a template."
               actions={[
                 {
                   label: 'Make something',
@@ -62,7 +62,7 @@ export const EmptyStatePreview = () => {
             <EmptyState
               icon={PuzzleIcon}
               title="Nothing to connect yet"
-              description="Services like email, calendars and documents show here once this deployment offers them. Connected, your chats and apps can use them on your behalf."
+              description="Services like email, calendars and documents show here once this deployment offers them. Connected, your chats and gadgets can use them on your behalf."
             />
           </Surface>
           <Surface>
@@ -91,7 +91,7 @@ export const EmptyStatePreview = () => {
             <Sidebar user={{ name: 'Ada Lovelace' }} workspaces={[]} onSelectWorkspace={() => {}} empty={{ onNewWorkspace: () => say('New workspace, from the sidebar') }} onSignOut={() => {}} />
           </div>
           <Surface tint>
-            <PaneNotice onTint icon={InboxIcon} title="Nothing made here yet" description="The apps, documents and files this workspace’s chats make open here, beside the page." />
+            <PaneNotice onTint icon={InboxIcon} title="Nothing made here yet" description="The gadgets and files this workspace’s chats make open here, beside the page." />
           </Surface>
         </div>
       </div>

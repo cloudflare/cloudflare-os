@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { compareEvalResults, renderEvalComparison, type EvalComparison } from "./comparison.js";
 import { validateEvalResults } from "./results.js";
 
-const MODEL = "@cf/deepseek-ai/deepseek-v4-pro-0813";
+const MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 const BASE_SHA = "a".repeat(40);
 const HEAD_SHA = "b".repeat(40);
 const SHAS = { baselineSha: BASE_SHA, candidateSha: HEAD_SHA };

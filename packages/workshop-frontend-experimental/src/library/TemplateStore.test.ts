@@ -19,6 +19,7 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
   const updated: [string, { updateCode?: boolean; title?: string; description?: string; screenshot?: unknown }][] = []
   const deleted: string[] = []
   const orphansDeleted: string[] = []
+  const unsaved: string[] = []
   const retried: string[] = []
   const listeners: OwnBlueprintsSubscriber[] = []
   let reads = 0
@@ -42,6 +43,9 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
     setBlueprintPinned: async () => {},
     deleteOrphanedBlueprint: async (id: string) => {
       orphansDeleted.push(id)
+    },
+    removeBlueprintFromLibrary: async (id: string) => {
+      unsaved.push(id)
     },
     importBlueprint: async (file: ReadableStream<Uint8Array>) => {
       const text = await new Response(file).text()
@@ -89,7 +93,7 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
       [Symbol.dispose]: () => disposed.push(`workspace ${workspaceId}`),
     }),
   }
-  return { api: api as unknown as TemplatesApi, stops, created, pictures, calls, updated, deleted, orphansDeleted, retried, disposed, listeners, reads: () => reads }
+  return { api: api as unknown as TemplatesApi, stops, created, pictures, calls, updated, deleted, orphansDeleted, unsaved, retried, disposed, listeners, reads: () => reads }
 }
 
 const COUNTER = { workspaceId: 'ws', workpieceId: 7, title: 'Counter' }
@@ -148,6 +152,25 @@ describe('TemplateStore keeping the user’s own', () => {
     await vi.waitFor(() => expect(store.getSnapshot().status).toBe('ready'))
     store.setStars(['a'])
     await listeners[0].updated('a', own('a', 'Counter', { version: 2 }))
+    expect(ready(store).stars).toEqual(['a'])
+  })
+
+  it('reads the saved again once someone else’s is starred, which saves it, and not for one it has', async () => {
+    const { api, listeners, reads } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    await vi.waitFor(() => expect(listeners).toHaveLength(1))
+    await listeners[0].snapshot([own('a', 'Counter')])
+    await vi.waitFor(() => expect(store.getSnapshot().status).toBe('ready'))
+    const before = reads()
+    store.setStars(['a'])
+    await Promise.resolve()
+    expect(reads()).toBe(before)
+    store.setStars(['a', 'theirs'])
+    // Taken off again before the read is back: the stars stay as last chosen, not as it read them.
+    store.setStars(['a'])
+    await vi.waitFor(() => expect(reads()).toBe(before + 1))
+    await Promise.resolve()
     expect(ready(store).stars).toEqual(['a'])
   })
 
@@ -373,6 +396,16 @@ describe('TemplateStore creating', () => {
     expect(orphansDeleted).toEqual(['tpl-gone'])
     expect(deleted).toEqual([])
     expect(disposed).toEqual([])
+    expect(reads()).toBe(2)
+  })
+
+  it('takes one of someone else’s out of the user’s library, deleting nothing, and reads the saved again', async () => {
+    const { api, unsaved, orphansDeleted, deleted, reads } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    await store.unsave('tpl-saved')
+    expect(unsaved).toEqual(['tpl-saved'])
+    expect([orphansDeleted, deleted]).toEqual([[], []])
     expect(reads()).toBe(2)
   })
 

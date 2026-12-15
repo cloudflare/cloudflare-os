@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import type { ChatCode, ChatCodeSnapshot } from './code/ChatCode'
 import type { ChatSession, ChatSnapshot } from './ChatSession'
 import { useChatSessions } from './ChatSessionsContext'
@@ -6,13 +6,12 @@ import { useChatSessions } from './ChatSessionsContext'
 /** What can be asked of a chat. Each is stable for the life of the session. */
 export type ChatActions = Pick<
   ChatSession,
-  'send' | 'listCommands' | 'dismissSendError' | 'stopAgent' | 'loadEarlier' | 'retry' | 'approveAction' | 'rejectAction' | 'denyConnection' | 'alwaysApprove' | 'approveWebFetches' | 'denyWebFetch' | 'setHookEnabled' | 'rename' | 'markUnreadFrom' | 'keepChanges' | 'discardChanges' | 'attachmentContent' | 'messageFiles' | 'compactionSummary' | 'markRead' | 'view' | 'rawMessage'
+  'send' | 'listCommands' | 'dismissSendError' | 'stopAgent' | 'loadEarlier' | 'retry' | 'approveAction' | 'rejectAction' | 'denyConnection' | 'alwaysApprove' | 'approveWebFetches' | 'denyWebFetch' | 'setHookEnabled' | 'rename' | 'markUnreadFrom' | 'keepChanges' | 'discardChanges' | 'attachmentContent' | 'messageFiles' | 'compactionSummary' | 'markRead' | 'view' | 'rawMessage' | 'setMode' | 'keepAlways' | 'denyActions' | 'rejectActions'
 >
 
 const LOADING: ChatSnapshot = { status: 'loading' }
 const CODE_LOADING: ChatCodeSnapshot = { status: 'loading' }
 const noSubscription = () => () => {}
-const loading = () => LOADING
 const codeLoading = () => CODE_LOADING
 
 /**
@@ -33,14 +32,36 @@ export const useChatSession = (workspaceId: string, chatId: number): { chat: Cha
   return { chat, actions: session }
 }
 
+const OUTLINE = ['title', 'items', 'pinned', 'mode', 'agentActive'] as const
+
 /**
- * What a chat holds, live, and what can be asked of it, for whoever shows something of it beside
- * the conversation. Loading, with nothing to ask, for no chat.
+ * What of a chat outlasts a word of its reply: its rows, what it is called, how its changes are
+ * kept and whether its agent is at work. Not what is being written, which is new many times a second.
  */
-export const useChatBeside = (chat: { workspaceId: string; chatId: number } | undefined): { chat: ChatSnapshot; actions: ChatActions | undefined } => {
+export type ChatOutline =
+  | Exclude<ChatSnapshot, { status: 'ready' }>
+  | Pick<Extract<ChatSnapshot, { status: 'ready' }>, 'status' | (typeof OUTLINE)[number]>
+
+/** `now`'s outline, which is `was` itself where nothing of it has changed, so that it can be compared. */
+export const chatOutline = (was: ChatOutline, now: ChatSnapshot): ChatOutline => {
+  if (now.status !== 'ready') return now
+  if (was.status === 'ready' && OUTLINE.every((part) => was[part] === now[part])) return was
+  const { status, title, items, pinned, mode, agentActive } = now
+  return { status, title, items, pinned, mode, agentActive }
+}
+
+/**
+ * A chat's outline, live (`ChatOutline`), for whoever shows something of it outside the
+ * conversation: the app's frame, with the sidebar and all that is beside the page in it, which is
+ * then drawn again when a message arrives, and not for every word of one being written, as it
+ * would be over the chat's whole snapshot. Loading, for no chat.
+ */
+export const useChatOutline = (chat: { workspaceId: string; chatId: number } | undefined): ChatOutline => {
   const session = useHeldSession(chat)
-  const snapshot = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.getSnapshot ?? loading)
-  return { chat: snapshot, actions: session }
+  // The last one given, which is given again for as long as it holds.
+  const [held] = useState<{ outline: ChatOutline }>(() => ({ outline: LOADING }))
+  const read = useCallback(() => (held.outline = chatOutline(held.outline, session ? session.getSnapshot() : LOADING)), [held, session])
+  return useSyncExternalStore(session?.subscribe ?? noSubscription, read)
 }
 
 /**

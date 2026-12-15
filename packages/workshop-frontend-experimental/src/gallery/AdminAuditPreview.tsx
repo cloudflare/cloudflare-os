@@ -19,7 +19,7 @@ const SESSION: ApiSession = {
 }
 
 // Two requests to read a workspace's content, pending: one another admin filed, and one of the
-// admin's own, which they can only withdraw.
+// admin's own, which they withdraw rather than deny. A super admin may approve either.
 const REQUESTS: AdminContentRequest[] = [
   {
     id: 'req-roadmap', workspaceId: 'ws-roadmap', workspaceTitle: 'Roadmap', workspaceOwner: 'margaret', reason: 'Their export keeps failing',
@@ -72,6 +72,7 @@ const RECORDS: AdminAuditRecord[] = [
 
 const STATES = {
   ready: 'With records, at Content',
+  regular: 'Not a super admin',
   empty: 'With none',
   older: 'Older backend',
   limited: 'Held down by the maximum',
@@ -89,7 +90,9 @@ const settingsOf = (state: State): AdminSettingsView => {
   if (state === 'limited') {
     return { ...PREVIEW_ADMIN_SETTINGS, adminWorkspaceAccess: { effective: 'off', chosen: 'metadata', max: 'off' }, adminAuditRetentionDays: { effective: 120, chosen: 30, min: 120 } }
   }
-  if (state === 'ready') return { ...PREVIEW_ADMIN_SETTINGS, adminWorkspaceAccess: { effective: 'content', chosen: 'content', max: 'content' } }
+  if (state === 'ready' || state === 'regular') {
+    return { ...PREVIEW_ADMIN_SETTINGS, adminWorkspaceAccess: { effective: 'content', chosen: 'content', max: 'content' }, superAdmin: state === 'ready' }
+  }
   return PREVIEW_ADMIN_SETTINGS
 }
 
@@ -168,7 +171,7 @@ export const AdminAuditPreview = () => {
   // The address's, in the app.
   const [filter, setFilter] = useState<AuditFilter>({})
   return (
-    <Section title="AdminAuditSettings (an admin’s Audit part: what admins did this week, a most active admin narrowing the log to them; the log two to a page, narrowed by its filter menu or from a record’s details, each record opening to them: setting changes with a long value cut to six lines and JSON laid out, a call into a workspace, a content read under a grant, and a refused one into an account; two pending requests to read a workspace’s content, another admin’s to approve or deny and one’s own to withdraw, and Pending requests only in the filter menu; inspection access and how long records are kept, 50 days refused; with no records; a backend older than the audit log; access held down by the deployment’s maximum and a retention under its minimum; while it loads; and when it could not be read)">
+    <Section title="AdminAuditSettings (an admin’s Audit part: what admins did this week, a most active admin narrowing the log to them; the log two to a page, narrowed by its filter menu or from a record’s details, each record opening to them: setting changes with a long value cut to six lines and JSON laid out, a call into a workspace, a content read under a grant, and a refused one into an account; two pending requests to read a workspace’s content, each for a super admin to approve, another admin’s to deny and one’s own to withdraw, and Pending requests only in the filter menu; the same for an admin who is not a super admin, offered no Approve; inspection access and how long records are kept, 50 days refused; with no records; a backend older than the audit log; access held down by the deployment’s maximum and a retention under its minimum; while it loads; and when it could not be read)">
       <div className="flex w-full flex-col gap-3">
         <div className="flex flex-wrap gap-1.5">
           {Object.entries(STATES).map(([key, label]) => (

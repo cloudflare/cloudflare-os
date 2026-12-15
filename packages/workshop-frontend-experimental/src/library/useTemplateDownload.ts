@@ -28,7 +28,7 @@ export const useTemplateDownload = () => {
       () => setDownloading(false),
       (error: unknown) => {
         setDownloading(false)
-        setProblem(`Couldn’t download the template: ${messageOf(error)}`)
+        setProblem(`Couldn’t download the blueprint: ${messageOf(error)}`)
       },
     )
   }

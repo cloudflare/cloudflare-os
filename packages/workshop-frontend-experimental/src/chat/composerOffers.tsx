@@ -38,7 +38,7 @@ const formatOffers = (formats: readonly OutputFormatOffer[], onStartWith: (start
 
 // Whose a template is, which tells it from a format or a skill of its name.
 const templateDetail = ({ organization, mine, metadata }: Template) =>
-  organization ? 'Template' : mine ? 'Your template' : metadata.author.name ? `Template · ${metadata.author.name}` : 'Template'
+  organization ? 'Blueprint' : mine ? 'Your blueprint' : metadata.author.name ? `Blueprint · ${metadata.author.name}` : 'Blueprint'
 
 /**
  * The organization's own first, then the starred, then the rest, the latest created first within

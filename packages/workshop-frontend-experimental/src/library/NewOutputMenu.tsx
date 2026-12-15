@@ -24,7 +24,7 @@ export const NewOutputItems = ({ formats, onNew, onExplore }: NewOutputMenuProps
     {onExplore && (
       <>
         <DropdownMenu.Separator />
-        <DropdownMenu.Item icon={Layout01Icon} onSelect={onExplore}>From a template…</DropdownMenu.Item>
+        <DropdownMenu.Item icon={Layout01Icon} onSelect={onExplore}>From a blueprint…</DropdownMenu.Item>
       </>
     )}
   </>

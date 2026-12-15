@@ -86,6 +86,21 @@ describe('SharingSession', () => {
     expect(overseer.listObserverRequirements).toHaveBeenCalledExactlyOnceWith({ gadgetId: 3 })
   })
 
+  it('keeps cached requirements visible but unsettled until the reopened workspace answers', async () => {
+    const { overseer } = fakeOverseer()
+    const session = new SharingSession(sharing(overseer))
+    session.start()
+    await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ requirementsSettled: true }))
+    const refresh = Promise.withResolvers<never>()
+    overseer.listObserverRequirements.mockReturnValueOnce(refresh.promise)
+    session.start()
+    await vi.waitFor(() => expect(overseer.listObserverRequirements).toHaveBeenCalledTimes(2))
+    expect(session.getSnapshot()).toMatchObject({ requirements: [], requirementsSettled: false })
+    refresh.reject(new Error('unavailable'))
+    await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ requirements: [], requirementsSettled: true }))
+    session.stop()
+  })
+
   it('lists whoever was invited before saying so', async () => {
     const { overseer } = fakeOverseer()
     const session = new SharingSession(sharing(overseer))

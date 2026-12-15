@@ -40,12 +40,12 @@ const NOT_RENAMED = Promise.resolve<SaveOutcome>({ saved: false })
 
 /** What taking one away asks, in the words of whoever uses the app rather than its code's. */
 export const removalWords = ({ title, name, service, kind, gadget, showsCodeName }: Pick<BindingRowProps, 'title' | 'name' | 'service' | 'kind' | 'gadget' | 'showsCodeName'>) => {
-  const app = gadget ? `“${gadget}”` : 'This app'
+  const app = gadget ? `“${gadget}”` : 'This gadget'
   const code = showsCodeName ? ` Its code loses env.${name}.` : ''
   if (kind === 'agent') {
     return {
       label: 'Remove',
-      title: `Remove ${title} from ${gadget ? app : 'this app'}?`,
+      title: `Remove ${title} from ${gadget ? app : 'this gadget'}?`,
       description: `${app} can’t start ${title} any more. What ${title} has already done stays in the workspace.${code}`,
     }
   }

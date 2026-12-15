@@ -10,6 +10,7 @@ import type {
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
 import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
+import { resolveBindingResource } from '@gadgets/workshop-shared/gatekeeper'
 import { parseItemPageId } from '@/aside/asideItems'
 
 /** What a workspace's metadata says of who may share it, as the viewer. */
@@ -187,6 +188,7 @@ export type ProtectedResource = {
   title: string
   url?: string
   vendorId: string
+  ownerOnly?: boolean
   service: { name: string; logoUrl?: string; color?: string }
   /** Shown in place of the service's name: what the admin connection asks of whoever is added. */
   detail?: string
@@ -214,7 +216,7 @@ export const resourceIdentity = ({ vendorId, resourceUrl, resourceTitle }: Pick<
  */
 export const protectedResources = (requirements: readonly ObserverBindingNeed[], vendors: readonly GatekeeperVendorInfo[] | undefined, { every = false } = {}): ProtectedResource[] | undefined => {
   if (!vendors) return undefined
-  const byId = new Map(vendors.map((vendor) => [vendor.id.toLowerCase(), vendor.description]))
+  const byId = new Map(vendors.map((vendor) => [vendor.id.toLowerCase(), vendor]))
   const resources = new Map<string, ProtectedResource>()
   for (const need of requirements) {
     if (need.vendorId === ADMIN_CONNECTION_ID) {
@@ -230,11 +232,16 @@ export const protectedResources = (requirements: readonly ObserverBindingNeed[],
       continue
     }
     const known = byId.get(need.vendorId.toLowerCase())
-    if (!every && (!known || known.autoProvisionsAccount)) continue
-    const vendor = known ?? { displayName: need.vendorId, logo: undefined, color: undefined }
+    if (!every && (!known || known.description.autoProvisionsAccount)) continue
+    const vendor = known?.description ?? { displayName: need.vendorId, logo: undefined, color: undefined }
+    const resource = known && resolveBindingResource(known.supportedResources, need)
+    const service = resource?.icon ? { name: vendor.displayName, logoUrl: resource.icon.url }
+      : { name: vendor.displayName, logoUrl: vendor.logo?.url, color: vendor.color }
     const key = resourceIdentity(need)
     const listed = resources.get(key)
     if (listed) {
+      if (resource?.ownerOnly) listed.ownerOnly = true
+      if (resource?.icon) listed.service = service
       if (!listed.needs.some(({ gatekeeperId }) => gatekeeperId === need.gatekeeperId)) listed.needs.push(need)
       continue
     }
@@ -243,7 +250,8 @@ export const protectedResources = (requirements: readonly ObserverBindingNeed[],
       title: need.resourceTitle || vendor.displayName,
       ...(need.resourceUrl ? { url: need.resourceUrl } : {}),
       vendorId: need.vendorId,
-      service: { name: vendor.displayName, logoUrl: vendor.logo?.url, color: vendor.color },
+      ownerOnly: resource?.ownerOnly,
+      service,
       needs: [need],
     })
   }

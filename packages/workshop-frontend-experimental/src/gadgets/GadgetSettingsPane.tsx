@@ -107,7 +107,7 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
   const router = useRouter()
   // Only whoever builds in its workspace gets here, who may save it to their accounts too.
   const exports = useGadgetExports(gadget && { workspaceId, workpieceId, type: 'gadget', chatId }, title ?? '', { saves: true })
-  useDocumentTitle(namesTab ? (title ? `Settings · ${title}` : 'App settings') : undefined)
+  useDocumentTitle(namesTab ? (title ? `Settings · ${title}` : 'Gadget settings') : undefined)
   // Why the last thing asked for was not done.
   const [problem, setProblem] = useState<string>()
   // The service connection currently being edited, kept while closing so the dialog doesn't blank.
@@ -218,7 +218,7 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
           { title: 'Workspace ID', value: workspaceId },
           ...(chatId === undefined ? [] : [{ title: 'Chat ID', value: String(chatId) }]),
           ...(gadget?.commitId === undefined ? [] : [{ title: 'Commit', value: gadget.commitId }]),
-          ...(blueprintId === undefined ? [] : [{ title: 'Template ID', value: blueprintId }]),
+          ...(blueprintId === undefined ? [] : [{ title: 'Blueprint ID', value: blueprintId }]),
         ] : undefined}
       />
       {exports.dialogs}
@@ -258,7 +258,7 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
           open={adding.open}
           // Put away, it keeps the page it was at, which is the one that closes.
           onOpenChange={(open) => setAdding((current) => current && { ...current, open })}
-          to={title ? `“${title}”` : 'this app'}
+          to={title ? `“${title}”` : 'this gadget'}
           start={adding.start}
           onAdded={onAdded}
           gadget={addingTo}

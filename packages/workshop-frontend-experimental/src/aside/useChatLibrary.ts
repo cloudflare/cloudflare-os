@@ -1,16 +1,22 @@
 import { useMemo } from 'react'
 import type { OutputSummary } from '@gadgets/workshop-shared/api'
-import { useChatBeside } from '@/chat/useChatSession'
+import { useChatOutline } from '@/chat/useChatSession'
+import { useConnectionPreviews } from '@/connections/useConnectionPreviews'
+import { useWorkspaceConnections } from '@/connections/useWorkspaceConnections'
 import { useLibrary } from '@/library/OutputsFeedContext'
-import { chatAsideItems, workspaceAsideItems, type AsideItem } from './asideItems'
+import { actedThrough, chatAsideItems, connectionItems, connectionsSeen, drawnWith, listedBesideChat, workspaceAsideItems, type AsideItem } from './asideItems'
 import type { BesideRef } from './useAsideNavigation'
 
 export type ChatLibrary = {
-  /** What the page's workspace has made, most recent first (see `workspaceAsideItems`). */
+  /**
+   * What the page's workspace has made, most recent first (see `workspaceAsideItems`), and beside
+   * a chat what a change of that chat's waits on through a connection (see `listedBesideChat`).
+   */
   items: AsideItem[]
   /**
    * What is known of anything that can be shown from the page, to describe the one shown: the
-   * items, and the files sent in what has been loaded of a chat, which are not listed.
+   * items, and what is not listed: the files sent in what has been loaded of a chat, what it
+   * changed there, and the workspace's connections (see `connectionItems`).
    */
   known: AsideItem[]
   /** Everything the library has, as read, which the items of the workspace's are made from. */
@@ -33,18 +39,39 @@ const NONE: readonly OutputSummary[] = []
 export const useChatLibrary = (beside: BesideRef | undefined): ChatLibrary => {
   const workspaceId = beside?.workspaceId
   const chatId = beside?.chatId
-  const { chat: snapshot } = useChatBeside(workspaceId === undefined || chatId === undefined ? undefined : { workspaceId, chatId })
+  // Its outline, and not all of it: this is read by the app's frame, which a word of a reply must not draw again.
+  const snapshot = useChatOutline(workspaceId === undefined || chatId === undefined ? undefined : { workspaceId, chatId })
   const library = useLibrary()
   const outputs = library.status === 'ready' ? library.outputs : undefined
-  const fromChat = useMemo(
-    () => (workspaceId === undefined || chatId === undefined ? [] : chatAsideItems(workspaceId, chatId, snapshot)),
-    [workspaceId, chatId, snapshot],
+  // The workspace's connections, beside a chat, read again when the chat has seen another made:
+  // they say how one shown beside it is drawn and where it is.
+  const connections = useWorkspaceConnections(workspaceId ?? '', workspaceId !== undefined && chatId !== undefined, connectionsSeen(snapshot))
+  // The connections the chat's actions go through, which may draw what they reach, beside it.
+  const acted = useMemo(() => actedThrough(snapshot), [snapshot])
+  const previews = useConnectionPreviews(workspaceId, acted)
+  const drawn = useMemo(
+    () => (workspaceId === undefined || chatId === undefined ? [] : chatAsideItems(workspaceId, chatId, snapshot, (gatekeeperId, named) => named || previews.has(gatekeeperId))),
+    [workspaceId, chatId, snapshot, previews],
   )
+  // Each drawn with its service's logo, once the workspace's connections are read.
+  const fromChat = useMemo(() => drawnWith(drawn, connections), [drawn, connections])
+  // Listed with what the workspace made: of the chat's connections, only what a change waits on.
   const items = useMemo(
-    () => (workspaceId === undefined ? [] : workspaceAsideItems(workspaceId, chatId, outputs ?? [], fromChat)),
+    () => (workspaceId === undefined ? [] : workspaceAsideItems(workspaceId, chatId, outputs ?? [], listedBesideChat(fromChat))),
     [workspaceId, chatId, outputs, fromChat],
   )
-  const known = useMemo(() => [...items, ...fromChat.filter(({ kind }) => kind === 'file')], [items, fromChat])
+  // The chat it is beside, where that chat's changes are on a branch of its own.
+  const branch = snapshot.status === 'ready' && snapshot.mode === 'fork' ? chatId : undefined
+  // What describes anything shown: also what the chat changed and sent, and the workspace's
+  // connections, one of which is opened from the message it was sent with.
+  const known = useMemo(
+    () => [
+      ...items,
+      ...fromChat.filter(({ kind }) => kind !== 'output'),
+      ...(workspaceId === undefined ? [] : connectionItems(workspaceId, (connections ?? []).filter(({ kind }) => kind === 'service'), branch)),
+    ],
+    [items, fromChat, workspaceId, connections, branch],
+  )
   return {
     items,
     outputs: outputs ?? NONE,

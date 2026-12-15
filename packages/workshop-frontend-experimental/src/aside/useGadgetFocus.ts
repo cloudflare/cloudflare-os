@@ -91,10 +91,11 @@ export const useGadgetFocus = ({ connection, gadget, spot, frame, narrow }: {
 
   const title = gadget?.title
   const pendingChatId = gadget?.pendingChatId
+  const icon = gadget?.icon
   useEffect(() => {
-    paneFocus.show(workspaceId === undefined || gadgetId === undefined ? undefined : { workspaceId, gadgetId, title, pendingChatId })
+    paneFocus.show(workspaceId === undefined || gadgetId === undefined ? undefined : { workspaceId, gadgetId, title, pendingChatId, icon })
     paneFocus.addressed(anchor)
-  }, [workspaceId, gadgetId, title, pendingChatId, anchor])
+  }, [workspaceId, gadgetId, title, pendingChatId, icon, anchor])
 
   const isNarrow = useRef(narrow)
   useLayoutEffect(() => {

@@ -8,6 +8,8 @@ export type WorkspaceIconProps = WorkspaceLook & {
   label: string
   /** The size for a button. Its letters are larger for the icon, so they stay legible. */
   small?: boolean
+  /** The size for a tile, such as one pinned to the sidebar: the same, an eighth larger. */
+  large?: boolean
 }
 
 // Where the middle of the letters is, unless a shape says where its own are.
@@ -151,13 +153,13 @@ const FRONT_SHADE = 0.16
  * the lightest. White letters lighten, so they are over the layers a shape has as its lighter
  * ones. The dark letters of a white icon would darken those, so there they are over the others.
  */
-export const WorkspaceIcon = ({ label, small, shape = 'folder', color = 'contrast' }: WorkspaceIconProps) => {
+export const WorkspaceIcon = ({ label, small, large, shape = 'folder', color = 'contrast' }: WorkspaceIconProps) => {
   const { layers, shades, marks, label: at = LABEL, smallLetters = 12 } = SHAPES[shape]
   const size = small ? smallLetters : 9.5
   return (
     <svg
-      width={small ? 22 : 32}
-      height={small ? 20.625 : 30}
+      width={small ? 22 : large ? 36 : 32}
+      height={small ? 20.625 : large ? 33.75 : 30}
       viewBox="0 0 32 30"
       fill="none"
       aria-hidden="true"

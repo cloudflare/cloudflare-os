@@ -97,7 +97,8 @@ import {
   adminContentRefusal, adminWorkspaceWritesEnabled, assertAdminViewLive, auditOwnerId,
   blueprintHoldsContent, chatHoldsContent, chatPageHoldsContent, chatStateHoldsContent,
   commitHoldsContent, creationHoldsContent, cutAdminAuditText, fileHoldsContent,
-  hookHoldsContent, feedbackReportsEnabled, namedUser, redactAdminAuditArgs,
+  hookHoldsContent, feedbackReportsEnabled, maxAdminWorkspaceAccess, namedUser,
+  redactAdminAuditArgs,
   validateAdminAccessReason, withholdActionContent, withholdBlueprintContent,
   withholdChatContent, withholdChatStateContent, withholdCommitContent, withholdCreationContent,
   withholdHookContent, workpieceHoldsContent,
@@ -112,7 +113,7 @@ import {
   newestAdminGrantFirst,
 } from "./admin-grants";
 import { adminWriteArgs, type AdminWriteCall } from "./admin-writes";
-import { isDeploymentAdmin, sameDeploymentAdmin } from "./auth/config";
+import { isDeploymentAdmin, isSuperAdmin } from "./auth/config";
 import { DIRECTORY_ACTIVITY_INTERVAL_MS, type UserDirectoryDurableObject } from "./user-directory";
 import {
   chatChangeStatuses, foldCompactedCode, isCompactionTurn, isDecisionBoundary, isTurnPrompt,
@@ -2766,6 +2767,17 @@ class OverseerImpl implements AgentHooks {
     });
 
     this.ctx.blockConcurrencyWhile(async () => {
+      // A snapshot dies with the instance whose sessions used it (see createGadgetSnapshot). They
+      // go before any migration writes, which an actor over its storage limit refuses while the
+      // copies hold the space (see deleteGadgetSnapshots). The limit sees that space as free only
+      // once this database learns the deletions committed, so a write that grows it in the same
+      // turn is still refused, resetting the actor; awaiting the current bookmark waits for that.
+      let leftoverSnapshots =
+          Array.from(this.storage.gadgetSnapshots.list(), snapshot => snapshot.facetName);
+      if (leftoverSnapshots.length > 0) {
+        this.deleteGadgetSnapshots(leftoverSnapshots);
+        await this.ctx.storage.getCurrentBookmark();
+      }
       if (this.storage.version.get() === 1) await migrateToGitStorage(this);
       migrateToActionIndexes(this);
       migrateToWorkpieceTypes(this);
@@ -2776,11 +2788,8 @@ class OverseerImpl implements AgentHooks {
       migrateToBranchIndex(this);
       migrateToRejectedOrphans(this);
       migrateToHeldStaging(this);
-      // A snapshot dies with the instance whose sessions used it (see createGadgetSnapshot).
-      for (let {facetName} of Array.from(this.storage.gadgetSnapshots.list())) {
-        this.deleteGadgetSnapshot(facetName);
-      }
-      // So does the result of an apply it had in flight, whose actions still carry the mark.
+      // The result of an apply the previous instance had in flight dies with it too, and its
+      // actions still carry the mark.
       this.#recordLostApply(
           Array.from(this.storage.actions.byHistoryFilter.get("pending"))
               .flatMap(record => record.type === "action" && record.applying ? [record.id] : []),
@@ -3527,9 +3536,8 @@ class OverseerImpl implements AgentHooks {
     this.storage.gadgets.delete(id);  // notifies workpiece subscribers
     this.#runningChatIds.delete(id);
     this.ctx.facets.delete(facetName);
-    for (let snapshot of Array.from(this.storage.gadgetSnapshots.list())) {
-      if (snapshot.gadgetId === id) this.deleteGadgetSnapshot(snapshot.facetName);
-    }
+    this.deleteGadgetSnapshots(Array.from(this.storage.gadgetSnapshots.list())
+        .flatMap(snapshot => snapshot.gadgetId === id ? [snapshot.facetName] : []));
     // An agent spawner may bind the gadget (see GatekeeperRecord.bindings).
     for (let chatId of this.#deleteBindingEdges(edge => edge.target === id)) {
       affectedChats.add(chatId);
@@ -6773,8 +6781,8 @@ class OverseerImpl implements AgentHooks {
   // was cloned at, and reaching nothing the gadget can: its worker has no env, no network and no
   // tail (see #loadSnapshotWorker), and no stub to it was minted by ctx.restore(), so it can't
   // mint persistent stubs either. Each is recorded in `gadgetSnapshots` before it is cloned, and
-  // deleted when its session disposes it or its gadget is deleted; the next instance deletes any
-  // this one leaves behind.
+  // deleted when its session disposes it or its gadget is deleted, its storage before its record;
+  // the next instance deletes any this one leaves behind.
 
   // Throw unless the deployment allows sharing gadgets to view only (see
   // AdminConfig.snapshotSharingEnabled). Opening or refreshing a snapshot checks it, as does
@@ -6801,9 +6809,12 @@ class OverseerImpl implements AgentHooks {
     return snapshot;
   }
 
-  deleteGadgetSnapshot(facetName: string): void {
-    this.storage.gadgetSnapshots.delete(facetName);
-    this.ctx.facets.delete(facetName);
+  // Every facet goes before any record: deleting a facet frees its storage without committing in
+  // the Overseer's database, while deleting a record is a commit that an actor over its storage
+  // limit refuses. A record left behind is deleted by the next instance.
+  deleteGadgetSnapshots(facetNames: string[]): void {
+    for (let facetName of facetNames) this.ctx.facets.delete(facetName);
+    for (let facetName of facetNames) this.storage.gadgetSnapshots.delete(facetName);
   }
 
   // Throw unless `snapshot` is still recorded: it is gone once disposed, or deleted with its gadget.
@@ -15079,10 +15090,11 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    *     and again once the level, the owner and the approver have been read;
    *   - a blank or over-long reason and a `via` that is not "api" or "cli" (TypeError);
    *   - an approver or a requester who is no longer a deployment admin (`notAdmin`), and an approver
-   *     who is the requester (`secondAdminRequired`, see sameDeploymentAdmin()): AdminSettings
-   *     refused that already, and what was handed over is checked again;
+   *     who is not a super admin (`superAdminRequired`, see isSuperAdmin()): AdminSettings refused
+   *     that already, and what was handed over is checked again against this workspace's own
+   *     environment;
    *   - a request that already gave this workspace its grant (`requestNotPending`), and a level in
-   *     force below "content" (`contentOff`);
+   *     force below "content" (`contentOff`), as AdminSettings holds it when the KV mirror is lower;
    *   - a call whose `workspaceOwner` is not this workspace's owner (`workspaceChanged`): the
    *     approver confirmed a grant on that owner's workspace, and a deleted workspace's id can be
    *     initialised again for someone else. Not `workspaceNotFound`, on which the caller drops the
@@ -15110,16 +15122,22 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     if (!isDeploymentAdmin(impl.env, call.admin) || !isDeploymentAdmin(impl.env, call.requestedBy)) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin);
     }
-    if (sameDeploymentAdmin(call.admin, call.requestedBy)) {
-      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.secondAdminRequired);
+    if (!isSuperAdmin(impl.env, call.admin)) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.superAdminRequired);
     }
     if (grantedByRequest(impl, call.requestId)) {
       throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending);
     }
 
     // Resolved before the record, so that nothing but its append is awaited between the record
-    // and the grant.
+    // and the grant. The KV mirror can lag a level just raised, so where it alone is below
+    // "content" the level is read from AdminSettings, which claimed the request at it; the cap is
+    // still this environment's.
     let policy = adminAccessPolicy(await readAdminConfig(impl.env), impl.env);
+    if (policy.access !== "content" && maxAdminWorkspaceAccess(impl.env) === "content") {
+      policy = adminAccessPolicy(
+          await this.ctx.exports.AdminSettings.getByName("").committedAdminConfig(), impl.env);
+    }
     let ownerId = await impl.getOwnerProfileId();
     let admin = await adminProfile(impl, call.admin);
     if (!impl.ownerId) {
@@ -19090,7 +19108,7 @@ class GadgetSnapshotClientImpl extends RpcTarget implements GadgetSnapshotClient
   }
 
   [Symbol.dispose]() {
-    this.impl.deleteGadgetSnapshot(this.#snapshot.facetName);
+    this.impl.deleteGadgetSnapshots([this.#snapshot.facetName]);
   }
 
   #deny(): never {
@@ -19122,7 +19140,7 @@ class GadgetSnapshotClientImpl extends RpcTarget implements GadgetSnapshotClient
     // snapshot still held.
     let previous = this.#current.facetName;
     this.#snapshot = this.impl.createGadgetSnapshot(gadgetId);
-    this.impl.deleteGadgetSnapshot(previous);
+    this.impl.deleteGadgetSnapshots([previous]);
     return this.#snapshot.refreshedAt;
   }
 

@@ -20,7 +20,7 @@ export type AutomationMoreMenuProps = Pick<AutomationDetails, 'title' | 'gadget'
 export const AutomationMoreMenu = ({ title, gadget, workspace, onShowDetails, onDelete, triggerClassName }: AutomationMoreMenuProps) => (
   <DropdownMenu icon={MoreHorizontalIcon} aria-label={`More for ${title}`} triggerVariant="ghost" triggerClassName={triggerClassName} align="end">
     <DropdownMenu.Item icon={InformationCircleIcon} onSelect={onShowDetails}>Details</DropdownMenu.Item>
-    {gadget && <DropdownMenu.Item icon={AppWindowIcon} onSelect={gadget.onOpen}>Open app</DropdownMenu.Item>}
+    {gadget && <DropdownMenu.Item icon={AppWindowIcon} onSelect={gadget.onOpen}>Open gadget</DropdownMenu.Item>}
     {workspace && <DropdownMenu.Item icon={Folder01Icon} onSelect={workspace.onOpen}>Go to workspace</DropdownMenu.Item>}
     {onDelete && <DropdownMenu.Separator />}
     {onDelete && <DropdownMenu.Item icon={Delete02Icon} danger onSelect={onDelete}>Delete…</DropdownMenu.Item>}

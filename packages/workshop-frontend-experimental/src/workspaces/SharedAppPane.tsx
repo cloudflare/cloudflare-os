@@ -31,11 +31,11 @@ export const SharedAppPane = ({ workspace, onOpenOutput, onOpenLibrary }: Shared
     ? { label: `Open ${apps[0].title || 'app'}`, icon: AppWindowIcon, variant: 'primary', onClick: () => onOpenOutput(apps[0]) }
     : apps.length > 1
       ? {
-          label: 'Open an app',
+          label: 'Open a gadget',
           icon: AppWindowIcon,
           variant: 'primary',
           menu: apps.map((app) => (
-            <DropdownMenu.Item key={app.workpieceId} icon={AppWindowIcon} onSelect={() => onOpenOutput(app)}>{app.title || 'Untitled app'}</DropdownMenu.Item>
+            <DropdownMenu.Item key={app.workpieceId} icon={AppWindowIcon} onSelect={() => onOpenOutput(app)}>{app.title || 'Untitled gadget'}</DropdownMenu.Item>
           )),
         }
       : { label: 'Go to Library', variant: 'primary', onClick: onOpenLibrary }
@@ -53,7 +53,7 @@ export const SharedAppPane = ({ workspace, onOpenOutput, onOpenLibrary }: Shared
       <EmptyState
         icon={SquareLock01Icon}
         title="You’re not a member of this workspace"
-        description={`${who} shared ${apps.length > 1 ? 'some apps' : 'an app'} from ${title} with you to use, not the workspace itself. ${apps.length > 1 ? 'They’re' : 'It’s'} in your Library.`}
+        description={`${who} shared ${apps.length > 1 ? 'some gadgets' : 'a gadget'} from ${title} with you to use, not the workspace itself. ${apps.length > 1 ? 'They’re' : 'It’s'} in your Library.`}
         actions={[action]}
       />
     </PageLayout>

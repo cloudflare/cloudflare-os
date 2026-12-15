@@ -64,14 +64,14 @@ const EditTemplateContent = ({ template, onSave, prepareScreenshot, readConnecti
     <form onSubmit={save} className="flex min-h-0 flex-col">
       <header className="flex items-start gap-3 p-6 pb-5">
         <div className="flex min-w-0 flex-1 flex-col gap-1 leading-snug">
-          <Dialog.Title className="text-lg font-medium wrap-anywhere text-kumo-default">Edit template</Dialog.Title>
+          <Dialog.Title className="text-lg font-medium wrap-anywhere text-kumo-default">Edit blueprint</Dialog.Title>
           <Dialog.Description className="text-sm text-pretty text-kumo-subtle">What people see of it on its page. Its code stays as it is: releasing an update is separate.</Dialog.Description>
         </div>
         <Dialog.Close render={(props) => <Button {...props} variant="ghost" icon={<Cancel01Icon weight="bold" />} aria-label="Close" className="text-kumo-subtle hover:text-kumo-default focus-visible:text-kumo-default" />} />
       </header>
       <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-6 pb-1">
         <TextField label="Title" autoFocus value={title} onValueChange={setTitle} />
-        <TextField label="What it’s for" rows={3} placeholder="Optional. Shown on the template’s page" value={description} onValueChange={setDescription} />
+        <TextField label="What it’s for" rows={3} placeholder="Optional. Shown on the blueprint’s page" value={description} onValueChange={setDescription} />
         {prepareScreenshot && <TemplateScreenshotField {...picture.field} current={template.screenshotUrl} disabled={pending} />}
         {readConnections && <TemplateConnectionFields {...connections.field} disabled={pending} />}
       </div>

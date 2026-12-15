@@ -134,13 +134,13 @@ const CreateTemplateContent = ({ title: gadgetTitle, existing, onCheckAgain, onC
     event.preventDefault()
     // Only once it is known that none was made from it already, however the form was sent.
     if (existing.status !== 'ready') return
-    void run('new', 'create the template', async () => ({ at: 'done', id: await onCreate({ title: title.trim() || gadgetTitle, description: description.trim(), screenshot: picture.picture ?? undefined, notes: connections.changed }) }))
+    void run('new', 'create the blueprint', async () => ({ at: 'done', id: await onCreate({ title: title.trim() || gadgetTitle, description: description.trim(), screenshot: picture.picture ?? undefined, notes: connections.changed }) }))
   }
-  const release = (id: string, changes: TemplateChanges) => void run(id, 'update the template', async () => {
+  const release = (id: string, changes: TemplateChanges) => void run(id, 'update the blueprint', async () => {
     await onRelease(id, changes)
     return { at: 'done', id, released: changes }
   })
-  const retry = (id: string) => void run(id, 'finish the template’s last change', async () => {
+  const retry = (id: string) => void run(id, 'finish the blueprint’s last change', async () => {
     await onRetry?.(id)
     return undefined
   })
@@ -149,8 +149,8 @@ const CreateTemplateContent = ({ title: gadgetTitle, existing, onCheckAgain, onC
   if (!chosen && existing.status === 'loading') {
     return (
       <>
-        <Header title={`Create template from “${gadgetTitle}”`} description="Anyone you share a template with can make their own copy from it." />
-        <p role="status" className="appears-late grid min-h-32 place-items-center px-6 pb-6 text-base text-kumo-subtle">Checking for templates already made from it…</p>
+        <Header title={`Create blueprint from “${gadgetTitle}”`} description="Anyone you share a blueprint with can make their own copy from it." />
+        <p role="status" className="appears-late grid min-h-32 place-items-center px-6 pb-6 text-base text-kumo-subtle">Checking for blueprints already made from it…</p>
       </>
     )
   }
@@ -160,12 +160,12 @@ const CreateTemplateContent = ({ title: gadgetTitle, existing, onCheckAgain, onC
     return (
       <>
         <Header
-          title={step.released ? releaseWords(step.released).done : 'Template created'}
+          title={step.released ? releaseWords(step.released).done : 'Blueprint created'}
           description={!step.released
-            ? `Anyone you share the template with can make their own ${gadgetTitle} from it.`
+            ? `Anyone you share the blueprint with can make their own ${gadgetTitle} from it.`
             : step.released.code
-              ? `The template has ${gadgetTitle} as it is now. Anyone who made something from it can update to it.`
-              : `The template asks for what ${gadgetTitle} is connected to now. Its code and version stay as they were.`}
+              ? `The blueprint has ${gadgetTitle} as it is now. Anyone who made something from it can update to it.`
+              : `The blueprint asks for what ${gadgetTitle} is connected to now. Its code and version stay as they were.`}
         />
         {card ? <div className="appears px-6 py-4">{card}</div> : (
           <div className="flex justify-center px-6 pb-2">
@@ -173,7 +173,7 @@ const CreateTemplateContent = ({ title: gadgetTitle, existing, onCheckAgain, onC
           </div>
         )}
         <footer className="flex justify-end gap-2 p-6">
-          <Button onClick={() => onViewTemplate(step.id)}>View template</Button>
+          <Button onClick={() => onViewTemplate(step.id)}>View blueprint</Button>
           {templateHref && <CopyLinkButton labelled primary withoutIcon link={new URL(templateHref(step.id), window.location.href).href} title={gadgetTitle} />}
         </footer>
       </>
@@ -183,7 +183,7 @@ const CreateTemplateContent = ({ title: gadgetTitle, existing, onCheckAgain, onC
   if (step.at === 'list') {
     return (
       <>
-        <Header title="Your template" description="This workspace has a template already. Release what has been kept since as its next version." />
+        <Header title="Your blueprint" description="This workspace has a blueprint already. Release what has been kept since as its next version." />
         <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-6 pb-1">
           <ListGroup label="Made from this workspace">
             {templates.map(({ id, title: templateTitle, version, changes, unfinished }) => (
@@ -221,11 +221,11 @@ const CreateTemplateContent = ({ title: gadgetTitle, existing, onCheckAgain, onC
 
   return (
     <form onSubmit={create} className="flex min-h-0 flex-col">
-      <Header title={`Create template from “${gadgetTitle}”`} description="Anyone you share it with can make their own copy from it, connected to their own accounts. It’s made from what’s been kept, not what’s waiting in a chat." />
+      <Header title={`Create blueprint from “${gadgetTitle}”`} description="Anyone you share it with can make their own copy from it, connected to their own accounts. It’s made from what’s been kept, not what’s waiting in a chat." />
       <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-6 pb-1">
-        {existing.status === 'failed' && <Banner title="Couldn’t check for templates already made from it" description={existing.message} action={onCheckAgain && { label: 'Try again', onSelect: onCheckAgain }} />}
+        {existing.status === 'failed' && <Banner title="Couldn’t check for blueprints already made from it" description={existing.message} action={onCheckAgain && { label: 'Try again', onSelect: onCheckAgain }} />}
         <TextField label="Title" autoFocus placeholder={gadgetTitle} value={title} onValueChange={setTitle} />
-        <TextField label="What it’s for" rows={3} placeholder="Optional. Shown on the template’s page" value={description} onValueChange={setDescription} />
+        <TextField label="What it’s for" rows={3} placeholder="Optional. Shown on the blueprint’s page" value={description} onValueChange={setDescription} />
         {prepareScreenshot && <TemplateScreenshotField {...picture.field} disabled={pending !== undefined} />}
         {readConnections && <TemplateConnectionFields {...connections.field} disabled={pending !== undefined} />}
       </div>

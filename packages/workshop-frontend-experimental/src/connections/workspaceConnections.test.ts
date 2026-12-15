@@ -16,7 +16,7 @@ const GITHUB = { id: 'github', description: { displayName: 'GitHub', logo: { url
 describe('workspaceConnectionsOf', () => {
   it('lists each service’s resource, the admin connection and each agent, by its id in the workspace', () => {
     expect(workspaceConnectionsOf(NEEDS, SPAWNERS)).toEqual([
-      { id: 3, title: 'cloudflare/gadgets', kind: 'service', vendorId: 'github' },
+      { id: 3, title: 'cloudflare/gadgets', kind: 'service', vendorId: 'github', url: 'https://github.com/cloudflare/gadgets' },
       { id: 5, title: 'Deployment admin', kind: 'admin' },
       { id: 6, title: 'Triage', kind: 'agent', model: 'Claude Sonnet' },
       { id: 8, title: 'Inbox', kind: 'agent' },
@@ -28,7 +28,7 @@ describe('workspaceConnectionsOf', () => {
   })
 
   it('draws a service’s as the deployment names it, where it still offers it', () => {
-    expect(workspaceConnectionsOf(NEEDS, [], [GITHUB])[0]).toEqual({ id: 3, title: 'cloudflare/gadgets', kind: 'service', vendorId: 'github', service: { name: 'GitHub', logoUrl: '/github.svg', color: '#000000' } })
+    expect(workspaceConnectionsOf(NEEDS, [], [GITHUB])[0]).toEqual({ id: 3, title: 'cloudflare/gadgets', kind: 'service', vendorId: 'github', url: 'https://github.com/cloudflare/gadgets', service: { name: 'GitHub', logoUrl: '/github.svg', color: '#000000' } })
   })
 })
 
@@ -62,6 +62,6 @@ describe('readWorkspaceConnections', () => {
         throw new Error('offline')
       },
     )
-    expect(connections).toEqual([{ id: 3, title: 'cloudflare/gadgets', kind: 'service', vendorId: 'github' }, { id: 5, title: 'Deployment admin', kind: 'admin' }])
+    expect(connections).toEqual([{ id: 3, title: 'cloudflare/gadgets', kind: 'service', vendorId: 'github', url: 'https://github.com/cloudflare/gadgets' }, { id: 5, title: 'Deployment admin', kind: 'admin' }])
   })
 })

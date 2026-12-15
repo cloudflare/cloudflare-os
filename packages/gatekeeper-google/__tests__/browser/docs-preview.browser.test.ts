@@ -10,6 +10,8 @@ import { DRIVE_PREVIEW_BUNDLE } from './drive-preview-bundle'
 import { previewHost } from './preview-bundle'
 
 type Edit = { start: number, end: number, blocks: object[] }
+/** The copies of a tab with changes: each change marked in place, or the tab as it will be. */
+type View = 'inline' | 'after'
 type Doc = {
   drawing?: object, edits?: Edit[], tabs?: string[], titles?: string[], changes?: object[]
   /** The lists the edits make or change, each level as far as the gatekeeper's copy tells it. */
@@ -105,15 +107,18 @@ async function draw(
     go,
     blocks,
     sheets: () => [...page()!.querySelectorAll<HTMLElement>('.sheet')],
-    look: (element: Element) => frame!.contentWindow!.getComputedStyle(element),
+    look: (element: Element, pseudo?: string) => frame!.contentWindow!.getComputedStyle(element, pseudo),
     async refresh(next: Partial<Doc>) {
       Object.assign(doc, next)
       frame!.contentWindow!.postMessage({ type: 'refresh' }, '*')
     },
-    /** Shows another copy of the tab, by the name on its button. */
-    show(view: string) {
-      const buttons = [...frame!.contentDocument!.querySelectorAll<HTMLElement>('.views button')]
-      buttons.find(button => button.textContent === view)!.click()
+    /**
+     * Shows the tab with each change marked in place (`inline`), or as it will be (`after`), by
+     * the switch over its corner.
+     */
+    show(view: View) {
+      const toggle = frame!.contentDocument!.querySelector<HTMLElement>('.switch')!
+      if ((toggle.getAttribute('aria-checked') === 'true') !== (view === 'inline')) toggle.click()
     },
   }
 }
@@ -301,11 +306,11 @@ it('sets a table, its rows and the paragraphs in them where Google Docs does', a
   expect(box(padded).height / scale).toBeCloseTo(33, 1)
 })
 
-it('shows the tab as its changes leave it, as it is saved, or with each change marked in place', async () => {
+it('shows the tab with each change marked in place, or as its changes leave it with nothing marked', async () => {
   const { blocks, look, refresh, show } = await draw({ drawing: DRAWN })
-  const views = frame!.contentDocument!.querySelector<HTMLElement>('.views')!
+  const toggle = frame!.contentDocument!.querySelector<HTMLElement>('.switch')!
   // A tab with nothing pending has one copy.
-  expect(views.hidden).toBe(true)
+  expect(toggle.hidden).toBe(true)
 
   // The paragraph with a word written over another, and a heading after it.
   await refresh({ edits: [edit(1, 2, [
@@ -313,13 +318,24 @@ it('shows the tab as its changes leave it, as it is saved, or with each change m
     written('Added', { style: 'HEADING_1' }),
   ])] })
   await expect.poll(() => blocks().some(block => block.classList.contains('changed'))).toBe(true)
-  expect(views.hidden).toBe(false)
+  expect([toggle.hidden, toggle.getAttribute('role'), toggle.textContent, toggle.getAttribute('aria-checked')])
+    .toEqual([false, 'switch', 'Show changes', 'true'])
   const changed = () => blocks().find(block => block.classList.contains('changed'))!
 
-  // As it will be: what was removed takes no room, and is a mark where it was.
+  // Marked in place, as Google Docs shows a suggestion, and on its pages.
+  expect([changed().querySelector('del')!.textContent, changed().querySelector('ins')!.textContent]).toEqual(['plain', 'plainer'])
+  expect(changed().querySelector('.tick')).toBeNull()
+  expect(look(changed().querySelector('ins')!).backgroundImage).toContain('gradient')
+  expect(frame!.contentDocument!.querySelector('.sheet.endless')).toBeNull()
+
+  // As it will be: what was removed takes no room, and nothing is marked.
+  show('after')
+  expect(toggle.getAttribute('aria-checked')).toBe('false')
   expect(text(changed())).toBe('plainer code plain')
   expect(changed().querySelector('ins')!.textContent).toBe('plainer')
-  expect(changed().querySelector('.tick')!.getAttribute('aria-label')).toBe('Removed here: “plain”')
+  expect(look(frame!.contentDocument!.getElementById('sheets')!).getPropertyValue('--mark')).toBe('transparent')
+  expect(look(changed(), '::before').content).toBe('none')
+  expect(look(changed().querySelector('.tick')!).display).toBe('none')
   // A word the edit keeps stays in its run's look, though the edit does not state its font.
   expect(look(run(changed(), 'code')).color).toBe(RED)
   expect(look(run(changed(), 'code')).fontFamily).toContain('Consolas')
@@ -328,17 +344,6 @@ it('shows the tab as its changes leave it, as it is saved, or with each change m
   expect([text(added), added.getAttribute('aria-level')]).toEqual(['Added', '1'])
   expect(parseFloat(look(run(added, 'Added')).fontSize)).toBeCloseTo(20 * POINT, 1)
   expect(look(run(added, 'Added')).fontWeight).toBe('700')
-
-  show('Inline')
-  expect([changed().querySelector('del')!.textContent, changed().querySelector('ins')!.textContent]).toEqual(['plain', 'plainer'])
-  expect(changed().querySelector('.tick')).toBeNull()
-
-  show('As saved')
-  expect(text(changed())).toBe('plain code plain')
-  expect(changed().querySelector('.tick')!.getAttribute('aria-label')).toBe('Added here: “plainer”')
-  // The heading still to be added is a mark between the blocks it will stand between.
-  expect(blocks().map(block => block.className)).toContain('omit came')
-  expect(blocks().some(block => block.classList.contains('added'))).toBe(false)
 })
 
 it('marks text a suggestion would insert or delete apart from the saved text beside it, and as no pending change', async () => {
@@ -398,7 +403,7 @@ it('marks once each stretch of text a suggestion inserts, however its pages, its
 
   pick(blocks().find(block => text(block).startsWith('Saved'))!)
   expect([blocks().filter(block => block.matches('.chosen')).length, said.at(-1)]).toEqual([2, picked])
-  show('Inline')
+  show('inline')
   expect(said.at(-1)).toEqual(picked)
 })
 
@@ -412,10 +417,8 @@ it('marks as suggested, of a word a change writes again beside a suggested one, 
   const suggested = () => [...blocks()[0].querySelectorAll<HTMLElement>('[data-suggested]')].map(part => [part.tagName, part.textContent])
 
   // The first is paired with the saved word, which is suggested, and is not itself.
-  show('With changes')
+  show('after')
   expect(suggested()).toEqual([['INS', '$20']])
-  show('As saved')
-  expect(suggested()).toEqual([['SPAN', '$20']])
 })
 
 it('sets what a pending change writes as the saved paragraph it stands for, or the one before it', async () => {
@@ -424,6 +427,7 @@ it('sets what a pending change writes as the saved paragraph it stands for, or t
     drawing: spaced,
     edits: [edit(0, 1, [written([{ text: 'Spaced out words', look: DARK }]), written([{ text: 'And more', look: DARK }])])],
   })
+  show('after')
   const [edited, added, plain] = blocks()
 
   // Neither states its font or its spacing: the one is the paragraph it was, the other is written into it.
@@ -431,13 +435,10 @@ it('sets what a pending change writes as the saved paragraph it stands for, or t
   expect(look(run(edited, 'words')).fontFamily).toContain('Consolas')
   expect(look(run(added, 'And more')).fontFamily).toContain('Consolas')
   expect(added.offsetHeight).toBeGreaterThan(plain.offsetHeight)
-  const tall = edited.offsetHeight
-  show('As saved')
-  expect(blocks()[0].offsetHeight).toBe(tall)
 })
 
 it('sets the words a pending change writes as the saved text beside them: raised, light, in small capitals', async () => {
-  const { blocks, look } = await draw({
+  const { show, blocks, look } = await draw({
     drawing: drawing([
       paragraph([{ text: 'See ', look: 0 }, { text: 'note 42 here', look: 1 }]),
       paragraph('It is due today', { look: 2 }),
@@ -456,6 +457,7 @@ it('sets the words a pending change writes as the saved text beside them: raised
       written([{ text: 'Sum: ', look: UNSTATED }, { text: '100', look: UNSTATED }, { text: 'USD', look: DARK }]),
     ])],
   })
+  show('after')
   const [raised, light, capitals, sum] = blocks()
 
   const [put, beside] = ['43', 'here'].map(words => look(run(raised, words)))
@@ -553,12 +555,13 @@ it('leaves a paragraph kept whole in the cell merged down that holds it, where t
 it('ends a table beside a cell left holding only the seam of a column that went', async () => {
   // The first column goes, and the cell its seam is down ends a page before the paragraph beside it.
   const grid = (words: string[][], block = paragraph) => table(words[0].map(() => 120), words, block)
-  const { sheets, page } = await draw({
+  const { show, sheets, page } = await draw({
     drawing: drawing([grid([['Gone', 'Short', LONG], ['Too', 'After', 'All']])], {
       paragraphLooks: Array.from({ length: 4 }, () => ({ lineSpacing: 1, keepLinesTogether: true })),
     }),
     edits: [edit(0, 1, [grid([['Short', LONG], ['After', 'All']], written)])],
   })
+  show('after')
 
   expect(sheets()).toHaveLength(3)
   const cells = [...page.querySelectorAll('td')].map(cell => text(cell).replace(/\s+/g, ' ').trim())
@@ -616,12 +619,13 @@ it('keeps the images of a paragraph a pending change edits, and wraps its text r
       inline: { width: 20, height: 10, readable: true },
     },
   })
-  const { blocks, look } = await draw({
+  const { show, blocks, look } = await draw({
     drawing: pictured,
     edits: [edit(0, 1, [written([
       { text: 'Beside ', look: UNSTATED }, { object: 'inline', look: UNSTATED }, { text: ' the photograph', look: UNSTATED },
     ], { objects: ['tethered'] })])],
   })
+  show('after')
   const [edited] = blocks()
 
   expect(edited.classList.contains('changed')).toBe(true)
@@ -763,7 +767,7 @@ it('asks for the edits again when they are of another saving than the drawing', 
   expect(blocks().map(text)).toEqual(['One', 'Two', 'Three'])
   expect(asked).toHaveLength(2)
   const stale = frame!.contentDocument!.getElementById('stale')!
-  expect([stale.hidden, stale.textContent]).toEqual([false, '1 change no longer applies'])
+  expect([stale.hidden, stale.textContent]).toEqual([false, '1 change is out of date'])
 })
 
 it('keeps what is drawn while its edits stay of another saving than the drawing', async () => {
@@ -797,8 +801,8 @@ it('draws a tab that is itself pending from its one edit, in Google\'s own style
   expect(title.getAttribute('aria-level')).toBe('1')
   expect(parseFloat(look(run(title, 'Report')).fontSize)).toBeCloseTo(20 * POINT, 1)
   expect(parseFloat(look(run(body, 'Words')).fontSize)).toBeCloseTo(11 * POINT, 1)
-  show('As saved')
-  expect(blocks().map(block => block.className)).toEqual(['omit came'])
+  show('after')
+  expect(blocks().map(block => [text(block), block.className])).toEqual([['Report', 'para added'], ['Words', 'para added']])
 })
 
 it('opens another tab at its top, wherever the reading was in the one left, and says it is nowhere until it is read', async () => {
@@ -856,19 +860,6 @@ it('tells nothing picked in the tab left while another is opened that cannot be 
   await expect.poll(() => said.at(-1)).toEqual({ anchor: '?tab=t.1', label: 'Plan' })
 })
 
-it('offers no step to a change of the tab left while another is being read', async () => {
-  await draw({ tabs: ['t.0', 't.1'] }, {
-    readPendingDrawing: (tabId: string) => tabId === 't.1' ? new Promise(() => {})
-      : Promise.resolve({ tabId, version: 'v1', ...STATED, edits: [edit(1, 1, [written('Edited')])] }),
-  })
-  const doc = frame!.contentDocument!
-  const nav = doc.getElementById('nav')!
-  expect(nav.hidden).toBe(false)
-
-  doc.querySelectorAll<HTMLElement>('#outline .tab .name')[1].click()
-  expect(nav.hidden).toBe(true)
-})
-
 it('keeps the tab as it is drawn when it cannot be read again, and says so at its foot', async () => {
   let reads = 0
   const { blocks } = await draw({ drawing: drawing([paragraph('Words')]) }, {
@@ -899,16 +890,16 @@ it('draws an empty paragraph as high as a line of text, and a line break a parag
   expect(heights[3]).toBeGreaterThan(heights[4] * 1.5)
 })
 
-it('leaves out a paragraph that is removed where the changes are shown made, and marks where it was', async () => {
-  const { blocks, show } = await draw({
+it('marks a paragraph that is removed in place, and leaves it out with no mark where the tab is shown as it will be', async () => {
+  const { blocks, show, look } = await draw({
     drawing: drawing([paragraph('First'), paragraph('Going'), paragraph('Last')]),
     edits: [edit(1, 2, [])],
   })
-  expect(blocks().map(block => [text(block), block.className, block.title])).toEqual(
-    [['First', 'para', ''], ['', 'omit gone', 'Removed here: “Going”'], ['Last', 'para', '']])
-
-  show('As saved')
   expect(blocks().map(block => [text(block), block.className])).toEqual([['First', 'para'], ['Going', 'para removed'], ['Last', 'para']])
+
+  show('after')
+  expect(blocks().map(block => [text(block), block.className])).toEqual([['First', 'para'], ['', 'omit gone'], ['Last', 'para']])
+  expect(look(blocks()[1]).display).toBe('none')
 })
 
 it('marks what was put in beside a word, not the word', async () => {
@@ -934,13 +925,10 @@ it('starts a new sheet at a page break the tab has, in each copy that is set on 
 
   await refresh({ edits: [edit(3, 3, [written('Last')])] })
   await expect.poll(pages).toEqual(['Before', 'AfterLast'])
-  // As saved, the tab ends where it did.
-  show('As saved')
-  expect(pages()).toEqual(['Before', 'After'])
-  // With each change in place there is one sheet, as long as the tab.
-  show('Inline')
-  expect(sheets()).toHaveLength(1)
-  expect(sheets()[0].querySelectorAll('.pagebreak')).toHaveLength(1)
+  // As it will be, it is set on the same pages.
+  show('after')
+  expect(pages()).toEqual(['Before', 'AfterLast'])
+  expect(sheets()[0].querySelectorAll('.pagebreak')).toHaveLength(0)
 })
 
 it('starts a new sheet after a paragraph that ends in a page break, however many sheets it is on', async () => {
@@ -951,27 +939,11 @@ it('starts a new sheet after a paragraph that ends in a page break, however many
   expect(text(sheets().at(-1)!.querySelector('.area')!)).toBe('After')
 })
 
-it('offers the document itself in Google Docs, in a tab of its own, and nothing for one still to be created', async () => {
-  // Its ID is asked until it is answered: a read that failed is made again with the next.
+it('offers no way out of its own to the document, which the Workshop offers beside the frame, and asks nothing for one', async () => {
   let asked = 0
-  const { page, refresh } = await draw({}, {
-    getMetadata: async () => asked++ ? { id: 'doc/1' } : Promise.reject(new Error('Google is away')),
-  })
-  const original = frame!.contentDocument!.getElementById('original')!
-  expect(original.hidden).toBe(true)
-  await refresh({})
-  await expect.poll(() => original.hidden).toBe(false)
-  expect(['href', 'target', 'rel', 'title', 'aria-label'].map(name => original.getAttribute(name))).toEqual([
-    'https://docs.google.com/document/d/doc%2F1/edit', '_blank', 'noopener noreferrer', 'Open in Google Docs', 'Open in Google Docs',
-  ])
-  expect(original.parentElement!.lastElementChild).toBe(original)
-  await refresh({ drawing: drawing([paragraph('Read again')]), version: 'v2' })
-  await expect.poll(() => page.textContent).toContain('Read again')
-  expect(asked).toBe(2)
-
-  frame!.remove()
-  await draw({}, { getMetadata: async () => ({ id: '' }) })
-  expect(frame!.contentDocument!.getElementById('original')!.hidden).toBe(true)
+  const { page } = await draw({}, { getMetadata: async () => ({ id: `doc-${asked++}` }) })
+  expect(page.ownerDocument.querySelector('#bar a')).toBeNull()
+  expect(asked).toBe(0)
 })
 
 it('steps from page to page with a navigator at the foot of the frame, where there are pages', async () => {
@@ -1003,12 +975,12 @@ it('steps from page to page with a navigator at the foot of the frame, where the
   await expect.poll(reading).toBe('Page 2 of 3')
   await expect.poll(() => top(1)).toBe(52)
 
-  // Read change by change the tab is one sheet, which has no pages to step through.
+  // Marked change by change, the tab is still on its pages, and stepped through.
   await refresh({ edits: [edit(5, 5, [written('More')])] })
   await expect.poll(() => sheets()[2]?.textContent).toContain('More')
-  show('Inline')
-  expect(pager.hidden).toBe(true)
-  show('With changes')
+  show('inline')
+  expect([pager.hidden, sheets()]).toEqual([false, expect.objectContaining({ length: 3 })])
+  show('after')
   expect(pager.hidden).toBe(false)
 })
 
@@ -1126,10 +1098,8 @@ it('colors the dot on a section by what its changes do, in every copy of the tab
   expect(dots[3]).toBe(dots[2])
   expect(dots[4]).toBe(dots[1])
 
-  for (const view of ['Inline', 'As saved']) {
-    show(view)
-    expect(entries().map(entry => entry.dataset.touched)).toEqual(kinds)
-  }
+  show('after')
+  expect(entries().map(entry => entry.dataset.touched)).toEqual(kinds)
 })
 
 it('folds a heading\'s own headings away from its arrow, and still goes to it from its name', async () => {
@@ -1250,7 +1220,7 @@ it('follows, in a paragraph a change edits, only the links of its saved words th
     ])])],
   })
 
-  for (const view of ['With changes', 'Inline']) {
+  for (const view of (['after', 'inline'] as const)) {
     show(view)
     expect(leads(page).filter(([, href]) => href)).toEqual([['the guide', to('guide')]])
     // A word that was there and leads somewhere new is held as the word that came is.
@@ -1274,7 +1244,7 @@ it('follows no link of a cell a change makes where a merged cell was, and tints 
   ], written)
   const { page, show } = await draw({ drawing: drawing([merged]), edits: [edit(0, 1, [split])] })
 
-  for (const view of ['With changes', 'Inline']) {
+  for (const view of (['after', 'inline'] as const)) {
     show(view)
     expect(leads(page)).toEqual([['click', null], ['kept', to('saved')]])
     expect([...page.querySelectorAll('[href]')].map(link => link.getAttribute('href'))).toEqual([to('saved')])
@@ -1282,9 +1252,6 @@ it('follows no link of a cell a change makes where a merged cell was, and tints 
     expect([held.title, held.target]).toEqual([`Not opened while its change is pending: ${to('pending')}`, ''])
     expect([held.closest('.para')!.className, held.closest('td')!.className]).toEqual(['para added', 'changed'])
   }
-  // The table saved has neither the cell nor its link.
-  show('As saved')
-  expect(leads(page)).toEqual([['kept', to('saved')]])
 })
 
 it('starts a table whose unsized columns fill the column where the column starts', async () => {
@@ -1303,7 +1270,7 @@ it('shares what a table\'s sized columns leave among those Google Docs gives no 
 
   // The text column is 500pt wide. A table its changes edit is sized the same way.
   expect(widths()).toEqual(['90pt', '205pt', '205pt'])
-  show('As saved')
+  show('after')
   expect(widths()).toEqual(['90pt', '205pt', '205pt'])
 })
 
@@ -1326,25 +1293,23 @@ const cells = (root: ParentNode, mark = '') => [...root.querySelectorAll(`td${ma
 it('draws a table its changes edit as the table it will be, with each cell that came or was edited marked', async () => {
   const { blocks, show } = await draw({ drawing: drawing([paragraph('Stock'), FRUIT]), edits: [edit(1, 2, [FEWER])] })
   const grid = () => blocks()[1]
+  show('after')
 
   expect(grid().className).toBe('grid changed')
   expect([...grid().querySelectorAll('tr')].map(row => cells(row))).toEqual([['Name', 'Qty'], ['Apples', '4'], ['Plums', '7'], ['Kiwis', '9']])
   expect([cells(grid(), '.changed'), cells(grid(), '.added'), cells(grid(), '.removed')]).toEqual([['4'], ['Kiwis', '9'], []])
   // A cell left alone is the saved one, set as it was.
   expect(grid().querySelectorAll('td')[0].querySelector('.para')!.className).toBe('para')
-  // The table has the bar in the margin, and no cell one of its own.
+  // Marked, the table has the bar in the margin, and no cell one of its own.
+  show('inline')
   const bar = (element: Element) => frame!.contentWindow!.getComputedStyle(element, '::before').content
   expect([bar(grid()), ...[...grid().querySelectorAll('td.changed, td.added')].map(bar)]).toEqual(['""', 'none', 'none', 'none'])
-
-  show('As saved')
-  expect([...grid().querySelectorAll('tr')].map(row => cells(row))).toEqual(STOCK)
-  expect([cells(grid(), '.changed'), cells(grid(), '.added')]).toEqual([['3'], []])
-  expect(cells(grid(), '.removed')).toEqual(['Note', 'ok', 'Pears', '5', 'ok', 'ok'])
 })
 
 it('keeps a row a change edits whole on a page where the saved row is kept so', async () => {
   const kept = { ...FRUIT, rows: FRUIT.rows.map((row, at) => at === 1 ? { ...row, unbroken: true } : row) }
-  const { blocks } = await draw({ drawing: drawing([paragraph('Stock'), kept]), edits: [edit(1, 2, [FEWER])] })
+  const { show, blocks } = await draw({ drawing: drawing([paragraph('Stock'), kept]), edits: [edit(1, 2, [FEWER])] })
+  show('after')
   expect([...blocks()[1].querySelectorAll('tr')].map(row => 'unbroken' in row.dataset)).toEqual([false, true, false, false])
 })
 
@@ -1357,25 +1322,23 @@ const reset = (columns = [120, 80], cell: object = {}, row: object = {}) => {
 }
 
 it.each([
-  ['a column widened', reset([170, 80]), ['Name', 'Apples'], (grid: Element) => grid.querySelector('col')!.style.width, '170pt', '120pt'],
-  ['a row given a least height', reset(undefined, {}, { minHeight: 50 }), ['Apples', '3'], (grid: Element) => grid.querySelectorAll('tr')[1].dataset.least, '50pt', undefined],
-  ['a cell filled', reset(undefined, { background: '#ff0000' }), ['3'], (grid: Element) => grid.querySelectorAll('td')[3].style.background, 'rgb(255, 0, 0)', ''],
-])('draws a table with %s as changed, its words as they were, and as it was in As saved', async (_name, pending, marked, set, now, was) => {
+  ['a column widened', reset([170, 80]), ['Name', 'Apples'], (grid: Element) => grid.querySelector('col')!.style.width, '170pt'],
+  ['a row given a least height', reset(undefined, {}, { minHeight: 50 }), ['Apples', '3'], (grid: Element) => grid.querySelectorAll('tr')[1].dataset.least, '50pt'],
+  ['a cell filled', reset(undefined, { background: '#ff0000' }), ['3'], (grid: Element) => grid.querySelectorAll('td')[3].style.background, 'rgb(255, 0, 0)'],
+])('draws a table with %s as changed, its words as they were', async (_name, pending, marked, set, now) => {
   const { blocks, show } = await draw({ drawing: drawing([table([120, 80], PLAIN)]), edits: [edit(0, 1, [pending])] })
   const grid = () => blocks()[0]
 
-  for (const view of ['With changes', 'Inline']) {
+  for (const view of (['after', 'inline'] as const)) {
     show(view)
     expect([grid().className, cells(grid(), '.changed'), set(grid())]).toEqual(['grid changed', marked, now])
   }
-  show('As saved')
-  expect([cells(grid(), '.changed'), set(grid())]).toEqual([marked, was])
 })
 
 it('takes a pending cell filled with the color of its page for one with no fill, as a saved cell is told', async () => {
   const { blocks } = await draw({ drawing: drawing([table([120, 80], PLAIN)]), edits: [edit(0, 1, [reset(undefined, { background: '#ffffff' })])] })
   expect(blocks()[0].className).toBe('grid')
-  expect(frame!.contentDocument!.querySelector<HTMLElement>('.views')!.hidden).toBe(true)
+  expect(frame!.contentDocument!.querySelector<HTMLElement>('.switch')!.hidden).toBe(true)
 })
 
 /** The seams of `root`, each as its edge, its note and the text of the cell it is on. */
@@ -1384,69 +1347,52 @@ const seams = (root: ParentNode, kind = '.gone') =>
 /** STOCK without the rows `gone`, as a pending change writes it. */
 const stockLess = (...gone: string[]) => table([120, 60, 80], STOCK.filter(([name]) => !gone.includes(name)), written)
 
-it('marks where a row went with a seam on the border of the row after it, which takes no room', async () => {
+it('leaves a seam unseen where a row went, as the tab will be, which takes no room', async () => {
   const { blocks, show } = await draw({ drawing: drawing([paragraph('Stock'), FRUIT]), edits: [edit(1, 2, [stockLess('Pears')])] })
   const grid = () => blocks()[1]
+  // Marked, the row is struck where it is.
+  expect(cells(grid(), '.removed')).toEqual(['Pears', '5', 'ok'])
+  expect(seams(grid(), '')).toEqual([])
+  const tall = () => [...grid().querySelectorAll('tr')].map(row => row.getBoundingClientRect().height)
+  const [, , , marked] = tall()
+  show('after')
 
   const note = 'Removed here: row “Pears 5 ok”'
   expect(seams(grid())).toEqual([['above', note, 'Plums'], ['above', note, '7'], ['above', note, 'ok']])
   expect(seams(grid(), '.came')).toEqual([])
   const [seam] = grid().querySelectorAll<HTMLElement>('.seam')
-  expect(seam.getAttribute('aria-label')).toBe(note)
-  // On the border, as wide as its cell, and red.
-  const [line, cell] = [seam, seam.parentElement!].map(element => element.getBoundingClientRect())
-  expect(Math.abs((line.top + line.bottom) / 2 - cell.top)).toBeLessThan(1.5)
-  expect(line.height).toBeLessThan(4)
-  expect(Math.abs(line.width - cell.width)).toBeLessThan(1.5)
-  expect(getComputedStyle(seam).backgroundColor).toBe('rgb(165, 14, 14)')
-  // The rows are as tall as those of the table saved.
-  const tall = () => [...grid().querySelectorAll('tr')].map(row => row.getBoundingClientRect().height)
-  const [, , after] = tall()
-  show('As saved')
-  expect(seams(grid(), '')).toEqual([])
-  expect(tall()[3]).toBe(after)
-
-  // Pressed, it is read where the row is struck.
-  show('With changes')
-  grid().querySelector<HTMLElement>('.seam')!.click()
-  expect(cells(grid(), '.removed')).toEqual(['Pears', '5', 'ok'])
-  expect(seams(grid(), '')).toEqual([])
+  expect([seam.getAttribute('aria-label'), getComputedStyle(seam).display]).toEqual([note, 'none'])
+  // The rows are as tall as they are where the row is struck.
+  expect(tall()[2]).toBeCloseTo(marked, 1)
 })
 
 it('marks rows that went side by side with one seam, under the last row where they ended the table', async () => {
-  const { blocks } = await draw({ drawing: drawing([FRUIT]), edits: [edit(0, 1, [stockLess('Apples', 'Pears')])] })
+  const { blocks, show } = await draw({ drawing: drawing([FRUIT]), edits: [edit(0, 1, [stockLess('Apples', 'Pears')])] })
+  show('after')
   const note = '2 rows removed here, from row “Apples 3 ok”'
   expect(seams(blocks()[0])).toEqual([['above', note, 'Plums'], ['above', note, '7'], ['above', note, 'ok']])
 
   const ended = await draw({ drawing: drawing([FRUIT]), edits: [edit(0, 1, [stockLess('Plums')])] })
+  ended.show('after')
   expect(seams(ended.blocks()[0]).map(([edge, said, cell]) => [edge, said, cell])).toEqual(
     ['Pears', '5', 'ok'].map(cell => ['below', 'Removed here: row “Plums 7 ok”', cell]))
-  const [seam] = ended.blocks()[0].querySelectorAll<HTMLElement>('.seam')
-  const [line, cell] = [seam, seam.parentElement!].map(element => element.getBoundingClientRect())
-  expect(Math.abs((line.top + line.bottom) / 2 - cell.bottom)).toBeLessThan(1.5)
 })
 
-it('marks where a column went with a seam down the border of the column after it, and where one came in the table saved', async () => {
+it('marks where a column went with a seam down the border of the column after it', async () => {
   const narrow = table([120, 80], STOCK.map(([name, , note]) => [name, note]), written)
-  const { blocks } = await draw({ drawing: drawing([FRUIT]), edits: [edit(0, 1, [narrow])] })
+  const { blocks, show } = await draw({ drawing: drawing([FRUIT]), edits: [edit(0, 1, [narrow])] })
+  show('after')
   const note = 'Removed here: column “Qty 3 5 7”'
   expect(seams(blocks()[0])).toEqual(['Note', 'ok', 'ok', 'ok'].map(cell => ['before', note, cell]))
-  const [seam] = blocks()[0].querySelectorAll<HTMLElement>('.seam')
-  const [line, cell] = [seam, seam.parentElement!].map(element => element.getBoundingClientRect())
-  expect(Math.abs((line.left + line.right) / 2 - cell.left)).toBeLessThan(1.5)
-  expect(line.width).toBeLessThan(4)
-  expect(Math.abs(line.height - cell.height)).toBeLessThan(1.5)
 
-  // The last column goes and a row goes, and in the table saved the row that comes is a green seam.
+  // The last column goes and a row goes.
   const both = await draw({ drawing: drawing([FRUIT]), edits: [edit(0, 1, [FEWER])] })
+  both.show('after')
   expect(seams(both.blocks()[0])).toEqual([
     ['after', 'Removed here: column “Note ok ok ok”', 'Qty'], ['after', 'Removed here: column “Note ok ok ok”', '4'],
     ['above', 'Removed here: row “Pears 5 ok”', 'Plums'], ['above', 'Removed here: row “Pears 5 ok”', '7'],
     ['after', 'Removed here: column “Note ok ok ok”', '7'], ['after', 'Removed here: column “Note ok ok ok”', '9'],
   ])
-  both.show('As saved')
-  expect(seams(both.blocks()[0], '.came')).toEqual(['Plums', '7', 'ok'].map(on => ['below', 'Added here: row “Kiwis 9”', on]))
-  expect(getComputedStyle(both.blocks()[0].querySelector('.seam')!).backgroundColor).toBe('rgb(19, 115, 51)')
 })
 
 it('repeats no seam over a row with the row a table repeats on each page, and carries one at a cell\'s side on down the cell', async () => {
@@ -1454,6 +1400,7 @@ it('repeats no seam over a row with the row a table repeats on each page, and ca
   const rows = (...head: string[][]) => [...head, ...body].map((words, row) => ({ ...table([120, 60, 80], [words], written).rows[0], ...row < head.length && { header: true } }))
   const stock = (head: string[][], block = table([120, 60, 80], [], written)) => ({ ...block, rows: rows(...head) })
   const first = await draw({ drawing: drawing([stock([['Old head', 'a', 'b'], ['Head', 'c', 'd']])]), edits: [edit(0, 1, [stock([['Head', 'c', 'd']])])] })
+  first.show('after')
   // The table runs over several pages, each of which starts with the row it repeats.
   const heads = first.page.querySelectorAll('tr[data-header]')
   expect(heads.length).toBeGreaterThan(2)
@@ -1465,6 +1412,7 @@ it('repeats no seam over a row with the row a table repeats on each page, and ca
     drawing: drawing([table([120, 60, 80], [['Name', 'Qty', tall('Note')]], written)]),
     edits: [edit(0, 1, [table([120, 80], [['Name', { ...tall('Note'), column: 1 }]], written)])],
   })
+  split.show('after')
   const parts = [...split.page.querySelectorAll<HTMLElement>('.seam.before')]
   expect(parts.length).toBeGreaterThan(1)
   expect(new Set(parts.map(seam => seam.closest('.sheet'))).size).toBe(parts.length)
@@ -1490,17 +1438,17 @@ it('draws no cell that a merged cell reaches, though it still holds text, and ma
   expect(lefts()['Quarterly total']).toBe(lefts()['f three'])
 
   const marked = async (drawn: string[], edited: string[]) => {
-    for (const [at, view] of ['With changes', 'Inline', 'As saved'].entries()) {
+    for (const [at, view] of (['after', 'inline'] as const).entries()) {
       show(view)
       await expect.poll(() => cells(blocks()[0], '.changed')).toEqual([edited[at]])
       expect(cells(blocks()[0]).filter(words => !edited.includes(words))).toEqual(drawn)
     }
-    show('With changes')
+    show('after')
   }
   await refresh({ edits: [edit(0, 1, [across('Quarterly total revised', written)])] })
-  await marked(['Merged head', 'd one', 'e two', 'f three'], ['Quarterly total revised', 'Quarterly total revised', 'Quarterly total'])
+  await marked(['Merged head', 'd one', 'e two', 'f three'], ['Quarterly total revised', 'Quarterly total revised'])
   await refresh({ version: 'v2', drawing: drawing([down('final')]), edits: [edit(0, 1, [down('final edited', written)])] })
-  await marked(['Tall', 'b', 'c', 'e'], ['final edited', 'final edited', 'final'])
+  await marked(['Tall', 'b', 'c', 'e'], ['final edited', 'final edited'])
 })
 
 /** What the blocks of the body say and what each is marked as, where every change is read in place. */
@@ -1517,40 +1465,27 @@ it('marks the text a split brings out from under a merged cell, and the text a m
   const marks = () => [redline([...blocks()[0].querySelectorAll<HTMLElement>('td.changed .para')]), cells(blocks()[0]).includes('Leftover words')]
   const tint = () => look(run(blocks()[0], 'Leftover words')).backgroundImage
 
-  for (const view of ['With changes', 'Inline']) {
+  for (const view of (['after', 'inline'] as const)) {
     show(view)
     expect(marks()).toEqual([[['Merged head', ''], ['Leftover words', 'added']], true])
-    expect(tint()).toBe(tinted(view === 'Inline' ? 'rgb(230, 244, 234)' : 'rgba(155, 211, 171, 0.25)'))
+    expect(tint()).toBe(tinted(view === 'inline' ? 'rgb(230, 244, 234)' : 'rgba(0, 0, 0, 0)'))
   }
-  show('As saved')
-  expect(marks()).toEqual([[['Merged head', '']], false])
 
+  // A merge takes the text under the merged cell, which neither copy draws.
   await refresh({ version: 'v2', drawing: drawing([row(split)]), edits: [edit(0, 1, [row(merged, written)])] })
-  await expect.poll(marks).toEqual([[['Merged head', ''], ['Leftover words', 'removed']], true])
-  expect(tint()).toBe(tinted('rgba(243, 163, 155, 0.25)'))
-  for (const view of ['With changes', 'Inline']) {
+  for (const view of ['inline', 'after'] as const) {
     show(view)
-    expect(marks()).toEqual([[['Merged head', '']], false])
+    await expect.poll(marks).toEqual([[['Merged head', '']], false])
   }
-})
-
-it('lays its tint over the ground a document sets light text on', async () => {
-  const row = (block = paragraph) => [{ ...CELL, column: 0, background: '#000000', blocks: [block('Total')] }]
-  const { blocks, look } = await draw({
-    drawing: drawing([table([120], [row()])]),
-    edits: [edit(0, 1, [table([120], [row(), row(written)])])],
-  })
-  // The row that comes keeps its fill, under a tint thin enough to leave it dark.
-  const added = look(blocks()[0].querySelector('td.added')!)
-  expect([added.backgroundColor, added.backgroundImage]).toEqual(['rgb(0, 0, 0)', tinted('rgba(155, 211, 171, 0.25)')])
 })
 
 it('takes out the row a change removes, of two that say the same and are set apart', async () => {
   const row = (background: string, block = paragraph) => [{ ...CELL, column: 0, background, blocks: [block('Total')] }]
-  const { blocks, look } = await draw({
+  const { show, blocks, look } = await draw({
     drawing: drawing([table([120], [row('#f4cccc'), row('#cfe2f3')])]),
     edits: [edit(0, 1, [table([120], [row('#cfe2f3', written)])])],
   })
+  show('after')
 
   // The first went: its seam is over the one that stays, which is not marked as edited.
   expect(seams(blocks()[0])).toEqual([['above', 'Removed here: row “Total”', 'Total']])
@@ -1560,10 +1495,11 @@ it('takes out the row a change removes, of two that say the same and are set apa
 
 it('takes out the column a change removes, of two that say the same and are set apart', async () => {
   const row = (fills: string[], block = paragraph) => fills.map((background, column) => ({ ...CELL, column, background, blocks: [block('Total')] }))
-  const { blocks, look } = await draw({
+  const { show, blocks, look } = await draw({
     drawing: drawing([table([100, 200], [row(['#f4cccc', '#cfe2f3'])])]),
     edits: [edit(0, 1, [table([200], [row(['#cfe2f3'], written)])])],
   })
+  show('after')
 
   // The first went: its seam is before the one that stays, which is not marked as edited.
   expect(seams(blocks()[0])).toEqual([['before', 'Removed here: column “Total”', 'Total']])
@@ -1572,10 +1508,11 @@ it('takes out the column a change removes, of two that say the same and are set 
 })
 
 it('keeps the rows of a table where the column a change removes held all that they said', async () => {
-  const { blocks } = await draw({
+  const { show, blocks } = await draw({
     drawing: drawing([table([100, 100], [['One', ''], ['Two', '']])]),
     edits: [edit(0, 1, [table([100], [[''], ['']], written)])],
   })
+  show('after')
 
   // One column went and no row: nothing is marked as a row that came or went, or a cell edited.
   const gone = ['before', 'Removed here: column “One Two”', '']
@@ -1590,11 +1527,12 @@ it('tells the columns of a table apart by the chips they hold, which say nothing
     drawing: drawing([table([100, 100], [['Draft', 'Final']], chips(paragraph, NORMAL))]),
     edits: [edit(0, 1, [table([100], [['Final']], chips(written, UNSTATED))])],
   })
+  show('after')
 
   // The first column went, and is called by its chip: the one that stays is not told as gone,
   // and come again in its place.
   expect(seams(blocks()[0]).map(([, title]) => title)).toEqual(['Removed here: column “Draft”'])
-  show('Inline')
+  show('inline')
   const marked = (mark: string) => [...blocks()[0].querySelectorAll(`td${mark} .chip`)].map(chip => chip.textContent)
   expect([marked('.removed'), marked('.added'), marked('')]).toEqual([['Draft'], [], ['Draft', 'Final']])
 })
@@ -1605,10 +1543,11 @@ it('tells the rows of a table apart by the chips they hold, and the lines of a c
     drawing: drawing([table([100], LISTED.map(chip => [chip]), chips(paragraph, NORMAL))]),
     edits: [edit(0, 1, [table([100], [['Final'], ['Reference']], chips(written, UNSTATED))])],
   })
+  show('after')
 
   // Draft and Archive went, each called by its chip: Final and Reference are kept, not edited.
   expect(seams(blocks()[0])).toEqual([['above', 'Removed here: row “Draft”', 'Final'], ['above', 'Removed here: row “Archive”', 'Reference']])
-  show('Inline')
+  show('inline')
   const marked = (mark: string) => [...blocks()[0].querySelectorAll(`td${mark} .chip`)].map(chip => chip.textContent)
   expect([marked('.removed'), marked('.added'), marked('.changed')]).toEqual([['Draft', 'Archive'], [], []])
 
@@ -1619,7 +1558,7 @@ it('tells the rows of a table apart by the chips they hold, and the lines of a c
     drawing: drawing([stacked(paragraph, NORMAL, LISTED)]),
     edits: [edit(0, 1, [stacked(written, UNSTATED, ['Final', 'Reference'])])],
   })
-  cell.show('Inline')
+  cell.show('inline')
   const lines = (mark: string) => [...cell.blocks()[0].querySelectorAll(`.para${mark} .chip`)].map(chip => chip.textContent)
   expect([lines('.removed'), lines('.added'), lines('')]).toEqual([['Draft', 'Archive'], [], LISTED])
 })
@@ -1631,12 +1570,13 @@ it('keeps a row that stands as it was, though a row before it that went said the
     drawing: drawing([table([100], LISTED.map(chip => [chip]), owner(paragraph, NORMAL))]),
     edits: [edit(0, 1, [table([100], [['Final'], ['Reference']], owner(written, UNSTATED))])],
   })
+  show('after')
 
   // Draft and Archive went: Final is not Draft edited into it, and is kept, as Reference is.
   expect(seams(blocks()[0])).toEqual([
     ['above', 'Removed here: row “Owner: Draft”', 'Owner: Final'], ['above', 'Removed here: row “Owner: Archive”', 'Owner: Reference'],
   ])
-  show('Inline')
+  show('inline')
   const marked = (mark: string) => [...blocks()[0].querySelectorAll(`td${mark} .chip`)].map(chip => chip.textContent)
   expect([marked('.removed'), marked('.added'), marked('.changed')]).toEqual([['Draft', 'Archive'], [], []])
 })
@@ -1648,7 +1588,7 @@ it('pairs a row or a paragraph only with the one that says the same where severa
     edits: [edit(0, 1, [table([150, 100], rows(['Weekly summary', 'Who'], ['Task alpha', 'done']), written)])],
   })
   // The first row is rewritten and the last one goes: the row between them is left as it was.
-  show('Inline')
+  show('inline')
   expect([cells(blocks()[0], '.removed'), cells(blocks()[0], '.added'), cells(blocks()[0], '.changed')]).toEqual(
     [['Status report', 'Owner', 'Task beta', 'done'], ['Weekly summary', 'Who'], []])
 
@@ -1665,7 +1605,7 @@ it('pairs a row or a paragraph only with the one that says the same where severa
 
 it('reads a changed table in place as one table, the rows and columns that go among those that come', async () => {
   const { blocks, show } = await draw({ drawing: drawing([paragraph('Stock'), FRUIT]), edits: [edit(1, 2, [FEWER])] })
-  show('Inline')
+  show('inline')
   const [, grid, ...rest] = blocks()
 
   expect(rest).toEqual([])
@@ -1683,7 +1623,7 @@ it('draws cells a pending change merges as the one cell, edited, with what it to
   const { blocks, show } = await draw({ drawing: drawing([table([100, 100], [['A', 'B'], ['C', 'D']])]), edits: [edit(0, 1, [merged])] })
   const wide = () => blocks()[0].querySelector('td')!
 
-  for (const view of ['With changes', 'Inline']) {
+  for (const view of (['after', 'inline'] as const)) {
     show(view)
     expect([wide().colSpan, wide().className, cells(blocks()[0])]).toEqual([2, 'changed', ['AB', 'C', 'D']])
     expect([...wide().querySelectorAll('.para')].map(block => block.className)).toEqual(['para', 'para added'])
@@ -1701,16 +1641,15 @@ it('numbers the items of a list as its changes leave them, and marks a list they
     // Of a list the changes start only how its items are marked is told.
     lists: { dotted: [{ symbol: '○', start: 1 }], counted: [{ numbering: 'upperAlpha', start: 3 }] },
   })
+  show('after')
   const items = () => blocks().filter(block => block.matches('.para')).map(block => `${text(block.querySelector('.marker')!)} ${text(block).slice(text(block.querySelector('.marker')!).length)}`)
 
   // The item put in takes the number of the one it stands before, which counts on from it.
   expect(items()).toEqual(['1. First', '2. New', '3. Second', '○ Apart', 'C. Counted'])
   // It is indented as its level is, which it does not state.
   expect(blocks().slice(0, 2).map(block => block.style.marginLeft)).toEqual(['36pt', '36pt'])
-  show('As saved')
-  expect(items()).toEqual(['1. First', '2. Second', '3. Third'])
   // Read in place, the item that goes shows the number it would take there and takes none.
-  show('Inline')
+  show('inline')
   expect(items()).toEqual(['1. First', '2. New', '3. Second', '4. Third', '○ Apart', 'C. Counted'])
 })
 
@@ -1730,11 +1669,10 @@ it('numbers a footnote a pending change adds, and those after it', async () => {
     drawing: drawing([paragraph('Text'), noted('Saved', 'f1', '1', NORMAL)], { footnotes: { f1: [paragraph('The note')] } }),
     edits: [edit(1, 1, [noted('Put in', 'f2', '', UNSTATED, written)])],
   })
+  show('after')
   const marks = () => [...page.querySelectorAll('.col [data-footnote]')].map(text)
 
   expect(marks()).toEqual(['1', '2'])
-  show('As saved')
-  expect(marks()).toEqual(['1'])
 })
 
 const PICTURE = { width: 20, height: 10, readable: true }
@@ -1759,20 +1697,22 @@ it('marks what is no text that a change takes out of a paragraph or brings into 
       edit(1, 3, [written([{ look: UNSTATED, text: 'Owner: ' }, { look: UNSTATED, chip: 'Alice' }, { look: UNSTATED, text: ' approves' }])]),
     ],
   })
+  show('after')
   const pictures = () => [...blocks()[0].querySelectorAll<HTMLElement>('.obj')].map(box => [box.dataset.object, ['added', 'removed'].filter(mark => box.classList.contains(mark))])
 
   // Where the picture was is marked, though no word went with it.
   expect([...blocks()[0].querySelectorAll<HTMLElement>('.tick')].map(tick => [tick.title, tick.getAttribute('aria-label')])).toEqual(
     [['Removed here: an image', 'Removed here: an image']])
   expect(pictures()).toEqual([['kept', []]])
-  // The chip that came is tinted as the words that came with it are, and has no bar of its own.
+  // The chip that came is marked as the words that came with it are, and has no bar of its own:
+  // as the tab will be, neither is tinted.
   const chip = blocks()[1].querySelector('.chip')!
   expect([text(chip), chip.classList.contains('added'), look(chip).backgroundImage]).toEqual(['Alice', true, look(run(blocks()[1], 'approves')).backgroundImage])
-  expect(look(chip).backgroundImage).toBe(tinted('rgba(155, 211, 171, 0.25)'))
+  expect(look(chip).backgroundImage).toBe(tinted('rgba(0, 0, 0, 0)'))
   expect(frame!.contentWindow!.getComputedStyle(chip, '::before').content).toBe('none')
 
   // Read in place, the picture that goes is ringed in the ink of what goes, and dimmed.
-  show('Inline')
+  show('inline')
   expect(pictures()).toEqual([['gone', ['removed']], ['kept', []]])
   const gone = blocks()[0].querySelector('.obj.removed')!
   expect([look(gone).opacity, look(gone).boxShadow.includes(GONE_INK)]).toEqual(['0.45', true])
@@ -1785,10 +1725,11 @@ it('marks a footnote\'s mark that a change takes out of a paragraph', async () =
       { footnotes: { f1: [paragraph('The note')] } }),
     edits: [edit(0, 1, [written('Claim made')])],
   })
+  show('after')
   expect([...blocks()[0].querySelectorAll<HTMLElement>('.tick')].map(tick => tick.title)).toEqual(['Removed here: a footnote mark'])
   expect(page.querySelectorAll('[data-footnote]')).toHaveLength(0)
 
-  show('Inline')
+  show('inline')
   const mark = blocks()[0].querySelector('[data-footnote]')!
   expect([text(mark), mark.classList.contains('removed'), look(mark).color, look(mark).textDecorationLine]).toEqual(['1', true, GONE_INK, 'line-through'])
 })
@@ -1803,13 +1744,14 @@ it('marks a line, a page number, an equation and a picture that a change takes o
     ], { objects: { fresh: PICTURE } }),
     edits: [edit(0, 2, [written([{ look: UNSTATED, text: 'Sum  page  end ' }, { look: UNSTATED, object: 'fresh' }]), written('Ruled')])],
   })
+  show('after')
   const ticks = () => blocks().flatMap(block => [...block.querySelectorAll<HTMLElement>('.tick')].map(tick => tick.title))
 
-  // The picture that comes is ringed in the ink of what comes, and what went is named where it was.
-  expect(look(blocks()[0].querySelector('.obj.added')!).boxShadow.includes(MARK_INK)).toBe(true)
+  // As the tab will be, the picture that comes is not ringed, and what went is named, unseen, where it was.
+  expect(look(blocks()[0].querySelector('.obj.added')!).boxShadow).toBe('none')
   expect(ticks()).toEqual(['Removed here: an equation', 'Removed here: a page number', 'Removed here: a line'])
 
-  show('Inline')
+  show('inline')
   expect(ticks()).toEqual([])
   expect(look(blocks()[0].querySelector('.obj.added')!).boxShadow.includes(MARK_INK)).toBe(true)
   const [equation, number] = [blocks()[0].querySelector('.chip.removed')!, blocks()[0].querySelector('[data-field].removed')!]
@@ -1818,42 +1760,42 @@ it('marks a line, a page number, an equation and a picture that a change takes o
   expect(look(blocks()[1].querySelector('.rule.removed')!).borderTopColor).toBe(GONE_INK)
 })
 
-it('marks a break that a change takes away or brings: where its page ends, and on the line that stands for it', async () => {
+it('sets the pages as a break that a change takes away or brings leaves them, and names it unseen where it went', async () => {
   const ended = (kind?: string, block = paragraph, look = NORMAL) => block([{ look, text: 'One' }, ...kind ? [{ look, break: kind }] : []])
-  const { page, sheets, show, look, refresh } = await draw({
+  const { page, sheets, show, refresh } = await draw({
     drawing: drawing([ended('page'), paragraph('Two')]), edits: [edit(0, 1, [ended(undefined, written, UNSTATED)])],
   })
-  // Each mark at a break: what it says, the color of its caret, and the sheet it is on.
+  show('after')
+  // Each mark at a break: what it says, and the sheet it is on.
   const ticks = () => [...page.querySelectorAll<HTMLElement>('.tick')].map(tick =>
-    [tick.title, frame!.contentWindow!.getComputedStyle(tick, '::before').borderBottomColor, sheets().indexOf(tick.closest<HTMLElement>('.sheet')!)])
-  const line = () => {
-    const [found, ...more] = page.querySelectorAll<HTMLElement>('.pagebreak')
-    return [more.length, text(found), found.className, look(found).color, look(found).textDecorationLine]
-  }
+    [tick.title, sheets().indexOf(tick.closest<HTMLElement>('.sheet')!)])
 
   // The break goes: the tab will be one sheet, and was two.
-  expect([sheets().length, ticks()]).toEqual([1, [['Removed here: a page break', GONE_INK, 0]]])
-  show('As saved')
-  expect([sheets().length, ticks()]).toEqual([2, [['Removed here: a page break', GONE_INK, 0]]])
-  show('Inline')
-  expect([ticks(), line()]).toEqual([[], [0, 'Page break', 'pagebreak gone', GONE_INK, 'line-through']])
+  expect([sheets().length, ticks()]).toEqual([1, [['Removed here: a page break', 0]]])
+  show('inline')
+  // Marked in place, on pages, the break is set as it is saved, and said where its page ends.
+  const breaks = () => [...page.querySelectorAll<HTMLElement>('.pagebreak')].map(mark =>
+    [mark.className, mark.textContent, mark.offsetHeight, sheets().indexOf(mark.closest<HTMLElement>('.sheet')!)])
+  expect([ticks(), sheets().length, breaks()]).toEqual([[], 2, [['pagebreak paged gone', 'Page break', 0, 0]]])
 
   // A break comes, of a column, which in one column ends the page.
   await refresh({ version: 'v2', drawing: drawing([ended(), paragraph('Two')]), edits: [edit(0, 1, [ended('column', written, UNSTATED)])] })
-  await expect.poll(() => page.querySelector('.pagebreak')?.textContent).toBe('Column break')
-  expect([ticks(), line()]).toEqual([[], [0, 'Column break', 'pagebreak came', MARK_INK, 'none']])
-  show('With changes')
-  expect([sheets().length, ticks()]).toEqual([2, [['Added here: a column break', MARK_INK, 0]]])
-  show('As saved')
-  expect([sheets().length, ticks()]).toEqual([1, [['Added here: a column break', MARK_INK, 0]]])
+  show('after')
+  await expect.poll(() => [sheets().length, ticks()]).toEqual([2, [['Added here: a column break', 0]]])
+  show('inline')
+  expect([ticks(), sheets().length, breaks()]).toEqual([[], 2, [['pagebreak paged came', 'Column break', 0, 0]]])
+  // As it will be, nothing says it but where the page ends.
+  show('after')
+  expect(page.querySelectorAll('.pagebreak')).toHaveLength(0)
 })
 
 it('names a break that goes with the words after it, and ends a paragraph at a break that only the mark of what went follows', async () => {
   const runs = (look: number, ...told: string[]) => told.map(part => part === 'page' ? { look, break: part } : { look, text: part })
-  const { page, sheets, refresh } = await draw({
+  const { show, page, sheets, refresh } = await draw({
     drawing: drawing([paragraph(runs(NORMAL, 'Chapter end', 'page', 'Next chapter')), paragraph('Two')]),
     edits: [edit(0, 1, [written(runs(UNSTATED, 'Chapter end'))])],
   })
+  show('after')
   const ticks = () => [...page.querySelectorAll<HTMLElement>('.tick')].map(tick => tick.title)
   const lines = () => sheets().map(sheet => [...sheet.querySelectorAll('.col > *')].map(text))
   expect([ticks(), lines()]).toEqual([['Removed here: “Next chapter” and a page break'], [['Chapter end', 'Two']]])
@@ -1867,10 +1809,9 @@ it('names a break that goes with the words after it, and ends a paragraph at a b
 it('sets a document still to be made as Google Docs sets a new one: what is written into it, and its blank paragraph', async () => {
   // Its blank page is drawn as a tab's still to be added is, but under a version, and its edit is of that page's one paragraph.
   const { blocks, show } = await draw({ drawing: BLANK, edits: [edit(0, 1, [written('Hello world')])] })
+  show('after')
   const spacing = () => blocks().filter(block => block.matches('.para')).map(block => [text(block), block.style.getPropertyValue('--ls')])
   expect(spacing()).toEqual([['Hello world', '1.15']])
-  show('As saved')
-  expect(spacing()).toEqual([['', '1.15']])
 
   const added = await draw({ tabs: ['pending-tab-1'] })
   expect(added.blocks().map(block => [text(block), block.style.getPropertyValue('--ls')])).toEqual([['pending-tab-1', '1.15']])
@@ -1881,10 +1822,11 @@ it('lines up no blocks of an edit that holds too many to compare, which all go a
   const lines = (first: string, count: number, more: string, last: string) =>
     [first, ...Array.from({ length: count }, (_, line) => `Line ${line} of the report${more}`), last]
   const saved = lines('Opening', 999, '', 'Closing').map(line => paragraph(line))
-  const { blocks, refresh } = await draw({
+  const { show, blocks, refresh } = await draw({
     drawing: drawing(saved, { pageless: true }),
     edits: [edit(0, saved.length, lines('Start', 999, ' revised', 'Finish').map(line => written(line)))],
   })
+  show('after')
   expect(blocks()).toHaveLength(1002)
   expect([blocks()[0].className, blocks()[0].title]).toEqual(['omit gone', '1001 blocks removed here, from “Opening”'])
   expect(blocks().slice(1).every(block => block.className === 'para added')).toBe(true)
@@ -1904,14 +1846,15 @@ it('asks again on a refresh for a picture that could not be read, or whose bytes
       return png(reads === 2 ? 'iVBORw==' : PIXEL)
     },
   })
+  show('after')
   // Its box is not left blank: it is hatched, and says on the page and to a screen reader why.
   const said = () => page.querySelector('.obj')!.getAttribute('aria-description')
   await expect.poll(() => page.querySelector('.obj.lost')).not.toBeNull()
   expect([reads, page.querySelector('.obj.wait, .obj img'), said()]).toEqual([1, null, 'This image could not be read'])
   expect(getComputedStyle(page.querySelector('.obj.lost')!, '::after').content).toBe('"This image could not be read"')
   // Another view draws what was read, and says the same of the picture without asking for it.
-  expect(frame!.contentDocument!.querySelector('[aria-label="Which copy of the document to show"]')!.checkVisibility()).toBe(true)
-  show('As saved')
+  expect(frame!.contentDocument!.querySelector('.switch')!.checkVisibility()).toBe(true)
+  show('inline')
   await expect.poll(() => page.querySelector('.obj.lost')).not.toBeNull()
   expect([reads, said()]).toEqual([1, 'This image could not be read'])
 
@@ -1975,7 +1918,7 @@ it('offers no copy of the tab it left while the tab chosen is read', async () =>
       return { tabId, version: 'v1', ...STATED, edits: tabId === 't.0' ? [edit(0, 1, [written('Edited')])] : [] }
     },
   })
-  const views = frame!.contentDocument!.querySelector<HTMLElement>('.views')!
+  const views = frame!.contentDocument!.querySelector<HTMLElement>('.switch')!
   expect(views.hidden).toBe(false)
 
   frame!.contentDocument!.querySelectorAll<HTMLElement>('#outline .tab .name')[1].click()
@@ -1986,23 +1929,6 @@ it('offers no copy of the tab it left while the tab chosen is read', async () =>
   await expect.poll(() => page.textContent).toContain('t.1')
 })
 
-it('steps back from where it opens to the last of the places its changes are in', async () => {
-  const { page } = await draw({
-    drawing: drawing([paragraph('One'), paragraph('Two'), paragraph('Three')]),
-    edits: [edit(0, 1, [written('One more')]), edit(2, 3, [written('Three more')])],
-  })
-  const nav = frame!.contentDocument!.getElementById('nav')!
-  const [previous, next] = [...nav.querySelectorAll<HTMLElement>('button')]
-  const here = () => [...page.querySelectorAll('.here')].map(text)
-
-  // Edits apart are places apart.
-  expect(nav.getAttribute('aria-label')).toBe('2 changed places')
-  previous.click()
-  expect(here()).toEqual(['Three more'])
-  next.click()
-  expect(here()).toEqual(['One more'])
-})
-
 it('says how many changes no longer fit, and keeps what floats over its corner inside a narrow pane', async () => {
   const { page } = await draw({
     drawing: drawing([paragraph('It is due today')]),
@@ -2010,13 +1936,17 @@ it('says how many changes no longer fit, and keeps what floats over its corner i
     changes: [{ id: 1, stale: true, type: 'replaceText' }, { id: 2, stale: true, type: 'appendText' }, { id: 3, type: 'replaceText' }],
   })
   const doc = page.ownerDocument
-  expect(doc.getElementById('stale')!.textContent).toBe('2 changes no longer apply')
+  expect(doc.getElementById('stale')!.textContent).toBe('2 changes are out of date')
 
   frame!.style.width = '399px'
   await expect.poll(() => doc.documentElement.clientWidth).toBeLessThan(400)
-  const edges = ['#stale', '.views', '#nav button[aria-label="Next change"]'].map(found => doc.querySelector(found)!.getBoundingClientRect())
+  const edges = ['#bar', '#stale', '.switch'].map(found => doc.querySelector(found)!.getBoundingClientRect())
 
   expect(edges.every(({ left, right, width }) => width > 0 && left >= 0 && right <= doc.documentElement.clientWidth)).toBe(true)
+  // It still says so there, in fewer words: the count, and what is the matter.
+  const words = [...doc.querySelector('#stale > span')!.childNodes].filter(node => node.nodeType !== 1 || doc.defaultView!.getComputedStyle(node as Element).display !== 'none')
+  expect(words.map(node => node.textContent).join('')).toBe('2 out of date')
+  expect(doc.querySelector('#stale > span')!.getBoundingClientRect().width).toBeGreaterThan(40)
 })
 
 it('starts a section on the next sheet when the sheet it starts on has no line left for it', async () => {
@@ -2169,6 +2099,7 @@ const LAST = { anchor: '?tab=t.0#heading=h.last', label: 'Last' }
 it('tells its host the heading the reader is under, and goes to one its host names', async () => {
   // Its host sends it to the heading the reader left, which it opens on, not on its first change.
   const { page, blocks, said, go, show } = await draw({ drawing: sectioned(), edits: [edit(1, 2, [written('New text')])] }, {}, MIDDLE.anchor)
+  show('after')
   const top = (level: number) => Math.round(page.querySelectorAll('[aria-level="1"]')[level].getBoundingClientRect().top)
 
   await expect.poll(() => said.at(-1)).toEqual(MIDDLE)
@@ -2209,24 +2140,17 @@ it('tells its host the heading the reader is under, and goes to one its host nam
   const picked = { ...intro, label: 'Intro › “Line 0”', context: 'Line 0' }
   expect([said.at(-1), line.matches('.chosen')]).toEqual([picked, true])
   // It is picked again where another copy of the tab draws the same row of the merge.
-  show('Inline')
+  show('inline')
   expect([said.at(-1), blocks().find(block => text(block) === 'Line 0')!.matches('.chosen')]).toEqual([picked, true])
-  show('With changes')
+  show('after')
   // A heading clicked is told as itself.
   blocks()[0].click()
   expect(said.at(-1)).toEqual({ ...intro, context: 'Intro' })
-  // A step to a change lets go of it, though both show.
-  page.ownerDocument.querySelector<HTMLElement>('#nav button[aria-label="Next change"]')!.click()
-  expect([said.at(-1), page.querySelector('.chosen')]).toEqual([intro, null])
   // One a pending change wrote in is told as that, and its label holds none of its words.
   blocks()[1].click()
   expect([said.at(-1), page.querySelectorAll('.chosen').length]).toEqual([{ ...intro, label: 'Intro › Pending change', context: `${unsaved}New text` }, 1])
-  // As saved it is the same paragraph, read as Google Docs has it, which its host is told plainly.
-  show('As saved')
-  expect([said.at(-1), blocks()[1].matches('.chosen')]).toEqual([{ ...intro, label: 'Intro › “Old text”', context: 'Old text' }, true])
   page.click()
   expect(said.at(-1)).toEqual(intro)
-  show('With changes')
 
   // A heading or a tab that is not there leaves the reader where they are.
   expect([await go('?tab=t.0#heading=h.gone'), await go('?tab=t.9'), await go('nowhere')]).toEqual([false, false, false])
@@ -2369,7 +2293,7 @@ it.each([
   await new Promise(done => setTimeout(done, 300))
   expect([said.at(-1), page.querySelector('.chosen'), doc.scrollingElement!.scrollTop]).toEqual([top, null, 0])
   // The change it would have opened at is drawn, and the cell it was sent to was never told.
-  expect(page.querySelector('[data-stop]')).not.toBeNull()
+  expect(page.querySelector('[data-does]')).not.toBeNull()
   expect(said.some(told => told?.anchor.includes('table='))).toBe(false)
 })
 
@@ -2396,21 +2320,7 @@ it('tells its host a heading by the words Google has saved, without those a sugg
   expect(said.at(-1)).toEqual(literal)
 })
 
-it('tells the heading a change is under once a step takes the reader to it, wherever the view then rests', async () => {
-  // The change is near the end, so the view rests at the foot of the tab, under its last heading.
-  const { page, blocks, said } = await draw({
-    drawing: drawing([named('Intro'), ...lines(), named('Middle'), paragraph('Old text'), named('Last'), paragraph('End')]),
-    edits: [edit(57, 58, [written('New text')])],
-  }, {}, '?tab=t.0#heading=h.intro')
-  blocks().find(block => text(block) === 'Line 0')!.click()
-  expect(said.at(-1)).toMatchObject({ label: 'Intro › “Line 0”' })
-  page.ownerDocument.querySelector<HTMLElement>('#nav button[aria-label="Next change"]')!.click()
-  await expect.poll(() => page.ownerDocument.scrollingElement!.scrollTop).toBeGreaterThan(0)
-  await new Promise(done => setTimeout(done, 100))
-  expect([said.at(-1), page.querySelector('.chosen')]).toEqual([MIDDLE, null])
-})
-
-it('lets go of text selected for a step to a change or a heading of the outline, and tells the heading led to', async () => {
+it('lets go of text selected for a heading of the outline, and tells the heading led to', async () => {
   const { page, blocks, said } = await draw({
     drawing: drawing([named('Intro'), ...lines(), named('Middle'), paragraph('Old text'), named('Last'), paragraph('End')]),
     edits: [edit(57, 58, [written('New text')])],
@@ -2422,9 +2332,6 @@ it('lets go of text selected for a step to a change or a heading of the outline,
     await expect.poll(() => said.at(-1)).toEqual({ anchor: '?tab=t.0#heading=h.intro', label: 'Intro', context: 'Line 0' })
   }
 
-  await select()
-  doc.querySelector<HTMLElement>('#nav button[aria-label="Next change"]')!.click()
-  expect([said.at(-1), selection.isCollapsed]).toEqual([MIDDLE, true])
   await select()
   doc.getElementById('outline-toggle')!.click()
   ;[...doc.querySelectorAll<HTMLElement>('#rail .entry')].find(found => found.textContent === 'Last')!.click()
@@ -2458,17 +2365,6 @@ it('lets go of text selected and of what is picked at a step to another page, an
   next.click()
   await expect.poll(() => said.at(-1)).toEqual(LAST)
   expect(doc.querySelector('.chosen')).toBeNull()
-})
-
-it('tells the heading a change is under as a step is taken, with no pick to let go of and no scroll to wait for', async () => {
-  const { page, said } = await draw({
-    drawing: drawing([named('Intro'), paragraph('Kept'), named('Middle'), paragraph('Old text')]),
-    edits: [edit(3, 4, [written('New text')])],
-  }, {}, '?tab=t.0#heading=h.intro')
-  await expect.poll(() => said.at(-1)).toEqual({ anchor: '?tab=t.0#heading=h.intro', label: 'Intro' })
-
-  page.ownerDocument.querySelector<HTMLElement>('#nav button[aria-label="Next change"]')!.click()
-  expect(said.at(-1)).toEqual(MIDDLE)
 })
 
 it('says what is picked whole, after a heading too long for the label', async () => {
@@ -2590,46 +2486,7 @@ it('tells the heading Google has over one a change adds that the outline leads t
   expect(above.said.at(-1)).toBeNull()
 })
 
-it('lets go of the heading led to once the reader goes to a change a view leaves out', async () => {
-  const tab = drawing([named('Intro'), ...lines(), named('Middle'), paragraph('Text'), named('Last'), paragraph('End'), paragraph('Going')])
-  const { page, said } = await draw({ drawing: tab, edits: [edit(60, 61, [])] }, {}, MIDDLE.anchor)
-  await expect.poll(() => said.at(-1)).toEqual(MIDDLE)
-
-  page.querySelector<HTMLElement>('.omit')!.click()
-  await expect.poll(() => said.at(-1)).toEqual(LAST)
-})
-
-it('picks nothing at a click on the mark of words a change removes from a paragraph, and tells the heading it is under', async () => {
-  const { page, blocks, said } = await draw({
-    drawing: drawing([named('Intro'), paragraph('Kept'), named('Budget'), paragraph('Budget is 10 dollars')]),
-    edits: [edit(3, 4, [written('Budget is 20 dollars')])],
-  }, {}, '?tab=t.0#heading=h.intro')
-  await expect.poll(() => said.at(-1)).toEqual({ anchor: '?tab=t.0#heading=h.intro', label: 'Intro' })
-
-  pick(page.querySelector('.para .tick')!)
-  expect([page.querySelector('#sheets')!.className, said.at(-1), page.querySelector('.chosen')]).toEqual([
-    'redline', { anchor: '?tab=t.0#heading=h.budget', label: 'Budget' }, null,
-  ])
-  // A click on the paragraph beside it still picks it.
-  pick(blocks().find(block => text(block) === 'Kept')!)
-  expect(said.at(-1)).toEqual({ anchor: '?tab=t.0#heading=h.intro', label: 'Intro › “Kept”', context: 'Kept' })
-})
-
-it('tells the heading still drawn over the reader once another copy of the tab leaves out the one they were at', async () => {
-  const { said, go, show } = await draw({
-    drawing: drawing([named('Intro'), ...lines(), named('Budget'), paragraph('Costs'), ...lines(), named('Last'), paragraph('End')]),
-    edits: [edit(56, 58, [])],
-  })
-  const budget = { anchor: '?tab=t.0#heading=h.budget', label: 'Budget' }
-  show('As saved')
-  expect(await go(budget.anchor)).toBe(true)
-  await expect.poll(() => said.at(-1)).toEqual(budget)
-
-  show('With changes')
-  expect(said.at(-1)).toEqual({ anchor: '?tab=t.0#heading=h.intro', label: 'Intro' })
-})
-
-it('lets go of text selected once its host sends it to a spot or the reader goes to a change a view leaves out', async () => {
+it('lets go of text selected once its host sends it to a spot', async () => {
   const tab = drawing([named('Intro'), ...lines(), named('Middle'), paragraph('Text'), named('Last'), paragraph('End'), paragraph('Going')])
   const { page, blocks, said, go } = await draw({ drawing: tab, edits: [edit(60, 61, [])] }, {}, MIDDLE.anchor)
   await expect.poll(() => said.at(-1)).toEqual(MIDDLE)
@@ -2643,9 +2500,6 @@ it('lets go of text selected once its host sends it to a spot or the reader goes
   expect(await go(MIDDLE.anchor)).toBe(true)
   await expect.poll(() => said.at(-1)).toEqual(MIDDLE)
   expect(selection.isCollapsed).toBe(true)
-  await select()
-  page.querySelector<HTMLElement>('.omit')!.click()
-  expect([said.at(-1), selection.isCollapsed]).toEqual([LAST, true])
 })
 
 it('keeps text selected when its host sends it to a heading no longer in the tab', async () => {
@@ -2694,7 +2548,7 @@ it('keeps what is picked while the merge it was picked in is drawn, and lets it 
   expect([said.at(-1), chosen()]).toEqual([{ ...intro, label: 'Intro › “Same”', context: 'Same' }, [2]])
   // Each copy of the tab is drawn from the one merge, and nothing is told anew.
   const told = said.length
-  for (const copy of ['As saved', 'Inline', 'With changes']) {
+  for (const copy of ['after', 'inline'] as const) {
     show(copy)
     expect([said.length, chosen()]).toEqual([told, [2]])
   }
@@ -2739,7 +2593,7 @@ it('picks a cell in every piece its pages cut it into, and the cell of a row its
   const intro = '?tab=t.0#heading=h.intro'
   const changed = [edit(2, 3, [written('After changed')])]
   // Each copy of the tab sets it on its pages again.
-  const again = (drawn: { show: (view: string) => void }) => ['As saved', 'With changes'].forEach(drawn.show)
+  const again = (drawn: { show: (view: View) => void }) => (['after', 'inline'] as const).forEach(drawn.show)
 
   const long = table([120, 60], [['Head', 'Qty'], ...Array.from({ length: 30 }, (_, row) => [`Row ${row}`, 'x'])])
   Object.assign(long.rows[0], { header: true })
@@ -2844,21 +2698,20 @@ it('tells a line break a change takes away or adds as the copy of the tab shown 
     const { blocks, said, show } = await draw({
       drawing: drawing([named('Intro'), paragraph(saved)]), edits: [edit(1, 2, [written(changed)])],
     }, {}, intro.anchor)
+    show('after')
     pick(blocks()[1])
-    return ['With changes', 'Inline', 'As saved'].map(view => {
+    return (['after', 'inline'] as const).map(view => {
       show(view)
-      return [said.at(-1), view === 'Inline' && blocks()[1].querySelectorAll('del br, ins br').length]
+      return [said.at(-1), view === 'inline' && blocks()[1].querySelectorAll('del br, ins br').length]
     })
   }
 
   // In place, a break that goes leaves no line, and one that comes is one: either is still pending.
   expect(await told('Keep North\u000bAmerica as is', 'Keep NorthAmerica as is')).toEqual([
     [pending('Keep NorthAmerica as is'), false], [pending('Keep NorthAmerica as is'), 1],
-    [{ ...intro, label: 'Intro › “Keep North America as is”', context: 'Keep North\nAmerica as is' }, false],
   ])
   expect(await told('Keep SouthAmerica as is', 'Keep South\u000bAmerica as is')).toEqual([
     [pending('Keep South\nAmerica as is'), false], [pending('Keep South\nAmerica as is'), 1],
-    [{ ...intro, label: 'Intro › “Keep SouthAmerica as is”', context: 'Keep SouthAmerica as is' }, false],
   ])
 })
 
@@ -2866,13 +2719,14 @@ it('tells what a change only takes words from as not yet approved, picked or sel
   const { page, blocks, said, show } = await draw({
     drawing: drawing([named('Intro'), paragraph('Old text here'), ...lines()]), edits: [edit(1, 2, [written('Old text')])],
   }, {}, '?tab=t.0#heading=h.intro')
+  show('after')
   const intro = { anchor: '?tab=t.0#heading=h.intro', label: 'Intro' }
   const unsaved = '(shown with changes not yet approved)\n'
   const view = frame!.contentWindow!
   const selection = view.getSelection()!
   const pending = { ...intro, label: 'Intro › Pending change', context: `${unsaved}Old text` }
 
-  for (const copy of ['With changes', 'Inline']) {
+  for (const copy of (['after', 'inline'] as const)) {
     show(copy)
     blocks()[1].click()
     expect(said.at(-1)).toEqual(pending)
@@ -2884,15 +2738,11 @@ it('tells what a change only takes words from as not yet approved, picked or sel
     await expect.poll(() => said.at(-1)).toEqual(intro)
   }
   // Saved text selected outside a pick that is not yet approved is told as saved.
-  show('With changes')
+  show('after')
   pick(blocks()[1])
   selection.selectAllChildren(blocks()[2])
   await expect.poll(() => said.at(-1)).toEqual({ ...pending, context: 'Line 0' })
   page.click()
-  // As saved it is what Google has.
-  show('As saved')
-  selection.selectAllChildren(blocks()[1])
-  await expect.poll(() => said.at(-1)).toEqual({ ...intro, context: 'Old text here' })
   // A triple click on the last paragraph ends at the start of whatever follows the document.
   const after = page.ownerDocument.createRange()
   after.setStart(blocks().at(-1)!, 0)
@@ -2903,7 +2753,7 @@ it('tells what a change only takes words from as not yet approved, picked or sel
   selection.addRange(after)
   await expect.poll(() => said.at(-1)).toEqual({ ...intro, context: 'Line 54' })
   selection.selectAllChildren(blocks()[1])
-  await expect.poll(() => said.at(-1)).toEqual({ ...intro, context: 'Old text here' })
+  await expect.poll(() => said.at(-1)).toEqual({ ...intro, context: `${unsaved}Old text` })
 
   // The selection is read when it changes, not at each scroll under it.
   const read = vi.spyOn((view as unknown as typeof globalThis).Selection.prototype, 'getRangeAt')
@@ -2915,7 +2765,7 @@ it('tells what a change only takes words from as not yet approved, picked or sel
   selection.selectAllChildren(blocks()[1])
   await expect.poll(() => read.mock.calls.length).toBeGreaterThan(0)
   // And is gone with the drawing it was made on.
-  show('With changes')
+  show('inline')
   await expect.poll(() => said.at(-1)?.context).toBeUndefined()
   read.mockRestore()
 })
@@ -2927,7 +2777,7 @@ it('leaves out of text selected in Inline a paragraph a change removes beside on
   const intro = { anchor: '?tab=t.0#heading=h.intro' }
   const unsaved = '(shown with changes not yet approved)\n'
   const selection = frame!.contentWindow!.getSelection()!
-  show('Inline')
+  show('inline')
   const para = (words: string) => [...page.querySelectorAll<HTMLElement>('.para')].find(found => text(found) === words)!
   expect(para('Quarter one').matches('.removed')).toBe(true)
 
@@ -2944,11 +2794,6 @@ it('leaves out of text selected in Inline a paragraph a change removes beside on
   selection.removeAllRanges()
   pick(para('Quarter one'))
   expect(said.at(-1)).toEqual({ ...intro, label: 'Intro › “Quarter one”', context: 'Quarter one' })
-  // As saved it is in the document, and told beside what follows it.
-  page.click()
-  show('As saved')
-  selection.setBaseAndExtent(para('Quarter one'), 0, para('Kept'), para('Kept').childNodes.length)
-  await expect.poll(() => said.at(-1)).toEqual({ ...intro, label: 'Intro', context: 'Quarter one\nKept' })
 })
 
 it('tells a footnote\'s mark in what is picked or selected as getContent() writes it, apart from a digit in the words', async () => {
@@ -3007,6 +2852,7 @@ it('tells its host the cell the reader clicks as the session\'s table methods na
   const { page, blocks, said, go, show, refresh } = await draw({
     drawing: drawing([named('Stock'), gone, FRUIT, paragraph('After'), plain]), edits: [edit(1, 2, []), edit(2, 3, [FEWER])],
   })
+  show('after')
   const cell = (words: string) => [...page.querySelectorAll<HTMLElement>('td')].find(found => text(found) === words)!
   const stock = { anchor: '?tab=t.0#heading=h.stock', label: 'Stock' }
   const at = (row: number, column: number, more: object = {}) => ({
@@ -3027,26 +2873,17 @@ it('tells its host the cell the reader clicks as the session\'s table methods na
   const right = { anchor: `${stock.anchor}&table=1&row=0&column=1`, label: 'Stock › Table 2 › row 1, column 2', context: 'Right' }
   cell('Right').click()
   expect(said.at(-1)).toEqual(right)
-  for (const view of ['As saved', 'Inline']) {
-    show(view)
-    expect([said.at(-1), cell('Right').matches('.chosen')]).toEqual([right, true])
-  }
+  show('inline')
+  expect([said.at(-1), cell('Right').matches('.chosen')]).toEqual([right, true])
 
   // A table a change touches is told its place only where it is drawn as the changes leave it.
   // Drawn with what it was, its cells are not certainly the ones the session would act on, so a
-  // cell picked there is let go, and one clicked there is told by its heading and its text alone.
-  show('With changes')
-  cell('4').click()
-  show('As saved')
-  expect([said.at(-1), page.querySelector('.chosen')]).toEqual([null, null])
-  cell('3').click()
-  expect(said.at(-1)).toEqual({ ...stock, label: 'Stock › Cell of a table being changed', context: '3' })
+  // cell clicked there is told by its heading and its text alone.
   // A cell that goes with its row, its column or its table is told as that.
   for (const words of ['Pears', 'Note', 'Gone']) {
     cell(words).click()
     expect(said.at(-1)).toEqual({ ...stock, label: 'Stock › Cell being deleted', context: words })
   }
-  show('Inline')
   cell('Plums').click()
   expect(said.at(-1)).toEqual({ ...stock, label: 'Stock › Cell of a table being changed', context: 'Plums' })
   cell('Kiwis').click()
@@ -3057,7 +2894,7 @@ it('tells its host the cell the reader clicks as the session\'s table methods na
   // Its host sends it to no cell of such a table there, which leaves the reader at its heading.
   expect(await go(at(3, 1).anchor)).toBe(true)
   expect([said.at(-1), page.querySelector('.chosen')]).toEqual([stock, null])
-  show('With changes')
+  show('after')
 
   // Its host sends it back to a cell, which is picked again. One that is gone leaves the reader
   // at its heading.
@@ -3098,11 +2935,10 @@ it('names a cell\'s table, row and column only where they are certainly the ones
     drawing: drawing([named('Costs'), first, paragraph('Between'), second]),
     edits: [edit(1, 4, [table([100, 100], [['Item', 'Q2'], ['Rent', '13']], written)])],
   })
+  taken.show('after')
   expect(anchors(taken.page, taken.said, ['Q2', '13'])).toEqual([`${costs}&table=0&row=0&column=1`, `${costs}&table=0&row=1&column=1`])
   expect(taken.said.at(-1)).toMatchObject({ label: 'Costs › Table 1 › row 2, column 2', context: `${unsaved}13` })
-  taken.show('As saved')
-  expect(anchors(taken.page, taken.said, ['Q1', '10', 'Q2', '12'])).toEqual([costs, costs, costs, costs])
-  taken.show('Inline')
+  taken.show('inline')
   expect(anchors(taken.page, taken.said, ['Item', 'Rent', '12'])).toEqual([costs, costs, costs])
   frame!.remove()
 
@@ -3111,10 +2947,9 @@ it('names a cell\'s table, row and column only where they are certainly the ones
     drawing: drawing([named('Costs'), table([100, 100], [['Name', 'Date'], ['Ann', 'Mon']])]),
     edits: [edit(1, 2, [table([100, 100], [['Name', 'Total'], ['Sum', '9']], written), table([100, 100], [['Name', 'Date'], ['Ann', 'Tue']], written)])],
   })
+  above.show('after')
   expect(anchors(above.page, above.said, ['Total', 'Tue'])).toEqual([`${costs}&table=0&row=0&column=1`, `${costs}&table=1&row=1&column=1`])
-  above.show('As saved')
-  expect(anchors(above.page, above.said, ['Date', 'Mon'])).toEqual([costs, costs])
-  above.show('Inline')
+  above.show('inline')
   expect(anchors(above.page, above.said, ['Name', 'Mon', 'Tue'])).toEqual([costs, costs, costs])
   frame!.remove()
 
@@ -3126,7 +2961,7 @@ it('names a cell\'s table, row and column only where they are certainly the ones
     drawing: drawing([named('Costs'), merged]),
     edits: [edit(1, 1, [table([100], [['New']], written)])],
   })
-  for (const view of ['With changes', 'Inline', 'As saved']) {
+  for (const view of ['after', 'inline'] as const) {
     before.show(view)
     expect(anchors(before.page, before.said, ['Wide', 'Right', 'b'])).toEqual(
       [`${costs}&table=1&row=0&column=0`, `${costs}&table=1&row=0&column=2`, `${costs}&table=1&row=1&column=1`])
@@ -3136,7 +2971,7 @@ it('names a cell\'s table, row and column only where they are certainly the ones
     edits: [edit(1, 2, [table([80, 80, 80], [['x', 'y', 'z'], [wide, { ...CELL, column: 1, blocks: [written('')] }, 'Right'], ['a', 'b', 'c']], written)])],
     version: 'v2',
   })
-  before.show('With changes')
+  before.show('after')
   await expect.poll(() => cells(before.page).includes('x')).toBe(true)
   expect(anchors(before.page, before.said, ['Wide', 'Right', 'b'])).toEqual(
     [`${costs}&table=0&row=1&column=0`, `${costs}&table=0&row=1&column=2`, `${costs}&table=0&row=2&column=1`])
@@ -3239,19 +3074,6 @@ it('picks a cell a chip names again though the heading it was under is gone, and
 // A change puts a paragraph before one that says the same.
 const TWICE: Doc = { drawing: drawing([named('Intro'), paragraph('Twice'), paragraph('Once')]), edits: [edit(1, 1, [written('Twice')])] }
 
-it('lets go of a paragraph that another copy of the tab does not draw, though one there says the same', async () => {
-  const { page, blocks, said, show } = await draw({ ...TWICE }, {}, '?tab=t.0#heading=h.intro')
-  const picked = () => [said.at(-1)?.context, page.querySelectorAll('.chosen').length]
-  expect(blocks().map(text)).toEqual(['Intro', 'Twice', 'Twice', 'Once'])
-
-  // As saved the one a change adds is not drawn, and the only one that then says the same is not it.
-  blocks()[1].click()
-  expect(picked()).toEqual(['(shown with changes not yet approved)\nTwice', 1])
-  show('As saved')
-  expect(blocks().map(text).filter(Boolean)).toEqual(['Intro', 'Twice', 'Once'])
-  expect(picked()).toEqual([undefined, 0])
-})
-
 it('lets go of a paragraph when its tab is read as another, though one that says the same stands where it did', async () => {
   const { page, blocks, said, refresh } = await draw({ ...TWICE }, {}, '?tab=t.0#heading=h.intro')
   const picked = () => [said.at(-1)?.context, page.querySelectorAll('.chosen').length]
@@ -3271,6 +3093,7 @@ it('picks a paragraph whole that its pages cut in two, and keeps it as its pages
     drawing: drawing([named('Intro'), paragraph('First'), ...Array.from({ length: 18 }, (_, line) => paragraph(`Line ${line}`)), paragraph(WORDS), paragraph('End')]),
     edits: [edit(1, 2, [written('First changed')])],
   }, {}, intro.anchor)
+  show('after')
   const parts = () => blocks().filter(block => block.matches('.chosen'))
   const view = frame!.contentWindow!
   const picked = { ...intro, label: `Intro › “${'Word '.repeat(8).trim()}…”`, context: WORDS }
@@ -3285,11 +3108,11 @@ it('picks a paragraph whole that its pages cut in two, and keeps it as its pages
   await expect.poll(() => parts()[0].getBoundingClientRect().bottom).toBeLessThan(0)
   await new Promise(done => setTimeout(done, 100))
   expect([said.at(-1), parts().length]).toEqual([picked, 2])
-  // On no pages it is in one part, and on pages again in two: the same paragraph throughout.
+  // Marked in place it is on the same pages, in two parts: the same paragraph throughout.
   const told = said.length
-  show('Inline')
-  expect(parts()).toHaveLength(1)
-  show('With changes')
+  show('inline')
+  expect([parts().length, said.length]).toEqual([2, told])
+  show('after')
   expect([parts().length, said.length]).toEqual([2, told])
 })
 
@@ -3563,8 +3386,6 @@ it('lets go of what its host answers each time it says where the reader is', asy
   }))
   await expect.poll(() => through.said.length).toBeGreaterThan(0)
   expect(through.held()).toBe(0)
-  // The way out is the file's own, by the ID its session gives.
-  expect(frame!.contentDocument!.getElementById('original')!.getAttribute('href')).toBe('https://docs.google.com/document/d/doc-1/edit')
 })
 
 it('cuts the long name of a file of Google Drive at 40 characters before a short spot in it', async () => {

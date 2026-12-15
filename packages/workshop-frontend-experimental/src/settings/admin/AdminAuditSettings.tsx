@@ -130,6 +130,7 @@ const AuditParts = ({ admin, settings, onSettingsChanged, filter, onFilterChange
           userId={user.id}
           // Below Content a request and an approval are refused.
           contentLevel={access.effective === 'content'}
+          superAdmin={settings.superAdmin}
           onDecided={reload}
           filter={filter}
           onFilterChange={onFilterChange}

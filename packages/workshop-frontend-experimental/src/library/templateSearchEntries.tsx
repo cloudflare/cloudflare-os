@@ -39,7 +39,7 @@ export const templateEntries = (templates: readonly Template[], onOpen: (templat
     const { noun, icon } = templateType(template)
     return {
       key: `template:${template.id}`,
-      group: 'Templates',
+      group: 'Blueprints',
       title: template.metadata.title.trim(),
       keywords: [noun],
       detail: templateCreator(template).name || undefined,

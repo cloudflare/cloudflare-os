@@ -58,6 +58,13 @@ export const MessageBlocksPreview = () => {
             ]}
           />
           <UserMessage parts={[{ type: 'text', text: 'Compare https://www.cloudflare.com/plans/ with what we pay now.' }]} />
+          {/* A link made a connection is one pill, by its name, where the link was written. */}
+          <UserMessage
+            parts={[
+              { type: 'text', text: 'Remove slide 3 here: https://docs.google.com/presentation/d/1bT9xK2mQv7LwZ4hN8sYcR3pJ6uA5eD0fGiHoXnMkPqW/edit#slide=id.p3 ' },
+              { type: 'capsule', title: 'Photo album', url: 'https://drive.google.com/file/d/1bT9xK2mQv7LwZ4hN8sYcR3pJ6uA5eD0fGiHoXnMkPqW/view', snippet: 'Read and write' },
+            ]}
+          />
           <UserMessage
             parts={[
               { type: 'text', text: 'Turn ' },

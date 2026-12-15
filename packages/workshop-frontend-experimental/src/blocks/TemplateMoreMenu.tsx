@@ -1,4 +1,4 @@
-import { Building06Icon, Download01Icon, MoreHorizontalIcon } from '@/components/icons'
+import { Building06Icon, Download01Icon, MinusSignCircleIcon, MoreHorizontalIcon } from '@/components/icons'
 import { DropdownMenu } from '@gadgets/ui'
 
 export type TemplateMoreMenuProps = {
@@ -13,15 +13,22 @@ export type TemplateMoreMenuProps = {
    * admins. Left out for everyone else, and for a template that cannot be featured.
    */
   featuring?: { featured: boolean; onFeaturedChange: (featured: boolean) => void; busy?: boolean }
+  /**
+   * Takes it out of the viewer's library, for one of someone else's that they saved, as starring
+   * it does. Left out for any other. `removing` is that under way.
+   */
+  onRemove?: () => void
+  removing?: boolean
 }
 
 /**
  * What else can be done with a template from its page, beside its star: saving it to the device
  * as a file, and, for a deployment admin, featuring it, which lists it for everyone as the
- * organization's own, or no longer doing so. Nothing where there is neither.
+ * organization's own, or no longer doing so; and, last, taking one they saved out of their
+ * library. Nothing where there is none of these.
  */
-export const TemplateMoreMenu = ({ title, onDownload, downloading = false, featuring }: TemplateMoreMenuProps) => {
-  if (!onDownload && !featuring) return null
+export const TemplateMoreMenu = ({ title, onDownload, downloading = false, featuring, onRemove, removing = false }: TemplateMoreMenuProps) => {
+  if (!onDownload && !featuring && !onRemove) return null
   return (
     <DropdownMenu icon={MoreHorizontalIcon} aria-label={`More for ${title}`} align="end">
       {onDownload && <DropdownMenu.Item icon={Download01Icon} disabled={downloading} onSelect={onDownload}>{downloading ? 'Downloading…' : 'Download'}</DropdownMenu.Item>}
@@ -37,6 +44,8 @@ export const TemplateMoreMenu = ({ title, onDownload, downloading = false, featu
           {featuring.featured ? 'Stop featuring' : 'Feature for everyone'}
         </DropdownMenu.Item>
       )}
+      {onRemove && (onDownload || featuring) && <DropdownMenu.Separator />}
+      {onRemove && <DropdownMenu.Item icon={MinusSignCircleIcon} disabled={removing} onSelect={onRemove}>Remove from library</DropdownMenu.Item>}
     </DropdownMenu>
   )
 }

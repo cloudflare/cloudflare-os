@@ -1,6 +1,7 @@
 import { memo } from 'react'
 import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID } from '@gadgets/workshop-shared/api'
 import { ActionCard } from '@/blocks/ActionCard'
+import type { FormatIconName } from '@/components/FormatIcon'
 import type { PinSource } from '@/blocks/pinDrag'
 import { AssistantMessage, type MessageFiles } from '@/blocks/AssistantMessage'
 import { CompactionSummary } from '@/blocks/CompactionSummary'
@@ -39,14 +40,22 @@ export type ChatItemHandlers = {
   onOpenOutput: (output: OutputItem) => void
   /** Shows what a message says its sender was looking at: the gadget, at the spot in it. Left out, its focus only says so. */
   onOpenFocus?: (focus: ItemFocus) => void
+  /** What the gadgets the messages' focuses name were made as, by gadget, for each to be drawn as the pane draws it (`focusIconsOf`). */
+  focusIcons?: Readonly<Record<number, FormatIconName>>
   /** An output's own page, for its card to link to so that it can be opened in another tab. */
   outputHref?: (output: OutputItem) => string
   /** What dragging an output's card to the sidebar pins, for one that can be pinned (`appPinSource`). */
   outputPin?: (output: OutputItem) => Omit<PinSource, 'from'> | undefined
+  /**
+   * Shows what an action changes beside the chat, as its connection's own code draws it, where it
+   * draws it (`hasGadgetUi`, or the item the action names); nothing where it does not.
+   */
+  previewOf?: (action: ActionItem) => (() => void) | undefined
   /** Approves it; one that creates something (`ActionItem.creation`) asks first where. */
   onApprove: (action: ActionItem) => ActionResult
   onDeny: (actionId: number) => ActionResult
-  onAlwaysApprove: (rule: NonNullable<ActionItem['rule']>) => ActionResult
+  /** Approves its kind of action from now on (`ActionItem.rule`). Left out where no rule would apply to it: a chat not in Review. */
+  onAlwaysApprove?: (rule: NonNullable<ActionItem['rule']>) => ActionResult
   onHookEnabledChange: (hookId: number, enabled: boolean) => ActionResult
   /** Sets up what an agent asked to be connected to (`SetUpConnection`). */
   onSetUpConnection: (request: ConnectionItem) => ActionResult
@@ -76,6 +85,8 @@ export type ChatItemViewProps = {
   handlers: ChatItemHandlers
   /** The workspace has read restricted data, which changes how an approval is presented. */
   restricted?: boolean
+  /** The chat is in Auto, so an action it waits on is one its organization requires approval for. */
+  automatic?: boolean
   /** The row carries on from the message before it, or is carried on by the one after (`continuesRun`). */
   joinsAbove?: boolean
   joinsBelow?: boolean
@@ -96,7 +107,7 @@ const NOTICE_ICONS: Record<NoticeItem['notice'], SystemRowProps['icon']> = {
  * while a reply streams in, so the conversation above it is not rendered again for every piece of
  * text that arrives.
  */
-export const ChatItemView = memo(function ChatItemView({ item, disclosure, handlers, restricted, joinsAbove, joinsBelow, tracedWhileShown }: ChatItemViewProps) {
+export const ChatItemView = memo(function ChatItemView({ item, disclosure, handlers, restricted, automatic, joinsAbove, joinsBelow, tracedWhileShown }: ChatItemViewProps) {
   // A reply's row also remembers whether how it came about was shown or put away, and which steps behind it
   // were opened or put away, for when its details are shown.
   const thinking = thinkingKeys(item.key)
@@ -123,7 +134,7 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
           parts={item.parts}
           describe={handlers.describeMention}
           attachments={item.attachments}
-          focus={focus}
+          focus={focus && { ...focus, icon: handlers.focusIcons?.[focus.gadgetId] }}
           onOpenFocus={focus && handlers.onOpenFocus && (() => handlers.onOpenFocus?.(focus))}
           from={item.from}
           unread={item.unread}
@@ -175,6 +186,7 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
           title={item.title}
           kind={item.type}
           draft={item.draft}
+          waits={!automatic}
           format={item.format}
           href={handlers.outputHref?.(item)}
           onOpen={() => handlers.onOpenOutput(item)}
@@ -182,20 +194,35 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
         />
       )
     case 'action': {
-      const request = { title: item.title, description: item.description, resource: item.resource, fields: item.fields, open: isOpen, onToggle: toggle }
+      // Its resource, or the item of it it changes, opens it beside the chat where that can be drawn.
+      const onPreview = handlers.previewOf?.(item)
+      // Named by the item where that is what opens, as a folder's title is on each of its files' changes.
+      const resource = onPreview && item.location ? { title: item.location.label } : item.resource
+      const request = { title: item.title, description: item.description, resource: resource && { ...resource, onOpen: onPreview }, fields: item.fields, open: isOpen, onToggle: toggle }
       if (item.state !== 'pending') {
         return <ActionCard {...request} state={item.state} resolution={item.resolution ?? ''} />
       }
+      // Kept already, and waiting only for what it changes to be created: nothing is asked. Once
+      // that is created, one that then failed is answered below, as nothing else decides it.
+      if (item.kept && !item.failure) return <ActionCard {...request} state="queued" incomplete={item.incomplete} />
+      // Applied by the chat itself, in Auto: nothing is asked, by it or about it.
+      if (item.goesAhead) return <ActionCard {...request} state="queued" automatic incomplete={item.incomplete} />
+      // Kept with the chat's changes, which the end of the conversation asks about once. One that
+      // could not be applied is answered here, on its own: keeping would only fail on it again, and
+      // denying it leaves the rest to be kept.
+      if (item.waitsForKeep && !item.failure) return <ActionCard {...request} state="queued" required={automatic && item.needsApproval} incomplete={item.incomplete} restricted={restricted} />
       const { rule } = item
+      const { onAlwaysApprove } = handlers
       return (
         <ActionCard
           {...request}
           state="pending"
           incomplete={item.incomplete}
           restricted={restricted}
-          onApprove={() => handlers.onApprove(item)}
+          failure={item.failure?.message}
+          onApprove={item.failure?.retryable === false ? undefined : () => handlers.onApprove(item)}
           onDeny={() => handlers.onDeny(item.actionId)}
-          onAlwaysApprove={rule && (() => handlers.onAlwaysApprove(rule))}
+          onAlwaysApprove={rule && !item.failure && onAlwaysApprove ? () => onAlwaysApprove(rule) : undefined}
         />
       )
     }

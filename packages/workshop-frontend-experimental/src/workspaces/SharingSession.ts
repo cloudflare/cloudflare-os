@@ -53,8 +53,12 @@ export type SharingSnapshot =
       collaborators: CollaboratorInfo[]
       /** What someone it is shared with must have their own access to before they can open it, once read. */
       requirements?: ObserverBindingNeed[]
+      /** Cached requirements stay visible while a reopened workspace checks them again. */
+      requirementsSettled: boolean
       /** The services there are, to say which of those asks for a sign-in. Unknown until read. */
       vendors?: GatekeeperVendorInfo[]
+      /** True when reading vendors failed (distinguishes settled-failed from still-loading). */
+      vendorsFailed?: true
       /** Unknown to whoever cannot share it, and where it is not being shared. */
       link?: LinkState
     }
@@ -115,6 +119,7 @@ export class SharingSession {
   start() {
     this.stop()
     const run = this.#run
+    if (this.source.sharing) this.#update({ requirementsSettled: false })
     const overseer = this.source.open()
     this.#overseer = overseer
     overseer.onRpcBroken(() => {
@@ -140,7 +145,9 @@ export class SharingSession {
       // Someone who can only use it may not ask who else can.
       collaborators = metadata.role === 'use' ? [] : await overseer.listCollaborators()
     } catch (error) {
-      if (run === this.#run && this.#snapshot.status !== 'ready') this.#publish({ status: 'failed', message: messageOf(error) })
+      if (run !== this.#run) return
+      if (this.#snapshot.status === 'ready') this.#update({ requirementsSettled: true })
+      else this.#publish({ status: 'failed', message: messageOf(error) })
       return
     }
     if (run !== this.#run) return
@@ -152,16 +159,22 @@ export class SharingSession {
       metadata,
       collaborators,
       requirements: before?.requirements,
+      requirementsSettled: false,
       vendors: before?.vendors,
       link: shares ? before?.link ?? { status: 'loading' } : undefined,
     })
     if (!shares) return
     // None of these holds up the people, and none failing stops anyone being added.
     overseer.listObserverRequirements(grantOf(sharing.target)).then(
-      (requirements) => { if (run === this.#run) this.#update({ requirements }) },
-      () => {},
+      (requirements) => { if (run === this.#run) this.#update({ requirements, requirementsSettled: true }) },
+      () => { if (run === this.#run) this.#update({ requirementsSettled: true }) },
     )
-    if (!before?.vendors) sharing.vendors().then((vendors) => { if (run === this.#run) this.#update({ vendors }) }, () => {})
+    if (!before?.vendors) {
+      sharing.vendors().then(
+        (vendors) => { if (run === this.#run) this.#update({ vendors, vendorsFailed: undefined }) },
+        () => { if (run === this.#run) this.#update({ vendorsFailed: true }) },
+      )
+    }
     void this.#loadLink(run, overseer, sharing)
   }
 

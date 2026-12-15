@@ -334,21 +334,34 @@ describe("withAccountApi", () => {
 });
 
 describe("UserAccount.commitReconnect", () => {
-  it("discards a reconnect that another overtook, revoking its tokens rather than committing them over the newer grant", async () => {
+  it("discards a reconnect that another overtook without revoking while a live grant remains", async () => {
     // Reconnect 1's code exchange is still running when reconnect 2 starts, finishes and is
-    // committed. Reconnect 1's ticket is still good once its exchange returns, but the connection
-    // it was to replace is gone: committing it would put its tokens -- perhaps another GitLab
-    // user's -- over the grant the owner confirmed last.
+    // committed. Reconnect 1 is rejected before staging so it neither overwrites a newer stage nor
+    // commits over the grant the owner confirmed last, and its tokens are dropped unrevoked
+    // (following discardMint: GitLab token reuse can return the live pair).
     const id = await seedAccount();
     await hooks().installCallback(id);
     await runInDurableObject(accountStub(id), async account => {
       const revoked = fakeOAuth(async code => {
         if (code === "code-1") await account.commitReconnect(await stageReconnect(account, "code-2"));
       });
-      const overtaken = await stageReconnect(account, "code-1");
-      await expect(account.commitReconnect(overtaken)).rejects.toThrow(/reconnected again/);
-      expect(revoked.toSorted()).toEqual(["access-1", "refresh-1"]);
+      await expect(stageReconnect(account, "code-1")).rejects.toThrow(/reconnected again/);
+      expect(revoked).toEqual([]);
       expect(await account.getAccessToken()).toBe("access-2");
+    });
+  });
+
+  it("does not revoke the live pair when a second reconnect link is armed while a token-reusing exchange is in flight", async () => {
+    // Older self-hosted GitLab (Doorkeeper token reuse) can return the same access/refresh pair as
+    // the live connection. Arming a second reconnect link while the first exchange is in flight
+    // must discard the superseded exchange without revoking the live tokens.
+    const id = await seedAccount({ accessToken: "access-1", refreshToken: "refresh-1" });
+    await hooks().installCallback(id);
+    await runInDurableObject(accountStub(id), async account => {
+      const revoked = fakeOAuth(async () => { await account.prepareReconnect("newer-initiation"); });
+      await expect(stageReconnect(account, "code-1")).rejects.toThrow(/reconnected again/);
+      expect(revoked).toEqual([]);
+      expect(await account.getAccessToken()).toBe("access-1");
     });
   });
 
@@ -377,6 +390,26 @@ describe("UserAccount.commitReconnect", () => {
     expect(await token(id)).toBe("access-1");
     expect(await hooks().reportTokenRejected(id, "access-1")).toBe("superseded");
     expect(await token(id)).toBe("access-11");
+  });
+});
+
+describe("UserAccount.revoke", () => {
+  it("logs a refused revocation without GitLab's answer", async () => {
+    const gitlab = new FakeGitLab();
+    gitlab.on("POST", /^\/oauth\/revoke/, () => json({ error: "SECRET_REVOCATION_BODY" }, { status: 400 }));
+    gitlab.install();
+    const id = await seedAccount();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await accountStub(id).revoke();
+
+      expect(gitlab.count("POST", /^\/oauth\/revoke/)).toBe(2);
+      expect(logged).toHaveBeenCalledWith(
+        expect.objectContaining({ event: "oauth.token.revoke.failed" }));
+      expect(JSON.stringify(logged.mock.calls)).not.toContain("SECRET_REVOCATION_BODY");
+    } finally {
+      logged.mockRestore();
+    }
   });
 });
 
@@ -531,5 +564,23 @@ describe("GatekeeperUserImpl identity", () => {
     expect(described.displayName).toBe("Ada");
     confirmed = false;
     expect(await unwrap(await hooks().userEmail(id))).toBeNull();
+  });
+
+  it("allows reconnecting an unmigrated legacy account directly", async () => {
+    fakeOAuth();
+    const id = env.USER_ACCOUNT.newUniqueId().toString();
+    await hooks().installCallback(id);
+    // Seed only pre-kit legacy keys, with no canonical `credentials` record.
+    await runInDurableObject(accountStub(id), async (_account, state) => {
+      state.storage.kv.put("accessToken", "legacy-access");
+      state.storage.kv.put("refreshToken", "legacy-refresh");
+      state.storage.kv.put("accessTokenExpiresAt", Date.now() + 3_600_000);
+    });
+
+    await runInDurableObject(accountStub(id), async account => {
+      const stageId = await stageReconnect(account, "code-1");
+      await account.commitReconnect(stageId);
+      expect(await account.getAccessToken()).toBe("access-1");
+    });
   });
 });

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { OutputSummary } from '@gadgets/workshop-shared/api'
 import { paneFocus } from '@/aside/PaneFocus'
 import type { ChatItem } from './chatItems'
-import { canShowFocus, draftFocusOf, messageFocusOf, offersUpToNow } from './viewing'
+import { canShowFocus, draftFocusOf, focusIconsOf, messageFocusOf, offersUpToNow } from './viewing'
 
 const B7 = { anchor: 'cell/B7', label: 'Q3 › cell B7', context: 'Net revenue: 1,204,331' }
 // A gadget a workspace has kept, as the library lists it, and one a chat made, as its conversation shows it.
@@ -19,6 +19,8 @@ describe('what the pane offers a draft', () => {
   it('is the gadget by its title, and the spot in it, as the offer has them', () => {
     expect(draftFocusOf({ id: 4, workspaceId: 'w1', focus: { gadgetId: 7, gadgetTitle: 'Budget' } })).toEqual({ offer: 4, gadgetId: 7, title: 'Budget' })
     expect(draftFocusOf({ id: 5, workspaceId: 'w1', focus: { gadgetId: 7, gadgetTitle: 'Budget', spot: B7 } })).toEqual({ offer: 5, gadgetId: 7, title: 'Budget', spot: B7 })
+    // Drawn as the pane draws it.
+    expect(draftFocusOf({ id: 6, workspaceId: 'w1', icon: 'gridNine', focus: { gadgetId: 7, gadgetTitle: 'Budget' } })).toEqual({ offer: 6, gadgetId: 7, title: 'Budget', icon: 'gridNine' })
   })
 
   it('goes with a message as the gadget and the spot, without the title, which the workspace stamps', () => {
@@ -53,5 +55,23 @@ describe('canShowFocus', () => {
 
   it('takes it to be one until the library is read', () => {
     expect(canShowFocus(focus, 'w1', undefined, [])).toBe(true)
+  })
+})
+
+describe('focusIconsOf', () => {
+  const slides = { workspaceId: 'w1', workpieceId: 7, output: { id: 'slides', noun: 'Slides', plural: 'Slides', icon: 'presentation' } } as OutputSummary
+  const doc = { kind: 'output', workpieceId: 7, type: 'gadget', format: { noun: 'Document', icon: 'fileText' } } as ChatItem
+  const said = (gadgetId: number) => ({ kind: 'user', focus: { gadgetId, title: 'Budget' } }) as ChatItem
+
+  it('is what each gadget a message names was made as, as the library lists it or the chat that made it shows it', () => {
+    expect(focusIconsOf([said(7)], 'w1', [slides])).toEqual({ 7: 'presentation' })
+    expect(focusIconsOf([doc, said(7)], 'w1', undefined)).toEqual({ 7: 'fileText' })
+  })
+
+  it('has nothing for an app, another workspace’s gadget of that number, one not known, or one no message names', () => {
+    expect(focusIconsOf([said(7)], 'w1', [kept('w1', 7)])).toEqual({})
+    expect(focusIconsOf([said(7)], 'w2', [slides])).toEqual({})
+    expect(focusIconsOf([doc, said(8)], 'w1', [slides])).toEqual({})
+    expect(focusIconsOf([doc], 'w1', [slides])).toEqual({})
   })
 })

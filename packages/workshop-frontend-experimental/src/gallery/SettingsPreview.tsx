@@ -16,8 +16,15 @@ import { settingsNavGroups } from '@/settings/settingsSections'
 import { useReport } from './previewState'
 import { Section } from './Section'
 
-// An admin's, with the deployment's parts after their own.
-const GROUPS = settingsNavGroups(undefined, true)
+// A made-up icon, a book's outline, as a tool's app may have one.
+const APP_ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><path fill="none" stroke="black" stroke-width="16" d="M40 48h72a32 32 0 0 1 32 32v128a24 24 0 0 0-24-24H40ZM216 48h-72a32 32 0 0 0-32 32v128a24 24 0 0 1 24-24h80Z"/></svg>')}`
+
+// An admin's, with two tools' apps after their own parts (one with its own icon, one whose icon
+// cannot be drawn, which has a window's), and the deployment's after those.
+const GROUPS = settingsNavGroups(undefined, true, true, [
+  { id: 'example-library', title: 'Example Library', iconUrl: APP_ICON },
+  { id: 'example-tool', title: 'Example Tool', iconUrl: 'https://example.invalid/icon.svg' },
+])
 
 // One of the user's models, as the server reads it: its key and one header saved, and withheld.
 const OWN_MODEL: ModelSource = {
@@ -380,7 +387,7 @@ export const SettingsPreview = () => {
         </div>
         <p role="status" className="w-full text-sm text-kumo-subtle">{report}</p>
       </Section>
-      <Section title="SettingsSidebar, expanded and on the rail, in the app's sidebar's place while the settings show (point at a part on the rail for its name); and SettingsMenu, the parts as a page of their own on a narrow screen">
+      <Section title="SettingsSidebar, expanded and on the rail, in the app's sidebar's place while the settings show, with the tools' apps after the user's own parts (point at a part on the rail for its name); and SettingsMenu, the parts as a page of their own on a narrow screen">
         <div className="flex gap-4">
           {[false, true].map((collapsed) => (
             <div key={String(collapsed)} className={`flex h-[44rem] shrink-0 flex-col rounded-3xl bg-kumo-canvas p-2 ring-1 ring-kumo-line ${collapsed ? 'w-14' : 'w-64'}`}>

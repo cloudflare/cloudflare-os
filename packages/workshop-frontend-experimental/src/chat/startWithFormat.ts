@@ -16,7 +16,7 @@ export type StartFormat = { noun: string; icon: OutputIcon; template?: true; des
  */
 export const startWithFormat = ({ noun, icon, template }: StartFormat, text: string): { text: string; formats: MessageFormatRef[] } => {
   const before = template ? 'Use the ' : ''
-  const named = `${before}${noun}${template ? ' template.' : ''}`
+  const named = `${before}${noun}${template ? ' blueprint.' : ''}`
   return {
     text: text ? `${named} ${text}` : named,
     formats: [{ position: before.length, length: noun.length, noun, icon }],

@@ -182,6 +182,7 @@ export function portalResource(config: PortalConfig): SupportedResource {
     title: config.name,
     description:
       "Tools from the servers behind this portal. Writes need approval.",
+    ownerOnly: true,
   };
 }
 

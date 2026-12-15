@@ -301,10 +301,11 @@ export type ResolveOutcome = "applied" | "rejected" | "failed" | "reverted";
  *
  * The kit never interprets the fence, so *which* authority it names is the provider's to choose.
  * The common one is the connection generation from the `CredentialRead` the staging operation ran
- * under: `CredentialCoordinator` rotates it on `connect()` and `clear()` only, never on refresh,
- * so a same-account re-authorization trips the fence too. A provider that wants an action to
- * survive re-authorization of the same account stores its own stable account id instead and passes
- * that at apply — the comparison is opaque equality either way.
+ * under: `CredentialCoordinator` rotates it on `connect()` and `clear()` only, never on refresh
+ * (unless it projects an `authority`, whose change on a refresh moves it too), so a same-account
+ * re-authorization trips the fence too. A provider that wants an action to survive
+ * re-authorization of the same account stores its own stable account id instead and passes that at
+ * apply — the comparison is opaque equality either way.
  */
 export type FencePolicy = "authority" | "none";
 

@@ -92,9 +92,9 @@ describe('formatEntries', () => {
 describe('templateEntries', () => {
   it('has an entry for each template with a name, in the order given, with who it is by at its end', () => {
     expect(buildTemplates().entries.map(({ group, title, detail }) => [group, title, detail])).toEqual([
-      ['Templates', 'Weekly report', 'Your organization'],
-      ['Templates', 'Tip jar', 'Ada Lovelace'],
-      ['Templates', 'Weekly report', 'Grace Hopper'],
+      ['Blueprints', 'Weekly report', 'Your organization'],
+      ['Blueprints', 'Tip jar', 'Ada Lovelace'],
+      ['Blueprints', 'Weekly report', 'Grace Hopper'],
     ])
   })
 
