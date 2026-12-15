@@ -570,9 +570,12 @@ export abstract class GatekeeperTestHost<Props, Env = unknown> extends DurableOb
    * storage, so each scenario takes a fresh name.
    */
   protected async gatekeeper(facetName: string, props: Props): Promise<Fetcher<Gatekeeper<any>>> {
-    // A record, so props that are `undefined` are stored too.
+    // A record, so props that are `undefined` are stored too; a transaction, so two first uses in
+    // one call cannot both write.
     const key = propsKey(facetName);
-    if (await this.ctx.storage.get(key) === undefined) await this.ctx.storage.put(key, { props });
+    await this.ctx.storage.transaction(async txn => {
+      if (await txn.get(key) === undefined) await txn.put(key, { props });
+    });
     return await this.ctx.restore({ facetName } satisfies FacetRestoreParams);
   }
 

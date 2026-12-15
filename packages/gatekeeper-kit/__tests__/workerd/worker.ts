@@ -283,6 +283,12 @@ export class TestHostFixture extends GatekeeperTestHost<FixtureProps> {
     using restored = this.ctx.storage.kv.get<RpcStub<Echo>>("echo")!;
     return await restored.echo();
   }
+
+  /** Looks up a fresh facet twice at once with different props, then replays it as above. */
+  async echoAfterRacingFirstUse(facetName: string): Promise<string> {
+    await Promise.all([this.gatekeeper(facetName, { label: "a" }), this.gatekeeper(facetName, { label: "b" })]);
+    return await this.echoAfterAbort(facetName, "r", {});
+  }
 }
 
 /** Nothing but real Durable Object storage, for suites that run inside it with `runInDurableObject`. */
