@@ -1,7 +1,9 @@
 import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {describe, expect, it} from "vitest";
-import {createFauxCore, fauxAssistantMessage, fauxText, fauxToolCall} from "@earendil-works/pi-ai";
+import {
+  createFauxCore, fauxAssistantMessage, fauxText, fauxToolCall, getCurrentSystemPrompt,
+} from "@earendil-works/pi-ai";
 import type {AiModelConfig} from "@gadgets/workshop-shared/api";
 import type {OverseerDurableObject} from "../src/overseer";
 import {runAgent} from "../src/agent";
@@ -36,6 +38,26 @@ async function inKernel(test: (impl: Impl) => Promise<void>): Promise<void> {
         () => test(impl));
   });
 }
+
+describe("model-specific system prompt", () => {
+  it.each([
+    ["gpt-6.3-astra", true],
+    ["@cf/openai/gpt-oss-20b", true],
+    ["claude-sonnet-5-5", false],
+    ["cloudflare/auto", false],
+  ] as const)("selects gadget formatting guidance for %s", (id, expected) => inKernel(async impl => {
+    const faux = createFauxCore({models: [{id}]});
+    let prompt = "";
+    faux.setResponses([context => {
+      prompt = getCurrentSystemPrompt(context.messages);
+      return fauxAssistantMessage(fauxText("Done."));
+    }]);
+    await runAgent(impl, {model: faux.getModel(), stream: faux.stream}, 1, {...AUTHOR, id},
+        new AbortController().signal, USER, {...CONFIG, model: id});
+    expect(prompt).toContain("# Writing Gadgets");
+    expect(prompt.includes("Do not compress code to save tokens.")).toBe(expected);
+  }));
+});
 
 describe("chat context usage", () => {
   it("records the last step's tokens against the budget compaction uses, on the step's model", async () => {
