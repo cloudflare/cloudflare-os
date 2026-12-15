@@ -813,7 +813,7 @@ export class UserAccount extends DurableObject<Env> {
       return resource;
     });
     // Every answer must come from the connection and scope set the check began under.
-    return await this.#access.fenced(async () => {
+    return await this.#access.fenced(async access => {
       const identity = await this.verifiedIdentity();
       if (identity === null) return subresources.map(() => false);
       const tenantId = identity.tenantId.toLowerCase();
@@ -835,11 +835,11 @@ export class UserAccount extends DurableObject<Env> {
       // One cache load per Graph request ($batch and getSchedule each take twenty), so a failure keeps
       // what earlier requests learned. The three kinds are asked at once, as the legacy probes are.
       const asked = await Promise.all([
-        this.#access.cachedMany([...files.keys()], subresourceAccessTtl,
+        access.cachedMany([...files.keys()], subresourceAccessTtl,
           ids => this.#graph(api => probeUnits(api, ids.map(id => files.get(id)!))), { batchSize: MAX_BATCH_REQUESTS }),
-        this.#access.cachedMany([...mail.keys()], subresourceAccessTtl,
+        access.cachedMany([...mail.keys()], subresourceAccessTtl,
           ids => this.#graph(api => probeMailUnits(api, ids.map(id => mail.get(id)!))), { batchSize: MAX_BATCH_REQUESTS }),
-        this.#access.cachedMany([...schedules.keys()], subresourceAccessTtl,
+        access.cachedMany([...schedules.keys()], subresourceAccessTtl,
           ids => this.#graph(api => probeAvailability(api, ids.map(id => schedules.get(id)!))), { batchSize: MAX_SCHEDULE_ADDRESSES }),
       ]);
       [files, mail, schedules].forEach((kind, at) => [...kind.keys()].forEach((id, index) => answers.set(id, asked[at]![index]!)));

@@ -534,11 +534,11 @@ export class UserAccount extends DurableObject<Env> {
   async checkSubresourceAccess(subresources: string[]): Promise<boolean[]> {
     // Parsed before anything is asked, so an ID this account can't check is refused outright.
     const parsed = subresources.map(parseSubresource);
-    return await this.#access.fenced(async () => {
+    return await this.#access.fenced(async access => {
       const accounts = new Map<string, boolean>();
       for (const key of parsed) {
         const id = subresourceId(key);
-        if (!accounts.has(id)) accounts.set(id, await this.#access.cached(id, accessTtl, () => this.#ownsAccount(key)));
+        if (!accounts.has(id)) accounts.set(id, await access.cached(id, accessTtl, () => this.#ownsAccount(key)));
       }
       // An object in an account the observer can't read is denied without asking about it.
       const objects = [...new Set(parsed.filter(key => key.object && accounts.get(subresourceId(key)))
@@ -546,7 +546,7 @@ export class UserAccount extends DurableObject<Env> {
       const allowed = new Map<string, boolean>();
       for (let start = 0; start < objects.length; start += PROBE_CONCURRENCY) {
         await Promise.all(objects.slice(start, start + PROBE_CONCURRENCY).map(async id => {
-          allowed.set(id, await this.#access.cached(id, accessTtl, () =>
+          allowed.set(id, await access.cached(id, accessTtl, () =>
             this.#source.run(creds => probe(creds.accessToken, parseSubresource(id)), { replayable: true })));
         }));
       }

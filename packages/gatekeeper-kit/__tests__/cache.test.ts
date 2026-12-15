@@ -4,6 +4,7 @@ import {
   KvTtlCache,
   type AuthoritySource,
   type CacheKv,
+  type FencedCache,
 } from "../src/cache";
 import {
   CredentialCoordinator,
@@ -654,6 +655,182 @@ describe("strict authority fencing (onAuthorityChange: throw and fenced())", () 
       const second = await cache.cached("b", 60_000, async () => false);
       return [first, second];
     })).rejects.toThrow(CacheAuthorityChangedError);
+  });
+
+  it("keeps an answer derived under one partition from poisoning the partition after it", async () => {
+    let authority = "A";
+    const cache = new KvTtlCache(fakeKv(), () => authority, { name: "access", onAuthorityChange: "throw" });
+
+    // Step 2's loader answers from what step 1 learned under A, after the account moved to B.
+    await expect(cache.fenced(async access => {
+      const summary = await access.cached("summary", 60_000, async () => true);
+      authority = "B";
+      return await access.cached("derived", 60_000, async () => summary);
+    })).rejects.toThrow(CacheAuthorityChangedError);
+
+    // B's own check runs its loader rather than hitting A's answer stored under B.
+    const denying = vi.fn(async () => false);
+    expect(await cache.fenced(access => access.cached("derived", 60_000, denying))).toBe(false);
+    expect(denying).toHaveBeenCalledOnce();
+  });
+
+  it("refuses a fenced handle used after its check settled, without loading", async () => {
+    const cache = new KvTtlCache(fakeKv(), () => "A", { name: "access" });
+    const load = vi.fn(async () => true);
+    let leaked!: FencedCache;
+
+    await cache.fenced(async access => { leaked = access; });
+    await expect(leaked.cached("k", 60_000, load)).rejects.toThrow(CacheAuthorityChangedError);
+
+    await expect(cache.fenced(async access => {
+      leaked = access;
+      throw new Error("check failed");
+    })).rejects.toThrow("check failed");
+    await expect(leaked.cachedMany(["k"], 60_000, async keys => keys.map(() => true)))
+      .rejects.toThrow(CacheAuthorityChangedError);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("rejects a warm hit fenced() did not await once the fence has closed", async () => {
+    let authority = "A";
+    const cache = new KvTtlCache(fakeKv(), () => authority, { name: "access" });
+    await cache.cached("warm", 60_000, async () => true);
+    const load = vi.fn(async () => false);
+    let detached!: Promise<PromiseSettledResult<unknown>[]>;
+
+    await expect(cache.fenced(async access => {
+      authority = "B";
+      detached = Promise.allSettled([
+        access.cached("warm", 60_000, load),
+        access.cachedMany(["warm"], 60_000, async keys => keys.map(() => false)),
+      ]);
+    })).rejects.toThrow(CacheAuthorityChangedError);
+    for (const outcome of await detached) {
+      expect(outcome.status).toBe("rejected");
+      expect((outcome as PromiseRejectedResult).reason).toBeInstanceOf(CacheAuthorityChangedError);
+    }
+    expect(load).not.toHaveBeenCalled();
+
+    // Even when the callback pauses two ticks so cachedMany() clears its guard before the fence
+    // closes, cached()'s own final await still sees the closed scope and rejects.
+    authority = "A";
+    let delayed!: Promise<PromiseSettledResult<boolean>[]>;
+    await expect(cache.fenced(async access => {
+      authority = "B";
+      delayed = Promise.allSettled([access.cached("warm", 60_000, load)]);
+      await Promise.resolve();
+      await Promise.resolve();
+      throw new Error("abort");
+    })).rejects.toThrow("abort");
+    const [delayedOutcome] = await delayed;
+    expect(delayedOutcome.status).toBe("rejected");
+    expect((delayedOutcome as PromiseRejectedResult).reason).toBeInstanceOf(CacheAuthorityChangedError);
+  });
+
+  it("rejects a miss fenced() did not await when it loads after the fence closed", async () => {
+    const cache = new KvTtlCache(fakeKv(), () => "A", { name: "access" });
+    const gate = Promise.withResolvers<boolean>();
+    let detached!: Promise<PromiseSettledResult<boolean>[]>;
+
+    await cache.fenced(async access => {
+      detached = Promise.allSettled([access.cached("k", 60_000, () => gate.promise)]);
+    });
+    gate.resolve(true);
+    const [outcome] = await detached;
+    expect(outcome.status).toBe("rejected");
+    expect((outcome as PromiseRejectedResult).reason).toBeInstanceOf(CacheAuthorityChangedError);
+  });
+
+  it("refuses a fenced lookup after the cache was invalidated during the check, without loading", async () => {
+    const cache = new KvTtlCache(fakeKv(), () => "A", { name: "access" });
+    const load = vi.fn(async () => true);
+
+    await expect(cache.fenced(async access => {
+      cache.invalidateAll();
+      return await access.cached("k", 60_000, load);
+    })).rejects.toThrow(CacheAuthorityChangedError);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("shares a flight between fenced and plain lookups, each applying its own policy", async () => {
+    const kv = fakeKv();
+    let authority = "A";
+    const cache = new KvTtlCache(kv, () => authority, { name: "access" });
+
+    // Plain leader, fenced waiter. A fenced lookup claims or joins its flight synchronously.
+    const gate1 = Promise.withResolvers<string>();
+    const started1 = Promise.withResolvers<void>();
+    const leader1 = cache.cached("k1", 60_000, () => {
+      started1.resolve();
+      return gate1.promise;
+    });
+    await started1.promise;
+    const waiterLoad1 = vi.fn(async () => "unused");
+    const joined1 = Promise.withResolvers<void>();
+    const waiter1 = cache.fenced(async access => {
+      const lookup = access.cached("k1", 60_000, waiterLoad1);
+      joined1.resolve();
+      return await lookup;
+    });
+    await joined1.promise;
+    authority = "B";
+    gate1.resolve("from-1");
+    expect(await leader1).toBe("from-1");
+    await expect(waiter1).rejects.toThrow(CacheAuthorityChangedError);
+    expect(waiterLoad1).not.toHaveBeenCalled();
+
+    // Fenced leader, plain waiter.
+    authority = "A";
+    const gate2 = Promise.withResolvers<string>();
+    const claimed2 = Promise.withResolvers<void>();
+    const leader2 = cache.fenced(async access => {
+      const lookup = access.cached("k2", 60_000, () => gate2.promise);
+      claimed2.resolve();
+      return await lookup;
+    });
+    await claimed2.promise;
+    const waiterLoad2 = vi.fn(async () => "unused");
+    const waiter2 = cache.cached("k2", 60_000, waiterLoad2);
+    // The plain waiter joins right after its one entry authority read, queued ahead of this tick.
+    await Promise.resolve();
+    authority = "B";
+    gate2.resolve("from-2");
+    await expect(leader2).rejects.toThrow(CacheAuthorityChangedError);
+    expect(await waiter2).toBe("from-2");
+    expect(waiterLoad2).not.toHaveBeenCalled();
+    expect(kv.keys()).toEqual([]);
+  });
+
+  it("fences its handle strictly on a permissive cache, storing nothing and loading no further batch", async () => {
+    const kv = fakeKv();
+    let authority = "A";
+    const cache = new KvTtlCache(kv, () => authority, { name: "access" });
+    const load = vi.fn(async (keys: string[]) => {
+      authority = "B";
+      return keys.map(() => true);
+    });
+
+    await expect(cache.fenced(access => access.cachedMany(["a", "b", "c"], 60_000, load, { batchSize: 1 })))
+      .rejects.toThrow(CacheAuthorityChangedError);
+    expect(load).toHaveBeenCalledOnce();
+    expect(kv.keys()).toEqual([]);
+
+    const denying = vi.fn(async () => false);
+    expect(await cache.cached("a", 60_000, denying)).toBe(false);
+    expect(denying).toHaveBeenCalledOnce();
+  });
+
+  it("reads the authority once on entry and once on exit, however many hits a fenced check makes", async () => {
+    const authority = vi.fn(() => "A");
+    const cache = new KvTtlCache(fakeKv(), authority, { name: "access", onAuthorityChange: "throw" });
+    await cache.cachedMany(["a", "b", "c"], 60_000, async keys => keys.map(() => true));
+    authority.mockClear();
+
+    expect(await cache.fenced(async access => [
+      await access.cached("a", 60_000, async () => false),
+      ...await access.cachedMany(["b", "c"], 60_000, async keys => keys.map(() => false)),
+    ])).toEqual([true, true, true]);
+    expect(authority).toHaveBeenCalledTimes(2);
   });
 
   it("discovers narrowed scopes and grant death on an all-cache-hit check when backed by snapshot()", async () => {

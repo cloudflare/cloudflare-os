@@ -1897,10 +1897,10 @@ export class UserAccount extends DurableObject<Env> {
     // GitHub answers for one repository per request, so each is cached on its own, and a later
     // failure keeps what earlier requests learned. One at a time, though a binding's reads all
     // report the same one repository.
-    return await this.#access.fenced(async () => {
+    return await this.#access.fenced(async access => {
       const answers: boolean[] = [];
       for (const [index, subresource] of subresources.entries()) {
-        answers.push(await this.#access.cached(subresource,
+        answers.push(await access.cached(subresource,
           allowed => allowed ? REPO_ACCESS_ALLOWED_TTL_MS : REPO_ACCESS_DENIED_TTL_MS,
           () => withAccountApi(this, api => hasRepoIdAccess(api, repoIds[index]), { replayable: true })));
       }

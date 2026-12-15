@@ -647,7 +647,11 @@ export class CredentialCoordinator<Creds> {
 
   /**
    * Reads the credential triple the account RPC surface serves: current credentials, their
-   * identity fence, and their connection generation. The three reads are synchronous after the
+   * identity fence, and their authority partition as `generation` — `connectionGeneration()`
+   * without `authority`; with it, a partition that also rotates when a refresh changes the
+   * projected authority, so it differs from `connectionGeneration()` even right after `connect()`.
+   * Fence a reconnect (`connect({ ifGeneration })`, `isCurrentConnection()`) on
+   * `connectionGeneration()`, never on this. The three reads are synchronous after the
    * refresh settles — no await between them — so a `connect()` landing at the await boundary
    * cannot tear the triple apart. That atomicity is why the helper lives on the coordinator; a
    * hand-written `getCredentials` owns it itself. The triple carries the stored grant: a surface
@@ -655,7 +659,7 @@ export class CredentialCoordinator<Creds> {
    * crosses the RPC boundary.
    * @param refresh Provider refresh, under the `RefreshCredentials` contract.
    * @param options `notify` announces confirmed grant death to the Workshop before the rethrow.
-   * @returns Current credentials with their identity and connection generation.
+   * @returns Current credentials with their identity and authority partition.
    * @throws `CredentialsExpiredError` on confirmed expiry, after awaiting `notify` when the dead
    * grant is still stored — a disconnect is a user action, not grant death, and never notifies.
    * A reconnect landing while `notify` is pending replaces the death: the fresh triple is served.
@@ -790,7 +794,7 @@ export class CredentialCoordinator<Creds> {
   }
 }
 
-/** One fetch of credentials, tagged with their identity and connection generation. */
+/** One fetch of credentials, tagged with their identity and authority partition. */
 export type CredentialsWithIdentity<Creds> = CredentialRead & { creds: Creds };
 
 /**
@@ -800,7 +804,17 @@ export type CredentialsWithIdentity<Creds> = CredentialRead & { creds: Creds };
  * internal state. An identity of `""` is reserved for a never-connected read: it always
  * adjudicates `"superseded"`, and no read serving credentials may carry it.
  */
-export type CredentialRead = { identity: string; generation: string };
+export type CredentialRead = {
+  identity: string;
+  /**
+   * The read's authority partition, as `CredentialCoordinator.snapshot` serves it: the
+   * connection generation when the coordinator has no `authority`; with one, a partition that
+   * also rotates on a refresh changing the projected authority, and so is not the connection
+   * generation even right after `connect()`. A reconnect fence (`connect({ ifGeneration })`,
+   * `isCurrentConnection()`) takes `CredentialCoordinator.connectionGeneration()` instead.
+   */
+  generation: string;
+};
 
 /**
  * Account-side RPC shape. See `CredentialSourceOptions.account` for stub ownership. The contract
@@ -814,7 +828,8 @@ export type AccountCredentialStub<Creds> = {
    * reference implementation; a hand-written stub owns the triple's atomicity — no credential
    * change may land between the three reads. Serve the public projection of the stored grant:
    * refresh material never crosses this boundary.
-   * @returns Current credentials, their identity fence, and their connection generation. The
+   * @returns Current credentials, their identity fence, and their authority partition (see
+   * {@link CredentialRead}'s `generation`), not necessarily the connection generation. The
    * identity is never `""` — that value is reserved for a never-connected read and always
    * adjudicates `"superseded"` — and the source refuses a read served under it.
    * @throws On confirmed expiry, an error carrying `CredentialsExpiredError` as its `name` or
@@ -912,7 +927,8 @@ export class CredentialSource<Creds> {
   /**
    * Fetches the current read's fence data without the credentials — for action-fence capture and
    * comparison outside a `run` operation, such as at action apply.
-   * @returns A fresh object carrying the current identity fence and connection generation.
+   * @returns A fresh object carrying the current identity fence and authority partition (see
+   * {@link CredentialRead}'s `generation`).
    */
   async read(): Promise<CredentialRead> {
     const { identity, generation } = await this.#current();
@@ -920,11 +936,13 @@ export class CredentialSource<Creds> {
   }
 
   /**
-   * Returns the live connection generation only while this source vouches for the fetched
-   * credentials. The account is read on every call, so reconnects and scope-narrowing refreshes
-   * are visible before a cache hit; a dead, pending, or fenced-out identity returns `undefined`
-   * and therefore bypasses caching (or throws under strict cache authority checks).
-   * @returns The current connection generation, or `undefined` when this source cannot vouch for one.
+   * Returns the live authority partition (see {@link CredentialRead}'s `generation`) only while
+   * this source vouches for the fetched credentials. The account is read on every call, so
+   * reconnects and scope-changing refreshes are visible before a cache hit; a dead, pending, or
+   * fenced-out identity returns `undefined` and therefore bypasses caching (or throws under strict
+   * cache authority checks). Not a reconnect fence: that is the account's
+   * `CredentialCoordinator.connectionGeneration()`.
+   * @returns The current authority partition, or `undefined` when this source cannot vouch for one.
    */
   async cacheAuthority(): Promise<string | undefined> {
     const current = await this.#current();

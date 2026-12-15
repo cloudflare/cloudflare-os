@@ -577,11 +577,11 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
     // and a later failure keeps what earlier requests learned. Each project is asked once, first,
     // then each feature an ID needs, then the items a few at a time: a listing can name many.
     try {
-      return await this.#access.fenced(async () => {
+      return await this.#access.fenced(async access => {
         const projects = new Map<number, boolean>();
         for (const { projectId } of required) {
           if (projects.has(projectId)) continue;
-          projects.set(projectId, await this.#access.cached(projectSubresourceId(projectId), projectAccessTtl,
+          projects.set(projectId, await access.cached(projectSubresourceId(projectId), projectAccessTtl,
             () => canSeeProject(this.env, this, projectId)));
         }
         const features = new Map<string, boolean>();
@@ -589,7 +589,7 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
           if (feature === undefined || !projects.get(projectId)) continue;
           const id = featureSubresourceId(projectId, feature);
           if (features.has(id)) continue;
-          features.set(id, await this.#access.cached(id, projectAccessTtl,
+          features.set(id, await access.cached(id, projectAccessTtl,
             () => canReadProjectFeature(this.env, this, projectId, feature)));
         }
         const summaries = new Map<number, Promise<Set<number>>>();
@@ -600,12 +600,12 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
             if (!features.get(featureSubresourceId(projectId, feature))) return false;
             if (item.kind === "feature") return true;
             if (item.kind !== "job") {
-              return await this.#access.cached(subresource, projectAccessTtl,
+              return await access.cached(subresource, projectAccessTtl,
                 () => canReadProjectItem(this.env, this, projectId, item));
             }
             // A running job's log may yet become a debug trace, and it may yet upload a restricted
             // test report, so an answer allowing it is kept no longer than a denial.
-            return (await this.#access.cached(subresource,
+            return (await access.cached(subresource,
               ({ readable, running }: JobDataAccess) =>
                 readable && !running ? PROJECT_ACCESS_ALLOWED_TTL_MS : PROJECT_ACCESS_DENIED_TTL_MS,
               () => item.data === "trace"

@@ -11,8 +11,9 @@ export type CacheKv = KvReadWrite;
 /** What `KvTtlCache.partitionedBy` asks for the current cache partition. */
 export type AuthoritySource = {
   /**
-   * @returns The live connection fence, or `undefined` when the source cannot vouch for one. Read
-   * per use, so a reconnect repartitions before the next hit rather than at the next provider call.
+   * @returns The live authority partition, or `undefined` when the source cannot vouch for one.
+   * Read per use, so a reconnect repartitions before the next hit rather than at the next provider
+   * call.
    */
   cacheAuthority(): string | undefined | Promise<string | undefined>;
 };
@@ -68,6 +69,15 @@ const CACHE_NAME = /^[A-Za-z0-9_-]+$/;
 export type CacheNamespace =
   | { name: string; legacyUnnamed?: never }
   | { name?: never; legacyUnnamed: true };
+
+/**
+ * The lookups {@link KvTtlCache.fenced} hands its callback, bound to the authority and cache
+ * generation it captured. Each one reads and stores only under that partition, and is strict
+ * whatever the cache's `onAuthorityChange`: a load whose fence moved stores nothing and rejects with
+ * {@link CacheAuthorityChangedError}, as does any call made or settling once the fenced callback
+ * has settled, since `fenced` can no longer verify its answer.
+ */
+export type FencedCache = Pick<KvTtlCache, "cached" | "cachedMany">;
 
 /** Options for constructing a {@link KvTtlCache}. */
 export type CacheOptions = CacheNamespace & {
@@ -147,7 +157,7 @@ export class KvTtlCache {
    * @param source Live authority to partition entries by.
    * @param options `name` gives this cache its own keys and generation, or `legacyUnnamed` for a
    * port's existing shared layout.
-   * @returns A cache partitioned by the source's live connection generation.
+   * @returns A cache partitioned by the source's live authority partition.
    */
   static partitionedBy(
     kv: CacheKv,
@@ -164,17 +174,53 @@ export class KvTtlCache {
    * any error thrown by the authority callback itself propagates.
    *
    * Wrap multi-step authorization checks (such as `checkSubresourceAccess`) in this so cached hits
-   * and live probes from different connections or scope sets can never be combined.
-   * @param fn Async operation to run under one authority fence.
+   * and live probes from different connections or scope sets can never be combined. Make every
+   * lookup inside `fn` through the `cache` it is given, not through this cache: those stay bound to
+   * the captured partition, so a step whose loader derives its answer from an earlier step cannot
+   * store it under a successor partition that step never saw. They are strict even on a permissive
+   * cache, and reject when made or settling once `fn` has settled, so a lookup `fn` did not await
+   * cannot outlive the check that vouches for it.
+   * @param fn Async operation to run under one authority fence, given the lookups bound to it.
    * @returns The result of `fn`.
    */
-  async fenced<T>(fn: () => Promise<T>): Promise<T> {
+  async fenced<T>(fn: (cache: FencedCache) => Promise<T>): Promise<T> {
     const authority = await this.#authority();
     if (authority === undefined) {
       throw new CacheAuthorityChangedError("Cache authority is unavailable.");
     }
     const generation = this.#generation();
-    const result = await fn();
+    const pinned = { authority, generation };
+    let active = true;
+    const scoped: FencedCache = {
+      cached: async <V>(
+        key: string, ttlMs: number | ((value: V) => number), load: () => Promise<V>,
+      ): Promise<V> => {
+        const [value] = await scoped.cachedMany([key], ttlMs, async () => [await load()]);
+        if (!active) {
+          throw new CacheAuthorityChangedError("Fenced cache lookup settled after its fenced check.");
+        }
+        return value;
+      },
+      cachedMany: async <V>(
+        keys: readonly string[], ttlMs: number | ((value: V) => number),
+        load: (keys: string[]) => Promise<V[]>, options: { batchSize?: number } = {},
+      ): Promise<V[]> => {
+        if (!active) {
+          throw new CacheAuthorityChangedError("Fenced cache used after its fenced check settled.");
+        }
+        const values = await this.#cachedMany(keys, ttlMs, load, options, pinned);
+        if (!active) {
+          throw new CacheAuthorityChangedError("Fenced cache lookup settled after its fenced check.");
+        }
+        return values;
+      },
+    };
+    let result: T;
+    try {
+      result = await fn(scoped);
+    } finally {
+      active = false;
+    }
     const current = await this.#authority();
     if (current !== authority || this.#generation() !== generation) {
       throw new CacheAuthorityChangedError("Cache authority changed while running fenced check.");
@@ -228,12 +274,27 @@ export class KvTtlCache {
     keys: readonly string[], ttlMs: number | ((value: T) => number),
     load: (keys: string[]) => Promise<T[]>, options: { batchSize?: number } = {},
   ): Promise<T[]> {
+    return await this.#cachedMany(keys, ttlMs, load, options);
+  }
+
+  /**
+   * {@link cachedMany}, or under `pinned` a {@link FencedCache} lookup: strict, and reading and
+   * storing only under the partition its {@link fenced} check captured rather than the live one.
+   * Its hits need no authority read; `fenced` verifies the partition once `fn` settles, and a load
+   * or joined flight verifies it here.
+   */
+  async #cachedMany<T>(
+    keys: readonly string[], ttlMs: number | ((value: T) => number),
+    load: (keys: string[]) => Promise<T[]>, options: { batchSize?: number },
+    pinned?: { authority: string; generation: number },
+  ): Promise<T[]> {
     if (typeof ttlMs === "number") requirePositiveInt("ttlMs", ttlMs);
     const batchSize = options.batchSize === undefined
       ? Infinity : requirePositiveInt("batchSize", options.batchSize);
-    const authority = await this.#authority();
+    const strict = this.#throwOnAuthorityChange || pinned !== undefined;
+    const authority = pinned === undefined ? await this.#authority() : pinned.authority;
     if (authority === undefined) {
-      if (this.#throwOnAuthorityChange) {
+      if (strict) {
         throw new CacheAuthorityChangedError("Cache authority is unavailable.");
       }
       const loaded = await loadUncached(load, [...new Set(keys)], batchSize);
@@ -241,6 +302,9 @@ export class KvTtlCache {
     }
 
     const generation = this.#generation();
+    if (pinned !== undefined && generation !== pinned.generation) {
+      throw new CacheAuthorityChangedError("Cache invalidated while running fenced check.");
+    }
     const flights = loads(this.#kv);
     const results = new Map<string, T | Promise<T | typeof ABORTED>>();
     // Keyed by the storage entry plus generation and authority: stale and current callers never
@@ -279,17 +343,17 @@ export class KvTtlCache {
       if (!owned) joined = true;
       results.set(key, flight.then(entry => {
         if (entry.ok === true) return entry.value;
-        if (this.#throwOnAuthorityChange) throw entry.error;
+        if (strict) throw entry.error;
         return entry.ok === false ? entry.value : ABORTED;
       }));
     }
     if (missing.length > 0) {
-      void this.#loadBatches(missing, batches, batchSize, generation, authority, ttlMs, load);
+      void this.#loadBatches(missing, batches, batchSize, generation, authority, ttlMs, load, strict);
     }
     const resolved = await Promise.all(keys.map(key => results.get(key)!));
     // A strict waiter that joined another instance's flight must also verify its own authority
     // source before returning, in case that source stopped vouching while the leader's still did.
-    if (this.#throwOnAuthorityChange && joined) {
+    if (strict && joined) {
       const current = await this.#authority();
       if (current !== authority || this.#generation() !== generation) {
         throw new CacheAuthorityChangedError("Cache authority changed while loading.");
@@ -306,21 +370,21 @@ export class KvTtlCache {
 
   /**
    * Loads and stores `missing` one batch after another, settling each of `batches` with its slice.
-   * A failed batch fails itself and every batch after it, which are never loaded. For a strict
-   * cache, so does a batch whose fence moved: the caller has already failed, so the batches after
+   * A failed batch fails itself and every batch after it, which are never loaded. For a `strict`
+   * caller, so does a batch whose fence moved: the caller has already failed, so the batches after
    * it are aborted unloaded.
    */
   async #loadBatches<T>(
     missing: string[], batches: PromiseWithResolvers<BatchOutcome<T>>[], batchSize: number,
     generation: number, authority: string, ttlMs: number | ((value: T) => number),
-    load: (keys: string[]) => Promise<T[]>,
+    load: (keys: string[]) => Promise<T[]>, strict: boolean,
   ): Promise<void> {
     for (const [index, batch] of batches.entries()) {
       try {
         const keys = missing.slice(index * batchSize, (index + 1) * batchSize);
         const outcome = await this.#loadAndStore(keys, generation, authority, ttlMs, load);
         batch.resolve(outcome);
-        if (this.#throwOnAuthorityChange && outcome.ok === false) {
+        if (strict && outcome.ok === false) {
           for (const aborted of batches.slice(index + 1)) {
             aborted.resolve({ ok: "aborted", error: outcome.error });
           }
