@@ -391,23 +391,42 @@ export function overlay(
       if (r.kind === "Menu" || r.kind === "WidgetArea") {
         const key = r.kind === "Menu" ? "items" : "widgets";
         const list = rows(value[key] ?? []);
-        if (x.method === "addItem" || x.method === "addWidget")
-          list.push({
-            ...obj(x.args.item ?? x.args.widget),
-            id: x.key,
-            parentId: x.args.parentId ?? null,
-          });
+        if (x.method === "addItem") {
+          const parentId = x.args.parentId ?? null;
+          const sortOrder = list.reduce(
+            (next, item) =>
+              item.parentId === parentId ? Math.max(next, Number(item.sortOrder ?? 0) + 1) : next,
+            0,
+          );
+          list.push({ ...obj(x.args.item), id: x.key, parentId, sortOrder });
+        }
+        if (x.method === "addWidget") list.push({ ...obj(x.args.widget), id: x.key });
         if (x.method.startsWith("update")) {
           const item = list.find((y) => y.id === x.args.id);
           if (item) Object.assign(item, obj(x.args.patch));
         }
-        if (x.method === "reorder") {
-          const ids = Array.isArray(x.args.ids)
-            ? x.args.ids
-            : rows(x.args.items).map((item) => item.id);
+        if (x.method === "reorder" && r.kind === "Menu") {
+          const positions = new Map(rows(x.args.items).map((position) => [position.id, position]));
+          for (const item of list) {
+            const position = positions.get(item.id);
+            if (position) {
+              item.parentId = position.parentId;
+              item.sortOrder = position.sortOrder;
+            }
+          }
+        } else if (x.method === "reorder" && Array.isArray(x.args.ids)) {
+          const ids = x.args.ids;
           list.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
         }
-        value[key] = list.filter((y) => !x.method.startsWith("delete") || y.id !== x.args.id);
+        if (r.kind === "Menu" && (x.method === "addItem" || x.method === "reorder"))
+          list.sort((a, b) => Number(a.sortOrder) - Number(b.sortOrder));
+        if (x.method === "deleteItem") {
+          const removed = new Set([x.args.id]);
+          for (const id of removed)
+            for (const item of list) if (item.parentId === id) removed.add(item.id);
+          value[key] = list.filter((item) => !removed.has(item.id));
+        } else
+          value[key] = list.filter((item) => x.method !== "deleteWidget" || item.id !== x.args.id);
       }
     }
   }

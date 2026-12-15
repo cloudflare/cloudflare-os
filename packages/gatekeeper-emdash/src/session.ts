@@ -456,6 +456,16 @@ export class Actions {
       }
       if (
         x.ref.kind === "Entry" &&
+        x.method === "update" &&
+        e instanceof ProviderError &&
+        e.status === 409 &&
+        e.code === "CONFLICT"
+      )
+        throw new ActionApplyError(
+          "EmDash rejected the stale revision. Read the entry again and reconcile your changes before resubmitting.",
+        );
+      if (
+        x.ref.kind === "Entry" &&
         (x.method === "setTerms" || x.method === "update") &&
         e instanceof ProviderError &&
         e.status === 409 &&

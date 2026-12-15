@@ -1011,6 +1011,40 @@ describe("domain behavior and observer coverage", () => {
   it("sanitizes invalid provider JSON before logging", () => {
     expect(() => parseJson("private response")).toThrow(/^EmDash returned invalid JSON\.$/);
   });
+  it("previews partial menu moves with saved positions, parents and descendants", async () => {
+    const { session, get, queue } = setup();
+    const items = ["home", "moved", "other", "products"].map((id, index) => ({
+      id,
+      type: "custom",
+      label: id,
+      parentId: null,
+      sortOrder: index * 10,
+    }));
+    get.mockResolvedValue({ id: "nav", name: "main", locale: "en", items });
+    const menu = await session({ kind: "Menu", id: "main", locale: "en" });
+    await menu.write("reorder", {
+      items: [
+        { id: "moved", parentId: "products", sortOrder: 25 },
+        { id: "products", parentId: null, sortOrder: 5 },
+      ],
+    });
+    const child = await menu.write("addItem", {
+      parentId: "moved",
+      item: { type: "custom", label: "Child", url: "/" },
+    });
+    expect(await menu.read("read")).toMatchObject({
+      items: [
+        { id: "home", parentId: null, sortOrder: 0 },
+        { id: child, parentId: "moved", sortOrder: 0 },
+        { id: "products", parentId: null, sortOrder: 5 },
+        { id: "other", parentId: null, sortOrder: 20 },
+        { id: "moved", parentId: "products", sortOrder: 25 },
+      ],
+    });
+    await menu.write("deleteItem", { id: "products" });
+    expect(await menu.read("read")).toMatchObject({ items: [{ id: "home" }, { id: "other" }] });
+    expect(JSON.stringify(queue.submitAction.mock.calls.at(-1))).toContain("every link nested");
+  });
   it("keeps access after menu moves and retargets when the original targets are still public", async () => {
     const { api, get, session, queue } = setup();
     const menu = { id: "nav", name: "main", locale: "en" };
@@ -1384,6 +1418,26 @@ describe("domain behavior and observer coverage", () => {
       undefined,
     );
   });
+  it.each(["REST", "MCP"])(
+    "reports a late %s revision conflict as a definite refusal",
+    async (transport) => {
+      const { session, api, queue, send, actions, tool } = setup();
+      if (transport === "MCP") api.tools = async () => [{ name: "content_update" }];
+      const entry = await session(article);
+      await entry.write("update", { revision: "1", changes: { fields: { title: "Update" } } });
+      const revision = (await entry.read<{ revision: string }>("read")).revision;
+      await entry.write("publish", { revision });
+      const conflict = new ProviderError(409, "CONFLICT");
+      if (transport === "MCP") tool.mockRejectedValueOnce(conflict);
+      else send.mockRejectedValueOnce(conflict);
+      await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+        "Read the entry again",
+      );
+      await expect(actions.apply(queue.submitAction.mock.calls[1][0])).rejects.toThrow();
+      expect(send).toHaveBeenCalledTimes(transport === "REST" ? 1 : 0);
+      expect(tool).toHaveBeenCalledTimes(transport === "MCP" ? 1 : 0);
+    },
+  );
   it("marks a rejected term precondition as a definite conflict", async () => {
     const { session, get, queue, send, actions } = setup();
     get.mockResolvedValue({ item: { ...story, translationGroup: null }, _rev: "1" });
@@ -1522,11 +1576,16 @@ describe("domain behavior and observer coverage", () => {
     expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
       requirements(origin, [
         ["folder", "f1"],
-        ["asset", "photo", "f1"],
+        ["asset", "photo"],
       ]),
     );
     asset.folderId = "f2";
     await expect(file.read("read")).rejects.toThrow("outside");
+    const observed = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    expect(await canRead(api, observed)).toEqual([true, true]);
+    expect(await canRead(api, requirements(origin, [["asset", "photo", "f1"]]))).toEqual([true]);
+    get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, observed)).toEqual([false, true]);
     expect(send).not.toHaveBeenCalled();
     page.close();
   });

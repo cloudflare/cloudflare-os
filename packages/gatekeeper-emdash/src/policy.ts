@@ -237,6 +237,8 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (x.method === "postComment")
     summary =
       "Submit a public visitor comment under the supplied name and email address. It may appear immediately.";
+  if (x.ref.kind === "Menu" && x.method === "deleteItem")
+    summary = "Remove this menu item and every link nested under it.";
   if (x.method === "deleteCollection")
     summary =
       "Permanently delete this collection, all its relations and the reference fields bound to them, including fields in other collections.";

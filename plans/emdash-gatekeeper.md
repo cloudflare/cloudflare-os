@@ -37,7 +37,7 @@ Request scopes per grant and intersect them with the site's actual capabilities 
 
 ## Sharing and verification
 
-Qualify each resource with the canonical site. Use the kit's structured IDs with the real resource kind and immutable provider identifiers. Include the independently required site membership and parent ACLs. For example, a folder asset needs both the folder and the current member asset. Filters, queries, cursors, operation arguments and pending-action IDs never become resource IDs.
+Qualify each resource with the canonical site. Use the kit's structured IDs with the real resource kind and immutable provider identifiers. Include the independently required site membership and parent ACLs. Check membership when opening a folder asset. Verify later observers against the original folder and the stable asset independently, even after a move. Filters, queries, cursors, operation arguments and pending-action IDs never become resource IDs.
 
 Use a single typed read helper requiring `subresources: string[]` and authorize through the reading session before any disclosure, including errors that reveal provider data, streamed content, empty pages, terminal pages, cache hits and simulated views. Returning an unevaluated child handle or cursor alone discloses nothing. Any lookup that confirms existence needs the corresponding read check. For each observer, `verifyObserverAccess()` must establish **every** reported requirement against the same site with that observer's own credentials. A successful authenticated probe must show actual membership and the relevant access class. A public response cannot prove membership.
 

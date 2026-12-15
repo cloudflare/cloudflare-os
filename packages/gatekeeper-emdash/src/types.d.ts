@@ -982,7 +982,9 @@ export interface EmDashMenuItem {
 export interface EmDashMenu {
   /** Reads the menu and its ordered items. */
   read(): Promise<
-    EmDashMenuInfo & { items: (EmDashMenuItem & { id: string; parentId: string | null })[] }
+    EmDashMenuInfo & {
+      items: (EmDashMenuItem & { id: string; parentId: string | null; sortOrder: number })[];
+    }
   >;
 
   /** Changes the display label. */

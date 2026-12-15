@@ -338,9 +338,13 @@ export class EmDashApi implements Source {
       throw new ProviderError(
         code === "NOT_FOUND"
           ? 404
-          : /^(INSUFFICIENT_SCOPE|INSUFFICIENT_PERMISSIONS|FORBIDDEN|PERMISSION_DENIED)$/.test(code)
-            ? 403
-            : 400,
+          : code === "CONFLICT" || code === "LIST_CONFLICT"
+            ? 409
+            : /^(INSUFFICIENT_SCOPE|INSUFFICIENT_PERMISSIONS|FORBIDDEN|PERMISSION_DENIED)$/.test(
+                  code,
+                )
+              ? 403
+              : 400,
         code,
         details ? obj(details) : undefined,
       );

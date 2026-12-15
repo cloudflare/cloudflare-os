@@ -463,7 +463,7 @@ export async function lookup(
       });
       return page(d, (x) => {
         if (folder && x.folderId !== folder) throw new Error("Asset has moved.");
-        add("asset", x.id, folder);
+        add("asset", x.id);
         return media(x);
       });
     }
@@ -481,10 +481,10 @@ export async function lookup(
     case "Asset.read":
     case "Asset.download": {
       if (r.folder) add("folder", r.folder);
-      add("asset", r.id, r.folder);
+      add("asset", r.id);
       const x = await asset(api, r);
       if (method === "read") return result(media(x));
-      add("file", r.id, r.folder);
+      add("file", r.id);
       return result((await api.binary(deliveryUrl(api, x))).body);
     }
     case "MediaLibrary.usage": {
@@ -623,7 +623,7 @@ export async function lookup(
         items: items.map((x) => ({
           ...pick(
             x,
-            "id parentId label type referenceCollection referenceId target titleAttr cssClasses",
+            "id parentId sortOrder label type referenceCollection referenceId target titleAttr cssClasses",
           ),
           url: x.customUrl,
         })),

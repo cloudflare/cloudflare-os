@@ -203,7 +203,10 @@ async function probe(
     case "asset":
     case "file": {
       const data = obj((await api.get("media/" + seg(a))).item);
-      if (data.id !== a || (b && data.folderId !== b)) return false;
+      // The binding checks membership on every new read. Past disclosures
+      // require access to the original folder (recorded separately) and the
+      // stable asset, even when the asset has since moved.
+      if (data.id !== a) return false;
       if (kind === "file") {
         const response = await api.binary(deliveryUrl(api, data));
         await response.body?.cancel();
