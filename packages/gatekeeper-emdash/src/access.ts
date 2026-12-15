@@ -132,6 +132,17 @@ async function menuAccess(api: Source, collection: string, target: string) {
   };
 }
 
+/** Flatten EmDash's localized term tree, including all descendants. */
+export function flattenTerms(items: Data[]): Data[] {
+  return items.flatMap((item) => [item, ...flattenTerms(rows(item.children ?? []))]);
+}
+
+/** Terms may exist in locales that use a fallback taxonomy definition. */
+export async function termInventory(api: Source, taxonomy: string) {
+  const data = await api.get("taxonomies/" + seg(taxonomy) + "/terms");
+  return new Map(flattenTerms(rows(data.terms)).map((term) => [str(term.id), term]));
+}
+
 // Observer credentials never receive a URL from another account. Only these known
 // resource kinds can produce a read, at the observer's own verified origin.
 async function probe(
@@ -139,6 +150,7 @@ async function probe(
   kind: string,
   ids: string[],
   targets: Map<string, Awaited<ReturnType<typeof menuAccess>>>,
+  inventories: Map<string, ReturnType<typeof termInventory>>,
 ): Promise<boolean> {
   const [a, b, c] = ids;
   const read = async (path: string, params?: Data) => {
@@ -250,8 +262,15 @@ async function probe(
     case "term-list":
       return read("taxonomies/" + seg(a) + "/terms", { locale: b });
     case "term": {
-      const d = await api.get("taxonomies/" + seg(a) + "/terms/" + seg(b), { locale: ids[3] });
-      return obj(d.term).id === c;
+      // Older observations also carried the mutable slug before the ID.
+      const id = c ?? b;
+      if (!id) return false;
+      let inventory = inventories.get(a);
+      if (!inventory) {
+        inventory = termInventory(api, a);
+        inventories.set(a, inventory);
+      }
+      return (await inventory).has(id);
     }
     default:
       return false;
@@ -263,6 +282,7 @@ export async function canRead(api: Source, ids: string[]) {
   // Never combine the old user's permissions with the new user's.
   const epoch = await api.epoch();
   const results: boolean[] = [];
+  const inventories = new Map<string, ReturnType<typeof termInventory>>();
   const targets = new Map<string, Awaited<ReturnType<typeof menuAccess>>>();
   for (const id of ids) {
     let decoded;
@@ -284,6 +304,7 @@ export async function canRead(api: Source, ids: string[]) {
           root.name,
           args.map((a) => a.id),
           targets,
+          inventories,
         ),
       );
     } catch (e) {

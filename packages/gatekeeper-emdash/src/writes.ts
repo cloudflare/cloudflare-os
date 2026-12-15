@@ -851,6 +851,34 @@ async function checkWithoutSchema(api: Source, r: Ref, item: Data, changes: Data
   throw new ActionApplyError(message);
 }
 
+function rowIdentity(row: unknown) {
+  if (row && typeof row === "object" && !Array.isArray(row)) {
+    const id = obj(row)._key;
+    if (typeof id === "string" && id) return "key:" + id;
+  }
+  return JSON.stringify(row);
+}
+
+// Rule 1. Compare each saved row with one retained row. Keyed blocks may
+// change in place. For lists without stable row IDs, count exact matches
+// so duplicate values cannot hide a removal.
+function removesRows(saved: unknown[], next: unknown) {
+  if (!saved.length) return false;
+  if (!Array.isArray(next) || next.length < saved.length) return true;
+  const counts = new Map<string, number>();
+  for (const row of next) {
+    const id = rowIdentity(row);
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return saved.some((row) => {
+    const id = rowIdentity(row);
+    const count = counts.get(id);
+    if (!count) return true;
+    counts.set(id, count - 1);
+    return false;
+  });
+}
+
 /** Recheck the saved item, including changes to publication state after submission. */
 export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
   if (
@@ -891,7 +919,7 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
     }
   }
   let live = !!item.scheduledAt || item.status === "scheduled";
-  let removesBlocks = false;
+  let removesContent = false;
   let writesGroup = method === "setTerms";
   if (method === "update" || (r.single && item.translationGroup && method !== "setTerms")) {
     let model: Data;
@@ -909,23 +937,19 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
     const fields = rows(model.fields);
     const revisions = Array.isArray(model.supports) && model.supports.includes("revisions");
     const touched = { ...obj(changes.fields ?? {}), ...obj(changes.references ?? {}) };
-    // Rule 1. EmDash accepts keyed subsets and [] without replaceBlocks.
-    // Compare keys on both submission and apply, including an empty selection.
-    for (const field of fields) {
-      if (field.type !== "blocks" && field.type !== "portableText") continue;
-      const slug = str(field.slug);
-      if (!Object.hasOwn(touched, slug)) continue;
-      const previous = obj(item.data ?? {})[slug];
-      const next = touched[slug];
-      if (field.type === "portableText" && (!Array.isArray(previous) || !Array.isArray(next))) {
-        // Converting Markdown does not preserve stable block keys. A
-        // populated body may lose embeds or paragraphs on replacement.
-        if (Array.isArray(previous) ? previous.length > 0 : !!previous) removesBlocks = true;
-        continue;
-      }
-      const saved = rows(previous ?? []);
-      const kept = new Set(rows(touched[slug] ?? []).map((block) => block._key));
-      if (saved.some((block) => !block._key || !kept.has(str(block._key)))) removesBlocks = true;
+    // Compare the supplied values with the saved entry at both submission
+    // and apply. Markdown cannot prove that it retained existing embeds.
+    const saved = obj(item.data ?? {});
+    for (const [slug, next] of Object.entries(obj(changes.fields ?? {}))) {
+      const previous = saved[slug];
+      if (Array.isArray(previous) && removesRows(previous, next)) removesContent = true;
+      if (
+        typeof previous === "string" &&
+        previous.trim() &&
+        typeof next === "string" &&
+        !next.trim()
+      )
+        removesContent = true;
     }
     if (item.translationGroup) {
       // Publish (including a later scheduled publish) and restore can promote
@@ -963,5 +987,5 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
     throw new ActionApplyError(
       "This edit can change live or scheduled content. Set allowLiveChanges explicitly.",
     );
-  return live || removesBlocks;
+  return live || removesContent;
 }

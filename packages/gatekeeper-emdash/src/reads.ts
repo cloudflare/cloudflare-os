@@ -7,6 +7,8 @@ import {
   ensureParent,
   entry,
   entryPath,
+  flattenTerms,
+  termInventory,
   modelPath,
   privateNeed,
   type Need,
@@ -105,19 +107,10 @@ function field(f: Data) {
     blockTypes: f.blockTypes ? rows(f.blockTypes).map(block) : undefined,
   };
 }
-export function flattenTerms(items: Data[]): Data[] {
-  return items.flatMap((item) => [item, ...flattenTerms(rows(item.children ?? []))]);
-}
 export async function memberTerm(api: Source, taxonomy: string, id: unknown) {
-  const variants = rows(
-    (await api.get("taxonomies/" + seg(taxonomy) + "/translations")).translations,
-  );
-  for (const { locale } of variants) {
-    const data = await api.get("taxonomies/" + seg(taxonomy) + "/terms", { locale });
-    const found = flattenTerms(rows(data.terms)).find((t) => t.id === id);
-    if (found) return found;
-  }
-  throw new Error("The term is outside the selected taxonomy.");
+  const term = (await termInventory(api, taxonomy)).get(str(id));
+  if (!term) throw new Error("The term is outside the selected taxonomy.");
+  return term;
 }
 export function status(d: Data) {
   const op = record(d);
@@ -564,7 +557,7 @@ export async function lookup(
       const path = "taxonomies/" + id() + "/terms";
       add("term-list", r.id, options.locale ?? locale);
       const project = (x: Data) => {
-        add("term", r.id, x.slug, x.id, x.locale);
+        add("term", r.id, x.id);
         return pick(x, termKeys);
       };
       if (method === "getTerm")

@@ -1064,6 +1064,67 @@ describe("domain behavior and observer coverage", () => {
     ).write("createDraft", { input: { fields: { body: [{ _key: "k", _type: "block" }] } } });
     expect(queue.submitAction).toHaveBeenCalledTimes(1);
   });
+  it("keeps term identity across renames and fallback locales and checks a taxonomy only once", async () => {
+    const { session, api, get, tool, queue, actions, send } = setup();
+    const parent = { id: "one", slug: "parent", locale: "en" };
+    const child = { id: "two", slug: "before", locale: "fr" };
+    const terms = [{ ...parent, children: [child] }];
+    get.mockImplementation(async (path) => {
+      if (path !== "taxonomies/topics/terms") throw new Error("unexpected taxonomy request");
+      return { terms };
+    });
+    const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
+    await taxonomy.read("listTerms");
+    const ids = requirements(origin, [
+      ["term", "topics", "one"],
+      ["term", "topics", "two"],
+    ]);
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+      expect.arrayContaining(ids),
+    );
+    child.slug = "after";
+    get.mockClear();
+    const old = requirements(origin, [["term", "topics", "before", "two", "fr"]]);
+    expect(await canRead(api, [...ids, ...old])).toEqual([true, true, true]);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith("taxonomies/topics/terms");
+    tool.mockResolvedValueOnce({ translations: [child] });
+    expect(await taxonomy.read("termTranslations", { id: child.id })).toMatchObject([
+      { id: child.id },
+    ]);
+    await taxonomy.write("updateTerm", { id: child.id, patch: { label: "Modifié" } });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(send).toHaveBeenCalledWith(
+      "PUT",
+      "taxonomies/topics/terms/after",
+      { label: "Modifié" },
+      { locale: "fr" },
+    );
+    terms[0].children = [];
+    expect(await canRead(api, ids)).toEqual([true, false]);
+  });
+  it("requires review for removed repeater rows and rechecks the list on apply", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const entry = await session(article);
+    const row = { question: "Where?" };
+    const current = { ...story, data: { faq: [row, row] } };
+    const fields = [{ type: "repeater", slug: "faq", translatable: true }];
+    get.mockImplementation(async (path) =>
+      path.startsWith("schema/") ? { item: { ...model, fields } } : { item: current, _rev: "1" },
+    );
+    for (const faq of [[], [row], [row, row, { question: "When?" }]])
+      await entry.write("update", { revision: "1", changes: { fields: { faq } } });
+    expect(queue.submitAction.mock.calls.map(([, d]) => d.autoApprovable)).toEqual([
+      false,
+      false,
+      true,
+    ]);
+    current.data.faq.push({ question: "How?" });
+    await expect(actions.apply(queue.submitAction.mock.calls[2][0])).rejects.toThrow(
+      "manual review",
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
   it("matches a child term using either the parent row or its translation group", async () => {
     const { session, get } = setup();
     const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
