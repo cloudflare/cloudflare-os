@@ -10,7 +10,7 @@ import { AgentCatalog } from '@gadgets/workshop-shared/gatekeeper';
 import { createWorkshopLogger, obsContext } from "./observability";
 import { createTracer } from "@gadgets/observability/tracing";
 import {
-  getSystemMessageText, isRetryableAssistantError, toToolDeclaration,
+  getSystemMessageText, isRetryableAssistantError, toToolDeclaration, validateToolArguments,
 } from "@earendil-works/pi-ai";
 import type {
   AssistantMessage, ImageContent, Message, SystemMessage, TextContent, ToolCall,
@@ -51,7 +51,7 @@ import {
 } from "./anthropic-compaction";
 import { formatGrep, grepPattern, type GrepScan } from "./grep";
 import type { BlobReader } from "./git-chunked-blob";
-import { type LineSource } from "./line-window";
+import { type LineSource, type ReadFileWindow } from "./line-window";
 import { readFileResult } from "./read-file-result";
 
 const logger = createWorkshopLogger("workshop.agent");
@@ -1472,6 +1472,30 @@ A file of any size can be read, by window: for a large file, pass \`startLine\` 
 A PNG, JPEG or WebP image is shown to you as the image itself; read it without \`startLine\` or \`lineCount\`. To look at an image you produce or fetch in \`executeCode\`, write it into a worktree with \`writeBytes\`, then read it in your next step.
 `.trim();
 
+// The readFile tool's line window, and the window of a stored readFile call as its tool ran
+// with it. The log keeps a call's arguments as the model sent them, and pi ran the tool with a
+// copy its validator had coerced: a null dropped, a number read from text. Replay coerces with
+// the same validator and the same schema, so that it shows the lines the model saw.
+let READ_FILE_WINDOW_FIELDS = {
+  startLine: Type.Optional(Type.Integer({
+    minimum: 1,
+    description: "First line to return, 1-based. Omit to start at the top.",
+  })),
+  lineCount: Type.Optional(Type.Integer({
+    minimum: 1,
+    description: "Number of lines to return from startLine. Omit for all remaining lines.",
+  })),
+};
+let READ_FILE_WINDOW_TOOL = {
+  name: "readFile", description: "", parameters: Type.Object(READ_FILE_WINDOW_FIELDS),
+};
+function readFileWindowRanWith(call: Extract<AiToolCall, {toolName: "readFile"}>): ReadFileWindow {
+  let {startLine, lineCount} = validateToolArguments(READ_FILE_WINDOW_TOOL, {
+    type: "toolCall", id: call.toolCallId, name: call.toolName, arguments: call.input,
+  });
+  return {startLine, lineCount};
+}
+
 let CREATE_GADGET_TOOL_DESCRIPTION = `
 Create a new Gadget in this workspace. The new gadget immediately becomes available in your \`env\` under the \`bindingName\` you choose, which is also how you refer to it in other tools (the \`workpiece\` parameter of the file tools, etc.).
 
@@ -2780,7 +2804,8 @@ async function runAgentPass(
                     }
                     toolOutput = {content: readFileResult(
                         {kind: "blob", reader: await hooks.openBlob(toolCall.observedOid)},
-                        toolCall.input, toolCall.input.filename, MAX_TOOL_RESULT_CHARS).content};
+                        readFileWindowRanWith(toolCall), toolCall.input.filename,
+                        MAX_TOOL_RESULT_CHARS).content};
                   } else if (sawRevertedContent(msgIndex)) {
                     // It would be a total waste of tokens to actually include this file
                     // content in the chat history since it contains changes that were later
@@ -2837,8 +2862,9 @@ async function runAgentPass(
                       throw new Error("File missing from its observed commit.");
                     }
                     let {content} = readFileResult(
-                        {kind: "blob", reader: await hooks.openBlob(oid)}, toolCall.input,
-                        toolCall.input.filename, MAX_TOOL_RESULT_CHARS);
+                        {kind: "blob", reader: await hooks.openBlob(oid)},
+                        readFileWindowRanWith(toolCall), toolCall.input.filename,
+                        MAX_TOOL_RESULT_CHARS);
                     toolOutput = {content};
                     markFileRead(workpieceId, toolCall.input.filename, oid);
                     // A read of the scratch worktree is of an attachment or of the agent's own
@@ -2887,7 +2913,7 @@ async function runAgentPass(
                       source = {kind: "text", text: value};
                     }
 
-                    toolOutput = {content: readFileResult(source, toolCall.input,
+                    toolOutput = {content: readFileResult(source, readFileWindowRanWith(toolCall),
                         toolCall.input.filename, MAX_TOOL_RESULT_CHARS).content};
                     markFileRead(workpieceId, toolCall.input.filename);
                   }
@@ -3802,14 +3828,7 @@ async function runAgentPass(
       parameters: Type.Object({
         workpiece: workpieceParam,
         filename: Type.String({description: "Name of the file to read."}),
-        startLine: Type.Optional(Type.Integer({
-          minimum: 1,
-          description: "First line to return, 1-based. Omit to start at the top.",
-        })),
-        lineCount: Type.Optional(Type.Integer({
-          minimum: 1,
-          description: "Number of lines to return from startLine. Omit for all remaining lines.",
-        })),
+        ...READ_FILE_WINDOW_FIELDS,
       }),
       execute: async (toolCallId, {workpiece, filename, startLine, lineCount}) => {
         try {

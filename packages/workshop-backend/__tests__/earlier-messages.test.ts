@@ -604,16 +604,19 @@ describe("earlier messages", () => {
     say(impl, USER, "Read that line alone, then the first two.");
     let [, afterRead] = await turn(impl, calls(
         earlier("readFile", {filename: path, startLine: "3", lineCount: "1"}),
-        earlier("readFile", {filename: path, startLine: null, lineCount: 2})), done());
-    let [line, start] = toolResults(afterRead).slice(-2);
+        earlier("readFile", {filename: path, startLine: null, lineCount: 2}),
+        // (pi's validator reads this as 1, which no rule written here would guess.)
+        earlier("readFile", {filename: path, startLine: "true", lineCount: 1})), done());
+    let [line, start, first] = toolResults(afterRead).slice(-3);
     expect(line.text).toContain("Two.");
     expect(line.text).not.toContain("Three.");
     expect(start).toMatchObject({isError: false});
     expect(start.text).toContain(`<message from="user">`);
+    expect(first).toMatchObject({isError: false});
 
     say(impl, USER, "Thanks.");
     let [replayed] = await turn(impl, done());
-    expect(toolResults(replayed).slice(-2)).toEqual([line, start]);
+    expect(toolResults(replayed).slice(-3)).toEqual([line, start, first]);
   }));
 
   it("recovers the tail of a 33 KiB single-line message and later matches via grep and readFile",
