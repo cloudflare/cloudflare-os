@@ -533,8 +533,13 @@ async function bridgedRestore(this: object, params: unknown): Promise<unknown> {
   return target.call(instance, params);
 }
 
-/** What a {@link GatekeeperTestHost} mints a facet's stub from, as the overseer does a gatekeeper's. */
-type FacetRestoreParams<Props> = { facetName: string; props: Props };
+/**
+ * What a {@link GatekeeperTestHost} mints a facet's stub from: its name only, as the overseer's
+ * carries a gatekeeper's ID, so a replay finds the props the facet was made with in storage.
+ */
+type FacetRestoreParams = { facetName: string };
+
+const propsKey = (facetName: string) => `GatekeeperTestHost:props:${facetName}`;
 
 /**
  * The Durable Object a test worker exports to reach its gatekeeper as the overseer does: as a
@@ -560,16 +565,24 @@ export abstract class GatekeeperTestHost<Props, Env = unknown> extends DurableOb
   protected abstract gatekeeperClass(props: Props): DurableObjectClass<Gatekeeper<any>>;
 
   /**
-   * The gatekeeper facet named `facetName`, made with `props` on first use. A facet keeps its
+   * The gatekeeper facet named `facetName`, made with `props` on first use and remade with those
+   * same props whenever a stub it minted restores it; later `props` are ignored. A facet keeps its
    * storage, so each scenario takes a fresh name.
    */
   protected async gatekeeper(facetName: string, props: Props): Promise<Fetcher<Gatekeeper<any>>> {
-    return await this.ctx.restore({ facetName, props } satisfies FacetRestoreParams<Props>);
+    // A record, so props that are `undefined` are stored too.
+    const key = propsKey(facetName);
+    if (await this.ctx.storage.get(key) === undefined) await this.ctx.storage.put(key, { props });
+    return await this.ctx.restore({ facetName } satisfies FacetRestoreParams);
   }
 
   /** Recreates a facet stub minted by {@link gatekeeper}; the runtime calls it, not a test. */
-  [restore]({ facetName, props }: FacetRestoreParams<Props>): Fetcher<Gatekeeper<any>> {
-    return this.ctx.facets.get(facetName, () => ({ class: this.gatekeeperClass(props) }));
+  [restore]({ facetName }: FacetRestoreParams): Fetcher<Gatekeeper<any>> {
+    return this.ctx.facets.get(facetName, async () => {
+      const record = await this.ctx.storage.get<{ props: Props }>(propsKey(facetName));
+      if (!record) throw new Error(`The test host has no props for facet ${facetName}; was its storage wiped?`);
+      return { class: this.gatekeeperClass(record.props) };
+    });
   }
 
   /**

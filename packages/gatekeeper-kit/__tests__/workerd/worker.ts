@@ -221,7 +221,7 @@ class Echo extends RpcTarget {
 }
 
 /** Minimal gatekeeper facet for exercising GatekeeperTestHost and RecordingQueue transitions. */
-export class ScriptedGatekeeperFacet extends DurableObject {
+export class ScriptedGatekeeperFacet extends DurableObject<unknown, FixtureProps> {
   nextApply: ScriptedApply = { kind: "result", result: { applied: [] } };
   nextReject: ScriptedReject = { kind: "result", result: undefined };
   openCursors = 0;
@@ -258,13 +258,16 @@ export class ScriptedGatekeeperFacet extends DurableObject {
 
   [restore]({ tag }: { tag: string }): Echo {
     // An instance that did not mint the stub is a fresh one: the facet was restored cold.
-    return new Echo(`${tag}:${this.#minted ? "warm" : "cold"}`);
+    return new Echo(`${tag}:${this.#minted ? "warm" : "cold"}:${this.ctx.props.label ?? ""}`);
   }
 }
 
+/** The props a test names a scripted facet's binding with. */
+type FixtureProps = { label?: string };
+
 /** GatekeeperTestHost subclass backed by ScriptedGatekeeperFacet. */
-export class TestHostFixture extends GatekeeperTestHost<Record<string, never>> {
-  protected gatekeeperClass(props: Record<string, never>): DurableObjectClass<Gatekeeper<any>> {
+export class TestHostFixture extends GatekeeperTestHost<FixtureProps> {
+  protected gatekeeperClass(props: FixtureProps): DurableObjectClass<Gatekeeper<any>> {
     return this.ctx.exports.ScriptedGatekeeperFacet({ props }) as unknown as DurableObjectClass<Gatekeeper<any>>;
   }
 
@@ -272,8 +275,8 @@ export class TestHostFixture extends GatekeeperTestHost<Record<string, never>> {
    * Has the facet named `facetName` mint a stub to itself, keeps it in storage, aborts the facet,
    * and calls the stub read back, which restores the facet cold.
    */
-  async echoAfterAbort(facetName: string, tag: string): Promise<string> {
-    const facet = await this.gatekeeper(facetName, {}) as unknown as Fetcher<ScriptedGatekeeperFacet>;
+  async echoAfterAbort(facetName: string, tag: string, props: FixtureProps): Promise<string> {
+    const facet = await this.gatekeeper(facetName, props) as unknown as Fetcher<ScriptedGatekeeperFacet>;
     using minted = await facet.mintEcho(tag);
     this.ctx.storage.kv.put("echo", minted);
     this.ctx.facets.abort(facetName, new Error("aborted by the test"));

@@ -53,8 +53,11 @@ it("records each observation its queue authorizes, and none it is told to refuse
   expect(await queue.holdsAction(2)).toBe(false);
 });
 
-it("lets a facet mint stubs to itself with ctx.restore() that restore it after an abort", async () => {
-  expect(await env.TEST_HOST.getByName("restore").echoAfterAbort("facet-1", "a")).toBe("echo:a:cold");
+it("lets a facet mint stubs to itself with ctx.restore() that restore it after an abort, as first made", async () => {
+  const host = env.TEST_HOST.getByName("restore");
+  unwrap(await host.run("facet-1", { label: "first" }, [["holds", 1]]));
+  // Looked up again with other props, the facet is still the one first made, live and restored.
+  expect(await host.echoAfterAbort("facet-1", "a", { label: "second" })).toBe("echo:a:cold:first");
 });
 
 it("tracks pending action transitions through GatekeeperTestHost and a facet while keeping submission history", async () => {
