@@ -10028,7 +10028,9 @@ class OverseerImpl implements AgentHooks {
     let captureResult;
     try {
       let snapshotFacet = this.getSnapshotFacet(snapshot);
-      let dpr = this.env.THUMBNAIL_CAPTURE_DPR === "0.5" ? 0.5 : 1;
+      // Default to 0.5 DPR (640x400 WebP of the 1280x800 desktop layout): 4x fewer pixels to
+      // rasterize/encode and ~3x smaller payloads than 1x, with THUMBNAIL_CAPTURE_DPR="1" opt-in.
+      let dpr = this.env.THUMBNAIL_CAPTURE_DPR === "1" ? 1 : 0.5;
       captureResult = await captureGadgetThumbnailInBrowser({
         browserBinding: this.env.BROWSER!,
         sessionId,

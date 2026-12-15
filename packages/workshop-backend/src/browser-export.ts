@@ -11,14 +11,13 @@ import {
   createStaticHtmlSnapshot,
   getValidatedScreenshotClip,
   isThumbnailUnavailable,
-  prepareThumbnailCapture,
+  prepareThumbnailLightFrame,
   receiveFromBrowser,
   sendToBrowser,
   setDocumentTitle,
   waitForClientModule,
   waitForThumbnailClientModule,
   waitForDomSettled,
-  waitForDomSettledBounded,
   waitTwoAnimationFrames,
 } from "./generated/browser-export-page.js";
 import { createExportDeadline, limitExportStream, MAX_EXPORT_BYTES } from "./export-limits";
@@ -32,10 +31,15 @@ const logger = createLogger<BrowserExportLogFields>({ component: "workshop.brows
 
 /** Compatibility fallback for clients that schedule DOM work outside top-level await. */
 const DOM_SETTLE_MS = 250;
+/** Quiet settle window for thumbnail captures (faster than print exports, still bounded at 2s). */
+const THUMBNAIL_DOM_SETTLE_MS = 100;
 /** Cap on best-effort DOM settle wait during thumbnail capture so animated apps still render. */
 const THUMBNAIL_MAX_SETTLE_MS = 2_000;
 /** Overall per-gadget wall-clock budget for thumbnail capture. */
 const THUMBNAIL_CAPTURE_TIMEOUT_MS = 15_000;
+/** Inlined into thumbnail HTML so animations settle immediately with zero extra addStyleTag RTT. */
+const THUMBNAIL_RESET_STYLE =
+  `<style id="__workshop-thumbnail-css">*,*::before,*::after{transition-duration:0s!important;transition-delay:0s!important;animation-duration:0s!important;animation-delay:0s!important;scroll-behavior:auto!important}</style>`;
 /** Budget for releasing the browser session once an export has settled. */
 const BROWSER_CLOSE_TIMEOUT_MS = 10_000;
 /** Maximum number of pending Worker-to-browser RPC messages. */
@@ -209,7 +213,7 @@ function makeExportHtml(
   return `<!DOCTYPE html>
 <html>
 <head>
-  <meta charset="utf-8">
+  <meta charset="utf-8">${thumbnailMode ? `\n  ${THUMBNAIL_RESET_STYLE}` : ""}
   <script type="importmap">${importMap}</script>
 </head>
 <body>
@@ -225,11 +229,25 @@ async function openIsolatedGadgetPage(
   page: Page,
   bundle: UiBundle,
   gadget: RpcStub<any>,
-  options: { formatId?: string; renderMode?: "snapshot"; thumbnailMode?: boolean; mediaType?: "screen" | "print" },
+  options: {
+    formatId?: string;
+    renderMode?: "snapshot";
+    thumbnailMode?: boolean;
+    mediaType?: "screen" | "print";
+    viewport?: { width: number; height: number; deviceScaleFactor: number };
+    colorScheme?: "light" | "dark";
+  },
   onSessionCloser: (closer: RpcStub<any>) => void,
 ): Promise<Pick<Page, "evaluate">> {
-  await page.emulateMediaType(options.mediaType ?? "screen");
-  await page.setRequestInterception(true);
+  // Pipeline independent CDP setup calls in one WAN round-trip before navigation.
+  await Promise.all([
+    page.emulateMediaType(options.mediaType ?? "screen"),
+    page.setRequestInterception(true),
+    ...(options.viewport ? [page.setViewport(options.viewport)] : []),
+    ...(options.colorScheme
+      ? [page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: options.colorScheme }])]
+      : []),
+  ]);
   page.on("request", (request) => {
     let url = request.url();
     if (request.isNavigationRequest()) {
@@ -569,8 +587,6 @@ export async function captureGadgetThumbnailInBrowser(
         page = await browser.newPage();
       }
       page.on("pageerror", () => { moduleError = true; });
-      await page.setViewport({ width, height, deviceScaleFactor });
-      await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "light" }]);
 
       let isolatedRealm: Pick<Page, "evaluate">;
       try {
@@ -578,7 +594,13 @@ export async function captureGadgetThumbnailInBrowser(
           page,
           bundle,
           gadget,
-          { renderMode: "snapshot", thumbnailMode: true, mediaType: "screen" },
+          {
+            renderMode: "snapshot",
+            thumbnailMode: true,
+            mediaType: "screen",
+            viewport: { width, height, deviceScaleFactor },
+            colorScheme: "light",
+          },
           closer => { sessionCloser = closer; },
         );
       } catch (error) {
@@ -591,11 +613,15 @@ export async function captureGadgetThumbnailInBrowser(
       }
 
       if (moduleError) return { kind: "non_capturable" };
-      await isolatedRealm.evaluate(waitForDomSettledBounded, DOM_SETTLE_MS, THUMBNAIL_MAX_SETTLE_MS);
-      await isolatedRealm.evaluate(setDocumentTitle, documentTitle);
-      if (await page.evaluate(isThumbnailUnavailable)) return { kind: "non_capturable" };
-      const hasContent = await isolatedRealm.evaluate(prepareThumbnailCapture);
-      if (!hasContent || moduleError) return { kind: "non_capturable" };
+      const hasContent = await isolatedRealm.evaluate(
+        prepareThumbnailLightFrame,
+        documentTitle,
+        THUMBNAIL_DOM_SETTLE_MS,
+        THUMBNAIL_MAX_SETTLE_MS,
+      );
+      if (!hasContent || moduleError || await page.evaluate(isThumbnailUnavailable)) {
+        return { kind: "non_capturable" };
+      }
 
       const light = await page.screenshot({ type: "webp", quality: 80 });
       await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);

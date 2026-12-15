@@ -6621,7 +6621,9 @@ async function connect(): Promise<void> {
         shell().stage.classList.remove("loading");
         shell().updateToolFades();
         const frame = shell().stage.querySelector(".slide-frame");
-        if (frame && !isSlidesExport) frame.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: "ease-out" });
+        if (frame && !isSlidesExport && !document.documentElement.classList.contains("gadget-thumbnail")) {
+          frame.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: "ease-out" });
+        }
       }
       if (syncShown === "offline") hideSync();
       focusReporter.report();

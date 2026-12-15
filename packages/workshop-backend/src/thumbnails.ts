@@ -34,10 +34,19 @@ export const THUMBNAIL_MAX_ATTEMPTS = 3;
 
 const CLAIM_LEASE_MS = 60_000;
 const DEFAULT_MAX_LANES = 16;
-const SCALE_UP_DEPTH_PER_LANE = 3;
+/**
+ * Maximum concurrent incognito BrowserContexts per acquired Chromium lane. Each capture opens
+ * its own isolated context on the shared sessionId; any unclean teardown retires the lane.
+ */
+const SLOTS_PER_LANE = 4;
+const SCALE_UP_DEPTH_PER_LANE = SLOTS_PER_LANE;
 const MIN_ACQUIRE_INTERVAL_MS = 400;
 const SCALE_DOWN_HYSTERESIS_MS = 15_000;
-const UNKNOWN_ACQUIRE_WINDOW_MS = 65_000;
+/** Keep only Lane 0 warm briefly after clean idle so follow-up captures avoid cold container boot. */
+const WARM_LANE0_IDLE_MS = 45_000;
+const DEFAULT_KEEP_ALIVE_MS = 60_000;
+const LANE0_KEEP_ALIVE_MS = 75_000;
+const UNKNOWN_ACQUIRE_MARGIN_MS = 5_000;
 const CLOSING_RETRY_MS = 5_000;
 const QUOTA_TRANSIENT_BACKOFF_MS = 60_000;
 const INFRA_BASE_BACKOFF_MS = 5_000;
@@ -223,7 +232,7 @@ type PendingCaptureRow = {
 type LaneRow = {
   lane_id: number;
   lease_id: string;
-  state: "acquiring" | "active" | "closing";
+  state: "acquiring" | "active" | "idle" | "closing";
   owner_run_id: string;
   session_id: string | null;
   started_at: number;
@@ -237,13 +246,25 @@ type SchedulerStateRow = {
   infra_error_streak: number;
 };
 
+type LiveLane = {
+  laneId: number;
+  leaseId: string;
+  sessionId: string;
+  startedAt: number;
+  inFlight: number;
+  retiring: boolean;
+  deadRecorded: boolean;
+  closing: boolean;
+};
+
 /**
  * Deployment-wide pack-first auto-scaling Chromium session pool.
  *
  * Owns only the deduplicated SQLite demand queue and Browser Run session leases (`acquire` /
- * `closeSession` by ID). Never holds UI bundles, gadget RPC stubs, or CDP WebSockets: each lane
- * dispatches sequential captures to each workspace's `OverseerDurableObject`, which owns snapshot
- * creation, local rendering, R2 publication, and authorization.
+ * `closeSession` by ID). Each active Chromium lane runs up to `SLOTS_PER_LANE` concurrent
+ * incognito `BrowserContext` captures inside separate workspace `OverseerDurableObject`s, packing
+ * traffic into the lowest active lanes so upper lanes drain to zero and close while Lane 0 stays
+ * briefly warm (`WARM_LANE0_IDLE_MS`) to eliminate cold-start latency.
  */
 export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
   #sql: SqlStorage;
@@ -251,10 +272,10 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
   #schedulerPromise?: Promise<void>;
   #schedulerRescan = false;
   #wakeAlarm?: () => void;
-  // Active loops and busy markers are keyed by `leaseId` so late cleanups can never clobber a
-  // newly acquired lane reusing the same numeric `lane_id`.
-  #activeLaneLoops = new Map<string, Promise<void>>();
-  #busyLeases = new Set<string>();
+  // Live lane state and active slot promises are keyed by `leaseId` so late cleanups can never
+  // clobber a newly acquired lane reusing the same numeric `lane_id`.
+  #liveLanes = new Map<string, LiveLane>();
+  #activeSlots = new Set<Promise<void>>();
   #closingLeases = new Set<string>();
   #recoveredOnWake = false;
   #maxConcurrentObserved = 200;
@@ -384,9 +405,10 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
     const state = this.#readSchedulerState();
     const effectiveDue = Math.max(effectiveRowDue, state.quota_blocked_until);
     const boundedDue = this.#countBoundedDue(now, this.#configuredMaxLanes() * SCALE_UP_DEPTH_PER_LANE);
+    const activeSlotsCapacity = Math.max(1, this.#liveLanes.size * SLOTS_PER_LANE);
     const estDrainMs = Math.max(
-      3_000,
-      Math.min(30_000, Math.ceil(boundedDue / Math.max(1, this.#activeLaneLoops.size || 1)) * 3_000),
+      2_000,
+      Math.min(30_000, Math.ceil(boundedDue / activeSlotsCapacity) * 1_500),
     );
     const retryAfterMs = effectiveDue > now ? (effectiveDue - now) + 3_000 : estDrainMs;
     return { retryAfterMs };
@@ -416,13 +438,17 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
     ).one().c;
     const lanes = this.#listLanes();
     const state = this.#readSchedulerState();
+    let busyLanes = 0;
+    for (const lane of this.#liveLanes.values()) {
+      if (lane.inFlight > 0) busyLanes++;
+    }
     return {
       pendingUnclaimed: unclaimed,
       pendingClaimed: claimed,
-      activeLanes: lanes.filter(l => l.state === "active").length,
+      activeLanes: lanes.filter(l => l.state === "active" || l.state === "idle").length,
       acquiringLanes: lanes.filter(l => l.state === "acquiring").length,
       closingLanes: lanes.filter(l => l.state === "closing").length,
-      busyLanes: this.#busyLeases.size,
+      busyLanes,
       quotaBlockedUntil: state.quota_blocked_until,
     };
   }
@@ -444,12 +470,14 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
         if (now >= deadlineAt) break;
 
         const nextDelayMs = this.#nextInAlarmWakeDelayMs(now);
-        const hasActiveWork = this.#activeLaneLoops.size > 0;
+        // Only hold the alarm open while capture slots are actively executing or a short scale-up
+        // pace timer is imminent; idle warm standby Lane 0 relies on the durable alarm instead.
+        const hasActiveWork = this.#activeSlots.size > 0;
         if (!hasActiveWork && (nextDelayMs === null || nextDelayMs > 2_000)) {
           break;
         }
 
-        const waiters: Promise<void>[] = [...this.#activeLaneLoops.values()];
+        const waiters: Promise<void>[] = [...this.#activeSlots.values()];
         const { promise: woken, resolve: onWake } = Promise.withResolvers<void>();
         this.#wakeAlarm = onWake;
         waiters.push(woken);
@@ -478,8 +506,8 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
     const lanes = this.#listLanes();
     const maxLanes = this.#configuredMaxLanes();
     const boundedDue = this.#countBoundedDue(now, maxLanes * SCALE_UP_DEPTH_PER_LANE);
-    const activeOrAcquiring = lanes.filter(l => l.state === "active" || l.state === "acquiring").length;
-    const desired = this.#computeDesiredLanes(boundedDue, this.#busyLeases.size, maxLanes);
+    const activeOrAcquiring = lanes.filter(l => l.state === "active" || l.state === "idle" || l.state === "acquiring").length;
+    const desired = this.#computeDesiredLanes(boundedDue, this.#totalInFlight(), maxLanes);
 
     const targets: number[] = [];
     if (boundedDue > 0 && activeOrAcquiring < desired && lanes.length < maxLanes) {
@@ -543,6 +571,12 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
     ).one().c;
   }
 
+  #totalInFlight(): number {
+    let total = 0;
+    for (const lane of this.#liveLanes.values()) total += lane.inFlight;
+    return total;
+  }
+
   #computeDesiredLanes(boundedDue: number, inFlight: number, maxLanes: number): number {
     const total = boundedDue + inFlight;
     if (total <= 0) return 0;
@@ -571,7 +605,36 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
       this.#recoveredOnWake = true;
       for (const lane of this.#listLanes()) {
         if (lane.owner_run_id === this.#instanceRunId) continue;
-        if (lane.state === "active" && lane.session_id) {
+        if (lane.state === "idle" && lane.lane_id === 0 && lane.session_id) {
+          // Confirmed-idle Lane 0 survived normal DO hibernation cleanly with zero active contexts:
+          // adopt it if still within the warm window, otherwise close it cleanly.
+          if (now - lane.last_busy_at < WARM_LANE0_IDLE_MS) {
+            this.#sql.exec(
+              `UPDATE lanes SET owner_run_id = ? WHERE lane_id = ? AND lease_id = ?`,
+              this.#instanceRunId,
+              lane.lane_id,
+              lane.lease_id,
+            );
+            this.#liveLanes.set(lane.lease_id, {
+              laneId: lane.lane_id,
+              leaseId: lane.lease_id,
+              sessionId: lane.session_id,
+              startedAt: lane.started_at,
+              inFlight: 0,
+              retiring: false,
+              deadRecorded: false,
+              closing: false,
+            });
+          } else {
+            this.#sql.exec(
+              `UPDATE lanes SET state = 'closing', owner_run_id = ? WHERE lane_id = ? AND lease_id = ?`,
+              this.#instanceRunId,
+              lane.lane_id,
+              lane.lease_id,
+            );
+          }
+        } else if ((lane.state === "active" || lane.state === "idle") && lane.session_id) {
+          // Interrupted active session (unconfirmed context cleanup) or non-0 idle row: retire.
           this.#sql.exec(
             `UPDATE lanes SET state = 'closing', owner_run_id = ? WHERE lane_id = ? AND lease_id = ?`,
             this.#instanceRunId,
@@ -579,7 +642,8 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
             lane.lease_id,
           );
         } else if (lane.state === "acquiring") {
-          const until = lane.unknown_acquire_until ?? (lane.started_at + UNKNOWN_ACQUIRE_WINDOW_MS);
+          const requestedKeepAlive = lane.lane_id === 0 ? LANE0_KEEP_ALIVE_MS : DEFAULT_KEEP_ALIVE_MS;
+          const until = lane.unknown_acquire_until ?? (lane.started_at + requestedKeepAlive + UNKNOWN_ACQUIRE_MARGIN_MS);
           this.#sql.exec(
             `UPDATE lanes SET owner_run_id = ?, unknown_acquire_until = ? WHERE lane_id = ? AND lease_id = ?`,
             this.#instanceRunId,
@@ -587,7 +651,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
             lane.lane_id,
             lane.lease_id,
           );
-        } else if (lane.state === "active" && !lane.session_id) {
+        } else if ((lane.state === "active" || lane.state === "idle") && !lane.session_id) {
           this.#sql.exec(`DELETE FROM lanes WHERE lane_id = ? AND lease_id = ?`, lane.lane_id, lane.lease_id);
         }
       }
@@ -598,7 +662,10 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
     if (!binding) return;
     await this.#reconcileClosingAndUnknownLanes(binding);
 
-    // 4. Scale up pack-first (lowest unused lane_id) while work demands more lanes and pacing allows.
+    // 4. Pack due work into already-open lowest-index lanes first, and close expired idle/excess lanes.
+    this.#dispatchAndRetireLiveLanes();
+
+    // 5. Scale up pack-first (lowest unused lane_id) while work still exceeds open-lane capacity.
     for (;;) {
       const tickNow = Date.now();
       const state = this.#readSchedulerState();
@@ -609,8 +676,8 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
       if (boundedDue === 0) break;
 
       const lanes = this.#listLanes();
-      const activeOrAcquiring = lanes.filter(l => l.state === "active" || l.state === "acquiring");
-      const desired = this.#computeDesiredLanes(boundedDue, this.#busyLeases.size, maxLanes);
+      const activeOrAcquiring = lanes.filter(l => l.state === "active" || l.state === "idle" || l.state === "acquiring");
+      const desired = this.#computeDesiredLanes(boundedDue, this.#totalInFlight(), maxLanes);
       if (activeOrAcquiring.length >= desired) break;
 
       const used = new Set(lanes.map(l => l.lane_id));
@@ -625,6 +692,9 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
 
       // Synchronous unique-lease reservation + durable recovery backstop BEFORE any await.
       const leaseId = crypto.randomUUID();
+      const requestedKeepAlive = nextLaneId === 0 ? LANE0_KEEP_ALIVE_MS : DEFAULT_KEEP_ALIVE_MS;
+      const unknownWindowMs = requestedKeepAlive + UNKNOWN_ACQUIRE_MARGIN_MS;
+      let acquireDispatchedAt = tickNow;
       this.#sql.exec(
         `INSERT INTO lanes (lane_id, lease_id, state, owner_run_id, session_id, started_at, last_busy_at, unknown_acquire_until)
          VALUES (?, ?, 'acquiring', ?, NULL, ?, ?, NULL)`,
@@ -634,7 +704,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
         tickNow,
         tickNow,
       );
-      this.#armRecoveryBackstop(tickNow + UNKNOWN_ACQUIRE_WINDOW_MS);
+      this.#armRecoveryBackstop(tickNow + unknownWindowMs);
 
       let acquired: { sessionId: string } | undefined;
       try {
@@ -687,8 +757,8 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
         if (!stillOwned) break;
 
         const refreshedDue = this.#countBoundedDue(postLimitsNow, refreshedMaxLanes * SCALE_UP_DEPTH_PER_LANE);
-        const refreshedDesired = this.#computeDesiredLanes(refreshedDue, this.#busyLeases.size, refreshedMaxLanes);
-        const activeCountNow = this.#listLanes().filter(l => l.state === "active").length;
+        const refreshedDesired = this.#computeDesiredLanes(refreshedDue, this.#totalInFlight(), refreshedMaxLanes);
+        const activeCountNow = this.#listLanes().filter(l => l.state === "active" || l.state === "idle").length;
         if (refreshedDue === 0 || activeCountNow >= refreshedDesired) {
           this.#sql.exec(`DELETE FROM lanes WHERE lane_id = ? AND lease_id = ?`, nextLaneId, leaseId);
           break;
@@ -700,13 +770,26 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
           break;
         }
 
-        // Advance next_acquire_allowed_at immediately before dispatching the real acquire() call.
+        // Persist acquire dispatch time & unknown-acquire window synchronously BEFORE calling
+        // acquire() so a DO reset mid-acquire recovers from the true dispatch timestamp.
         const acquireStart = Date.now();
+        acquireDispatchedAt = acquireStart;
         this.#sql.exec(
           `UPDATE scheduler_state SET next_acquire_allowed_at = ? WHERE id = 1`,
           acquireStart + MIN_ACQUIRE_INTERVAL_MS,
         );
-        acquired = await acquire(binding, { guardrails: { allowedDomains: [] } });
+        this.#sql.exec(
+          `UPDATE lanes SET started_at = ?, unknown_acquire_until = ? WHERE lane_id = ? AND lease_id = ?`,
+          acquireStart,
+          acquireStart + unknownWindowMs,
+          nextLaneId,
+          leaseId,
+        );
+        this.#armRecoveryBackstop(acquireStart + unknownWindowMs);
+        acquired = await acquire(binding, {
+          keep_alive: requestedKeepAlive,
+          guardrails: { allowedDomains: [] },
+        });
         const acquireMs = Date.now() - acquireStart;
 
         this.#sql.exec(
@@ -743,10 +826,10 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
             errNow + QUOTA_TRANSIENT_BACKOFF_MS,
           );
         } else {
-          // Ambiguous transport/timeout error: retain reservation across conservative inactivity window.
+          // Ambiguous transport/timeout error: retain reservation across requested keep_alive + margin.
           this.#sql.exec(
             `UPDATE lanes SET unknown_acquire_until = ? WHERE lane_id = ? AND lease_id = ?`,
-            errNow + UNKNOWN_ACQUIRE_WINDOW_MS,
+            Math.max(errNow, acquireDispatchedAt) + unknownWindowMs,
             nextLaneId,
             leaseId,
           );
@@ -762,7 +845,18 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
       }
 
       if (acquired) {
-        this.#startLaneWorker(nextLaneId, leaseId, acquired.sessionId, Date.now());
+        const nowActive = Date.now();
+        this.#liveLanes.set(leaseId, {
+          laneId: nextLaneId,
+          leaseId,
+          sessionId: acquired.sessionId,
+          startedAt: nowActive,
+          inFlight: 0,
+          retiring: false,
+          deadRecorded: false,
+          closing: false,
+        });
+        this.#dispatchAndRetireLiveLanes();
       }
     }
   }
@@ -775,6 +869,15 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
       streak,
       now + backoff,
     );
+  }
+
+  /** Marks a lane retiring on dead browser and increments infra backoff at most ONCE per lane. */
+  #retireDeadLane(lane: LiveLane, now: number): void {
+    lane.retiring = true;
+    if (!lane.deadRecorded) {
+      lane.deadRecorded = true;
+      this.#recordInfraBackoff(now);
+    }
   }
 
   async #reconcileClosingAndUnknownLanes(binding: BrowserRun): Promise<void> {
@@ -853,250 +956,311 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
     }
   }
 
-  #startLaneWorker(laneId: number, leaseId: string, sessionId: string, startedAt: number): void {
-    const loop = this.#runLaneLoop(laneId, leaseId, sessionId, startedAt).finally(() => {
-      this.#busyLeases.delete(leaseId);
-      this.#activeLaneLoops.delete(leaseId);
+  /**
+   * Pack-first multi-slot dispatcher: fills lowest-index active lanes up to `SLOTS_PER_LANE`
+   * concurrent incognito contexts before higher lanes take work, and closes idle excess lanes
+   * (keeping only Lane 0 warm for `WARM_LANE0_IDLE_MS` to eliminate cold-start latency).
+   */
+  #dispatchAndRetireLiveLanes(): void {
+    const now = Date.now();
+    const maxLanes = this.#configuredMaxLanes();
+    const laneRowsByLease = new Map(this.#listLanes().map(l => [l.lease_id, l]));
+    const sorted = [...this.#liveLanes.values()].toSorted((a, b) => a.laneId - b.laneId);
+    if (sorted.length === 0) return;
+
+    // Compute due depth and total in-flight ONCE per synchronous pass and adjust incrementally.
+    let remainingDue = this.#countBoundedDue(now, maxLanes * SCALE_UP_DEPTH_PER_LANE);
+    let totalInFlight = this.#totalInFlight();
+    const desiredLanes = this.#computeDesiredLanes(remainingDue, totalInFlight, maxLanes);
+
+    for (const lane of sorted) {
+      if (lane.closing) continue;
+      if (lane.retiring) {
+        if (lane.inFlight === 0) this.#closeLiveLane(lane);
+        continue;
+      }
+
+      const excessUpperLane = lane.laneId >= desiredLanes && now - lane.startedAt >= SCALE_DOWN_HYSTERESIS_MS;
+      if (remainingDue > 0 && !excessUpperLane) {
+        while (lane.inFlight < SLOTS_PER_LANE && remainingDue > 0) {
+          const job = this.#sql.exec<PendingCaptureRow>(
+            `SELECT workspace_id, workpiece_id, generation, requested_at, due_at, attempts, claim_id, claimed_at
+             FROM pending_captures
+             WHERE claim_id IS NULL AND due_at <= ?
+             ORDER BY due_at ASC, requested_at ASC
+             LIMIT 1`,
+            now,
+          ).toArray()[0];
+          if (!job) {
+            remainingDue = 0;
+            break;
+          }
+
+          const claimId = crypto.randomUUID();
+          const claimed = this.#sql.exec(
+            `UPDATE pending_captures SET claim_id = ?, claimed_at = ?
+             WHERE workspace_id = ? AND workpiece_id = ? AND claim_id IS NULL AND generation = ?`,
+            claimId,
+            now,
+            job.workspace_id,
+            job.workpiece_id,
+            job.generation,
+          );
+          if (claimed.rowsWritten === 0) continue;
+
+          this.#armRecoveryBackstop(now + CLAIM_LEASE_MS);
+          lane.inFlight += 1;
+          remainingDue = Math.max(0, remainingDue - 1);
+          totalInFlight += 1;
+          const row = laneRowsByLease.get(lane.leaseId);
+          if (row) {
+            row.state = "active";
+            row.last_busy_at = now;
+          }
+          // Transition confirmed-idle -> active synchronously BEFORE external capture I/O.
+          this.#sql.exec(
+            `UPDATE lanes SET state = 'active', last_busy_at = ? WHERE lane_id = ? AND lease_id = ?`,
+            now,
+            lane.laneId,
+            lane.leaseId,
+          );
+          this.#startSlotExecution(lane, job, claimId, now);
+        }
+      }
+
+      if (lane.inFlight === 0) {
+        const shouldRetireUpper = lane.laneId >= 1 && (
+          remainingDue === 0 || (lane.laneId >= desiredLanes && now - lane.startedAt >= SCALE_DOWN_HYSTERESIS_MS)
+        );
+        const lastBusyAt = laneRowsByLease.get(lane.leaseId)?.last_busy_at ?? lane.startedAt;
+        const lane0IdleExpired = lane.laneId === 0 && remainingDue === 0 &&
+          (now - lastBusyAt >= WARM_LANE0_IDLE_MS);
+        if (shouldRetireUpper || lane0IdleExpired) {
+          this.#closeLiveLane(lane);
+        } else if (lane.laneId === 0 && laneRowsByLease.get(lane.leaseId)?.state === "active") {
+          // Persist confirmed-idle state so DO hibernation can safely adopt this clean standby browser.
+          this.#sql.exec(
+            `UPDATE lanes SET state = 'idle' WHERE lane_id = ? AND lease_id = ? AND state = 'active'`,
+            lane.laneId,
+            lane.leaseId,
+          );
+        }
+      }
+    }
+  }
+
+  #startSlotExecution(lane: LiveLane, job: PendingCaptureRow, claimId: string, claimedAt: number): void {
+    const slotPromise = this.#executeSlot(lane, job, claimId, claimedAt).finally(() => {
+      lane.inFlight = Math.max(0, lane.inFlight - 1);
+      const nextState = lane.laneId === 0 && lane.inFlight === 0 && !lane.retiring && !lane.closing
+        ? "idle"
+        : "active";
+      this.#sql.exec(
+        `UPDATE lanes SET state = ?, last_busy_at = ? WHERE lane_id = ? AND lease_id = ? AND state IN ('active', 'idle')`,
+        nextState,
+        Date.now(),
+        lane.laneId,
+        lane.leaseId,
+      );
+      this.#activeSlots.delete(slotPromise);
+      this.#wakeAlarm?.();
       this.#kickScheduler();
     });
-    this.#activeLaneLoops.set(leaseId, loop);
-    this.ctx.waitUntil(loop.catch(error => {
-      thumbnailLogger.warn("thumbnail lane loop terminated with error", {
+    this.#activeSlots.add(slotPromise);
+    this.ctx.waitUntil(slotPromise.catch(error => {
+      thumbnailLogger.warn("thumbnail capture slot terminated with error", {
         event: "thumbnails.pool.lane.failed",
         engine: "chromium",
-        laneId,
+        laneId: lane.laneId,
         error,
       });
     }));
   }
 
-  async #runLaneLoop(laneId: number, leaseId: string, sessionId: string, startedAt: number): Promise<void> {
-    const binding = this.env.BROWSER;
+  async #executeSlot(lane: LiveLane, job: PendingCaptureRow, claimId: string, claimedAt: number): Promise<void> {
+    const queueWaitMs = Math.max(0, claimedAt - job.due_at);
+    let result: OverseerThumbnailCaptureResult;
     try {
-      for (;;) {
-        const now = Date.now();
-        const maxLanes = this.#configuredMaxLanes();
-        const boundedDue = this.#countBoundedDue(now, maxLanes * SCALE_UP_DEPTH_PER_LANE);
+      // Fresh DO stub per request (never cached across calls per REVIEW.md).
+      const overseer = this.ctx.exports.OverseerDurableObject.get(
+        this.ctx.exports.OverseerDurableObject.idFromString(job.workspace_id),
+      );
+      result = await overseer.captureOutputThumbnail(
+        job.workpiece_id,
+        job.generation,
+        claimId,
+        lane.sessionId,
+        queueWaitMs,
+      );
+    } catch {
+      // Overseer reset/exception left BrowserContext cleanup unconfirmed (Puppeteer does not set
+      // disposeOnDetach): retire this lane after sibling slots finish so abandoned contexts cannot
+      // accumulate on a warm browser, while preserving retry classification for the job.
+      lane.retiring = true;
+      // Deliberately omit remote exception text so gadget-authored strings never reach pool logs.
+      thumbnailLogger.warn("overseer thumbnail capture RPC failed", {
+        event: "thumbnails.pool.dispatch.failed",
+        engine: "chromium",
+        workspaceId: job.workspace_id,
+        workpieceId: job.workpiece_id,
+        laneId: lane.laneId,
+        outcome: "retryable_error",
+      });
+      result = { kind: "retryable_error" };
+    }
 
-        if (boundedDue === 0) break;
+    const doneNow = Date.now();
+    const currentRow = this.#sql.exec<PendingCaptureRow>(
+      `SELECT workspace_id, workpiece_id, generation, requested_at, due_at, attempts, claim_id, claimed_at
+       FROM pending_captures WHERE workspace_id = ? AND workpiece_id = ?`,
+      job.workspace_id,
+      job.workpiece_id,
+    ).toArray()[0];
 
-        const desiredLanes = this.#computeDesiredLanes(boundedDue, this.#busyLeases.size, maxLanes);
-        if (laneId >= desiredLanes && now - startedAt >= SCALE_DOWN_HYSTERESIS_MS) {
-          break;
-        }
+    if (!currentRow || currentRow.claim_id !== claimId) {
+      if (result.kind === "browser_dead") {
+        this.#retireDeadLane(lane, doneNow);
+      }
+      return;
+    }
 
-        const job = this.#sql.exec<PendingCaptureRow>(
-          `SELECT workspace_id, workpiece_id, generation, requested_at, due_at, attempts, claim_id, claimed_at
-           FROM pending_captures
-           WHERE claim_id IS NULL AND due_at <= ?
-           ORDER BY due_at ASC, requested_at ASC
-           LIMIT 1`,
-          now,
-        ).toArray()[0];
-        if (!job) break;
-
-        const claimId = crypto.randomUUID();
-        const claimed = this.#sql.exec(
-          `UPDATE pending_captures SET claim_id = ?, claimed_at = ?
-           WHERE workspace_id = ? AND workpiece_id = ? AND claim_id IS NULL AND generation = ?`,
-          claimId,
-          now,
+    const newerGenerationQueued = currentRow.generation > job.generation;
+    if (result.kind === "captured" || result.kind === "unchanged" || result.kind === "skip" ||
+        result.kind === "non_capturable" || result.kind === "busy") {
+      // Never let a late sibling completion on a dead/retiring lane wipe out its infra streak.
+      if ((result.kind === "captured" || result.kind === "unchanged") && !lane.retiring) {
+        this.#sql.exec(`UPDATE scheduler_state SET infra_error_streak = 0 WHERE id = 1`);
+      }
+      if (newerGenerationQueued) {
+        this.#sql.exec(
+          `UPDATE pending_captures SET claim_id = NULL, claimed_at = NULL
+           WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ?`,
           job.workspace_id,
           job.workpiece_id,
+          claimId,
+        );
+      } else {
+        this.#sql.exec(
+          `DELETE FROM pending_captures
+           WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ? AND generation = ?`,
+          job.workspace_id,
+          job.workpiece_id,
+          claimId,
           job.generation,
         );
-        if (claimed.rowsWritten === 0) continue;
-
-        this.#armRecoveryBackstop(now + CLAIM_LEASE_MS);
-        this.#busyLeases.add(leaseId);
+      }
+    } else if (result.kind === "retarget") {
+      if (currentRow.generation >= result.generation) {
         this.#sql.exec(
-          `UPDATE lanes SET last_busy_at = ? WHERE lane_id = ? AND lease_id = ?`,
-          now,
-          laneId,
-          leaseId,
-        );
-
-        const queueWaitMs = Math.max(0, now - job.due_at);
-        let result: OverseerThumbnailCaptureResult;
-        try {
-          // Fresh DO stub per request (never cached across calls per REVIEW.md).
-          const overseer = this.ctx.exports.OverseerDurableObject.get(
-            this.ctx.exports.OverseerDurableObject.idFromString(job.workspace_id),
-          );
-          result = await overseer.captureOutputThumbnail(
-            job.workpiece_id,
-            job.generation,
-            claimId,
-            sessionId,
-            queueWaitMs,
-          );
-        } catch {
-          // Deliberately omit remote exception text so gadget-authored strings never reach pool logs.
-          thumbnailLogger.warn("overseer thumbnail capture RPC failed", {
-            event: "thumbnails.pool.dispatch.failed",
-            engine: "chromium",
-            workspaceId: job.workspace_id,
-            workpieceId: job.workpiece_id,
-            laneId,
-            outcome: "retryable_error",
-          });
-          result = { kind: "retryable_error" };
-        } finally {
-          this.#busyLeases.delete(leaseId);
-        }
-
-        const doneNow = Date.now();
-        const currentRow = this.#sql.exec<PendingCaptureRow>(
-          `SELECT workspace_id, workpiece_id, generation, requested_at, due_at, attempts, claim_id, claimed_at
-           FROM pending_captures WHERE workspace_id = ? AND workpiece_id = ?`,
+          `UPDATE pending_captures SET claim_id = NULL, claimed_at = NULL
+           WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ?`,
           job.workspace_id,
           job.workpiece_id,
-        ).toArray()[0];
-
-        if (!currentRow || currentRow.claim_id !== claimId) {
-          if (result.kind === "browser_dead") {
-            this.#recordInfraBackoff(doneNow);
-            break;
-          }
-          continue;
-        }
-
-        const newerGenerationQueued = currentRow.generation > job.generation;
-        if (result.kind === "captured" || result.kind === "unchanged" || result.kind === "skip" ||
-            result.kind === "non_capturable" || result.kind === "busy") {
-          if (result.kind === "captured" || result.kind === "unchanged") {
-            this.#sql.exec(`UPDATE scheduler_state SET infra_error_streak = 0 WHERE id = 1`);
-          }
-          // Delete ONLY when no newer generation arrived while this capture ran (and for `busy`,
-          // drop the row cleanly without polling every 5s: releasing the mutable hold re-enqueues).
-          if (newerGenerationQueued) {
-            this.#sql.exec(
-              `UPDATE pending_captures SET claim_id = NULL, claimed_at = NULL
-               WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ?`,
-              job.workspace_id,
-              job.workpiece_id,
-              claimId,
-            );
-          } else {
-            this.#sql.exec(
-              `DELETE FROM pending_captures
-               WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ? AND generation = ?`,
-              job.workspace_id,
-              job.workpiece_id,
-              claimId,
-              job.generation,
-            );
-          }
-        } else if (result.kind === "retarget") {
-          // Preserve any even-newer generation's due_at/attempts already queued while releasing claim.
-          if (currentRow.generation >= result.generation) {
-            this.#sql.exec(
-              `UPDATE pending_captures SET claim_id = NULL, claimed_at = NULL
-               WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ?`,
-              job.workspace_id,
-              job.workpiece_id,
-              claimId,
-            );
-          } else {
-            this.#sql.exec(
-              `UPDATE pending_captures
-               SET generation = ?, due_at = ?, attempts = 0, claim_id = NULL, claimed_at = NULL
-               WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ?`,
-              result.generation,
-              result.dueAt,
-              job.workspace_id,
-              job.workpiece_id,
-              claimId,
-            );
-          }
-        } else if (result.kind === "browser_dead") {
-          // Infrastructure loss: release claim without burning gadget attempts, apply infra backoff,
-          // and retire this browser session immediately.
-          this.#sql.exec(
-            `UPDATE pending_captures SET claim_id = NULL, claimed_at = NULL
-             WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ?`,
+          claimId,
+        );
+      } else {
+        this.#sql.exec(
+          `UPDATE pending_captures
+           SET generation = ?, due_at = ?, attempts = 0, claim_id = NULL, claimed_at = NULL
+           WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ?`,
+          result.generation,
+          result.dueAt,
+          job.workspace_id,
+          job.workpiece_id,
+          claimId,
+        );
+      }
+    } else if (result.kind === "browser_dead") {
+      // Release claim without burning gadget attempts and retire this browser session once any
+      // sibling slots finish, counting browser death at most once per lane.
+      this.#sql.exec(
+        `UPDATE pending_captures SET claim_id = NULL, claimed_at = NULL
+         WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ?`,
+        job.workspace_id,
+        job.workpiece_id,
+        claimId,
+      );
+      this.#retireDeadLane(lane, doneNow);
+    } else {
+      if (newerGenerationQueued) {
+        this.#sql.exec(
+          `UPDATE pending_captures SET claim_id = NULL, claimed_at = NULL
+           WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ?`,
+          job.workspace_id,
+          job.workpiece_id,
+          claimId,
+        );
+      } else {
+        const nextAttempts = currentRow.attempts + 1;
+        if (nextAttempts >= THUMBNAIL_MAX_ATTEMPTS) {
+          const deleted = this.#sql.exec(
+            `DELETE FROM pending_captures
+             WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ? AND generation = ?`,
             job.workspace_id,
             job.workpiece_id,
             claimId,
+            job.generation,
           );
-          this.#recordInfraBackoff(doneNow);
-          break;
-        } else {
-          // Retryable failure: never charge an old failure against a newer generation already queued.
-          if (newerGenerationQueued) {
-            this.#sql.exec(
-              `UPDATE pending_captures SET claim_id = NULL, claimed_at = NULL
-               WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ?`,
-              job.workspace_id,
-              job.workpiece_id,
-              claimId,
-            );
-          } else {
-            const nextAttempts = currentRow.attempts + 1;
-            if (nextAttempts >= THUMBNAIL_MAX_ATTEMPTS) {
-              const deleted = this.#sql.exec(
-                `DELETE FROM pending_captures
-                 WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ? AND generation = ?`,
-                job.workspace_id,
-                job.workpiece_id,
-                claimId,
-                job.generation,
+          if (deleted.rowsWritten > 0) {
+            try {
+              const overseer = this.ctx.exports.OverseerDurableObject.get(
+                this.ctx.exports.OverseerDurableObject.idFromString(job.workspace_id),
               );
-              if (deleted.rowsWritten > 0) {
-                try {
-                  const overseer = this.ctx.exports.OverseerDurableObject.get(
-                    this.ctx.exports.OverseerDurableObject.idFromString(job.workspace_id),
-                  );
-                  await overseer.markThumbnailFailed(job.workpiece_id, job.generation);
-                } catch {
-                  // Best-effort; Overseer remains safe without failure suppression.
-                }
-              }
-            } else {
-              const backoffMs = EAGER_DEBOUNCE_MS * (2 ** (nextAttempts - 1));
-              this.#sql.exec(
-                `UPDATE pending_captures
-                 SET attempts = ?, due_at = ?, claim_id = NULL, claimed_at = NULL
-                 WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ? AND generation = ?`,
-                nextAttempts,
-                doneNow + backoffMs,
-                job.workspace_id,
-                job.workpiece_id,
-                claimId,
-                job.generation,
-              );
+              await overseer.markThumbnailFailed(job.workpiece_id, job.generation);
+            } catch {
+              // Best-effort; Overseer remains safe without failure suppression.
             }
           }
+        } else {
+          const backoffMs = EAGER_DEBOUNCE_MS * (2 ** (nextAttempts - 1));
+          this.#sql.exec(
+            `UPDATE pending_captures
+             SET attempts = ?, due_at = ?, claim_id = NULL, claimed_at = NULL
+             WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ? AND generation = ?`,
+            nextAttempts,
+            doneNow + backoffMs,
+            job.workspace_id,
+            job.workpiece_id,
+            claimId,
+            job.generation,
+          );
         }
-        // Wake the scheduler after every capture so bursts can scale up without waiting for lane exit.
-        this.#kickScheduler();
       }
-    } finally {
-      this.#closingLeases.add(leaseId);
+    }
+  }
+
+  #closeLiveLane(lane: LiveLane): void {
+    if (lane.closing) return;
+    lane.closing = true;
+    lane.retiring = true;
+    this.#liveLanes.delete(lane.leaseId);
+    const binding = this.env.BROWSER;
+    const closePromise = (async () => {
+      this.#closingLeases.add(lane.leaseId);
       try {
         this.#sql.exec(
           `UPDATE lanes SET state = 'closing' WHERE lane_id = ? AND lease_id = ?`,
-          laneId,
-          leaseId,
+          lane.laneId,
+          lane.leaseId,
         );
         if (binding) {
           try {
-            const status = await closeBrowserSessionById(binding, sessionId);
+            const status = await closeBrowserSessionById(binding, lane.sessionId);
             if (status === "closed") {
               this.#sql.exec(
                 `DELETE FROM lanes WHERE lane_id = ? AND lease_id = ? AND session_id = ?`,
-                laneId,
-                leaseId,
-                sessionId,
+                lane.laneId,
+                lane.leaseId,
+                lane.sessionId,
               );
             } else {
               const list = await sessions(binding).catch(() => undefined);
-              if (list && !list.some(s => s.sessionId === sessionId)) {
+              if (list && !list.some(s => s.sessionId === lane.sessionId)) {
                 this.#sql.exec(
                   `DELETE FROM lanes WHERE lane_id = ? AND lease_id = ? AND session_id = ?`,
-                  laneId,
-                  leaseId,
-                  sessionId,
+                  lane.laneId,
+                  lane.leaseId,
+                  lane.sessionId,
                 );
               }
             }
@@ -1104,18 +1268,20 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
             // Remains 'closing' for alarm reconciliation.
           }
         } else {
-          this.#sql.exec(`DELETE FROM lanes WHERE lane_id = ? AND lease_id = ?`, laneId, leaseId);
+          this.#sql.exec(`DELETE FROM lanes WHERE lane_id = ? AND lease_id = ?`, lane.laneId, lane.leaseId);
         }
       } finally {
-        this.#closingLeases.delete(leaseId);
+        this.#closingLeases.delete(lane.leaseId);
+        thumbnailLogger.info("thumbnail browser lane closed", {
+          event: "thumbnails.pool.lane.closed",
+          engine: "chromium",
+          laneId: lane.laneId,
+          activeLanes: this.#liveLanes.size,
+        });
+        this.#kickScheduler();
       }
-      thumbnailLogger.info("thumbnail browser lane closed", {
-        event: "thumbnails.pool.lane.closed",
-        engine: "chromium",
-        laneId,
-        activeLanes: Math.max(0, this.#activeLaneLoops.size - 1),
-      });
-    }
+    })();
+    this.ctx.waitUntil(closePromise);
   }
 
   #armNextAlarm(): void {
@@ -1128,19 +1294,26 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
     // 1. Scale-up wake ONLY when unclaimed due work exists AND active/acquiring lanes < desiredLanes
     // AND a lane slot is actually available.
     const boundedDue = this.#countBoundedDue(now, maxLanes * SCALE_UP_DEPTH_PER_LANE);
-    const activeOrAcquiring = lanes.filter(l => l.state === "active" || l.state === "acquiring").length;
-    const desired = this.#computeDesiredLanes(boundedDue, this.#busyLeases.size, maxLanes);
+    const activeOrAcquiring = lanes.filter(l => l.state === "active" || l.state === "idle" || l.state === "acquiring").length;
+    const desired = this.#computeDesiredLanes(boundedDue, this.#totalInFlight(), maxLanes);
     if (boundedDue > 0 && activeOrAcquiring < desired && lanes.length < maxLanes) {
       deadlines.push(Math.max(now, state.next_acquire_allowed_at, state.quota_blocked_until));
     }
 
-    // 2. Independent recovery deadlines (always scheduled even when every slot is occupied).
+    // 2. Independent recovery deadlines and warm Lane 0 idle expiration (derived directly from
+    // durable SQLite rows so cancelForWorkspace() after hibernation never drops Lane 0's expiry).
     for (const lane of lanes) {
       if (lane.state === "closing") {
         deadlines.push(now + CLOSING_RETRY_MS);
       } else if (lane.state === "acquiring" && lane.unknown_acquire_until !== null) {
         deadlines.push(lane.unknown_acquire_until);
+      } else if (lane.state === "idle" && lane.lane_id === 0) {
+        deadlines.push(lane.last_busy_at + WARM_LANE0_IDLE_MS);
       }
+    }
+    for (const live of this.#liveLanes.values()) {
+      if (live.inFlight > 0 || live.closing || live.retiring || live.laneId === 0) continue;
+      deadlines.push(live.startedAt + SCALE_DOWN_HYSTERESIS_MS);
     }
     const earliestClaimed = this.#sql.exec<{ claimed_at: number }>(
       `SELECT claimed_at FROM pending_captures WHERE claim_id IS NOT NULL ORDER BY claimed_at ASC LIMIT 1`,

@@ -18,6 +18,9 @@ const mockState = vi.hoisted(() => ({
   darkBytes: new Uint8Array(32),
   failConnect: false,
   captureCalls: 0,
+  activeConnects: 0,
+  peakConcurrentConnects: 0,
+  connectGate: null as Promise<void> | null,
 }));
 
 vi.mock("@cloudflare/puppeteer", () => ({
@@ -36,7 +39,15 @@ vi.mock("@cloudflare/puppeteer", () => ({
   sessions: vi.fn(async () =>
     Array.from(mockState.sessionsOpen, sessionId => ({ sessionId }))),
   connect: vi.fn(async () => {
+    mockState.activeConnects += 1;
+    if (mockState.activeConnects > mockState.peakConcurrentConnects) {
+      mockState.peakConcurrentConnects = mockState.activeConnects;
+    }
+    if (mockState.connectGate) {
+      await mockState.connectGate;
+    }
     if (mockState.failConnect) {
+      mockState.activeConnects = Math.max(0, mockState.activeConnects - 1);
       throw new Error("Unable to connect to browser session");
     }
     mockState.captureCalls += 1;
@@ -90,8 +101,12 @@ vi.mock("@cloudflare/puppeteer", () => ({
         newPage: vi.fn(async () => fakePage),
         close: vi.fn(async () => {}),
       })),
-      disconnect: vi.fn(async () => {}),
-      close: vi.fn(async () => {}),
+      disconnect: vi.fn(async () => {
+        mockState.activeConnects = Math.max(0, mockState.activeConnects - 1);
+      }),
+      close: vi.fn(async () => {
+        mockState.activeConnects = Math.max(0, mockState.activeConnects - 1);
+      }),
     };
   }),
   launch: vi.fn(async () => {
@@ -233,6 +248,17 @@ const commitGadget = async (
 
 const resetPool = async () => {
   const pool = env.TEST_THUMBNAIL_POOL.getByName("");
+  // Expire and close any warm standby Lane 0 cleanly before wiping SQLite state.
+  await runInDurableObject(pool, (_inst, ctx) => {
+    ctx.storage.sql.exec("DELETE FROM pending_captures");
+    ctx.storage.sql.exec("UPDATE lanes SET last_busy_at = 0");
+  });
+  await runDurableObjectAlarm(pool);
+  await vi.waitFor(async () => {
+    const stats = await pool.getPoolStats();
+    expect(stats.activeLanes).toBe(0);
+    expect(stats.closingLanes).toBe(0);
+  });
   await runInDurableObject(pool, async (_inst, ctx) => {
     ctx.storage.sql.exec("DELETE FROM pending_captures");
     ctx.storage.sql.exec("DELETE FROM lanes");
@@ -243,6 +269,8 @@ const resetPool = async () => {
 };
 
 afterEach(async () => {
+  mockState.connectGate = null;
+  await resetPool();
   mockState.sessionsOpen.clear();
   mockState.acquired = [];
   mockState.closed = [];
@@ -252,7 +280,8 @@ afterEach(async () => {
   mockState.darkBytes = makeFakeWebp(1);
   mockState.failConnect = false;
   mockState.captureCalls = 0;
-  await resetPool();
+  mockState.activeConnects = 0;
+  mockState.peakConcurrentConnects = 0;
 });
 
 describe("visual Library thumbnails (Chromium pack-first pool)", () => {
@@ -319,14 +348,16 @@ describe("visual Library thumbnails (Chromium pack-first pool)", () => {
       owner.userId, owner.profileId, [10], { touchDemandLease: true });
     expect(initial).toEqual([expect.objectContaining({ workspaceId, workpieceId: 10, pending: true })]);
 
+    // After capture finishes, Lane 0 remains warm in standby (busyLanes === 0) for fast reuse.
     await vi.waitFor(async () => {
       const stats = await pool.getPoolStats();
       expect(stats.pendingUnclaimed).toBe(0);
-      expect(stats.activeLanes).toBe(0);
+      expect(stats.busyLanes).toBe(0);
+      expect(stats.activeLanes).toBe(1);
       expect(mockState.captureCalls).toBe(1);
     });
-    expect(mockState.closed.length).toBeGreaterThanOrEqual(1);
-    expect(mockState.sessionsOpen.size).toBe(0);
+    const warmSessionCount = mockState.acquired.length;
+    expect(mockState.sessionsOpen.size).toBe(1);
 
     let digest = "";
     await vi.waitFor(async () => {
@@ -352,6 +383,18 @@ describe("visual Library thumbnails (Chromium pack-first pool)", () => {
     await vi.waitFor(async () => {
       expect((await owner.user.listOutputs()).outputs[0].thumbnailStale).toBeUndefined();
       expect(mockState.captureCalls).toBe(2);
+    });
+    // Reused the already-warm Lane 0 session with zero new acquire() calls.
+    expect(mockState.acquired.length).toBe(warmSessionCount);
+
+    // Expiring warm Lane 0 idle timestamp closes the standby session cleanly on the next alarm.
+    await runInDurableObject(pool, (_inst, ctx) => {
+      ctx.storage.sql.exec("UPDATE lanes SET last_busy_at = 0 WHERE lane_id = 0");
+    });
+    await runDurableObjectAlarm(pool);
+    await vi.waitFor(async () => {
+      expect((await pool.getPoolStats()).activeLanes).toBe(0);
+      expect(mockState.sessionsOpen.size).toBe(0);
     });
 
     await withImpl(workspace, impl => impl.removeWorkpiece(10));
@@ -445,6 +488,17 @@ describe("visual Library thumbnails (Chromium pack-first pool)", () => {
     mockState.allowAcquisitions = 1;
 
     const pool = env.TEST_THUMBNAIL_POOL.getByName("");
+    // Close any warm Lane 0 left by an earlier test so quota gating is exercised cleanly.
+    await runInDurableObject(pool, (_inst, ctx) => {
+      ctx.storage.sql.exec("UPDATE lanes SET last_busy_at = 0 WHERE lane_id = 0");
+    });
+    await runDurableObjectAlarm(pool);
+    await vi.waitFor(async () => {
+      expect((await pool.getPoolStats()).activeLanes).toBe(0);
+    });
+    mockState.acquired.length = 0;
+    mockState.closed.length = 0;
+
     const { owner, workspace, workspaceId } = await setupWorkspace();
     await attachFakeBrowser(workspace, pool);
     await commitGadget(workspace, 10, "App 1");
@@ -512,23 +566,75 @@ describe("visual Library thumbnails (Chromium pack-first pool)", () => {
     expect(streak).toBeGreaterThanOrEqual(2);
     expect(attemptsAfterDead).toBe(0);
 
-    // Recover and burst 4 gadgets -> drains cleanly and closes every acquired session.
+    // Recover and burst 4 gadgets concurrently on 1 Chromium session (SLOTS_PER_LANE = 4),
+    // verifying all 4 parallel contexts share a single acquired session simultaneously.
     mockState.failConnect = false;
+    const gate = Promise.withResolvers<void>();
+    mockState.connectGate = gate.promise;
+    const acquiredBeforeBurst = mockState.acquired.length;
     for (const id of [11, 12, 13]) await commitGadget(workspace, id, `App ${id}`);
     await runInDurableObject(pool, (_inst, ctx) => {
       ctx.storage.sql.exec("UPDATE scheduler_state SET quota_blocked_until = 0, next_acquire_allowed_at = 0, infra_error_streak = 0 WHERE id = 1");
     });
     await workspace.resolveThumbnailsForUser(
       owner.userId, owner.profileId, [10, 11, 12, 13], { touchDemandLease: true });
+    // All 4 slots connect simultaneously on 1 newly acquired Lane 0 session before gate releases.
+    await vi.waitFor(() => {
+      expect(mockState.peakConcurrentConnects).toBe(4);
+    });
+    expect(mockState.acquired.length - acquiredBeforeBurst).toBe(1);
+    gate.resolve();
+    mockState.connectGate = null;
+
     await vi.waitFor(async () => {
       const stats = await pool.getPoolStats();
       expect(stats.pendingUnclaimed).toBe(0);
       expect(stats.pendingClaimed).toBe(0);
+      expect(stats.busyLanes).toBe(0);
+    });
+
+    // Expire warm Lane 0 -> every acquired session closes cleanly back to 0.
+    await runInDurableObject(pool, (_inst, ctx) => {
+      ctx.storage.sql.exec("UPDATE lanes SET last_busy_at = 0 WHERE lane_id = 0");
+    });
+    await runDurableObjectAlarm(pool);
+    await vi.waitFor(async () => {
+      const stats = await pool.getPoolStats();
       expect(stats.activeLanes).toBe(0);
       expect(stats.closingLanes).toBe(0);
     });
     expect(mockState.closed.length).toBe(mockState.acquired.length);
     expect(mockState.sessionsOpen.size).toBe(0);
+  });
+
+  it("counts 4 simultaneous browser_dead slot failures on one lane as a single infra_error_streak increment", async () => {
+    const pool = env.TEST_THUMBNAIL_POOL.getByName("");
+    const { owner, workspace } = await setupWorkspace();
+    await attachFakeBrowser(workspace, pool);
+    for (const id of [10, 11, 12, 13]) await commitGadget(workspace, id, `Dead ${id}`);
+
+    mockState.failConnect = true;
+    const deadGate = Promise.withResolvers<void>();
+    mockState.connectGate = deadGate.promise;
+    await workspace.resolveThumbnailsForUser(
+      owner.userId, owner.profileId, [10, 11, 12, 13], { touchDemandLease: true });
+    // Confirm all 4 slots actually entered connect() simultaneously before releasing them to fail.
+    await vi.waitFor(() => {
+      expect(mockState.peakConcurrentConnects).toBe(4);
+    });
+    deadGate.resolve();
+    mockState.connectGate = null;
+
+    await vi.waitFor(async () => {
+      const stats = await pool.getPoolStats();
+      expect(stats.quotaBlockedUntil).toBeGreaterThan(Date.now());
+      expect(stats.activeLanes).toBe(0);
+      expect(stats.pendingClaimed).toBe(0);
+    });
+    const streak = await runInDurableObject(pool, (_inst, ctx) =>
+      ctx.storage.sql.exec<{ infra_error_streak: number }>("SELECT infra_error_streak FROM scheduler_state WHERE id = 1").one().infra_error_streak);
+    // All 4 concurrent slots hit browser_dead on the same Lane 0, incrementing streak once (not 4x).
+    expect(streak).toBe(1);
   });
 
   it("preserves unexpired upload reservations during deletion and sweeps them once expired", async () => {

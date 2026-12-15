@@ -86,11 +86,16 @@ export function waitForDomSettled(quietMs: number): Promise<void> {
 }
 
 /**
- * Waits until the DOM stays quiet for `quietMs`, or resolves at `maxWaitMs` so continuously
- * animated gadgets capture cleanly instead of hitting the hard capture deadline.
+ * Sets document title, waits for bounded DOM settle + fonts + 2 animation frames, and checks for
+ * non-blank rendered content in ONE isolated-realm CDP round-trip.
  */
-export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
+export async function prepareThumbnailLightFrame(
+  title: string,
+  quietMs: number,
+  maxWaitMs: number,
+): Promise<boolean> {
+  document.title = title;
+  const { promise: settled, resolve: onSettled } = Promise.withResolvers<void>();
   let quietTimer: ReturnType<typeof setTimeout>;
   let maxTimer: ReturnType<typeof setTimeout>;
   const observer = new MutationObserver(() => {
@@ -98,7 +103,7 @@ export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Pr
     quietTimer = setTimeout(() => {
       clearTimeout(maxTimer);
       observer.disconnect();
-      resolve();
+      onSettled();
     }, quietMs);
   });
   observer.observe(document.documentElement, {
@@ -110,29 +115,18 @@ export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Pr
   quietTimer = setTimeout(() => {
     clearTimeout(maxTimer);
     observer.disconnect();
-    resolve();
+    onSettled();
   }, quietMs);
   maxTimer = setTimeout(() => {
     clearTimeout(quietTimer);
     observer.disconnect();
-    resolve();
+    onSettled();
   }, maxWaitMs);
-  return promise;
-}
+  await settled;
 
-/** Disables transitions and animations for deterministic capture, and checks for blank output. */
-export async function prepareThumbnailCapture(): Promise<boolean> {
-  if (!document.getElementById("__workshop-thumbnail-css")) {
-    const style = document.createElement("style");
-    style.id = "__workshop-thumbnail-css";
-    style.textContent =
-      "*, *::before, *::after { transition-duration: 0s !important; transition-delay: 0s !important; " +
-      "animation-duration: 0s !important; animation-delay: 0s !important; scroll-behavior: auto !important; }";
-    (document.head ?? document.documentElement).appendChild(style);
-  }
   if (document.fonts?.ready) {
     const { promise: timeout, resolve: onTimeout } = Promise.withResolvers<void>();
-    const timer = setTimeout(onTimeout, 500);
+    const timer = setTimeout(onTimeout, 300);
     await Promise.race([document.fonts.ready.catch(() => {}), timeout]);
     clearTimeout(timer);
   }
