@@ -716,9 +716,6 @@ export interface EmDashMediaLibrary {
 
   /** Moves an asset to a folder, or back to the main library with null. */
   move(id: string, folderId: string | null): Promise<void>;
-
-  /** Lists uses of a library asset across entries and site settings, including index coverage. */
-  usage(id: string): Promise<EmDashMediaUsageCursor>;
 }
 
 /** One media folder and its current assets. */
@@ -1306,6 +1303,9 @@ export interface EmDashMediaJob {
 
 /** Administrative search indexing and media usage maintenance. Advance methods run one bounded step. */
 export interface EmDashMaintenance {
+  /** Lists uses of a library asset across entries and site settings, including index coverage. */
+  usage(id: string): Promise<EmDashMediaUsageCursor>;
+
   /** Reads search configuration and indexing statistics. */
   searchStats(): Promise<Record<string, { indexed: number; lastRebuilt?: string }>>;
 

@@ -596,31 +596,6 @@ export async function lookup(
       add("file", r.id);
       return result((await api.binary(deliveryUrl(api, x))).body);
     }
-    case "MediaLibrary.usage": {
-      protect();
-      add("asset", a.id);
-      const d = await api.get("media/" + seg(a.id) + "/usage", query);
-      return result(
-        {
-          coverage: obj(d.coverage).status,
-          settings: rows(d.siteSettings).map((x) => x.setting),
-          entries: rows(d.items).map((x) => ({
-            id: x.contentId,
-            collection: x.collection,
-            locale: x.locale,
-            occurrences: rows(x.sources).flatMap((s) =>
-              rows(s.occurrences).map((o) => ({
-                field: o.fieldSlug,
-                path: o.fieldPath,
-                index: o.occurrenceIndex,
-                draft: s.variant === "draft_overlay",
-              })),
-            ),
-          })),
-        },
-        d,
-      );
-    }
     case "Bylines.list":
     case "Bylines.translations": {
       add("bylines");
@@ -680,16 +655,18 @@ export async function lookup(
         (change) =>
           change.ref.kind === "Taxonomy" &&
           change.ref.id === r.id &&
-          (change.method === "updateTerm" || change.method === "createTerm"),
+          ["updateTerm", "createTerm", "reorderTerms", "deleteTerm"].includes(change.method),
       );
       // A move may name a parent or sibling in another locale. Consult the
       // unfiltered inventory for group IDs, never for locale membership.
-      const moving = changes.some(({ method: operation, args }) =>
-        operation === "createTerm"
-          ? !!(obj(args.input).translationOf || obj(args.input).parentId)
-          : obj(args.patch).parentId !== undefined,
+      const needsGroups = changes.some(
+        ({ method: operation, args }) =>
+          operation === "reorderTerms" ||
+          (operation === "createTerm"
+            ? !!(obj(args.input).translationOf || obj(args.input).parentId)
+            : operation === "updateTerm" && obj(args.patch).parentId !== undefined),
       );
-      const inventory = moving ? await termInventory(api, str(r.id)) : undefined;
+      const inventory = needsGroups ? await termInventory(api, str(r.id)) : undefined;
       const preview = changes.length
         ? previewTermUpdates(inventory ?? new Map(), changes)
         : undefined;
@@ -699,12 +676,25 @@ export async function lookup(
         return pick(x, termKeys);
       };
       const edit = (x: Data) => preview?.edit(x) ?? x;
-      if (method === "getTerm")
+      const retained = (x: Data) => !preview?.deleted.has(str(x.id));
+      const termLocale = method === "getTerm" ? locale : options.locale;
+      const matchesLocale = (term: Data) =>
+        !termLocale || String(termLocale).toLowerCase() === String(term.locale).toLowerCase();
+      const additions = created.filter(matchesLocale);
+      // Once a slug changes, EmDash's slug route still resolves the old
+      // name. Look up the edited name in the same localized list we show.
+      if (
+        method === "getTerm" &&
+        !preview?.renamed &&
+        !preview?.deleted.size &&
+        !additions.some((row) => row.slug === a.slug)
+      )
         return result(
           project(edit(obj((await api.get(path + "/" + seg(a.slug), { locale })).term))),
         );
       if (method === "termTranslations") {
         const requested = str(a.id);
+        if (preview?.deleted.has(requested)) throw new Error("The term is pending deletion.");
         const group = preview?.groups.get(requested);
         const member = temporary(requested) ? preview?.anchors.get(requested) : requested;
         const translations: Data[] = [];
@@ -718,13 +708,26 @@ export async function lookup(
         );
         if (!member && !pendingTranslations.length)
           throw new Error("Wait for EmDash to create the term before opening its translations.");
-        return result([...translations, ...pendingTranslations].map((term) => project(edit(term))));
+        return result(
+          [...translations, ...pendingTranslations]
+            .filter(retained)
+            .map((term) => project(edit(term))),
+        );
       }
       // EmDash resolves locale aliases and older stored locale codes.
       const terms =
-        inventory && !options.locale
+        inventory && !termLocale
           ? [...inventory.values()]
-          : flattenTerms(rows((await api.get(path, { locale: options.locale })).terms));
+          : flattenTerms(rows((await api.get(path, { locale: termLocale })).terms));
+      const edited = [...terms, ...additions].filter(retained).map(edit);
+      if (method === "getTerm") {
+        const matches = edited.filter((term) => term.slug === a.slug);
+        if (!matches.length) throw new Error("No term with that slug in this preview.");
+        // With no locale, EmDash picks the lowest locale code.
+        if (!termLocale)
+          matches.sort((left, right) => str(left.locale).localeCompare(str(right.locale)));
+        return result(project(matches[0]));
+      }
       const parent = options.parentId
         ? terms.find((term) => term.id === options.parentId)
         : undefined;
@@ -733,17 +736,12 @@ export async function lookup(
         : options.parentId
           ? (preview?.groups.get(str(options.parentId)) ?? options.parentId)
           : undefined;
-      const visible = [
-        ...terms,
-        ...created.filter((t) => !options.locale || options.locale === t.locale),
-      ]
-        .map(edit)
-        .filter(
-          (t) =>
-            (!parentId || t.parentId === parentId) &&
-            (!options.search ||
-              str(t.label).toLowerCase().includes(str(options.search).toLowerCase())),
-        );
+      const visible = edited.filter(
+        (t) =>
+          (!parentId || t.parentId === parentId) &&
+          (!options.search ||
+            str(t.label).toLowerCase().includes(str(options.search).toLowerCase())),
+      );
       if (preview) visible.sort((left, right) => preview.position(left) - preview.position(right));
       return result(visible.map(project));
     }
@@ -899,6 +897,30 @@ export async function lookup(
           ...pick(y, "domain enabled"),
           defaultRole: roles[Number(y.defaultRole) / 10],
         })),
+      );
+    }
+    case "Maintenance.usage": {
+      add("asset", a.id);
+      const d = await api.get("media/" + seg(a.id) + "/usage", query);
+      return result(
+        {
+          coverage: obj(d.coverage).status,
+          settings: rows(d.siteSettings).map((x) => x.setting),
+          entries: rows(d.items).map((x) => ({
+            id: x.contentId,
+            collection: x.collection,
+            locale: x.locale,
+            occurrences: rows(x.sources).flatMap((s) =>
+              rows(s.occurrences).map((o) => ({
+                field: o.fieldSlug,
+                path: o.fieldPath,
+                index: o.occurrenceIndex,
+                draft: s.variant === "draft_overlay",
+              })),
+            ),
+          })),
+        },
+        d,
       );
     }
     case "Maintenance.searchStats":

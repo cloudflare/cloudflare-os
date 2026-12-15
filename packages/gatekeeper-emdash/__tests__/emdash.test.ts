@@ -950,6 +950,32 @@ describe("MCP and REST adapters", () => {
     expect(scopes("Entry")).not.toContain("admin");
     expect(requestedScopes([])).toEqual([]);
   });
+  it("keeps site-wide asset usage behind Maintenance's admin scope", async () => {
+    const { session, get, queue, api } = setup();
+    for (const kind of ["MediaLibrary", "Site"] as const) {
+      expect(scopes(kind)).not.toContain("admin");
+      expect(sessionTypes(source, kind)).not.toContain("usage(id:");
+    }
+    expect(scopes("Maintenance")).toEqual(["admin"]);
+    expect(sessionTypes(source, "Maintenance")).toContain("usage(id:");
+    get.mockResolvedValueOnce({
+      coverage: { status: "complete" },
+      siteSettings: [{ setting: "logo" }],
+      items: [{ contentId: story.id, collection: story.type, locale: "en", sources: [] }],
+    });
+    const maintenance = await session({ kind: "Maintenance" });
+    expect(await maintenance.read("usage", { id: "a1" })).toMatchObject({
+      coverage: "complete",
+      settings: ["logo"],
+      entries: [{ id: story.id }],
+    });
+    expect(get).toHaveBeenCalledWith("media/a1/usage", { cursor: undefined, limit: 40 });
+    const restricted = requirements(origin, [["restricted-Maintenance"]]);
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+      expect.arrayContaining(restricted),
+    );
+    expect(await canRead(api, restricted)).toEqual([false]);
+  });
   it("patches allowed signup domains after approval", async () => {
     const { session, actions, queue, send } = setup();
     await (
@@ -1278,6 +1304,63 @@ describe("domain behavior and observer coverage", () => {
     expect(
       await taxonomy.read("listTerms", { options: { locale: "en", parentId: "old-en" } }),
     ).toMatchObject([{ id: "child-en" }]);
+  });
+  it("resolves edited term slugs only in the chat and locale that renamed them", async () => {
+    const { session, get, queue, actions } = setup();
+    const ref: Ref = { kind: "Taxonomy", id: "topics" };
+    const editing = await session(ref, "editing");
+    const reading = await session(ref, "reading");
+    const terms = ["en", "fr"].map((locale) => ({
+      id: "row-" + locale,
+      locale,
+      slug: "old",
+      label: "Original",
+    }));
+    get.mockImplementation(async (path, params) => {
+      const localized = terms.filter((term) => term.locale === params?.locale);
+      if (path.endsWith("/old")) return { term: localized[0] };
+      if (path !== "taxonomies/topics/terms") throw new Error("unknown term");
+      return { terms: localized };
+    });
+    const locale = "fr";
+    await editing.write("updateTerm", { id: "row-fr", patch: { slug: "new" } });
+    expect(await editing.read("getTerm", { slug: "new", locale })).toMatchObject({
+      id: "row-fr",
+      slug: "new",
+    });
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toContain(
+      requirements(origin, [["term", "topics", "row-fr"]])[0],
+    );
+    await expect(editing.read("getTerm", { slug: "old", locale })).rejects.toThrow("No term");
+    expect(await editing.read("getTerm", { slug: "old", locale: "en" })).toEqual(terms[0]);
+    expect(await reading.read("getTerm", { slug: "old", locale })).toEqual(terms[1]);
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    expect(await editing.read("getTerm", { slug: "old", locale })).toEqual(terms[1]);
+  });
+  it("inserts a translation in its existing slot and keeps unlisted siblings in place", async () => {
+    const { session, get } = setup();
+    const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
+    const terms = [
+      { id: "en", locale: "en", slug: "first", translationGroup: "first" },
+      { id: "middle", locale: "fr", slug: "middle" },
+      { id: "last", locale: "fr", slug: "last" },
+    ];
+    get.mockImplementation(async (_, params) => ({
+      terms: terms.filter((term) => !params?.locale || term.locale === params.locale),
+    }));
+    const locale = "fr";
+    const id = await taxonomy.write("createTerm", {
+      input: { translationOf: "en", locale, label: "Premier", slug: "premier" },
+    });
+    const ids = async () =>
+      (await taxonomy.read<Data[]>("listTerms", { options: { locale } })).map((term) => term.id);
+    expect(await ids()).toEqual([id, "middle", "last"]);
+    expect(await taxonomy.read("getTerm", { slug: "premier", locale })).toMatchObject({ id });
+    await taxonomy.write("reorderTerms", { locale, parentId: null, termIds: ["last", id] });
+    expect(await ids()).toEqual(["last", "middle", id]);
+    await taxonomy.write("deleteTerm", { id: "middle" });
+    expect(await ids()).toEqual(["last", id]);
+    await expect(taxonomy.read("getTerm", { slug: "middle", locale })).rejects.toThrow("No term");
   });
   it("moves every variant when adding a translation under a different parent", async () => {
     const { session, get, tool, queue, actions } = setup();

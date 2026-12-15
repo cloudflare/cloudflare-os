@@ -539,10 +539,6 @@ class MediaLibrary extends RpcTarget implements T.EmDashMediaLibrary {
   async move(id: string, folderId: string | null): Promise<void> {
     await this.#s.write("move", { id, folderId });
   }
-
-  async usage(id: string): Promise<T.EmDashMediaUsageCursor> {
-    return new Pages(this.#s.pages("usage", { id }));
-  }
 }
 
 @validateRpc()
@@ -1277,6 +1273,10 @@ class Maintenance extends RpcTarget implements T.EmDashMaintenance {
   }
   [Symbol.dispose]() {
     this.#s.close();
+  }
+
+  async usage(id: string): Promise<T.EmDashMediaUsageCursor> {
+    return new Pages(this.#s.pages("usage", { id }));
   }
 
   async searchStats(): Promise<Record<string, { indexed: number; lastRebuilt?: string }>> {

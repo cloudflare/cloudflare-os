@@ -42,6 +42,8 @@ Open an entry through its collection to start an editorial thread, reattach anch
 
 With schema access, references() follows the remaining pages up to EmDash’s 1,000-link limit per field. Replace only selections marked complete. Replacing bylines requires approval because EmDash can remove credits that have no translation in the entry’s locale.
 
+Use Maintenance to call `usage(assetId)`. EmDash requires admin access because the results include references from across the site, including drafts and site settings.
+
 A direct Taxonomy grant reads the definitions and terms in one family. Open the family through Taxonomies to change it. Pass the locale returned by read() to update(). Labels apply only to that locale. Hierarchy and collection assignments apply to every locale.
 
 Search returns only published entries. Use `collection.listEntries({ status: "draft" })` for drafts.

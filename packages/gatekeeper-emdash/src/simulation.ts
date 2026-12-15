@@ -192,8 +192,30 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
   const groups = new Map([...terms].map(([id, term]) => [id, taxonomyGroup(term)]));
   const created: Data[] = [];
   const anchors = new Map<string, string>();
+  // A translated row occupies its original group's slot, even when that
+  // locale had no row in the saved list. New and moved groups follow it.
   const positions = new Map<string, number>();
+  for (const group of groups.values()) {
+    if (!positions.has(group)) positions.set(group, positions.size - terms.size);
+  }
+  const deleted = new Set<string>();
+  let renamed = false;
   for (const [index, change] of changes.entries()) {
+    if (change.method === "deleteTerm") {
+      deleted.add(str(change.args.id));
+      continue;
+    }
+    if (change.method === "reorderTerms") {
+      // Unlisted locales keep their positions. Permute only the named slots.
+      const ids = change.args.termIds;
+      if (!Array.isArray(ids)) continue;
+      const listed = ids.map((id) => groups.get(str(id)) ?? str(id));
+      if (listed.some((group) => !positions.has(group)) || new Set(listed).size !== listed.length)
+        continue;
+      const slots = listed.map((group) => positions.get(group)!).toSorted((a, b) => a - b);
+      listed.forEach((group, i) => positions.set(group, slots[i]));
+      continue;
+    }
     const creating = change.method === "createTerm";
     const id = creating ? change.key : str(change.args.id);
     const patch = obj(creating ? change.args.input : change.args.patch);
@@ -214,6 +236,7 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
         created.push({ id, ...pick(patch, "label slug locale description") });
       if (!patch.parentId) continue;
     } else {
+      if (patch.slug !== undefined) renamed = true;
       local.set(id, { ...local.get(id), ...pick(patch, "label slug description") });
     }
     const group = groups.get(id);
@@ -231,6 +254,8 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
     groups,
     created,
     anchors,
+    renamed,
+    deleted,
     position(term: Data) {
       return positions.get(groups.get(str(term.id)) ?? taxonomyGroup(term)) ?? 0;
     },
@@ -322,12 +347,11 @@ function simulateList(
     if (
       (["Bylines.list", "Bylines.translations"].includes(op) &&
         (x.ref.kind === "Byline" || (owned && x.method === "delete"))) ||
-      (owned &&
-        ["Redirects.list", "Taxonomy.listTerms", "Users.list", "Moderation.list"].includes(op))
+      (owned && ["Redirects.list", "Users.list", "Moderation.list"].includes(op))
     ) {
       const i = items.findIndex((y) => y.id === (x.ref.kind === "Byline" ? x.ref.id : a.id));
       if (i < 0) continue;
-      if (x.method === "delete" || x.method === "deleteTerm") items.splice(i, 1);
+      if (x.method === "delete") items.splice(i, 1);
       else if (x.method === "update") Object.assign(items[i], obj(a.patch));
       else if (x.method === "setEnabled") items[i].disabled = !a.enabled;
       else if (x.method === "setStatus") items[i].status = a.status;

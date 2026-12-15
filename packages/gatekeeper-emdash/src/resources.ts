@@ -10,7 +10,7 @@ const definitions = {
     "Edit entries at this slug, including in any collection that replaces the current one.",
   ],
   Entry: ["content/:collection/:id", "Entry", "Edit one article or page in one language."],
-  MediaLibrary: ["media", "Media library", "Organize assets, folders and usage."],
+  MediaLibrary: ["media", "Media library", "Organize assets and folders."],
   MediaFolder: [
     "media/folders/:id",
     "Media folder",
@@ -48,7 +48,11 @@ const definitions = {
   ],
   Redirects: ["redirects", "Redirects", "Manage routing rules and missing-page logs."],
   Users: ["users", "Users", "Manage site membership and signup domains."],
-  Maintenance: ["maintenance", "Maintenance", "Operate search and media indexes."],
+  Maintenance: [
+    "maintenance",
+    "Maintenance",
+    "Inspect site-wide asset usage and operate search and media indexes.",
+  ],
   Transfers: ["transfer", "Site transfers", "Import and export site packages."],
   Export: ["transfer/exports/:id", "Export", "Inspect, advance and download one export."],
   Import: ["transfer/imports/:id", "Import", "Inspect and run one staged import."],
