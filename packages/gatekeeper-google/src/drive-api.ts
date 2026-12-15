@@ -2113,7 +2113,8 @@ export class DriveApi {
     let page = parseListPage(
       await this.#getUnknown(`/files/${encodeURIComponent(fileId)}/permissions`, params),
       "permissions", value => value);
-    let hasMetadataView = page.permissions.some(value => isRecord(value) && value.view === "metadata");
+    let hasMetadataView = page.permissions.some(value =>
+      isRecord(value) && value.view === "metadata" && value.deleted !== true);
     return {
       permissions: page.permissions.map(parsePermission).filter(permission => permission !== undefined),
       ...(hasMetadataView ? { hasMetadataView: true } : {}),
