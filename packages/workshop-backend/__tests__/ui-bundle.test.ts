@@ -26,6 +26,15 @@ describe("buildUiBundle", () => {
     let renamed = "let app = { main() {} };\nexport { app as default };";
     expect(bundle({"client.js": renamed}))
         .toEqual({modules: [{path: "client.js", code: renamed}]});
+    expect(bundle({
+      "client.js": `export { default } from "./app.js";`,
+      "app.js": MAIN,
+    })).toEqual({
+      modules: [
+        {path: "client.js", code: `export { default } from "gadget:app.js";`},
+        {path: "app.js", code: MAIN},
+      ],
+    });
   });
 
   it("throws when client.js imports a module but has no default export, naming the import", () => {

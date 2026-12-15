@@ -1,7 +1,8 @@
-// The wasm builds compile at runtime, which Workers forbid, so this is an asm.js (`/js`) build,
-// whose `parse` needs no `init()`. `minimal` lexes JavaScript only, where the full build also
-// accepts TypeScript, and reports the flat records read below.
-import { parse, type ExportSpecifier, type ImportSpecifier } from "es-module-lexer/minimal/js";
+// The wasm builds compile at runtime, which Workers forbid, so this is the full asm.js (`/js`)
+// build, whose `parse` needs no `init()`. Unlike `minimal/js` (which reserves 10x the source
+// length up front since 3.0.5), the full build starts at 2x and grows its analysis arena on demand,
+// keeping large gadget UI modules within the 128 MB Workers isolate limit.
+import { parse, type Export, type Import } from "es-module-lexer/js";
 import type { UiBundle } from "@gadgets/workshop-shared/api";
 import { uiModuleKey } from "@gadgets/workshop-shared/ui-page";
 
@@ -35,14 +36,17 @@ export function buildUiBundle(files: ReadonlyMap<string, string>): UiBundle | nu
     let lineAt = linesIn(code);
     let messageAt = (offset: number, problem: string) => `${path}:${lineAt(offset)}: ${problem}`;
 
-    let imports: readonly ImportSpecifier[] = [];
-    let exports: readonly ExportSpecifier[] = [];
+    let imports: readonly Import[] = [];
+    let exports: readonly Export[] = [];
     try {
       [imports, exports] = parse(code);
     } catch {
       // Shipped as written, so the browser reports the real SyntaxError at the right place.
     }
-    if (path === "client.js") exportsDefault = exports.some(({n}) => n === "default");
+    if (path === "client.js") {
+      exportsDefault = exports.some(
+          exp => exp.type !== "reexport-all" && !exp.typeOnly && exp.name === "default");
+    }
 
     let rewritten = "";
     let copied = 0;
@@ -50,18 +54,17 @@ export function buildUiBundle(files: ReadonlyMap<string, string>): UiBundle | nu
       rewritten += code.slice(copied, s) + text;
       copied = e;
     };
-    // `s`/`e` cover a static import's specifier, without its quotes.
-    for (let {n: spec, s, e, d} of imports) {
-      let fail = (problem: string) => new Error(messageAt(s, problem));
-      if (d === -2) continue;  // import.meta
+    // `start`/`end` cover a static import's specifier, without its quotes.
+    for (let imp of imports) {
+      let fail = (problem: string) => new Error(messageAt(imp.start, problem));
+      if (imp.type === "import-meta") continue;
       // Refused even with a literal specifier, which could be followed, so that whether and how
       // import() is supported stays open.
-      if (d >= 0) {
+      if (imp.type === "dynamic") {
         throw fail(`import() isn't supported in UI code. Import the module statically instead, ` +
             `like \`import { list } from "./ui/list.js";\`.`);
       }
-      // Only an import() can lack a specifier: one the lexer can't unescape fails the parse.
-      if (spec === undefined) continue;
+      let {specifier: spec, start: s, end: e} = imp;
       let quoted = JSON.stringify(spec);
       if (spec.startsWith(uiModuleKey(""))) {
         throw fail(`${quoted} can't be imported: import the gadget's own files by relative path, ` +
