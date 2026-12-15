@@ -35,8 +35,22 @@ export { allowedKinds } from "./policy";
 
 type Queue = RpcStub<ApprovalQueue>;
 type Observation = ObservationDescription & { subresources: string[] };
-function authorize(queue: Queue, description: Observation) {
-  return queue.authorizeObservation(description);
+async function authorize(queue: Queue, description: Observation) {
+  // Workshop limits each observation to 10,000 IDs and 500,000 UTF-16
+  // code units. Authorize every part before disclosing any of this read.
+  const ids = description.subresources;
+  let start = 0;
+  let size = 0;
+  for (let i = 0; i < ids.length; i++) {
+    if (ids[i].length > 2048) throw new Error("An EmDash resource ID exceeds the Workshop limit.");
+    if (i - start === 10_000 || size + ids[i].length > 500_000) {
+      await queue.authorizeObservation({ ...description, subresources: ids.slice(start, i) });
+      start = i;
+      size = 0;
+    }
+    size += ids[i].length;
+  }
+  await queue.authorizeObservation({ ...description, subresources: ids.slice(start) });
 }
 const maxBytes = 16 * 1024 * 1024;
 
@@ -285,7 +299,22 @@ export class Actions {
       await ensureParent(this.api, r);
     if ((await this.api.epoch()) !== epoch)
       throw new Error("Your EmDash account changed during this read.");
-    return overlay(base, r, method, args, relevant, !cursor);
+    const result = overlay(base, r, method, args, relevant, !cursor);
+    if (r.kind === "Entry" && method === "references" && args.field !== undefined) {
+      const field = str(args.field);
+      const selections = obj(result.value);
+      result.value = Object.hasOwn(selections, field) ? { [field]: selections[field] } : {};
+    }
+    return result;
+  }
+  #writeEpoch(method: string) {
+    return this.api.epoch(
+      method === "postComment"
+        ? "visitor"
+        : this.grant.ref.kind === "Entry"
+          ? "content"
+          : undefined,
+    );
   }
   async stage(view: View, ref: Ref, method: string, args: Data) {
     if (typeof args.revision === "string" && args.revision.startsWith("preview:"))
@@ -294,7 +323,7 @@ export class Actions {
     // their assignments and are omitted from the list of live siblings.
     if (ref.single && method === "setTerms")
       throw new ActionApplyError("Change term assignments through the collection.");
-    const epoch = await this.api.epoch(this.grant.ref.kind === "Entry");
+    const epoch = await this.#writeEpoch(method);
     const r = this.#ref(ref, epoch);
     const key = "pending:" + crypto.randomUUID();
     const a = { ...args };
@@ -329,6 +358,7 @@ export class Actions {
       Object.assign(input, inventory);
     }
     let requiresReview = false;
+    const preview: Pick<Change, "stagesDraft"> = {};
     if (method === "updateTerm" && (temporary(r.id) || temporary(input.id))) {
       // Until the term exists, a clear cannot be compared with the saved description.
       requiresReview = clearsTermDescription(obj(input.patch));
@@ -339,7 +369,7 @@ export class Actions {
       !temporary(r.folder) &&
       !temporary(String(input.revision).replace(/^revision:/, ""))
     ) {
-      requiresReview = await checkEdit(this.api, r, method, input);
+      requiresReview = await checkEdit(this.api, r, method, input, preview);
     } else if (method === "update" && r.kind === "Entry") {
       // Until the prerequisite resolves we cannot compare retained block keys.
       const changes = obj(input.changes);
@@ -348,6 +378,7 @@ export class Actions {
     }
     const auto = verdict(r, method, input, requiresReview);
     const change: Change = {
+      ...preview,
       ref: r,
       method,
       args: input,
@@ -393,7 +424,7 @@ export class Actions {
     try {
       if (file && file.size !== change.file?.size)
         throw new ActionApplyError("The declared size differs from the supplied file.");
-      if ((await this.api.epoch()) !== epoch)
+      if ((await this.#writeEpoch(method)) !== epoch)
         throw new ActionApplyError("EmDash reconnected. Review this change again.");
       await view.handle.submit(definitionName(r.kind, method, auto), change, {
         fence: { generation: epoch },
@@ -414,7 +445,7 @@ export class Actions {
     let dispatched = false;
     let releaseFile = false;
     try {
-      if (x.epoch !== (await this.api.epoch(this.grant.ref.kind === "Entry")))
+      if (x.epoch !== (await this.#writeEpoch(x.method)))
         throw new Error("EmDash reconnected. Review this change again.");
       const resume = x.method === "resumeAfterReview";
       const ref = this.#ref(x.ref, x.epoch, !resume);

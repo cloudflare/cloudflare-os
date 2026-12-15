@@ -488,12 +488,15 @@ export function overlay(
       if (method === "compare") {
         const v = obj(result.value);
         if (x.method === "update") {
+          v.revision = revisionFor(x);
+          // Credits and SEO update live columns. They leave both snapshots
+          // and the provider's comparison of them untouched.
+          if (!x.stagesDraft) continue;
           v.draft = {
             ...obj(v.draft ?? v.published ?? {}),
             ...obj(obj(x.args.changes).fields ?? {}),
           };
           v.hasChanges = true;
-          v.revision = revisionFor(x);
         }
         if (x.method === "publish") {
           v.published = v.draft ?? v.published;

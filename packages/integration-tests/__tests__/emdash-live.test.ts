@@ -250,11 +250,8 @@ it.skipIf(!instance)("holds a gadget's EmDash edit for review and saves only app
   expect(published.item.data.title).toBe("Approved");
   expect((await desk.read(id)).status).toBe("published");
 
-  await desk.comment(id);
-  const comment = await pending();
-  expect(comment.description).toMatchObject({ autoApprovable: false });
-  await ws.rejectAction(comment.id);
-  desk = await openDesk();
+  // The visitor endpoint is anonymous and the PAT exposes no scope proof.
+  await expect(desk.comment(id)).rejects.toThrow("OAuth content:write");
   expect(events).not.toContain("visitor_comment");
 
   // An editor changes the second draft outside Workshop while its approval is pending.

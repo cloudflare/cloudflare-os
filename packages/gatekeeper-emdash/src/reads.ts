@@ -456,7 +456,10 @@ export async function lookup(
       return result(
         method === "read"
           ? details(item, revision)
-          : await references(api, r, item, revision, { needs }),
+          : await references(api, r, item, revision, {
+              needs,
+              fields: a.field === undefined ? undefined : [str(a.field)],
+            }),
       );
     }
     case "Entry.compare": {

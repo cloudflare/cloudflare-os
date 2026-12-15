@@ -574,6 +574,14 @@ export class Test extends DurableObject {
           }
           if (!refused || queue.actions.length) throw Error("single entry queued an edit");
         }
+        await owner.postComment({
+          authorName: "Reader",
+          authorEmail: "reader@example.org",
+          body: "Hello",
+        });
+        if (queue.actions.length !== 1 || queue.actions[0].autoApprovable !== false)
+          throw Error("visitor comment missing approval");
+        await binding.rejectAction(queue.actions[0].id);
         continue;
       }
       await approve(binding, queue.actions[0].id);

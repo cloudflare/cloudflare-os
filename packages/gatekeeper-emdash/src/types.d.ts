@@ -174,8 +174,8 @@ export interface EmDashEntry {
   /** Restores a draft from one of the recent revisions returned by revisions(). */
   restoreRevision(revisionId: string): Promise<void>;
 
-  /** Reads up to 1,000 linked IDs per field. Following a cursor requires schema access. Replace only complete selections through the collection, as translations share them. */
-  references(): Promise<Record<string, { ids: string[]; complete: boolean }>>;
+  /** Reads up to 1,000 linked IDs per field. Pass a field slug to read just that selection. Following a cursor requires schema access. Replace only complete selections through the collection, as translations share them. */
+  references(field?: string): Promise<Record<string, { ids: string[]; complete: boolean }>>;
 
   /** Reports who holds the edit lock, including a co-editing room. */
   lockStatus(): Promise<EmDashLock>;
@@ -186,7 +186,7 @@ export interface EmDashEntry {
   /** Lists publicly visible visitor comments and replies to this entry. */
   comments(): Promise<EmDashCursor<EmDashPublicComment>>;
 
-  /** Submits a visitor comment under the supplied name and email. It can be public immediately. Use the site's comment form if a human challenge is required. */
+  /** Submits a visitor comment under the supplied name and email. Requires explicit OAuth content:write or admin scope. It can be public immediately. Use the site's comment form if a human challenge is required. */
   postComment(input: {
     body: string;
     authorName: string;

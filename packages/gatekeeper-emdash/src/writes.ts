@@ -33,6 +33,7 @@ export interface Change {
   key: string;
   epoch: string;
   auto: boolean;
+  stagesDraft?: boolean;
   file?: ActionFileReference;
   lease?: string;
   review?: Data;
@@ -927,7 +928,13 @@ export function clearsTermDescription(patch: Data) {
 }
 
 /** Recheck the saved item, including changes to publication state after submission. */
-export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
+export async function checkEdit(
+  api: Source,
+  r: Ref,
+  method: string,
+  a: Data,
+  preview?: Pick<Change, "stagesDraft">,
+) {
   requireWriteAccess(r, method, a);
   if (
     r.kind === "Byline" &&
@@ -1052,6 +1059,7 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
     // live columns in one save, never both.
     const checksLists = changes.bylines || changes.references;
     const draft = changes.fields || changes.references || changes.slug !== undefined;
+    if (preview && method === "update") preview.stagesDraft = revisions && !!draft;
     const columns = changes.bylines || changes.seo;
     if (revisions && checksLists && draft && columns)
       throw new ActionApplyError(

@@ -97,9 +97,10 @@ export async function digest(parts: unknown[]) {
     n.toString(16).padStart(2, "0"),
   ).join("");
 }
+export type WritePermission = "content" | "visitor";
 export interface Source {
   origin: string;
-  epoch(requireContentWrite?: boolean): Promise<string>;
+  epoch(permission?: WritePermission): Promise<string>;
   forAction(epoch: string, onDispatch: () => void): Source;
   get(path: string, params?: Data): Promise<Data>;
   send(
@@ -140,26 +141,26 @@ export class EmDashApi implements Source {
   constructor(
     readonly origin: string,
     private readonly account: ConnectionAccount & {
-      epoch(identity?: string, requireContentWrite?: boolean): Promise<string>;
+      epoch(identity?: string, permission?: WritePermission): Promise<string>;
     },
     private readonly identity?: string,
     private readonly onDispatch?: () => void,
   ) {}
-  epoch(requireContentWrite = false) {
-    return this.account.epoch(this.identity, requireContentWrite);
+  epoch(permission?: WritePermission) {
+    return this.account.epoch(this.identity, permission);
   }
   /** Keep credentials stable from the approval check through the last upload or tool call. */
   forAction(epoch: string, onDispatch: () => void) {
     const live = this.account;
-    const check = async () => {
-      const current = await this.epoch();
+    const check = async (permission?: WritePermission) => {
+      const current = await this.epoch(permission);
       if (current !== epoch) throw new Error("EmDash account changed. Review this action again.");
       return current;
     };
     return new EmDashApi(
       this.origin,
       {
-        epoch: check,
+        epoch: (_, permission) => check(permission),
         async getConnection(url) {
           const c = await live.getConnection(url);
           await check();
@@ -213,6 +214,9 @@ export class EmDashApi implements Source {
     // server-side submission is accepted or the visitor must use the site.
     const visitor = path.startsWith("comments/");
     if (!visitor) headers.set("Authorization", "Bearer " + auth.authorization);
+    // getConnection can refresh a grant with narrower scopes. The visitor
+    // endpoint receives no token, so it cannot enforce the refreshed scope.
+    else if (method === "POST") await this.epoch("visitor");
 
     let body: BodyInit | undefined;
     if (data instanceof FormData || data instanceof Uint8Array) body = data;

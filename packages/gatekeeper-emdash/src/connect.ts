@@ -17,7 +17,7 @@ import {
 import { readTextCapped } from "@gadgets/gatekeeper-kit/response-body";
 import { site, requestedScopes } from "./resources";
 import { canRead } from "./access";
-import { EmDashApi, endpoint, parseJson, obj } from "./wire";
+import { EmDashApi, endpoint, parseJson, obj, type WritePermission } from "./wire";
 
 export const baseUrl = (env: Env) =>
   stripTrailingSlashes(env.BASE_URL ?? "http://localhost:8787/gatekeeper/emdash");
@@ -101,9 +101,13 @@ export class EmDashAccount extends McpAccountBase<Env> {
     const api = new EmDashApi(new URL(siteEndpoint).origin, this);
     return { generation: serverId, allowed: await canRead(api, ids, serverId) };
   }
-  async epoch(expectedIdentity?: string, requireContentWrite = false) {
-    if (requireContentWrite) {
+  async epoch(expectedIdentity?: string, permission?: WritePermission) {
+    if (permission) {
       const granted = this.grantedOAuthScope()?.split(" ");
+      if (permission === "visitor" && !granted)
+        throw new Error(
+          "Visitor comments require confirmed OAuth content:write access. Use the site's comment form.",
+        );
       if (granted && !granted.includes("content:write") && !granted.includes("admin"))
         throw new Error(
           "This EmDash connection only allows reading entries. Reconnect with content:write to submit changes.",

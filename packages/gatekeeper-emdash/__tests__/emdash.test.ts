@@ -364,6 +364,29 @@ describe("queued changes", () => {
     expect(await posts.read("listEntries")).toMatchObject([{ id, title: undefined }]);
     expect(await other.read("listEntries")).toEqual([]);
   });
+  it("rechecks the visitor grant after the last credential refresh and before dispatch", async () => {
+    let write = true;
+    const account = {
+      epoch: async (_identity?: string, permission?: string) => {
+        if (permission === "visitor" && !write) throw new Error("content:write required");
+        return "first";
+      },
+      async getConnection() {
+        write = false;
+        return { authorization: "narrowed", generation: 1, sessionId: "current" };
+      },
+      assertConnectionCurrent: vi.fn(),
+      setMcpSessionId: vi.fn(),
+      noteCredentialsExpired: vi.fn(),
+    };
+    const dispatched = vi.fn();
+    const api = new EmDashApi(origin, account).forAction("first", dispatched);
+    await api.epoch("visitor");
+    await expect(api.send("POST", "comments/posts/en1", { body: "pending" })).rejects.toThrow(
+      "content:write",
+    );
+    expect(dispatched).not.toHaveBeenCalled();
+  });
   it("requires review for visitor comments, even when the name and body look ordinary", async () => {
     const { session, queue, send } = setup();
     const editor = await session(article);
@@ -1854,6 +1877,40 @@ describe("domain behavior and observer coverage", () => {
     }
     expect(get).not.toHaveBeenCalled();
   });
+  it("bounds observation batches and only fetches the requested reference field", async () => {
+    const { session, queue, get } = setup();
+    const references = Object.fromEntries(
+      Array.from({ length: 11 }, (_, i) => [
+        "f" + i,
+        {
+          children: Array.from({ length: 1000 }, (_target, j) => ({
+            collection: "pages",
+            id: i + "-" + j + "x".repeat(30),
+          })),
+        },
+      ]),
+    );
+    get.mockResolvedValue({ item: { ...story, references }, _rev: "1" });
+    const entry = await session(collectionEntry);
+    const one = await entry.read<Data>("references", { field: "f2" });
+    expect(Object.keys(one)).toEqual(["f2"]);
+    expect(obj(one.f2).ids).toHaveLength(1000);
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toHaveLength(1001);
+    queue.authorizeObservation.mockClear();
+    const all = await entry.read<Data>("references");
+    expect(Object.keys(all)).toHaveLength(11);
+    const observations = queue.authorizeObservation.mock.calls.map(([obs]) => obs.subresources!);
+    expect(observations.length).toBeGreaterThan(1);
+    expect(observations.flat()).toHaveLength(11001);
+    for (const batch of observations) {
+      expect(batch.length).toBeLessThanOrEqual(10_000);
+      expect(batch.join("").length).toBeLessThanOrEqual(500_000);
+    }
+    queue.authorizeObservation
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("last batch denied"));
+    await expect(entry.read("references")).rejects.toThrow("last batch denied");
+  });
   it("returns stored bylines and ordered reference IDs without the expanded target data", async () => {
     const { session, get } = setup();
     const saved = {
@@ -2428,6 +2485,36 @@ describe("domain behavior and observer coverage", () => {
       { id: "other" },
     ]);
   });
+  it.each([false, true])(
+    "keeps comparison snapshots for live metadata with existing draft = %s",
+    async (hasChanges) => {
+      const { session, get } = setup();
+      const entry = await session(collectionEntry);
+      const live = { title: "Published" };
+      const draft = hasChanges ? { title: "Draft" } : null;
+      get.mockImplementation(async (path) =>
+        path.endsWith("/compare")
+          ? { live, draft, hasChanges }
+          : path.startsWith("schema/")
+            ? { item: model }
+            : { item: { ...story, status: "published" }, _rev: "1" },
+      );
+      for (const patch of [
+        { seo: { title: "Search title" } },
+        { bylines: { expected: [], replacement: [{ bylineId: "writer" }] } },
+      ]) {
+        await entry.write("update", {
+          revision: "1",
+          changes: { ...patch, allowLiveChanges: true },
+        });
+        expect(await entry.read("compare")).toMatchObject({ published: live, draft, hasChanges });
+      }
+      expect(await entry.read("read")).toMatchObject({
+        seo: { title: "Search title" },
+        bylines: [{ bylineId: "writer" }],
+      });
+    },
+  );
   it("does not present discarded draft fields or references as a live preview", async () => {
     const { session, get, queue, actions } = setup();
     const live = { title: "Live title" },

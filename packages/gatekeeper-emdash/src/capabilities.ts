@@ -216,8 +216,8 @@ class Entry extends RpcTarget implements T.EmDashCollectionEntry {
     await this.#s.write("restoreRevision", { revisionId });
   }
 
-  async references(): Promise<Record<string, { ids: string[]; complete: boolean }>> {
-    return this.#s.read("references");
+  async references(field?: string): Promise<Record<string, { ids: string[]; complete: boolean }>> {
+    return this.#s.read("references", { field });
   }
 
   async terms(taxonomy: string): Promise<{
