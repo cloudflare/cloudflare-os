@@ -525,8 +525,13 @@ type Restorable = Record<symbol, ((params: unknown) => unknown) | undefined>;
 async function bridgedRestore(this: object, params: unknown): Promise<unknown> {
   const ensure = Object.getOwnPropertySymbols(Object.getPrototypeOf(this))
     .find(key => key.description === "kEnsureInstance");
-  const instance = ensure && (await (this as Record<symbol, () => Promise<{ instance: Restorable }>>)[ensure]!()).instance;
-  const target = instance?.[restore];
+  if (!ensure) {
+    throw new TypeError("This Durable Object has no [restore]() method that GatekeeperTestHost can " +
+      "reach: it is not behind @cloudflare/vitest-plugin's wrapper, or that wrapper no longer has " +
+      "the kEnsureInstance hook the bridge expects.");
+  }
+  const { instance } = await (this as Record<symbol, () => Promise<{ instance: Restorable }>>)[ensure]!();
+  const target = instance[restore];
   if (!target || target === bridgedRestore) {
     throw new TypeError("This Durable Object does not implement a [restore]() method.");
   }
