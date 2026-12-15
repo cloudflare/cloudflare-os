@@ -11,6 +11,7 @@
 import type { RpcStub } from "capnweb";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import type { AuthenticatedApi, Overseer } from "@gadgets/workshop-shared/api";
+import type { DriveSharing } from "../../gatekeeper-google/src/drive-types.js";
 import { startHarness, type Harness } from "../src/harness.js";
 import {
   SCRIPTED_MODEL_ID, scriptedModelRouter, type ChatCompletionStep, type RoutedScriptedModel,
@@ -247,7 +248,7 @@ it.concurrent("preflights a live gadget against a file read through account-wide
     gatekeeperId, recipients: [{ recipient, result: { status: "unknown" } }],
   });
   // No file is bound. Only the recorded read supplies the file ID to the gatekeeper.
-  using session = await drive.openSession();
+  using session = await drive.openSession() as RpcStub<DriveSharing>;
   await session.listAccess(fileId);
   expect((await check()).connections).toContainEqual({
     gatekeeperId, recipients: [{ recipient, result: { status: "denied", resources: [{ url: fileUrl(fileId) }] } }],

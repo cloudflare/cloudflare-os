@@ -12,6 +12,7 @@ import type {
 } from "../../src/types";
 
 type TestHooks = {
+  gmailDescribeAccess: import("./worker").TestHooks["gmailDescribeAccess"];
   startSession(facetName: string, id: string, props: GmailGatekeeperImplProps, queueId: string): Promise<void>;
   openGmailSession(facetName: string, id: string, props: GmailGatekeeperImplProps, queueId: string):
     Promise<GmailGroupSession & Disposable>;
