@@ -18,7 +18,13 @@ import {
 } from "./access";
 import type { Grant, Ref } from "./resources";
 import type { Change } from "./writes";
-import { previewTermUpdates, sameResource, temporary } from "./simulation";
+import {
+  matchesMedia,
+  mediaMoves,
+  previewTermUpdates,
+  sameResource,
+  temporary,
+} from "./simulation";
 import {
   filePath,
   obj,
@@ -67,6 +73,30 @@ function media(x: Data, api: Source) {
     url: publicMediaUrl(api, x),
   };
 }
+/** A filtered folder page omits assets moving in from another container.
+ * Fetch only the incoming rows. Existing members stay on their provider page. */
+export async function includeIncomingMedia(
+  api: Source,
+  base: Result,
+  ref: Ref,
+  args: Data,
+  pending: Change[],
+) {
+  const options = obj(args.options ?? {});
+  const target = ref.kind === "MediaFolder" ? ref.id : options.unfiledOnly ? null : undefined;
+  if (target === undefined) return;
+  const items = rows(base.value);
+  for (const [id, folder] of mediaMoves(pending)) {
+    if (folder !== target || temporary(id) || items.some((item) => item.id === id)) continue;
+    const saved = await asset(api, { kind: "Asset", id });
+    if ((saved.folderId ?? null) === target || !matchesMedia(saved, options)) continue;
+    if (saved.status && saved.status !== "ready") continue;
+    items.unshift(media(saved, api));
+    base.needs.push(["asset", id]);
+  }
+  base.value = items;
+}
+
 export const termKeys = "id slug label locale parentId description";
 export const menuKeys = "id name label locale";
 export const taxonomyKeys = "id name label labelSingular locale hierarchical collections";

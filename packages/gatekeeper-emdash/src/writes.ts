@@ -8,6 +8,8 @@ import {
   entry,
   entryPath,
   modelPath,
+  sizedPage,
+  trashAccess,
 } from "./access";
 import { record, memberTerm, references, roles, transfer, usage } from "./reads";
 import type { Grant, Ref } from "./resources";
@@ -411,14 +413,8 @@ export async function sendChange(
     checkMembers(rows(d.widgets), Array.isArray(a.ids) ? a.ids : [a.id]);
   }
   if (r.kind === "TrashedEntry") {
-    let cursor: unknown,
-      found = false;
-    do {
-      const d = await api.get(collectionPath(r.collection) + "/trash", { cursor, limit: 100 });
-      found = rows(d.items).some((x) => x.id === r.id);
-      cursor = d.nextCursor;
-    } while (cursor && !found);
-    if (!found) throw new Error("The selected entry is no longer in trash.");
+    const inTrash = trashAccess(api, str(r.collection));
+    if (!(await inTrash(str(r.id)))) throw new Error("The selected entry is no longer in trash.");
   }
   switch (op) {
     case "Collection.createDraft":
@@ -879,7 +875,7 @@ async function checkWithoutSchema(api: Source, r: Ref, item: Data, changes: Data
     throw new ActionApplyError(message);
   let cursor: string | undefined;
   for (let page = 0; page < 30; page++) {
-    const trash = await api.get(collectionPath(r.collection) + "/trash", { limit: 20, cursor });
+    const trash = await sizedPage(api, collectionPath(r.collection) + "/trash", { cursor }, 20);
     if (
       rows(trash.items).some(
         (t) => t.translationGroup === undefined || t.translationGroup === group,

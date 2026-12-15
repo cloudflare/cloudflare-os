@@ -110,7 +110,7 @@ async function menuAccess(api: Source, collection: string, target: string) {
     if (!(error instanceof ProviderError && [403, 404].includes(error.status))) throw error;
   }
   return pagedAccess(
-    (cursor) => api.get(path, { status: "published", limit: 20, cursor }),
+    (cursor) => sizedPage(api, path, { status: "published", cursor }, 20),
     (row) => {
       if (row.status !== "published") return [];
       return row.translationGroup ? [str(row.id), str(row.translationGroup)] : [str(row.id)];
@@ -167,6 +167,14 @@ function pagedAccess(
   };
 }
 
+export function trashAccess(api: Source, collection: string) {
+  const path = collectionPath(collection) + "/trash";
+  return pagedAccess(
+    (cursor) => sizedPage(api, path, { cursor }, 100),
+    (row) => [str(row.id)],
+  );
+}
+
 /** Flatten EmDash's localized term tree, including all descendants. */
 export function flattenTerms(items: Data[]): Data[] {
   return items.flatMap((item) => [item, ...flattenTerms(rows(item.children ?? []))]);
@@ -212,11 +220,7 @@ async function probe(
     case "trashed": {
       let visible = trash.get(a);
       if (!visible) {
-        const path = collectionPath(a) + "/trash";
-        visible = pagedAccess(
-          (cursor) => sizedPage(api, path, { cursor }, 100),
-          (row) => [str(row.id)],
-        );
+        visible = trashAccess(api, a);
         trash.set(a, visible);
       }
       return visible(b);

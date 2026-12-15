@@ -147,6 +147,36 @@ function provisionalAsset(change: Change, folder?: string) {
   };
 }
 
+/** Only the final destination matters when several moves are awaiting review. */
+export function mediaMoves(changes: Change[]) {
+  const moves = new Map<string, string | null>();
+  for (const x of changes) {
+    if (x.ref.kind === "MediaLibrary" && x.method === "move")
+      moves.set(str(x.args.id), x.args.folderId === null ? null : str(x.args.folderId));
+    if (x.ref.kind === "Asset" && x.method === "delete") moves.delete(str(x.ref.id));
+  }
+  return moves;
+}
+
+export function matchesMedia(item: Data, options: Data) {
+  const mime = String(options.mimeType ?? "")
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
+  const type = String(item.mimeType ?? item.contentType ?? "").toLowerCase();
+  if (mime && !(mime.endsWith("/") ? type.startsWith(mime) : type === mime)) return false;
+  let term = String(options.query ?? "")
+    .trim()
+    .toLowerCase();
+  if (term.includes("/")) term = term.split(/[?#]/)[0].split("/").at(-1)!.trim();
+  return (
+    !term ||
+    [item.filename, item.id, item.storageKey].some(
+      (value) => typeof value === "string" && value.toLowerCase().includes(term),
+    )
+  );
+}
+
 function simulateMedia(
   items: Data[],
   r: Ref,
@@ -177,21 +207,21 @@ function simulateMedia(
     }
     if (first && x.method === "upload") {
       const data = provisionalAsset(x, x.ref.kind === "MediaFolder" ? x.ref.id : undefined);
-      if ((folder && data.folderId !== folder) || (options.unfiledOnly && data.folderId)) continue;
-      if (options.mimeType && obj(data).contentType !== options.mimeType) continue;
-      if (String(obj(data).filename).toLowerCase().includes(query)) items.unshift(data);
+      if (matchesMedia(data, options)) items.unshift(data);
     }
     const i = items.findIndex((item) => item.id === (x.method === "move" ? x.args.id : x.ref.id));
     if (i < 0) continue;
     if (x.ref.kind === "Asset" && x.method === "delete") items.splice(i, 1);
     if (x.ref.kind === "Asset" && x.method === "update")
       Object.assign(items[i], obj(x.args.changes));
-    if (x.ref.kind === "MediaLibrary" && x.method === "move") {
-      if ((folder && folder !== x.args.folderId) || (options.unfiledOnly && x.args.folderId))
-        items.splice(i, 1);
-      else items[i].folderId = x.args.folderId;
-    }
+    if (x.ref.kind === "MediaLibrary" && x.method === "move") items[i].folderId = x.args.folderId;
   }
+  // Filter once after the last move so an asset can leave and return, and a
+  // pending upload can be moved before the provider has assigned it an ID.
+  if (!folders && (folder || options.unfiledOnly))
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (folder ? items[i].folderId !== folder : items[i].folderId != null) items.splice(i, 1);
+    }
 }
 
 /** Parent links use translation groups. Resolve both sides before filtering
@@ -455,19 +485,18 @@ export function overlay(
     result.value = visible;
   }
   if (Array.isArray(result.value)) simulateList(result.value, r, method, args, changes, first);
+  if ((r.kind === "MediaLibrary" || r.kind === "MediaFolder") && method === "list") {
+    const visible = new Set(rows(result.value).map((item) => item.id));
+    result.needs = result.needs.filter(([kind, id]) => kind !== "asset" || visible.has(id));
+    if (r.kind === "MediaLibrary") {
+      for (const [id, folder] of mediaMoves(changes))
+        if (folder && visible.has(id))
+          result.needs.push(temporary(folder) ? ["folders"] : ["folder", folder]);
+    }
+  }
   for (const x of changes) {
     if (x.method === "deleteCollection" && r.kind === "CollectionModel" && x.args.slug === r.id)
       throw new Error("This collection was deleted.");
-    if (
-      r.kind === "Asset" &&
-      x.method === "move" &&
-      r.id === x.args.id &&
-      x.ref.kind === "MediaLibrary"
-    ) {
-      if (r.folder && r.folder !== x.args.folderId)
-        throw new Error("The asset is moving out of this folder.");
-      if (method === "read") obj(result.value).folderId = x.args.folderId;
-    }
     if (
       r.kind === "Byline" &&
       x.ref.kind === "Bylines" &&
@@ -512,6 +541,12 @@ export function overlay(
           v.published = v.draft ?? v.published;
           v.draft = null;
           v.hasChanges = false;
+          v.revision = revisionFor(x);
+        }
+        if (x.method === "unpublish") {
+          v.draft ??= v.published;
+          v.published = null;
+          v.hasChanges = !!v.draft;
           v.revision = revisionFor(x);
         }
         if (x.method === "discardDraft") {

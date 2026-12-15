@@ -19,7 +19,7 @@ import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
 import type { Grant, Kind, Ref } from "./resources";
 import { ensureParent, entry, privateNeed, requirements } from "./access";
-import { lookup, maxManifestBytes, record, type Result } from "./reads";
+import { includeIncomingMedia, lookup, maxManifestBytes, record, type Result } from "./reads";
 import {
   actionPolicies,
   definitionName,
@@ -37,7 +37,7 @@ import {
   type ChangePreview,
 } from "./writes";
 import { digest, obj, pick, ProviderError, segment, str, type Data, type Source } from "./wire";
-import { createsEntry, temporary, localRead, overlay, revisionFor } from "./simulation";
+import { createsEntry, temporary, localRead, mediaMoves, overlay, revisionFor } from "./simulation";
 export { allowedKinds } from "./policy";
 
 type Queue = RpcStub<ApprovalQueue>;
@@ -228,6 +228,15 @@ export class Actions {
       if (review?.epoch === epoch)
         return privateResult({ id: r.id, ...pick(review, "state adminUrl expiresAt") });
     }
+    // Only a library or site binding can supply a move. A standalone folder
+    // grant must keep checking the saved membership, even for a download.
+    const library = this.grant.ref.kind === "MediaLibrary" || this.grant.ref.kind === "Site";
+    const destination =
+      library && r.kind === "Asset" ? mediaMoves(relevant).get(str(r.id)) : undefined;
+    if (destination !== undefined && r.folder) {
+      if (r.folder !== destination) throw new Error("The asset is moving out of this folder.");
+      if (!temporary(destination)) await ensureParent(this.api, r);
+    }
     let base: Result;
     if (temporary(r.id)) {
       const create = relevant.find((x) => x.key === r.id);
@@ -247,14 +256,32 @@ export class Actions {
                 : [],
             )
           : undefined;
+      const saved = destination !== undefined && r.folder ? { ...r, folder: undefined } : r;
       const load = () =>
-        lookup(this.api, this.grant, r, method, args, cursor, transitions, relevant);
+        lookup(this.api, this.grant, saved, method, args, cursor, transitions, relevant);
       // Only stable, small catalogs are cached. ACL-sensitive members and binary
       // streams are resolved at the time of each read, including folder membership.
       base =
         method === "listCollections" || method === "listBlockTypes"
           ? await this.#cache.cached(r.kind + "-" + method, 15000, load)
           : await load();
+    }
+    if (
+      !cursor &&
+      method === "list" &&
+      (r.kind === "MediaFolder" || r.kind === "MediaLibrary") &&
+      library
+    )
+      await includeIncomingMedia(this.api, base, r, args, relevant);
+    if (destination !== undefined) {
+      if (method === "read") obj(base.value).folderId = destination;
+      base.needs.push(
+        destination
+          ? temporary(destination)
+            ? ["folders"]
+            : ["folder", destination]
+          : ["library"],
+      );
     }
     // Terms carry only a taxonomy name. Make sure that name still refers
     // to the same family after fetching its tree or translated terms.

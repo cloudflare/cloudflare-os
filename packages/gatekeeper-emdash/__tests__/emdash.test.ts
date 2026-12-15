@@ -787,6 +787,53 @@ describe("queued changes", () => {
       ["more", 50],
     ]);
   });
+  it.each(["restore", "deletePermanently"])("shrinks trash pages before %s", async (method) => {
+    const { session, actions, get, send, queue } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    await posts.child("TrashedEntry", "gone").write(method);
+    get.mockImplementation(async (path, params) => {
+      expect(path).toBe("content/posts/trash");
+      if (!params?.cursor) return { items: [], nextCursor: "later" };
+      if (Number(params.limit) > 50) throw new ResponseTooLargeError();
+      return { items: [{ id: "gone" }] };
+    });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(get.mock.calls.map(([, p]) => [p?.cursor, p?.limit])).toEqual([
+      [undefined, 100],
+      ["later", 100],
+      ["later", 50],
+    ]);
+    expect(send.mock.calls[0].slice(0, 2)).toEqual(
+      method === "restore"
+        ? ["POST", "content/posts/gone/restore"]
+        : ["DELETE", "content/posts/gone/permanent"],
+    );
+  });
+  it.each([true, false])(
+    "unpublishes the live snapshot while retaining an existing draft=%s",
+    async (hasDraft) => {
+      const { session, get } = setup();
+      const saved = { title: "Live" };
+      const draft = hasDraft ? { title: "Later edit" } : null;
+      get.mockImplementation(async (path) =>
+        path.endsWith("/compare")
+          ? { live: saved, draft, hasChanges: hasDraft }
+          : { item: { ...story, data: draft ?? saved, status: "published" }, _rev: "1" },
+      );
+      const entry = await session(collectionEntry, "editing");
+      const other = await session(collectionEntry, "other");
+      await entry.write("unpublish", { revision: "1" });
+      const row = await entry.read<Data>("read");
+      expect(row).toMatchObject({ status: "draft", revision: expect.stringMatching(/^preview:/) });
+      expect(await entry.read("compare")).toEqual({
+        published: null,
+        draft: draft ?? saved,
+        hasChanges: true,
+        revision: row.revision,
+      });
+      expect(await other.read("compare")).toMatchObject({ published: saved, draft, revision: "1" });
+    },
+  );
   it("stops shrinking at one entry and propagates other errors without retrying", async () => {
     const { get, session, queue } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
@@ -3276,6 +3323,77 @@ describe("domain behavior and observer coverage", () => {
     expect(await taxonomy.read("read")).toMatchObject({ id: "fr-1" });
     get.mockResolvedValue({ taxonomy: { ...current, translationGroup: "other" } });
     await expect(taxonomy.read("read")).rejects.toThrow("taxonomy changed");
+  });
+  it.each(["target", null])(
+    "previews an incoming asset in %s and records the destination and asset",
+    async (target) => {
+      const { session, get, queue, actions } = setup();
+      const asset = {
+        id: "photo",
+        filename: "Summer.jpg",
+        mimeType: "image/jpeg",
+        folderId: "source",
+        caption: "Old",
+      };
+      get.mockImplementation(async (path, options) => {
+        if (path.startsWith("media/folders/")) return { item: { id: path.split("/")[2] } };
+        if (path === "media/photo") return { item: asset };
+        if (path === "media")
+          return {
+            items: options?.folderId === "source" ? [asset] : [],
+            nextCursor: options?.cursor ? undefined : "more",
+          };
+        throw Error(path);
+      });
+      const library = await session({ kind: "MediaLibrary" }, "editing");
+      const other = await session({ kind: "MediaLibrary" }, "other");
+      const from = library.child("MediaFolder", "source");
+      const dest = target ? library.child("MediaFolder", target) : library;
+      const elsewhere = target ? other.child("MediaFolder", target) : other;
+      const options = { unfiledOnly: !target, query: "summer", mimeType: "image/" };
+      await library.child("Asset", "photo").write("update", { changes: { caption: "New" } });
+      await library.write("move", { id: "photo", folderId: "intermediate" });
+      await library.write("move", { id: "photo", folderId: target });
+      const visible = dest.pages("list", { options });
+      const expected = { id: "photo", folderId: target, caption: "New", contentType: "image/jpeg" };
+      expect(await visible.next()).toMatchObject([expected]);
+      expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+        requirements(origin, [target ? ["folder", target] : ["library"], ["asset", "photo"]]),
+      );
+      expect(await visible.next()).toEqual([]);
+      visible.close();
+      expect(await dest.child("Asset", "photo").read("read")).toMatchObject(expected);
+      expect(await from.read("list")).toEqual([]);
+      await expect(from.child("Asset", "photo").read("download")).rejects.toThrow("moving out");
+      expect(await elsewhere.read("list", { options })).toEqual([]);
+      expect(await dest.read("list", { options: { ...options, query: "different" } })).toEqual([]);
+      expect(await dest.read("list", { options: { ...options, mimeType: "video/" } })).toEqual([]);
+      await actions.reject(queue.submitAction.mock.calls[2][0]);
+      expect(await dest.read("list", { options })).toEqual([]);
+    },
+  );
+  it("moves an existing asset into a provisional folder and returns it to its original page", async () => {
+    const { session, get, queue } = setup();
+    const asset = { id: "photo", filename: "photo.png", mimeType: "image/png", folderId: "source" };
+    get.mockImplementation(async (path) => {
+      if (path === "media/photo") return { item: asset };
+      if (path === "media") return { items: [asset] };
+      throw Error(path);
+    });
+    const library = await session({ kind: "MediaLibrary" });
+    const folderId = await library.write("createFolder", { name: "New" });
+    const folder = library.child("MediaFolder", folderId);
+    await library.write("move", { id: "photo", folderId });
+    expect(await folder.read("list")).toMatchObject([{ id: "photo", folderId }]);
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+      requirements(origin, [["folders"], ["asset", "photo"]]),
+    );
+    expect(await folder.child("Asset", "photo").read("read")).toMatchObject({ folderId });
+    await library.write("move", { id: "photo", folderId: "source" });
+    expect(await folder.read("list")).toEqual([]);
+    expect(await library.child("MediaFolder", "source").read("list")).toMatchObject([
+      { id: asset.id },
+    ]);
   });
   it("limits folder assets to reads and requires a direct or library binding for edits", async () => {
     const { get, session, api, queue, send } = setup();
