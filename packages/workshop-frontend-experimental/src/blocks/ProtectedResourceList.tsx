@@ -71,15 +71,9 @@ const Entries = ({ entries, under }: { entries: ProtectedResourceEntry[]; under?
  * What someone a workspace or gadget is shared with must be able to see with their own account:
  * each by its name, under its service's logo, linked where it has an address.
  */
-export const ProtectedResourceList = ({ entries, heading }: ProtectedResourceListProps) => {
-  const list = (
-    <ListGroup label={heading?.title ?? 'Protected resources'}>
-      <Entries entries={entries} />
-    </ListGroup>
-  )
-  if (!heading) return list
-  return (
-    <div className="flex flex-col gap-1.5">
+export const ProtectedResourceList = ({ entries, heading }: ProtectedResourceListProps) => (
+  <div className="flex flex-col gap-1.5">
+    {heading && (
       <div className="flex min-w-0 flex-col px-3 leading-snug">
         <h3 className="flex items-center gap-1.5 text-sm font-medium text-kumo-default">
           <span>{heading.title}</span>
@@ -91,7 +85,9 @@ export const ProtectedResourceList = ({ entries, heading }: ProtectedResourceLis
           <p className="text-xs text-pretty text-kumo-subtle">{heading.description}</p>
         )}
       </div>
-      {list}
-    </div>
-  )
-}
+    )}
+    <ListGroup label={heading?.title ?? 'Protected resources'}>
+      <Entries entries={entries} />
+    </ListGroup>
+  </div>
+)

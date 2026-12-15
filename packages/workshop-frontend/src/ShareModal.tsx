@@ -762,15 +762,11 @@ export default function ShareModal({
 
   const { vendors, settled: vendorsSettled } = useGatekeeperVendorsStatus(open ? authenticatedApi : null)
   const checkReady = requirementsStatus !== 'loading' && (requirements?.length === 0 || vendorsSettled)
-  const { privateResources, ownerOnlyIds, total } = useMemo(() => {
+  const { privateResources, privateKeys, total } = useMemo(() => {
     const byId = new Map(vendors.map(vendor => [vendor.id.toLowerCase(), vendor]))
     const resources = new Map<string, WarningResource | undefined>()
-    const byResourceKey = new Map<string, WorkpieceId[]>()
     for (const need of requirements ?? []) {
       const key = protectedResourceIdentity(need)
-      const ids = byResourceKey.get(key)
-      if (ids) ids.push(need.gatekeeperId)
-      else byResourceKey.set(key, [need.gatekeeperId])
       if (resources.get(key)) continue
       const vendor = byId.get(need.vendorId.toLowerCase())
       const resource = vendor && resolveBindingResource(vendor.supportedResources, need)
@@ -782,14 +778,10 @@ export default function ShareModal({
         color: resource.icon ? undefined : vendor.description.color,
       } : undefined)
     }
-    const ownerOnly = new Set<WorkpieceId>()
-    for (const [key, warning] of resources) {
-      if (!warning) continue
-      for (const id of byResourceKey.get(key) ?? []) ownerOnly.add(id)
-    }
+    const privateList = [...resources.values()].filter(item => item !== undefined)
     return {
-      privateResources: [...resources.values()].filter(item => item !== undefined),
-      ownerOnlyIds: ownerOnly,
+      privateResources: privateList,
+      privateKeys: new Set(privateList.map(resource => resource.key)),
       total: resources.size,
     }
   }, [requirements, vendors])
@@ -1314,7 +1306,7 @@ export default function ShareModal({
               requirements={requirements ?? []}
               failed={requirementsFailed}
               vendorBranding={vendorBranding}
-              ownerOnlyIds={ownerOnlyIds}
+              privateResourceKeys={privateKeys}
               gadget={gadgetId !== undefined}
               deletion={gadgetId === undefined ? {
                 overseer,
