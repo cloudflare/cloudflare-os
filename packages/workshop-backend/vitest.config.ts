@@ -117,6 +117,7 @@ export default defineConfig({
           // Addressed by name in its own suite; it asks AdminSettings for its retention through
           // `ctx.exports`.
           TEST_FEEDBACK_REPORTS: { className: 'FeedbackReportsDurableObject', useSQLite: true },
+          TEST_THUMBNAIL_POOL: { className: 'ThumbnailPoolDurableObject', useSQLite: true },
           TEST_GATEKEEPER_USER_PICKER: { className: 'GatekeeperUserPickerTestHooks', useSQLite: true },
         },
       },

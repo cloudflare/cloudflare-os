@@ -27,6 +27,8 @@ declare global {
 
   /** Sanitizes a complete HTML document inside Puppeteer's isolated realm. */
   var __workshopExportSanitizeHtml: (html: string) => HTMLHtmlElement;
+  /** Main-world opt-out flag set by gadgets that decline thumbnail capture. */
+  var __workshopThumbnailUnavailable: boolean | undefined;
 }
 
 // Functions that run in the main world:
@@ -70,6 +72,83 @@ export function waitForDomSettled(quietMs: number): Promise<void> {
       resolve();
     }, quietMs);
   });
+}
+
+/**
+ * Waits until the DOM stays quiet for `quietMs`, or resolves at `maxWaitMs` so continuously
+ * animated gadgets capture cleanly instead of hitting the hard capture deadline.
+ */
+export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  let quietTimer: ReturnType<typeof setTimeout>;
+  let maxTimer: ReturnType<typeof setTimeout>;
+  const observer = new MutationObserver(() => {
+    clearTimeout(quietTimer);
+    quietTimer = setTimeout(() => {
+      clearTimeout(maxTimer);
+      observer.disconnect();
+      resolve();
+    }, quietMs);
+  });
+  observer.observe(document.documentElement, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    characterData: true,
+  });
+  quietTimer = setTimeout(() => {
+    clearTimeout(maxTimer);
+    observer.disconnect();
+    resolve();
+  }, quietMs);
+  maxTimer = setTimeout(() => {
+    clearTimeout(quietTimer);
+    observer.disconnect();
+    resolve();
+  }, maxWaitMs);
+  return promise;
+}
+
+/** Disables transitions and animations for deterministic capture, and checks for blank output. */
+export async function prepareThumbnailCapture(): Promise<boolean> {
+  if (!document.getElementById("__workshop-thumbnail-css")) {
+    const style = document.createElement("style");
+    style.id = "__workshop-thumbnail-css";
+    style.textContent =
+      "*, *::before, *::after { transition-duration: 0s !important; transition-delay: 0s !important; " +
+      "animation-duration: 0s !important; animation-delay: 0s !important; scroll-behavior: auto !important; }";
+    (document.head ?? document.documentElement).appendChild(style);
+  }
+  if (document.fonts?.ready) {
+    const { promise: timeout, resolve: onTimeout } = Promise.withResolvers<void>();
+    const timer = setTimeout(onTimeout, 500);
+    await Promise.race([document.fonts.ready.catch(() => {}), timeout]);
+    clearTimeout(timer);
+  }
+  const { promise: painted, resolve: onPainted } = Promise.withResolvers<void>();
+  requestAnimationFrame(() => requestAnimationFrame(() => onPainted()));
+  await painted;
+
+  const body = document.body;
+  if (!body) return false;
+  if ((body.innerText ?? "").trim().length > 0) return true;
+  for (const el of body.querySelectorAll("svg, canvas, img")) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 1 && rect.height > 1) return true;
+  }
+  return false;
+}
+
+/** Waits two animation frames for style recalculation and paint after theme emulation changes. */
+export function waitTwoAnimationFrames(): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  return promise;
+}
+
+/** Reads the main-world opt-out flag set by gadgets that decline thumbnail capture. */
+export function isThumbnailUnavailable(): boolean {
+  return Boolean(globalThis.__workshopThumbnailUnavailable);
 }
 
 /** Assigns the title used by PDF viewers and the static HTML snapshot. */

@@ -18,6 +18,7 @@ import {
   type AgentSpawnerEnvEntry, type AgentSpawnerInfo,
   type ChatAccessRequirement, type ChatAttachmentInfo, type ChatListOptions, type WaitingAsk, type WorkspaceSummary,
   type AdminGrantRecord, type FeedbackReportContext,
+  type OutputThumbnail, type OutputThumbnailStatus,
 } from "@gadgets/workshop-shared/api";
 import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeChange,
   MAX_CODE_CHANGE_SIZE, transformCodeChange, validateCodeChangeContent, validateCodeChangeSchema,
@@ -40,7 +41,7 @@ import {
   type AiChatAgentContext, type BindingRecord,
   type BlueprintGadgetRecord, type BoundHookRecord, type ChatBindingEntry,
   type ChatChangeBoundaryRecord, type ChatChangeRecord, type ChatFanoutStart, type CompactionCheckpoint,
-  type GadgetRecord, type GatekeeperCaller, type PendingUserUpdate,
+  type GadgetRecord, type GadgetThumbnailRecord, type GatekeeperCaller, type PendingUserUpdate,
   type GatekeeperClass, type GatekeeperRecord, type ObserverRecord, type OverseerStorage,
   isChatParticipation, type StoredAssistantMessage, type StoredChatMessage, type StoredChatMetadata,
   type StoredActionDescription, type WorkpieceRecord, type WorktreeRecord,
@@ -168,7 +169,17 @@ import {
   isAllowedChatAttachmentImageMimeType,
   validateChatAttachmentUpload,
 } from "./chat-attachment-validation";
-import { renderGadgetInBrowser } from "./browser-export";
+import { captureGadgetThumbnailInBrowser, renderGadgetInBrowser } from "./browser-export";
+import {
+  EAGER_DEBOUNCE_MS,
+  EAGER_DEMAND_LEASE_TTL_MS,
+  EAGER_MAX_WAIT_MS,
+  outputThumbnailR2Key,
+  STATE_RECAPTURE_COOLDOWN_MS,
+  thumbnailLogger,
+  UPLOAD_CLAIM_TTL_MS,
+  type OverseerThumbnailCaptureResult,
+} from "./thumbnails";
 import { buildUiBundle } from "./ui-bundle";
 import {
   defaultExportFormats,
@@ -1526,6 +1537,10 @@ class OverseerImpl implements AgentHooks {
     if ([...this.storage.dirtyChats.list({limit: 1})].length) {
       times.push(this.#unreadRetryAt || Date.now() + 1_000);
     }
+    let thumbCleanupAt = this.#nextThumbnailCleanupAt();
+    if (thumbCleanupAt !== null) {
+      times.push(thumbCleanupAt);
+    }
 
     // Outstanding agent work: see #agentKeepAliveTime for why it is set once and held.
     let hasAgentWork = this.#runningAgents.size > 0 ||
@@ -1596,6 +1611,7 @@ class OverseerImpl implements AgentHooks {
     let failed = false;
     try {
       if (this.storage.deleting.get()) {
+        await this.sweepPendingThumbnailR2Deletes();
         await this.deliverUserUpdates();
         return;
       }
@@ -1606,6 +1622,7 @@ class OverseerImpl implements AgentHooks {
           this.drainAllPendingAgentCalls(),
           this.deliverDirtyChats(),
           this.deliverUserUpdates(),
+          this.sweepPendingThumbnailR2Deletes(),
         ]);
         for (let result of results) {
           if (result.status === "rejected") throw result.reason;
@@ -1648,10 +1665,22 @@ class OverseerImpl implements AgentHooks {
   // The tombstone fences every new open before callbacks cross an async boundary. Content is
   // retained only until all user listings/accepted notifications have been removed durably.
   beginDeletion(userIds: Set<string>): void {
+    let workspaceId = this.ctx.id.toString();
+    let now = Date.now();
     this.ctx.storage.transactionSync(() => {
       this.storage.deleting.put(true);
       this.storage.listingDirty.put([]);
       this.storage.listingDirtyHooks.put([]);
+      // Journal committed physical thumbnail objects for durable R2 cleanup before storage.deleteAll().
+      // Active unexpired `pendingThumbnailUploads` stay in place until either their in-flight PUT
+      // settles and sees `deleting === true` or `expiresAt` passes, preventing a race where a late
+      // PUT lands after deletion sweeps the same key.
+      for (let rec of Array.from(this.storage.gadgetThumbnails.list())) {
+        if (rec.captureId) {
+          this.#journalThumbnailDeletesLocked(workspaceId, rec.workpieceId, rec.captureId, rec.hasDark, now);
+        }
+        this.storage.gadgetThumbnails.delete(rec.workpieceId);
+      }
       for (let pending of this.storage.pendingUserUpdates.list()) userIds.add(pending.userId);
       for (let userId of userIds) {
         // A new seq: a send in flight for the row this replaces must not delete it.
@@ -1659,6 +1688,7 @@ class OverseerImpl implements AgentHooks {
         this.storage.pendingUserUpdates.put({userId, role: null, seq});
       }
     });
+    this.#cancelPoolThumbnailsBestEffort(workspaceId);
     this.#listingAcks.clear();
     this.#userRetryAt.clear();
     this.ownerId = undefined;
@@ -1795,8 +1825,12 @@ class OverseerImpl implements AgentHooks {
             if (access && (part === "blueprintChanges" || part === "activity" ||
                 ((part === "attention" || part === "chatAccess") && access.role !== "build"))) continue;
             if (owner && part === "chatAccess") continue;
+            // Strip owner-only thumbnail fields before ack comparison so collaborators never receive
+            // repeated no-op output rewrites when an owner's thumbnail metadata changes.
             let value = part === "outputs" && access
-                ? whole.outputs?.filter(output => accessIncludesGadget(access, output.workpieceId))
+                ? whole.outputs
+                    ?.filter(output => accessIncludesGadget(access, output.workpieceId))
+                    .map(({ thumbnail: _t, thumbnailStale: _s, thumbnailCaptureId: _c, ...rest }) => rest)
                 : part === "chatAccess" ? this.#chatAccessRequired(profileId!) : whole[part];
             if (value === undefined) continue;
             let json = canonicalJson(value);
@@ -1855,7 +1889,9 @@ class OverseerImpl implements AgentHooks {
     return this.#userUpdateDrain = pass.then(async () => {
       await Promise.allSettled(awaited);
       if (this.storage.deleting.get() && !this.#userSends.size &&
-          ![...this.storage.pendingUserUpdates.list({limit: 1})].length) {
+          ![...this.storage.pendingUserUpdates.list({limit: 1})].length &&
+          ![...this.storage.pendingThumbnailDeletes.list({limit: 1})].length &&
+          ![...this.storage.pendingThumbnailUploads.list({limit: 1})].length) {
         await this.ctx.storage.deleteAll();
         this.#scheduledAlarm = undefined;
       }
@@ -1933,7 +1969,14 @@ class OverseerImpl implements AgentHooks {
           sent.delete("title");
         }
         if (listing.outputs) {
-          listing.outputs = now ? listing.outputs.filter(output => accessIncludesGadget(now, output.workpieceId)) : [];
+          // Strip owner-only thumbnail metadata before pushing outputs to any collaborator:
+          // shared outputs resolve thumbnails live against Overseer so revocation, observer
+          // checks, and live-edit freshness are enforced on every read.
+          listing.outputs = now
+            ? listing.outputs
+                .filter(output => accessIncludesGadget(now, output.workpieceId))
+                .map(({ thumbnail: _t, thumbnailStale: _s, thumbnailCaptureId: _c, ...rest }) => rest)
+            : [];
           sent.set("outputs", canonicalJson(listing.outputs));
         }
         if (now?.role !== "build") {
@@ -2333,26 +2376,41 @@ class OverseerImpl implements AgentHooks {
   // replaces or re-verifies it (see #chatAccessRequired()). Throws, deciding and
   // recording nothing, if a check fails. The single rule for every such handoff, and its
   // exceptions: "Background reads" in docs/observers.md §10.
+  // Synchronous chat-state admission check shared by mayReadChatState() and background thumbnail
+  // admission: never invokes #checkInBackground() or external verifiers.
+  checkLocalChatStateAdmission(
+    userId: string,
+    profileId: string,
+    readers: ChatStateReaders,
+  ): "admitted" | "behind" | "denied" {
+    if (!this.ownerId) return "denied";
+    if (userId === this.ownerId) return "admitted";
+    if (readers.sharing.getEffectiveAccess(profileId)?.role !== "build") return "denied";
+    let gatekeepers = readers.gatekeepers();
+    let choices = this.storage.observers.get(profileId)?.accountChoices ?? {};
+    let behind = false;
+    for (let gk of gatekeepers) {
+      let choice = choices[gk.id];
+      if (!choice || choice.denied || choice.verifiedThroughActionId === undefined) return "denied";
+      if (choice.verifiedThroughActionId < readers.throughActionId) behind = true;
+    }
+    if (behind) return "behind";
+    // The admin connection admits deployment admins only (AdminGatekeeper.verifyObserverAccess()):
+    // its watermark says what was verified, not that the collaborator still is one.
+    return gatekeepers.every(gk => observerVerifierSource(gk) !== "kernel") ||
+        isDeploymentAdmin(this.env, profileId)
+      ? "admitted"
+      : "denied";
+  }
+
   async mayReadChatState(userId: string, profileId: string, readers: ChatStateReaders): Promise<boolean> {
     if (!this.ownerId) return false;
     if (userId === this.ownerId) return true;
     let gatekeepers = readers.gatekeepers();
     for (;;) {
-      if (readers.sharing.getEffectiveAccess(profileId)?.role !== "build") return false;
-      let choices = this.storage.observers.get(profileId)?.accountChoices ?? {};
-      let behind = false;
-      for (let gk of gatekeepers) {
-        let choice = choices[gk.id];
-        if (!choice || choice.denied || choice.verifiedThroughActionId === undefined) return false;
-        if (choice.verifiedThroughActionId < readers.throughActionId) behind = true;
-      }
-      // The admin connection, the one the Workshop verifies itself, admits deployment admins only
-      // (AdminGatekeeper.verifyObserverAccess()): its watermark says what was verified, not that
-      // the collaborator still is one, so that is checked locally at every handoff.
-      if (!behind) {
-        return gatekeepers.every(gk => observerVerifierSource(gk) !== "kernel") ||
-            isDeploymentAdmin(this.env, profileId);
-      }
+      let decision = this.checkLocalChatStateAdmission(userId, profileId, readers);
+      if (decision === "admitted") return true;
+      if (decision === "denied") return false;
       let check = this.#backgroundChecks.get(profileId);
       if (!check) {
         check = this.#checkInBackground(
@@ -2737,15 +2795,26 @@ class OverseerImpl implements AgentHooks {
     // deletion all propagate without each call site remembering to. (Workspace deletion is handled
     // by UserDurableObject.deleteWorkspace(), which drops the whole workspace's entries.)
     this.storage.gadgets.subscribe({
-      add: () => {
+      add: record => {
         this.markListingDirty("outputs");
+        if (record.type === "gadget" && !record.pending) {
+          this.markThumbnailDirty(record.id, {codeChanged: true});
+          this.#scheduleEagerThumbnailEnqueue(record.id);
+        }
         // A new gadget runs on the branch of every forked chat (see branchGadgetIds), which
         // those chats' metadata must say. Subscribers run before the write, so after it.
         this.ctx.waitUntil(Promise.resolve().then(() => this.#rebroadcastChatMeta(
             [...this.storage.chatMeta.list()].flatMap(meta =>
                 this.isForked(meta.id, meta) ? [meta.id] : []))));
       },
-      update: () => this.markListingDirty("outputs"),
+      update: (old, record) => {
+        this.markListingDirty("outputs");
+        if (record.type === "gadget" && !record.pending &&
+            (old.pending || old.type !== "gadget" || old.commitId !== record.commitId)) {
+          this.markThumbnailDirty(record.id, {codeChanged: true});
+          this.#scheduleEagerThumbnailEnqueue(record.id);
+        }
+      },
       remove: () => this.markListingDirty("outputs"),
     });
 
@@ -3530,6 +3599,16 @@ class OverseerImpl implements AgentHooks {
 
     let affectedChats = this.#chatsProposing(id);
     let facetName = this.gadgetFacetName(id);
+    let thumbRec = this.storage.gadgetThumbnails.get(id);
+    if (thumbRec) {
+      if (thumbRec.captureId) {
+        this.#journalThumbnailDeletesLocked(
+            this.ctx.id.toString(), id, thumbRec.captureId, thumbRec.hasDark, Date.now());
+      }
+      this.storage.gadgetThumbnails.delete(id);
+      this.#armAlarmSoon();
+    }
+    this.#cancelPoolThumbnailsBestEffort(this.ctx.id.toString(), id);
     this.storage.gadgets.delete(id);  // notifies workpiece subscribers
     this.#runningChatIds.delete(id);
     this.ctx.facets.delete(facetName);
@@ -6764,11 +6843,33 @@ class OverseerImpl implements AgentHooks {
   // while the retained stub kept reading. Passed by the collaborator-facing connectToGadget
   // mints; omitted for the owner's and for internal callers (binding loopbacks already live
   // inside a counted session).
-  async getGadgetFacet(gadgetId: WorkpieceId, chatId?: number, joinAs?: SessionHolder)
-      : Promise<RpcStub<any>> {
-    let facet = await this.getGadgetFacetFetcher(gadgetId, chatId);
+  async getGadgetFacet(
+      gadgetId: WorkpieceId,
+      chatId?: number,
+      joinAs?: SessionHolder,
+      mutableSession = false,
+  ): Promise<RpcStub<any>> {
+    // Durably invalidate thumbnails BEFORE returning ANY mutable facet (mainline or chat context:
+    // both share the gadget's physical DO storage) so edits in an open session or a DO reset
+    // before disposal can never expose a stale preview to a collaborator.
+    let releaseMutableHold = mutableSession
+        ? this.enterMutableThumbnailHold(gadgetId)
+        : undefined;
+    let facet: Fetcher<DurableObject>;
+    try {
+      facet = await this.getGadgetFacetFetcher(gadgetId, chatId);
+    } catch (error) {
+      releaseMutableHold?.();
+      throw error;
+    }
     let leaveSession = joinAs ? this.joinSession(joinAs, gadgetId) : undefined;
-    return facetRpcStub(facet, leaveSession,
+    let onDispose = leaveSession || releaseMutableHold
+        ? () => {
+            leaveSession?.();
+            releaseMutableHold?.();
+          }
+        : undefined;
+    return facetRpcStub(facet, onDispose,
         event => this.deliverGadgetLogs(chatId ?? null, [event]));
   }
 
@@ -8231,9 +8332,13 @@ class OverseerImpl implements AgentHooks {
   startGatekeeperSession(target: BindingLoopbackTarget, caller: GatekeeperCaller): Promise<any> {
     switch (target.type) {
       case "gadget": {
-        if (caller.from === "agent") this.#gadgetInvoked(caller.chatId, target.id);
+        if (caller.from === "agent") {
+          this.#gadgetInvoked(caller.chatId, target.id);
+          // Hold even on forked chats: gadget facets share physical storage across chat contexts.
+          this.#holdAgentThumbnail(caller.chatId, target.id);
+        }
         let chatId = "chatId" in caller ? caller.chatId : undefined;
-        return this.getGadgetFacet(target.id, chatId);
+        return this.getGadgetFacet(target.id, chatId, undefined, true);
       }
 
       case "gatekeeper":
@@ -9433,14 +9538,683 @@ class OverseerImpl implements AgentHooks {
     let entries: WorkspaceOutputEntry[] = [];
     for (let gadget of this.storage.gadgets.list()) {
       if (gadget.type !== "gadget" || gadget.pending) continue;  // worktrees have no outputs
+      let thumb = this.storage.gadgetThumbnails.get(gadget.id);
+      let hasThumb = Boolean(thumb?.digest && thumb.captureId);
+      let stale = hasThumb && (thumb!.capturedGeneration ?? 0) < thumb!.generation;
       entries.push({
         workpieceId: gadget.id,
         title: gadget.title,
         created: gadget.created,
         ...(gadget.output ? {output: gadget.output} : {}),
+        ...(hasThumb ? {
+          thumbnail: {
+            digest: thumb!.digest!,
+            ...(thumb!.hasDark ? {hasDark: true} : {}),
+          },
+          thumbnailCaptureId: thumb!.captureId!,
+          ...(stale ? {thumbnailStale: true} : {}),
+        } : {}),
       });
     }
     return entries;
+  }
+
+  // --- Visual Library thumbnails -------------------------------------------------------
+
+  // Count of live mutable holds per gadget (open UI facets, agent tool sessions, hook firings).
+  // Kept in memory alongside a durable pre-open generation bump so DO resets fail closed too.
+  #activeMutableThumbnailHolds = new Map<WorkpieceId, number>();
+  #agentThumbnailHolds = new Map<number, Map<WorkpieceId, () => void>>();
+
+  #holdAgentThumbnail(chatId: number, gadgetId: WorkpieceId): void {
+    let byGadget = this.#agentThumbnailHolds.get(chatId);
+    if (!byGadget) {
+      byGadget = new Map();
+      this.#agentThumbnailHolds.set(chatId, byGadget);
+    }
+    if (!byGadget.has(gadgetId)) {
+      byGadget.set(gadgetId, this.enterMutableThumbnailHold(gadgetId));
+    }
+  }
+
+  #releaseAgentThumbnailHolds(chatId: number): void {
+    let byGadget = this.#agentThumbnailHolds.get(chatId);
+    if (!byGadget) return;
+    this.#agentThumbnailHolds.delete(chatId);
+    for (let release of byGadget.values()) release();
+  }
+
+  #hasActiveMutableThumbnailHold(gadgetId: WorkpieceId): boolean {
+    return (this.#activeMutableThumbnailHolds.get(gadgetId) ?? 0) > 0;
+  }
+
+  #getOrInitThumbnailRecord(gadgetId: WorkpieceId): GadgetThumbnailRecord {
+    return this.storage.gadgetThumbnails.get(gadgetId) ?? { workpieceId: gadgetId, generation: 1 };
+  }
+
+  #isGadgetThumbnailable(gadgetId: WorkpieceId): { record: GadgetRecord; commitId: string } | null {
+    let record = this.storage.gadgets.get(gadgetId);
+    if (!record || record.type !== "gadget" || record.pending || !record.commitId) return null;
+    let clientEntry = this.gitCache.localPathEntryAtCommit(record.commitId, "client.js");
+    if (!clientEntry || (clientEntry.kind !== "file" && clientEntry.kind !== "executable")) return null;
+    return { record, commitId: record.commitId };
+  }
+
+  #computeThumbnailDueAt(
+    rec: GadgetThumbnailRecord,
+    now: number,
+    mode: "demand" | "eager",
+  ): number {
+    let codeDirty = (rec.codeDirtyGeneration ?? 0) > (rec.capturedGeneration ?? 0);
+    if (mode === "demand") {
+      if (!rec.capturedAt || codeDirty) return now;
+      return Math.max(now, rec.capturedAt + STATE_RECAPTURE_COOLDOWN_MS);
+    }
+    let firstDirty = rec.firstDirtyAt ?? now;
+    let debounced = Math.min(now + EAGER_DEBOUNCE_MS, firstDirty + EAGER_MAX_WAIT_MS);
+    if (!rec.capturedAt || codeDirty) return debounced;
+    return Math.max(debounced, rec.capturedAt + STATE_RECAPTURE_COOLDOWN_MS);
+  }
+
+  /**
+   * Durably increments a gadget's thumbnail generation. Always invalidates; cooldown applies only
+   * to capture eligibility (`dueAt`), never invalidation.
+   */
+  markThumbnailDirty(gadgetId: WorkpieceId, options: { codeChanged: boolean }): void {
+    if (this.storage.deleting.get()) return;
+    let now = Date.now();
+    let existing = this.storage.gadgetThumbnails.get(gadgetId);
+    let wasStale = Boolean(
+        existing?.digest && existing.captureId &&
+        (existing.capturedGeneration ?? 0) < existing.generation);
+    let nextGen = (existing?.generation ?? 0) + 1;
+    let updated: GadgetThumbnailRecord = {
+      ...(existing ?? { workpieceId: gadgetId }),
+      generation: nextGen,
+      ...(options.codeChanged ? { codeDirtyGeneration: nextGen } : {}),
+      firstDirtyAt: existing?.firstDirtyAt ?? now,
+    };
+    this.storage.gadgetThumbnails.put(updated);
+    let isStale = Boolean(
+        updated.digest && updated.captureId &&
+        (updated.capturedGeneration ?? 0) < updated.generation);
+    if (isStale !== wasStale) {
+      this.markListingDirty("outputs");
+    }
+  }
+
+  /**
+   * Durably invalidates before granting a potentially mutating session/agent/hook hold, tracks
+   * active holds in memory so eager capture waits for quiescence, and bumps again on release.
+   */
+  enterMutableThumbnailHold(gadgetId: WorkpieceId): () => void {
+    this.markThumbnailDirty(gadgetId, { codeChanged: false });
+    this.#activeMutableThumbnailHolds.set(
+        gadgetId, (this.#activeMutableThumbnailHolds.get(gadgetId) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      let next = (this.#activeMutableThumbnailHolds.get(gadgetId) ?? 1) - 1;
+      if (next <= 0) {
+        this.#activeMutableThumbnailHolds.delete(gadgetId);
+        // Bump generation on close so edits persisted right before close are captured cleanly.
+        this.markThumbnailDirty(gadgetId, { codeChanged: false });
+        this.#scheduleEagerThumbnailEnqueue(gadgetId);
+      } else {
+        this.#activeMutableThumbnailHolds.set(gadgetId, next);
+      }
+    };
+  }
+
+  #hasThumbnailBrowser(): boolean {
+    return Boolean(this.env.BROWSER);
+  }
+
+  #scheduleEagerThumbnailEnqueue(gadgetId: WorkpieceId): void {
+    if (this.storage.deleting.get() || !this.#hasThumbnailBrowser()) return;
+    if (Date.now() > this.storage.thumbnailDemandUntil.get()) return;
+    if (this.#hasActiveMutableThumbnailHold(gadgetId)) return;
+    this.ctx.waitUntil(Promise.resolve().then(async () => {
+      if (this.storage.deleting.get() || this.#hasActiveMutableThumbnailHold(gadgetId)) return;
+      if (Date.now() > this.storage.thumbnailDemandUntil.get()) return;
+      if (!this.#isGadgetThumbnailable(gadgetId)) return;
+      let rec = this.#getOrInitThumbnailRecord(gadgetId);
+      if (rec.capturedGeneration === rec.generation || rec.failedGeneration === rec.generation) return;
+      let dueAt = this.#computeThumbnailDueAt(rec, Date.now(), "eager");
+      try {
+        let pool = this.ctx.exports.ThumbnailPoolDurableObject.getByName("");
+        await pool.enqueue(this.ctx.id.toString(), gadgetId, rec.generation, dueAt);
+      } catch (error) {
+        thumbnailLogger.warn("failed to enqueue eager thumbnail capture", {
+          event: "thumbnails.eager.enqueue.failed",
+          engine: "chromium",
+          workspaceId: this.ctx.id.toString(),
+          workpieceId: gadgetId,
+          error,
+        });
+      }
+    }));
+  }
+
+  #journalThumbnailDeletesLocked(
+    workspaceId: string,
+    workpieceId: WorkpieceId,
+    captureId: string,
+    hasDark: true | undefined,
+    now: number,
+  ): void {
+    this.storage.pendingThumbnailDeletes.put({
+      key: outputThumbnailR2Key(workspaceId, workpieceId, captureId, false),
+      createdAt: now,
+    });
+    if (hasDark) {
+      this.storage.pendingThumbnailDeletes.put({
+        key: outputThumbnailR2Key(workspaceId, workpieceId, captureId, true),
+        createdAt: now,
+      });
+    }
+  }
+
+  #cancelPoolThumbnailsBestEffort(workspaceId: string, workpieceId?: WorkpieceId): void {
+    if (!this.ctx.exports.ThumbnailPoolDurableObject) return;
+    this.ctx.waitUntil(
+        this.ctx.exports.ThumbnailPoolDurableObject.getByName("")
+            .cancelForWorkspace(workspaceId, workpieceId)
+            .catch(() => {}));
+  }
+
+  #nextThumbnailCleanupAt(): number | null {
+    if ([...this.storage.pendingThumbnailDeletes.list({limit: 1})].length > 0) {
+      return Date.now() + 1_000;
+    }
+    let earliest: number | null = null;
+    for (let upload of this.storage.pendingThumbnailUploads.list()) {
+      if (earliest === null || upload.expiresAt < earliest) earliest = upload.expiresAt;
+    }
+    return earliest;
+  }
+
+  async sweepPendingThumbnailR2Deletes(): Promise<void> {
+    let now = Date.now();
+    // Promote ONLY expired upload reservations into durable delete work (even during deletion,
+    // wait for expiresAt or in-flight settlement so a late PUT cannot land after deletion).
+    for (let upload of Array.from(this.storage.pendingThumbnailUploads.list())) {
+      if (upload.expiresAt <= now) {
+        this.storage.pendingThumbnailDeletes.put({key: upload.key, createdAt: now});
+        this.storage.pendingThumbnailUploads.delete(upload.key);
+      }
+    }
+    let pending = Array.from(this.storage.pendingThumbnailDeletes.list({limit: 100}));
+    if (pending.length === 0) return;
+    let keys = pending.map(item => item.key);
+    try {
+      await this.env.BLUEPRINT_CONTENT.delete(keys);
+      this.ctx.storage.transactionSync(() => {
+        for (let key of keys) this.storage.pendingThumbnailDeletes.delete(key);
+      });
+    } catch (error) {
+      thumbnailLogger.warn("failed to batch-delete orphaned thumbnail R2 objects", {
+        event: "thumbnails.r2.delete.failed",
+        workspaceId: this.ctx.id.toString(),
+        error,
+      });
+      throw new Error("Pending thumbnail R2 cleanup incomplete.", { cause: error });
+    }
+  }
+
+  async #authorizeSharedGadgetThumbnail(
+    userId: string,
+    profileId: string,
+    workpieceId: WorkpieceId,
+    cachedSnapshotSharing?: boolean,
+  ): Promise<{ admitted: boolean; snapshotSharingChecked?: boolean }> {
+    if (!this.ownerId || this.storage.deleting.get()) return { admitted: false };
+    let sharing = await this.getSharingManager();
+    let access = sharing.getEffectiveAccess(profileId);
+    if (!access || !accessIncludesGadget(access, workpieceId)) return { admitted: false };
+
+    if (access.role === "build") {
+      let decision = this.checkLocalChatStateAdmission(userId, profileId, this.chatStateReaders(sharing));
+      return { admitted: decision === "admitted" };
+    }
+
+    let viewOnly = !accessIncludesLiveGadget(access, workpieceId);
+    if (viewOnly) {
+      let enabled = cachedSnapshotSharing ?? (await readAdminConfig(this.env)).snapshotSharingEnabled;
+      // Re-resolve effective access after the async config read so a concurrent revocation or
+      // view-to-live promotion never reuses the unverified view-only path.
+      let rechecked = sharing.getEffectiveAccess(profileId);
+      let stillViewOnly = Boolean(
+          rechecked && accessIncludesGadget(rechecked, workpieceId) &&
+          !accessIncludesLiveGadget(rechecked, workpieceId));
+      return { admitted: Boolean(enabled && stillViewOnly), snapshotSharingChecked: enabled };
+    }
+
+    // Live "use" collaborator: allow only when complete observer scope for this gadget is empty.
+    return { admitted: this.#inScopeGatekeepers({ gadgetId: workpieceId }).length === 0 };
+  }
+
+  async resolveThumbnailsForUser(
+    userId: string,
+    profileId: string,
+    workpieceIds: WorkpieceId[],
+    options: { touchDemandLease: boolean },
+  ): Promise<OutputThumbnailStatus[]> {
+    let workspaceId = this.ctx.id.toString();
+    if (!this.ownerId || this.storage.deleting.get()) {
+      return workpieceIds.map(workpieceId => ({ workspaceId, workpieceId }));
+    }
+    let isOwner = userId === this.ownerId;
+    if (isOwner && options.touchDemandLease) {
+      let leaseUntil = Math.max(
+          this.storage.thumbnailDemandUntil.get(),
+          Date.now() + EAGER_DEMAND_LEASE_TTL_MS);
+      this.storage.thumbnailDemandUntil.put(leaseUntil);
+    }
+
+    let snapshotSharingChecked: boolean | undefined;
+    let results: OutputThumbnailStatus[] = [];
+
+    for (let workpieceId of workpieceIds) {
+      if (!this.#isGadgetThumbnailable(workpieceId)) {
+        results.push({ workspaceId, workpieceId });
+        continue;
+      }
+
+      if (!isOwner) {
+        let auth = await this.#authorizeSharedGadgetThumbnail(
+            userId, profileId, workpieceId, snapshotSharingChecked);
+        if (auth.snapshotSharingChecked !== undefined) {
+          snapshotSharingChecked = auth.snapshotSharingChecked;
+        }
+        if (!auth.admitted) {
+          results.push({ workspaceId, workpieceId });
+          continue;
+        }
+      }
+
+      let rec = this.#getOrInitThumbnailRecord(workpieceId);
+      let hasActiveHold = this.#hasActiveMutableThumbnailHold(workpieceId);
+      let isFresh = Boolean(
+          rec.digest && rec.captureId &&
+          rec.capturedGeneration === rec.generation &&
+          !hasActiveHold);
+      let thumbnail: OutputThumbnail | undefined = rec.digest && rec.captureId
+          ? { digest: rec.digest, ...(rec.hasDark ? { hasDark: true } : {}) }
+          : undefined;
+
+      if (isFresh && thumbnail) {
+        results.push({ workspaceId, workpieceId, thumbnail });
+        continue;
+      }
+
+      // If this generation permanently failed or Browser Run is unbound, return owner's prior
+      // thumbnail (if any) without enqueuing; collaborators NEVER receive stale historical digests.
+      if (rec.failedGeneration === rec.generation || !this.#hasThumbnailBrowser()) {
+        results.push({
+          workspaceId,
+          workpieceId,
+          ...(isOwner && thumbnail ? { thumbnail } : {}),
+        });
+        continue;
+      }
+
+      // Do not enqueue while a mutable session/agent/hook hold is active; defer until quiescence.
+      if (hasActiveHold) {
+        results.push({
+          workspaceId,
+          workpieceId,
+          ...(isOwner && thumbnail ? { thumbnail } : {}),
+          pending: true,
+          retryAfterMs: 5_000,
+        });
+        continue;
+      }
+
+      // Ensure the record exists durably before enqueuing so capture generation checks stay stable.
+      if (!this.storage.gadgetThumbnails.get(workpieceId)) {
+        this.storage.gadgetThumbnails.put(rec);
+      }
+      let dueAt = this.#computeThumbnailDueAt(rec, Date.now(), "demand");
+      let retryAfterMs = 4_000;
+      try {
+        let pool = this.ctx.exports.ThumbnailPoolDurableObject.getByName("");
+        let queued = await pool.enqueue(workspaceId, workpieceId, rec.generation, dueAt);
+        retryAfterMs = queued.retryAfterMs || 4_000;
+      } catch (error) {
+        thumbnailLogger.warn("failed to enqueue demand thumbnail capture", {
+          event: "thumbnails.demand.enqueue.failed",
+          engine: "chromium",
+          workspaceId,
+          workpieceId,
+          error,
+        });
+      }
+      results.push({
+        workspaceId,
+        workpieceId,
+        // Never expose a stale/historical digest to a collaborator while recapture is pending.
+        ...(isOwner && thumbnail ? { thumbnail } : {}),
+        pending: true,
+        retryAfterMs,
+      });
+    }
+    return results;
+  }
+
+  async authorizeSharedThumbnailRead(
+    userId: string,
+    profileId: string,
+    workpieceId: WorkpieceId,
+    digest: string,
+  ): Promise<{ captureId: string; hasDark?: true } | null> {
+    if (!this.ownerId || this.storage.deleting.get() || userId === this.ownerId) return null;
+    if (!this.#isGadgetThumbnailable(workpieceId)) return null;
+    let auth = await this.#authorizeSharedGadgetThumbnail(userId, profileId, workpieceId);
+    if (!auth.admitted) return null;
+    // Enforce freshness on byte reads as well as metadata resolution so redacted content is never
+    // disclosed from a prior capture.
+    if (this.#hasActiveMutableThumbnailHold(workpieceId)) return null;
+    let rec = this.storage.gadgetThumbnails.get(workpieceId);
+    if (!rec?.digest || !rec.captureId || rec.digest !== digest) return null;
+    if (rec.capturedGeneration !== rec.generation) return null;
+    return {
+      captureId: rec.captureId,
+      ...(rec.hasDark ? { hasDark: true } : {}),
+    };
+  }
+
+  async captureOutputThumbnail(
+    workpieceId: WorkpieceId,
+    expectedGeneration: number,
+    claimId: string,
+    sessionId: string,
+    queueWaitMs: number,
+  ): Promise<OverseerThumbnailCaptureResult> {
+    let workspaceId = this.ctx.id.toString();
+    if (this.storage.deleting.get() || !this.#hasThumbnailBrowser()) return { kind: "skip" };
+    let target = this.#isGadgetThumbnailable(workpieceId);
+    if (!target) return { kind: "skip" };
+
+    let initial = this.#getOrInitThumbnailRecord(workpieceId);
+    if (this.#hasActiveMutableThumbnailHold(workpieceId)) {
+      // Do not loop retries while an editor stays open; hold release re-enqueues cleanly.
+      return { kind: "busy" };
+    }
+    if (initial.generation > expectedGeneration) {
+      return {
+        kind: "retarget",
+        generation: initial.generation,
+        dueAt: this.#computeThumbnailDueAt(initial, Date.now(), "demand"),
+      };
+    }
+    if (initial.capturedGeneration === initial.generation && initial.digest && initial.captureId) {
+      return { kind: "unchanged" };
+    }
+    if (initial.failedGeneration === initial.generation) {
+      return { kind: "non_capturable" };
+    }
+
+    let bundle;
+    try {
+      bundle = buildUiBundle(this.gitCache.readCommitFiles(target.commitId));
+    } catch {
+      // Gadget-authored import/specifier error: mark non-capturable without leaking error strings.
+      this.markThumbnailFailed(workpieceId, expectedGeneration);
+      return { kind: "non_capturable" };
+    }
+    if (!bundle) return { kind: "skip" };
+
+    // Local cloned zero-capability snapshot: always deleted in finally on this same Overseer DO.
+    let snapshot = this.createGadgetSnapshot(workpieceId);
+    let captureResult;
+    try {
+      let snapshotFacet = this.getSnapshotFacet(snapshot);
+      let dpr = this.env.THUMBNAIL_CAPTURE_DPR === "0.5" ? 0.5 : 1;
+      captureResult = await captureGadgetThumbnailInBrowser({
+        browserBinding: this.env.BROWSER!,
+        sessionId,
+        bundle,
+        documentTitle: target.record.title,
+        gadget: snapshotFacet,
+        width: 1280,
+        height: 800,
+        deviceScaleFactor: dpr,
+      });
+    } catch {
+      thumbnailLogger.warn("thumbnail capture threw retryable error", {
+        event: "thumbnails.capture.failed",
+        engine: "chromium",
+        workspaceId,
+        workpieceId,
+        queueWaitMs,
+        outcome: "retryable_error",
+      });
+      return { kind: "retryable_error" };
+    } finally {
+      this.deleteGadgetSnapshots([snapshot.facetName]);
+    }
+
+    if (captureResult.kind === "browser_dead") {
+      return { kind: "browser_dead" };
+    }
+    if (captureResult.kind === "non_capturable") {
+      this.markThumbnailFailed(workpieceId, expectedGeneration);
+      thumbnailLogger.info("gadget marked non-capturable for current generation", {
+        event: "thumbnails.capture.non_capturable",
+        engine: "chromium",
+        workspaceId,
+        workpieceId,
+        queueWaitMs,
+        outcome: "non_capturable",
+      });
+      return { kind: "non_capturable" };
+    }
+
+    // Unchanged encoded bytes: skip R2 upload, still advance capturedGeneration and clear stale flag.
+    let beforeUpload = this.storage.gadgetThumbnails.get(workpieceId);
+    if (beforeUpload?.digest === captureResult.digest &&
+        Boolean(beforeUpload.hasDark) === Boolean(captureResult.dark) &&
+        beforeUpload.captureId) {
+      let now = Date.now();
+      if (this.storage.deleting.get() || !this.#isGadgetThumbnailable(workpieceId)) {
+        return { kind: "skip" };
+      }
+      if (this.#hasActiveMutableThumbnailHold(workpieceId)) {
+        return { kind: "busy" };
+      }
+      if (beforeUpload.generation !== expectedGeneration) {
+        return {
+          kind: "retarget",
+          generation: beforeUpload.generation,
+          dueAt: this.#computeThumbnailDueAt(beforeUpload, now, "demand"),
+        };
+      }
+      let wasStale = (beforeUpload.capturedGeneration ?? 0) < beforeUpload.generation;
+      this.storage.gadgetThumbnails.put({
+        ...beforeUpload,
+        capturedGeneration: expectedGeneration,
+        capturedAt: now,
+        firstDirtyAt: undefined,
+      });
+      if (wasStale) this.markListingDirty("outputs");
+      thumbnailLogger.info("thumbnail recapture matched existing digest", {
+        event: "thumbnails.capture.unchanged",
+        engine: "chromium",
+        workspaceId,
+        workpieceId,
+        queueWaitMs,
+        connectMs: captureResult.connectMs,
+        renderMs: captureResult.renderMs,
+        bytesLight: captureResult.light.byteLength,
+        bytesDark: captureResult.dark?.byteLength ?? 0,
+        width: captureResult.width,
+        height: captureResult.height,
+        hasDark: Boolean(captureResult.dark),
+        outcome: "unchanged",
+      });
+      return { kind: "unchanged" };
+    }
+
+    // Reserve unique physical R2 keys BEFORE upload so late or crashed uploads are fenced and swept.
+    let captureId = crypto.randomUUID();
+    let lightKey = outputThumbnailR2Key(workspaceId, workpieceId, captureId, false);
+    let darkKey = captureResult.dark
+        ? outputThumbnailR2Key(workspaceId, workpieceId, captureId, true)
+        : undefined;
+    let newKeys = darkKey ? [lightKey, darkKey] : [lightKey];
+    let uploadExpiresAt = Date.now() + UPLOAD_CLAIM_TTL_MS;
+    this.ctx.storage.transactionSync(() => {
+      for (let key of newKeys) {
+        this.storage.pendingThumbnailUploads.put({ key, claimId, expiresAt: uploadExpiresAt });
+      }
+    });
+    this.#updateAlarm();
+
+    let r2Start = Date.now();
+    // Wait for ALL R2 PUTs to settle before moving failed keys to delete journal so a still-running
+    // sibling PUT cannot land after its delete sweep completes.
+    let putResults = await Promise.allSettled([
+      this.env.BLUEPRINT_CONTENT.put(lightKey, captureResult.light, {
+        httpMetadata: { contentType: "image/webp" },
+      }),
+      ...(darkKey && captureResult.dark
+        ? [this.env.BLUEPRINT_CONTENT.put(darkKey, captureResult.dark, {
+            httpMetadata: { contentType: "image/webp" },
+          })]
+        : []),
+    ]);
+    let failedPut = putResults.find((r): r is PromiseRejectedResult => r.status === "rejected");
+    if (failedPut) {
+      thumbnailLogger.warn("thumbnail R2 upload failed", {
+        event: "thumbnails.r2.put.failed",
+        engine: "chromium",
+        workspaceId,
+        workpieceId,
+        error: failedPut.reason,
+      });
+      let failNow = Date.now();
+      this.ctx.storage.transactionSync(() => {
+        for (let key of newKeys) {
+          this.storage.pendingThumbnailUploads.delete(key);
+          this.storage.pendingThumbnailDeletes.put({ key, createdAt: failNow });
+        }
+      });
+      this.#armAlarmSoon();
+      return { kind: "retryable_error" };
+    }
+    let r2PutMs = Date.now() - r2Start;
+
+    // Atomic commit fence: synchronously verify unexpired upload reservation, liveness, quiescence,
+    // and generation equality (zero awaits between check and commit).
+    let commitNow = Date.now();
+    let oldKeysToDelete: string[] = [];
+    let commitOutcome: OverseerThumbnailCaptureResult = { kind: "captured" };
+    this.ctx.storage.transactionSync(() => {
+      let claimsValid = newKeys.every(key => {
+        let row = this.storage.pendingThumbnailUploads.get(key);
+        return Boolean(row && row.claimId === claimId && row.expiresAt > commitNow);
+      });
+      if (!claimsValid) {
+        // Upload outlived its reservation (or was already swept); never publish a dangling pointer.
+        for (let key of newKeys) {
+          this.storage.pendingThumbnailUploads.delete(key);
+          this.storage.pendingThumbnailDeletes.put({ key, createdAt: commitNow });
+        }
+        commitOutcome = { kind: "retryable_error" };
+        return;
+      }
+
+      if (this.storage.deleting.get() || !this.#isGadgetThumbnailable(workpieceId)) {
+        for (let key of newKeys) {
+          this.storage.pendingThumbnailUploads.delete(key);
+          this.storage.pendingThumbnailDeletes.put({ key, createdAt: commitNow });
+        }
+        commitOutcome = { kind: "skip" };
+        return;
+      }
+
+      let current = this.#getOrInitThumbnailRecord(workpieceId);
+      if (this.#hasActiveMutableThumbnailHold(workpieceId)) {
+        for (let key of newKeys) {
+          this.storage.pendingThumbnailUploads.delete(key);
+          this.storage.pendingThumbnailDeletes.put({ key, createdAt: commitNow });
+        }
+        commitOutcome = { kind: "busy" };
+        return;
+      }
+      if (current.generation !== expectedGeneration) {
+        for (let key of newKeys) {
+          this.storage.pendingThumbnailUploads.delete(key);
+          this.storage.pendingThumbnailDeletes.put({ key, createdAt: commitNow });
+        }
+        commitOutcome = {
+          kind: "retarget",
+          generation: current.generation,
+          dueAt: this.#computeThumbnailDueAt(current, commitNow, "demand"),
+        };
+        return;
+      }
+
+      // Commit new capture and move superseded physical keys to durable delete journal.
+      if (current.captureId) {
+        let oldLight = outputThumbnailR2Key(workspaceId, workpieceId, current.captureId, false);
+        oldKeysToDelete.push(oldLight);
+        this.storage.pendingThumbnailDeletes.put({ key: oldLight, createdAt: commitNow });
+        if (current.hasDark) {
+          let oldDark = outputThumbnailR2Key(workspaceId, workpieceId, current.captureId, true);
+          oldKeysToDelete.push(oldDark);
+          this.storage.pendingThumbnailDeletes.put({ key: oldDark, createdAt: commitNow });
+        }
+      }
+      for (let key of newKeys) this.storage.pendingThumbnailUploads.delete(key);
+      this.storage.gadgetThumbnails.put({
+        ...current,
+        capturedGeneration: expectedGeneration,
+        digest: captureResult.digest,
+        captureId,
+        ...(captureResult.dark ? { hasDark: true } : { hasDark: undefined }),
+        capturedAt: commitNow,
+        failedGeneration: undefined,
+        firstDirtyAt: undefined,
+      });
+      this.markListingDirty("outputs");
+    });
+
+    if (commitOutcome.kind !== "captured") {
+      this.#armAlarmSoon();
+      return commitOutcome;
+    }
+
+    if (oldKeysToDelete.length > 0) {
+      this.#armAlarmSoon();
+      this.ctx.waitUntil(this.sweepPendingThumbnailR2Deletes().catch(() => {}));
+    }
+
+    thumbnailLogger.info("thumbnail captured and committed", {
+      event: "thumbnails.capture.committed",
+      engine: "chromium",
+      workspaceId,
+      workpieceId,
+      queueWaitMs,
+      connectMs: captureResult.connectMs,
+      renderMs: captureResult.renderMs,
+      r2PutMs,
+      bytesLight: captureResult.light.byteLength,
+      bytesDark: captureResult.dark?.byteLength ?? 0,
+      width: captureResult.width,
+      height: captureResult.height,
+      hasDark: Boolean(captureResult.dark),
+      outcome: "captured",
+    });
+    return { kind: "captured" };
+  }
+
+  markThumbnailFailed(workpieceId: WorkpieceId, expectedGeneration: number): void {
+    let rec = this.storage.gadgetThumbnails.get(workpieceId);
+    if (!rec || rec.generation !== expectedGeneration) return;
+    this.storage.gadgetThumbnails.put({ ...rec, failedGeneration: expectedGeneration });
   }
 
   // --- Workspace attention and hooks ---------------------------------------------------
@@ -11068,6 +11842,8 @@ class OverseerImpl implements AgentHooks {
           // provisional streaming state when it observes that the agent is no longer running (i.e. when
           // chat metadata's activeAgent becomes unset, which happens just below).
 
+          // Release any mainline thumbnail holds taken by agent executeCode calls in this turn.
+          this.#releaseAgentThumbnailHolds(chatId);
           // The gadgets the turn invoked leave the chat's branch, unless something else keeps them
           // there (see branchGadgetIds); the metadata put below says so.
           this.#invokedGadgets.delete(chatId);
@@ -15442,6 +16218,42 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     return this.impl.authorizeFetch(caller, executionId, method, url);
   }
 
+  /** Resolves thumbnail status and enqueues lazy captures for visible Library cards. */
+  resolveThumbnailsForUser(
+    userId: string,
+    profileId: string,
+    workpieceIds: WorkpieceId[],
+    options: { touchDemandLease: boolean },
+  ): Promise<OutputThumbnailStatus[]> {
+    return this.impl.resolveThumbnailsForUser(userId, profileId, workpieceIds, options);
+  }
+
+  /** Authorizes a shared thumbnail byte read against live sharing, observer, and freshness state. */
+  authorizeSharedThumbnailRead(
+    userId: string,
+    profileId: string,
+    workpieceId: WorkpieceId,
+    digest: string,
+  ): Promise<{ captureId: string; hasDark?: true } | null> {
+    return this.impl.authorizeSharedThumbnailRead(userId, profileId, workpieceId, digest);
+  }
+
+  /** Executes a pool-dispatched thumbnail capture locally against a cloned zero-capability snapshot. */
+  captureOutputThumbnail(
+    workpieceId: WorkpieceId,
+    expectedGeneration: number,
+    claimId: string,
+    sessionId: string,
+    queueWaitMs: number,
+  ): Promise<OverseerThumbnailCaptureResult> {
+    return this.impl.captureOutputThumbnail(workpieceId, expectedGeneration, claimId, sessionId, queueWaitMs);
+  }
+
+  /** Records permanent capture failure for `expectedGeneration` once pool retries are exhausted. */
+  markThumbnailFailed(workpieceId: WorkpieceId, expectedGeneration: number): void {
+    this.impl.markThumbnailFailed(workpieceId, expectedGeneration);
+  }
+
   [restore](params: OverseerRestoreParams): any {
     return this.impl.restore(params);
   }
@@ -18666,7 +19478,7 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
     });
     // The facet stub counts exactly as this capability does (joinedAs): it can outlive this
     // object, and it is the very stub a hook-enable widening's data flows through.
-    return this.impl.getGadgetFacet(this.id, chatId, this.joinedAs);
+    return this.impl.getGadgetFacet(this.id, chatId, this.joinedAs, true);
   }
 
   async getExportFormats(chatId?: number): Promise<GadgetExportFormat[]> {
@@ -19000,7 +19812,7 @@ class UseGadgetClientInterface extends RpcTarget implements GadgetClient {
     });
     // The facet stub counts as a "use" session for its own lifetime, like this interface: it can
     // outlive this object, and it is the very stub a hook-enable widening's data flows through.
-    return this.impl.getGadgetFacet(this.id, undefined, {kind: "use", profileId: this.clientProfileId});
+    return this.impl.getGadgetFacet(this.id, undefined, {kind: "use", profileId: this.clientProfileId}, true);
   }
 
   async getExportFormats(chatId?: number): Promise<GadgetExportFormat[]> {
@@ -19340,7 +20152,13 @@ function makeHookFiringCallback(impl: OverseerImpl, hookId: number): NativeRpcSt
     // uncaught, too).
     async apply(_target, _thisArg, args: unknown[]) {
       let record = requireLiveHook(impl, hookId);
-      return Reflect.apply(record.callback as any, undefined, args);
+      let gadgetId = record.gadgetId ?? impl.defaultGadgetId;
+      let release = gadgetId !== undefined ? impl.enterMutableThumbnailHold(gadgetId) : undefined;
+      try {
+        return await Reflect.apply(record.callback as any, undefined, args);
+      } finally {
+        release?.();
+      }
     },
     get(_target, prop) {
       // All wildcard properties of a stub appear as functions, so `then` must come back
@@ -19349,7 +20167,13 @@ function makeHookFiringCallback(impl: OverseerImpl, hookId: number): NativeRpcSt
       if (typeof prop === "symbol" || prop === "then") return undefined;
       return async (...args: unknown[]) => {
         let record = requireLiveHook(impl, hookId);
-        return Reflect.apply((record.callback as any)[prop], record.callback, args);
+        let gadgetId = record.gadgetId ?? impl.defaultGadgetId;
+        let release = gadgetId !== undefined ? impl.enterMutableThumbnailHold(gadgetId) : undefined;
+        try {
+          return await Reflect.apply((record.callback as any)[prop], record.callback, args);
+        } finally {
+          release?.();
+        }
       };
     },
     getPrototypeOf() {

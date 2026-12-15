@@ -144,6 +144,10 @@ declare global {
       // Minimum connected-account balance (USD) to proceed via BYOK. Defaults to
       // MINIMUM_CLOUDFLARE_BALANCE.
       MINIMUM_CLOUDFLARE_BALANCE?: string;
+      /** Optional cap on concurrent Chromium lanes in ThumbnailPoolDurableObject (default 16). */
+      THUMBNAIL_MAX_LANES?: string;
+      /** Optional deviceScaleFactor for thumbnail captures ("1" default for A/B normalization, or "0.5"). */
+      THUMBNAIL_CAPTURE_DPR?: string;
     }
   }
 }
