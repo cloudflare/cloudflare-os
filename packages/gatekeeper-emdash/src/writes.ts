@@ -905,13 +905,6 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
     throw new ActionApplyError(
       "Custom fields may affect other translations. Open this credit through Bylines.",
     );
-  if (r.kind === "Section" && r.pin && method === "update") {
-    const { slug } = obj(a.patch);
-    if (slug !== undefined && slug !== r.id)
-      throw new ActionApplyError(
-        "Rename this section through Layout and reopen it by the new slug.",
-      );
-  }
   await ensureParent(api, r);
   if (r.kind === "Asset") {
     const saved = await asset(api, r);
@@ -946,7 +939,13 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
     }
   }
   let live = !!item.scheduledAt || item.status === "scheduled";
-  let removesContent = false;
+  const savedSeo = obj(item.seo ?? {});
+  let removesContent = clearedKeys(obj(changes.seo ?? {}), [
+    "title",
+    "description",
+    "image",
+    "canonical",
+  ]).some((key) => !!savedSeo[key]);
   let writesGroup = method === "setTerms";
   if (method === "update" || (r.single && item.translationGroup && method !== "setTerms")) {
     let model: Data;
@@ -958,7 +957,7 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
       await checkWithoutSchema(api, r, item, changes);
       // Rule 5. A collection field might propagate to a translation added
       // during the save. Require a decision even for an isolated draft.
-      return !!changes.fields;
+      return removesContent || !!changes.fields;
     }
     if (method === "update") await checkPortableText(api, str(r.collection), changes, model);
     const fields = rows(model.fields);

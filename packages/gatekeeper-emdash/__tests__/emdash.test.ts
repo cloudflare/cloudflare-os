@@ -1,3 +1,4 @@
+import { ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import { describe, it, expect, vi } from "vitest";
 import { Actions, Session } from "../src/session";
 import {
@@ -1470,27 +1471,55 @@ describe("domain behavior and observer coverage", () => {
     get.mockResolvedValueOnce(section).mockResolvedValueOnce({ items: [section] });
     await (await session({ kind: "Section", id: "hero" })).read("read");
     await (await session({ kind: "Layout" })).read("listSections");
-    const [stable] = requirements(origin, [["section", section.id]]);
+    const [hinted, stable, list] = requirements(origin, [
+      ["section", section.slug, section.id],
+      ["section", section.id],
+      ["sections"],
+    ]);
     for (const [observation] of queue.authorizeObservation.mock.calls)
-      expect(observation.subresources).toContain(stable);
-    const [legacy] = requirements(origin, [["section", section.slug, section.id]]);
+      expect(observation.subresources).toContain(hinted);
     get
       .mockClear()
-      .mockResolvedValueOnce({ items: [{ ...section, id: "replacement" }], nextCursor: "next" })
+      .mockResolvedValueOnce(section)
+      .mockResolvedValueOnce({ items: [section] });
+    expect(await canRead(api, [hinted, list])).toEqual([true, true]);
+    expect(get.mock.calls).toEqual([["sections/hero"], ["sections", { limit: 1 }]]);
+    const replacement = { ...section, id: "replacement" };
+    get
+      .mockClear()
+      .mockResolvedValueOnce(replacement)
+      .mockRejectedValueOnce(new ResponseTooLargeError())
+      .mockResolvedValueOnce({ items: [replacement], nextCursor: "next" })
       .mockResolvedValueOnce({ items: [{ ...section, slug: "welcome" }] });
-    expect(await canRead(api, [legacy, stable])).toEqual([true, true]);
-    expect(get).toHaveBeenCalledTimes(2);
+    expect(await canRead(api, [hinted, stable])).toEqual([true, true]);
+    expect(get).toHaveBeenCalledTimes(4);
+    expect(get.mock.calls[1][1]?.limit).toBe(20);
+    expect(get.mock.calls[2][1]?.limit).toBe(10);
     expect(get).toHaveBeenLastCalledWith("sections", expect.objectContaining({ cursor: "next" }));
-    get.mockResolvedValueOnce({ items: [{ ...section, id: "replacement" }] });
-    expect(await canRead(api, [legacy, stable])).toEqual([false, false]);
+    get.mockResolvedValueOnce(replacement).mockResolvedValueOnce({ items: [replacement] });
+    expect(await canRead(api, [hinted, stable])).toEqual([false, false]);
+    get
+      .mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"))
+      .mockResolvedValueOnce({ items: [{ ...section, slug: "welcome" }] });
+    expect(await canRead(api, [hinted])).toEqual([true]);
     get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
-    expect(await canRead(api, [stable])).toEqual([false]);
+    expect(await canRead(api, [hinted])).toEqual([false]);
   });
-  it("refuses slug changes on pinned sections but allows renaming through Layout", async () => {
-    const { session, queue, actions, send } = setup();
-    const section = await session({ kind: "Section", id: "hero", pin: "stable" });
+  it("checks the returned section ID and only writes through Layout", async () => {
+    const { session, queue, actions, send, get } = setup();
+    const ref: Ref = { kind: "Section", id: "hero", pin: "stable" };
+    const section = await session(ref);
+    expect(allowedKinds({ ...grant, ref })).toEqual([]);
+    expect(scopes("Section")).toEqual(["content:read"]);
+    expect(sessionTypes(source, "Section")).not.toContain("update(");
+    expect(sessionTypes(source, "Layout")).toContain("interface EmDashLayoutSection ");
+    get.mockResolvedValueOnce({ id: "replacement", slug: "hero", title: "Private" });
+    await expect(section.read("read")).rejects.toThrow("different resource");
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
     const change = { patch: { slug: "intro" } };
-    await expect(section.write("update", change)).rejects.toThrow("Layout");
+    await expect(section.write("update", { patch: { title: "Title" } })).rejects.toThrow("Layout");
+    await expect(section.write("delete")).rejects.toThrow("Layout");
     expect(queue.submitAction).not.toHaveBeenCalled();
     const layout = await session({ kind: "Layout" });
     await layout.child("Section", "hero").write("update", change);
@@ -1608,6 +1637,77 @@ describe("domain behavior and observer coverage", () => {
       get.mockResolvedValueOnce({ item: { ...file, url } });
       expect(await asset.read("read")).toMatchObject({ url: null });
     }
+  });
+  it.each([true, false])("reviews cleared SEO fields with schema access = %s", async (schema) => {
+    const { session, queue, actions, send, get } = setup();
+    const entry = await session(article);
+    const saved: Data = {
+      title: "Headline",
+      description: "Summary",
+      image: "photo",
+      canonical: "https://news.example.com",
+    };
+    get.mockImplementation(async (path) => {
+      if (path.startsWith("schema/")) {
+        if (!schema) throw new ProviderError(403, "INSUFFICIENT_SCOPE");
+        return { item: model };
+      }
+      return { item: { ...story, seo: saved }, _rev: "1" };
+    });
+    const edit = (seo: Data) => entry.write("update", { revision: "1", changes: { seo } });
+    for (const key of Object.keys(saved)) await edit({ [key]: null });
+    await edit({ description: "  " });
+    await edit({ description: "Replacement" });
+    saved.canonical = null;
+    await edit({ canonical: null });
+    expect(queue.submitAction.mock.calls.map(([, d]) => d.autoApprovable)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+    ]);
+    saved.canonical = "https://news.example.com/story";
+    await expect(actions.apply(queue.submitAction.mock.calls.at(-1)![0])).rejects.toThrow(
+      "manual review",
+    );
+    expect(send).not.toHaveBeenCalled();
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(send).toHaveBeenCalledWith(
+      "PUT",
+      "content/posts/en1",
+      expect.objectContaining({ seo: { title: null } }),
+      undefined,
+    );
+  });
+  it("does not present discarded draft fields or references as a live preview", async () => {
+    const { session, get, queue, actions } = setup();
+    const live = { title: "Live title" },
+      draft = { title: "Unpublished title" };
+    get.mockImplementation(async (path) =>
+      path.endsWith("/compare")
+        ? { live, draft, hasChanges: true }
+        : { item: { ...story, status: "published", data: draft }, _rev: "1" },
+    );
+    const entry = await session(article, "discard");
+    await entry.write("discardDraft", { revision: "1" });
+    await expect(entry.read("read")).rejects.toThrow("draft discard");
+    await expect(entry.read("references")).rejects.toThrow("draft discard");
+    expect(await entry.read("compare")).toEqual({
+      hasChanges: false,
+      draft: null,
+      published: live,
+      revision: expect.stringMatching(/^preview:/),
+    });
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toContain(
+      requirements(origin, [["comparison", "posts", "en1"]])[0],
+    );
+    const other = await session(article, "other");
+    expect(await other.read("read")).toMatchObject({ fields: draft });
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    expect(await entry.read("read")).toMatchObject({ fields: draft });
   });
   it.each(["alt", "caption"])(
     "reviews removal of saved %s at submission and apply",

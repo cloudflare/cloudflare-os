@@ -359,6 +359,12 @@ export function overlay(
       throw new Error("This byline was deleted.");
     if (!same(r, x)) continue;
     if (r.kind === "Entry") {
+      // The comparison includes live fields, but not the live slug, rich-text
+      // rendition or full reference list. Never present discarded draft data.
+      if (x.method === "discardDraft" && (method === "read" || method === "references"))
+        throw new Error(
+          "Use compare() for the live fields. Wait for the draft discard to apply before reading this entry.",
+        );
       if (method === "read") edit(obj(result.value), x);
       if (method === "references" && x.method === "update") {
         for (const [key, list] of Object.entries(obj(obj(x.args.changes).references ?? {})))
@@ -385,6 +391,7 @@ export function overlay(
           v.revision = revisionFor(x);
         }
         if (x.method === "discardDraft") {
+          v.revision = revisionFor(x);
           v.draft = null;
           v.hasChanges = false;
         }

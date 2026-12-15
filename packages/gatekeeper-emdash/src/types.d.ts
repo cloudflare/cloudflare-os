@@ -148,7 +148,7 @@ export interface EmDashEntry {
   /** Cancels the pending publication. */
   unschedule(): Promise<void>;
 
-  /** Drops unpublished edits to this entry. */
+  /** Drops unpublished edits. Use compare() for the preview and wait for approval before reading fields or references again. */
   discardDraft(revision: string): Promise<void>;
 
   /** Moves this entry to trash and returns its recovery capability. */
@@ -946,10 +946,10 @@ export interface EmDashLayout {
   }): Promise<EmDashCursor<EmDashSectionInfo>>;
 
   /** Opens a reusable section. */
-  getSection(slug: string): Promise<EmDashSection>;
+  getSection(slug: string): Promise<EmDashLayoutSection>;
 
   /** Creates a reusable section from Portable Text or block data. */
-  createSection(input: EmDashSectionInput): Promise<EmDashSection>;
+  createSection(input: EmDashSectionInput): Promise<EmDashLayoutSection>;
 
   /** Lists widget areas in the site layout. */
   listWidgetAreas(): Promise<{ name: string; label: string }[]>;
@@ -1047,12 +1047,15 @@ export interface EmDashSectionInfo extends Omit<EmDashSectionInput, "source"> {
   source: "theme" | "user" | "import";
 }
 
-/** One section in the layout. */
+/** A read-only binding to one section. Reopen the binding if its slug changes. */
 export interface EmDashSection {
   /** Reads the section and its block contents. */
   read(): Promise<EmDashSectionInfo>;
+}
 
-  /** Updates its definition. Only a section opened through Layout can change its slug. Reopen it by the new slug. */
+/** A section opened through Layout. EmDash addresses writes by the current slug. */
+export interface EmDashLayoutSection extends EmDashSection {
+  /** Updates its definition. Reopen it by the new slug after renaming. */
   update(patch: Partial<Omit<EmDashSectionInput, "source" | "themeId">>): Promise<void>;
 
   /** Deletes the section. */

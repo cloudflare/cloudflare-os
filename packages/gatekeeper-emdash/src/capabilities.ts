@@ -849,13 +849,13 @@ class Layout extends RpcTarget implements T.EmDashLayout {
     return new Pages(this.#s.pages("listSections", { options }));
   }
 
-  async getSection(slug: string): Promise<T.EmDashSection> {
-    return new Section(this.#s.child("Section", slug));
+  async getSection(slug: string): Promise<T.EmDashLayoutSection> {
+    return new LayoutSection(this.#s.child("Section", slug));
   }
 
-  async createSection(input: T.EmDashSectionInput): Promise<T.EmDashSection> {
+  async createSection(input: T.EmDashSectionInput): Promise<T.EmDashLayoutSection> {
     const idCreated = await this.#s.write("createSection", { input });
-    return new Section(this.#s.child("Section", idCreated));
+    return new LayoutSection(this.#s.child("Section", idCreated));
   }
 
   async listWidgetAreas(): Promise<{ name: string; label: string }[]> {
@@ -924,6 +924,22 @@ class Menu extends RpcTarget implements T.EmDashMenu {
 
 @validateRpc()
 class Section extends RpcTarget implements T.EmDashSection {
+  #s: Session;
+  constructor(session: Session) {
+    super();
+    this.#s = session;
+  }
+  [Symbol.dispose]() {
+    this.#s.close();
+  }
+
+  async read(): Promise<T.EmDashSectionInfo> {
+    return this.#s.read("read");
+  }
+}
+
+@validateRpc()
+class LayoutSection extends RpcTarget implements T.EmDashLayoutSection {
   #s: Session;
   constructor(session: Session) {
     super();

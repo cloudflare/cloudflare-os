@@ -5,7 +5,7 @@ import type {
 import { RpcTarget } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
 import { type Grant, parseGrant, resources } from "./resources";
-import { entry, modelPath, taxonomyGroup, asset, collectionPath } from "./access";
+import { entry, sectionPage, modelPath, taxonomyGroup, asset, collectionPath } from "./access";
 import { lookup, record, transfer } from "./reads";
 import { type Source, ProviderError, plugins, str, rows, segment, obj, type Data } from "./wire";
 import type { PickerApi } from "./configurator/picker-types";
@@ -123,12 +123,12 @@ export class Picker extends RpcTarget implements PickerApi {
     const card = this.#choice.card;
     if (card === "Section" || card === "Import" || card === "Export") {
       const section = card === "Section";
-      const path = section ? "sections" : transfer + (card === "Import" ? "imports" : "exports");
-      const data = await this.#api.get(path, {
-        ...(section && { search: query.trim() || undefined }),
-        cursor,
-        limit: 50,
-      });
+      const data = section
+        ? await sectionPage(this.#api, { search: query.trim() || undefined, cursor }, 50)
+        : await this.#api.get(transfer + (card === "Import" ? "imports" : "exports"), {
+            cursor,
+            limit: 50,
+          });
       const nextCursor = data.nextCursor ? str(data.nextCursor) : null;
       if (nextCursor && nextCursor === cursor) throw new Error("EmDash repeated a page.");
       return {

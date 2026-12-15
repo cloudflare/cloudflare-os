@@ -156,6 +156,18 @@ export class Test extends DurableObject {
         using completed = await finalSession.getExport(requestId);
         if ((await completed.status()).id !== "one") throw Error("approved export ID lost");
       }
+      if (kind === "Section") {
+        for (const operation of ["update", "delete"]) {
+          let refused = false;
+          try {
+            if (operation === "update") await session.update({ title: "Other" });
+            else await session.delete();
+          } catch {
+            refused = true;
+          }
+          if (!refused || queue.actions.length) throw Error("writable direct section");
+        }
+      }
       if (kind === "Layout") {
         let refused = false;
         try {
@@ -168,6 +180,10 @@ export class Test extends DurableObject {
         if ((await menu.read()).locale !== "en") throw Error("menu locale lost");
         await menu.rename("New label");
         await approve(facet, queue.actions[0].id);
+        using section = await session.getSection("one");
+        if ((await section.read()).title !== "Footer") throw Error("wrong layout section");
+        await section.update({ title: "Replacement" });
+        await facet.rejectAction(queue.actions[1].id);
       }
       if (kind === "PluginTools") {
         let callId;

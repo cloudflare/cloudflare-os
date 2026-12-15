@@ -10,6 +10,7 @@ import {
   flattenTerms,
   termInventory,
   modelPath,
+  sectionPage,
   privateNeed,
   type Need,
 } from "./access";
@@ -174,7 +175,9 @@ export async function lookup(
   cursor?: Result["cursor"],
   transitions?: string[],
 ): Promise<Result> {
-  await ensureParent(api, r);
+  // Check a section's pin on the very row we return. Its slug can be reused
+  // between a preliminary identity probe and the actual read.
+  if (r.kind !== "Section") await ensureParent(api, r);
   const action = r.kind + "." + method;
   const needs: Need[] = [];
   const add = (kind: string, ...ids: unknown[]) =>
@@ -648,10 +651,14 @@ export async function lookup(
       add(path);
       return page(
         sections
-          ? await api.get(path, { ...pick(options, "search source"), ...query })
+          ? await sectionPage(
+              api,
+              { ...pick(options, "search source"), cursor: query.cursor },
+              query.limit,
+            )
           : await all(path),
         (x) => {
-          if (sections) add("section", x.id);
+          if (sections) add("section", str(x.slug), str(x.id));
           else add("area", x.name, x.id);
           return pick(
             x,
@@ -666,8 +673,10 @@ export async function lookup(
     case "WidgetArea.read": {
       const section = r.kind === "Section";
       const x = record(await api.get((section ? "sections/" : "widget-areas/") + id()));
-      if (section) add("section", x.id);
-      else add("area", r.id, x.id);
+      if (section) {
+        if (r.pin) assertId(x, r.pin);
+        add("section", str(x.slug), str(x.id));
+      } else add("area", r.id, x.id);
       return result(
         pick(
           x,

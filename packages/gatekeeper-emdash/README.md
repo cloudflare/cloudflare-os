@@ -38,7 +38,7 @@ await article.update(before.revision, { fields: { title: "An editor's guide" } }
 const preview = await article.compare();
 ```
 
-Open an entry through its collection to change term assignments, edit shared reference links, or publish or schedule an entry with shared fields. Even on a single-language site, a direct Entry binding can only read term assignments. Use the name and locale returned by listMenus() when opening a menu. To rename a section’s slug, open the section through Layout and rebind any direct section links afterward.
+Open an entry through its collection to change term assignments, edit shared reference links, or publish or schedule an entry with shared fields. Even on a single-language site, a direct Entry binding can only read term assignments. Use the name and locale returned by listMenus() when opening a menu. A direct Section grant is read-only. EmDash writes by slug, so open sections through Layout to edit or delete them. Rebind direct section links after a rename.
 
 Search returns only published entries. Use `collection.listEntries({ status: "draft" })` for drafts.
 

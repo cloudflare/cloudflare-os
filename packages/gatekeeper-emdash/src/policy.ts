@@ -125,7 +125,8 @@ function kindFor(kind: Kind, method: string): ActionKind {
   };
 }
 export function allowedKinds(grant: Grant) {
-  const seen = new Set([grant.ref.kind]);
+  if (grant.ref.kind === "Section") return [];
+  const seen = new Set<Kind>([grant.ref.kind]);
   const actions: ActionKind[] = [];
   for (const k of seen) {
     for (const child of children[k] ?? []) seen.add(child);

@@ -4,7 +4,8 @@ import {
   type McpTool,
 } from "@gadgets/mcp-shared/client";
 import { withClient, type ConnectionAccount } from "@gadgets/mcp-shared/connection";
-import { guardedFetch, readTextCapped, isAllowedUrl } from "@gadgets/mcp-shared/fetch";
+import { readTextCapped } from "@gadgets/gatekeeper-kit/response-body";
+import { guardedFetch, MAX_RESPONSE_BYTES, isAllowedUrl } from "@gadgets/mcp-shared/fetch";
 
 export type Data = Record<string, unknown>;
 export function obj(value: unknown): Data {
@@ -290,7 +291,7 @@ export class EmDashApi implements Source {
   async send(method: string, path: string, data?: Data | FormData | Uint8Array, params?: Data) {
     const response = await this.#request(method, path, data, params);
     if (response.status === 204) return {};
-    const payload = obj(parseJson(await readTextCapped(response)));
+    const payload = obj(parseJson(await readTextCapped(response, MAX_RESPONSE_BYTES)));
     if (payload.success !== true) throw new ProviderError(response.status, "INVALID_RESPONSE");
     if (Array.isArray(payload.data)) return { items: payload.data };
     return obj(payload.data ?? {});

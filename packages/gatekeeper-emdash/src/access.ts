@@ -1,3 +1,4 @@
+import { ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 import {
   filePath,
@@ -79,10 +80,12 @@ export async function ensureParent(api: Source, r: Ref) {
     assertId(obj((await api.get(modelPath(slug))).item), r.collectionId);
   }
   if (r.pin) {
+    // A GET followed by a slug-only mutation cannot enforce the pin.
+    // This also rejects writes staged by older versions of the gatekeeper.
+    if (r.kind === "Section") throw new Error("Edit sections through Layout.");
     const path = (
       {
         Menu: "menus/",
-        Section: "sections/",
         WidgetArea: "widget-areas/",
         Taxonomy: "taxonomies/",
         BlockType: "schema/block-types/",
@@ -111,22 +114,37 @@ async function menuAccess(api: Source, collection: string, target: string) {
   } catch (error) {
     if (!(error instanceof ProviderError && [403, 404].includes(error.status))) throw error;
   }
-  return pagedAccess(api, path, { status: "published" }, (row) => {
-    if (row.status !== "published") return [];
-    return row.translationGroup ? [str(row.id), str(row.translationGroup)] : [str(row.id)];
-  });
+  return pagedAccess(
+    (cursor) => api.get(path, { status: "published", limit: 20, cursor }),
+    (row) => {
+      if (row.status !== "published") return [];
+      return row.translationGroup ? [str(row.id), str(row.translationGroup)] : [str(row.id)];
+    },
+  );
+}
+
+/** Lists contain full block trees. On overflow, retry the same cursor with fewer sections. */
+export async function sectionPage(api: Source, params: Data, limit: number) {
+  for (;;) {
+    try {
+      return await api.get("sections", { ...params, limit });
+    } catch (error) {
+      if (!(error instanceof ResponseTooLargeError) || limit <= 1) throw error;
+      limit = Math.floor(limit / 2);
+    }
+  }
 }
 
 // Share one lazy inventory scan among all IDs in an observer check. The
 // caller discards the scan before checking another account or generation.
-function pagedAccess(api: Source, path: string, params: Data, ids: (row: Data) => string[]) {
+function pagedAccess(load: (cursor?: string) => Promise<Data>, ids: (row: Data) => string[]) {
   const visible = new Set<string>();
   let cursor: string | undefined | null;
   const seen = new Set<string>();
   return async (id: string) => {
     while (!visible.has(id)) {
       if (cursor === null) return false;
-      const page = await api.get(path, { ...params, limit: 20, cursor });
+      const page = await load(cursor);
       for (const row of rows(page.items)) for (const key of ids(row)) visible.add(key);
       cursor = page.nextCursor ? str(page.nextCursor) : null;
       if (cursor && (seen.has(cursor) || seen.size >= 100))
@@ -238,8 +256,9 @@ async function probe(
       const d = await api.tool("byline_get", { id: a });
       return obj(d.item ?? d).id === a;
     }
-    case "menus":
     case "sections":
+      return read(kind, { limit: 1 });
+    case "menus":
     case "widget-areas":
     case "taxonomies":
       return read(kind, { locale: a });
@@ -255,9 +274,19 @@ async function probe(
       return allowed(b);
     }
     case "section":
-      // Old records also contain the slug before the stable ID. The slug
-      // may have been renamed or reassigned to a different section.
-      return (ids.length === 1 || ids.length === 2) && sections(b ?? a);
+      if (ids.length === 1) return sections(a); // Earlier observations stored only an ID.
+      if (ids.length !== 2) return false;
+      // Slugs are lookup hints. Only the original ID proves visibility.
+      try {
+        if ((await api.get("sections/" + seg(a))).id === b) return true;
+      } catch (error) {
+        if (
+          !(error instanceof ProviderError && error.status === 404) &&
+          !(error instanceof ResponseTooLargeError)
+        )
+          throw error;
+      }
+      return sections(b);
     case "area":
     case "taxonomy": {
       const path = kind === "area" ? "widget-areas" : "taxonomies";
@@ -288,7 +317,10 @@ export async function canRead(api: Source, ids: string[]) {
   const epoch = await api.epoch();
   const results: boolean[] = [];
   const inventories = new Map<string, ReturnType<typeof termInventory>>();
-  const sections = pagedAccess(api, "sections", {}, (row) => [str(row.id)]);
+  const sections = pagedAccess(
+    (cursor) => sectionPage(api, { cursor }, 20),
+    (row) => [str(row.id)],
+  );
   const targets = new Map<string, Awaited<ReturnType<typeof menuAccess>>>();
   for (const id of ids) {
     let decoded;

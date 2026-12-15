@@ -23,7 +23,7 @@ const definitions = {
   Taxonomy: ["taxonomies/:id", "Taxonomy", "Manage one term tree and its translations."],
   Layout: ["layout", "Layout", "Menus, reusable sections and widget areas."],
   Menu: ["menus/:id/:locale", "Menu", "Edit one localized navigation menu."],
-  Section: ["sections/:id", "Section", "Manage one reusable section."],
+  Section: ["sections/:id", "Section", "Read one reusable section. Use Layout to edit sections."],
   WidgetArea: ["widget-areas/:id", "Widget area", "Manage widgets in one area."],
   Schema: ["schema", "Schema", "Manage collections, fields and block definitions."],
   CollectionModel: [
@@ -115,6 +115,9 @@ export function requestedScopes(ids: string[], includeOptional = true) {
       case "Taxonomies":
       case "Taxonomy":
         group = "content:read taxonomies:manage";
+        break;
+      case "Section":
+        group = "content:read";
         break;
       case "Layout":
         group = "content:read content:write menus:manage";
