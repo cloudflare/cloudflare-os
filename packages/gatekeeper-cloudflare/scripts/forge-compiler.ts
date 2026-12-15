@@ -16,11 +16,13 @@ import {
   type Type,
 } from "@cloudflare/forge";
 import {
+  NON_IDEMPOTENT_WRITE_OUTCOME,
   POLICY_TODO,
   type ActionDeliveryMode,
   type CompiledActionPolicy,
   type CompiledForgeCatalog,
   type CompiledOperationMetadata,
+  type GatekeeperExecutionOutcomeSpec,
   type GatekeeperOperationExtension,
   type GatekeeperOverlayDocument,
   type MetadataActionKind,
@@ -469,6 +471,123 @@ function extractOperationForgeOAuthScopes(
     .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
     .map((s) => s.trim());
   return [...new Set(normalized)];
+}
+
+function isPositiveInteger(value: number): boolean {
+  return Number.isInteger(value) && value >= 1;
+}
+
+function isValidHttpStatus(status: number): boolean {
+  return Number.isInteger(status) && status >= 100 && status <= 599;
+}
+
+function validateExecutionOutcome(
+  opKey: string,
+  access: GatekeeperOperationExtension["semantics"]["access"],
+  spec: GatekeeperExecutionOutcomeSpec | undefined,
+): void {
+  if ((access === "write" || access === "dynamic") && !spec) {
+    throw new Error(
+      `Write/dynamic operation "${opKey}" must declare executionOutcome in x-gatekeeper.`,
+    );
+  }
+  if (!spec) return;
+  const retryableSet = new Set<number>();
+  for (const status of spec.retryableHttpStatuses) {
+    if (!isValidHttpStatus(status)) {
+      throw new Error(
+        `Operation "${opKey}" executionOutcome.retryableHttpStatuses contains invalid HTTP status ${status}.`,
+      );
+    }
+    if (status >= 200 && status <= 299) {
+      throw new Error(
+        `Operation "${opKey}" executionOutcome.retryableHttpStatuses cannot include 2xx status ${status}; incomplete 2xx responses must remain outcome-unknown.`,
+      );
+    }
+    retryableSet.add(status);
+  }
+  for (const status of spec.outcomeUnknownHttpStatuses) {
+    if (!isValidHttpStatus(status)) {
+      throw new Error(
+        `Operation "${opKey}" executionOutcome.outcomeUnknownHttpStatuses contains invalid HTTP status ${status}.`,
+      );
+    }
+    if (retryableSet.has(status)) {
+      throw new Error(
+        `Operation "${opKey}" executionOutcome status ${status} cannot appear in both retryableHttpStatuses and outcomeUnknownHttpStatuses.`,
+      );
+    }
+  }
+  for (const status of spec.preDispatchRetryableStatuses) {
+    if (!isValidHttpStatus(status)) {
+      throw new Error(
+        `Operation "${opKey}" executionOutcome.preDispatchRetryableStatuses contains invalid HTTP status ${status}.`,
+      );
+    }
+  }
+  if (!spec.retry5xx) {
+    const forbidden5xx = spec.retryableHttpStatuses.filter(
+      (status) => status >= 500 && status <= 599,
+    );
+    if (forbidden5xx.length > 0) {
+      throw new Error(
+        `Operation "${opKey}" executionOutcome.retryableHttpStatuses cannot include 5xx status(es) [${forbidden5xx.join(", ")}] when retry5xx=false.`,
+      );
+    }
+  }
+  if (spec.idempotent !== true) {
+    if (spec.retry5xx) {
+      throw new Error(
+        `Operation "${opKey}" executionOutcome cannot set retry5xx=true unless idempotent=true.`,
+      );
+    }
+    if (!spec.unknownOnPostDispatchTransportError) {
+      throw new Error(
+        `Operation "${opKey}" executionOutcome cannot set unknownOnPostDispatchTransportError=false unless idempotent=true.`,
+      );
+    }
+    if (retryableSet.has(408)) {
+      throw new Error(
+        `Operation "${opKey}" executionOutcome cannot include 408 in retryableHttpStatuses unless idempotent=true.`,
+      );
+    }
+    const forbidden3xx = spec.retryableHttpStatuses.filter((s) => s >= 300 && s <= 399);
+    if (forbidden3xx.length > 0) {
+      throw new Error(
+        `Operation "${opKey}" executionOutcome.retryableHttpStatuses cannot include 3xx status(es) [${forbidden3xx.join(", ")}] unless idempotent=true.`,
+      );
+    }
+  }
+  if (spec.claimBeforeApply) {
+    if (!spec.unknownOnPostDispatchTransportError) {
+      throw new Error(
+        `Operation "${opKey}" with claimBeforeApply=true must set unknownOnPostDispatchTransportError=true (fail-closed).`,
+      );
+    }
+    if (spec.retry5xx) {
+      throw new Error(
+        `Operation "${opKey}" with claimBeforeApply=true must set retry5xx=false (fail-closed).`,
+      );
+    }
+    if (!spec.outcomeUnknownHttpStatuses.includes(408)) {
+      throw new Error(
+        `Operation "${opKey}" with claimBeforeApply=true must include 408 in outcomeUnknownHttpStatuses (fail-closed).`,
+      );
+    }
+  } else if (
+    spec.unknownOnPostDispatchTransportError ||
+    spec.outcomeUnknownHttpStatuses.length > 0 ||
+    !spec.retry5xx
+  ) {
+    throw new Error(
+      `Operation "${opKey}" executionOutcome can report ActionOutcomeUnknownError and must set claimBeforeApply=true.`,
+    );
+  }
+  if (spec.timeoutMs !== undefined && !isPositiveInteger(spec.timeoutMs)) {
+    throw new Error(
+      `Operation "${opKey}" executionOutcome.timeoutMs must be a positive integer when provided (got ${spec.timeoutMs}).`,
+    );
+  }
 }
 
 function validateOperationOAuthScopes(
@@ -1255,6 +1374,7 @@ export function compileWithForge(
     }
 
     const requestMediaTypes = collectRequestMediaTypes(method);
+    validateExecutionOutcome(opKey, ext.semantics.access, ext.executionOutcome);
     validateOperationOAuthScopes(
       opKey,
       resolvedSlices[ext.slice]!,
@@ -1323,6 +1443,7 @@ export function compileWithForge(
       dataExposure: ext.semantics.dataExposure,
       actionTags,
       ...(ext.quirks ? { quirks: ext.quirks } : {}),
+      ...(ext.executionOutcome ? { executionOutcome: ext.executionOutcome } : {}),
       ...(ext.requiredOAuthScopes ? { requiredOAuthScopes: ext.requiredOAuthScopes } : {}),
     };
   }
@@ -1805,8 +1926,8 @@ export function scaffoldPolicyBlanks(
         permissionChange: true,
       };
       policy["autoApprovable"] = false;
+      policy["executionOutcome"] = NON_IDEMPOTENT_WRITE_OUTCOME;
     }
-
     blanks.push({
       key: opKey,
       requiresConfirmation,

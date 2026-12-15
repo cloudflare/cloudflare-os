@@ -281,6 +281,22 @@ export interface GatekeeperOperationQuirks {
 
 
 /**
+ * Declarative 3-outcome execution & retry policy for mutating operations under
+ * `@gadgets/gatekeeper-kit/actions` (`ActionApplyError` vs retryable `Error`
+ * vs `ActionOutcomeUnknownError`).
+ */
+export interface GatekeeperExecutionOutcomeSpec {
+  readonly idempotent?: boolean;
+  readonly claimBeforeApply: boolean;
+  readonly retryableHttpStatuses: readonly number[];
+  readonly outcomeUnknownHttpStatuses: readonly number[];
+  readonly retry5xx: boolean;
+  readonly unknownOnPostDispatchTransportError: boolean;
+  readonly preDispatchRetryableStatuses: readonly number[];
+  readonly timeoutMs?: number;
+}
+
+/**
  * Vendor-agnostic Gatekeeper policy metadata carried as the `x-gatekeeper`
  * OpenAPI extension on each overlaid operation.
  */
@@ -300,6 +316,7 @@ export interface GatekeeperOperationExtension {
   readonly autoApprovable?: boolean;
   readonly forgeBridge?: ForgeNameBridgeSpec;
   readonly quirks?: GatekeeperOperationQuirks;
+  readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
   /** Additional OAuth scopes required for this operation beyond the slice baseline. */
   readonly requiredOAuthScopes?: readonly string[];
   /**
@@ -329,6 +346,21 @@ export interface GatekeeperOverlayDocument {
  */
 export const POLICY_TODO = "__GATEKEEPER_POLICY_TODO__" as const;
 export type PolicyTodo = typeof POLICY_TODO;
+
+/**
+ * Conservative fail-closed `executionOutcome` preset for non-idempotent
+ * mutating endpoints (claim before apply, never retry 5xx, classify HTTP 408
+ * and post-dispatch transport failures as `ActionOutcomeUnknownError`).
+ */
+export const NON_IDEMPOTENT_WRITE_OUTCOME = Object.freeze({
+  claimBeforeApply: true,
+  retryableHttpStatuses: Object.freeze([401, 429]),
+  outcomeUnknownHttpStatuses: Object.freeze([408]),
+  retry5xx: false,
+  unknownOnPostDispatchTransportError: true,
+  preDispatchRetryableStatuses: Object.freeze([401, 408, 429]),
+  timeoutMs: 30000,
+}) satisfies GatekeeperExecutionOutcomeSpec;
 
 /**
  * Defines a pure-data Gatekeeper policy config (`policy.config.ts`), matching
@@ -382,6 +414,7 @@ export interface CompiledOperationMetadata {
   readonly dataExposure: MetadataActionPolicyHints["dataExposure"];
   readonly actionTags: readonly string[];
   readonly quirks?: GatekeeperOperationQuirks;
+  readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
   readonly requiredOAuthScopes?: readonly string[];
 }
 
