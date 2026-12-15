@@ -68,6 +68,10 @@ type ThumbnailLogFields = {
   height?: number;
   hasDark?: boolean;
   outcome?: string;
+  failureCategory?: string;
+  httpStatus?: number;
+  maxConcurrentSessions?: number;
+  allowedBrowserAcquisitions?: number;
   error?: unknown;
 };
 
@@ -644,8 +648,27 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
         const activeSessionCount = Array.isArray(limitInfo.activeSessions) ? limitInfo.activeSessions.length : 0;
         const availableConcurrency = limitInfo.maxConcurrentSessions - activeSessionCount - headroom;
 
-        // Require at least 2 allowed acquisitions so background thumbnails never consume the last
-        // launch slot needed by foreground PDF/HTML exports (including Workers Free's 1/20s cap).
+        // Workers Free permits only 1 launch per 20s (maxConcurrentSessions <= 3), so background
+        // thumbnails can never leave a foreground export slot. Decline pending jobs instead of
+        // re-waking the pool alarm indefinitely.
+        if (
+          limitInfo.maxConcurrentSessions <= 3 &&
+          limitInfo.allowedBrowserAcquisitions < 2 &&
+          (limitInfo.timeUntilNextAllowedBrowserAcquisition ?? 0) === 0
+        ) {
+          this.#sql.exec(`DELETE FROM lanes WHERE lane_id = ? AND lease_id = ?`, nextLaneId, leaseId);
+          this.#sql.exec(`DELETE FROM pending_captures WHERE claim_id IS NULL`);
+          thumbnailLogger.info("declining background thumbnail capture on unsupported Free browser quota", {
+            event: "thumbnails.pool.quota.unsupported",
+            engine: "chromium",
+            maxConcurrentSessions: limitInfo.maxConcurrentSessions,
+            allowedBrowserAcquisitions: limitInfo.allowedBrowserAcquisitions,
+          });
+          break;
+        }
+
+        // Require at least 2 allowed acquisitions on Paid quotas so background thumbnails never
+        // consume the final launch slot needed by foreground PDF/HTML exports.
         if (limitInfo.allowedBrowserAcquisitions < 2 || availableConcurrency <= 0 || nextLaneId >= refreshedMaxLanes) {
           this.#sql.exec(`DELETE FROM lanes WHERE lane_id = ? AND lease_id = ?`, nextLaneId, leaseId);
           const waitMs = Math.max(5_000, limitInfo.timeUntilNextAllowedBrowserAcquisition || 20_000);

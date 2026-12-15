@@ -16,6 +16,7 @@ import {
   sendToBrowser,
   setDocumentTitle,
   waitForClientModule,
+  waitForThumbnailClientModule,
   waitForDomSettled,
   waitForDomSettledBounded,
   waitTwoAnimationFrames,
@@ -253,10 +254,13 @@ async function openIsolatedGadgetPage(
   page.on("close", () => transport.abort(new Error("Browser page closed.")));
   let rpcSession = new RpcSession(transport, new ExportFrameRoot(gadget));
   onSessionCloser(rpcSession.getRemoteMain());
-  try {
+  if (options.thumbnailMode) {
+    const status = await page.evaluate(waitForThumbnailClientModule);
+    if (status === "module_error") {
+      throw new GadgetClientModuleError("Gadget client module failed to initialize.");
+    }
+  } else {
     await page.evaluate(waitForClientModule);
-  } catch (error) {
-    throw new GadgetClientModuleError("Gadget client module failed to initialize.", { cause: error });
   }
   const frame = page.mainFrame() as FrameWithIsolatedRealm;
   return frame.isolatedRealm();

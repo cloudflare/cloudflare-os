@@ -542,7 +542,7 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
       );
     }
     if (!key) return null;
-    return readCachedOutputThumbnail(
+    let bytes = await readCachedOutputThumbnail(
       this.env,
       this.ctx,
       workspaceId,
@@ -550,6 +550,20 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
       key.captureId,
       Boolean(dark && key.hasDark),
     );
+    if (!bytes) return null;
+    if (auth.kind === "shared") {
+      // Last-handoff recheck (docs/observers.md §10): re-verify live access, observer scope, and
+      // quiescence after awaiting Cache/R2 so concurrent revocation or editing cannot leak bytes.
+      let overseer = this.overseers.get(this.overseers.idFromString(workspaceId));
+      let stillAuthorized = await overseer.authorizeSharedThumbnailRead(
+        this.#userId.toString(),
+        this.#userId.name!,
+        workpieceId,
+        digest,
+      );
+      if (!stillAuthorized || stillAuthorized.captureId !== key.captureId) return null;
+    }
+    return bytes;
   }
 
   subscribeToWorkspaceSummaries(subscriber: RpcStub<WorkspaceSummarySubscriber>): Promise<RpcStub<{}>> {

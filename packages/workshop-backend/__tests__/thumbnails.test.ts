@@ -74,6 +74,7 @@ vi.mock("@cloudflare/puppeteer", () => ({
       mainFrame: () => mainFrame,
       evaluate: vi.fn((fn: unknown) => {
         const src = String(fn);
+        if (src.includes("__workshopExportModulePromise")) return Promise.resolve("ok");
         if (src.includes("__workshopThumbnailUnavailable")) return Promise.resolve(false);
         if (src.includes("__workshopExportReady")) return Promise.resolve(undefined);
         if (src.includes("receive")) return new Promise(() => {});
@@ -448,7 +449,8 @@ describe("visual Library thumbnails (Chromium pack-first pool)", () => {
     await attachFakeBrowser(workspace, pool);
     await commitGadget(workspace, 10, "App 1");
 
-    // Only 1 acquisition left -> defers without consuming attempts or starving foreground exports.
+    // Only 1 acquisition left on Paid (maxConcurrentSessions = 200) -> defers without consuming
+    // attempts or starving foreground exports.
     await workspace.resolveThumbnailsForUser(owner.userId, owner.profileId, [10], { touchDemandLease: true });
     await vi.waitFor(async () => {
       expect((await pool.getPoolStats()).quotaBlockedUntil).toBeGreaterThan(Date.now());

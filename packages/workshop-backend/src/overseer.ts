@@ -9569,26 +9569,54 @@ class OverseerImpl implements AgentHooks {
   // Count of live mutable holds per gadget (open UI facets, agent tool sessions, hook firings).
   // Kept in memory alongside a durable pre-open generation bump so DO resets fail closed too.
   #activeMutableThumbnailHolds = new Map<WorkpieceId, number>();
-  #agentThumbnailHolds = new Map<number, Map<WorkpieceId, () => void>>();
+  // Bound to the specific live turn context (not just chatId) so tearing down or deleting a chat
+  // mid-turn still releases every hold unconditionally when the turn settles.
+  #agentThumbnailHolds = new Map<object, Map<WorkpieceId, () => void>>();
   // Keys with an in-process R2 PUT: skipped by expiry/delete sweeps so DELETE cannot overtake PUT.
   #inFlightThumbnailUploads = new Set<string>();
 
   #holdAgentThumbnail(chatId: number, gadgetId: WorkpieceId): void {
-    let byGadget = this.#agentThumbnailHolds.get(chatId);
+    let turnKey: object | undefined = this.#liveChats.get(chatId);
+    if (!turnKey) {
+      // Turn already lost live ownership; bump generation durably without stranding an unowned hold.
+      this.markThumbnailDirty(gadgetId, { codeChanged: false });
+      return;
+    }
+    let byGadget = this.#agentThumbnailHolds.get(turnKey);
     if (!byGadget) {
       byGadget = new Map();
-      this.#agentThumbnailHolds.set(chatId, byGadget);
+      this.#agentThumbnailHolds.set(turnKey, byGadget);
     }
     if (!byGadget.has(gadgetId)) {
       byGadget.set(gadgetId, this.enterMutableThumbnailHold(gadgetId));
     }
   }
 
-  #releaseAgentThumbnailHolds(chatId: number): void {
-    let byGadget = this.#agentThumbnailHolds.get(chatId);
+  #releaseAgentThumbnailHolds(turnKey: object): void {
+    let byGadget = this.#agentThumbnailHolds.get(turnKey);
     if (!byGadget) return;
-    this.#agentThumbnailHolds.delete(chatId);
+    this.#agentThumbnailHolds.delete(turnKey);
     for (let release of byGadget.values()) release();
+  }
+
+  /**
+   * Holds and invalidates every permanent gadget in the workspace for the duration of a hook
+   * firing, because `bindHook` attributes only the default/first gadget when one `executeCode`
+   * call forges callbacks targeting multiple gadgets.
+   */
+  enterWorkspaceThumbnailsHold(): () => void {
+    let releases: Array<() => void> = [];
+    for (let gadget of this.storage.gadgets.list()) {
+      if (gadget.type === "gadget" && !gadget.pending) {
+        releases.push(this.enterMutableThumbnailHold(gadget.id));
+      }
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      for (let release of releases) release();
+    };
   }
 
   #hasActiveMutableThumbnailHold(gadgetId: WorkpieceId): boolean {
@@ -9735,9 +9763,15 @@ class OverseerImpl implements AgentHooks {
     if ([...this.storage.pendingThumbnailDeletes.list({limit: 1})].length > 0) {
       return Date.now() + 1_000;
     }
+    let now = Date.now();
     let earliest: number | null = null;
     for (let upload of this.storage.pendingThumbnailUploads.list()) {
-      if (earliest === null || upload.expiresAt < earliest) earliest = upload.expiresAt;
+      // Keep a durable wake-up if the isolate resets, but push past-due timestamps forward while
+      // this isolate is actively running the R2 PUT so a slow upload cannot spin the alarm.
+      let wakeAt = this.#inFlightThumbnailUploads.has(upload.key)
+        ? Math.max(now + 15_000, upload.expiresAt)
+        : upload.expiresAt;
+      if (earliest === null || wakeAt < earliest) earliest = wakeAt;
     }
     return earliest;
   }
@@ -11845,6 +11879,8 @@ class OverseerImpl implements AgentHooks {
         // step's message is by construction lost, so nothing in the log backs it. Never throws,
         // so it can't mask an error propagating out of the turn.
         await this.reconcilePendingGadgets(chatId);
+        // Always release this turn's thumbnail holds even if deleteChat() tore down live ownership.
+        this.#releaseAgentThumbnailHolds(liveChat);
         // A turn that finished normally ends by accepting its chat's branch when the chat is in
         // Auto and all of it may be, before the chat goes idle, so that no turn or message can
         // start meanwhile and waitForAgent() returns only once it is done.
@@ -11862,8 +11898,6 @@ class OverseerImpl implements AgentHooks {
           // provisional streaming state when it observes that the agent is no longer running (i.e. when
           // chat metadata's activeAgent becomes unset, which happens just below).
 
-          // Release any mainline thumbnail holds taken by agent executeCode calls in this turn.
-          this.#releaseAgentThumbnailHolds(chatId);
           // The gadgets the turn invoked leave the chat's branch, unless something else keeps them
           // there (see branchGadgetIds); the metadata put below says so.
           this.#invokedGadgets.delete(chatId);
@@ -20172,12 +20206,11 @@ function makeHookFiringCallback(impl: OverseerImpl, hookId: number): NativeRpcSt
     // uncaught, too).
     async apply(_target, _thisArg, args: unknown[]) {
       let record = requireLiveHook(impl, hookId);
-      let gadgetId = record.gadgetId ?? impl.defaultGadgetId;
-      let release = gadgetId !== undefined ? impl.enterMutableThumbnailHold(gadgetId) : undefined;
+      let release = impl.enterWorkspaceThumbnailsHold();
       try {
         return await Reflect.apply(record.callback as any, undefined, args);
       } finally {
-        release?.();
+        release();
       }
     },
     get(_target, prop) {
@@ -20187,12 +20220,11 @@ function makeHookFiringCallback(impl: OverseerImpl, hookId: number): NativeRpcSt
       if (typeof prop === "symbol" || prop === "then") return undefined;
       return async (...args: unknown[]) => {
         let record = requireLiveHook(impl, hookId);
-        let gadgetId = record.gadgetId ?? impl.defaultGadgetId;
-        let release = gadgetId !== undefined ? impl.enterMutableThumbnailHold(gadgetId) : undefined;
+        let release = impl.enterWorkspaceThumbnailsHold();
         try {
           return await Reflect.apply((record.callback as any)[prop], record.callback, args);
         } finally {
-          release?.();
+          release();
         }
       };
     },
