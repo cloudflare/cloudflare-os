@@ -588,7 +588,10 @@ overseer does. `./testing` holds what is the same in each (alongside `branchHarn
   nor a session's can be handed to a test: `run()` for calls on a session (optionally on a
   `BranchView`), `queueLog()` for what the session's `RecordingQueue` was asked,
   `refuseObservations()` to have it refuse a read, as a user may, and `applyActions()`,
-  `stageActions()`, and `rejectAction()` to decide what it staged.
+  `stageActions()`, and `rejectAction()` to decide what it staged. Its facet stubs are minted
+  through the host's `ctx.restore()`, as the overseer's are, so the gatekeeper's own `ctx.restore()`
+  works under test, e.g. for a hook's delivery stub, and what it mints restores the facet after an
+  abort.
 - `run()`, `applyActions()`, `stageActions()`, and `rejectAction()` return an `Outcome`, read with
   `unwrap()` or `failure()`: a rejection that crosses RPC is reported as unhandled even where the
   test expects it. `queueLog()` returns the log itself, and `refuseObservations()` nothing.

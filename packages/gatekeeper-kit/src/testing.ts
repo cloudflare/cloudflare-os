@@ -6,6 +6,7 @@
  * Workshop does not hold. Workers only: its queues are `RpcTarget`s.
  */
 
+import * as workers from "cloudflare:workers";
 import { DurableObject, RpcStub, RpcTarget } from "cloudflare:workers";
 import type {
   ActionDescription,
@@ -510,6 +511,31 @@ export class RecordingQueue extends RpcTarget
 type BranchGatekeeperFacet = Fetcher<Gatekeeper<any> &
   Required<Pick<Gatekeeper<any>, "applyActions" | "stageActions">>>;
 
+// Read off the module: the published workers-types some importers compile against lack it.
+const restore = (workers as unknown as { restore: symbol }).restore;
+type Restorable = Record<symbol, ((params: unknown) => unknown) | undefined>;
+
+/**
+ * The test pool fronts each Durable Object with a wrapper that forwards only string-keyed methods
+ * to the instance it constructs, so `ctx.restore()`, which looks up `[restore]` on that wrapper,
+ * finds nothing. The wrapper inherits `DurableObject.prototype`, so a `[restore]` there asks the
+ * instance, reached through the wrapper's own (pool-internal) constructor hook, which also builds
+ * an instance the runtime is restoring cold.
+ */
+async function bridgedRestore(this: object, params: unknown): Promise<unknown> {
+  const ensure = Object.getOwnPropertySymbols(Object.getPrototypeOf(this))
+    .find(key => key.description === "kEnsureInstance");
+  const instance = ensure && (await (this as Record<symbol, () => Promise<{ instance: Restorable }>>)[ensure]!()).instance;
+  const target = instance?.[restore];
+  if (!target || target === bridgedRestore) {
+    throw new TypeError("This Durable Object does not implement a [restore]() method.");
+  }
+  return target.call(instance, params);
+}
+
+/** What a {@link GatekeeperTestHost} mints a facet's stub from, as the overseer does a gatekeeper's. */
+type FacetRestoreParams<Props> = { facetName: string; props: Props };
+
 /**
  * The Durable Object a test worker exports to reach its gatekeeper as the overseer does: as a
  * facet, the only way to instantiate a `DurableObjectClass` that carries props. A stub to a facet,
@@ -518,12 +544,17 @@ type BranchGatekeeperFacet = Fetcher<Gatekeeper<any> &
  *
  * A test worker subclasses it to name the gatekeeper's class, and adds what its suites need
  * besides, such as minting a verifier or binding a hook, over {@link gatekeeper} and {@link queue}.
- * A hook whose subscription mints its delivery stub with `ctx.restore()` also needs a stand-in for
- * that on the facet: the test pool's Durable Object wrappers don't forward `[restore]`, so the call
- * fails before `bindHook()` reaches the queue.
+ * Every facet stub is minted through the host's `ctx.restore()`, as the overseer mints a
+ * gatekeeper's, so the gatekeeper can call its own `ctx.restore()`, e.g. for a hook's delivery
+ * stub, and what it mints still reaches it after a round trip through storage.
  */
 export abstract class GatekeeperTestHost<Props, Env = unknown> extends DurableObject<Env> {
   readonly #queues = new Map<string, RecordingQueue>();
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    (DurableObject.prototype as unknown as Restorable)[restore] ??= bridgedRestore;
+  }
 
   /** The gatekeeper's class for a binding with `props`: `this.ctx.exports.<Class>({ props })`. */
   protected abstract gatekeeperClass(props: Props): DurableObjectClass<Gatekeeper<any>>;
@@ -532,13 +563,18 @@ export abstract class GatekeeperTestHost<Props, Env = unknown> extends DurableOb
    * The gatekeeper facet named `facetName`, made with `props` on first use. A facet keeps its
    * storage, so each scenario takes a fresh name.
    */
-  protected gatekeeper(facetName: string, props: Props): Fetcher<Gatekeeper<any>> {
+  protected async gatekeeper(facetName: string, props: Props): Promise<Fetcher<Gatekeeper<any>>> {
+    return await this.ctx.restore({ facetName, props } satisfies FacetRestoreParams<Props>);
+  }
+
+  /** Recreates a facet stub minted by {@link gatekeeper}; the runtime calls it, not a test. */
+  [restore]({ facetName, props }: FacetRestoreParams<Props>): Fetcher<Gatekeeper<any>> {
     return this.ctx.facets.get(facetName, () => ({ class: this.gatekeeperClass(props) }));
   }
 
   /**
    * Makes a facet's approval queue: a subclass's, where its sessions ask more than a recording one
-   * answers; for a subscription that calls `ctx.restore()` first, see {@link GatekeeperTestHost}.
+   * answers.
    */
   protected newQueue(): RecordingQueue {
     return new RecordingQueue();
@@ -561,8 +597,9 @@ export abstract class GatekeeperTestHost<Props, Env = unknown> extends DurableOb
     return await outcome(async () => {
       // A fake of the part of the queue a scenario reaches; a call on the rest fails as unimplemented.
       const queue = this.queue(facetName) as Partial<ApprovalQueue> as ApprovalQueue;
+      const gk = await this.gatekeeper(facetName, props);
       // @ts-expect-error Cap'n Web's types are cyclic here, as in the overseer.
-      const owned = [await this.gatekeeper(facetName, props).startSession(queue, branch)];
+      const owned = [await gk.startSession(queue, branch)];
       try {
         for (const [method, ...args] of steps) owned.push(await owned.at(-1)[method](...args));
         if (steps.length === 0) return undefined;
@@ -599,7 +636,7 @@ export abstract class GatekeeperTestHost<Props, Env = unknown> extends DurableOb
   ): Promise<Outcome<ApplyActionsResult>> {
     return await outcome(async () => {
       const unique = [...new Set(actions)];
-      const gk = this.gatekeeper(facetName, props) as BranchGatekeeperFacet;
+      const gk = await this.gatekeeper(facetName, props) as BranchGatekeeperFacet;
       using cache = new RpcStub(new RefusingGitCache()) as unknown as RpcStub<GitCache>;
       const result = await gk.applyActions(branch, unique, cache);
       this.queue(facetName).recordApply(unique, result);
@@ -611,9 +648,9 @@ export abstract class GatekeeperTestHost<Props, Env = unknown> extends DurableOb
   async stageActions(
     facetName: string, props: Props, actions: number[], branch: BranchView,
   ): Promise<Outcome<void>> {
-    return await outcome(() => {
-      const gk = this.gatekeeper(facetName, props) as BranchGatekeeperFacet;
-      return gk.stageActions(branch, actions);
+    return await outcome(async () => {
+      const gk = await this.gatekeeper(facetName, props) as BranchGatekeeperFacet;
+      return await gk.stageActions(branch, actions);
     });
   }
 
@@ -622,7 +659,8 @@ export abstract class GatekeeperTestHost<Props, Env = unknown> extends DurableOb
     facetName: string, props: Props, actionId: number,
   ): Promise<Outcome<void | { restart?: boolean; rejected?: number[] }>> {
     return await outcome(async () => {
-      const result = await this.gatekeeper(facetName, props).rejectAction(actionId);
+      const gk = await this.gatekeeper(facetName, props);
+      const result = await gk.rejectAction(actionId);
       this.queue(facetName).recordReject(actionId, result);
       return result;
     });

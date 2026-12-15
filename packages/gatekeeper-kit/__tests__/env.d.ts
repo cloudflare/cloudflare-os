@@ -8,6 +8,11 @@ import type { HookHost, StorageHost, TestHostFixture, TrackerHost } from "./work
 import type { ConformanceAccount, ConformanceResource } from "./workerd/conformance/gatekeeper.js";
 import type { BranchGatekeeper } from "./workerd/branch-gatekeeper.js";
 
+// `cloudflare:workers` exports `restore`, which the published workers-types omit.
+declare module "cloudflare:workers" {
+  export const restore: unique symbol;
+}
+
 declare global {
   namespace Cloudflare {
     interface GlobalProps {
