@@ -5888,6 +5888,9 @@ export type OutputThumbnailStatus = {
 
   /** Server-estimated milliseconds until polling again is useful while `pending` is true. */
   retryAfterMs?: number;
+
+  /** True when thumbnail capture is disabled or unavailable for this target so clients stop polling. */
+  disabled?: true;
 };
 
 /** Callback used by `AuthenticatedApi.subscribeToOutputs()`. */

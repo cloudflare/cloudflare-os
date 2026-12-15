@@ -148,7 +148,10 @@ export const useLibraryThumbnails = ({
     sessionScopeRef.current += 1
     if (accountChanged || apiChanged || reconnecting) {
       clearOutputThumbnailCache()
+    }
+    if (sharedMetaRef.current.size > 0) {
       sharedMetaRef.current.clear()
+      bump()
     }
     resolvedSignatureRef.current.clear()
     sharedPollCountsRef.current.clear()
@@ -367,9 +370,9 @@ export const useLibraryThumbnails = ({
                 // the shared card recovers as soon as the editor closes and a fresh capture lands.
                 scheduleResolve(SHARED_REVALIDATE_MS)
               }
-            } else if (output.owner && visibleKeysRef.current.has(key)) {
-              // Periodically revalidate visible shared previews (both active and transiently empty
-              // responses) so live edits, redactions, or recovery refresh or clear the card.
+            } else if (output.owner && visibleKeysRef.current.has(key) && !status.disabled) {
+              // Periodically revalidate visible shared previews (stop polling when server reports
+              // capture is disabled/ineligible for this workspace).
               sharedPollCountsRef.current.delete(key)
               scheduleResolve(SHARED_REVALIDATE_MS)
             }
@@ -450,12 +453,17 @@ export const useLibraryThumbnails = ({
     visibilityEpochRef.current.set(key, (visibilityEpochRef.current.get(key) ?? 0) + 1)
     resolvedSignatureRef.current.delete(key)
     sharedPollCountsRef.current.delete(key)
+    // Require fresh live authorization when a shared card re-enters the viewport (cached WebP
+    // bytes stay in LRU for instant reuse once the fresh resolve confirms the same digest).
+    if (sharedMetaRef.current.delete(key)) {
+      bump()
+    }
     const timer = pendingTimersRef.current.get(key)
     if (timer) {
       clearTimeout(timer)
       pendingTimersRef.current.delete(key)
     }
-  }, [])
+  }, [bump])
 
   const observerForRoot = useCallback((root: Element | null): IntersectionObserver => {
     const existing = observersByRootRef.current.get(root)

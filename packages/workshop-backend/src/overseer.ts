@@ -2837,8 +2837,15 @@ class OverseerImpl implements AgentHooks {
         this.markListingDirty("outputs");
         if (record.type === "gadget" && !record.pending &&
             (old.pending || old.type !== "gadget" || old.commitId !== record.commitId)) {
-          this.markThumbnailDirty(record.id, {codeChanged: true});
-          this.#scheduleEagerThumbnailEnqueue(record.id);
+          let clientEntry = record.commitId
+            ? this.gitCache.localPathEntryAtCommit(record.commitId, "client.js")
+            : undefined;
+          if (!clientEntry || (clientEntry.kind !== "file" && clientEntry.kind !== "executable")) {
+            this.#withdrawGadgetThumbnail(record.id);
+          } else {
+            this.markThumbnailDirty(record.id, {codeChanged: true});
+            this.#scheduleEagerThumbnailEnqueue(record.id);
+          }
         }
       },
       remove: () => this.markListingDirty("outputs"),
@@ -9705,7 +9712,9 @@ class OverseerImpl implements AgentHooks {
    * active holds in memory so eager capture waits for quiescence, and bumps again on release.
    */
   enterMutableThumbnailHold(gadgetId: WorkpieceId): () => void {
-    this.markThumbnailDirty(gadgetId, { codeChanged: false });
+    if (this.storage.gadgetThumbnails.get(gadgetId)) {
+      this.markThumbnailDirty(gadgetId, { codeChanged: false });
+    }
     this.#activeMutableThumbnailHolds.set(
         gadgetId, (this.#activeMutableThumbnailHolds.get(gadgetId) ?? 0) + 1);
     let released = false;
@@ -9715,13 +9724,32 @@ class OverseerImpl implements AgentHooks {
       let next = (this.#activeMutableThumbnailHolds.get(gadgetId) ?? 1) - 1;
       if (next <= 0) {
         this.#activeMutableThumbnailHolds.delete(gadgetId);
-        // Bump generation on close so edits persisted right before close are captured cleanly.
-        this.markThumbnailDirty(gadgetId, { codeChanged: false });
+        if (this.storage.gadgetThumbnails.get(gadgetId)) {
+          this.markThumbnailDirty(gadgetId, { codeChanged: false });
+        }
         this.#scheduleEagerThumbnailEnqueue(gadgetId);
       } else {
         this.#activeMutableThumbnailHolds.set(gadgetId, next);
       }
     };
+  }
+
+  /**
+   * Withdraws a published thumbnail and journals its R2 keys for deletion when a kept commit
+   * removes `client.js` from a gadget.
+   */
+  #withdrawGadgetThumbnail(gadgetId: WorkpieceId): void {
+    let existing = this.storage.gadgetThumbnails.get(gadgetId);
+    if (!existing) return;
+    let workspaceId = this.ctx.id.toString();
+    let now = Date.now();
+    if (existing.captureId) {
+      this.#journalThumbnailDeletesLocked(workspaceId, gadgetId, existing.captureId, existing.hasDark, now);
+    }
+    this.storage.gadgetThumbnails.delete(gadgetId);
+    this.storage.pendingThumbnailCaptures.delete(gadgetId);
+    this.markListingDirty("outputs");
+    this.#updateAlarm();
   }
 
   #thumbnailDrainPromise?: Promise<void>;
@@ -10150,7 +10178,8 @@ class OverseerImpl implements AgentHooks {
       }
 
       if (!eligibleForKitesurf && !this.storage.gadgetThumbnails.get(workpieceId)) {
-        results.push({ workspaceId, workpieceId });
+        // Tell clients capture is disabled for this workspace so shared cards do not re-poll every 30s.
+        results.push({ workspaceId, workpieceId, disabled: true });
         continue;
       }
       let rec = this.#getOrInitThumbnailRecord(workpieceId);
@@ -10168,13 +10197,14 @@ class OverseerImpl implements AgentHooks {
         continue;
       }
 
-      // If this generation permanently failed or Browser Run is unbound, return owner's prior
-      // thumbnail (if any) without enqueuing; collaborators NEVER receive stale historical digests.
+      // If this generation permanently failed or Browser Run is unbound/ineligible, return owner's
+      // prior thumbnail (if any) without enqueuing and mark disabled so clients stop polling.
       if (rec.failedGeneration === rec.generation || !this.#hasThumbnailBrowser()) {
         results.push({
           workspaceId,
           workpieceId,
           ...(isOwner && thumbnail ? { thumbnail } : {}),
+          disabled: true,
         });
         continue;
       }
@@ -10310,9 +10340,6 @@ class OverseerImpl implements AgentHooks {
       this.deleteGadgetSnapshots([snapshot.facetName]);
     }
 
-    if (captureResult.kind === "browser_dead") {
-      return { kind: "retryable_error" };
-    }
     if (captureResult.kind === "non_capturable") {
       this.#markThumbnailFailed(workpieceId, expectedGeneration);
       thumbnailLogger.info("gadget marked non-capturable for current generation", {

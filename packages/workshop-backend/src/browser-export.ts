@@ -1,4 +1,4 @@
-import { connect, launch, type Browser, type BrowserContext, type Page } from "@cloudflare/puppeteer";
+import { launch, type Browser, type Page } from "@cloudflare/puppeteer";
 import { RpcSession, RpcStub, RpcTarget, type RpcTransport } from "capnweb";
 import { validateRpc } from "capnweb-validate";
 import { createLogger } from "@gadgets/observability/logger";
@@ -402,8 +402,6 @@ function streamBytes(bytes: Uint8Array): ReadableStream<Uint8Array> {
 /** Options for capturing a light/dark WebP preview of a Gadget snapshot. */
 export interface CaptureGadgetThumbnailOptions {
   browserBinding: BrowserRun;
-  /** Existing Browser Run session ID owned by the pool; omit to launch an ephemeral browser. */
-  sessionId?: string;
   /** Alternate browser engine when launching an ephemeral session (e.g. `"kitesurf"`). */
   browser?: "kitesurf";
   bundle: UiBundle;
@@ -414,11 +412,11 @@ export interface CaptureGadgetThumbnailOptions {
   width?: number;
   /** CSS viewport height (defaults to 800). */
   height?: number;
-  /** Device scale factor (defaults to 1 for normalized cross-engine captures; 0.5 for half-res Chromium). */
+  /** Device scale factor (defaults to 1 for normalized cross-engine captures). */
   deviceScaleFactor?: number;
 }
 
-/** Result of capturing a Gadget thumbnail in a headless browser. */
+/** Result of capturing a Gadget thumbnail in an ephemeral headless browser. */
 export type GadgetThumbnailCaptureResult =
   | {
       kind: "captured";
@@ -430,10 +428,7 @@ export type GadgetThumbnailCaptureResult =
       connectMs: number;
       renderMs: number;
     }
-  | { kind: "non_capturable" }
-  | { kind: "browser_dead" };
-
-const THUMBNAIL_CLEANUP_TIMEOUT_MS = 5_000;
+  | { kind: "non_capturable" };
 
 async function sha256Hex(first: Uint8Array, second?: Uint8Array): Promise<string> {
   let input: BufferSource;
@@ -448,18 +443,6 @@ async function sha256Hex(first: Uint8Array, second?: Uint8Array): Promise<string
   return new Uint8Array(await crypto.subtle.digest("SHA-256", input)).toHex();
 }
 
-async function closeWithTimeout(action: () => Promise<void>, timeoutMs: number): Promise<boolean> {
-  const { promise: timeout, resolve: onTimeout } = Promise.withResolvers<false>();
-  const timer = setTimeout(() => onTimeout(false), timeoutMs);
-  try {
-    return await Promise.race([
-      action().then(() => true, () => false),
-      timeout,
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 /** Parses width and height from a WebP container header (VP8, VP8L, or VP8X). */
 export function parseWebpDimensions(bytes: Uint8Array): { width: number; height: number } | null {
@@ -487,33 +470,16 @@ export function parseWebpDimensions(bytes: Uint8Array): { width: number; height:
   return null;
 }
 
-async function disconnectBrowser(browser: Browser): Promise<void> {
-  const { promise: timeout, resolve: onTimeout } = Promise.withResolvers<void>();
-  const timer = setTimeout(onTimeout, THUMBNAIL_CLEANUP_TIMEOUT_MS);
-  try {
-    await Promise.race([Promise.resolve(browser.disconnect()), timeout]);
-  } catch {
-    // Disconnecting a dead CDP socket is expected during recovery.
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /**
- * Captures a light/dark WebP preview of a Gadget snapshot inside an isolated browser context.
- *
- * When `sessionId` is supplied, connects to the pool-owned session, opens a fresh incognito
- * `BrowserContext`, closes the context with a bounded timeout, and calls `browser.disconnect()`
- * (retiring the session as `browser_dead` if context cleanup stalls or the CDP connection drops).
- * When omitted, launches and closes an ephemeral browser. Takes ownership of `gadget` and always
- * disposes it before returning.
+ * Captures a light/dark WebP preview of a Gadget snapshot in an ephemeral headless browser
+ * (Kitesurf in production/preview). Takes ownership of `gadget` and always disposes it before
+ * returning, releasing the browser through the existing bounded `closeBrowser()` path.
  */
 export async function captureGadgetThumbnailInBrowser(
   options: CaptureGadgetThumbnailOptions,
 ): Promise<GadgetThumbnailCaptureResult> {
   const {
     browserBinding,
-    sessionId,
     browser: engine,
     bundle,
     documentTitle,
@@ -525,34 +491,19 @@ export async function captureGadgetThumbnailInBrowser(
   const connectStartedAt = Date.now();
   const deadline = createExportDeadline("Thumbnail capture timed out.", THUMBNAIL_CAPTURE_TIMEOUT_MS);
 
-  let connectPromise = sessionId
-    ? connect(browserBinding, sessionId)
-    : launch(browserBinding, engine ? { browser: engine } : undefined);
+  let connectPromise = launch(browserBinding, engine ? { browser: engine } : undefined);
   let browser: Browser;
   try {
     browser = await deadline.race(connectPromise);
   } catch (error) {
     deadline.clear();
     gadget[Symbol.dispose]();
-    void connectPromise.then(
-      b => (sessionId ? disconnectBrowser(b) : closeBrowser(b)),
-      () => {},
-    );
-    // Any failure during CDP connection to an acquired pooled session means the session is unusable.
-    if (sessionId) {
-      return { kind: "browser_dead" };
-    }
+    void connectPromise.then(b => closeBrowser(b), () => {});
     throw error;
   }
   const connectMs = Date.now() - connectStartedAt;
   const renderStartedAt = Date.now();
 
-  let browserDisconnected = false;
-  browser.on("disconnected", () => { browserDisconnected = true; });
-  const isDisconnected = () => browserDisconnected || browser.connected === false;
-
-  let context: BrowserContext | undefined;
-  let contextCreateStarted = false;
   let page: Page | undefined;
   let sessionCloser: RpcStub<any> | undefined;
   let moduleError = false;
@@ -561,13 +512,7 @@ export async function captureGadgetThumbnailInBrowser(
   let hasThrown = false;
   try {
     outcome = await deadline.race((async (): Promise<GadgetThumbnailCaptureResult> => {
-      if (sessionId) {
-        contextCreateStarted = true;
-        context = await browser.createBrowserContext();
-        page = await context.newPage();
-      } else {
-        page = await browser.newPage();
-      }
+      page = await browser.newPage();
       page.on("pageerror", () => { moduleError = true; });
       await page.setViewport({ width, height, deviceScaleFactor });
       await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "light" }]);
@@ -582,7 +527,6 @@ export async function captureGadgetThumbnailInBrowser(
           closer => { sessionCloser = closer; },
         );
       } catch (error) {
-        if (sessionId && isDisconnected()) return { kind: "browser_dead" };
         // Only treat confirmed client-module failures as non-capturable; ephemeral Kitesurf or CDP
         // setup disconnects propagate so the capture retries cleanly instead of being suppressed.
         if (error instanceof GadgetClientModuleError) return { kind: "non_capturable" };
@@ -626,12 +570,8 @@ export async function captureGadgetThumbnailInBrowser(
       };
     })());
   } catch (error) {
-    if (sessionId && isDisconnected()) {
-      outcome = { kind: "browser_dead" };
-    } else {
-      thrownError = error;
-      hasThrown = true;
-    }
+    thrownError = error;
+    hasThrown = true;
   } finally {
     deadline.clear();
     if (sessionCloser) {
@@ -639,27 +579,7 @@ export async function captureGadgetThumbnailInBrowser(
     } else {
       gadget[Symbol.dispose]();
     }
-    // If deadline fired while createBrowserContext() was in flight, Chromium may have created a
-    // context without disposeOnDetach; treat cleanup as unconfirmed so the pool retires the lane.
-    let cleanupClean = !(sessionId && contextCreateStarted && !context);
-    try {
-      if (context) {
-        cleanupClean = await closeWithTimeout(() => context!.close(), THUMBNAIL_CLEANUP_TIMEOUT_MS);
-      } else if (page) {
-        cleanupClean = await closeWithTimeout(() => page!.close(), THUMBNAIL_CLEANUP_TIMEOUT_MS);
-      }
-    } finally {
-      if (sessionId) {
-        await disconnectBrowser(browser);
-      } else {
-        await closeBrowser(browser);
-      }
-    }
-    // Never return an unclean pooled browser session to the pool for another workspace to reuse.
-    if (sessionId && !cleanupClean) {
-      hasThrown = false;
-      outcome = { kind: "browser_dead" };
-    }
+    await closeBrowser(browser);
   }
 
   if (hasThrown) throw thrownError;
