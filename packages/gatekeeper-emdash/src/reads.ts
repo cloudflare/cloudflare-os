@@ -18,7 +18,7 @@ import {
 } from "./access";
 import type { Grant, Ref } from "./resources";
 import type { Change } from "./writes";
-import { previewTermUpdates, temporary } from "./simulation";
+import { previewTermUpdates, sameResource, temporary } from "./simulation";
 import {
   filePath,
   obj,
@@ -268,8 +268,21 @@ export async function lookup(
   const locale = a.locale ?? r.locale;
   const editorial = () => add("draft", r.collection, r.id);
   // EmDash accepts a slug here and returns no resolved entry ID.
-  if (action === "Entry.terms" && r.single)
-    throw new Error("Open the entry through a Collection binding to read term assignments.");
+  if (action === "Entry.terms") {
+    if (r.single)
+      throw new Error("Open the entry through a Collection binding to read term assignments.");
+    if (
+      pending.some(
+        (change) =>
+          change.method === "setTerms" &&
+          sameResource(r, change) &&
+          change.args.taxonomy === a.taxonomy,
+      )
+    )
+      throw new Error(
+        "Wait for the term replacement to be decided, then read terms() again for the current selection.",
+      );
+  }
   if (
     r.kind === "Discussion" ||
     (r.kind === "Entry" && ["terms", "lockStatus", "revisions"].includes(method))
@@ -453,14 +466,20 @@ export async function lookup(
     case "Entry.references": {
       const { item, revision } = await entry(api, r, options.richText === "markdown");
       add(revision ? "draft" : "published", r.collection, r.id);
-      return result(
-        method === "read"
-          ? details(item, revision)
-          : await references(api, r, item, revision, {
-              needs,
-              fields: a.field === undefined ? undefined : [str(a.field)],
-            }),
+      if (method === "read") return result(details(item, revision));
+      // The overlay supplies replacements from the caller's own actions.
+      // Do not page through or record hidden, superseded targets.
+      const replaced = new Set(
+        pending.flatMap((change) =>
+          change.method === "update" && sameResource(r, change)
+            ? Object.keys(obj(obj(change.args.changes).references ?? {}))
+            : [],
+        ),
       );
+      const fields = (
+        a.field === undefined ? Object.keys(obj(item.references ?? {})) : [str(a.field)]
+      ).filter((slug) => !replaced.has(slug));
+      return result(await references(api, r, item, revision, { needs, fields }));
     }
     case "Entry.compare": {
       editorial();

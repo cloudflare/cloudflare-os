@@ -122,6 +122,56 @@ export class Picker extends RpcTarget implements PickerApi {
     const members = this.#members(acceptedPatterns);
     if (!members.length) return { items: [] };
     const card = this.#choice.card;
+    if (card === "MediaLibrary") {
+      const base = this.#api.origin + "/_emdash/admin/";
+      const directories = members.filter((member) => member.kind !== "MediaLibrary");
+      const library = members.find((member) => member.kind === "MediaLibrary");
+      if (parentId === "root" && (library || directories.length > 1)) {
+        return {
+          items: [
+            ...(library
+              ? [
+                  {
+                    id: base + library.path,
+                    title: library.resource.title,
+                    subtitle: library.resource.description,
+                    kind: "leaf" as const,
+                  },
+                ]
+              : []),
+            ...directories.map(({ kind, resource }) => ({
+              id: resource.id,
+              title: kind === "Asset" ? "Assets" : "Folders",
+              kind: "container" as const,
+              selectable: false,
+            })),
+          ],
+          notice: query && directories.length ? "Open Assets or Folders to search by name." : "",
+        };
+      }
+      const view = directories.find(
+        ({ resource }) =>
+          resource.id === parentId || (parentId === "root" && directories.length === 1),
+      );
+      if (!view) throw new Error("Choose an available media view.");
+      const assets = view.kind === "Asset";
+      const data = await this.#api.get(assets ? "media" : "media/folders", {
+        q: query.trim() || undefined,
+        cursor,
+        limit: 50,
+      });
+      const nextCursor = data.nextCursor ? str(data.nextCursor) : null;
+      if (nextCursor && cursor === nextCursor) throw new Error("EmDash repeated a media page.");
+      return {
+        items: rows(data.items).map((row) => ({
+          id: base + view.path.replace(":id", segment(row.id)),
+          title: String((assets ? row.filename : row.name) || row.id),
+          subtitle: str(row.id),
+          kind: "leaf" as const,
+        })),
+        nextCursor,
+      };
+    }
     if (card === "Section" || card === "Import" || card === "Export") {
       const section = card === "Section";
       const data = section
@@ -241,7 +291,8 @@ export class Picker extends RpcTarget implements PickerApi {
     acceptedPatterns?: string[],
   ): Promise<{ value: string; title: string; subtitle?: string }[]> {
     const members = this.#members(acceptedPatterns);
-    if (this.#choice.card === "Collection") throw new Error("Browse the collection picker.");
+    if (this.#choice.card === "Collection" || this.#choice.card === "MediaLibrary")
+      throw new Error("Use the paged resource picker.");
     if (members.length === 0) return [];
     if (members.length === 1) return this.#options(members[0], query);
     // A site may offer only a subset of the card's operations (e.g. no MCP).
@@ -319,15 +370,11 @@ export class Picker extends RpcTarget implements PickerApi {
         : await api.get(
             kind === "Collection" || kind === "CollectionModel"
               ? "schema/collections"
-              : kind === "Asset"
-                ? "media"
-                : kind === "MediaFolder"
-                  ? "media/folders"
-                  : kind === "Import"
-                    ? transfer + "imports"
-                    : kind === "Export"
-                      ? transfer + "exports"
-                      : paths[kind as keyof typeof paths],
+              : kind === "Import"
+                ? transfer + "imports"
+                : kind === "Export"
+                  ? transfer + "exports"
+                  : paths[kind as keyof typeof paths],
             { q: query || undefined, limit: 50 },
           );
     for (const x of rows(list.items ?? list.taxonomies)) {

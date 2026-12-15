@@ -11,7 +11,7 @@ export function temporary(value: unknown): value is string {
 export const createsEntry = (x: Change) =>
   x.method === "createDraft" || x.method === "createTranslation";
 export const revisionFor = (x: Change) => (createsEntry(x) ? "revision:" : "preview:") + x.key;
-function same(r: Ref, x: Change) {
+export function sameResource(r: Ref, x: Change) {
   return (
     r.kind === x.ref.kind &&
     r.id === x.ref.id &&
@@ -319,7 +319,7 @@ function simulateList(
   for (const x of changes) {
     const a = x.args;
     const input = obj(a.input ?? {});
-    const owned = same(r, x);
+    const owned = sameResource(r, x);
     if (first && owned) {
       if (op === "Schema.listCollections" && x.method === "deleteCollection") {
         const i = items.findIndex((item) => item.slug === a.slug);
@@ -401,7 +401,7 @@ export function overlay(
     for (const change of changes) {
       if (
         first &&
-        same(r, change) &&
+        sameResource(r, change) &&
         ["createDraft", "createTranslation"].includes(change.method)
       ) {
         const item = draft(change);
@@ -468,7 +468,7 @@ export function overlay(
       x.args.id === r.id
     )
       throw new Error("This byline was deleted.");
-    if (!same(r, x)) continue;
+    if (!sameResource(r, x)) continue;
     if (r.kind === "Entry") {
       // The comparison includes live fields, but not the live slug, rich-text
       // rendition or full reference list. Never present discarded draft data.

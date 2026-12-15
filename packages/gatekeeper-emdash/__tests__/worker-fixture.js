@@ -294,6 +294,30 @@ export class Test extends DurableObject {
       )
         throw Error("lost transfer selection");
     }
+    const mediaCard = await user.startResourceConfigurator("media-library");
+    using libraryPicker = mediaCard.ui;
+    const locations = (await libraryPicker.browse(root)).items;
+    if (!locations.some((item) => item.id.endsWith("/admin/media") && item.kind === "leaf"))
+      throw Error("missing whole media library grant");
+    for (const [type, path] of [
+      ["media-folder", "folders"],
+      ["asset", "assets"],
+    ]) {
+      const location = locations.find((item) => item.id === type);
+      if (location?.kind !== "container" || location.selectable)
+        throw Error("media browse location is not a directory");
+      const requestPage = { ...root, parentId: location.id, query: "Photo" };
+      const page = await libraryPicker.browse(requestPage);
+      if (!page.nextCursor) throw Error("lost media continuation");
+      const next = await libraryPicker.browse({ ...requestPage, cursor: page.nextCursor });
+      const chosenMedia = await libraryPicker.selected(next.items[0].id);
+      if (!chosenMedia.endsWith("/media/" + path + "/late") || next.nextCursor)
+        throw Error("could not select a later media result");
+      const onlyMedia = [specs.find((spec) => spec.id === type).urlPattern];
+      const filtered = await libraryPicker.browse({ ...root, query: "Photo" }, onlyMedia);
+      if (!filtered.items[0]?.id.endsWith("/media/" + path + "/first") || !filtered.nextCursor)
+        throw Error("single-type media picker lost a result");
+    }
     const sectionCard = await user.startResourceConfigurator("section");
     using sectionPicker = sectionCard.ui;
     const filter = { ...root, query: "Footer" };

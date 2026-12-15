@@ -190,6 +190,22 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
         });
       }
     }
+    if (path === "media" || path === "media/folders") {
+      const params = new URL(req.url).searchParams;
+      if (params.get("limit") === "50") {
+        assert.equal(params.get("q"), "Photo");
+        const cursor = path === "media" ? "assets-next" : "folders-next";
+        const more = params.has("cursor");
+        if (more) assert.equal(params.get("cursor"), cursor);
+        return Response.json({
+          success: true,
+          data: {
+            items: [{ id: more ? "late" : "first", filename: "Photo.jpg", name: "Photos" }],
+            nextCursor: more ? undefined : cursor,
+          },
+        });
+      }
+    }
     if (path === "sections") {
       const params = new URL(req.url).searchParams;
       assert.equal(params.get("search"), "Footer");

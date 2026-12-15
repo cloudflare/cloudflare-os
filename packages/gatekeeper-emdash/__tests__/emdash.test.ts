@@ -2018,6 +2018,14 @@ describe("domain behavior and observer coverage", () => {
         });
       await expect(edit(expected.slice(0, 50))).rejects.toThrow("reference selection changed");
       await edit(expected);
+      get.mockClear();
+      expect(await entry.read("references")).toEqual({
+        related: { ids: ["page-0"], complete: true },
+      });
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+        requirements(origin, [["draft", "posts", story.id]]),
+      );
       await actions.apply(queue.submitAction.mock.calls[0][0]);
       expect(send).toHaveBeenCalledWith(
         "PUT",
@@ -2043,6 +2051,49 @@ describe("domain behavior and observer coverage", () => {
     expect(await (await session(article)).read("references")).toEqual({
       related: { ids: [], complete: false },
     });
+  });
+  it("records the source and only untouched targets while previewing replaced links", async () => {
+    const { session, queue, get } = setup();
+    const entry = await session(collectionEntry, "editing");
+    const other = await session(collectionEntry, "other");
+    const current = {
+      ...story,
+      translationGroup: null,
+      references: {
+        related: { children: [{ collection: "pages", id: "old" }] },
+        more: { children: [{ collection: "pages", id: "kept" }] },
+      },
+    };
+    get.mockImplementation(async (path) =>
+      path.startsWith("schema/")
+        ? {
+            item: {
+              ...model,
+              fields: [{ slug: "related", type: "reference", translatable: true }],
+            },
+          }
+        : { item: current, _rev: "1" },
+    );
+    await entry.write("update", {
+      revision: "1",
+      changes: { references: { related: { expected: ["old"], replacement: ["new"] } } },
+    });
+    expect(await entry.read("references")).toMatchObject({
+      related: { ids: ["new"] },
+      more: { ids: ["kept"] },
+    });
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+      requirements(origin, [
+        ["draft", "posts", story.id],
+        ["reference-target", "pages", "kept"],
+      ]),
+    );
+    expect(await other.read("references", { field: "related" })).toMatchObject({
+      related: { ids: ["old"] },
+    });
+    expect(queue.authorizeObservation.mock.calls[1][0].subresources).toContain(
+      requirements(origin, [["reference-target", "pages", "old"]])[0],
+    );
   });
   it("reviews an additive reference edit that might drop a hidden trashed target", async () => {
     const { session, get, queue } = setup();
@@ -2792,6 +2843,25 @@ describe("domain behavior and observer coverage", () => {
       "lockStatus()",
     );
     expect(send).toHaveBeenCalledTimes(1);
+  });
+  it("withholds stale assignment baselines only in the editing branch and taxonomy", async () => {
+    const { session, get, actions, queue } = setup();
+    get.mockImplementation(async (path) =>
+      path.includes("/terms/")
+        ? { terms: [{ id: "old" }], unresolved: [] }
+        : { item: { ...story, translationGroup: null }, _rev: "1" },
+    );
+    const entry = await session(collectionEntry, "editing");
+    const other = await session(collectionEntry, "other");
+    const taxonomy = "topics";
+    await entry.write("setTerms", { taxonomy, termIds: ["new"], expectedTermIds: ["old"] });
+    await expect(entry.read("terms", { taxonomy })).rejects.toThrow("read terms() again");
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
+    const saved = { expectedTermIds: ["old"] };
+    expect(await other.read("terms", { taxonomy })).toMatchObject(saved);
+    expect(await entry.read("terms", { taxonomy: "tags" })).toMatchObject(saved);
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    expect(await entry.read("terms", { taxonomy })).toMatchObject(saved);
   });
   it("marks a rejected term precondition as a definite conflict", async () => {
     const { session, get, queue, send, actions } = setup();
