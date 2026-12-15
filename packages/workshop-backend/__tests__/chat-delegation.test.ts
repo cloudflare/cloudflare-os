@@ -301,25 +301,45 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
       expect(peerMsg?.type === "message" && peerMsg.steered).toBe(true);
       expect(peerMsg?.type === "message" && peerMsg.fromAgent).toEqual({ chatId: 9, label: "Gateway" });
 
-      // Complete automated turn, then simulate human handoff freeze.
+      // Use a fresh spawned chat (without the human steer tested above) to verify automated outcome
+      // and permanent freeze on first human takeover.
+      const handoffChatId = impl.nextChatId();
+      const handoffTs = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: handoffChatId, title: "Handoff Worker", started: handoffTs, lastActive: handoffTs,
+        spawnerId: 1, spawnerName: "Spawner", mode: "review",
+      });
+      const handoffStartSeq = impl.nextChatSequence(handoffChatId);
+      impl.storage.chatContext.put({
+        chatId: handoffChatId,
+        bindings: {},
+        spawnerConfig: { modelId: AGENT.id, env: {}, creatorUserId: "owner-user-do" },
+        lastAutomatedTaskSeq: handoffStartSeq,
+      });
       impl.storage.chats.put({
-        chatId,
-        sequence: impl.nextChatSequence(chatId),
+        chatId: handoffChatId,
+        sequence: handoffStartSeq,
+        timestamp: impl.getChatTimestamp(),
+        author: { type: "gadget", id: USER.id, name: "Spawner" },
+        type: "message",
+        message: "Compute net refund",
+      });
+      impl.storage.chats.put({
+        chatId: handoffChatId,
+        sequence: impl.nextChatSequence(handoffChatId),
         timestamp: impl.getChatTimestamp(),
         author: AGENT,
         type: "message",
         message: "Automated task answer: $4,190.50",
       });
-      const meta = impl.storage.chatMeta.get(chatId)!;
-      delete meta.activeAgent;
-      impl.storage.chatMeta.put(meta);
 
-      const preHandoff = deriveSpawnedAgentOutcome(impl.storage, chatId, undefined);
+      const preHandoff = deriveSpawnedAgentOutcome(impl.storage, handoffChatId, undefined);
       expect(preHandoff.outcome).toEqual({ status: "idle", lastReply: "Automated task answer: $4,190.50" });
 
       // Verify an earlier error followed by a retry and newer successful reply reports "idle", not "failed".
       const retryChatId = impl.nextChatId();
-      impl.storage.chatMeta.put({ id: retryChatId, title: "Retried", started: now, lastActive: now, mode: "review" });
+      const retryTs = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({ id: retryChatId, title: "Retried", started: retryTs, lastActive: retryTs, mode: "review" });
       impl.storage.chats.put({
         chatId: retryChatId, sequence: impl.nextChatSequence(retryChatId), timestamp: impl.getChatTimestamp(),
         author: AGENT, type: "error", message: "Transient 503",
@@ -336,28 +356,228 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
           .toEqual({ status: "idle", lastReply: "Recovered answer" });
 
       // Freeze outcome permanently on human takeover before recording a human prompt and secret reply.
-      impl.freezeOutcomeForHumanTakeover(chatId);
+      impl.freezeOutcomeForHumanTakeover(handoffChatId);
       impl.storage.chats.put({
-        chatId,
-        sequence: impl.nextChatSequence(chatId),
+        chatId: handoffChatId,
+        sequence: impl.nextChatSequence(handoffChatId),
         timestamp: impl.getChatTimestamp(),
         author: USER,
         type: "message",
         message: "Private human follow-up",
       });
       impl.storage.chats.put({
-        chatId,
-        sequence: impl.nextChatSequence(chatId),
+        chatId: handoffChatId,
+        sequence: impl.nextChatSequence(handoffChatId),
         timestamp: impl.getChatTimestamp(),
         author: AGENT,
         type: "message",
         message: "Private human reply MUST NOT LEAK",
       });
 
-      const postHandoff = deriveSpawnedAgentOutcome(impl.storage, chatId, undefined);
+      const postHandoff = deriveSpawnedAgentOutcome(impl.storage, handoffChatId, undefined);
       expect(postHandoff.outcome).toEqual({ status: "idle", lastReply: "Automated task answer: $4,190.50" });
+
+      // Pre-upgrade spawned chat (no humanTakeoverOutcome or lastAutomatedTaskSeq stored) that
+      // already has a human prompt and later secret reply must still return only the pre-human reply.
+      const legacyChatId = impl.nextChatId();
+      const legacyTs = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: legacyChatId, title: "Legacy Spawner Run", started: legacyTs, lastActive: legacyTs,
+        spawnerId: 1, spawnerName: "Legacy", mode: "review",
+      });
+      impl.storage.chatContext.put({
+        chatId: legacyChatId,
+        bindings: {},
+        spawnerConfig: { modelId: AGENT.id, env: {}, creatorUserId: "owner-user-do" },
+      });
+      impl.storage.chats.put({
+        chatId: legacyChatId, sequence: impl.nextChatSequence(legacyChatId), timestamp: impl.getChatTimestamp(),
+        author: { type: "gadget", id: USER.id, name: "Legacy" }, type: "message", message: "Automated prompt",
+      });
+      impl.storage.chats.put({
+        chatId: legacyChatId, sequence: impl.nextChatSequence(legacyChatId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "message", message: "Pre-upgrade automated answer",
+      });
+      impl.storage.chats.put({
+        chatId: legacyChatId, sequence: impl.nextChatSequence(legacyChatId), timestamp: impl.getChatTimestamp(),
+        author: USER, type: "message", message: "Pre-upgrade human follow-up",
+      });
+      impl.storage.chats.put({
+        chatId: legacyChatId, sequence: impl.nextChatSequence(legacyChatId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "message", message: "PRE_UPGRADE_SECRET_REPLY",
+      });
+      expect(impl.getSpawnedAgentOutcome(legacyChatId).outcome)
+          .toEqual({ status: "idle", lastReply: "Pre-upgrade automated answer" });
+
+      // Legacy takeover after a SECOND automated task started without answering must NOT return
+      // Task A's older reply as Task B's outcome.
+      const legacyTwoTaskId = impl.nextChatId();
+      const legacyTwoTs = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: legacyTwoTaskId, title: "Legacy Two Tasks", started: legacyTwoTs, lastActive: legacyTwoTs,
+        spawnerId: 1, spawnerName: "Legacy", mode: "review",
+      });
+      impl.storage.chatContext.put({
+        chatId: legacyTwoTaskId,
+        bindings: {},
+        spawnerConfig: { modelId: AGENT.id, env: {}, creatorUserId: "owner-user-do" },
+      });
+      impl.storage.chats.put({
+        chatId: legacyTwoTaskId, sequence: impl.nextChatSequence(legacyTwoTaskId), timestamp: impl.getChatTimestamp(),
+        author: { type: "gadget", id: USER.id, name: "Legacy" }, type: "message", message: "Task A",
+      });
+      impl.storage.chats.put({
+        chatId: legacyTwoTaskId, sequence: impl.nextChatSequence(legacyTwoTaskId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "message", message: "Task A answer",
+      });
+      impl.storage.chats.put({
+        chatId: legacyTwoTaskId, sequence: impl.nextChatSequence(legacyTwoTaskId), timestamp: impl.getChatTimestamp(),
+        author: { type: "gadget", id: USER.id, name: "Legacy" }, type: "agentCallback",
+        methodName: "handleItem", bindingName: "handleItem_ARGS", argsSummary: "{ id: 2 }",
+      });
+      impl.storage.chats.put({
+        chatId: legacyTwoTaskId, sequence: impl.nextChatSequence(legacyTwoTaskId), timestamp: impl.getChatTimestamp(),
+        author: USER, type: "message", message: "Human interrupts Task B",
+      });
+      impl.storage.chats.put({
+        chatId: legacyTwoTaskId, sequence: impl.nextChatSequence(legacyTwoTaskId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "message", message: "Human secret answer",
+      });
+      expect(impl.getSpawnedAgentOutcome(legacyTwoTaskId).outcome).toEqual({ status: "stopped" });
+
+      // Stopping a Gadget spawner chat paused on a decision must report "stopped" (not "idle"),
+      // and starting a later automated task supersedes stoppedAtSeq cleanly.
+      const pausedChatId = impl.nextChatId();
+      const pausedTs = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: pausedChatId, title: "Paused Spawner Run", started: pausedTs, lastActive: pausedTs,
+        spawnerId: 1, spawnerName: "Spawner", mode: "review",
+      });
+      const pausedStartSeq = impl.nextChatSequence(pausedChatId);
+      impl.storage.chatContext.put({
+        chatId: pausedChatId,
+        bindings: {},
+        spawnerConfig: { modelId: AGENT.id, env: {}, creatorUserId: "owner-user-do" },
+        lastAutomatedTaskSeq: pausedStartSeq,
+      });
+      impl.storage.chats.put({
+        chatId: pausedChatId, sequence: pausedStartSeq, timestamp: impl.getChatTimestamp(),
+        author: { type: "gadget", id: USER.id, name: "Spawner" }, type: "message", message: "Fetch external page",
+      });
+      impl.storage.chats.put({
+        chatId: pausedChatId, sequence: impl.nextChatSequence(pausedChatId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "webFetchRequest", requestId: "wf-paused",
+        url: "https://example.com/status", reason: "Check status", state: "pending",
+      });
+      impl.storage.activeAgents.put({
+        chatId: pausedChatId, initiatorUserId: "owner-user-do", modelId: AGENT.id,
+        initiator: { type: "gadget", id: USER.id, name: "Spawner" }, callbackInitiated: false,
+      });
+      expect(impl.getSpawnedAgentOutcome(pausedChatId).outcome.status).toBe("awaiting_decision");
+      impl.cancelAgent(pausedChatId);
+      expect(impl.getSpawnedAgentOutcome(pausedChatId).outcome).toEqual({ status: "stopped" });
+      // A newer automated task at a higher sequence supersedes stoppedAtSeq.
+      const nextTaskSeq = impl.nextChatSequence(pausedChatId);
+      impl.storage.chatContext.put({
+        ...impl.getChatAgentContext(pausedChatId),
+        lastAutomatedTaskSeq: nextTaskSeq,
+      });
+      impl.storage.chats.put({
+        chatId: pausedChatId, sequence: nextTaskSeq, timestamp: impl.getChatTimestamp(),
+        author: { type: "gadget", id: USER.id, name: "Spawner" }, type: "message", message: "Second task",
+      });
+      impl.storage.chats.put({
+        chatId: pausedChatId, sequence: impl.nextChatSequence(pausedChatId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "message", message: "Second task completed",
+      });
+      expect(impl.getSpawnedAgentOutcome(pausedChatId).outcome)
+          .toEqual({ status: "idle", lastReply: "Second task completed" });
     });
   });
+
+  it("drops peer-dependent lanes transitively when a granted gatekeeper becomes unavailable before commit", async () => {
+    const id = env.TEST_OVERSEER.newUniqueId();
+    const stub = env.TEST_OVERSEER.get(id);
+
+    await runInDurableObject(stub, async (instance) => {
+      const { impl } = initWorkspace(instance);
+      const parentChatId = impl.nextChatId();
+      const now = new Date("2026-12-15T10:00:00Z");
+      impl.storage.chatMeta.put({
+        id: parentChatId, title: "Parent", started: now, lastActive: now,
+        activeAgent: AGENT, mode: "review",
+      });
+      impl.storage.activeAgents.put({
+        chatId: parentChatId, initiatorUserId: "owner-user-do",
+        modelId: AGENT.id, initiator: USER, callbackInitiated: false,
+      });
+
+      const liveGrants = new Map<string, ResolvedGrantDescriptor>([
+        ["tok-gone", { kind: "gatekeeper", gatekeeperId: 999 }],
+      ]);
+      const { batch } = impl.resolveDelegationBatchFromExecution(parentChatId, liveGrants, true, {
+        spawns: [
+          { provisionalId: 1, title: "Lane A", prompt: "Uses missing gatekeeper", grants: { CTX: { kind: "grantToken", token: "tok-gone" } } },
+          { provisionalId: 2, title: "Lane B", prompt: "Talks to A", grants: { a: { kind: "provisionalSender", provisionalId: 1 } } },
+          { provisionalId: 3, title: "Lane C", prompt: "Talks to B", grants: { b: { kind: "provisionalSender", provisionalId: 2 } } },
+        ],
+        sends: [],
+      });
+      impl.mergeStagedDelegationBatch(parentChatId, batch);
+      await impl.commitAgentStep(parentChatId, AGENT, [
+        { type: "message", message: "Spawning...", toolCalls: [] },
+      ], {
+        changes: [],
+        createdGadgets: [],
+        createdWorktrees: [],
+        addedBindings: [],
+        worktreeCommits: [],
+        blueprintMerges: [],
+        reRoots: [],
+      });
+
+      const children = Array.from(impl.storage.chatMeta.byListing.get(chatListingParentKey(parentChatId)));
+      expect(children).toHaveLength(0);
+      // Admission failure note is queued as a durable kind:"text" call so the live loop consumes
+      // it immediately via takeSteers() and persists it once as steered:true + fromAgent.
+      const drained = impl.takeSteers(parentChatId, () => false);
+      expect(drained).toHaveLength(1);
+      expect(drained[0]!.fromAgent).toEqual({ label: "Workspace" });
+      expect(drained[0]!.text).toContain("Lane A");
+      expect(drained[0]!.text).toContain("Lane B");
+      expect(drained[0]!.text).toContain("Lane C");
+      const msgs = [...impl.storage.chats.list({ prefix: chatKeyPrefix(parentChatId) })];
+      const note = msgs.find(m => m.type === "message" && m.fromAgent?.label === "Workspace");
+      expect(note?.type === "message" && note.steered).toBe(true);
+
+      // A pre-existing chat that already has a binding named AGENTS keeps it untouched in
+      // prepareChatBindings (matching env.GIT's legacy-binding precedence).
+      const legacyBindingChatId = impl.nextChatId();
+      const legacyTs = impl.getChatTimestamp();
+      const legacyGadgetId = impl.allocateWorkpieceId();
+      impl.storage.gadgets.put({
+        type: "gadget", id: legacyGadgetId, title: "Legacy Agents",
+        created: legacyTs, commitId: "0".repeat(40),
+      });
+      impl.storage.chatMeta.put({
+        id: legacyBindingChatId, title: "Legacy Binding Chat",
+        started: legacyTs, lastActive: legacyTs, mode: "review",
+      });
+      impl.storage.chatContext.put({
+        chatId: legacyBindingChatId,
+        bindings: { AGENTS: legacyGadgetId },
+        alwaysAvailableCapsuleIds: [],
+      });
+      const prepared = await impl.prepareChatBindings(legacyBindingChatId, []);
+      expect(prepared.find(entry => entry.name === "AGENTS")).toEqual({
+        name: "AGENTS",
+        target: legacyGadgetId,
+        title: "Legacy Agents",
+        isGadget: true,
+      });
+    });
+  });
+
 
   it("fences staged spawns when the parent turn was aborted before commitAgentStep", async () => {
     const id = env.TEST_OVERSEER.newUniqueId();

@@ -780,3 +780,49 @@ it.concurrent("cascades stopAgent across three concurrently active child lanes w
   }
 });
 
+it.concurrent("disambiguates a workspace gadget named AGENTS to AGENTS_2 on new chats while keeping env.AGENTS working", async () => {
+  let step = 0;
+  const userModel = registerDynamicModel(async () => {
+    step++;
+    if (step === 1) {
+      return {
+        toolCall: {
+          id: "call-disambiguated-agents",
+          name: "executeCode",
+          arguments: {
+            code: `export default async function(_self, env) {
+              const reply = await env.AGENTS_2.rpc.ping();
+              console.log("DISAMBIGUATED=" + reply + ";HAS_CREATE=" + (typeof env.AGENTS?.create));
+            }`,
+          },
+        },
+      };
+    }
+    return { text: "Called AGENTS_2 gadget with env.AGENTS intact." };
+  });
+
+  await using session = await openAgentSession(harness.url, {
+    modelId: SCRIPTED_MODEL_ID,
+    userModel,
+    usernamePrefix: "agentsdisambig",
+  });
+  await session.seedGadget(
+      "Agents",
+      {
+        "server.js": `import { DurableObject } from "cloudflare:workers";
+export class Gadget extends DurableObject {
+  ping() { return "gadget-ok"; }
+}
+`,
+      },
+      "AGENTS");
+
+  const turn = await session.runTurn("Call Agents gadget");
+  const execCall = turn.history
+      .flatMap(m => m.type === "message" ? (m.toolCalls ?? []) : [])
+      .find(c => c.toolCallId === "call-disambiguated-agents");
+  expect(execCall?.toolName === "executeCode" ? execCall.output : "")
+      .toContain("DISAMBIGUATED=gadget-ok;HAS_CREATE=function");
+});
+
+

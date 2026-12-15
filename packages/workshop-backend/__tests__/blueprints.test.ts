@@ -1781,9 +1781,10 @@ describe("applying a blueprint to a gadget", () => {
       using _inChat = await client.createGadget("In chat", 1);
       await runScriptedTurn(impl, 1, [
         fauxAssistantMessage([fauxToolCall("createGadget",
-            { title: "Agent's", bindingName: "AGENTS" })], { stopReason: "toolUse" }),
+            { title: "Agent's", bindingName: "AGENTS_GADGET" })], { stopReason: "toolUse" }),
         fauxAssistantMessage(fauxText("Done.")),
       ]);
+
       let created = [...impl.storage.gadgets.list()];
       expect(created.map((gadget: any) => gadget.title)).toEqual(["Direct", "In chat", "Agent's"]);
       expect(created.map((gadget: any) => gadget.upstream)).toEqual([{}, {}, {}]);

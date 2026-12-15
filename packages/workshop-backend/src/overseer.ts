@@ -371,14 +371,16 @@ export default class extends WorkerEntrypoint {
           });
         };
 
-        env.AGENTS = Object.freeze({
-          create,
-          spawn: (title, options) => {
-            let lane = create(title);
-            lane.start(options);
-            return lane;
-          },
-        });
+        if (!("AGENTS" in env)) {
+          env.AGENTS = Object.freeze({
+            create,
+            spawn: (title, options) => {
+              let lane = create(title);
+              lane.start(options);
+              return lane;
+            },
+          });
+        }
       }
     }
 
@@ -5397,9 +5399,10 @@ class OverseerImpl implements AgentHooks {
           let admissionNotes: string[] = [];
 
           if (stagedBatch.spawns.length > 0) {
-            // Re-validate explicitly requested gatekeeper grants before allocating chats so no
-            // worker starts silently missing a connection that became unusable mid-step.
-            let admittedSpawns: StagedAgentSpawn[] = [];
+            // Re-validate explicitly requested gatekeeper grants and peer dependencies to a fixed
+            // point before allocating chats so no worker starts silently missing either a
+            // disconnected gatekeeper or a peer sender whose target was dropped.
+            let droppedIds = new Set<number>();
             for (let spawn of stagedBatch.spawns) {
               let unusableGrants: string[] = [];
               for (let [bindingName, grant] of Object.entries(spawn.grants)) {
@@ -5410,13 +5413,34 @@ class OverseerImpl implements AgentHooks {
                 }
               }
               if (unusableGrants.length > 0) {
+                droppedIds.add(spawn.provisionalId);
                 admissionNotes.push(
                     `Did not spawn ${JSON.stringify(spawn.title)}: granted binding(s) ` +
                     `${unusableGrants.join(", ")} became unavailable before commit.`);
-                continue;
               }
-              admittedSpawns.push(spawn);
             }
+            let droppedMore = true;
+            while (droppedMore) {
+              droppedMore = false;
+              for (let spawn of stagedBatch.spawns) {
+                if (droppedIds.has(spawn.provisionalId)) continue;
+                let missingPeers: string[] = [];
+                for (let [bindingName, grant] of Object.entries(spawn.grants)) {
+                  if (grant.kind === "provisionalSender" && droppedIds.has(grant.provisionalId)) {
+                    missingPeers.push(bindingName);
+                  }
+                }
+                if (missingPeers.length > 0) {
+                  droppedIds.add(spawn.provisionalId);
+                  droppedMore = true;
+                  admissionNotes.push(
+                      `Did not spawn ${JSON.stringify(spawn.title)}: peer sender(s) ` +
+                      `${missingPeers.join(", ")} targeted an agent that could not be started.`);
+                }
+              }
+            }
+            let admittedSpawns = stagedBatch.spawns.filter(
+                spawn => !droppedIds.has(spawn.provisionalId));
 
             let provisionalToChatId = new Map<number, { chatId: number; title: string }>();
             for (let spawn of admittedSpawns) {
@@ -5570,20 +5594,23 @@ class OverseerImpl implements AgentHooks {
           }
 
           if (admissionNotes.length > 0) {
-            // Append as a non-boundary steered system message (never an agentNudge) so any
-            // pending action/web-fetch decision recorded earlier in this step stays intact.
-            let noteText = admissionNotes.join("\n");
-            this.storage.chats.put({
+            // Enqueue as a durable kind:"text" pending call targeting this chat so the live loop
+            // consumes it via takeSteers() (logging it once as steered:true + fromAgent) and a DO
+            // reset before takeSteers() still delivers it without breaking decision boundaries.
+            let callId = this.storage.nextAgentCallId.get();
+            this.storage.pendingAgentCalls.put({
+              kind: "text",
               chatId,
-              sequence: this.nextChatSequence(chatId),
-              timestamp: this.getChatTimestamp(),
-              author: automatedAuthor,
-              type: "message",
-              message: noteText,
-              steered: true,
-              fromAgent: { label: "Workspace" },
+              callId,
+              text: admissionNotes.join("\n"),
+              senderKind: "gadget",
+              senderLabel: "Workspace",
+              initiatorUserId,
+              initiatorModelId,
             });
+            this.storage.nextAgentCallId.put(callId + 1);
           }
+
         }
 
         return written !== undefined;
@@ -11189,6 +11216,8 @@ class OverseerImpl implements AgentHooks {
       meta.lastActive = this.getChatTimestamp();
       this.storage.chatMeta.put(meta);
     }
+    let hadActiveOrPausedTurn = meta?.activeAgent !== undefined ||
+        this.storage.activeAgents.get(chatId) !== undefined;
     // Stop prevents resumption even if the DO disappears before the aborted task's finally runs;
     // restart recovery clears any busy marker left without an execution row.
     this.storage.activeAgents.delete(chatId);
@@ -11198,6 +11227,18 @@ class OverseerImpl implements AgentHooks {
     // request arrives as its own prompt.
     let author = this.storage.chatMeta.get(chatId)?.activeAgent ?? this.#decisionWait(chatId)?.agent;
     if (author) this.addChatMessages(chatId, author, [{type: "agentNudge"}]);
+    // Record an explicit stop boundary on spawned chats so getOutcome() reports "stopped" even
+    // when stopping a Gadget spawner run paused on a decision (where no error row is written).
+    if (hadActiveOrPausedTurn) {
+      let agentCtx = this.storage.chatContext.get(chatId);
+      if (agentCtx && (agentCtx.spawnerConfig || agentCtx.delegation)) {
+        let stopBoundary = author
+            ? Math.max(0, this.nextChatSequencePeek(chatId) - 1)
+            : this.nextChatSequencePeek(chatId);
+        this.storage.chatContext.put({ ...agentCtx, stoppedAtSeq: stopBoundary });
+      }
+    }
+
     let ctx = this.#liveChats.get(chatId);
     if (ctx) {
       ctx.cancelController.abort(new Error("User requested to stop agent."));
@@ -12548,7 +12589,13 @@ class OverseerImpl implements AgentHooks {
     //   logic into one place. Ideally, there shouldn't be logic outside of agent.ts that is
     //   interpreting tool semantics at all (though making that true will require more refactoring
     //   than just this).
-    let taken = new Set([...Object.keys(seedMap), GIT_BINDING_NAME]);  // (see chatScopeNames)
+    let taken = new Set([
+      ...Object.keys(seedMap),
+      GIT_BINDING_NAME,
+      ...(!context.spawnerConfig && !context.delegation ? [AGENTS_BINDING_NAME] : []),
+      ...Object.keys(context.peerSenders ?? {}),
+    ]);  // (see chatScopeNames)
+
     let nameByTarget = new Map<WorkpieceId, string>();
     for (let [name, target] of Object.entries(seedMap)) {
       if (!nameByTarget.has(target)) nameByTarget.set(target, name);
@@ -13754,7 +13801,9 @@ class OverseerImpl implements AgentHooks {
       // Plain object (not Object.create(null)) so Workers RPC structured clone accepts it.
       let grantTokens: Record<string, string> = {};
       let liveGrants = new Map<string, ResolvedGrantDescriptor>();
-      let canSpawn = !chatCtx.spawnerConfig && !isDelegated;
+      // Preserve an existing AGENTS binding on legacy chats (matching env.GIT's convention).
+    let canSpawn = !chatCtx.spawnerConfig && !isDelegated && !(AGENTS_BINDING_NAME in bindings);
+
       if (canSpawn) {
         for (let [bindingName, entry] of Object.entries(bindings)) {
           if (entry.type === "workpiece" && this.storage.gatekeepers.get(entry.id) &&

@@ -101,29 +101,51 @@ export function deriveSpawnedAgentOutcome(
   }
 
   const hasActiveRecord = storage.activeAgents.get(chatId) !== undefined;
-  // Fast path: an active turn or queued runnable work with no pending decision needs no log scan.
-  if (!(decision && decision.pending && hasActiveRecord) &&
+  // Guard genuinely pre-upgrade Gadget-spawned chats (which lack both `humanTakeoverOutcome` and
+  // `lastAutomatedTaskSeq`): locate the earliest human prompt/steer so replies after it never
+  // leak back. Newly spawned chats and delegated workers always record `lastAutomatedTaskSeq` and
+  // freeze `humanTakeoverOutcome` on first human intervention, keeping their live fast path O(1).
+  const prefix = chatKeyPrefix(chatId);
+  const isLegacyPreUpgradeSpawner = context?.spawnerConfig !== undefined &&
+      context.lastAutomatedTaskSeq === undefined;
+  let firstHumanSeq: number | undefined;
+  if (isLegacyPreUpgradeSpawner) {
+    for (const msg of storage.chats.list({ prefix })) {
+      if (msg.type === "message" && msg.author.type === "user" && msg.fromAgent === undefined) {
+        firstHumanSeq = msg.sequence;
+        break;
+      }
+    }
+  }
+
+  // Fast path: an active turn or queued runnable work with no pending decision (and no prior
+  // pre-upgrade human message) needs no reverse log scan.
+  if (firstHumanSeq === undefined &&
+      !(decision && decision.pending && hasActiveRecord) &&
       (meta.activeAgent !== undefined || opts.hasQueuedWork)) {
     return { outcome: { status: "running" }, sequence: 0 };
   }
 
-  const taskStartSeq = opts.afterSeq ?? context?.lastAutomatedTaskSeq ?? 0;
-  const prefix = chatKeyPrefix(chatId);
-
+  const taskStartSeq = firstHumanSeq !== undefined
+      ? 0
+      : (opts.afterSeq ?? context?.lastAutomatedTaskSeq ?? 0);
 
   // Inspect only the newest terminal segment in reverse so an old retried error does not shadow
   // a later successful reply, and stop scanning as soon as both status and reply are known.
   let lastSequence = 0;
   let lastReply: string | undefined;
+  let lastReplySeq = 0;
   let terminalError: { message: string; code?: string } | undefined;
   let sawNewerSuccess = false;
 
   for (const msg of storage.chats.list({ prefix, reverse: true })) {
+    if (firstHumanSeq !== undefined && msg.sequence >= firstHumanSeq) continue;
     if (lastSequence === 0) lastSequence = msg.sequence;
     if (msg.sequence < taskStartSeq) break;
     if (msg.type === "message" && msg.author.type === "agent") {
       if (lastReply === undefined && msg.message.trim() !== "") {
         lastReply = msg.message;
+        lastReplySeq = msg.sequence;
       }
       if (terminalError === undefined) sawNewerSuccess = true;
       if (lastReply !== undefined) break;
@@ -134,7 +156,34 @@ export function deriveSpawnedAgentOutcome(
     } else if (msg.type === "agentNudge") {
       // A Retry/Continue nudge separates an earlier failed attempt from the current turn.
       if (sawNewerSuccess || terminalError !== undefined) break;
+    } else if (firstHumanSeq !== undefined && (
+        msg.type === "agentCallback" ||
+        (msg.type === "message" && !msg.steered && msg.author.type === "gadget"))) {
+      // Stop at the most recent automated task boundary before the legacy human takeover so an
+      // earlier task's reply is never returned for a newer interrupted automated task.
+      break;
     }
+  }
+
+
+  // Pre-upgrade human takeover: ignore post-takeover active/decision state and return the
+  // pre-human terminal outcome directly.
+  if (firstHumanSeq !== undefined) {
+    if (terminalError !== undefined) {
+      return {
+        outcome: terminalError.code === "stopped"
+          ? { status: "stopped", ...(lastReply !== undefined ? { lastReply } : {}) }
+          : { status: "failed", error: terminalError.message, ...(lastReply !== undefined ? { lastReply } : {}) },
+        sequence: firstHumanSeq,
+      };
+    }
+    return {
+      outcome: {
+        status: lastReply !== undefined ? "idle" : "stopped",
+        ...(lastReply !== undefined ? { lastReply } : {}),
+      },
+      sequence: firstHumanSeq,
+    };
   }
 
   if (decision && decision.pending && hasActiveRecord) {
@@ -159,15 +208,19 @@ export function deriveSpawnedAgentOutcome(
       sequence: lastSequence,
     };
   }
-  if (context?.delegationClosed === true) {
+  const stoppedForCurrentTask = context?.stoppedAtSeq !== undefined &&
+      context.stoppedAtSeq >= taskStartSeq &&
+      lastReplySeq < context.stoppedAtSeq;
+  if (context?.delegationClosed === true || stoppedForCurrentTask) {
     return {
       outcome: {
         status: "stopped",
         ...(lastReply !== undefined ? { lastReply } : {}),
       },
-      sequence: lastSequence,
+      sequence: Math.max(lastSequence, context?.stoppedAtSeq ?? 0),
     };
   }
+
   if (terminalError !== undefined) {
     if (terminalError.code === "stopped") {
       return {

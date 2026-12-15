@@ -865,6 +865,14 @@ export type AiChatAgentContext = {
    * while still allowing explicit human prompts.
    */
   delegationClosed?: true;
+  /**
+   * Sequence boundary stamped when an active or decision-paused spawned turn was explicitly
+   * stopped via `cancelAgent()` / `SpawnedAgent.stop()`, so `getOutcome()` reports `"stopped"`
+   * even when no error row was written. Superseded when a later automated task starts at a higher
+   * sequence (`lastAutomatedTaskSeq > stoppedAtSeq`).
+   */
+  stoppedAtSeq?: number;
+
 
   /**
    * Sequence of the most recent automated task submission (spawn prompt, callback, or text

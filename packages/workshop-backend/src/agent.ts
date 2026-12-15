@@ -4409,7 +4409,7 @@ async function runAgentPass(
       label: "Execute code",
       description: agentContext.delegation
           ? DELEGATED_EXECUTE_CODE_TOOL_DESCRIPTION
-          : agentContext.spawnerConfig
+          : (agentContext.spawnerConfig || chatBindings.has(AGENTS_BINDING_NAME))
               ? SPAWNED_EXECUTE_CODE_TOOL_DESCRIPTION
               : EXECUTE_CODE_TOOL_DESCRIPTION,
       parameters: Type.Object({
@@ -4651,7 +4651,12 @@ async function runAgentPass(
     // bindings, fetch the web, and work on worktrees (writes to gadgets are refused by
     // assertMayModifyWorkpiece).
     tools = Object.fromEntries(SPAWNED_AGENT_TOOLS.map(name => [name, tools[name]]));
+  } else if (chatBindings.has(AGENTS_BINDING_NAME)) {
+    // Legacy chat with an existing binding named AGENTS: env.AGENTS is shadowed by that binding,
+    // so omit waitForAgents to match the unavailable automatic delegation capability.
+    delete tools.waitForAgents;
   }
+
 
   // Calls that reached a tool's execute(), so tool_execution_end can tell the ones pi rejected.
   let executedToolCalls = new Set<string>();
