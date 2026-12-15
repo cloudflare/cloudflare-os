@@ -249,8 +249,10 @@ export interface EmDashEntryDetails extends EmDashEntrySummary {
 }
 
 /**
- * Entry fields keyed by schema slug. On writes a portableText field accepts Markdown or a
- * Portable Text array. Use the array form to preserve custom blocks and embeds when editing.
+ * Entry fields keyed by schema slug. Names starting with an underscore are reserved.
+ * Use Portable Text arrays to preserve custom blocks and embeds. Markdown needs the MCP
+ * content tool. Use arrays for REST, references, a custom creation date, byline updates,
+ * clearing the slug, or when you cannot inspect the schema.
  * Relation-backed reference selections are managed separately by EmDash and are omitted here.
  */
 export type EmDashFields = EmDashObject;
@@ -880,7 +882,7 @@ export interface EmDashTaxonomy {
   /** Deletes this taxonomy in every locale, all its terms and their assignments. */
   delete(): Promise<void>;
 
-  /** Lists terms in one locale. */
+  /** Lists terms in one locale. Pass a localized term ID or a parent group ID to list its children. */
   listTerms(options?: {
     locale?: string;
     search?: string;

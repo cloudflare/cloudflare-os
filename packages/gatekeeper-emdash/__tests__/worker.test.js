@@ -170,6 +170,18 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
               },
       });
     }
+    if (path === "sections") {
+      const params = new URL(req.url).searchParams;
+      assert.equal(params.get("search"), "Footer");
+      const more = params.get("cursor") === "more-sections";
+      return Response.json({
+        success: true,
+        data: {
+          items: [{ slug: more ? "late" : "first", title: "Footer" }],
+          nextCursor: more ? undefined : "more-sections",
+        },
+      });
+    }
     if (path === "content/posts" && new URL(req.url).searchParams.get("cursor") === "more-drafts") {
       return Response.json({
         success: true,

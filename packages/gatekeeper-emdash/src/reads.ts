@@ -578,11 +578,16 @@ export async function lookup(
         );
       }
       const d = await api.get(path, { locale: options.locale });
+      const terms = flattenTerms(rows(d.terms));
+      const parent = options.parentId
+        ? terms.find((term) => term.id === options.parentId)
+        : undefined;
+      const parentId = parent ? (parent.translationGroup ?? parent.id) : options.parentId;
       return result(
-        flattenTerms(rows(d.terms))
+        terms
           .filter(
             (t) =>
-              (!options.parentId || t.parentId === options.parentId) &&
+              (!parentId || t.parentId === parentId) &&
               (!options.search ||
                 str(t.label).toLowerCase().includes(str(options.search).toLowerCase())),
           )

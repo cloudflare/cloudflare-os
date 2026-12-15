@@ -1034,17 +1034,89 @@ describe("domain behavior and observer coverage", () => {
   it("sanitizes invalid provider JSON before logging", () => {
     expect(() => parseJson("private response")).toThrow(/^EmDash returned invalid JSON\.$/);
   });
-  it("requires review when clearing a saved Portable Text body", async () => {
-    const { session, queue, get } = setup();
+  it("rejects reserved entry fields before submission and dispatch while allowing nested block metadata", async () => {
+    const { session, api, queue, send, tool } = setup();
+    const forbidden = { fields: { _private: [] } };
+    const collection: Ref = { kind: "Collection", id: "posts" };
+    for (const [ref, method, args] of [
+      [article, "update", { revision: "1", changes: forbidden }],
+      [collection, "createDraft", { input: forbidden }],
+      [collection, "createTranslation", { entryId: "en1", input: forbidden }],
+    ] as const) {
+      await expect((await session(ref)).write(method, args)).rejects.toThrow("Reserved");
+      await expect(
+        sendChange(api, grant, {
+          ref,
+          method,
+          args,
+          key: "key",
+          epoch: "first",
+          auto: false,
+          createdAt: "",
+        }),
+      ).rejects.toThrow("Reserved");
+    }
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(tool).not.toHaveBeenCalled();
+    await (
+      await session(collection)
+    ).write("createDraft", { input: { fields: { body: [{ _key: "k", _type: "block" }] } } });
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+  });
+  it("matches a child term using either the parent row or its translation group", async () => {
+    const { session, get } = setup();
+    const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
+    const child = { id: "child-fr", slug: "child", locale: "fr", parentId: "group-1" };
+    get.mockResolvedValue({
+      terms: [{ id: "parent-fr", translationGroup: "group-1", children: [child] }],
+    });
+    for (const parentId of ["parent-fr", "group-1"])
+      expect(await taxonomy.read("listTerms", { options: { locale: "fr", parentId } })).toEqual([
+        child,
+      ]);
+  });
+  it("rejects Markdown before queuing REST-only creates and updates with known Portable Text fields", async () => {
+    const { session, api, get, queue } = setup();
+    const fields = [{ type: "portableText", slug: "body", translatable: true }];
+    get.mockImplementation(async (path) =>
+      path.startsWith("schema/") ? { item: { ...model, fields } } : { item: story, _rev: "1" },
+    );
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const input = { fields: { body: "Markdown" } };
+    await expect(posts.write("createDraft", { input })).rejects.toThrow("Portable Text array");
+    api.tools = async () => [{ name: "content_create" }, { name: "content_update" }];
+    await expect(
+      posts.write("createDraft", { input: { ...input, createdAt: "2026-01-01T00:00:00Z" } }),
+    ).rejects.toThrow("Portable Text array");
+    await expect(
+      posts.write("createDraft", { input: { ...input, references: { links: [] } } }),
+    ).rejects.toThrow("Portable Text array");
+    await expect(
+      posts
+        .child("Entry", story.id)
+        .write("update", { revision: "1", changes: { ...input, slug: null } }),
+    ).rejects.toThrow("Portable Text array");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    await posts.write("createDraft", { input });
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+  });
+  it("reviews cleared or partially removed Portable Text and allows a keyed edit", async () => {
+    const { session, queue, get, api } = setup();
+    api.tools = async () => [{ name: "content_update" }];
     const entry = await session(article);
-    const current = { ...story, data: { body: [{ _type: "block", _key: "saved" }] } };
+    const block = { _type: "block", _key: "saved" };
+    const embed = { _type: "image", _key: "picture" };
+    const current = { ...story, data: { body: [block, embed] } };
     const fields = [{ type: "portableText", slug: "body", translatable: true }];
     get.mockImplementation(async (path) =>
       path.startsWith("schema/") ? { item: { ...model, fields } } : { item: current, _rev: "1" },
     );
-    for (const body of [[], "  ", "Updated body"])
+    for (const body of [[], "  ", "Updated body", [block], [block, embed]])
       await entry.write("update", { revision: "1", changes: { fields: { body } } });
     expect(queue.submitAction.mock.calls.map(([, d]) => d.autoApprovable)).toEqual([
+      false,
+      false,
       false,
       false,
       true,

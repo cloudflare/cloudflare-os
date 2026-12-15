@@ -208,6 +208,13 @@ export class Test extends DurableObject {
     const card = await user.startResourceConfigurator("entry");
     using groupPicker = card.ui;
     const root = { parentId: "root", query: "", cursor: null };
+    const sectionCard = await user.startResourceConfigurator("section");
+    using sectionPicker = sectionCard.ui;
+    const filter = { ...root, query: "Footer" };
+    const firstPage = await sectionPicker.browse(filter);
+    const more = await sectionPicker.browse({ ...filter, cursor: firstPage.nextCursor });
+    if (!more.items[0]?.id.endsWith("/sections/late") || more.nextCursor)
+      throw Error("missing section on the second page");
     const { items: options } = await groupPicker.browse(root);
     const entryUrl = resourceUrl + "/one";
     const only = [specs.find((s) => s.id === "entry").urlPattern];

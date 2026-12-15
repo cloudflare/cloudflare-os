@@ -120,6 +120,24 @@ export class Picker extends RpcTarget implements PickerApi {
   ): Promise<ConfiguratorUIHierarchyPage> {
     const members = this.#members(acceptedPatterns);
     if (!members.length) return { items: [] };
+    if (this.#choice.card === "Section") {
+      const data = await this.#api.get("sections", {
+        search: query.trim() || undefined,
+        cursor,
+        limit: 50,
+      });
+      const nextCursor = data.nextCursor ? str(data.nextCursor) : undefined;
+      if (nextCursor && nextCursor === cursor) throw new Error("EmDash repeated a page.");
+      return {
+        items: rows(data.items).map((item) => ({
+          id: this.#api.origin + "/_emdash/admin/sections/" + segment(item.slug),
+          title: str(item.title || item.slug),
+          subtitle: str(item.slug),
+          kind: "leaf" as const,
+        })),
+        nextCursor,
+      };
+    }
     if (this.#choice.card !== "Collection") {
       return {
         items: (await this.choices(query, acceptedPatterns)).map(({ value, title, subtitle }) => ({

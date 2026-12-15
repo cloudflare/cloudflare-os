@@ -97,8 +97,25 @@ function requireAssetWrite(ref: Ref) {
     throw new ActionApplyError("Open the asset directly or through the media library to edit it.");
 }
 
+// EmDash reserves top-level underscore keys for revision state. Nested
+// Portable Text and block values legitimately contain _key and _type.
+function checkContentKeys(ref: Ref, method: string, args: Data) {
+  const input =
+    ref.kind === "Entry" && method === "update"
+      ? args.changes
+      : ref.kind === "Collection" && (method === "createDraft" || method === "createTranslation")
+        ? args.input
+        : undefined;
+  if (!input) return;
+  const { fields, references: selections } = obj(input);
+  for (const values of [fields, selections])
+    if (Object.keys(obj(values ?? {})).some((name) => name.startsWith("_")))
+      throw new ActionApplyError("Reserved EmDash keys cannot be used as entry field names.");
+}
+
 export function projectChange(ref: Ref, method: string, args: Data) {
   requireAssetWrite(ref);
+  checkContentKeys(ref, method, args);
   const op = ref.kind + "." + method;
   const shape = actionObjects[op];
   if (!shape || args[shape[0]] === undefined) return args;
@@ -302,6 +319,7 @@ export async function sendChange(
 ): Promise<Data> {
   const { ref: r, method, args: a, review } = change;
   requireAssetWrite(r);
+  checkContentKeys(r, method, a);
   const path = () => entryPath(r),
     id = () => seg(r.id);
   const argId = () => seg(a.id);
@@ -377,11 +395,7 @@ export async function sendChange(
         status: "draft",
         translationOf: a.entryId,
       };
-      if (
-        !input.references &&
-        !input.createdAt &&
-        (await useMcp(api, input.fields, "content_create"))
-      )
+      if (await useContentTool(api, input, "content_create"))
         return tool("content_create", { ...body, collection: r.id });
       return post(collectionPath(r.id), body);
     }
@@ -398,11 +412,7 @@ export async function sendChange(
     }
     case "Entry.update": {
       const body = edits(a);
-      if (
-        obj(a.changes).slug !== null &&
-        !body.expected &&
-        (await useMcp(api, body.data, "content_update"))
-      )
+      if (await useContentTool(api, obj(a.changes), "content_update"))
         return tool("content_update", { ...body, collection: r.collection, id: r.id });
       return put(path(), body);
     }
@@ -756,12 +766,42 @@ function role(value: unknown) {
   if (n < 1) throw new Error("Unknown role.");
   return n * 10;
 }
-async function useMcp(api: Source, fields: unknown, name: string) {
+async function useContentTool(api: Source, input: Data, name: "content_create" | "content_update") {
+  if (
+    input.references ||
+    (name === "content_create" ? input.createdAt : input.bylines || input.slug === null)
+  )
+    return false;
   return (
-    !!fields &&
-    Object.values(obj(fields)).some((v) => typeof v === "string") &&
+    Object.values(obj(input.fields ?? {})).some((v) => typeof v === "string") &&
     (await supports(api, name))
   );
+}
+
+// Only the MCP content tools convert Markdown. A plain string may be a
+// perfectly valid text field, so check just the known Portable Text fields.
+async function checkPortableText(api: Source, slug: string, input: Data, model?: Data) {
+  const supplied = obj(input.fields ?? {});
+  if (!Object.values(supplied).some((value) => typeof value === "string")) return;
+  const tool = model ? "content_update" : "content_create";
+  if (!model) {
+    try {
+      model = record(await api.get(modelPath(slug), { includeFields: true }));
+    } catch (error) {
+      // An author may have content access without schema discovery.
+      if (error instanceof ProviderError && error.status === 403) return;
+      throw error;
+    }
+  }
+  if (
+    rows(model.fields).some(
+      (field) => field.type === "portableText" && typeof supplied[str(field.slug)] === "string",
+    ) &&
+    !(await useContentTool(api, input, tool))
+  )
+    throw new ActionApplyError(
+      "Use a Portable Text array for this write. Markdown needs the MCP content tool.",
+    );
 }
 async function transferStep(api: Source, name: string, args: Data, rest: () => Promise<Data>) {
   return route(api, name, args, rest, true);
@@ -831,6 +871,8 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
   }
   await ensureParent(api, r);
   if (r.kind === "Asset") await asset(api, r);
+  if (r.kind === "Collection" && (method === "createDraft" || method === "createTranslation"))
+    await checkPortableText(api, str(r.id), obj(a.input));
   if (r.kind !== "Entry" && r.kind !== "Discussion" && r.kind !== "Thread") return false;
   const { item, revision } = await entry(
     api,
@@ -863,6 +905,7 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
       // during the save. Require a decision even for an isolated draft.
       return !!changes.fields;
     }
+    if (method === "update") await checkPortableText(api, str(r.collection), changes, model);
     const fields = rows(model.fields);
     const revisions = Array.isArray(model.supports) && model.supports.includes("revisions");
     const touched = { ...obj(changes.fields ?? {}), ...obj(changes.references ?? {}) };
@@ -874,13 +917,10 @@ export async function checkEdit(api: Source, r: Ref, method: string, a: Data) {
       if (!Object.hasOwn(touched, slug)) continue;
       const previous = obj(item.data ?? {})[slug];
       const next = touched[slug];
-      if (field.type === "portableText") {
-        const populated = Array.isArray(previous) ? previous.length > 0 : !!previous;
-        if (
-          populated &&
-          (Array.isArray(next) ? !next.length : typeof next === "string" && !next.trim())
-        )
-          removesBlocks = true;
+      if (field.type === "portableText" && (!Array.isArray(previous) || !Array.isArray(next))) {
+        // Converting Markdown does not preserve stable block keys. A
+        // populated body may lose embeds or paragraphs on replacement.
+        if (Array.isArray(previous) ? previous.length > 0 : !!previous) removesBlocks = true;
         continue;
       }
       const saved = rows(previous ?? []);
