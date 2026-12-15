@@ -59,6 +59,7 @@ it("tracks pending action transitions through GatekeeperTestHost and a facet whi
   const holds = async (ids: number[]) => Promise.all(
     ids.map(async id => unwrap(await host.run(facet, {}, [["holds", id]]))),
   );
+  const takeCalls = async () => unwrap(await host.run(facet, {}, [["takeCalls"]]));
 
   // Submit 1..6 and verify all are held.
   for (const id of [1, 2, 3, 4, 5, 6]) {
@@ -69,6 +70,7 @@ it("tracks pending action transitions through GatekeeperTestHost and a facet whi
   // Staging leaves actions held.
   unwrap(await host.stageActions(facet, {}, [1, 2], { branch: "b1" }));
   expect(await holds([1, 2])).toEqual([true, true]);
+  expect(await takeCalls()).toEqual([["stage", { branch: "b1" }, [1, 2]]]);
 
   // Throwing applyActions leaves held state unchanged.
   unwrap(await host.run(facet, {}, [["scriptApply", { kind: "throw", message: "rpc lost" }]]));
@@ -96,6 +98,13 @@ it("tracks pending action transitions through GatekeeperTestHost and a facet whi
   }]]));
   unwrap(await host.applyActions(facet, {}, [5, 5]));
   expect(await holds([5, 6])).toEqual([true, true]);
+  // The facet receives each requested ID once, on the default branch-less view.
+  expect(await takeCalls()).toEqual([
+    ["apply", { branch: null }, [1, 2]],
+    ["apply", { branch: null }, [1, 2, 3, 4]],
+    ["apply", { branch: null }, [3, 4, 5]],
+    ["apply", { branch: null }, [5]],
+  ]);
 
   // Unknown failed.action with no applied IDs leaves requested actions held.
   unwrap(await host.run(facet, {}, [["scriptApply", {

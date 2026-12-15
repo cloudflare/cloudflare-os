@@ -139,6 +139,8 @@ type ScriptedReject =
   | { kind: "result"; result: void | { restart?: boolean; rejected?: number[] } }
   | { kind: "throw"; message: string };
 
+type FacetCall = [op: "stage" | "apply", branch: BranchView, actions: number[]];
+
 class ScriptedCursor extends RpcTarget {
   readonly #onDispose: () => void;
 
@@ -200,6 +202,11 @@ class ScriptedSession extends RpcTarget {
   openCursors(): number {
     return this.#facet.openCursors;
   }
+
+  /** The stage and apply calls the facet received since the last take. */
+  takeCalls(): FacetCall[] {
+    return this.#facet.calls.splice(0);
+  }
 }
 
 /** Minimal gatekeeper facet for exercising GatekeeperTestHost and RecordingQueue transitions. */
@@ -207,19 +214,23 @@ export class ScriptedGatekeeperFacet extends DurableObject {
   nextApply: ScriptedApply = { kind: "result", result: { applied: [] } };
   nextReject: ScriptedReject = { kind: "result", result: undefined };
   openCursors = 0;
+  calls: FacetCall[] = [];
 
   async startSession(queue: RpcStub<ApprovalQueue>, _branch?: BranchView): Promise<ScriptedSession> {
     return new ScriptedSession(queue, this);
   }
 
   async applyActions(
-    _branch: BranchView, _actions: number[], _cache: RpcStub<GitCache>,
+    branch: BranchView, actions: number[], _cache: RpcStub<GitCache>,
   ): Promise<ApplyActionsResult> {
+    this.calls.push(["apply", branch, actions]);
     if (this.nextApply.kind === "throw") throw new Error(this.nextApply.message);
     return this.nextApply.result;
   }
 
-  async stageActions(_branch: BranchView, _actions: number[]): Promise<void> {}
+  async stageActions(branch: BranchView, actions: number[]): Promise<void> {
+    this.calls.push(["stage", branch, actions]);
+  }
 
   async rejectAction(_action: number): Promise<void | { restart?: boolean; rejected?: number[] }> {
     if (this.nextReject.kind === "throw") throw new Error(this.nextReject.message);

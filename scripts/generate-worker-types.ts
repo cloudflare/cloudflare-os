@@ -23,13 +23,17 @@ import { existsSync } from "node:fs";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 import { resolveBinEntry } from "./bin-entry.ts";
 import { generateWorkerConfigs } from "./generate-worker-configs.ts";
 import { pnpmCommand } from "./pnpm-command.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const packagesDir = join(root, "packages");
-const checkOnly = process.argv.includes("--check");
+const { values: { check: checkOnly }, positionals } = parseArgs({
+  options: { check: { type: "boolean", default: false } },
+  allowPositionals: true,
+});
 const CHECK_BASENAME = "worker-configuration.check.d.ts";
 const runtimeOnlyConfigs = new Map([
   [join(packagesDir, "mcp-shared"), join(packagesDir, "gatekeeper-mcp", "wrangler.jsonc")],
@@ -179,13 +183,7 @@ if (all.length === 0) {
   console.error("no packages with worker configs found");
   process.exit(1);
 }
-const named = [
-  ...new Set(
-    process.argv.slice(2)
-      .filter((arg) => !arg.startsWith("--"))
-      .map((name) => resolve(packagesDir, name)),
-  ),
-];
+const named = [...new Set(positionals.map((name) => resolve(packagesDir, name)))];
 const unknown = named.filter((dir) => !all.includes(dir));
 if (unknown.length > 0) {
   console.error(`no worker config in ${unknown.map((dir) => relative(root, dir)).join(", ")}`);
