@@ -42,8 +42,8 @@ const mount = (compact = false, pins = 9) => {
   container.style.cssText = 'display: flex; flex-direction: column; width: 256px; height: 400px;'
   document.body.appendChild(container)
   root = createRoot(container)
-  const render = (compactPins: boolean) => root!.render(
-    <WorkspaceNav pinned={pinsOf(pins)} workspaces={[]} onSelectWorkspace={() => {}} chats={CHATS} onSelectChat={() => {}} compactPins={compactPins} />,
+  const render = (compactPins: boolean, chats = CHATS) => root!.render(
+    <WorkspaceNav pinned={pinsOf(pins)} workspaces={[]} onSelectWorkspace={() => {}} chats={chats} onSelectChat={() => {}} compactPins={compactPins} />,
   )
   render(compact)
   const nav = () => container.querySelector('nav')!
@@ -163,5 +163,20 @@ describe('WorkspaceNav', () => {
     expect(scrolls()).toBe(false)
     expect(inSight(row)).toBe(true)
     expect(document.activeElement).toBe(link)
+  })
+
+  it('leaves the list where it was scrolled to, away from the row with the focus, when a chat is added', async () => {
+    // Tall, the tiles scroll with the list, which is longer by each chat that comes.
+    const { nav, render, scrolls, rows } = mount(false, 12)
+    await vi.waitFor(() => expect(scrolls()).toBe(true))
+    focus(rows()[0]!)
+    nav().scrollTop = nav().scrollHeight
+    const was = nav().scrollTop
+    expect(was).toBeGreaterThan(0)
+
+    render(false, [...CHATS, { ...CHATS[0]!, id: 'notes:new', title: 'A new chat' }])
+    await vi.waitFor(() => expect(rows().length).toBe(CHATS.length + 1))
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(nav().scrollTop).toBe(was)
   })
 })
