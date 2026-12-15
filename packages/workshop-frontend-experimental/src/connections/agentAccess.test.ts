@@ -66,6 +66,22 @@ describe('agentAccessChoices', () => {
     expect(kept).toMatchObject({ id: 3, name: 'EARLIER_MESSAGES_2', given: true })
   })
 
+  // The names are shown to developers only, so a name the gadget's code has for one thing must
+  // not come to mean another.
+  it('gives that free name to nothing the gadget already knows by it', () => {
+    const names = agentAccessChoices({
+      gadget: {
+        id: 7,
+        bound: [
+          { id: 3, name: 'EARLIER_MESSAGES', title: 'Notes', kind: 'service' },
+          { id: 4, name: 'EARLIER_MESSAGES_2', title: 'More notes', kind: 'service' },
+        ],
+      },
+      connections: [{ id: 9, title: 'cloudflare/docs', kind: 'service', vendorId: 'earlier_messages_2' }],
+    }).map(({ id, name }) => [id, name])
+    expect(names).toEqual([[7, 'GADGET'], [3, 'EARLIER_MESSAGES_3'], [4, 'EARLIER_MESSAGES_2'], [9, 'EARLIER_MESSAGES_2_2']])
+  })
+
   it('does not offer a gadget that still waits in a chat, which no agent can be given', () => {
     expect(agentAccessChoices({ gadget: { ...GADGET, pending: true } }).map(({ id }) => id)).toEqual([3, 5, 6])
   })
