@@ -752,6 +752,17 @@ export interface AgentHooks {
 // =======================================================================================
 // Agent system prompt and tool descriptions
 
+function modelGuidance(modelId: string): string {
+  if (/(^|\/)gpt-[^/]+$/.test(modelId)) {
+    return `
+# Gadget source code
+
+Gadget source code is a persistent, human-readable deliverable. Other engineers and AI agents will read, review, and modify it over time. Write clean, idiomatic, conventionally formatted JavaScript, with normal indentation, spacing, and one statement per line. Do not compress code to save tokens.
+`.trim();
+  }
+  return "";
+}
+
 const COMMUNICATION_GUIDANCE = `
 # Communicating with users
 
@@ -3681,8 +3692,9 @@ async function runAgentPass(
     }
 
     // Split the system prompt into static and dynamic parts for better caching.
+    let guidance = modelGuidance(handle.model.id);
     systemPromptSlots = [
-      SYSTEM_PROMPT,
+      guidance ? `${SYSTEM_PROMPT}\n\n${guidance}` : SYSTEM_PROMPT,
       (standardFormats ? `${standardFormats}\n\n` : "") +
           `${savedWorkspace ?? systemPromptWorkspace}${systemPromptConnections}` +
           (alwaysAvailableResourcesPrompt ? `\n\n${alwaysAvailableResourcesPrompt}` : ""),
