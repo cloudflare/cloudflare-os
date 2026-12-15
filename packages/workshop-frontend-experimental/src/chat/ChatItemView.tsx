@@ -57,6 +57,8 @@ export type ChatItemHandlers = {
    * Absent or missing IDs fall back to the generic shield icon.
    */
   actionServices?: ReadonlyMap<number, { name: string; logoUrl?: string }>
+  /** On-demand gatekeeper card preview state for a pending action (availability, loaded HTML, default open). */
+  actionCardOf?: (item: ActionItem) => { available: boolean; html?: string; defaultOpen: boolean } | undefined
   /** Approves it; one that creates something (`ActionItem.creation`) asks first where. */
   onApprove: (action: ActionItem) => ActionResult
   onDeny: (actionId: number) => ActionResult
@@ -226,10 +228,12 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
       // Named by the item where that is what opens, as a folder's title is on each of its files' changes.
       const resource = onPreview && item.location ? { title: item.location.label } : item.resource
       const service = item.gatekeeperId === undefined ? undefined : handlers.actionServices?.get(item.gatekeeperId)
-      const cardDefault = item.cardExpandedByDefault === true
-      const cardOpen = item.cardHtml && actionCardKeys ? isCardExpanded(open, actionCardKeys, cardDefault) : undefined
-      const onCardToggle = item.cardHtml && actionCardKeys ? () => toggleCardExpanded(disclosure, actionCardKeys, cardDefault) : undefined
-      const sidebarPreview = !item.cardHtml && onPreview
+      const cardPreview = handlers.actionCardOf?.(item)
+      const hasCardPreview = cardPreview?.available === true
+      const cardDefault = cardPreview?.defaultOpen === true
+      const cardOpen = hasCardPreview && actionCardKeys ? isCardExpanded(open, actionCardKeys, cardDefault) : undefined
+      const onCardToggle = hasCardPreview && actionCardKeys ? () => toggleCardExpanded(disclosure, actionCardKeys, cardDefault) : undefined
+      const sidebarPreview = !hasCardPreview && onPreview
         ? {
             headline: sidebarSummaryHeadline(item.description, item.title),
             detail: resource?.title,
@@ -242,7 +246,8 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
         resource: resource && { ...resource, onOpen: onPreview },
         service,
         fields: item.fields,
-        cardHtml: item.cardHtml,
+        hasCardPreview,
+        cardHtml: cardPreview?.html,
         cardOpen,
         onCardToggle,
         sidebarPreview,

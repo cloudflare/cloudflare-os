@@ -160,13 +160,8 @@ export type ActionItem = Row & {
    * (`ActionDescription.location`), which that code draws where it draws its resource.
    */
   location?: { anchor: string; label: string }
-  /** Optional gatekeeper-authored static HTML card (`ActionDescription.cardHtml`). */
-  cardHtml?: string
-  /**
-   * Whether `cardHtml` starts expanded by default: true for the first card in a turn, false
-   * (collapsed) for subsequent cards in that turn or rows loaded out of turn.
-   */
-  cardExpandedByDefault?: boolean
+  /** Identifies which user turn this action belongs to (`'start'` for rows before the first loaded user message). */
+  turnId: string
   /**
    * Whoever runs the service requires a person's approval for it (`autoApprovable` is not true),
    * so even a chat in Auto asks: only while it is pending.
@@ -499,20 +494,12 @@ const failureOf = ({ message, retryable, outcomeUnknown }: NonNullable<ActionLog
   retryable,
 })
 
-// Defensively validates `cardHtml` at the client boundary since `createResource()` replies bypass
-// `@validateRpc()`.
-const cardHtmlOf = (raw: unknown): string | undefined => {
-  if (typeof raw !== 'string') return undefined
-  const trimmed = raw.trim()
-  return trimmed === '' ? undefined : trimmed
-}
-
 const actionItem = (
   id: number,
   log: ActionLog,
   automatic = false,
   awaited = false,
-  cardExpandedByDefault?: boolean,
+  turnId = 'start',
 ): Omit<ActionItem, 'key'> => {
   const { description, gatekeeperId } = log
   const state = log.state === 'rejected' ? 'denied' : log.state
@@ -520,7 +507,6 @@ const actionItem = (
   // Not the creation itself, which keeping accepts with the rest while it still waits to be
   // saved: its card goes on asking where, or nothing would.
   const kept = state === 'pending' && log.accepted !== undefined && !log.creation
-  const cardHtml = cardHtmlOf(description.cardHtml)
   return {
     kind: 'action',
     id,
@@ -547,7 +533,7 @@ const actionItem = (
       !(awaited && description.awaitDecision === true),
     inline: log.autoApproved === true || (description.awaitDecision !== true && !log.creation),
     location: description.location && { anchor: description.location.anchor, label: description.location.label },
-    ...(cardHtml ? { cardHtml, cardExpandedByDefault: cardExpandedByDefault ?? false } : {}),
+    turnId,
   }
 }
 
@@ -739,9 +725,6 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   // turn's steers.
   let turn = 'start'
   let steers = 0
-  // Counts `cardHtml` actions in the current turn alone (independent of async sidebar preview
-  // resolution) so the first card starts expanded and subsequent ones start collapsed.
-  let itemCardsInTurn = 0
   const steerKey = () => `steer:${turn}:${steers++}`
 
   /** Ends the turn before the message, numbered `opener`, that starts the next. */
@@ -754,7 +737,6 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
     work = []
     turn = String(opener)
     steers = 0
-    itemCardsInTurn = 0
   }
   /** The turn goes on, so what people did before this point stays where it happened. */
   const carryOn = () => {
@@ -902,10 +884,8 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
             enabled: log.enabled,
           })))
         } else {
-          const hasCardHtml = cardHtmlOf(log.description.cardHtml) !== undefined
-          const cardExpandedByDefault = hasCardHtml ? ++itemCardsInTurn === 1 : undefined
-          const item = emit<ActionItem>(`action:${id}`, [message, automatic, awaited, cardExpandedByDefault], (was) => {
-            const made = actionItem(id, log, automatic, awaited, cardExpandedByDefault)
+          const item = emit<ActionItem>(`action:${id}`, [message, automatic, awaited, turn], (was) => {
+            const made = actionItem(id, log, automatic, awaited, turn)
             return { ...made, inline: made.inline || made.goesAhead || was?.inline === true }
           })
           // One the agent waits on, and a creation, waits under the answer; once decided it is

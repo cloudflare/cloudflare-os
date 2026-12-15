@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { actedThrough } from '@/aside/asideItems'
-import { useConnectionPreviews } from '@/connections/useConnectionPreviews'
+import { useSharedChatLibrary } from '@/aside/ChatLibraryContext'
+import { useConnectionCapabilities } from '@/connections/useConnectionPreviews'
 import type { ChatMode } from '@gadgets/workshop-shared/api'
 import { AssistantPresence } from '@/blocks/AssistantPresence'
 import { appPinSource } from '@/blocks/pinDrag'
@@ -37,6 +38,7 @@ import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { ChatItemView, type ChatItemHandlers } from './ChatItemView'
 import { continuesRun, EMPTY_FEED, outOfCreditsAt, type ActionItem, type ChatItem, type ItemFocus, type MessagePart, type OutputItem } from './chatItems'
+import { cardShownKeys, isCardExpanded } from './cardShown'
 import { DisclosureStore, useOpenKeys } from './DisclosureStore'
 import { askedActions, keepChangeLines, keepReason, keptActions } from './keepChanges'
 import { bindingKey, useBindingTitles } from './useBindingTitles'
@@ -165,13 +167,17 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const queued = chat.status === 'ready' && keeping
     ? keptActions([...chat.items, ...chat.pinned])
     : []
-  // What an action changes, shown beside the chat where its connection draws it: one that names
-  // the item it changes always does, and any other connection says whether it draws what it reaches.
+  // Reuse the route frame's `useChatLibrary()` snapshot (connections, `hasGadgetUi`, and
+  // `hasActionCard`) when present so opening a chat triggers only one connection scan and one
+  // `describe()` pass; fall back to direct hooks only when ChatPane is mounted standalone.
+  const sharedLibrary = useSharedChatLibrary(workspaceId, chatId)
   const acted = useMemo(() => actedThrough(chat), [chat])
-  // Shares the active route-level connection read (`useChatLibrary`) via ref-counted cache so both
-  // queued Keep rows and historical ActionCards get their service/resource-type logos without a
-  // second workspace scan.
-  const workspaceConnections = useWorkspaceConnections(workspaceId, acted.length > 0 || queued.length > 0, connectionsSeen(chat))
+  const fallbackConnections = useWorkspaceConnections(
+    workspaceId,
+    !sharedLibrary && (acted.length > 0 || queued.length > 0),
+    connectionsSeen(chat),
+  )
+  const workspaceConnections = sharedLibrary ? sharedLibrary.connections : fallbackConnections
   const actionServices = useMemo(() => {
     const map = new Map<number, { name: string; logoUrl?: string }>()
     for (const entry of workspaceConnections ?? []) {
@@ -180,7 +186,9 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     }
     return map
   }, [workspaceConnections])
-  const previews = useConnectionPreviews(workspaceId, acted)
+  const fallbackCaps = useConnectionCapabilities(sharedLibrary ? undefined : workspaceId, acted)
+  const previews = sharedLibrary ? sharedLibrary.previews : fallbackCaps.previews
+  const actionCards = sharedLibrary ? sharedLibrary.actionCards : fallbackCaps.actionCards
   const previewOf = useCallback((action: Pick<ActionItem, 'gatekeeperId' | 'location'>) => {
     const { gatekeeperId, location } = action
     if (!onOpenConnection || gatekeeperId === undefined || (!location && !previews.has(gatekeeperId))) return undefined
@@ -257,6 +265,99 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   // never flashes an unredacted preview before its restriction policy arrives.
   const restrictionKnown = workspace !== undefined && workspaces.status === 'ready' && workspaces.liveIds?.has(workspaceId) === true
   const suppressPreview = !restrictionKnown
+  // On-demand gatekeeper card HTML fetched through `ChatSession.renderActionCard()` ONLY for
+  // expanded pending actions on connections advertising `hasActionCard: true`, never stored in SQL.
+  const [cardResults, setCardResults] = useState<ReadonlyMap<number, { status: 'ready'; html: string } | { status: 'none' }>>(() => new Map())
+  const fetchingCardsRef = useRef(new Set<number>())
+  const cardSessionRef = useRef(0)
+  useEffect(() => {
+    cardSessionRef.current++
+    fetchingCardsRef.current.clear()
+    setCardResults((prev) => (prev.size === 0 ? prev : new Map()))
+    return () => {
+      cardSessionRef.current++
+      fetchingCardsRef.current.clear()
+    }
+  }, [workspaceId, chatId, actions])
+  const cardEligibleActions = useMemo(() => {
+    if (chat.status !== 'ready') return [] as ActionItem[]
+    const rows = [...chat.items, ...chat.pinned]
+    return rows.filter((row): row is ActionItem =>
+      row.kind === 'action'
+      && row.state === 'pending'
+      && !row.creation
+      && !row.kept
+      && !row.goesAhead
+      && row.gatekeeperId !== undefined
+      && actionCards.has(row.gatekeeperId),
+    )
+  }, [chat, actionCards])
+  const cardToggleKeys = useMemo(
+    () => cardEligibleActions.flatMap(({ actionId }) => {
+      const keys = cardShownKeys(actionId)
+      return [keys.shown, keys.hidden]
+    }),
+    [cardEligibleActions],
+  )
+  const cardToggled = useOpenKeys(disclosure, cardToggleKeys)
+  // First pending capable action per turn whose card has not resolved to `none` starts expanded;
+  // out-of-history rows (`turnId === 'start'` while older pages remain) start collapsed.
+  const hasOlderHistory = chat.status === 'ready' && chat.hasEarlier
+  const defaultExpandedCardIds = useMemo(() => {
+    const expanded = new Set<number>()
+    const seenTurns = new Set<string>()
+    for (const action of cardEligibleActions) {
+      if (action.turnId === 'start' && hasOlderHistory) continue
+      if (cardResults.get(action.actionId)?.status === 'none') continue
+      if (seenTurns.has(action.turnId)) continue
+      seenTurns.add(action.turnId)
+      expanded.add(action.actionId)
+    }
+    return expanded
+  }, [cardEligibleActions, cardResults, hasOlderHistory])
+  const actionCardOf = useCallback((item: ActionItem) => {
+    if (item.state !== 'pending' || item.creation || item.kept || item.goesAhead) return undefined
+    if (item.gatekeeperId === undefined || !actionCards.has(item.gatekeeperId)) return undefined
+    const result = cardResults.get(item.actionId)
+    if (result?.status === 'none') return undefined
+    return {
+      available: true,
+      html: result?.status === 'ready' ? result.html : undefined,
+      defaultOpen: defaultExpandedCardIds.has(item.actionId),
+    }
+  }, [actionCards, cardResults, defaultExpandedCardIds])
+  const wantedCardIds = useMemo(() => {
+    if (restricted || suppressPreview) return [] as number[]
+    const ids: number[] = []
+    for (const action of cardEligibleActions) {
+      if (cardResults.has(action.actionId)) continue
+      const isOpen = isCardExpanded(cardToggled, cardShownKeys(action.actionId), defaultExpandedCardIds.has(action.actionId))
+      if (isOpen) ids.push(action.actionId)
+    }
+    return ids
+  }, [restricted, suppressPreview, cardEligibleActions, cardResults, cardToggled, defaultExpandedCardIds])
+  useEffect(() => {
+    if (wantedCardIds.length === 0) return
+    const sessionToken = cardSessionRef.current
+    for (const id of wantedCardIds) {
+      if (fetchingCardsRef.current.has(id)) continue
+      fetchingCardsRef.current.add(id)
+      void actions.renderActionCard(id).then(
+        (html) => {
+          fetchingCardsRef.current.delete(id)
+          if (cardSessionRef.current !== sessionToken) return
+          setCardResults((prev) => {
+            const next = new Map(prev)
+            next.set(id, html ? { status: 'ready', html } : { status: 'none' })
+            return next
+          })
+        },
+        () => {
+          fetchingCardsRef.current.delete(id)
+        },
+      )
+    }
+  }, [wantedCardIds, actions])
   // In Auto, what it still asks about is what its organization requires approval for.
   const automatic = chat.status === 'ready' && chat.mode === 'auto'
   // Review until the chat's own is read, as a new chat is.
@@ -394,6 +495,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onOpenOutput: onOpenOutput ?? unavailable('Opening outputs'),
       previewOf,
       actionServices,
+      actionCardOf,
       onOpenFocus: onOpenFocus && openFocus,
       focusIcons,
       outputHref,
@@ -418,7 +520,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onRetry: () => (model.status === 'ready' ? actions.retry(model.id) : setProblem(describeModelProblem(model))),
       onContinue: () => setCreditsShown((shown) => ({ ...shown, open: true })),
     }
-  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, actionServices, onOpenFocus, openFocus, focusIcons, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, inReview, onApproveCreation, sendSuggestion, answering])
+  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, actionServices, actionCardOf, onOpenFocus, openFocus, focusIcons, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, inReview, onApproveCreation, sendSuggestion, answering])
 
   const messages = useMemo(() => {
     // An artefact is shown at the end of its turn, after rows from later messages, so a row's

@@ -101,8 +101,6 @@ export type ActionOptions = {
   description?: string
   state?: 'pending' | 'approved' | 'denied'
   fields?: ActionField[]
-  /** Optional static HTML preview card (`ActionDescription.cardHtml`). */
-  cardHtml?: string
   /** Makes the action one its gatekeeper allows a standing rule for. */
   kind?: ActionKind
   /** Resolved by a rule this person enabled, rather than by a click. */
@@ -132,7 +130,6 @@ export const action = ({
   description = '',
   state = 'pending',
   fields,
-  cardHtml,
   kind,
   autoApprovedBy,
   resolvedBy,
@@ -154,7 +151,6 @@ export const action = ({
       title,
       description,
       fields,
-      ...(cardHtml ? { cardHtml } : {}),
       ...(location ? { location } : {}),
       implementsRevert: false,
       descriptionIsComplete: incomplete ? undefined : true,
@@ -401,6 +397,11 @@ export type Scenario = {
   doc?: { gatekeeperId: number; title: string; paragraphs: string[] }
   /** Extra connections the workspace lists (beyond `doc`), for service/resource-type logos in chat. */
   connections?: ObserverBindingNeed[]
+  /**
+   * Gatekeeper-rendered static HTML cards served on demand by `MockOverseer.renderActionCard()`,
+   * keyed by action title (never stored on `ActionDescription`).
+   */
+  actionCards?: Record<string, string>
   /** Vendors the mock API advertises, for resolving connection and resource-type logos. */
   vendors?: GatekeeperVendorInfo[]
   gadgetAsks?: { gadgetId: number; connection: { name: string; target: number; resourceTitle: string; vendorId?: string }; waiting: ActionLogEntry[] }

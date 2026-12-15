@@ -1,20 +1,40 @@
 import { useEffect, useState } from 'react'
 import { useApi } from '@/rpc/ApiContext'
 
+type ConnectionCapabilities = {
+  gadgetUi: boolean
+  actionCard: boolean
+}
+
+export type ConnectionCapabilitySets = {
+  /** Connections whose gatekeeper supplies a sidebar UI (`describe().hasGadgetUi`). */
+  previews: ReadonlySet<number>
+  /** Connections whose gatekeeper renders approval cards on demand (`describe().hasActionCard`). */
+  actionCards: ReadonlySet<number>
+}
+
 // Each connection is asked once for as long as the app runs, by whichever API reaches it:
 // describing a resource can cost its gatekeeper calls to its service. A refusal is asked again,
 // after each of these waits (ms) and then no more: its service may only have been slow or away.
-const asked = new Map<string, Promise<boolean>>()
+const asked = new Map<string, Promise<ConnectionCapabilities>>()
 const ASK_AGAIN = [2_000, 8_000, 30_000]
 
+const NONE: ReadonlySet<number> = new Set()
+const EMPTY: ConnectionCapabilitySets = { previews: NONE, actionCards: NONE }
+
 /**
- * The connections among `gatekeeperIds` of the workspace whose gatekeepers draw what they reach
- * (`describe().hasGadgetUi`), as far as they have answered: a connection that has not is not
- * among them yet.
+ * Reads both `hasGadgetUi` and `hasActionCard` from a single cached `gatekeeper.describe()` call
+ * per connection among `gatekeeperIds`.
  */
-export const useConnectionPreviews = (workspaceId: string | undefined, gatekeeperIds: readonly number[]): ReadonlySet<number> => {
+export const useConnectionCapabilities = (
+  workspaceId: string | undefined,
+  gatekeeperIds: readonly number[],
+): ConnectionCapabilitySets => {
   const { api, reconnecting } = useApi()
-  const [offered, setOffered] = useState<{ workspaceId?: string; ids: ReadonlySet<number> }>({ ids: new Set() })
+  const [offered, setOffered] = useState<{ workspaceId?: string; previews: ReadonlySet<number>; actionCards: ReadonlySet<number> }>({
+    previews: NONE,
+    actionCards: NONE,
+  })
   const wanted = gatekeeperIds.join()
   // How often those wanted have been asked again after one of them refused.
   const [again, setAgain] = useState({ of: wanted, times: 0 })
@@ -31,16 +51,31 @@ export const useConnectionPreviews = (workspaceId: string | undefined, gatekeepe
       if (!answer) {
         const overseer = api.openWorkspace(workspaceId)
         const gatekeeper = overseer.getGatekeeperById(id)
-        answer = Promise.resolve(gatekeeper.describe()).then(({ hasGadgetUi }) => hasGadgetUi === true).finally(() => {
-          gatekeeper[Symbol.dispose]()
-          overseer[Symbol.dispose]()
-        })
+        answer = Promise.resolve(gatekeeper.describe())
+          .then(({ hasGadgetUi, hasActionCard }) => ({
+            gadgetUi: hasGadgetUi === true,
+            actionCard: hasActionCard === true,
+          }))
+          .finally(() => {
+            gatekeeper[Symbol.dispose]()
+            overseer[Symbol.dispose]()
+          })
         asked.set(key, answer)
         answer.catch(() => asked.delete(key))
       }
-      answer.then((draws) => {
-        if (!current || !draws) return
-        setOffered((was) => was.workspaceId === workspaceId && was.ids.has(id) ? was : { workspaceId, ids: new Set([...(was.workspaceId === workspaceId ? was.ids : []), id]) })
+      answer.then(({ gadgetUi, actionCard }) => {
+        if (!current || (!gadgetUi && !actionCard)) return
+        setOffered((was) => {
+          const sameWs = was.workspaceId === workspaceId
+          const hasPreview = sameWs && was.previews.has(id)
+          const hasCard = sameWs && was.actionCards.has(id)
+          if ((!gadgetUi || hasPreview) && (!actionCard || hasCard)) return was
+          return {
+            workspaceId,
+            previews: gadgetUi && !hasPreview ? new Set([...(sameWs ? was.previews : []), id]) : (sameWs ? was.previews : NONE),
+            actionCards: actionCard && !hasCard ? new Set([...(sameWs ? was.actionCards : []), id]) : (sameWs ? was.actionCards : NONE),
+          }
+        })
       }, () => {
         if (!current || retry !== undefined || times >= ASK_AGAIN.length) return
         retry = setTimeout(() => setAgain({ of: wanted, times: times + 1 }), ASK_AGAIN[times])
@@ -51,7 +86,13 @@ export const useConnectionPreviews = (workspaceId: string | undefined, gatekeepe
       clearTimeout(retry)
     }
   }, [api, reconnecting, workspaceId, wanted, times])
-  return offered.workspaceId === workspaceId ? offered.ids : NONE
+  return offered.workspaceId === workspaceId ? { previews: offered.previews, actionCards: offered.actionCards } : EMPTY
 }
 
-const NONE: ReadonlySet<number> = new Set()
+/**
+ * The connections among `gatekeeperIds` of the workspace whose gatekeepers draw what they reach
+ * (`describe().hasGadgetUi`), as far as they have answered: a connection that has not is not
+ * among them yet.
+ */
+export const useConnectionPreviews = (workspaceId: string | undefined, gatekeeperIds: readonly number[]): ReadonlySet<number> =>
+  useConnectionCapabilities(workspaceId, gatekeeperIds).previews

@@ -955,6 +955,12 @@ const resourceCards: Scenario = {
     { gatekeeperId: 73, vendorId: 'google', resourceTypeId: 'gmail', resourceTitle: 'Gmail · ada@cloudflare.com', resourceUrl: 'https://mail.google.com/mail/u/0/' },
     { gatekeeperId: 74, vendorId: 'google', resourceTypeId: 'google-calendar', resourceTitle: 'Google Calendar · Primary', resourceUrl: 'https://calendar.google.com/calendar/u/0/' },
   ],
+  actionCards: {
+    'Create Story: Let people add gatekeepers to an existing install': MOCK_JIRA_STORY_HTML,
+    'Create Story: Export a board as PDF from the gadget menu': MOCK_JIRA_SECOND_HTML,
+    'Send email: Q1 gatekeeper resource cards rollout': MOCK_GMAIL_HTML,
+    'Create calendar event: Gatekeeper cards design sync': MOCK_CALENDAR_HTML,
+  },
   history: history([
     user('Draft the two intake stories in GADGETS, email the rollout brief, schedule the design sync, acknowledge PagerDuty #4821, and add the rollout note to the Q1 plan doc.'),
     agent({ text: 'I’ve queued both stories, the rollout email, the calendar invite, the PagerDuty acknowledgement, and the Q1 plan doc edit. Review and approve below.' }),
@@ -963,7 +969,6 @@ const resourceCards: Scenario = {
       description: 'Create a new **Story** in project **GADGETS**.',
       gatekeeperId: 71,
       resource: { title: 'Jira · Gadgets board', url: 'https://jira.example.com/projects/GADGETS' },
-      cardHtml: MOCK_JIRA_STORY_HTML,
       fields: [
         { label: 'Project ID', kind: 'inline', value: '10420' },
         { label: 'Summary', kind: 'inline', value: 'Let people add gatekeepers to an existing Cloudflare OS install' },
@@ -976,7 +981,6 @@ const resourceCards: Scenario = {
       description: 'Create a new **Story** in project **GADGETS**.',
       gatekeeperId: 71,
       resource: { title: 'Jira · Gadgets board', url: 'https://jira.example.com/projects/GADGETS' },
-      cardHtml: MOCK_JIRA_SECOND_HTML,
       fields: [
         { label: 'Summary', kind: 'inline', value: 'Export a board as PDF from the gadget menu' },
         { label: 'Labels', kind: 'list', items: ['gk-request'] },
@@ -987,7 +991,6 @@ const resourceCards: Scenario = {
       description: 'Send an email from `ada@cloudflare.com`.',
       gatekeeperId: 73,
       resource: { title: 'Gmail · ada@cloudflare.com', url: 'https://mail.google.com/mail/u/0/' },
-      cardHtml: MOCK_GMAIL_HTML,
       fields: [
         { label: 'From', kind: 'inline', value: 'ada@cloudflare.com' },
         { label: 'To', kind: 'list', items: ['design-review@cloudflare.com'] },
@@ -1001,7 +1004,6 @@ const resourceCards: Scenario = {
       description: 'Create an event on calendar `primary`.',
       gatekeeperId: 74,
       resource: { title: 'Google Calendar · Primary', url: 'https://calendar.google.com/calendar/u/0/' },
-      cardHtml: MOCK_CALENDAR_HTML,
       fields: [
         { label: 'Calendar ID', kind: 'inline', value: 'primary' },
         { label: 'Send updates', kind: 'inline', value: 'all' },

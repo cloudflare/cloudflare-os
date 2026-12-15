@@ -90,6 +90,7 @@ const fakeOverseer = (chats: Promise<AiChatMetadata[]>, histories: Record<number
   const asked = {
     retryAgent: vi.fn<Overseer['retryAgent']>(async () => {}),
     stopAgent: vi.fn<Overseer['stopAgent']>(async () => {}),
+    renderActionCard: vi.fn<Overseer['renderActionCard']>(async () => null),
     approveAction: vi.fn<Overseer['approveAction']>(async () => {}),
     rejectAction: vi.fn<Overseer['rejectAction']>(async () => {}),
     denyConnectionRequest: vi.fn<Overseer['denyConnectionRequest']>(async () => {}),
@@ -2186,6 +2187,39 @@ describe('ChatSession', () => {
 
       await expect(session.compactionSummary(6)).rejects.toThrow('can’t be reached')
       expect(fake.getChatHistory).toHaveBeenCalledOnce()
+    })
+  })
+
+  describe('an action’s rendered approval card', () => {
+    it('reuses the open overseer, caches settled results, trims blank HTML to null, and retries after a failure', async () => {
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]), { 0: page(userMessage(1, 'hi')) })
+      const session = await started(fake)
+
+      fake.renderActionCard.mockRejectedValueOnce(new Error('temporary disconnect'))
+      await expect(session.renderActionCard(42)).rejects.toThrow('temporary disconnect')
+
+      fake.renderActionCard.mockResolvedValueOnce('  <div>Card</div>  ')
+      expect(await session.renderActionCard(42)).toBe('<div>Card</div>')
+      expect(await session.renderActionCard(42)).toBe('<div>Card</div>')
+      expect(fake.renderActionCard).toHaveBeenCalledTimes(2)
+
+      fake.renderActionCard.mockResolvedValueOnce('   ')
+      expect(await session.renderActionCard(43)).toBeNull()
+    })
+
+    it('refuses when the connection is down without caching the failure', async () => {
+      const connection = down()
+      connection.down = false
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]), { 0: page(userMessage(1, 'hi')) })
+      const session = await started(fake, 0, { connection })
+      connection.down = true
+
+      await expect(session.renderActionCard(7)).rejects.toThrow('can’t be reached')
+      expect(fake.renderActionCard).not.toHaveBeenCalled()
+
+      connection.down = false
+      fake.renderActionCard.mockResolvedValueOnce('<div>Ready</div>')
+      expect(await session.renderActionCard(7)).toBe('<div>Ready</div>')
     })
   })
 })

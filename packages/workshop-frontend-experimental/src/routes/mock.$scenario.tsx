@@ -4,6 +4,7 @@ import { asideItemFor, formatAsideRef, keptVersion, parseAsideRef } from '@/asid
 import { AsidePane } from '@/aside/AsidePane'
 import { asideItemIcon } from '@/aside/asideItemIcon'
 import { paneFocus } from '@/aside/PaneFocus'
+import { ChatLibraryContext, chatLibraryKey } from '@/aside/ChatLibraryContext'
 import { useChatLibrary } from '@/aside/useChatLibrary'
 import { ConnectionIsland } from '@/blocks/ConnectionIsland'
 import { LIBRARY_PICKER, LibraryPicker } from '@/blocks/LibraryPicker'
@@ -157,6 +158,7 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
   const spot = useMemo(() => ({ anchor, onChange: (next: string | undefined) => setAt({ of: open, anchor: next }) }), [open, anchor])
   const library = useChatLibrary(CHAT)
   const { items, known } = library
+  const sharedLibrary = useMemo(() => ({ key: chatLibraryKey(CHAT.workspaceId, CHAT.chatId), library }), [library])
   const pickable = items.map((item) => ({ key: item.key, title: item.title, icon: asideItemIcon(item) }))
   // The chat's settings, in the chat's place, with nothing beside them.
   const [settings, setSettings] = useState(false)
@@ -281,31 +283,33 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
           }}
         />
       ) : (
-        <ChatPane
-          {...CHAT}
-          headerEnd={named ? undefined : (
-            <HeaderBubble name={LIBRARY_PICKER} origin="end">
-              <LibraryPicker
-                items={pickable}
-                reading={library.reading}
-                onSelect={setOpen}
-                align="end"
-              />
-            </HeaderBubble>
-          )}
-          onOpenWorkspace={openWorkspace}
-          onDeleted={openWorkspace}
-          onOpenSettings={() => {
-            setSettingsTab('settings')
-            setSettings(true)
-          }}
-          onOpenAttachment={handlers.onOpenAttachment}
-          onOpenOutput={handlers.onOpenOutput}
-          onOpenConnection={handlers.onOpenConnection}
-          onOpenFocus={handlers.onOpenFocus}
-          onSetUpConnection={onSetUpConnection}
-          onAlwaysApprove={onAlwaysApprove}
-        />
+        <ChatLibraryContext value={sharedLibrary}>
+          <ChatPane
+            {...CHAT}
+            headerEnd={named ? undefined : (
+              <HeaderBubble name={LIBRARY_PICKER} origin="end">
+                <LibraryPicker
+                  items={pickable}
+                  reading={library.reading}
+                  onSelect={setOpen}
+                  align="end"
+                />
+              </HeaderBubble>
+            )}
+            onOpenWorkspace={openWorkspace}
+            onDeleted={openWorkspace}
+            onOpenSettings={() => {
+              setSettingsTab('settings')
+              setSettings(true)
+            }}
+            onOpenAttachment={handlers.onOpenAttachment}
+            onOpenOutput={handlers.onOpenOutput}
+            onOpenConnection={handlers.onOpenConnection}
+            onOpenFocus={handlers.onOpenFocus}
+            onSetUpConnection={onSetUpConnection}
+            onAlwaysApprove={onAlwaysApprove}
+          />
+        </ChatLibraryContext>
       )}
       {/* The player is the chat's, and would cover the end of the workspace page's header. */}
       {!workspace && children}

@@ -24,7 +24,12 @@ type Request = {
   /** Service or resource-type mark shown in the header circle when known; falls back to the shield. */
   service?: { name: string; logoUrl?: string }
   fields: ActionField[]
-  /** Optional gatekeeper-authored static HTML card (`ActionDescription.cardHtml`). */
+  /**
+   * Whether an on-demand gatekeeper card preview is available to toggle open, even while collapsed
+   * before `cardHtml` has been fetched.
+   */
+  hasCardPreview?: boolean
+  /** Static HTML card rendered by `Gatekeeper.renderActionCard()` (or passed directly in gallery/tests). */
   cardHtml?: string
   /** Compact clickable tile leading to the sidebar preview when the connection draws one. */
   sidebarPreview?: { headline: string; detail?: string; onOpen: () => void }
@@ -93,14 +98,15 @@ const RequestBody = ({ description, fields, uncapped }: Pick<Request, 'descripti
  */
 export const ActionCard = (props: ActionCardProps) => {
   const {
-    title, description, resource, service, fields, cardHtml, sidebarPreview,
+    title, description, resource, service, fields, hasCardPreview, cardHtml, sidebarPreview,
     open, onToggle, cardOpen = true, onCardToggle, suppressPreview,
   } = props
   const [pending, run] = usePending()
   const id = useId()
   const hasRequest = description !== '' || fields.length > 0
   const allowPreview = props.restricted !== true && suppressPreview !== true
-  const hasCard = allowPreview && cardHtml !== undefined && cardHtml !== ''
+  const loadedCardHtml = cardHtml !== undefined && cardHtml !== '' ? cardHtml : undefined
+  const hasCard = allowPreview && (hasCardPreview === true || loadedCardHtml !== undefined)
   const hasSidebar = allowPreview && !hasCard && sidebarPreview !== undefined
   const hasVisualSurface = hasCard || hasSidebar
   // It says Auto, or said so before it was decided: its word then changes where it is.
@@ -219,7 +225,7 @@ export const ActionCard = (props: ActionCardProps) => {
     <Card className="w-full">
       <section aria-labelledby={`${id}-title`} className="contents">
         {heading}
-        {hasCard && cardOpen && <ActionCardFrame html={cardHtml} title={title} />}
+        {hasCard && cardOpen && loadedCardHtml && <ActionCardFrame html={loadedCardHtml} title={title} />}
         {hasSidebar && (
           <ResourceSidebarTile
             headline={sidebarPreview.headline}

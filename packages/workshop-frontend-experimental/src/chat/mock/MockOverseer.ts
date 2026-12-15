@@ -160,6 +160,7 @@ export class MockOverseer {
   // The Google Doc the workspace is connected to (`Scenario.doc`).
   #doc: Scenario['doc']
   #connections: ObserverBindingNeed[]
+  #actionCards: Record<string, string>
   #outside = new Map<number, ActionLogEntry & { type: 'action' }>()
   // The workspace's other chats, by id, and what else was read and set up outside any chat (`Scenario.workspace`).
   #others = new Map<number, MockChat>()
@@ -218,6 +219,7 @@ export class MockOverseer {
     this.#gadgetAsks = scenario.gadgetAsks
     this.#doc = scenario.doc
     this.#connections = scenario.connections ?? []
+    this.#actionCards = scenario.actionCards ?? {}
     for (const entry of scenario.gadgetAsks?.waiting ?? []) if (entry.type === 'action') this.#outside.set(entry.id, entry)
     for (const other of scenario.workspace?.chats ?? []) this.#others.set(other.chat.id, { ...other, messages: [...other.messages] })
     this.#automations = (scenario.workspace?.automations ?? []).map((each) => ({ ...each, hooks: each.hooks.map((hook) => ({ ...hook })) }))
@@ -263,6 +265,29 @@ export class MockOverseer {
         if (name === 'getGatekeeperById') {
           return (id: number) => {
             if (id === this.#doc?.gatekeeperId) return mockDocConnection(() => this.#readDoc())
+            const conn = this.#connections.find((entry) => entry.gatekeeperId === id)
+            const hasCard = conn !== undefined && this.#messages.some((msg) =>
+              msg.type === 'action' && msg.actionLog?.type === 'action'
+              && msg.actionLog.gatekeeperId === id
+              && Object.hasOwn(this.#actionCards, msg.actionLog.description.title),
+            )
+            if (conn) {
+              return {
+                describe: async () => ({
+                  url: conn.resourceUrl ?? '',
+                  title: conn.resourceTitle,
+                  snippet: '',
+                  suggestedBindingName: 'CONN',
+                  tsType: 'unknown',
+                  ...(hasCard ? { hasActionCard: true as const } : {}),
+                }),
+                getUiBundle: async () => null,
+                connectToGadget: async (): Promise<never> => {
+                  throw new Error('No live UI for this mock connection.')
+                },
+                [Symbol.dispose]: () => {},
+              }
+            }
             // As a stub to one that is not there: given all the same, and each call of it refused.
             const refused = async (): Promise<never> => {
               throw new Error('No such connection in this scenario.')
@@ -842,6 +867,13 @@ export class MockOverseer {
     return { entries: page, nextBeforeId: page.at(-1)!.id }
   }
 
+  /** Mirrors `Overseer.renderActionCard`: on-demand HTML for pending actions, `null` when restricted or decided. */
+  async renderActionCard(id: number): Promise<string | null> {
+    if (this.#restricted) return null
+    const entry = this.#messages.find((msg) => msg.type === 'action' && msg.actionLog?.id === id)?.actionLog
+    if (!entry || entry.type !== 'action' || entry.state !== 'pending') return null
+    return Object.hasOwn(this.#actionCards, entry.description.title) ? this.#actionCards[entry.description.title]! : null
+  }
   async approveAction(id: number) {
     if (this.#outside.has(id)) return this.#resolveOutside(id, { state: 'approved', resolvedBy: VIEWER })
     if (this.#resolveOther(id, { state: 'approved', resolvedBy: VIEWER })) return

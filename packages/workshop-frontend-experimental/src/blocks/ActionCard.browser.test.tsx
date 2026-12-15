@@ -63,6 +63,43 @@ const StatefulCard = ({
     : <ActionCard {...common} state="pending" onApprove={() => {}} onDeny={() => {}} />
 }
 
+it('offers Preview before lazy cardHtml loads and mounts the iframe once opened', async () => {
+  const LazyCard = () => {
+    const [open, setOpen] = useState(false)
+    const [cardOpen, setCardOpen] = useState(false)
+    const [html, setHtml] = useState<string>()
+    return (
+      <ActionCard
+        title="Lazy RPC card"
+        description="Rendered on demand."
+        fields={SAMPLE_FIELDS}
+        hasCardPreview={true}
+        cardHtml={html}
+        cardOpen={cardOpen}
+        onCardToggle={() => {
+          setCardOpen((was) => !was)
+          if (!html) setHtml(SAMPLE_CARD_HTML)
+        }}
+        open={open}
+        onToggle={() => setOpen((was) => !was)}
+        state="pending"
+        onApprove={() => {}}
+        onDeny={() => {}}
+      />
+    )
+  }
+  root.render(<LazyCard />)
+  const previewBtn = await vi.waitUntil(() =>
+    [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('Preview')),
+  )
+  expect(container.querySelector('iframe')).toBeNull()
+  previewBtn.focus()
+  previewBtn.click()
+  const iframe = await vi.waitUntil(() => container.querySelector('iframe'))
+  expect(document.activeElement).toBe(previewBtn)
+  await vi.waitUntil(() => Number.parseFloat(iframe.style.height) > 40)
+})
+
 it('mounts no iframe while collapsed, preserves focus on toggle, auto-sizes, and keeps Exact request independent', async () => {
   root.render(<StatefulCard initialCardOpen={false} />)
 

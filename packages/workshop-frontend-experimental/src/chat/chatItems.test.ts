@@ -788,33 +788,16 @@ describe('toChatFeed', () => {
     })
   })
 
-  describe('action cardHtml previews', () => {
-    const sampleHtml = (title: string) => `<div><p>${title}</p></div>`
+  describe('action turn grouping and preview toggle persistence', () => {
+    it('tracks turn identity across loadEarlier and preserves explicit preview choices when defaults flip', () => {
+      const first = action({ title: 'Create Story 1' })
+      const second = action({ title: 'Create Story 2' })
+      const nextTurn = action({ title: 'Create Story 3' })
 
-    it('ignores absent, blank, and non-string cardHtml values', () => {
-      const plain = action({ title: 'Plain action', fields: [{ label: 'Incident', kind: 'inline', value: '#4821' }] })
-      const blank = action({ title: 'Blank card', cardHtml: '   \n  ' })
-      const invalid = action({ title: 'Non-string card', cardHtml: 42 as unknown as string })
-
-      const feed = toChatFeed(history([plain, blank, invalid]), viewer)
-      const cards = only(feed, 'action')
-      expect(cards.map(({ cardHtml, cardExpandedByDefault }) => [cardHtml, cardExpandedByDefault])).toEqual([
-        [undefined, undefined],
-        [undefined, undefined],
-        [undefined, undefined],
-      ])
-    })
-
-    it('starts only the first cardHtml in each turn expanded and preserves explicit user choices across loadEarlier', () => {
-      const first = action({ title: 'Create Story 1', cardHtml: sampleHtml('First ticket') })
-      const second = action({ title: 'Create Story 2', cardHtml: sampleHtml('Second ticket') })
-      const nextTurn = action({ title: 'Create Story 3', cardHtml: sampleHtml('Third ticket') })
-
-      // Before loadEarlier, `second` was the first loaded card in the turn.
+      // Before loadEarlier, `second` has no prior user message so its turnId is `'start'`.
       const tailOnly = toChatFeed(history([second], 5), viewer)
       const [secondBefore] = only(tailOnly, 'action')
-      expect(secondBefore.cardHtml).toBe(sampleHtml('Second ticket'))
-      expect(secondBefore.cardExpandedByDefault).toBe(true)
+      expect(secondBefore.turnId).toBe('start')
 
       // Viewer explicitly collapses `second`.
       const disclosure = new DisclosureStore()
@@ -822,11 +805,11 @@ describe('toChatFeed', () => {
       toggleCardExpanded(disclosure, keys, true)
       expect(isCardExpanded({ has: disclosure.isOpen }, keys, true)).toBe(false)
 
-      // Prepending `first` makes `second` collapsed by default and `first` expanded; next turn resets.
+      // Prepending user messages groups `first` and `second` in the first turn and `nextTurn` in the second.
       const full = toChatFeed(history([user('draft tickets'), first, second, user('one more'), nextTurn]), viewer, tailOnly)
       const cards = only(full, 'action')
-      expect(cards.map(({ cardExpandedByDefault }) => cardExpandedByDefault)).toEqual([true, false, true])
-      // Explicit collapse on `second` holds even after its default flipped to false.
+      expect(cards.map(({ turnId }) => turnId)).toEqual(['0', '0', '3'])
+      // Explicit collapse on `second` holds even after its default flips to false.
       expect(isCardExpanded({ has: disclosure.isOpen }, keys, false)).toBe(false)
     })
   })
