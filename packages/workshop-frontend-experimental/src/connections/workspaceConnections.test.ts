@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ADMIN_CONNECTION_ID, type AgentSpawnerInfo, type GatekeeperVendorInfo, type ObserverBindingNeed } from '@gadgets/workshop-shared/api'
-import { readWorkspaceConnections, workspaceConnectionsOf } from './workspaceConnections'
+import { actionServiceOf, readWorkspaceConnections, workspaceConnectionsOf } from './workspaceConnections'
 
 const NEEDS: ObserverBindingNeed[] = [
   { gatekeeperId: 3, vendorId: 'github', resourceTitle: 'cloudflare/gadgets', resourceUrl: 'https://github.com/cloudflare/gadgets' },
@@ -29,6 +29,27 @@ describe('workspaceConnectionsOf', () => {
 
   it('draws a service’s as the deployment names it, where it still offers it', () => {
     expect(workspaceConnectionsOf(NEEDS, [], [GITHUB])[0]).toEqual({ id: 3, title: 'cloudflare/gadgets', kind: 'service', vendorId: 'github', url: 'https://github.com/cloudflare/gadgets', service: { name: 'GitHub', logoUrl: '/github.svg', color: '#000000' } })
+  })
+
+  it('resolves a resource-type icon by resourceTypeId without changing the vendor logo', () => {
+    const google = {
+      id: 'google',
+      description: { displayName: 'Google', logo: { url: '/google.svg' } },
+      supportedResources: [
+        { id: 'google-doc', urlPattern: 'https://docs.google.com/document/d/:docId/*', title: 'Google Doc', description: '', icon: { url: 'data:image/svg+xml,%3Csvg/%3E' } },
+      ],
+    } as unknown as GatekeeperVendorInfo
+    const needs: ObserverBindingNeed[] = [
+      { gatekeeperId: 10, vendorId: 'google', resourceTitle: 'Q1 plan', resourceUrl: 'https://docs.google.com/document/d/abc/edit', resourceTypeId: 'google-doc' },
+      { gatekeeperId: 11, vendorId: 'google', resourceTitle: 'Legacy doc', resourceUrl: 'https://docs.google.com/document/d/abc/edit' },
+    ]
+    const [typed, untyped] = workspaceConnectionsOf(needs, [], [google])
+    expect(typed.service?.logoUrl).toBe('/google.svg')
+    expect(typed.resourceIconUrl).toBe('data:image/svg+xml,%3Csvg/%3E')
+    expect(actionServiceOf(typed)).toEqual({ name: 'Google', logoUrl: 'data:image/svg+xml,%3Csvg/%3E' })
+    // Without resourceTypeId, falls back to vendor logo rather than matching the concrete URL as a pattern.
+    expect(untyped.resourceIconUrl).toBeUndefined()
+    expect(actionServiceOf(untyped)).toEqual({ name: 'Google', logoUrl: '/google.svg' })
   })
 })
 

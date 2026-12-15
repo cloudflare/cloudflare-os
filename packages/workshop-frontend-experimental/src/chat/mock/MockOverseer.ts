@@ -159,6 +159,7 @@ export class MockOverseer {
   #gadgetAsks: Scenario['gadgetAsks']
   // The Google Doc the workspace is connected to (`Scenario.doc`).
   #doc: Scenario['doc']
+  #connections: ObserverBindingNeed[]
   #outside = new Map<number, ActionLogEntry & { type: 'action' }>()
   // The workspace's other chats, by id, and what else was read and set up outside any chat (`Scenario.workspace`).
   #others = new Map<number, MockChat>()
@@ -216,6 +217,7 @@ export class MockOverseer {
     this.#templateUpdate = scenario.templateUpdate ?? false
     this.#gadgetAsks = scenario.gadgetAsks
     this.#doc = scenario.doc
+    this.#connections = scenario.connections ?? []
     for (const entry of scenario.gadgetAsks?.waiting ?? []) if (entry.type === 'action') this.#outside.set(entry.id, entry)
     for (const other of scenario.workspace?.chats ?? []) this.#others.set(other.chat.id, { ...other, messages: [...other.messages] })
     this.#automations = (scenario.workspace?.automations ?? []).map((each) => ({ ...each, hooks: each.hooks.map((hook) => ({ ...hook })) }))
@@ -614,9 +616,13 @@ export class MockOverseer {
     return limit === undefined ? listed : listed.slice(0, limit)
   }
 
-  /** The workspace's connections: the scenario's doc, where it has one. */
+  /** The workspace's connections: the scenario's extra connections plus its doc, where it has one. */
   async listObserverRequirements(): Promise<ObserverBindingNeed[]> {
-    return this.#doc ? [{ gatekeeperId: this.#doc.gatekeeperId, vendorId: 'google-docs', resourceTitle: this.#doc.title }] : []
+    const hasDoc = this.#doc !== undefined && !this.#connections.some(({ gatekeeperId }) => gatekeeperId === this.#doc?.gatekeeperId)
+    return [
+      ...this.#connections,
+      ...(hasDoc && this.#doc ? [{ gatekeeperId: this.#doc.gatekeeperId, vendorId: 'google', resourceTitle: this.#doc.title, resourceTypeId: 'google-doc' }] : []),
+    ]
   }
 
   /** The workspace's agent spawners, as the scenario has them; none waits in a chat here. */

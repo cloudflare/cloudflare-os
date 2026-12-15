@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { AudioWave01Icon, FileTextIcon, Image03Icon } from '@/components/icons'
 import { ActionCard } from '@/blocks/ActionCard'
+import type { ResourceCardData } from '@/blocks/ResourceCard'
 import { ConnectionRequestCard } from '@/blocks/ConnectionRequestCard'
 import { WebFetchRequestCard } from '@/blocks/WebFetchRequestCard'
 import { CapturedLogsChip } from '@/blocks/CapturedLogsChip'
@@ -46,6 +47,48 @@ const NOTES = `# Launch checklist
 - [ ] Docs reviewed by \`@grace\`
 
 > Ship it on a Tuesday.`
+
+const JIRA_MARK = {
+  name: 'Jira',
+  logoUrl: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M21 2H11a4.5 4.5 0 0 0 4.5 4.5h2V8.5A4.5 4.5 0 0 0 22 13V3a1 1 0 0 0-1-1z' fill='%232684FF'/%3E%3Cpath d='M16 7H6a4.5 4.5 0 0 0 4.5 4.5h2v2A4.5 4.5 0 0 0 17 18V8a1 1 0 0 0-1-1z' fill='%230052CC'/%3E%3Cpath d='M11 12H1a4.5 4.5 0 0 0 4.5 4.5h2v2A4.5 4.5 0 0 0 12 23V13a1 1 0 0 0-1-1z' fill='%232684FF'/%3E%3C/svg%3E",
+}
+const PAGERDUTY_MARK = {
+  name: 'PagerDuty',
+  logoUrl: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='2' y='2' width='20' height='20' rx='5' fill='%2306AC38'/%3E%3Cpath d='M9 7h3.6a3.2 3.2 0 0 1 0 6.4H9V7zm0 6.4V18' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E",
+}
+const GDOC_MARK = {
+  name: 'Google Docs',
+  logoUrl: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 2.5h8.5L19 7v13.5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-17a1 1 0 0 1 1-1z' fill='%234285F4'/%3E%3Cpath d='M14.5 2.5V7H19z' fill='%23A1C2FA'/%3E%3Cpath d='M8 11h8M8 14h8M8 17h5' stroke='%23fff' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E",
+}
+const STORY_GLYPH = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%2363BA3C'/%3E%3Cpath d='M5 3.5h6v9L8 10.2 5 12.5z' fill='%23fff'/%3E%3C/svg%3E"
+
+const jiraStoryCard: ResourceCardData = {
+  iconUrl: STORY_GLYPH,
+  key: 'GADGETS · new',
+  status: { label: 'To do', tone: 'neutral' },
+  title: 'Let people add gatekeepers to an existing Cloudflare OS install',
+  body: "Customers can't add a gatekeeper without a new release. Draft fix in GitLab !776.",
+  attributes: [
+    { label: 'For', value: { kind: 'text', value: 'External users (public catalog)' } },
+    { label: 'Effort', value: { kind: 'text', value: 'Medium' } },
+    { label: 'Labels', value: { kind: 'tags', items: ['gk-request', 'gk-external'] } },
+  ],
+}
+
+const jiraEditCard: ResourceCardData = {
+  iconUrl: STORY_GLYPH,
+  key: 'GADGETS-104',
+  status: { label: 'In progress', tone: 'info' },
+  title: 'Export a board as PDF from the gadget menu',
+  attributes: [
+    {
+      label: 'State',
+      before: { kind: 'badge', label: 'To do', tone: 'neutral' },
+      value: { kind: 'badge', label: 'In progress', tone: 'info' },
+    },
+    { label: 'Labels', value: { kind: 'tags', items: ['gk-request'] } },
+  ],
+}
 
 const request = {
   title: 'Create issue in PLAT',
@@ -166,8 +209,69 @@ export const CardBlocksPreview = () => {
           <Surface><FileView kind="none" name="Q3 forecast.xlsx" details="application/vnd.ms-excel · 48KB" onDownload={() => say('download the spreadsheet')} /></Surface>
         </Column>
       </Section>
-      <Section title="ActionCard (the request opens from every card but the restricted one, which shows it in full: pending, with a standing approval, incomplete, restricted and incomplete, waiting for the keep, needing approval in Auto, tried and failed, failed for good, approved, denied)">
+      <Section title="ActionCard (resource cards — expanded item, compact item, edit diff, restricted item with full exact request, service-logo fallback, sidebar preview tile — plus pending, standing approval, incomplete, waiting, Auto, failed, approved, denied)">
         <Column>
+          <ActionCard
+            title="Create Story in GADGETS"
+            description="Create a new **Story** in project **GADGETS**."
+            resource={{ title: 'Jira · Gadgets board', url: 'https://jira.example.com/projects/GADGETS' }}
+            service={JIRA_MARK}
+            fields={fields}
+            card={jiraStoryCard}
+            cardOpen={!of('card-expanded').open}
+            onCardToggle={of('card-expanded').onToggle}
+            state="queued"
+            {...of('card-expanded-req')}
+          />
+          <ActionCard
+            title="Move GADGETS-104 to In progress"
+            description="Change the state of **GADGETS-104**."
+            resource={{ title: 'Jira · Gadgets board', url: 'https://jira.example.com/browse/GADGETS-104' }}
+            service={JIRA_MARK}
+            fields={fields}
+            card={jiraEditCard}
+            cardOpen={of('card-compact').open}
+            onCardToggle={of('card-compact').onToggle}
+            state="queued"
+            {...of('card-compact-req')}
+          />
+          <ActionCard
+            title="Create Story in GADGETS"
+            description="Create a new **Story** in project **GADGETS**."
+            resource={{ title: 'Jira · Gadgets board', url: 'https://jira.example.com/projects/GADGETS' }}
+            service={JIRA_MARK}
+            fields={fields}
+            card={jiraStoryCard}
+            cardOpen={true}
+            onCardToggle={() => {}}
+            state="pending"
+            restricted
+            onApprove={after('approved')}
+            onDeny={after('denied')}
+            {...of('card-restricted')}
+          />
+          <ActionCard
+            title="Acknowledge incident #4821"
+            description="Acknowledge the incident so it stops escalating. It stays open and assigned to you."
+            resource={{ title: 'PagerDuty · Platform on-call', url: 'https://pagerduty.example.com/incidents/4821' }}
+            service={PAGERDUTY_MARK}
+            fields={[
+              { label: 'Incident', kind: 'inline', value: '#4821 · Workers KV p99 latency over 400 ms in WNAM' },
+              { label: 'Acknowledge as', kind: 'inline', value: 'Phillip Jones' },
+            ]}
+            state="queued"
+            {...of('pagerduty-fallback')}
+          />
+          <ActionCard
+            title="Edit Google Doc"
+            description="Replace text in tab **Goals**."
+            resource={{ title: 'Gadgets Q1 plan', onOpen: () => say('open Google Doc sidebar') }}
+            service={GDOC_MARK}
+            fields={[{ label: 'Text', kind: 'text', value: 'Bring resource cards to the chat for Jira first, then GitHub and Linear.' }]}
+            sidebarPreview={{ headline: 'Replace text in tab Goals', detail: 'Gadgets Q1 plan', onOpen: () => say('open Google Doc sidebar') }}
+            state="queued"
+            {...of('gdoc-sidebar')}
+          />
           <ActionCard {...request} state="pending" onApprove={after('approved')} onDeny={after('denied')} {...of('pending')} />
           <ActionCard
             title="Add label “dashboard” to PLAT-212"

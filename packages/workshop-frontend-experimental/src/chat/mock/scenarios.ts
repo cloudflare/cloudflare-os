@@ -1,4 +1,4 @@
-import type { ActionLogEntry, BlueprintOutput } from '@gadgets/workshop-shared/api'
+import type { ActionLogEntry, BlueprintOutput, GatekeeperVendorInfo } from '@gadgets/workshop-shared/api'
 import { EXAMPLE_AGENT_SPAWNERS, EXAMPLE_GADGETS } from '@/automations/exampleAgents'
 import { PLANS_ANSWER, SPENDING_ANSWER, SPENDING_FILE, SPENDING_JSON, SPENDING_OID } from './liveViews'
 import { agentRuns, team } from './teamScenario'
@@ -898,6 +898,114 @@ const autoEdits: Scenario = {
   ),
 }
 
+const JIRA_LOGO = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M21 2H11a4.5 4.5 0 0 0 4.5 4.5h2V8.5A4.5 4.5 0 0 0 22 13V3a1 1 0 0 0-1-1z' fill='%232684FF'/%3E%3Cpath d='M16 7H6a4.5 4.5 0 0 0 4.5 4.5h2v2A4.5 4.5 0 0 0 17 18V8a1 1 0 0 0-1-1z' fill='%230052CC'/%3E%3Cpath d='M11 12H1a4.5 4.5 0 0 0 4.5 4.5h2v2A4.5 4.5 0 0 0 12 23V13a1 1 0 0 0-1-1z' fill='%232684FF'/%3E%3C/svg%3E"
+const PAGERDUTY_LOGO = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='2' y='2' width='20' height='20' rx='5' fill='%2306AC38'/%3E%3Cpath d='M9 7h3.6a3.2 3.2 0 0 1 0 6.4H9V7zm0 6.4V18' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
+const GOOGLE_LOGO = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='9' fill='%234285F4'/%3E%3C/svg%3E"
+const GDOC_ICON = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 2.5h8.5L19 7v13.5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-17a1 1 0 0 1 1-1z' fill='%234285F4'/%3E%3Cpath d='M14.5 2.5V7H19z' fill='%23A1C2FA'/%3E%3Cpath d='M8 11h8M8 14h8M8 17h5' stroke='%23fff' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E"
+const STORY_ICON = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%2363BA3C'/%3E%3Cpath d='M5 3.5h6v9L8 10.2 5 12.5z' fill='%23fff'/%3E%3C/svg%3E"
+const BUG_ICON = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23E5493A'/%3E%3Ccircle cx='8' cy='8' r='3.2' fill='%23fff'/%3E%3C/svg%3E"
+
+const RESOURCE_CARD_VENDORS = [
+  { id: 'jira', description: { displayName: 'Jira', url: 'https://jira.example.com', logo: { url: JIRA_LOGO } }, supportedResources: [] },
+  { id: 'pagerduty', description: { displayName: 'PagerDuty', url: 'https://pagerduty.example.com', logo: { url: PAGERDUTY_LOGO } }, supportedResources: [] },
+  {
+    id: 'google',
+    description: { displayName: 'Google', url: 'https://docs.google.com', logo: { url: GOOGLE_LOGO } },
+    supportedResources: [
+      { id: 'google-doc', urlPattern: 'https://docs.google.com/document/d/:docId/*', title: 'Google Doc', description: '', icon: { url: GDOC_ICON } },
+    ],
+  },
+] as unknown as GatekeeperVendorInfo[]
+
+const PLAN_DOC = {
+  gatekeeperId: 62,
+  title: 'Gadgets Q1 plan',
+  paragraphs: [
+    'Goals: Ship gatekeeper installs without a release, so an admin can add Jira, Linear or GitLab from the catalog in under a minute.',
+    'Bring resource cards to the chat for Jira first, then GitHub and Linear.',
+    'Risks: Services without cards must still read well in the chat.',
+  ],
+}
+
+const resourceCards: Scenario = {
+  id: 'resource-cards',
+  title: 'Gatekeeper resource cards',
+  description:
+    'Shows all three action card tiers together: expanded and compact Jira-style item cards with diffs, ' +
+    'PagerDuty prose and field fallbacks with its service logo, and a Google Doc sidebar preview tile.',
+  doc: PLAN_DOC,
+  vendors: RESOURCE_CARD_VENDORS,
+  connections: [
+    { gatekeeperId: 71, vendorId: 'jira', resourceTitle: 'Jira · Gadgets board', resourceUrl: 'https://jira.example.com/projects/GADGETS' },
+    { gatekeeperId: 72, vendorId: 'pagerduty', resourceTitle: 'PagerDuty · Platform on-call', resourceUrl: 'https://pagerduty.example.com/incidents/4821' },
+  ],
+  history: history([
+    user('Draft the two intake stories in GADGETS, update GADGETS-104 to In progress, acknowledge PagerDuty #4821, and add the rollout note to the Q1 plan doc.'),
+    agent({ text: 'I’ve drafted both stories, queued the status update on GADGETS-104, prepared the PagerDuty acknowledgement, and queued the edit on the Q1 plan doc.' }),
+    action({
+      title: 'Create Story in GADGETS',
+      description: 'Create a new **Story** in project **GADGETS**.',
+      gatekeeperId: 71,
+      resource: { title: 'Jira · Gadgets board', url: 'https://jira.example.com/projects/GADGETS' },
+      fields: [
+        { label: 'Project ID', kind: 'inline', value: '10420', display: { role: 'audit' } },
+        { label: 'Key', kind: 'inline', value: 'GADGETS · new', display: { role: 'key', icon: { url: STORY_ICON } } },
+        { label: 'Status', kind: 'inline', value: 'To do', display: { role: 'status', tone: 'neutral' } },
+        { label: 'Summary', kind: 'inline', value: 'Let people add gatekeepers to an existing Cloudflare OS install', display: { role: 'title' } },
+        { label: 'Description', kind: 'text', value: "Customers can't add a gatekeeper without a new release. Draft fix in GitLab !776.", syntax: 'markdown', display: { role: 'body' } },
+        { label: 'For', kind: 'inline', value: 'External users (public catalog)', display: { role: 'detail' } },
+        { label: 'Effort', kind: 'inline', value: 'Medium', display: { role: 'detail' } },
+        { label: 'Source', kind: 'inline', value: 'Enabler', display: { role: 'detail' } },
+        { label: 'Related', kind: 'inline', value: 'gitlab.cfdata.org › gadgets › !776', display: { role: 'detail' } },
+        { label: 'Labels', kind: 'list', items: ['gk-request', 'gk-external'], display: { role: 'detail' } },
+      ],
+    }),
+    action({
+      title: 'Create Story in GADGETS',
+      description: 'Create a new **Story** in project **GADGETS**.',
+      gatekeeperId: 71,
+      resource: { title: 'Jira · Gadgets board', url: 'https://jira.example.com/projects/GADGETS' },
+      fields: [
+        { label: 'Key', kind: 'inline', value: 'GADGETS · new', display: { role: 'key', icon: { url: STORY_ICON } } },
+        { label: 'Status', kind: 'inline', value: 'To do', display: { role: 'status', tone: 'neutral' } },
+        { label: 'Summary', kind: 'inline', value: 'Export a board as PDF from the gadget menu', display: { role: 'title' } },
+        { label: 'Labels', kind: 'list', items: ['gk-request'], display: { role: 'detail' } },
+      ],
+    }),
+    action({
+      title: 'Move GADGETS-104 to In progress',
+      description: 'Change the state of **GADGETS-104**.',
+      gatekeeperId: 71,
+      resource: { title: 'Jira · Gadgets board', url: 'https://jira.example.com/browse/GADGETS-104' },
+      fields: [
+        { label: 'Issue ID', kind: 'inline', value: '99812', display: { role: 'audit' } },
+        { label: 'Key', kind: 'inline', value: 'GADGETS-104', display: { role: 'key', icon: { url: BUG_ICON } } },
+        { label: 'Current state', kind: 'inline', value: 'To do', display: { tone: 'neutral', diff: { id: 'state', side: 'before' } } },
+        { label: 'New state', kind: 'inline', value: 'In progress', display: { role: 'status', tone: 'info', diff: { id: 'state', side: 'after' } } },
+        { label: 'Summary', kind: 'inline', value: 'Fix duplicate webhook retry backoff', display: { role: 'title' } },
+      ],
+    }),
+    action({
+      title: 'Acknowledge incident #4821',
+      description: 'Acknowledge the incident so it stops escalating. It stays open and assigned to you.',
+      gatekeeperId: 72,
+      resource: { title: 'PagerDuty · Platform on-call', url: 'https://pagerduty.example.com/incidents/4821' },
+      fields: [
+        { label: 'Incident', kind: 'inline', value: '#4821 · Workers KV p99 latency over 400 ms in WNAM' },
+        { label: 'Acknowledge as', kind: 'inline', value: 'Phillip Jones' },
+      ],
+    }),
+    action({
+      title: 'Edit Google Doc',
+      description: 'Replace text in tab **Goals**.',
+      gatekeeperId: PLAN_DOC.gatekeeperId,
+      resource: { title: 'Gadgets Q1 plan', url: 'https://docs.google.com/document/d/gadgets-q1-plan' },
+      fields: [{ label: 'Text', kind: 'text', value: 'Bring resource cards to the chat for Jira first, then GitHub and Linear.' }],
+    }),
+  ]),
+  script: [],
+}
+
 export const SCENARIOS: Scenario[] = [
   plain,
   liveView,
@@ -910,6 +1018,7 @@ export const SCENARIOS: Scenario[] = [
   output,
   docEdit,
   autoEdits,
+  resourceCards,
   gadgetAsks,
   worktree,
   errors,
