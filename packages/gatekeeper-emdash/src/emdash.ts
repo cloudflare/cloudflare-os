@@ -29,7 +29,7 @@ import { digest, EmDashApi } from "./wire";
 import { Picker, pinGrant } from "./picker";
 import { openSession } from "./capabilities";
 import { Session, Actions, allowedKinds } from "./session";
-import { checkObserverBatches, type TrashHints } from "./access";
+import { checkObserverBatches } from "./access";
 import types from "./types.txt";
 import resourceHtml from "./generated/resource-configurator-ui.txt";
 import pluginsHtml from "./generated/plugins-configurator-ui.txt";
@@ -161,23 +161,19 @@ export class GatekeeperUserImpl extends McpGatekeeperUserBase<Env> implements Ga
   }
 }
 interface AccessVerifier extends GatekeeperUserVerifier {
-  check(ids: string[], hints?: TrashHints): Promise<boolean[]>;
+  check(ids: string[]): Promise<boolean[]>;
 }
 @validateRpc()
 export class EmDashVerifier
   extends WorkerEntrypoint<Env, { accountObjectId: string }>
   implements AccessVerifier
 {
-  async check(ids: string[], hints?: TrashHints) {
+  async check(ids: string[]) {
     const accounts = this.ctx.exports.EmDashAccount;
     const account = accounts.get(accounts.idFromString(this.ctx.props.accountObjectId));
     // One service binding call per observer. Each batch starts a separate
     // Durable Object request with its own budget for calls to the site.
-    return checkObserverBatches(ids, (batch) => {
-      const pages: TrashHints = {};
-      for (const id of batch) if (hints?.[id]) pages[id] = hints[id];
-      return account.checkObserverBatch(batch, pages);
-    });
+    return checkObserverBatches(ids, (batch) => account.checkObserverBatch(batch));
   }
 }
 
@@ -243,10 +239,7 @@ export class EmDashGatekeeper extends DurableObject<Env, Props> implements Gatek
   async addObserver(_id: string, _verifier: Fetcher<GatekeeperUserVerifier>) {}
   async removeObserver(_id: string) {}
   readonly #verify = observerAccessVerifier({
-    hasCollectionAccess: (verifier: Fetcher<AccessVerifier>, ids) => {
-      const batch = [...ids];
-      return verifier.check(batch, this.#actions().trashHints(batch));
-    },
+    hasCollectionAccess: (verifier: Fetcher<AccessVerifier>, ids) => verifier.check([...ids]),
   });
   async verifyObserverAccess(
     observers: { id: string; verifier: Fetcher<GatekeeperUserVerifier> }[],

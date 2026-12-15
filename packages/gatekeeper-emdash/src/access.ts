@@ -148,11 +148,10 @@ function pagedAccess(
   load: (cursor?: string) => Promise<Data>,
   ids: (row: Data) => string[],
   direct?: (id: string) => Promise<boolean>,
-  start?: string,
 ) {
   const visible = new Set<string>();
-  let cursor: string | undefined | null = start;
-  const seen = new Set<string>(start ? [start] : []);
+  let cursor: string | undefined | null;
+  const seen = new Set<string>();
   return async (id: string) => {
     if (!visible.has(id) && (await direct?.(id))) visible.add(id);
     while (!visible.has(id)) {
@@ -169,31 +168,25 @@ function pagedAccess(
 }
 
 export type TrashPage = { cursor?: string; locale?: string };
-export type TrashHints = Record<string, TrashPage>;
 
-/** A cursor locates a page, never proves membership. Only exact IDs from
- * a fresh read under the checking account can satisfy this check. */
-export function trashAccess(api: Source, collection: string, hint?: TrashPage) {
+/** A cursor locates a page, never proves membership. Check that page first.
+ * If the entry has been restored and trashed again, it can precede the cursor. */
+export async function inTrash(api: Source, collection: string, id: string, hint?: TrashPage) {
   const path = collectionPath(collection) + "/trash";
-  const scan = (page?: TrashPage) =>
-    pagedAccess(
-      (cursor) => sizedPage(api, path, { cursor, locale: page?.locale }, page ? 40 : 100),
-      (row) => [str(row.id)],
-      undefined,
-      page?.cursor,
-    );
-  const all = scan();
-  if (!hint) return all;
-  const fromPage = scan(hint);
-  return async (id: string) => {
+  if (hint) {
     try {
-      if (await fromPage(id)) return true;
+      const page = await sizedPage(api, path, hint, 40);
+      if (page.nextCursor && page.nextCursor === hint.cursor)
+        throw new Error("EmDash repeated a trash page.");
+      if (rows(page.items).some((row) => row.id === id)) return true;
     } catch (error) {
       if (!(error instanceof ProviderError && error.code === "INVALID_CURSOR")) throw error;
     }
-    // An entry can be restored and trashed again ahead of a saved cursor.
-    return all(id);
-  };
+  }
+  return pagedAccess(
+    (cursor) => sizedPage(api, path, { cursor }, 100),
+    (row) => [str(row.id)],
+  )(id);
 }
 
 /** Flatten EmDash's localized term tree, including all descendants. */
@@ -216,8 +209,6 @@ async function probe(
   targets: Map<string, Awaited<ReturnType<typeof menuAccess>>>,
   inventories: Map<string, ReturnType<typeof termInventory>>,
   sections: ReturnType<typeof pagedAccess>,
-  trash: Map<string, ReturnType<typeof pagedAccess>>,
-  hint?: TrashPage,
 ): Promise<boolean> {
   const [a, b, c] = ids;
   const read = async (path: string, params?: Data) => {
@@ -237,17 +228,11 @@ async function probe(
       return obj((await api.get("schema/block-types/" + seg(a))).item).id === b;
     case "list":
       return read(collectionPath(a), { status: "published", limit: 1 });
+    // EmDash gates the entire trash list on draft access, including
+    // legacy per-row observations whose entry has since left Trash.
+    case "trashed":
     case "editorial":
       return drafts(api, a);
-    case "trashed": {
-      const key = JSON.stringify([a, hint?.cursor, hint?.locale]);
-      let visible = trash.get(key);
-      if (!visible) {
-        visible = trashAccess(api, a, hint);
-        trash.set(key, visible);
-      }
-      return visible(b);
-    }
     case "reference-target":
     case "published":
     case "draft": {
@@ -374,13 +359,12 @@ export async function checkObserverBatches(
   return results;
 }
 
-export async function canRead(api: Source, ids: string[], generation?: string, hints?: TrashHints) {
+export async function canRead(api: Source, ids: string[], generation?: string) {
   // A reconnect installs a fresh server ID even if the site is unchanged.
   // Never combine the old user's permissions with the new user's.
   const epoch = generation ?? (await api.epoch());
   const results: boolean[] = [];
   const inventories = new Map<string, ReturnType<typeof termInventory>>();
-  const trash = new Map<string, ReturnType<typeof pagedAccess>>();
   const sections = pagedAccess(
     (cursor) => sizedPage(api, "sections", { cursor }, 20),
     (row) => [str(row.id)],
@@ -408,8 +392,6 @@ export async function canRead(api: Source, ids: string[], generation?: string, h
           targets,
           inventories,
           sections,
-          trash,
-          hints?.[id],
         ),
       );
     } catch (e) {

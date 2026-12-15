@@ -337,6 +337,64 @@ function editTaxonomy(row: Data, patch: Data) {
   if (row.locale === patch.locale) Object.assign(row, pick(patch, "label labelSingular"));
 }
 
+function previewComment(change: Change) {
+  // EmDash returns the whole thread and can include simultaneous replies.
+  // A preview ID must never identify a saved comment by position.
+  return {
+    id: "preview:" + change.key,
+    body: str(change.args.body).trim(),
+    createdAt: change.createdAt,
+    editedAt: null,
+    deletedAt: null,
+    author: null,
+  };
+}
+
+function simulateDiscussion(items: Data[], r: Ref, args: Data, changes: Change[], first: boolean) {
+  for (const change of changes) {
+    const { ref, args: a, method } = change;
+    if (ref.collection !== r.collection) continue;
+    if (ref.kind === "Discussion" && ref.id === r.id) {
+      if (method === "start" && first) {
+        const options = obj(a.options ?? {});
+        items.push({
+          id: change.key,
+          status: "open",
+          anchor: options.anchor ?? { type: "entry" },
+          anchorState: "attached",
+          mentions: [],
+          comments: [previewComment(change)],
+        });
+      }
+      if (method === "updateAnchors") {
+        for (const row of rows(a.changes)) {
+          const thread = items.find((item) => item.id === row.threadId);
+          if (thread) Object.assign(thread, { anchor: row.anchor, anchorState: row.state });
+        }
+      }
+    }
+    if (ref.kind !== "Thread" || ref.entry !== r.id) continue;
+    const index = items.findIndex((item) => item.id === ref.id);
+    if (index < 0) continue;
+    const thread = items[index];
+    if (method === "delete") items.splice(index, 1);
+    if (method === "setStatus") thread.status = a.status;
+    const comments = rows(thread.comments);
+    if (method === "reply") thread.comments = [...comments, previewComment(change)];
+    const comment = comments.find((row) => row.id === a.id);
+    if (!comment) continue;
+    if (method === "editComment")
+      Object.assign(comment, { body: str(a.body).trim(), editedAt: change.createdAt });
+    if (method === "deleteComment") {
+      Object.assign(comment, { body: "", deletedAt: change.createdAt });
+      if (comments.every((row) => row.deletedAt)) items.splice(index, 1);
+    }
+  }
+  const status = args.status ?? "open";
+  if (status !== "all")
+    for (let i = items.length - 1; i >= 0; i--) if (items[i].status !== status) items.splice(i, 1);
+}
+
 /** Only overlay values supplied by the caller. Search rankings, computed defaults,
  * translation fallbacks and other provider-only values wait for the real response. */
 function simulateList(
@@ -354,6 +412,8 @@ function simulateList(
     simulateMedia(items, r, method, args, changes, first);
     return;
   }
+  if (r.kind === "Discussion" && method === "list")
+    return simulateDiscussion(items, r, args, changes, first);
   const op = r.kind + "." + method;
   const options = obj(args.options ?? {});
   for (const x of changes) {

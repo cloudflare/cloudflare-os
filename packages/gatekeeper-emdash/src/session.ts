@@ -18,14 +18,7 @@ import {
 import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
 import type { Grant, Kind, Ref } from "./resources";
-import {
-  ensureParent,
-  entry,
-  privateNeed,
-  requirements,
-  type TrashHints,
-  type TrashPage,
-} from "./access";
+import { ensureParent, entry, privateNeed, requirements, type TrashPage } from "./access";
 import { includeIncomingMedia, lookup, maxManifestBytes, record, type Result } from "./reads";
 import {
   actionPolicies,
@@ -43,7 +36,17 @@ import {
   type Change,
   type ChangePreview,
 } from "./writes";
-import { digest, obj, pick, ProviderError, segment, str, type Data, type Source } from "./wire";
+import {
+  digest,
+  obj,
+  pick,
+  ProviderError,
+  rows,
+  segment,
+  str,
+  type Data,
+  type Source,
+} from "./wire";
 import { createsEntry, temporary, localRead, mediaMoves, overlay, revisionFor } from "./simulation";
 export { allowedKinds } from "./policy";
 
@@ -57,6 +60,9 @@ const maxBytes = 16 * 1024 * 1024;
 const reread =
   "Wait for the change to be applied, then read the entry again before submitting a follow-up edit, publish or schedule.";
 type Answer = { epoch: string; id?: string; revision?: string | null; result?: Data };
+function trashPageKey(collection: unknown, id: unknown) {
+  return "trashPage:" + JSON.stringify([str(collection), str(id)]);
+}
 function reviewKey(r: Ref) {
   return "review:" + r.kind + ":" + str(r.id);
 }
@@ -166,17 +172,6 @@ export class Actions {
       maxTotalBytes: 64 * 1024 * 1024,
     });
     this.#cache = new KvTtlCache(storage.kv, () => api.epoch(), { name: "emdash" });
-  }
-  /** Positions stay separate from canonical observation IDs. The gatekeeper
-   * and the verifier both reload the page using their own credentials. */
-  trashHints(ids: readonly string[]): TrashHints {
-    const hints: TrashHints = {};
-    for (const id of ids) {
-      if (!id.startsWith("trashed/")) continue;
-      const page = this.storage.kv.get<TrashPage>("trashPage:" + id);
-      if (page) hints[id] = page;
-    }
-    return hints;
   }
   #answer(key: string, epoch: string) {
     const answer = this.storage.kv.get<Answer>("answer:" + key);
@@ -318,9 +313,8 @@ export class Actions {
         cursor: typeof cursor === "string" ? cursor : undefined,
         locale: typeof locale === "string" ? locale : undefined,
       };
-      const rows = result.needs.filter(([kind]) => kind === "trashed");
-      for (const id of requirements(this.grant.origin, rows)) {
-        const key = "trashPage:" + id;
+      for (const row of rows(result.value)) {
+        const key = trashPageKey(r.id, row.id);
         if (page.cursor || page.locale) this.storage.kv.put(key, page);
         else this.storage.kv.delete(key);
       }
@@ -342,6 +336,10 @@ export class Actions {
     );
   }
   async stage(view: View, ref: Ref, method: string, args: Data) {
+    if (ref.kind === "Thread" && typeof args.id === "string" && args.id.startsWith("preview:"))
+      throw new ActionApplyError(
+        "Wait for the comment to be saved, then list the thread for its comment ID.",
+      );
     if (typeof args.revision === "string" && args.revision.startsWith("preview:"))
       throw new ActionApplyError(reread);
     // Even a new entry has a translation group. Trashed translations keep
@@ -429,8 +427,7 @@ export class Actions {
       createdAt: new Date().toISOString(),
     };
     if (r.kind === "TrashedEntry") {
-      const [id] = requirements(this.grant.origin, [["trashed", str(r.collection), str(r.id)]]);
-      change.trashPage = this.trashHints([id])[id];
+      change.trashPage = this.storage.kv.get<TrashPage>(trashPageKey(r.collection, r.id));
     }
     if (method === "acquireLock" || method === "releaseLock") {
       // One editor per binding, connection and chat. A later turn can release

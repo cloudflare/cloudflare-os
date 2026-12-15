@@ -337,6 +337,10 @@ class Thread extends RpcTarget implements T.EmDashThread {
     this.#s.close();
   }
 
+  async getId(): Promise<string> {
+    return this.#s.ref.id!;
+  }
+
   async reply(body: string): Promise<void> {
     await this.#s.write("reply", { body });
   }

@@ -270,16 +270,19 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       slug: owner === "writer" ? writerSlug : "one",
       locale: "en",
     };
+    if (
+      path === "content/posts/trash" &&
+      req.headers.get("Authorization") === "Bearer ec_pat_viewer"
+    )
+      return Response.json({ error: { code: "FORBIDDEN" } }, { status: 403 });
     if (path === "content/posts/trash" && new URL(req.url).searchParams.get("locale") === "fr") {
       const later = new URL(req.url).searchParams.get("cursor") === "later-page";
-      const visible = req.headers.get("Authorization") !== "Bearer ec_pat_viewer";
       return Response.json({
         success: true,
         data: {
-          items:
-            later && visible
-              ? [{ ...item, id: "late-trash", locale: "fr", deletedAt: "2026-01-01" }]
-              : [],
+          items: later
+            ? [{ ...item, id: "late-trash", locale: "fr", deletedAt: "2026-01-01" }]
+            : [],
           nextCursor: later ? undefined : "later-page",
         },
       });

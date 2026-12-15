@@ -485,11 +485,9 @@ export async function lookup(
       const project = (x: Data) => {
         if (!draft && x.status !== "published") throw new Error("Draft access is required.");
         const publicSummary = publishedOnly && x.status === "published";
-        add(
-          trash ? "trashed" : draft && !publicSummary ? "draft" : "published",
-          collectionSlug(),
-          x.id,
-        );
+        // EmDash uses the collection's draft permission for the whole Trash
+        // list. A restore must not invalidate this historical observation.
+        if (!trash) add(draft && !publicSummary ? "draft" : "published", collectionSlug(), x.id);
         return summary(x);
       };
       const candidates = resume
@@ -653,18 +651,34 @@ export async function lookup(
     case "Discussion.list": {
       editorial();
       add("discussion", r.collection, r.id);
-      return page(await api.get(current() + "/threads", { ...query, status: a.status }), (x) => {
-        if (x.entryId !== r.id || x.collection !== r.collection)
-          throw new Error("EmDash returned a thread outside the selected entry.");
-        return {
-          ...pick(x, "id status anchor anchorState"),
-          mentions: rows(x.mentions).map(person),
-          comments: rows(x.comments).map((c) => ({
-            ...pick(c, "id body createdAt editedAt deletedAt"),
-            author: c.author ? person(obj(c.author)) : null,
-          })),
-        };
-      });
+      // A changed thread can enter as well as leave a status filter.
+      const changing = pending.some(
+        ({ ref, method: change }) =>
+          ref.kind === "Thread" &&
+          ref.entry === r.id &&
+          ref.collection === r.collection &&
+          change === "setStatus",
+      );
+      return page(
+        await sizedPage(
+          api,
+          current() + "/threads",
+          { ...query, status: changing ? "all" : a.status },
+          query.limit,
+        ),
+        (x) => {
+          if (x.entryId !== r.id || x.collection !== r.collection)
+            throw new Error("EmDash returned a thread outside the selected entry.");
+          return {
+            ...pick(x, "id status anchor anchorState"),
+            mentions: rows(x.mentions).map(person),
+            comments: rows(x.comments).map((c) => ({
+              ...pick(c, "id body createdAt editedAt deletedAt"),
+              author: c.author ? person(obj(c.author)) : null,
+            })),
+          };
+        },
+      );
     }
     case "Entry.comments": {
       const project = (x: Data): Data => ({

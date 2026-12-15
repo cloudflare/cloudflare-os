@@ -407,7 +407,11 @@ export type EmDashAnchor =
 
 /** Editorial threads belonging to one entry. Mention a person with <@USER_ID>. */
 export interface EmDashDiscussion {
-  /** Lists threads and their comments, including quoted text and attachment position. */
+  /**
+   * Lists open threads by default. Pending threads and replies show their text
+   * before EmDash assigns authors and resolves mentions. A preview: comment ID is
+   * for display only. List again after approval to edit or remove that comment.
+   */
   list(status?: "open" | "resolved" | "all"): Promise<EmDashCursor<EmDashThreadDetails>>;
 
   /** Finds people mentionable on this entry by display name. */
@@ -451,6 +455,9 @@ export interface EmDashThreadDetails {
 
 /** One editorial thread. Comment IDs must belong to this thread. */
 export interface EmDashThread {
+  /** Keep this ID to reopen a pending or saved thread with getThread() on this discussion. */
+  getId(): Promise<string>;
+
   /** Adds a reply after approval. EmDash can email an excerpt to previous participants. */
   reply(body: string): Promise<void>;
 

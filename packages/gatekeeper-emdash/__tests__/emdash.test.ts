@@ -123,7 +123,7 @@ function setup() {
     },
     reject: (id: number) => host.bound.rejectAction(id),
   };
-  return { api, actions, session, queue, epoch, get, send, tool, store, host };
+  return { api, actions, session, queue, epoch, get, send, tool, store };
 }
 
 describe("resource grants", () => {
@@ -748,49 +748,45 @@ describe("queued changes", () => {
     ]);
     pager.close();
   });
-  it("shares a shrinking trash scan across observed IDs in the same collection", async () => {
+  it("preserves Trash observations after a restore while still requiring draft access", async () => {
     const { get, session, queue, api } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
-    const trashed = ["a", "b"].map((id) => ({ ...story, id, deletedAt: "2026-01-01" }));
-    get.mockImplementation(async (path, params) => {
-      if (path !== "content/posts/trash" || params?.limit === 1) return { items: [] };
-      if (Number(params?.limit) > 50) throw new ResponseTooLargeError();
-      if (params?.cursor === "more") return { items: trashed };
-      return { items: [{ ...story, id: "earlier" }], nextCursor: "more" };
-    });
+    get.mockResolvedValueOnce({ items: [{ ...story, deletedAt: "2026-01-01" }] });
+    expect(await posts.read("listTrash")).toMatchObject([{ id: story.id }]);
+    const observed = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    expect(observed).toEqual(requirements(origin, [["editorial", "posts"]]));
+    const legacy = requirements(origin, [["trashed", "posts", story.id]]);
+    get.mockResolvedValue({ items: [] });
+    expect(await canRead(api, [...observed, ...legacy])).toEqual([true, true]);
+    get.mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, [...observed, ...legacy])).toEqual([false, false]);
+  });
+  it("restarts from the head as soon as the hinted Trash page misses a re-trashed entry", async () => {
+    const { session, get, send, queue, actions } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    get
+      .mockResolvedValueOnce({ items: [], nextCursor: "hint" })
+      .mockResolvedValueOnce({ items: [{ id: "gone" }] });
     const pages = posts.pages("listTrash");
     await pages.next();
-    expect(await pages.next()).toMatchObject([{ id: "a" }, { id: "b" }]);
+    await pages.next();
     pages.close();
-    const observed = queue.authorizeObservation.mock.calls[1][0].subresources!;
-    expect(observed).toEqual(
-      requirements(origin, [
-        ["editorial", "posts"],
-        ["trashed", "posts", "a"],
-        ["trashed", "posts", "b"],
-      ]),
-    );
-    get.mockClear();
-    const denied = requirements(origin, [
-      ["trashed", "posts", "missing"],
-      ["trashed", "other", "a"],
-    ]);
-    expect(await canRead(api, [...observed, ...denied])).toEqual([true, true, true, false, false]);
-    expect(
-      get.mock.calls
-        .filter(([path, params]) => path === "content/posts/trash" && params?.limit !== 1)
-        .map(([, params]) => [params?.cursor, params?.limit]),
-    ).toEqual([
-      [undefined, 100],
-      [undefined, 50],
-      ["more", 100],
-      ["more", 50],
-    ]);
+    await posts.child("TrashedEntry", "gone").write("restore");
+    get
+      .mockClear()
+      .mockImplementation(async (_path, params) =>
+        params?.cursor
+          ? { items: [{ id: "other", slug: "gone" }], nextCursor: "older-" + params.cursor }
+          : { items: [{ id: "gone" }], nextCursor: "older" },
+      );
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(get.mock.calls.map(([, params]) => params?.cursor)).toEqual(["hint", undefined]);
+    expect(send.mock.calls[0][1]).toBe("content/posts/gone/restore");
   });
   it.each(["restore", "deletePermanently"])(
     "verifies and applies %s from beyond the 100th Trash page",
     async (method) => {
-      const { session, host, api, get, send, queue, actions } = setup();
+      const { session, api, get, send, queue, actions } = setup();
       const posts = await session({ kind: "Collection", id: "posts" });
       get.mockImplementation(async (path, params) => {
         expect(path).toBe("content/posts/trash");
@@ -804,18 +800,10 @@ describe("queued changes", () => {
       pages.close();
       posts.close();
       const observed = queue.authorizeObservation.mock.calls.at(-1)![0].subresources!;
-      expect(observed).toEqual(
-        requirements(origin, [
-          ["editorial", "posts"],
-          ["trashed", "posts", "row-105"],
-        ]),
-      );
+      expect(observed).toEqual(requirements(origin, [["editorial", "posts"]]));
       get.mockClear();
-      expect(await canRead(api, observed, undefined, host.trashHints(observed))).toEqual([
-        true,
-        true,
-      ]);
-      expect(get).toHaveBeenCalledTimes(2);
+      expect(await canRead(api, observed)).toEqual([true]);
+      expect(get).toHaveBeenCalledTimes(1);
       const reopened = await session({ kind: "Collection", id: "posts" });
       await reopened.child("TrashedEntry", "row-105").write(method);
       get.mockClear();
@@ -2470,6 +2458,119 @@ describe("domain behavior and observer coverage", () => {
     const posts = await session({ kind: "Collection", id: "posts" });
     await posts.child("Entry", story.id).child("Discussion").write("start", { body: "Draft note" });
     expect(queue.submitAction).toHaveBeenCalledTimes(1);
+  });
+  it("previews editorial threads and replies only in the current branch and entry", async () => {
+    const { session, get, queue, actions } = setup();
+    const saved = {
+      id: "saved",
+      collection: "posts",
+      entryId: story.id,
+      status: "open",
+      mentions: [],
+      comments: [{ id: "old", body: "Existing", author: { id: "a", name: "Editor" } }],
+    };
+    get.mockImplementation(async (path, params) => {
+      if (path.endsWith("/threads"))
+        return {
+          items: params?.cursor || params?.status === "resolved" ? [] : [saved],
+          nextCursor: params?.cursor ? undefined : "later",
+        };
+      return { item: { ...story, id: path.split("/")[2], type: path.split("/")[1] }, _rev: "1" };
+    });
+    const posts = await session({ kind: "Collection", id: "posts" }, "editing");
+    const notes = posts.child("Entry", story.id).child("Discussion");
+    const other = (await session(collectionEntry, "other")).child("Discussion");
+    const anchor = { type: "field", field: "title" };
+    const id = await notes.write("start", { body: "  Check this  ", options: { anchor } });
+    await notes.child("Thread", id).write("reply", { body: "Second note" });
+    await notes.child("Thread", "saved").write("reply", { body: "Acknowledged" });
+    await posts
+      .child("Entry", "other")
+      .child("Discussion")
+      .child("Thread", "saved")
+      .write("reply", { body: "elsewhere" });
+    const pages = notes.pages<{ comments: { id: string }[] }[]>("list", { status: "open" });
+    const preview = (await pages.next())!;
+    expect(preview).toMatchObject([
+      {
+        id: "saved",
+        comments: [
+          { id: "old", body: "Existing" },
+          { id: expect.stringMatching(/^preview:/), body: "Acknowledged", author: null },
+        ],
+      },
+      {
+        id,
+        status: "open",
+        anchor,
+        anchorState: "attached",
+        mentions: [],
+        comments: [
+          { id: expect.stringMatching(/^preview:/), body: "Check this" },
+          { body: "Second note" },
+        ],
+      },
+    ]);
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+      requirements(origin, [
+        ["draft", "posts", story.id],
+        ["discussion", "posts", story.id],
+      ]),
+    );
+    expect(await pages.next()).toEqual([]);
+    pages.close();
+    expect(await notes.read("list", { status: "resolved" })).toEqual([]);
+    expect(await other.read("list")).toMatchObject([{ id: "saved", comments: [{ id: "old" }] }]);
+    const provisional = preview[1].comments[0].id;
+    await expect(
+      notes.child("Thread", id).write("editComment", { id: provisional, body: "change" }),
+    ).rejects.toThrow("comment to be saved");
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    expect(await notes.read("list", { status: "all" })).toMatchObject([
+      { id: "saved", comments: [{ id: "old" }, { body: "Acknowledged" }] },
+    ]);
+  });
+  it("previews status changes, edits, anchors and deleted editorial comments", async () => {
+    const { session, get } = setup();
+    const saved = {
+      id: "t",
+      entryId: story.id,
+      collection: "posts",
+      status: "open",
+      mentions: [],
+      comments: [
+        { id: "a", body: "First" },
+        { id: "b", body: "Second" },
+      ],
+    };
+    get.mockImplementation(async (path, params) =>
+      path.endsWith("/threads")
+        ? { items: params?.status === "resolved" ? [] : [saved] }
+        : { item: story, _rev: "1" },
+    );
+    const notes = (await session(collectionEntry)).child("Discussion");
+    const thread = notes.child("Thread", "t");
+    await thread.write("setStatus", { status: "resolved" });
+    await thread.write("editComment", { id: "a", body: "Updated" });
+    await thread.write("deleteComment", { id: "b" });
+    await notes.write("updateAnchors", {
+      revision: "1",
+      changes: [{ threadId: "t", anchor: { type: "entry" }, state: "orphaned" }],
+    });
+    expect(await notes.read("list")).toEqual([]);
+    expect(await notes.read("list", { status: "resolved" })).toMatchObject([
+      {
+        status: "resolved",
+        anchor: { type: "entry" },
+        anchorState: "orphaned",
+        comments: [
+          { body: "Updated", editedAt: expect.any(String) },
+          { body: "", deletedAt: expect.any(String) },
+        ],
+      },
+    ]);
+    await thread.write("deleteComment", { id: "a" });
+    expect(await notes.read("list", { status: "all" })).toEqual([]);
   });
   it("rechecks a linked entry that was unpublished after reading the source", async () => {
     const { session, get, queue, api } = setup();
