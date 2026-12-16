@@ -157,7 +157,8 @@ export const WorkspaceIcon = ({ label, small, large, shape = 'folder', color = '
   const isCustom = shape === 'custom' && custom !== undefined && custom.layers.length > 0
   // A shape or a colour this build does not have, as a newer server may guess one, is drawn as the first.
   const stock = !isCustom && shape !== 'custom' && Object.hasOwn(SHAPES, shape) ? SHAPES[shape] : SHAPES.folder
-  const { layers, shades, marks } = isCustom ? custom : stock
+  const { layers, marks } = isCustom ? custom : stock
+  const shades = isCustom ? undefined : stock.shades
   const at = stock.label ?? LABEL
   const smallLetters = stock.smallLetters ?? 12
   const { fill } = Object.hasOwn(WORKSPACE_COLORS, color) ? WORKSPACE_COLORS[color] : WORKSPACE_COLORS.contrast
