@@ -212,6 +212,30 @@ describe("HookRegistry", () => {
     expect(enabledAgain.startHook).not.toHaveBeenCalled();
   });
 
+  it("tells a remove() of a message whose firing then fails to start, but not of one its delivery throws on", async () => {
+    const hooks = registry();
+    const [starting, delivering] = [hook(), hook()];
+    const start = Promise.withResolvers<never>();
+    starting.startHook.mockReturnValueOnce(start.promise);
+    const delivery = Promise.withResolvers<void>();
+    delivering.deliver.mockReturnValueOnce(delivery.promise);
+    hooks.set("a", { repo: "one" }, starting.capabilities);
+    hooks.set("b", { repo: "two" }, delivering.capabilities);
+    hooks.enqueue("a", "m1", "one", Date.now());
+    hooks.enqueue("b", "m2", "two", Date.now());
+    const running = hooks.run(Date.now());
+    await vi.waitFor(() => expect(delivering.deliver).toHaveBeenCalled());
+    const onCancel = vi.fn();
+
+    hooks.remove("a", onCancel);
+    hooks.remove("b", onCancel);
+    start.reject(new Error("refused"));
+    delivery.reject(new Error("failed"));
+    await running;
+
+    expect(onCancel.mock.calls).toEqual([["m1"]]);
+  });
+
   it("finishes a message queued for a hook that is not enabled, without retrying it", async () => {
     const onDrop = vi.fn();
     const hooks = registry(kvHoldingStubs(), onDrop);

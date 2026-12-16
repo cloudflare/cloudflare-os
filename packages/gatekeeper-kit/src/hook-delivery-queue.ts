@@ -72,14 +72,17 @@ const through = (index: string, time: number) => `${index}${timeKey(time + 1)}`;
  */
 export class HookDeliveryQueue<Message> {
   readonly #kv: KvScannable;
-  readonly #onDrop: () => void;
+  readonly #onDrop: (hookKey: string, messageId: string) => void;
+  /** The rows being delivered, by key. */
+  readonly #inFlight = new Set<string>();
 
   /**
    * @param kv The driver's `ctx.storage.kv`.
-   * @param onDrop Called once for each message dropped after `MAX_DELIVERY_ATTEMPTS`; it is given
-   * no error, since a hook's exception can quote the private message it failed on.
+   * @param onDrop Called once for each message dropped after `MAX_DELIVERY_ATTEMPTS`, with its hook
+   * and the id it was queued under; it is given no error, since a hook's exception can quote the
+   * private message it failed on.
    */
-  constructor(kv: KvScannable, onDrop: () => void) {
+  constructor(kv: KvScannable, onDrop: (hookKey: string, messageId: string) => void) {
     this.#kv = kv;
     this.#onDrop = onDrop;
   }
@@ -90,25 +93,32 @@ export class HookDeliveryQueue<Message> {
    * @param messageId The provider's id for the message, which a duplicate push repeats.
    * @param message What `run()` hands the delivery callback.
    * @param now When the message is first due.
+   * @returns Whether it was queued: `false` for a duplicate.
    */
-  enqueue(hookKey: string, messageId: string, message: Message, now: number): void {
+  enqueue(hookKey: string, messageId: string, message: Message, now: number): boolean {
     this.#index();
     const key = rowKey(hookKey, messageId);
-    if (this.#kv.get(key) === undefined) this.#putPending(key, { message, attempts: 0, at: now });
+    if (this.#kv.get(key) !== undefined) return false;
+    this.#putPending(key, { message, attempts: 0, at: now });
+    return true;
   }
 
   /**
    * Finish the hook's pending messages: disabling ends its retries even if it is re-enabled first.
    * @param hookKey The hook whose messages to finish.
+   * @param onCancel Called with the id of each message this finishes that is not being delivered;
+   * not for one being delivered, which the hook may already have taken.
    */
-  cancel(hookKey: string): void {
+  cancel(hookKey: string, onCancel?: (messageId: string) => void): void {
     this.#index();
     // The finished rows still collapse duplicate pushes. Listed up front, as finishing deletes.
     const prefix = rowKey(hookKey, "");
     const pending = [...this.#kv.list<true>({ prefix: DUE })];
     for (const [entry] of pending) {
       const { key } = entryRow(DUE, entry);
-      if (key.startsWith(prefix)) this.#finish(key, Date.now());
+      if (!key.startsWith(prefix)) continue;
+      this.#finish(key, Date.now());
+      if (!this.#inFlight.has(key)) onCancel?.(key.slice(prefix.length));
     }
   }
 
@@ -117,9 +127,10 @@ export class HookDeliveryQueue<Message> {
    * `MAX_DELIVERIES_PER_RUN` due rows, oldest `at` first, concurrently. A row is finished once
    * `deliver` resolves, and retried with backoff when it throws.
    * @param now The current time.
-   * @param deliver Delivers one message to one hook.
+   * @param deliver Delivers one message, queued under `messageId`, to one hook.
    */
-  async run(now: number, deliver: (hookKey: string, message: Message) => Promise<void>): Promise<void> {
+  async run(now: number,
+            deliver: (hookKey: string, message: Message, messageId: string) => Promise<void>): Promise<void> {
     this.#index();
     // Each list is read in full before the loop below it deletes.
     const expired = [...this.#kv.list<true>({
@@ -155,12 +166,18 @@ export class HookDeliveryQueue<Message> {
   }
 
   async #attempt(key: string, pending: Pending<Message>,
-                 deliver: (hookKey: string, message: Message) => Promise<void>): Promise<void> {
+                 deliver: (hookKey: string, message: Message, messageId: string) => Promise<void>): Promise<void> {
+    const split = key.indexOf(":", ROWS.length);
+    const hookKey = key.slice(ROWS.length, split);
+    const messageId = key.slice(split + 1);
+    this.#inFlight.add(key);
     let delivered = true;
     try {
-      await deliver(key.slice(ROWS.length, key.indexOf(":", ROWS.length)), pending.message);
+      await deliver(hookKey, pending.message, messageId);
     } catch {
       delivered = false;
+    } finally {
+      this.#inFlight.delete(key);
     }
     const row = this.#kv.get<Row<Message>>(key);
     if (!row) {
@@ -174,7 +191,7 @@ export class HookDeliveryQueue<Message> {
     if (delivered) {
       this.#finish(key, Date.now());
     } else if (attempts >= MAX_DELIVERY_ATTEMPTS) {
-      this.#onDrop();
+      this.#onDrop(hookKey, messageId);
       this.#finish(key, Date.now());
     } else {
       this.#kv.delete(entryKey(DUE, row.at, key));
