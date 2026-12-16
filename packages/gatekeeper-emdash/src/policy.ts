@@ -30,7 +30,7 @@ const eligible: Partial<Record<Kind, string>> = {
   Administration: "invalidateCache",
   Users: "update",
   Redirects: "create",
-  Maintenance: "rebuildSearch repairMediaUsage advanceMediaIndex retryMediaWork",
+  Maintenance: "rebuildSearch repairMediaUsage retryMediaWork",
   Transfers: "startExport createImport",
   Export: "advance resumeAfterReview",
   Import: "uploadFile analyze",
@@ -64,7 +64,8 @@ const reviewOnly: Partial<Record<Kind, string>> = {
   BlockType: "activate",
   Moderation: "setStatus bulk delete",
   Administration: "updateSettings",
-  Maintenance: "configureSearch advanceMediaActivation retryCollectionDeletion",
+  // Rule 1. The media maintenance step can drop a pending collection's table.
+  Maintenance: "configureSearch advanceMediaActivation advanceMediaIndex retryCollectionDeletion",
   Import: "execute advance cancel abandon resumeAfterReview",
   // Rule 7 covers membership and sign-in policy.
   Users: "setEnabled addDomain updateDomain deleteDomain",
@@ -84,7 +85,8 @@ export function* actionPolicies() {
       // The agent must yield when it needs a provider result to take its next step.
       const delivery =
         ["PluginTools", "Transfers", "Export", "Import"].includes(resource) ||
-        method === "replaceItems"
+        method === "replaceItems" ||
+        method === "advanceMediaIndex"
           ? ("await-decision" as const)
           : ("continue-with-simulation" as const);
       yield {
@@ -121,7 +123,10 @@ function words(s: string) {
   return s.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
 }
 function kindFor(kind: Kind, method: string): ActionKind {
-  const label = words(method);
+  const label =
+    method === "advanceMediaIndex"
+      ? "advance media indexing and pending collection deletions"
+      : words(method);
   return {
     tag: "emdash-" + kind.toLowerCase() + "-" + method.toLowerCase(),
     label: label[0].toUpperCase() + label.slice(1) + " (" + words(kind) + ")",
@@ -290,6 +295,12 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
           " If the replacement media is unavailable the section will have no preview image.";
     }
   }
+  if (x.method === "advanceMediaIndex")
+    summary =
+      "Run one site-wide maintenance step. EmDash can advance pending collection deletions and permanently drop their content tables before indexing media.";
+  if (x.method === "retryCollectionDeletion")
+    summary =
+      "Resume deleting this collection. Maintenance can permanently drop its content table.";
   if (x.method === "createMenu")
     summary =
       "Create a menu for this locale. It may immediately replace fallback navigation, even if empty.";

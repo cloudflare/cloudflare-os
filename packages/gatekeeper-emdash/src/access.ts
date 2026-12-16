@@ -276,9 +276,10 @@ async function probe(
       }
     case "trashed":
     case "editorial":
+    case "authors":
     case "draft-reader":
-      // Historical Trash listings (including legacy per-row IDs) need the
-      // same site-wide draft permission even if the content table is gone.
+      // Author IDs and names (never email), draft lists and historical Trash
+      // rows share the site draft permission even after the table is gone.
       return (
         ids.length === (kind === "trashed" ? 2 : 1) && read(revisionEditors(a, "permission-check"))
       );
@@ -304,8 +305,6 @@ async function probe(
       return read(collectionPath(a) + "/" + seg(b) + "/terms/" + seg(c));
     case "discussion":
       return read(collectionPath(a) + "/" + seg(b) + "/threads", { limit: 1 });
-    case "authors":
-      return read(collectionPath(a) + "/authors");
     case "search":
       return read("search", { q: "test", collections: a, limit: 1, status: "published" });
     case "library":

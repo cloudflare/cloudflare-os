@@ -1416,7 +1416,9 @@ export interface EmDashMaintenance {
   /** Reads media index coverage and progress. */
   mediaProgress(): Promise<{ status: string; readyCollections: number; totalCollections: number }>;
 
-  /** Advances indexing. Read mediaProgress() to see the result. */
+  /** Requires approval. This site-wide step can advance pending collection deletions and
+   * permanently drop their content tables before indexing media. Stop after one step.
+   * Read mediaProgress() and collectionDeletions(state) after approval. */
   advanceMediaIndex(): Promise<void>;
 
   /** Reads the index's activation state. */

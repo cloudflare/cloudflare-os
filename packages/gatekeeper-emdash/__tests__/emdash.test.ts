@@ -2454,6 +2454,29 @@ describe("queued changes", () => {
       expect(await editing.read("listTrash")).toMatchObject([{ id: story.id }]);
     },
   );
+  it("verifies past author names without opening a deleted collection", async () => {
+    const { get, session, queue, api } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const author = { id: "u", name: "Sam" };
+    get
+      .mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({ items: [{ ...author, email: "private@example.org" }] });
+    expect(await posts.read("listAuthors")).toEqual([]);
+    expect(await posts.read("listAuthors")).toEqual([author]);
+    const ids = queue.authorizeObservation.mock.calls.flatMap(([o]) => o.subresources!);
+    expect(ids).toEqual([
+      ...requirements(origin, [["authors", "posts"]]),
+      ...requirements(origin, [["authors", "posts"]]),
+    ]);
+    get.mockImplementation(async (path) => {
+      if (path === "content/posts/permission-check/revisions/editors") return { items: [] };
+      throw new ProviderError(404, "COLLECTION_NOT_FOUND");
+    });
+    expect(await canRead(api, ids)).toEqual([true, true]);
+    await expect(posts.read("listAuthors")).rejects.toThrow("COLLECTION_NOT_FOUND");
+    get.mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, ids)).toEqual([false, false]);
+  });
   it("keeps historical Trash lists readable after the collection table is dropped", async () => {
     const { get, session, queue, api } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
@@ -3494,6 +3517,23 @@ describe("MCP and REST adapters", () => {
       if (!unknown) expect(failed?.message).toContain("Read the job state again");
     },
   );
+  it("always reviews the collection deletion risk of media maintenance", async () => {
+    const { session, queue, send, actions } = setup();
+    const maintenance = await session({ kind: "Maintenance" });
+    for (const kind of ["Maintenance", "Administration"] as const)
+      expect(allowedKinds({ ...grant, ref: { kind } }).map((k) => k.tag)).not.toContain(
+        "emdash-maintenance-advancemediaindex",
+      );
+    await maintenance.write("advanceMediaIndex");
+    const [id, approval] = queue.submitAction.mock.calls[0];
+    expect(approval.autoApprovable).toBe(false);
+    expect(approval.awaitDecision).toBe(true);
+    expect(JSON.stringify(approval)).toContain("pending collection deletions");
+    expect(JSON.stringify(approval)).toContain("permanently drop");
+    expect(send).not.toHaveBeenCalled();
+    await actions.apply(id);
+    expect(send.mock.calls[0].slice(0, 2)).toEqual(["POST", "admin/media-usage/progress"]);
+  });
   it("keeps site-wide asset usage behind Maintenance's admin scope", async () => {
     const { session, get, queue, api } = setup();
     for (const kind of ["MediaLibrary", "Site"] as const) {
