@@ -78,6 +78,30 @@ export function multipartRequestBody(schema: Record<string, unknown>, required =
   };
 }
 
+export function makeMultipartBlobTransport(
+  overrides: Partial<NonNullable<TestOverlayOperation["blobTransport"]>> = {},
+): NonNullable<TestOverlayOperation["blobTransport"]> {
+  return {
+    direction: "upload",
+    mediaTypes: ["multipart/form-data"],
+    maxBytes: 1024 * 1024,
+    timeoutMs: 30000,
+    upload: {
+      metadataPartName: "metadata",
+      metadataFilename: "metadata.json",
+      reservedPartNames: ["metadata"],
+      maxParts: 10,
+      maxStoredTotalBytes: 1024 * 1024,
+      fileSweepGraceMs: 60000,
+      maxPartPreviewBytes: 4096,
+      maxTotalPreviewBytes: 8192,
+      maxDescriptionBytes: 16384,
+      storageStrategy: "action-file-store",
+    },
+    ...overrides,
+  };
+}
+
 export function makeTestSlice(
   id = "items",
   overrides: Partial<TestOverlaySlice> = {},

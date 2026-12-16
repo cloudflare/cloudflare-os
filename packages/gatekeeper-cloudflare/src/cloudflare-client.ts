@@ -29,6 +29,7 @@ import {
   matchCloudflareOperationRoute,
   sanitizeCloudflareApiPathForError,
 } from "./metadata/remediation.js";
+import { CF_OPERATIONS } from "./metadata/generated/cf-catalog.js";
 import { obsContext } from "./observability.js";
 import type { Api } from "./openapi/index.d.ts";
 import type { SliceMetadataSpec } from "./metadata/overlay-policy.js";
@@ -40,7 +41,9 @@ export const CF_API_BASE = "https://api.cloudflare.com/client/v4";
 
 export const CF_API_TIMEOUT_MS = 30_000;
 
-const DOWNLOAD_SCRIPT_MAX_BYTES = 2 * 1024 * 1024;
+const DOWNLOAD_SCRIPT_MAX_BYTES =
+  CF_OPERATIONS["GET /accounts/{account_id}/workers/scripts/{script_name}"].blobTransport
+    ?.maxBytes ?? 2 * 1024 * 1024;
 /**
  * Response byte budget for `GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}?include=modules`.
  * Base64 inflates decoded module bytes by 4/3, plus JSON envelope and metadata overhead, so a

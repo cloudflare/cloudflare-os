@@ -253,8 +253,24 @@ export default defineGatekeeperPolicy({
       family: "Workers Deploy",
       slice: "worker-script",
       methodName: "getScriptContent",
-      openapiClient: false,
       semantics: { access: "read", dataExposure: "content", responseCodec: "multipart" },
+      blobTransport: {
+        direction: "download",
+        mediaTypes: [
+          "multipart/form-data",
+          "application/javascript",
+          "application/javascript+module",
+          "application/octet-stream",
+        ],
+        maxBytes: 2097152,
+        timeoutMs: 30000,
+        download: {
+          binaryMediaTypes: ["application/wasm", "application/octet-stream"],
+          binaryExtensions: [".wasm", ".bin"],
+          omitBinaryContent: true,
+          allowNotFound: true,
+        },
+      },
     },
 
     "GET /accounts/{account_id}/workers/scripts/{script_name}/settings": {
@@ -309,7 +325,6 @@ export default defineGatekeeperPolicy({
       family: "Workers Deploy",
       slice: "worker-script",
       methodName: "uploadVersion",
-      openapiClient: false,
       semantics: { access: "write", dataExposure: "content", requestCodec: "multipart" },
       actionKind: { tag: "worker.version.upload", label: "Upload Worker version" },
       delivery: "continue-with-simulation",
@@ -322,6 +337,24 @@ export default defineGatekeeperPolicy({
         dataExposure: "content",
       },
       autoApprovable: true,
+      blobTransport: {
+        direction: "upload",
+        mediaTypes: ["multipart/form-data"],
+        maxBytes: 25165824,
+        timeoutMs: 60000,
+        upload: {
+          metadataPartName: "metadata",
+          metadataFilename: "metadata.json",
+          reservedPartNames: ["metadata"],
+          maxParts: 100,
+          maxStoredTotalBytes: 100663296,
+          fileSweepGraceMs: 3600000,
+          maxPartPreviewBytes: 8192,
+          maxTotalPreviewBytes: 16384,
+          maxDescriptionBytes: 24576,
+          storageStrategy: "action-file-store",
+        },
+      },
       executionOutcome: { ...NON_IDEMPOTENT_WRITE_OUTCOME, timeoutMs: 60000 },
     },
 

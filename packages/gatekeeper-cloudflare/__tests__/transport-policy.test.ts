@@ -1,11 +1,39 @@
 import { ActionApplyError, ActionOutcomeUnknownError } from "@gadgets/gatekeeper-kit/actions";
 import { describe, expect, it } from "vitest";
-import type { GatekeeperExecutionOutcomeSpec } from "../src/metadata/overlay-policy.js";
+import type {
+  GatekeeperBlobDownloadSpec,
+  GatekeeperExecutionOutcomeSpec,
+  GatekeeperMultipartUploadSpec,
+} from "../src/metadata/overlay-policy.js";
 import {
   classifyMutationOutcome,
   classifyPreDispatchOutcome,
+  computeUploadPreviewAllowance,
+  inferContentTypeFromFilename,
+  isBinaryBlobPart,
+  type MutationErrorAdapter,
   runMutationWithOutcome,
+  validateUploadBlobPartFilename,
 } from "../src/transport-policy.js";
+const UPLOAD_SPEC: GatekeeperMultipartUploadSpec = {
+  metadataPartName: "metadata",
+  metadataFilename: "metadata.json",
+  reservedPartNames: ["metadata"],
+  maxParts: 100,
+  maxStoredTotalBytes: 100 * 1024 * 1024,
+  fileSweepGraceMs: 60_000,
+  maxPartPreviewBytes: 8 * 1024,
+  maxTotalPreviewBytes: 16 * 1024,
+  maxDescriptionBytes: 24 * 1024,
+  storageStrategy: "action-file-store",
+};
+
+const DOWNLOAD_SPEC: GatekeeperBlobDownloadSpec = {
+  binaryMediaTypes: ["application/wasm", "application/octet-stream"],
+  binaryExtensions: [".wasm"],
+  omitBinaryContent: true,
+  allowNotFound: true,
+};
 
 const NON_IDEMPOTENT_OUTCOME: GatekeeperExecutionOutcomeSpec = {
   claimBeforeApply: false,
@@ -28,6 +56,81 @@ const IDEMPOTENT_OUTCOME: GatekeeperExecutionOutcomeSpec = {
 };
 
 describe("transport-policy", () => {
+  it("validates upload blob part filenames and rejects traversal or reserved names", () => {
+    expect(validateUploadBlobPartFilename("index.mjs", UPLOAD_SPEC)).toBe("index.mjs");
+    expect(validateUploadBlobPartFilename("lib/utils.ts", UPLOAD_SPEC)).toBe("lib/utils.ts");
+
+    expect(() => validateUploadBlobPartFilename("", UPLOAD_SPEC)).toThrow("non-empty");
+    expect(() => validateUploadBlobPartFilename("/abs.js", UPLOAD_SPEC)).toThrow("relative");
+    expect(() => validateUploadBlobPartFilename("\\win.js", UPLOAD_SPEC)).toThrow("relative");
+    expect(() => validateUploadBlobPartFilename("../escape.js", UPLOAD_SPEC)).toThrow(
+      "invalid path segment",
+    );
+    expect(() => validateUploadBlobPartFilename("a/./b.js", UPLOAD_SPEC)).toThrow(
+      "invalid path segment",
+    );
+    expect(() => validateUploadBlobPartFilename("METADATA", UPLOAD_SPEC)).toThrow("reserved");
+    for (const name of ["index.js\r\nX-Evil: 1", "index.js\u0000.txt", "a\u007fb.js"]) {
+      expect(() => validateUploadBlobPartFilename(name, UPLOAD_SPEC)).toThrow(
+        /control characters/i,
+      );
+    }
+    expect(() => validateUploadBlobPartFilename('routes/a"b.js', UPLOAD_SPEC)).toThrow(
+      /double quotes/i,
+    );
+    expect(() => validateUploadBlobPartFilename("lib\\index.js", UPLOAD_SPEC)).toThrow(
+      /backslashes/i,
+    );
+    // Unpaired UTF-16 surrogates normalize to U+FFFD in FormData/JSON round-trips (1397-P24-3)
+    expect(() => validateUploadBlobPartFilename("bad\uD800.js", UPLOAD_SPEC)).toThrow(
+      /unpaired UTF-16 surrogates/i,
+    );
+    expect(() => validateUploadBlobPartFilename("bad\uDC00.js", UPLOAD_SPEC)).toThrow(
+      /unpaired UTF-16 surrogates/i,
+    );
+    // Valid astral Unicode characters remain accepted
+    expect(validateUploadBlobPartFilename("dir/emoji-\u{1F680}.js", UPLOAD_SPEC)).toBe(
+      "dir/emoji-\u{1F680}.js",
+    );
+    // The metadata part's own name is reserved whether or not reservedPartNames lists it
+    const specWithoutReserved: GatekeeperMultipartUploadSpec = {
+      ...UPLOAD_SPEC,
+      reservedPartNames: [],
+    };
+    expect(() => validateUploadBlobPartFilename("Metadata", specWithoutReserved)).toThrow(
+      /reserved/i,
+    );
+  });
+
+  it("computes upload preview allowance within per-part and total budgets", () => {
+    expect(computeUploadPreviewAllowance(100, 0, UPLOAD_SPEC)).toBe(true);
+    expect(computeUploadPreviewAllowance(8 * 1024, 0, UPLOAD_SPEC)).toBe(true);
+    expect(computeUploadPreviewAllowance(8 * 1024 + 1, 0, UPLOAD_SPEC)).toBe(false);
+    expect(computeUploadPreviewAllowance(4 * 1024, 12 * 1024, UPLOAD_SPEC)).toBe(true);
+    expect(computeUploadPreviewAllowance(4 * 1024 + 1, 12 * 1024, UPLOAD_SPEC)).toBe(false);
+    expect(computeUploadPreviewAllowance(-1, 0, UPLOAD_SPEC)).toBe(false);
+  });
+
+  it("detects binary vs text/JS/TS/JSON blob parts", () => {
+    expect(isBinaryBlobPart("mod.wasm", "application/wasm", DOWNLOAD_SPEC)).toBe(true);
+    expect(isBinaryBlobPart("mod.bin", "application/octet-stream", DOWNLOAD_SPEC)).toBe(true);
+    expect(isBinaryBlobPart("logo.png", "image/png", DOWNLOAD_SPEC)).toBe(true);
+    expect(isBinaryBlobPart("mod.WASM", undefined, DOWNLOAD_SPEC)).toBe(true);
+
+    expect(isBinaryBlobPart("index.mjs", "application/javascript+module", DOWNLOAD_SPEC)).toBe(
+      false,
+    );
+    expect(isBinaryBlobPart("index.js", "application/javascript", DOWNLOAD_SPEC)).toBe(false);
+    expect(isBinaryBlobPart("config.json", "application/json", DOWNLOAD_SPEC)).toBe(false);
+    expect(isBinaryBlobPart("notes.txt", "text/plain", DOWNLOAD_SPEC)).toBe(false);
+    expect(isBinaryBlobPart("types.ts", "text/typescript", DOWNLOAD_SPEC)).toBe(false);
+    // Multipart Worker upload encoding lists text/plain (not application/json) for JSON modules.
+    expect(inferContentTypeFromFilename("config.json")).toBe("text/plain");
+    expect(inferContentTypeFromFilename("index.js")).toBe("application/javascript+module");
+    expect(inferContentTypeFromFilename("bundle.map")).toBe("application/source-map");
+  });
+
+
   it("classifies pre-dispatch and post-dispatch mutation outcomes across 3-outcome semantics", () => {
     expect(
       classifyPreDispatchOutcome(NON_IDEMPOTENT_OUTCOME, {
@@ -257,4 +360,83 @@ describe("transport-policy", () => {
     }
   });
 
+  it("prioritizes outcomeUnknownHttpStatuses and non-retryable 5xx over explicitRateLimit, and treats pre-dispatch abort as retryable", async () => {
+    expect(
+      classifyMutationOutcome(NON_IDEMPOTENT_OUTCOME, {
+        httpStatus: 408,
+        isAuthUnavailable: false,
+        isAlreadyTerminalApply: false,
+        isAlreadyOutcomeUnknown: false,
+        explicitRateLimit: true,
+      }),
+    ).toMatchObject({ outcome: "outcome_unknown", retryable: false });
+
+    expect(
+      classifyMutationOutcome(NON_IDEMPOTENT_OUTCOME, {
+        httpStatus: 502,
+        isAuthUnavailable: false,
+        isAlreadyTerminalApply: false,
+        isAlreadyOutcomeUnknown: false,
+        explicitRateLimit: true,
+      }),
+    ).toMatchObject({ outcome: "outcome_unknown", retryable: false });
+
+    expect(
+      classifyMutationOutcome(NON_IDEMPOTENT_OUTCOME, {
+        httpStatus: undefined,
+        isAuthUnavailable: false,
+        isPreDispatchAbort: true,
+        isAlreadyTerminalApply: false,
+        isAlreadyOutcomeUnknown: false,
+      }),
+    ).toMatchObject({ outcome: "retryable_pre_dispatch", retryable: true });
+
+    const preDispatchErr = new Error("Aborted before dispatch");
+    const adapter: MutationErrorAdapter = {
+      extractUpstreamError: () => null,
+      isAuthUnavailable: () => false,
+      isPreDispatchAbort: (err) => err === preDispatchErr,
+      unknownOutcomeFallbackMessage: "Unknown outcome",
+    };
+    await expect(
+      runMutationWithOutcome(
+        async () => {
+          throw preDispatchErr;
+        },
+        NON_IDEMPOTENT_OUTCOME,
+        adapter,
+      ),
+    ).rejects.toBe(preDispatchErr);
+
+    await expect(
+      runMutationWithOutcome(
+        async () => {
+          throw new DOMException("Post-dispatch abort", "AbortError");
+        },
+        NON_IDEMPOTENT_OUTCOME,
+        adapter,
+      ),
+    ).rejects.toBeInstanceOf(ActionOutcomeUnknownError);
+  });
+
+  it("gives confirmedPermissionRefusal precedence over retryable HTTP 401 in both post-dispatch and pre-dispatch classification", () => {
+    expect(
+      classifyMutationOutcome(NON_IDEMPOTENT_OUTCOME, {
+        httpStatus: 401,
+        isAuthUnavailable: false,
+        isAlreadyTerminalApply: false,
+        isAlreadyOutcomeUnknown: false,
+        confirmedPermissionRefusal: true,
+      }),
+    ).toMatchObject({ outcome: "failed_pre_dispatch", retryable: false });
+
+    expect(
+      classifyPreDispatchOutcome(NON_IDEMPOTENT_OUTCOME, {
+        httpStatus: 401,
+        isAuthUnavailable: false,
+        isAbortOrTimeout: false,
+        confirmedPermissionRefusal: true,
+      }),
+    ).toMatchObject({ outcome: "failed_pre_dispatch", retryable: false });
+  });
 });
