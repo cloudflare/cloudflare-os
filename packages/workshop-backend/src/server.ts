@@ -486,12 +486,25 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
         return;
       }
       let overseer = this.overseers.get(overseerId);
-      let statuses = await overseer.resolveThumbnailsForUser(
-        userId,
-        profileId,
-        workpieceIds,
-        { touchDemandLease: touchDemandLease && ownership[workspaceId] === "owned" },
-      );
+      // Bound per-workspace resolve wait so one stalled workspace cannot hold up shared
+      // revalidation for healthy workspaces in the same batch.
+      let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+      let statuses: OutputThumbnailStatus[];
+      try {
+        statuses = await Promise.race([
+          overseer.resolveThumbnailsForUser(
+            userId,
+            profileId,
+            workpieceIds,
+            { touchDemandLease: touchDemandLease && ownership[workspaceId] === "owned" },
+          ),
+          new Promise<never>((_, reject) => {
+            timeoutTimer = setTimeout(() => reject(new Error("Thumbnail resolve timed out")), 10_000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timeoutTimer);
+      }
       for (let status of statuses) {
         resolved.set(`${status.workspaceId}:${status.workpieceId}`, status);
       }

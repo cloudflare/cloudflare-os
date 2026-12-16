@@ -9589,6 +9589,8 @@ class OverseerImpl implements AgentHooks {
   // Gadgets whose capture demand was deferred by an active hold (including shared viewers without
   // an owner eager demand lease); flushed immediately when the last hold releases.
   #deferredThumbnailDemand = new Set<WorkpieceId>();
+  // Latest active pool claimId per gadget so a slow replaced attempt cannot overwrite a newer capture.
+  #activeThumbnailClaims = new Map<WorkpieceId, string>();
   // Bound to the specific live turn context (not just chatId) so tearing down or deleting a chat
   // mid-turn still releases every hold unconditionally when the turn settles.
   #agentThumbnailHolds = new Map<object, Map<WorkpieceId, () => void>>();
@@ -9644,7 +9646,9 @@ class OverseerImpl implements AgentHooks {
         }
         for (let id of this.#deferredThumbnailDemand) toEnqueue.add(id);
         for (let id of toEnqueue) {
-          let forceDemand = this.#deferredThumbnailDemand.delete(id);
+          // Keep deferred demand intact if a gadget session/agent hold still overlaps this hook.
+          let forceDemand = !this.#hasActiveMutableThumbnailHold(id) &&
+              this.#deferredThumbnailDemand.delete(id);
           this.#scheduleEagerThumbnailEnqueue(id, forceDemand);
         }
       }
@@ -10054,6 +10058,32 @@ class OverseerImpl implements AgentHooks {
     sessionId: string,
     queueWaitMs: number,
   ): Promise<OverseerThumbnailCaptureResult> {
+    let captureDeadline = Date.now() + 55_000;
+    this.#activeThumbnailClaims.set(workpieceId, claimId);
+    try {
+      return await this.#captureOutputThumbnailFenced(
+        workpieceId,
+        expectedGeneration,
+        claimId,
+        sessionId,
+        queueWaitMs,
+        captureDeadline,
+      );
+    } finally {
+      if (this.#activeThumbnailClaims.get(workpieceId) === claimId) {
+        this.#activeThumbnailClaims.delete(workpieceId);
+      }
+    }
+  }
+
+  async #captureOutputThumbnailFenced(
+    workpieceId: WorkpieceId,
+    expectedGeneration: number,
+    claimId: string,
+    sessionId: string,
+    queueWaitMs: number,
+    captureDeadline: number,
+  ): Promise<OverseerThumbnailCaptureResult> {
     let workspaceId = this.ctx.id.toString();
     if (this.storage.deleting.get() || !this.#hasThumbnailBrowser()) return { kind: "skip" };
     let target = this.#isGadgetThumbnailable(workpieceId);
@@ -10147,6 +10177,9 @@ class OverseerImpl implements AgentHooks {
         Boolean(beforeUpload.hasDark) === Boolean(captureResult.dark) &&
         beforeUpload.captureId) {
       let now = Date.now();
+      if (this.#activeThumbnailClaims.get(workpieceId) !== claimId || now >= captureDeadline) {
+        return { kind: "retryable_error" };
+      }
       if (this.storage.deleting.get() || !this.#isGadgetThumbnailable(workpieceId)) {
         return { kind: "skip" };
       }
@@ -10247,12 +10280,15 @@ class OverseerImpl implements AgentHooks {
     let oldKeysToDelete: string[] = [];
     let commitOutcome: OverseerThumbnailCaptureResult = { kind: "captured" };
     this.ctx.storage.transactionSync(() => {
-      let claimsValid = newKeys.every(key => {
-        let row = this.storage.pendingThumbnailUploads.get(key);
-        return Boolean(row && row.claimId === claimId && row.expiresAt > commitNow);
-      });
+      let claimsValid =
+        this.#activeThumbnailClaims.get(workpieceId) === claimId &&
+        commitNow < captureDeadline &&
+        newKeys.every(key => {
+          let row = this.storage.pendingThumbnailUploads.get(key);
+          return Boolean(row && row.claimId === claimId && row.expiresAt > commitNow);
+        });
       if (!claimsValid) {
-        // Upload outlived its reservation (or was already swept); never publish a dangling pointer.
+        // Claim was superseded or outlived its lease/reservation; never overwrite a newer capture.
         for (let key of newKeys) {
           this.storage.pendingThumbnailUploads.delete(key);
           this.storage.pendingThumbnailDeletes.put({ key, createdAt: commitNow });

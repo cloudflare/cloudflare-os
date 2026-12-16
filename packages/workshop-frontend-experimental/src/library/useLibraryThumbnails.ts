@@ -368,7 +368,13 @@ export const useLibraryThumbnails = ({
                 sharedMetaRef.current.delete(key)
                 sharedChanged = true
               }
-            } else if (status.thumbnail && visibleKeysRef.current.has(key)) {
+            } else if (
+              status.thumbnail &&
+              output.thumbnail?.digest === status.thumbnail.digest &&
+              visibleKeysRef.current.has(key)
+            ) {
+              // For owned outputs, wait until the digest reaches the account OutputsFeed so
+              // UserDurableObject authorization matches instead of racing ahead and returning null.
               enqueueFetch(output, status.thumbnail)
             }
 
