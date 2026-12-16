@@ -147,11 +147,6 @@ export function editedRedirectPaths(changes: Change[]) {
   return ids;
 }
 
-// For unsaved paths, use SQLite's ASCII-only case folding and literal wildcards.
-function redirectSearch(value: unknown) {
-  return String(value ?? "").replace(/[A-Z]/g, (letter) => letter.toLowerCase());
-}
-
 function matchesRedirect(rule: Data, options: Data, saved?: Data, supplemental = false) {
   // EmDash already filtered saved rules by auto. A local creation is always manual.
   if (temporary(rule.id) && options.auto === true) return false;
@@ -161,9 +156,12 @@ function matchesRedirect(rule: Data, options: Data, saved?: Data, supplemental =
   // site's search for those rows, even if a local comparison would differ.
   if (saved && rule.source === saved.source && rule.destination === saved.destination)
     return !supplemental;
-  const search = redirectSearch(options.search);
+  // The REST API does not expose the database's LIKE collation. Only
+  // literal matches are portable for new and changed paths. Leave matches
+  // that depend on case folding to EmDash after the action is saved.
+  const search = String(options.search ?? "");
   return (
-    !search || [rule.source, rule.destination].some((part) => redirectSearch(part).includes(search))
+    !search || [rule.source, rule.destination].some((part) => String(part ?? "").includes(search))
   );
 }
 

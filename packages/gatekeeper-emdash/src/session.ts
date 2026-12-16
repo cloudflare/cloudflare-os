@@ -47,6 +47,7 @@ import {
   projectChange,
   requireWidgetOrder,
   requireMenuSpace,
+  requireReplacementImage,
   checkTermDeletion,
   checkTermParent,
   checkTranslationSource,
@@ -978,6 +979,9 @@ export class Actions {
       const saved = obj(rule.value);
       if (saved.id !== input.id) throw new ActionApplyError("Reopen the selected redirect.");
       preview.previousRedirect = redirectConfig(saved);
+    } else if (r.kind === "Asset" && method === "replaceImage" && temporary(r.id)) {
+      const pending = obj((await this.read(view, r, "read", {})).value);
+      requireReplacementImage(input, pending.contentType, undefined);
     } else if (r.kind === "Menu" && method === "addItem") {
       const menu = obj((await this.read(view, r, "read", {})).value);
       if (!temporary(r.id)) preview.targetId = str(menu.id);
@@ -1408,6 +1412,25 @@ export class Actions {
         throw new ActionApplyError(
           "EmDash refused this import file. Check the import status, path, size and SHA-256 digest.",
         );
+      if (
+        dispatched &&
+        x.ref.kind === "Asset" &&
+        x.method === "replaceImage" &&
+        e instanceof ProviderError
+      ) {
+        // EmDash checks these conditions before uploading any bytes. A
+        // later failure updating the metadata can still mean the file changed.
+        if (e.status === 400 && e.code === "INVALID_TYPE")
+          throw new ActionApplyError(
+            "EmDash refused the replacement. Use the same MIME type as the saved JPEG, PNG or WebP image.",
+          );
+        if (e.status === 400 && e.code === "INVALID_STATE")
+          throw new ActionApplyError("Wait for the image to be ready before replacing it.");
+        if (e.status === 400 && e.code === "VALIDATION_ERROR")
+          throw new ActionApplyError("Check the replacement image size and pixel dimensions.");
+        if (e.status === 413 && e.code === "PAYLOAD_TOO_LARGE")
+          throw new ActionApplyError("Choose a smaller image within the site's upload limit.");
+      }
       if (dispatched && x.ref.kind === "Redirects" && e instanceof ProviderError) {
         if (x.method === "create" || x.method === "update") {
           if (e.status === 409 && e.code === "CONFLICT")

@@ -166,6 +166,30 @@ function only(value: unknown, keys: string) {
   return projected;
 }
 
+const imageMime = (value: unknown) =>
+  typeof value === "string" ? value.split(";", 1)[0].trim().toLowerCase() : "";
+
+// The image metadata row uses PostgreSQL integer columns. A replacement
+// uploads bytes before attempting to store those dimensions.
+const imageDimension = (value: unknown) =>
+  typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 2_147_483_647;
+
+export function requireReplacementImage(args: Data, mimeType: unknown, status: unknown) {
+  if (status !== undefined && status !== "ready")
+    throw new ActionApplyError("Wait for the image to be ready before replacing it.");
+  const mime = imageMime(mimeType);
+  const file = obj(args.file);
+  if (
+    !["image/jpeg", "image/png", "image/webp"].includes(mime) ||
+    imageMime(file.contentType) !== mime
+  )
+    throw new ActionApplyError("Use the same MIME type as the saved JPEG, PNG or WebP image.");
+  if (!file.size) throw new ActionApplyError("Choose a nonempty replacement image.");
+  const { width, height } = obj(args.dimensions);
+  if (!imageDimension(width) || !imageDimension(height))
+    throw new ActionApplyError("Supply integer pixel dimensions from 1 to 2147483647.");
+}
+
 const focalCoordinate = (value: unknown) => typeof value === "number" && value >= 0 && value <= 1;
 
 function requireWriteAccess(ref: Ref, method: string, args: Data) {
@@ -254,11 +278,8 @@ function requireWriteAccess(ref: Ref, method: string, args: Data) {
         "Supply focalX and focalY together, both from 0 to 1 or both null.",
       );
     for (const size of [width, height])
-      if (
-        size !== undefined &&
-        !(typeof size === "number" && Number.isSafeInteger(size) && size > 0)
-      )
-        throw new ActionApplyError("Use positive integers for image dimensions.");
+      if (size !== undefined && !imageDimension(size))
+        throw new ActionApplyError("Use positive integers up to 2147483647 for image dimensions.");
   }
 }
 
@@ -790,7 +811,10 @@ export async function sendChange(
         "The taxonomy family changed. Select it again and submit a new change.",
       );
   }
-  if (r.kind === "Asset") await asset(api, r);
+  if (r.kind === "Asset") {
+    const saved = await asset(api, r);
+    if (method === "replaceImage") requireReplacementImage(a, saved.mimeType, saved.status);
+  }
   if (layout && r.kind === "Menu" && !["rename", "delete"].includes(method)) {
     const members = rows(layout.items);
     if (method === "addItem") requireMenuSpace(members, a.parentId);
@@ -1036,7 +1060,7 @@ export async function sendChange(
       const body = new FormData();
       body.set(
         "file",
-        new Blob([Uint8Array.from(file())], { type: str(info.contentType) }),
+        new Blob([Uint8Array.from(file())], { type: imageMime(info.contentType) }),
         str(info.filename),
       );
       body.set("width", String(dims.width));
@@ -1577,6 +1601,7 @@ export async function checkEdit(
   }
   if (r.kind === "Asset") {
     const saved = await asset(api, r);
+    if (method === "replaceImage") requireReplacementImage(a, saved.mimeType, saved.status);
     if (method !== "update") return false;
     const changes = obj(a.changes);
     // Rule 1. Both nulls remove the saved crop, including an edge at zero.

@@ -814,7 +814,7 @@ export interface EmDashAsset extends EmDashFolderAsset {
   /** Edits the caption, alt text, dimensions or focal point. */
   update(changes: EmDashMediaChanges): Promise<void>;
 
-  /** Replaces this image's bytes while retaining its asset identity. */
+  /** Replaces a ready JPEG, PNG or WebP with a nonempty image of the same MIME type. Supply positive integer pixel dimensions. */
   replaceImage(file: EmDashFile, dimensions: { width: number; height: number }): Promise<void>;
 
   /** Deletes this asset. EmDash may refuse when it is in use. */
@@ -1297,7 +1297,8 @@ export interface EmDashRedirectRule {
 
 /** Routing rules and private 404 logs. */
 export interface EmDashRedirects {
-  /** Lists rules, optionally filtering by group, source or enabled status. */
+  /** Searches saved sources and destinations using the site's matching rules.
+   * Unsaved path changes must match literally. Search again after approval for site-specific case matching. */
   list(options?: {
     search?: string;
     group?: string;

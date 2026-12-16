@@ -1238,7 +1238,7 @@ describe("queued changes", () => {
     const id = await routes.write("create", { rule: { ...rule, source: "/added" } });
     for (const target of [id, saved.id, automatic.id])
       await routes.write("update", { id: target, patch });
-    const options = { group: "marketing", enabled: false, search: "new%_" };
+    const options = { group: "marketing", enabled: false, search: "New%_" };
     const pages = routes.pages("list", { options });
     expect(await pages.next()).toMatchObject([
       { id, ...patch },
@@ -1256,14 +1256,16 @@ describe("queued changes", () => {
       { enabled: true },
       { group: "old" },
       { search: "landing" },
-      { search: "new%X" },
+      { search: "New%X" },
+      { search: "new%_" },
+      { search: "ADDED" },
     ])
       expect(await routes.read("list", { options: filter })).toEqual([]);
     expect(await routes.read("list", { options: { ...options, auto: true } })).toMatchObject([
       { id: automatic.id },
     ]);
     expect(
-      await routes.read("list", { options: { ...options, auto: false, search: "ADDED" } }),
+      await routes.read("list", { options: { ...options, auto: false, search: "added" } }),
     ).toMatchObject([{ id }]);
     expect(await other.read("list", { options: { enabled: false } })).toEqual([]);
     expect(get).toHaveBeenLastCalledWith("redirects", expect.objectContaining({ enabled: false }));
@@ -1298,6 +1300,17 @@ describe("queued changes", () => {
     expect(await pages.next()).toMatchObject([{ id: later.id, destination: "/last" }, hidden]);
     expect(await pages.next()).toBeNull();
     pages.close();
+  });
+  it("defers case-dependent redirect matches when only one path changes", async () => {
+    const { session, get } = setup();
+    const routes = await session({ kind: "Redirects" });
+    const saved = { id: "route", source: "/summer", destination: "/Summer" };
+    get.mockImplementation(async (path) => (path === "redirects" ? { items: [saved] } : saved));
+    await routes.write("update", { id: saved.id, patch: { destination: "/winter" } });
+    expect(await routes.read("list", { options: { search: "Summer" } })).toEqual([]);
+    expect(await routes.read("list", { options: { search: "summer" } })).toMatchObject([
+      { source: "/summer", destination: "/winter" },
+    ]);
   });
   it("preserves the site's case-sensitive search on unchanged redirect paths", async () => {
     const { session, get } = setup();
@@ -10085,7 +10098,7 @@ describe("domain behavior and observer coverage", () => {
       await expect(
         asset.write("update", { changes: { caption: "New", ...changes } }),
       ).rejects.toThrow("focalX and focalY");
-    for (const changes of [{ width: -1 }, { height: 0.1 }])
+    for (const changes of [{ width: -1 }, { height: 0.1 }, { width: 2_147_483_648 }])
       await expect(asset.write("update", { changes })).rejects.toThrow("positive integers");
     expect(get).not.toHaveBeenCalled();
     expect(queue.submitAction).not.toHaveBeenCalled();
@@ -10106,6 +10119,92 @@ describe("domain behavior and observer coverage", () => {
       "focalX and focalY",
     );
     expect(queue.submitAction).toHaveBeenCalledTimes(2);
+  });
+  it("checks a pending upload's type before queuing a replacement", async () => {
+    const { session, queue } = setup();
+    const library = await session({ kind: "MediaLibrary" });
+    const file = {
+      filename: "image.jpg",
+      contentType: "image/jpeg",
+      bytes: new Uint8Array([1]),
+      size: 1,
+    };
+    const id = await library.write("upload", { file });
+    const asset = library.child("Asset", id);
+    const dimensions = { width: 10, height: 10 };
+    await expect(
+      asset.write("replaceImage", { file: { ...file, contentType: "image/png" }, dimensions }),
+    ).rejects.toThrow("same MIME");
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+    await asset.write("replaceImage", { file, dimensions });
+    expect(queue.submitAction).toHaveBeenCalledTimes(2);
+  });
+  it("checks the saved and replacement MIME types before staging or sending bytes", async () => {
+    const { session, queue, get, actions, send } = setup();
+    const asset = await session({ kind: "Asset", id: "a" });
+    const png = { id: "a", mimeType: "image/PNG; name=test", status: "ready" };
+    const file = {
+      filename: "photo.png",
+      contentType: "IMAGE/PNG; name=test",
+      bytes: new Uint8Array([1]),
+      size: 1,
+    };
+    const dimensions = { width: 10, height: 20 };
+    const replace = (contentType: string) =>
+      asset.write("replaceImage", { file: { ...file, contentType }, dimensions });
+    get.mockResolvedValue({ item: png });
+    await expect(replace("image/webp")).rejects.toThrow("same MIME");
+    get.mockResolvedValueOnce({ item: { ...png, mimeType: "image/gif" } });
+    await expect(replace("image/gif")).rejects.toThrow("same MIME");
+    get.mockResolvedValueOnce({ item: { ...png, status: "pending" } });
+    await expect(replace("image/png")).rejects.toThrow("ready");
+    for (const width of [0, 1.2, 2_147_483_648])
+      await expect(
+        asset.write("replaceImage", { file, dimensions: { width, height: 1 } }),
+      ).rejects.toThrow("dimensions");
+    await expect(
+      asset.write("replaceImage", {
+        file: { ...file, size: 0, bytes: new Uint8Array() },
+        dimensions,
+      }),
+    ).rejects.toThrow("nonempty");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    await replace(file.contentType);
+    const [id, approval] = queue.submitAction.mock.calls[0];
+    expect(approval.autoApprovable).toBe(false);
+    get.mockResolvedValueOnce({ item: { ...png, mimeType: "image/jpeg" } });
+    expect((await actions.applyResult(id)).failed).toMatchObject({
+      retryable: false,
+      message: expect.stringContaining("same MIME"),
+    });
+    expect(send).not.toHaveBeenCalled();
+    await replace(file.contentType);
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    expect(send).toHaveBeenCalledWith("PUT", "media/a/replace", expect.any(FormData));
+    const form = send.mock.calls[0][2] as FormData;
+    expect(form.get("file")).toMatchObject({ type: "image/png", size: 1 });
+    expect(form.get("height")).toBe("20");
+  });
+  it.each([
+    [400, "INVALID_TYPE", false],
+    [400, "INVALID_STATE", false],
+    [400, "VALIDATION_ERROR", false],
+    [413, "PAYLOAD_TOO_LARGE", false],
+    [500, "INVALID_TYPE", true],
+    [500, "MEDIA_REPLACE_METADATA_ERROR", true],
+  ] as const)("classifies image replacement refusal %s %s", async (status, code, unknown) => {
+    const { session, queue, get, send, actions } = setup();
+    const asset = await session({ kind: "Asset", id: "a" });
+    get.mockResolvedValue({ item: { id: "a", mimeType: "image/webp", status: "ready" } });
+    await asset.write("replaceImage", {
+      file: { filename: "a.webp", contentType: "image/webp", bytes: new Uint8Array([1]), size: 1 },
+      dimensions: { width: 1, height: 1 },
+    });
+    send.mockRejectedValueOnce(new ProviderError(status, code));
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(failed?.retryable).toBe(false);
+    expect(!!failed?.outcomeUnknown).toBe(unknown);
+    expect(send).toHaveBeenCalledTimes(1);
   });
   it("requires review to remove a saved focal point, including zero coordinates", async () => {
     const { session, queue, get, actions, send } = setup();

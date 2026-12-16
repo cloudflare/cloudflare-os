@@ -106,6 +106,8 @@ const mcpStatuses = new Map<string, number>([
 const diagnosticCodes = new Set([
   ...mcpStatuses.keys(),
   "VALIDATION_ERROR",
+  "INVALID_TYPE",
+  "INVALID_STATE",
   "COLLECTION_NOT_FOUND",
   "WORK_LEASE_ACTIVE",
   "WORK_CHANGED",
