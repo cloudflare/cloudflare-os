@@ -99,26 +99,33 @@ export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Pr
       const b = document.body;
       let ready = Boolean(b && (b.innerText ?? "").trim().length > 0);
       if (!ready && b) {
-        for (const el of b.querySelectorAll("svg, canvas, img")) {
-          const r = el.getBoundingClientRect();
-          if (r.width > 1 && r.height > 1) { ready = true; break; }
-        }
-      }
-      if (!ready && b) {
+        const stack: Element[] = Array.from(b.children);
         let n = 0;
-        for (const el of b.querySelectorAll("*")) {
-          if (++n > 200) break;
+        while (stack.length > 0 && n < 200) {
+          const el = stack.pop()!;
+          n++;
           const r = el.getBoundingClientRect();
-          if (r.width <= 1 || r.height <= 1) continue;
           const s = getComputedStyle(el);
-          if (s.visibility === "hidden" || s.opacity === "0") continue;
-          if ((s.backgroundColor !== "rgba(0, 0, 0, 0)" && s.backgroundColor !== "transparent") ||
-              s.backgroundImage !== "none" ||
-              (Number.parseFloat(s.borderTopWidth) > 0 && s.borderTopStyle !== "none") ||
-              (Number.parseFloat(s.borderLeftWidth) > 0 && s.borderLeftStyle !== "none")) {
-            ready = true;
-            break;
+          const vis = r.width > 1 && r.height > 1 && s.visibility !== "hidden" && s.opacity !== "0";
+          if (vis) {
+            const tag = el.tagName.toLowerCase();
+            if (tag === "svg" || tag === "canvas" || tag === "img") { ready = true; break; }
+            if ((s.backgroundColor !== "rgba(0, 0, 0, 0)" && s.backgroundColor !== "transparent") ||
+                s.backgroundImage !== "none" ||
+                (Number.parseFloat(s.borderTopWidth) > 0 && s.borderTopStyle !== "none") ||
+                (Number.parseFloat(s.borderLeftWidth) > 0 && s.borderLeftStyle !== "none")) {
+              ready = true;
+              break;
+            }
+            if (el.childElementCount === 0 && !el.shadowRoot && (el.textContent ?? "").trim().length > 0) {
+              ready = true;
+              break;
+            }
           }
+          if (el.shadowRoot) {
+            for (const child of el.shadowRoot.children) stack.push(child);
+          }
+          for (const child of el.children) stack.push(child);
         }
       }
       if (!ready) return;
@@ -137,26 +144,33 @@ export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Pr
     const b = document.body;
     let ready = Boolean(b && (b.innerText ?? "").trim().length > 0);
     if (!ready && b) {
-      for (const el of b.querySelectorAll("svg, canvas, img")) {
-        const r = el.getBoundingClientRect();
-        if (r.width > 1 && r.height > 1) { ready = true; break; }
-      }
-    }
-    if (!ready && b) {
+      const stack: Element[] = Array.from(b.children);
       let n = 0;
-      for (const el of b.querySelectorAll("*")) {
-        if (++n > 200) break;
+      while (stack.length > 0 && n < 200) {
+        const el = stack.pop()!;
+        n++;
         const r = el.getBoundingClientRect();
-        if (r.width <= 1 || r.height <= 1) continue;
         const s = getComputedStyle(el);
-        if (s.visibility === "hidden" || s.opacity === "0") continue;
-        if ((s.backgroundColor !== "rgba(0, 0, 0, 0)" && s.backgroundColor !== "transparent") ||
-            s.backgroundImage !== "none" ||
-            (Number.parseFloat(s.borderTopWidth) > 0 && s.borderTopStyle !== "none") ||
-            (Number.parseFloat(s.borderLeftWidth) > 0 && s.borderLeftStyle !== "none")) {
-          ready = true;
-          break;
+        const vis = r.width > 1 && r.height > 1 && s.visibility !== "hidden" && s.opacity !== "0";
+        if (vis) {
+          const tag = el.tagName.toLowerCase();
+          if (tag === "svg" || tag === "canvas" || tag === "img") { ready = true; break; }
+          if ((s.backgroundColor !== "rgba(0, 0, 0, 0)" && s.backgroundColor !== "transparent") ||
+              s.backgroundImage !== "none" ||
+              (Number.parseFloat(s.borderTopWidth) > 0 && s.borderTopStyle !== "none") ||
+              (Number.parseFloat(s.borderLeftWidth) > 0 && s.borderLeftStyle !== "none")) {
+            ready = true;
+            break;
+          }
+          if (el.childElementCount === 0 && !el.shadowRoot && (el.textContent ?? "").trim().length > 0) {
+            ready = true;
+            break;
+          }
         }
+        if (el.shadowRoot) {
+          for (const child of el.shadowRoot.children) stack.push(child);
+        }
+        for (const child of el.children) stack.push(child);
       }
     }
     if (!ready) return;
@@ -195,25 +209,31 @@ export async function prepareThumbnailCapture(): Promise<boolean> {
   const body = document.body;
   if (!body) return false;
   if ((body.innerText ?? "").trim().length > 0) return true;
-  for (const el of body.querySelectorAll("svg, canvas, img")) {
-    const rect = el.getBoundingClientRect();
-    if (rect.width > 1 && rect.height > 1) return true;
-  }
-  // Accept visible CSS-only layouts (styled divs, color palettes, gradients, borders) up to a
-  // bounded element walk while still rejecting empty/transparent white error frames.
+  const stack: Element[] = Array.from(body.children);
   let checked = 0;
-  for (const el of body.querySelectorAll("*")) {
-    if (++checked > 200) break;
+  while (stack.length > 0 && checked < 200) {
+    const el = stack.pop()!;
+    checked++;
     const rect = el.getBoundingClientRect();
-    if (rect.width <= 1 || rect.height <= 1) continue;
     const style = getComputedStyle(el);
-    if (style.visibility === "hidden" || style.opacity === "0") continue;
-    const hasBg = style.backgroundColor !== "rgba(0, 0, 0, 0)" && style.backgroundColor !== "transparent";
-    const hasBgImg = style.backgroundImage !== "none";
-    const hasBorder =
-      (Number.parseFloat(style.borderTopWidth) > 0 && style.borderTopStyle !== "none") ||
-      (Number.parseFloat(style.borderLeftWidth) > 0 && style.borderLeftStyle !== "none");
-    if (hasBg || hasBgImg || hasBorder) return true;
+    const visible = rect.width > 1 && rect.height > 1 && style.visibility !== "hidden" && style.opacity !== "0";
+    if (visible) {
+      const tag = el.tagName.toLowerCase();
+      if (tag === "svg" || tag === "canvas" || tag === "img") return true;
+      const hasBg = style.backgroundColor !== "rgba(0, 0, 0, 0)" && style.backgroundColor !== "transparent";
+      const hasBgImg = style.backgroundImage !== "none";
+      const hasBorder =
+        (Number.parseFloat(style.borderTopWidth) > 0 && style.borderTopStyle !== "none") ||
+        (Number.parseFloat(style.borderLeftWidth) > 0 && style.borderLeftStyle !== "none");
+      if (hasBg || hasBgImg || hasBorder) return true;
+      if (el.childElementCount === 0 && !el.shadowRoot && (el.textContent ?? "").trim().length > 0) {
+        return true;
+      }
+    }
+    if (el.shadowRoot) {
+      for (const child of el.shadowRoot.children) stack.push(child);
+    }
+    for (const child of el.children) stack.push(child);
   }
   return false;
 }

@@ -234,10 +234,30 @@ export const useLibraryThumbnails = ({
         next.digest,
         next.wantDark,
       )
+      let retryAfterSettle = false
       // Keep the dedupe key held until the underlying RPC actually settles so timed-out calls
-      // cannot pile up duplicate backend reads while still freeing the client concurrency slot.
+      // cannot pile up duplicate backend reads; if a scheduled retry fired while still in flight,
+      // resume it immediately once the outstanding call finishes.
       void rpcPromise.finally(() => {
         inFlightKeysRef.current.delete(next.inFlightKey)
+        if (!retryAfterSettle) return
+        retryAfterSettle = false
+        if (
+          next.scope !== sessionScopeRef.current ||
+          !enabledRef.current ||
+          reconnectingRef.current ||
+          !visibleKeysRef.current.has(next.outputKey) ||
+          (next.visibilityEpoch !== undefined &&
+            (visibilityEpochRef.current.get(next.outputKey) ?? 0) !== next.visibilityEpoch)
+        ) return
+        const currentOutput = outputsByKeyRef.current.get(next.outputKey)
+        if (!currentOutput) return
+        const currentMeta = metaFor(currentOutput)
+        if (!currentMeta || currentMeta.digest !== next.digest) return
+        if (getCachedOutputThumbnail(next.cacheKey) || inFlightKeysRef.current.has(next.inFlightKey)) return
+        inFlightKeysRef.current.add(next.inFlightKey)
+        fetchQueueRef.current.push(next)
+        drainFetchQueue()
       }).catch(() => {})
       void (async () => {
         let fetchTimer: ReturnType<typeof setTimeout> | undefined
@@ -290,7 +310,11 @@ export const useLibraryThumbnails = ({
                 if (!currentOutput) return
                 const currentMeta = metaFor(currentOutput)
                 if (!currentMeta || currentMeta.digest !== next.digest) return
-                if (getCachedOutputThumbnail(next.cacheKey) || inFlightKeysRef.current.has(next.inFlightKey)) return
+                if (getCachedOutputThumbnail(next.cacheKey)) return
+                if (inFlightKeysRef.current.has(next.inFlightKey)) {
+                  retryAfterSettle = true
+                  return
+                }
                 inFlightKeysRef.current.add(next.inFlightKey)
                 fetchQueueRef.current.push(next)
                 drainFetchQueue()

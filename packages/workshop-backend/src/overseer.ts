@@ -9599,6 +9599,9 @@ class OverseerImpl implements AgentHooks {
   // Gadgets whose capture demand was deferred by an active hold (including shared viewers without
   // an owner eager demand lease); flushed immediately when the last hold releases.
   #deferredThumbnailDemand = new Set<WorkpieceId>();
+  // Single-flight R2 delete sweep so deletes that settle past the alarm wait still acknowledge
+  // their journal rows without issuing duplicate DELETE requests.
+  #r2DeleteInFlight?: Promise<void>;
   // Bound to the specific live turn context (not just chatId) so tearing down or deleting a chat
   // mid-turn still releases every hold unconditionally when the turn settles.
   #agentThumbnailHolds = new Map<object, Map<WorkpieceId, () => void>>();
@@ -9860,10 +9863,11 @@ class OverseerImpl implements AgentHooks {
         generation,
         dueAt: clampedDue,
         attempts: 0,
+        blankAttempts: 0,
       });
     } else if (generation === existing.generation) {
-      // Pull forward ordinary debounce/cooldown (`attempts === 0`), never an active retry backoff.
-      if (existing.attempts === 0 && clampedDue < existing.dueAt && !existing.claimId) {
+      // Pull forward ordinary debounce/cooldown, never an active retry backoff.
+      if (existing.attempts === 0 && (existing.blankAttempts ?? 0) === 0 && clampedDue < existing.dueAt && !existing.claimId) {
         this.storage.pendingThumbnailCaptures.put({ ...existing, dueAt: clampedDue });
       } else {
         effectiveRowDue = existing.dueAt;
@@ -9997,6 +10001,7 @@ class OverseerImpl implements AgentHooks {
             generation: outcome.generation,
             dueAt: outcome.dueAt,
             attempts: 0,
+            blankAttempts: 0,
             claimId: undefined,
             claimedAt: undefined,
           });
@@ -10011,19 +10016,23 @@ class OverseerImpl implements AgentHooks {
       } else if (newerQueued) {
         this.storage.pendingThumbnailCaptures.put({ ...after, claimId: undefined, claimedAt: undefined });
       } else {
-        let nextAttempts = after.attempts + 1;
-        if (nextAttempts >= THUMBNAIL_MAX_ATTEMPTS) {
+        let isBlank = outcome.kind === "blank_frame";
+        let nextBlankAttempts = (after.blankAttempts ?? 0) + (isBlank ? 1 : 0);
+        let nextTransientAttempts = after.attempts + (isBlank ? 0 : 1);
+        let exhaustedBlank = isBlank && nextBlankAttempts >= THUMBNAIL_MAX_ATTEMPTS;
+        let exhaustedTransient = !isBlank && nextTransientAttempts >= THUMBNAIL_MAX_ATTEMPTS;
+        if (exhaustedBlank || exhaustedTransient) {
           this.storage.pendingThumbnailCaptures.delete(job.workpieceId);
-          // Suppress consistently blank renders after THUMBNAIL_MAX_ATTEMPTS across backoff so
-          // shared polling stops looping; keep transport/R2 retryable_error unsuppressed.
-          if (outcome.kind === "blank_frame") {
+          if (exhaustedBlank) {
             this.#markThumbnailFailed(job.workpieceId, job.generation);
           }
         } else {
-          let backoffMs = EAGER_DEBOUNCE_MS * (2 ** (nextAttempts - 1));
+          let attemptCount = isBlank ? nextBlankAttempts : nextTransientAttempts;
+          let backoffMs = EAGER_DEBOUNCE_MS * (2 ** (attemptCount - 1));
           this.storage.pendingThumbnailCaptures.put({
             ...after,
-            attempts: nextAttempts,
+            attempts: nextTransientAttempts,
+            blankAttempts: nextBlankAttempts,
             dueAt: Date.now() + backoffMs,
             claimId: undefined,
             claimedAt: undefined,
@@ -10113,28 +10122,36 @@ class OverseerImpl implements AgentHooks {
         this.storage.pendingThumbnailUploads.delete(upload.key);
       }
     }
-    let pending = Array.from(this.storage.pendingThumbnailDeletes.list({limit: 100}))
-      .filter(item => !this.#inFlightThumbnailUploads.has(item.key));
-    if (pending.length === 0) return;
-    let keys = pending.map(item => item.key);
+    if (!this.#r2DeleteInFlight) {
+      let pending = Array.from(this.storage.pendingThumbnailDeletes.list({limit: 100}))
+        .filter(item => !this.#inFlightThumbnailUploads.has(item.key));
+      if (pending.length === 0) return;
+      let keys = pending.map(item => item.key);
+      let deleteOp = (async () => {
+        await this.env.BLUEPRINT_CONTENT.delete(keys);
+        this.ctx.storage.transactionSync(() => {
+          for (let item of pending) {
+            let current = this.storage.pendingThumbnailDeletes.get(item.key);
+            if (current && current.createdAt === item.createdAt) {
+              this.storage.pendingThumbnailDeletes.delete(item.key);
+            }
+          }
+        });
+      })();
+      let tracked = deleteOp.finally(() => {
+        if (this.#r2DeleteInFlight === tracked) this.#r2DeleteInFlight = undefined;
+      });
+      this.#r2DeleteInFlight = tracked;
+      this.ctx.waitUntil(tracked.catch(() => {}));
+    }
     let deleteTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        this.env.BLUEPRINT_CONTENT.delete(keys),
+        this.#r2DeleteInFlight,
         new Promise<never>((_, reject) => {
           deleteTimer = setTimeout(() => reject(new Error("Thumbnail R2 delete timed out")), 10_000);
         }),
       ]);
-      // Acknowledge only the exact journal entry handled by this DELETE so a newer re-journaled
-      // cleanup for the same key is never erased.
-      this.ctx.storage.transactionSync(() => {
-        for (let item of pending) {
-          let current = this.storage.pendingThumbnailDeletes.get(item.key);
-          if (current && current.createdAt === item.createdAt) {
-            this.storage.pendingThumbnailDeletes.delete(item.key);
-          }
-        }
-      });
     } catch (error) {
       thumbnailLogger.warn("failed to batch-delete orphaned thumbnail R2 objects", {
         event: "thumbnails.r2.delete.failed",

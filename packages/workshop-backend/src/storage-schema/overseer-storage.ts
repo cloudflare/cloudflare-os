@@ -2145,6 +2145,7 @@ export type PendingThumbnailCaptureRecord = {
   requestedAt: number;
   dueAt: number;
   attempts: number;
+  blankAttempts?: number;
   claimId?: string;
   claimedAt?: number;
 };
