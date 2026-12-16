@@ -140,8 +140,8 @@ export interface EmDashCollectionEntry extends EmDashEntry {
    * Restores a recent revision returned by revisions(). Requires schema read
    * access to check whether this restores a draft or replaces live content.
    * If EmDash cannot show every affected live link, restore in EmDash.
-   * Wait for the restore decision,
-   * then read or compare the saved entry before submitting further edits.
+   * An existing schedule can publish the restored draft without further approval.
+   * Wait for the restore decision, then read or compare the saved entry before editing.
    */
   restoreRevision(revisionId: string): Promise<void>;
 
@@ -1506,7 +1506,7 @@ export interface EmDashImport {
   /** Lists the exact files this import still needs, with expected lengths and SHA-256 digests. */
   missingFiles(): Promise<EmDashCursor<{ path: string; bytes: number; sha256: string }>>;
 
-  /** Uploads a requested file. Use the exact path returned by missingFiles(). */
+  /** Uploads a requested file. Use the exact path returned by missingFiles(). EmDash accepts an identical, already verified upload. */
   uploadFile(path: string, bytes: Uint8Array | ReadableStream<Uint8Array>): Promise<void>;
 
   /** Runs a step of analysis. Repeat until planned, then read plan(). New choices change the digest. */

@@ -1307,6 +1307,29 @@ describe("queued changes", () => {
       expect(tool.mock.calls.every(([name]) => name === "revision_list")).toBe(true);
     },
   );
+  it("shows the existing publication time and rechecks it before restoring a draft", async () => {
+    const { session, tool, actions, queue, get } = setup();
+    const entry = await session(collectionEntry);
+    let scheduledAt = "2031-10-02T14:00:00Z";
+    get.mockImplementation(async (path) =>
+      path.startsWith("schema/")
+        ? { item: model }
+        : { item: { ...story, status: "scheduled", scheduledAt }, _rev: "1" },
+    );
+    tool.mockResolvedValue({
+      items: [{ id: "old", collection: "posts", entryId: story.id, data: {} }],
+    });
+    await entry.write("restoreRevision", { revisionId: "old" });
+    const [id, description] = queue.submitAction.mock.calls[0];
+    expect(JSON.stringify(description)).toContain("without another approval");
+    expect(JSON.stringify(description)).toContain(scheduledAt);
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+      requirements(origin, [["draft", "posts", story.id]]),
+    );
+    scheduledAt = "2031-10-01T14:00:00Z";
+    await expect(actions.apply(id)).rejects.toThrow("schedule changed");
+    expect(tool.mock.calls.every(([name]) => name === "revision_list")).toBe(true);
+  });
   it("reports a restore conflict at the provider as a definite rejection", async () => {
     const { session, tool, actions, queue } = setup();
     const entry = await session(collectionEntry);
@@ -1794,6 +1817,33 @@ describe("MCP and REST adapters", () => {
       vi.unstubAllGlobals();
     }
   });
+  it.each([true, false])(
+    "lets the exact upload confirm a file absent from missing pages (verified=%s)",
+    async (verified) => {
+      const { session, actions, queue, get, send, store } = setup();
+      get
+        .mockResolvedValueOnce({ items: [{ path: "data/b" }], nextCursor: "later" })
+        .mockResolvedValueOnce({ items: [] });
+      const imp = await session({ kind: "Import", id: "im1" });
+      const bytes = new Uint8Array([1, 2, 3]);
+      await imp.write("uploadFile", { path: "data/a", bytes });
+      if (verified) send.mockResolvedValueOnce({ path: "data/a", bytes: 3, alreadyVerified: true });
+      else send.mockRejectedValueOnce(new ProviderError(400, "TRANSFER_FILE_NOT_DECLARED"));
+      const id = queue.submitAction.mock.calls[0][0];
+      if (verified) await actions.apply(id);
+      else await expect(actions.apply(id)).rejects.toThrow("refused this import file");
+      expect(get).toHaveBeenLastCalledWith("admin/transfer/imports/im1/missing", {
+        cursor: "later",
+        limit: 100,
+      });
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        "PUT",
+        "admin/transfer/imports/im1/files/data/a",
+        bytes,
+      );
+      expect(store.get("allocation:totalBytes")).toBe(0);
+    },
+  );
   it("checks each missing file and matches its digest before sending any bytes", async () => {
     const { session, actions, queue, get, send } = setup();
     get.mockResolvedValue({ items: [{ path: "data/a", bytes: 3, sha256: "incorrect" }] });
@@ -3027,6 +3077,44 @@ describe("domain behavior and observer coverage", () => {
     await expect(other.child("Entry", id).child("Discussion").read("list")).rejects.toThrow(
       "no longer pending",
     );
+  });
+  it("drops stale discussion anchors and starts while retaining replies and unbound starts", async () => {
+    const { session, get } = setup();
+    const saved = {
+      id: "t",
+      entryId: story.id,
+      collection: "posts",
+      status: "open",
+      anchor: { type: "entry" },
+      mentions: [],
+      comments: [],
+    };
+    let revision = "1";
+    get.mockImplementation(async (path) =>
+      path.endsWith("/threads") ? { items: [saved] } : { item: story, _rev: revision },
+    );
+    const notes = (await session(collectionEntry)).child("Discussion");
+    const anchor = { type: "field", field: "title" };
+    const bound = await notes.write("start", {
+      body: "Review title",
+      options: { revision, anchor },
+    });
+    const free = await notes.write("start", { body: "General note" });
+    await notes.write("updateAnchors", {
+      revision,
+      changes: [{ threadId: "t", anchor, state: "attached" }],
+    });
+    await notes.child("Thread", "t").write("reply", { body: "Still here" });
+    expect(await notes.read("list")).toMatchObject([
+      { id: "t", anchor },
+      { id: bound },
+      { id: free },
+    ]);
+    revision = "2";
+    expect(await notes.read("list")).toMatchObject([
+      { id: "t", anchor: { type: "entry" }, comments: [{ body: "Still here" }] },
+      { id: free },
+    ]);
   });
   it("previews status changes, edits, anchors and deleted editorial comments", async () => {
     const { session, get } = setup();

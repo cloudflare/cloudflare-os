@@ -510,13 +510,15 @@ export function overlay(
 ): Result {
   if (!changes.length || base.value instanceof ReadableStream || base.value instanceof Uint8Array)
     return base;
+  // A supplemental page may still need its status filter even if all its edits are stale.
+  const stale = base.staleActions;
+  if (stale) changes = changes.filter((change) => !stale.has(change.key));
   const result = structuredClone(base);
   if (r.kind === "Collection" && method === "listEntries" && Array.isArray(result.value)) {
     const items = rows(result.value);
     const options = obj(args.options ?? {});
     const sources = result.titleSources ?? new Map<string, Data>();
     for (const change of changes) {
-      if (base.staleActions?.has(change.key)) continue;
       // The title and searchable fields of a translation may be inherited.
       if (first && sameResource(r, change) && change.method === "createDraft") {
         const item = draft(change, result.titleField);
@@ -585,7 +587,7 @@ export function overlay(
       x.args.id === r.id
     )
       throw new Error("This byline was deleted.");
-    if (!sameResource(r, x) || base.staleActions?.has(x.key)) continue;
+    if (!sameResource(r, x)) continue;
     if (r.kind === "Entry") {
       if (
         (method === "read" || method === "compare") &&

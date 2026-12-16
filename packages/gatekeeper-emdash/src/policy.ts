@@ -252,6 +252,9 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
       (x.restoreState === "draft"
         ? "Restore an earlier revision as the working draft."
         : "Restore an earlier revision directly to the live entry. This may replace shared links.") +
+      (x.restoreScheduledAt
+        ? " The existing publication schedule stays in place. The restored content can go live at the scheduled time without another approval."
+        : "") +
       " Workshop checks for changes just before the restore, but EmDash can still overwrite a simultaneous edit.";
   if (x.ref.kind === "Entry" && x.method === "schedule")
     summary =
@@ -293,6 +296,7 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (folder) preview.inline("Media folder", folder);
   if (id) preview.inline(words(x.ref.kind) + " ID", id);
   if (locale) preview.inline("Locale", locale);
+  if (x.restoreScheduledAt) preview.inline("Scheduled publication", x.restoreScheduledAt);
   if (x.method === "postComment") {
     const comment = obj(x.args.input);
     preview

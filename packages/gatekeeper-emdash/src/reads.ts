@@ -461,6 +461,19 @@ export async function lookup(
   ) {
     const { item, revision } = await entry(api, r);
     add(revision ? "draft" : "published", r.collection, r.id);
+    if (action === "Discussion.list") {
+      for (const change of pending) {
+        const target = change.ref;
+        if (
+          target.kind === "Discussion" &&
+          target.collection === r.collection &&
+          target.id === r.id &&
+          change.args.revision !== undefined &&
+          change.args.revision !== revision
+        )
+          staleActions.add(change.key);
+      }
+    }
     // Every locale shares one assignment list. The term IDs returned for it
     // can differ by locale, so a pending replacement invalidates all of them.
     if (

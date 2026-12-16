@@ -418,6 +418,13 @@ export class Actions {
       requiresReview =
         !!changes.allowLiveChanges || Object.values(obj(changes.fields ?? {})).some(Array.isArray);
     }
+    if (preview.restoreScheduledAt)
+      await authorize(view.queue, {
+        title: "Review scheduled EmDash publication",
+        description: "Show the publication time of the entry being restored.",
+        subresources: requirements(this.grant.origin, [["draft", str(r.collection), str(r.id)]]),
+        containsRestrictedData: false,
+      });
     if (method === "createTranslation" && replacesSharedLists(input)) {
       if (temporary(r.id) || temporary(input.entryId))
         throw new ActionApplyError(
@@ -549,6 +556,22 @@ export class Actions {
         });
         return;
       }
+      if (
+        x.ref.kind === "Import" &&
+        x.method === "uploadFile" &&
+        dispatched &&
+        e instanceof ProviderError &&
+        [
+          "TRANSFER_FILE_NOT_DECLARED",
+          "TRANSFER_FILE_SIZE_MISMATCH",
+          "TRANSFER_FILE_DIGEST_MISMATCH",
+          "TRANSFER_PATH_INVALID",
+          "TRANSFER_INVALID_STATE",
+        ].includes(e.code)
+      )
+        throw new ActionApplyError(
+          "EmDash refused this import file. Check the import status, path, size and SHA-256 digest.",
+        );
       if (x.ref.kind === "Entry" && e instanceof ProviderError) {
         const conditional = [
           "update",

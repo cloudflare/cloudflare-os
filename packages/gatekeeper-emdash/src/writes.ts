@@ -41,6 +41,7 @@ import {
 export interface ChangePreview {
   stagesDraft?: boolean;
   restoreBaseline?: string;
+  restoreScheduledAt?: string;
   restoreState?: string;
   assignmentGroup?: string;
   affectedReferences?: string[];
@@ -552,7 +553,10 @@ export async function sendChange(
         );
       // revision_restore has no current-revision precondition. Check after
       // reading history to minimize the gap before the provider's write.
-      if (!change.restoreBaseline || (await entry(api, r)).revision !== change.restoreBaseline)
+      const { item, revision } = await entry(api, r);
+      if ((item.scheduledAt ?? undefined) !== change.restoreScheduledAt)
+        throw new ActionApplyError("The publication schedule changed. Review the restore again.");
+      if (!change.restoreBaseline || revision !== change.restoreBaseline)
         throw new ActionApplyError(
           "The entry changed before the restore. Read it again and review the new draft.",
         );
@@ -818,9 +822,10 @@ export async function sendChange(
       );
     case "Import.uploadFile": {
       const relative = filePath(a.path);
-      let cursor: unknown;
-      // The site's staged manifest is the authority. Do not send any bytes
-      // for a path or digest from a different import.
+      // Catch mismatches locally when the file is still missing. EmDash omits
+      // already verified files and checks their bytes again on the exact PUT.
+      let cursor: string | undefined;
+      const seen = new Set<string>();
       do {
         const page = await api.get(imp() + "/missing", { cursor, limit: 100 });
         const wanted = rows(page.items).find((x) => x.path === a.path);
@@ -831,11 +836,14 @@ export async function sendChange(
             wanted.sha256 !== change.file.digest
           )
             throw new ActionApplyError("Import file size or SHA-256 mismatch.");
-          return api.send("PUT", imp() + "/files/" + relative, file());
+          break;
         }
-        cursor = page.nextCursor;
+        if (!page.nextCursor) break;
+        cursor = str(page.nextCursor);
+        if (seen.has(cursor)) throw new Error("EmDash repeated a missing files page.");
+        seen.add(cursor);
       } while (cursor);
-      throw new Error("This file was not requested by this import.");
+      return api.send("PUT", imp() + "/files/" + relative, file());
     }
     case "Import.analyze":
       return transferStep(
@@ -1132,6 +1140,7 @@ export async function checkEdit(
       if (!revision)
         throw new ActionApplyError("Read the current draft before restoring a revision.");
       preview.restoreBaseline = revision;
+      if (item.scheduledAt != null) preview.restoreScheduledAt = str(item.scheduledAt);
       const selected = await recentRevision(api, r, a.revisionId);
       for (const field of Object.keys(obj(obj(selected.data)._references ?? {}))) fields.add(field);
       preview.restoreState = await restoreState(api, r, selected);
