@@ -28,6 +28,7 @@ import {
   bylineUrlMatches,
   unavailableBylines,
   editedRedirectPaths,
+  menuNeeds,
   matchesMedia,
   mediaMoves,
   previewCatalog,
@@ -2451,19 +2452,8 @@ export async function lookup(
       if (locale && locale !== d.locale)
         throw new Error("The menu locale changed. Select it again.");
       checkLayoutTarget(d);
-      add("menus", d.locale);
       const items = rows(d.items);
-      // One observation discloses the whole flat list, including the
-      // ancestors that determine whether a nested item is visible. Record
-      // their original targets independently of later moves or retargets.
-      for (const item of items) {
-        if (item.type === "custom" || item.type === "taxonomy" || !item.referenceId) continue;
-        const collection =
-          item.referenceCollection ||
-          (item.type === "post" || item.type === "page" ? item.type + "s" : undefined);
-        if (collection) add("menu-target", collection, item.referenceId);
-        else protect();
-      }
+      needs.push(...menuNeeds(r, d));
       return result({
         ...pick(d, menuKeys),
         items: items.map((x) => ({
@@ -2593,34 +2583,61 @@ export async function lookup(
           sameResource(r, change) && change.method === "update" && !temporary(change.args.id),
       );
       const filters = pick(options, "search group enabled auto");
-      // Broaden only mutable equality filters. Always send the original search
-      // so untouched paths retain the database's own LIKE semantics.
+      // Broaden mutable filters so pending edits can enter the saved page.
+      const equality = new Set<string>();
       for (const edit of edits) {
         const patch = obj(edit.args.patch);
-        if (patch.enabled !== undefined) delete filters.enabled;
-        if (patch.groupName !== undefined) delete filters.group;
+        if (options.enabled !== undefined && patch.enabled !== undefined) {
+          delete filters.enabled;
+          equality.add(str(edit.args.id));
+        }
+        if (options.group !== undefined && patch.groupName !== undefined) {
+          delete filters.group;
+          equality.add(str(edit.args.id));
+        }
       }
       const data = await api.get("redirects", { ...filters, ...query });
-      if (!options.search || !edits.length) return page(data, redirect);
+      if (!edits.length || (!options.search && !equality.size)) return page(data, redirect);
       const previous = typeof cursor === "object" ? cursor : undefined;
-      const edited = editedRedirectPaths(edits);
+      const paths = options.search ? editedRedirectPaths(edits) : new Set<string>();
       const items = rows(data.items);
       const supplementalIds = new Set<string>();
       const redirectEdits = new Map<string, string>();
-      // A new path edit, or a change to an earlier edit's group or enabled
-      // filter, can bring a rule into the search from outside the saved pages.
       for (const edit of edits) {
         const target = str(edit.args.id);
-        if (edited.has(target))
+        if (paths.has(target) || equality.has(target))
           redirectEdits.set(target, (redirectEdits.get(target) ?? "") + "/" + edit.key);
       }
-      for (const [redirectId, keys] of redirectEdits) {
+      const revisit = new Set<string>();
+      for (const [target, keys] of redirectEdits) {
         if (
-          previous?.redirectEdits?.get(redirectId) === keys ||
-          previous?.preview?.shown.has(redirectId) ||
-          previous?.preview?.previewIds.includes(redirectId) ||
-          items.some((row) => row.id === redirectId)
+          previous?.redirectEdits?.get(target) !== keys &&
+          !previous?.preview?.shown.has(target) &&
+          !previous?.preview?.previewIds.includes(target) &&
+          !items.some((row) => row.id === target)
         )
+          revisit.add(target);
+      }
+      // A newly enabled or regrouped match may precede this cursor. Replay
+      // the provider search with the mutable filters removed. Only keep the
+      // affected IDs, stopping as soon as we have all of them. Never infer
+      // the database's LIKE result for an unchanged path.
+      const missed = new Set([...revisit].filter((target) => equality.has(target)));
+      if (cursor && options.search && missed.size) {
+        const found = await collectRows(async (next) => {
+          const batch = await api.get("redirects", { ...filters, cursor: next, limit: 100 });
+          const matches = rows(batch.items).filter((row) => missed.delete(str(row.id)));
+          return { items: matches, nextCursor: missed.size ? batch.nextCursor : undefined };
+        });
+        for (const rule of found.items) {
+          items.push(rule);
+          revisit.delete(str(rule.id));
+        }
+      }
+      // A path change can enter a search from outside the saved matches.
+      // Without search, a direct read suffices for late filter changes.
+      for (const redirectId of revisit) {
+        if (!paths.has(redirectId) && !(cursor && !options.search && missed.has(redirectId)))
           continue;
         try {
           const rule = record(await api.get("redirects/" + seg(redirectId)));
@@ -2629,7 +2646,7 @@ export async function lookup(
             (options.auto === undefined || options.auto === rule.auto)
           ) {
             items.push(rule);
-            supplementalIds.add(redirectId);
+            if (options.search) supplementalIds.add(redirectId);
           }
         } catch (error) {
           if (!(

@@ -68,6 +68,35 @@ function edit(value: Data, x: Change, titleField?: string, listing = false) {
   value.revision = revisionFor(x);
 }
 
+/** Saved labels and hierarchy can still disclose an original target after
+ * a pending move or retarget. A fully removed subtree contributes nothing. */
+export function menuNeeds(r: Ref, saved: Data, visible: Data = saved): Need[] {
+  const needs: Need[] = [["menus", str(saved.locale)]];
+  const items = rows(saved.items);
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const included = new Set(rows(visible.items).map((item) => item.id));
+  for (const id of included) {
+    const parent = byId.get(id)?.parentId;
+    if (parent != null) included.add(parent);
+  }
+  for (const item of items) {
+    if (
+      !included.has(item.id) ||
+      item.type === "custom" ||
+      item.type === "taxonomy" ||
+      !item.referenceId
+    )
+      continue;
+    const collection =
+      item.referenceCollection ||
+      (item.type === "post" || item.type === "page" ? item.type + "s" : undefined);
+    needs.push(
+      collection ? ["menu-target", str(collection), str(item.referenceId)] : privateNeed(r),
+    );
+  }
+  return needs;
+}
+
 function pendingRedirect(change: Change) {
   const rule = obj(change.args.rule);
   return {
@@ -1155,6 +1184,8 @@ export function overlay(
       }
     }
   }
+  if (r.kind === "Menu" && method === "read" && !temporary(r.id))
+    result.needs = menuNeeds(r, obj(base.value), obj(result.value));
   if (r.kind === "CollectionModel" || method === "getSchema") {
     const model: Ref = { kind: "CollectionModel", id: r.collection ?? r.id };
     const detail = method === "read" || method === "getSchema";

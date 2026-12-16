@@ -1321,6 +1321,53 @@ describe("queued changes", () => {
     expect(get).toHaveBeenCalledWith("redirects", expect.objectContaining({ search: "News" }));
     expect(get).not.toHaveBeenCalledWith("redirects/lower");
   });
+  it.each([
+    { options: { enabled: true, search: "News" }, patch: { enabled: true } },
+    { options: { group: "show", search: "News" }, patch: { groupName: "show" } },
+    { options: { enabled: true }, patch: { enabled: true } },
+  ])(
+    "recovers redirects before the cursor after changing $patch with $options",
+    async ({ options, patch }) => {
+      const { session, get } = setup();
+      const routes = await session({ kind: "Redirects" });
+      const row = {
+        id: "seen",
+        source: "/News",
+        destination: "/home",
+        groupName: "show",
+        enabled: true,
+      };
+      const missed = { ...row, id: "missed", source: "/Néws", groupName: "hide", enabled: false };
+      const excluded = { ...missed, id: "excluded", source: "/news" };
+      const later = { ...row, id: "later" };
+      get.mockImplementation(async (path, query) => {
+        if (path === "redirects/missed") return missed;
+        if (path === "redirects/excluded") return excluded;
+        expect(path).toBe("redirects");
+        expect(query?.search).toBe(options.search);
+        if (query?.cursor === "two") return { items: [later], nextCursor: "three" };
+        if (query?.cursor === "three") return { items: [missed, row] };
+        if (query?.cursor === "scan") return { items: [missed] };
+        if (!query?.enabled && !query?.group)
+          return { items: options.search ? [row] : [row, excluded], nextCursor: "scan" };
+        return { items: [row], nextCursor: "two" };
+      });
+      const pages = routes.pages<Data[]>("list", { options });
+      expect(await pages.next()).toEqual([row]);
+      for (const id of ["missed", "excluded"]) await routes.write("update", { id, patch });
+      get.mockClear();
+      const page = await pages.next();
+      expect(page?.map((rule) => rule.id).toSorted()).toEqual(
+        options.search ? ["later", "missed"] : ["excluded", "later", "missed"],
+      );
+      expect(page).toContainEqual({ ...missed, ...patch });
+      expect(get).toHaveBeenCalledTimes(3);
+      expect(await pages.next()).toEqual([]);
+      expect(get).toHaveBeenCalledTimes(4);
+      expect(await pages.next()).toBeNull();
+      pages.close();
+    },
+  );
   it("supplements a redirect search after page one and advances only on delivery", async () => {
     const { session, get, queue } = setup();
     const routes = await session({ kind: "Redirects" });
@@ -6641,6 +6688,49 @@ describe("domain behavior and observer coverage", () => {
     expect(await canRead(api, ids)).toEqual([true, true]);
     expect(get).toHaveBeenCalledTimes(3);
   });
+  it.each([false, true])(
+    "records only saved links and original ancestors still disclosed (move child %s)",
+    async (move) => {
+      const { get, session, queue } = setup();
+      const menu = await session({ kind: "Menu", id: "main", locale: "en" });
+      const parent = { id: "p", type: "post", referenceId: "draft" };
+      const nested = { id: "n", parentId: "p", type: "custom", customUrl: "/nested" };
+      const child = { id: "c", parentId: "n", type: "custom", customUrl: "/details" };
+      const other = { id: "o", type: "post", referenceId: "public" };
+      get.mockResolvedValue({
+        id: "nav",
+        name: "main",
+        locale: "en",
+        items: [
+          parent,
+          nested,
+          child,
+          other,
+          { id: "x", parentId: "p", type: "post", referenceId: "removed" },
+        ],
+      });
+      if (move) await menu.write("reorder", { items: [{ id: "c", parentId: null, sortOrder: 1 }] });
+      await menu.write("deleteItem", { id: "p" });
+      const preview = await menu.read<{ items: Data[] }>("read");
+      expect(preview.items.map((item) => item.id).toSorted()).toEqual(move ? ["c", "o"] : ["o"]);
+      const ids = queue.authorizeObservation.mock.calls.at(-1)![0].subresources;
+      expect(ids).toEqual(
+        requirements(
+          origin,
+          move
+            ? [
+                ["menus", "en"],
+                ["menu-target", "posts", "draft"],
+                ["menu-target", "posts", "public"],
+              ]
+            : [
+                ["menus", "en"],
+                ["menu-target", "posts", "public"],
+              ],
+        ),
+      );
+    },
+  );
   it("keeps access after menu moves and retargets when the original targets are still public", async () => {
     const { api, get, session, queue } = setup();
     const menu = { id: "nav", name: "main", locale: "en" };
