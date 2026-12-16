@@ -6984,6 +6984,78 @@ describe("domain behavior and observer coverage", () => {
       await directory.read("list", { options: { search: "AUTHOR", isGuest: false } }),
     ).toMatchObject([{ displayName: "New", isGuest: false }]);
   });
+  it("checks pending renames against the working slug before restoring saved search fields", async () => {
+    const { session, tool } = setup();
+    const directory = await session({ kind: "Bylines" });
+    const author = directory.child("Byline", "one");
+    const row = { id: "one", displayName: "Alice", slug: "alice" };
+    tool.mockImplementation(async (name) => (name === "byline_list" ? { items: [row] } : row));
+    await author.write("update", { patch: { slug: "first", bio: "First" } });
+    await author.write("update", { patch: { slug: "second", bio: "Second" } });
+    expect(await author.read("read")).toMatchObject({ slug: "first", bio: "First" });
+    expect(await directory.read("list")).toMatchObject([{ slug: "first", bio: "First" }]);
+    expect(await directory.read("list", { options: { search: "alice" } })).toEqual([
+      { ...row, bio: "First" },
+    ]);
+  });
+  it("uses the default locale, locale aliases and inherited user when filtering new bylines", async () => {
+    const { session, tool, get, queue } = setup();
+    const directory = await session({ kind: "Bylines" });
+    const originalByline = {
+      id: "one",
+      displayName: "Alice",
+      slug: "alice",
+      locale: "en",
+      userId: "original",
+    };
+    tool.mockImplementation(async (name) =>
+      name === "byline_list" ? { items: [] } : originalByline,
+    );
+    get.mockResolvedValue({
+      contentLocale: { defaultLocale: "en" },
+      i18n: { locales: ["en", "fr"], localeAliases: { french: "fr" } },
+    });
+    await directory.write("create", { input: { slug: "new", displayName: "New" } });
+    const english = await directory.read("list", { options: { locale: "en" } });
+    expect(english).toMatchObject([{ slug: "new", locale: "en" }]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["bylines"], ["content-locales"]]),
+    );
+    const author = directory.child("Byline", originalByline.id);
+    await author.write("update", { patch: { userId: "new-link" } });
+    const input = {
+      slug: "alice",
+      displayName: "Alice FR",
+      locale: "french",
+      translationOf: originalByline.id,
+    };
+    await directory.write("create", { input });
+    await directory.write("create", {
+      input: { ...input, slug: "unlinked", locale: "de", userId: null },
+    });
+    const list = (locale: string, userId: string) =>
+      directory.read("list", { options: { locale, userId } });
+    expect(await list("fr", "new-link")).toMatchObject([
+      { slug: "alice", locale: "fr", userId: "new-link" },
+    ]);
+    expect(await list("fr", "original")).toEqual([]);
+    expect(await list("de", "new-link")).toEqual([]);
+    const pending = await directory.write("create", {
+      input: { slug: "other", displayName: "Other", userId: "pending-link" },
+    });
+    await directory.write("create", { input: { ...input, slug: "autre", translationOf: pending } });
+    expect(await list("fr", "pending-link")).toMatchObject([
+      { slug: "autre", userId: "pending-link" },
+    ]);
+    expect(
+      tool.mock.calls
+        .filter(([name]) => name === "byline_get")
+        .every(([, args]) => args.id === originalByline.id),
+    ).toBe(true);
+    get.mockRejectedValue(new ProviderError(403, "INSUFFICIENT_SCOPE"));
+    expect(await directory.read("list", { options: { locale: "en" } })).toEqual([]);
+    expect(await directory.read("list")).toContainEqual(expect.objectContaining({ slug: "new" }));
+  });
   it("reviews byline slug changes and stops previewing the whole edit after a concurrent rename", async () => {
     const { session, queue, tool, actions } = setup();
     const directory = await session({ kind: "Bylines" });

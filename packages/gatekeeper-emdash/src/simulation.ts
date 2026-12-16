@@ -195,7 +195,10 @@ export function localRead(r: Ref, method: string, change: Change, titleField?: s
         return { needs: [["sections"]], value: { source: "user", ...created } };
       if (r.kind === "WidgetArea")
         return { needs: [["widget-areas"]], value: { ...created, widgets: [] } };
-      if (r.kind === "Byline") return { needs: [["bylines"]], value: created };
+      if (r.kind === "Byline") {
+        const { translationOf: _source, ...credit } = input;
+        return { needs: [["bylines"]], value: { isGuest: false, ...credit, id: change.key } };
+      }
       if (r.kind === "Taxonomy") return { needs: [["taxonomies"]], value: created };
       return { needs, value: created };
     }
@@ -697,28 +700,13 @@ function simulateList(
     return;
   }
   const op = r.kind + "." + method;
-  const options = obj(args.options ?? {});
   for (const x of changes) {
     const a = x.args;
-    const input = obj(a.input ?? {});
     const owned = sameResource(r, x);
     if (first && owned) {
       if (op === "Schema.listBlockTypes" && x.method === "createBlockType")
         items.push({ slug: a.slug, label: obj(a.definition).label });
       if (op === "Redirects.list" && x.method === "create") items.unshift(pendingRedirect(x));
-      if (
-        op === "Bylines.list" &&
-        x.method === "create" &&
-        input.slug &&
-        (!options.locale || input.locale === options.locale) &&
-        (!options.search ||
-          [input.displayName, input.slug].some((value) =>
-            String(value).toLowerCase().includes(String(options.search).toLowerCase()),
-          )) &&
-        (options.isGuest === undefined || (input.isGuest ?? false) === options.isGuest) &&
-        (options.userId === undefined || input.userId === options.userId)
-      )
-        items.unshift({ isGuest: false, ...input, id: x.key });
     }
     if (op === "Schema.listBlockTypes" && x.ref.kind === "BlockType" && x.method === "update") {
       const row = items.find((y) => y.slug === x.ref.id);
@@ -737,7 +725,7 @@ function simulateList(
       }
     }
     if (
-      (["Bylines.list", "Bylines.translations"].includes(op) &&
+      (op === "Bylines.translations" &&
         (x.ref.kind === "Byline" || (owned && x.method === "delete"))) ||
       (owned && ["Redirects.list", "Users.list"].includes(op))
     ) {
@@ -748,18 +736,7 @@ function simulateList(
       if (x.method === "delete") items.splice(i, 1);
       else if (op === "Redirects.list" && x.method === "update")
         updateRedirect(items[i], obj(a.patch));
-      else if (op === "Bylines.list" && x.method === "update") {
-        // EmDash applies filters before cutting the cursor page. Keep the
-        // fields used for membership on their saved values until approval.
-        const patch = { ...obj(a.patch) };
-        if (options.search) {
-          delete patch.displayName;
-          delete patch.slug;
-        }
-        if (options.userId !== undefined) delete patch.userId;
-        if (options.isGuest !== undefined) delete patch.isGuest;
-        Object.assign(items[i], patch);
-      } else if (x.method === "update") Object.assign(items[i], obj(a.patch));
+      else if (x.method === "update") Object.assign(items[i], obj(a.patch));
       else if (x.method === "setEnabled") items[i].disabled = !a.enabled;
       else if (x.method === "setStatus") items[i].status = a.status;
     }

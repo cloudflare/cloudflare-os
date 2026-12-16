@@ -24,6 +24,7 @@ import type { Change } from "./writes";
 import { deletesComments } from "./policy";
 import {
   entryTitle,
+  bylineUrlMatches,
   editedRedirectPaths,
   matchesMedia,
   mediaMoves,
@@ -711,12 +712,7 @@ async function siteLocales(api: Source) {
  * Saved pages already match the site's query. A restricted manifest must
  * never make them depend on admin access or on a draft that was filtered out.
  */
-export async function filterDraftLocales(
-  api: Source,
-  result: Result,
-  collection: string,
-  locale: unknown,
-) {
+async function filterPendingLocales(api: Source, result: Result, locale: unknown) {
   const items = rows(result.value);
   if (!items.some((item) => temporary(item.id))) return;
   if (locale) {
@@ -736,8 +732,90 @@ export async function filterDraftLocales(
     });
     if (usedManifest) result.needs.push(["content-locales"]);
   }
+}
+
+/** Keep the draft permission requirement only for visible provisional entries. */
+export async function filterDraftLocales(
+  api: Source,
+  result: Result,
+  collection: string,
+  locale: unknown,
+) {
+  await filterPendingLocales(api, result, locale);
   if (rows(result.value).some((item) => temporary(item.id)))
     result.needs.push(["editorial", collection]);
+}
+
+// Fold changes against the working slug. Restore saved filter fields only
+// after checking every patch, since the provider filters before pagination.
+async function previewBylinePage(
+  api: Source,
+  result: Result,
+  options: Data,
+  pending: Change[],
+  first: boolean,
+) {
+  const saved = rows(result.value);
+  const working = new Map(saved.map((item) => [str(item.id), { ...item }]));
+  const added: string[] = [];
+  // Only a linked-user filter needs to consult sources outside this page.
+  if (first && options.userId !== undefined) {
+    for (const change of pending) {
+      if (change.ref.kind !== "Bylines" || change.method !== "create") continue;
+      const { translationOf: source, userId } = obj(change.args.input);
+      if (!source || userId !== undefined || temporary(source) || working.has(str(source)))
+        continue;
+      const data = await currentRow(api.tool("byline_get", { id: source }));
+      if (data) working.set(str(source), { ...assertId(record(data), source) });
+    }
+  }
+  for (const change of pending) {
+    if (change.ref.kind === "Byline" && change.method === "update") {
+      const row = working.get(str(change.ref.id));
+      if (row && bylineUrlMatches(change, row)) Object.assign(row, obj(change.args.patch));
+    }
+    if (change.ref.kind !== "Bylines") continue;
+    if (change.method === "delete") working.delete(str(change.args.id));
+    if (first && change.method === "create") {
+      const { translationOf, ...input } = obj(change.args.input);
+      if (options.userId !== undefined && translationOf && input.userId === undefined) {
+        const source = working.get(str(translationOf));
+        if (source) input.userId = source.userId ?? null;
+      }
+      working.set(change.key, { isGuest: false, ...input, id: change.key });
+      added.push(change.key);
+    }
+  }
+  const search = String(options.search ?? "").toLowerCase();
+  const created = added.toReversed().flatMap((id) => {
+    const row = working.get(id);
+    if (
+      !row ||
+      (options.isGuest !== undefined && options.isGuest !== row.isGuest) ||
+      (options.userId !== undefined && options.userId !== row.userId) ||
+      (search &&
+        ![row.displayName, row.slug].some((value) => String(value).toLowerCase().includes(search)))
+    )
+      return [];
+    return [row];
+  });
+  const filtered = [
+    ...(search ? ["displayName", "slug"] : []),
+    ...(options.isGuest !== undefined ? ["isGuest"] : []),
+    ...(options.userId !== undefined ? ["userId"] : []),
+  ];
+  result.value = created.concat(
+    saved.flatMap((item) => {
+      const row = working.get(str(item.id));
+      if (!row) return [];
+      for (const key of filtered) {
+        if (Object.hasOwn(item, key)) row[key] = item[key];
+        else delete row[key];
+      }
+      return [row];
+    }),
+  );
+  await filterPendingLocales(api, result, options.locale);
 }
 
 /** Hierarchy is shared by every locale. Switching it off leaves existing
@@ -1722,7 +1800,7 @@ export async function lookup(
     case "Bylines.list":
     case "Bylines.translations": {
       add("bylines");
-      return page(
+      const directory = page(
         await api.tool(
           method === "list" ? "byline_list" : "byline_translations",
           method === "list"
@@ -1731,6 +1809,9 @@ export async function lookup(
         ),
         (x) => pick(x, bylineKeys),
       );
+      if (method === "list" && pending.length)
+        await previewBylinePage(api, directory, options, pending, !cursor);
+      return directory;
     }
     case "Byline.read":
       add("bylines");
