@@ -233,6 +233,33 @@ describe("observations", () => {
       requirements(origin, [["editorial", "posts"]]),
     ]);
   });
+  it("rejects slugs before recording translation dependencies and checks stable IDs after a rename", async () => {
+    const { api, session, get, queue } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    let slug = story.slug;
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/trash")) return { items: [] };
+      if (path.endsWith("/translations")) return { translations: [{ ...story, slug }] };
+      return { item: { ...story, slug }, _rev: "1" };
+    });
+    await expect(posts.read("translations", { entryId: story.slug })).rejects.toThrow(
+      "different resource",
+    );
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
+    expect(get.mock.calls.every(([path]) => !path.endsWith("/translations"))).toBe(true);
+    expect(await posts.read("translations", { entryId: story.id })).toMatchObject([
+      { id: story.id },
+    ]);
+    const needs = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    expect(needs).toEqual(
+      requirements(origin, [
+        ["editorial", "posts"],
+        ["draft", "posts", story.id],
+      ]),
+    );
+    slug = "renamed";
+    expect(await canRead(api, needs)).toEqual([true, true]);
+  });
   it("authorizes every page of an array read and rejects repeating cursors", async () => {
     const { session, get, queue } = setup();
     const schema = await session({ kind: "Schema" });
@@ -2283,6 +2310,95 @@ describe("domain behavior and observer coverage", () => {
     await posts.write("createDraft", { input });
     expect(queue.submitAction).toHaveBeenCalledTimes(1);
   });
+  it("uses MCP for nested Markdown in current and retained block types, including the single-type shorthand", async () => {
+    const { api, session, queue, actions, get, send, tool } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const entry = posts.child("Entry", story.id);
+    const blocks = {
+      type: "blocks",
+      slug: "sections",
+      validation: { allowedTypes: ["banner"] },
+      blockTypes: [
+        {
+          slug: "banner",
+          currentVersion: 2,
+          versions: [
+            { version: 1, fields: [{ slug: "old", type: "portableText" }] },
+            {
+              version: 2,
+              fields: [
+                { slug: "body", type: "portableText" },
+                { slug: "label", type: "text" },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    get.mockImplementation(async (path) =>
+      path.startsWith("schema/")
+        ? { item: { ...model, fields: [blocks] } }
+        : { item: story, _rev: "1" },
+    );
+    const fields = {
+      sections: [
+        { _key: "x", body: "**New**" },
+        { _type: "banner", _key: "y", _version: 1, old: "**Old**" },
+      ],
+    };
+    const change = { revision: "1", changes: { fields } };
+    await expect(entry.write("update", change)).rejects.toThrow("Portable Text array");
+    await expect(posts.write("createDraft", { input: { fields } })).rejects.toThrow(
+      "Portable Text array",
+    );
+    api.tools = async () => [{ name: "content_create" }, { name: "content_update" }];
+    await expect(
+      entry.write("update", { revision: "1", changes: { fields, slug: null } }),
+    ).rejects.toThrow("Portable Text array");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    tool.mockResolvedValue({ item: story, _rev: "1" });
+    await entry.write("update", change);
+    await expect(entry.read("compare")).rejects.toThrow(
+      "Portable Text is unavailable for pending fields sections",
+    );
+    expect(await entry.read("read", { options: { richText: "markdown" } })).toMatchObject({
+      fields,
+    });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(tool).toHaveBeenCalledWith(
+      "content_update",
+      expect.objectContaining({ data: fields }),
+      true,
+    );
+    const id = await posts.write("createDraft", { input: { fields } });
+    const pending = posts.child("Entry", id);
+    await expect(pending.read("compare")).rejects.toThrow("pending fields sections");
+    const { revision } = await pending.read<{ revision: string }>("read", {
+      options: { richText: "markdown" },
+    });
+    await expect(
+      pending.write("update", { revision, changes: { fields, slug: null } }),
+    ).rejects.toThrow("Portable Text array");
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    expect(tool).toHaveBeenCalledWith(
+      "content_create",
+      expect.objectContaining({ data: fields }),
+      true,
+    );
+    expect(send).not.toHaveBeenCalled();
+    const native = { sections: [{ _type: "banner", label: "title", body: [] }] };
+    await entry.write("update", { revision: "1", changes: { fields: native } });
+    await expect(entry.read("read", { options: { richText: "markdown" } })).rejects.toThrow(
+      "Markdown is unavailable",
+    );
+    await actions.apply(queue.submitAction.mock.calls[2][0]);
+    expect(send).toHaveBeenCalledWith(
+      "PUT",
+      "content/posts/en1",
+      expect.objectContaining({ data: native }),
+      undefined,
+    );
+  });
   it("reviews cleared or partially removed Portable Text and allows a keyed edit", async () => {
     const { session, queue, get, api } = setup();
     api.tools = async () => [{ name: "content_update" }];
@@ -2735,6 +2851,9 @@ describe("domain behavior and observer coverage", () => {
     );
     tool.mockResolvedValue({ item: story, _rev: "1" });
     await entry.write("update", { revision: "1", changes: { fields: { body: "**Updated**" } } });
+    await expect(entry.read("compare")).rejects.toThrow(
+      "Portable Text is unavailable for pending fields body",
+    );
     await expect(entry.read("read")).rejects.toThrow(
       "Portable Text is unavailable for pending fields body",
     );

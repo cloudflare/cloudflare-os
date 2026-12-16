@@ -1,3 +1,4 @@
+import { richTextFields } from "./rich-text";
 import { readBytesCapped } from "@gadgets/gatekeeper-kit/response-body";
 import {
   asset,
@@ -131,9 +132,8 @@ function searchLink(api: Source, path: unknown) {
   }
   return {};
 }
-// A content grant need not include schema discovery. Keep title fallback
-// and rendition checks on the same read of the current collection.
-async function entryModel(api: Source, r: Ref, withFields = false) {
+/** A content grant can read or edit entries without permission to discover their schema. */
+export async function entryModel(api: Source, r: Ref, withFields = false) {
   try {
     const path = modelPath(r.collection ?? r.id);
     const model = record(
@@ -158,10 +158,11 @@ export async function prepareEntryRead(
   options: Data,
   pending: Change[],
   stale?: Set<string>,
+  comparison = false,
 ) {
   const fields = new Map<string, unknown>();
   for (const change of pending) {
-    if (stale?.has(change.key)) continue;
+    if (stale?.has(change.key) || (comparison && change.stagesDraft === false)) continue;
     const patch =
       change.method === "createDraft" && change.key === r.id
         ? change.args.input
@@ -172,27 +173,21 @@ export async function prepareEntryRead(
       for (const [name, value] of Object.entries(obj(obj(patch).fields ?? {})))
         fields.set(name, value);
   }
+  if (!fields.size && comparison) return undefined;
   const model = await entryModel(api, r, fields.size > 0);
   if (fields.size) {
     const markdown = options.richText === "markdown";
-    const types = new Map(
-      rows(model?.fields ?? []).map((definition) => [definition.slug, definition.type]),
-    );
-    const unavailable = [];
-    for (const [name, value] of fields) {
-      const type = types.get(name);
-      if (
-        markdown
-          ? Array.isArray(value) && (!type || type === "portableText" || type === "blocks")
-          : typeof value === "string" && type === "portableText"
-      )
-        unavailable.push(name);
+    const formats = richTextFields(model, Object.fromEntries(fields));
+    const unavailable = markdown ? formats.portable : formats.markdown;
+    if (markdown && !model) {
+      // Without a schema we cannot distinguish Portable Text and ordinary arrays.
+      for (const [name, value] of fields) if (Array.isArray(value)) unavailable.add(name);
     }
-    if (unavailable.length)
+    if (unavailable.size)
       throw new Error(
         (markdown ? "Markdown" : "Portable Text") +
           " is unavailable for pending fields " +
-          unavailable.join(", ") +
+          [...unavailable].join(", ") +
           ". Read the supplied format or wait for EmDash to save the edit.",
       );
   }
@@ -644,7 +639,15 @@ export async function lookup(
       const path =
         collectionPath(collectionSlug()) +
         (trash ? "/trash" : translations ? "/" + seg(a.entryId) + "/translations" : "");
-      if (translations) add(draft ? "draft" : "published", collectionSlug(), a.entryId);
+      if (translations) {
+        // The provider also resolves slugs. A slug is not a stable observer requirement.
+        const source = await entry(api, {
+          kind: "Entry",
+          collection: collectionSlug(),
+          id: str(a.entryId),
+        });
+        add(draft ? "draft" : "published", collectionSlug(), source.item.id);
+      }
       const params = {
         ...query,
         ...pick(options, "locale order orderBy authorId fieldFilters includeInferredBylines"),
@@ -864,6 +867,7 @@ export async function lookup(
           (await isStale(change, item, revision))
         )
           staleActions.add(change.key);
+      await prepareEntryRead(api, r, {}, pending, staleActions, true);
       const d = await api.get(current() + "/compare");
       if (!revision || revision !== (await entry(api, r)).revision)
         throw new Error("The entry changed during comparison.");

@@ -68,7 +68,7 @@ export interface EmDashCollection {
   /** Copies the stored entry to a draft. Keep the returned entry's getId() to reopen the copy after approval. */
   duplicate(entryId: string): Promise<EmDashCollectionEntry>;
 
-  /** Lists the locale variants of a member of this collection. Open a result with getEntry(). */
+  /** Lists the locale variants of a member by stable entry ID. Slugs are rejected. Open a result with getEntry(). */
   translations(entryId: string): Promise<EmDashEntrySummary[]>;
 
   /**
@@ -185,6 +185,7 @@ export interface EmDashEntry {
 
   /**
    * Compares the saved live and draft revisions. Either snapshot is null when absent.
+   * Wait for EmDash to save pending Markdown before comparing native snapshots.
    * Field values use their native format. Requires draft access. Use read() for collections
    * without revision history. Through a collection you can pass this revision to publish().
    */

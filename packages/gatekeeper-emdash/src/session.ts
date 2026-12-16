@@ -20,6 +20,7 @@ import { optionalWritePermission, type Grant, type Kind, type Ref } from "./reso
 import { ensureParent, entry, privateNeed, requirements, type TrashPage } from "./access";
 import {
   prepareEntryRead,
+  entryModel,
   includeIncomingMedia,
   lookup,
   maxManifestBytes,
@@ -35,12 +36,14 @@ import {
 } from "./policy";
 import {
   checkEdit,
+  contentTransport,
   clearsTermDescription,
   collectionDeletion,
   projectChange,
   sendChange,
   type Change,
   type ChangePreview,
+  type EditCheck,
 } from "./writes";
 import {
   digest,
@@ -274,8 +277,17 @@ export class Actions {
       if (!create)
         throw new Error("The creating action is no longer pending. Reopen the resource.");
       const titleField =
-        r.kind === "Entry" && method === "read" && create.method === "createDraft"
-          ? await prepareEntryRead(this.api, r, obj(args.options ?? {}), relevant)
+        r.kind === "Entry" &&
+        (method === "read" || method === "compare") &&
+        create.method === "createDraft"
+          ? await prepareEntryRead(
+              this.api,
+              r,
+              obj(args.options ?? {}),
+              relevant,
+              undefined,
+              method === "compare",
+            )
           : undefined;
       base = localRead(r, method, create, titleField);
     } else {
@@ -411,10 +423,17 @@ export class Actions {
       !temporary(r.folder) &&
       !temporary(String(input.revision).replace(/^revision:/, ""))
     ) {
-      requiresReview = await checkEdit(this.api, r, method, input, preview);
+      requiresReview = await checkEdit(this.api, r, method, input, { preview });
     } else if (method === "update" && r.kind === "Entry") {
       // Until the prerequisite resolves we cannot compare retained block keys.
       const changes = obj(input.changes);
+      if (!temporary(r.collection) && changes.fields)
+        await contentTransport(
+          this.api,
+          changes,
+          "content_update",
+          await entryModel(this.api, r, true),
+        );
       requiresReview =
         !!changes.allowLiveChanges || Object.values(obj(changes.fields ?? {})).some(Array.isArray);
     }
@@ -517,12 +536,13 @@ export class Actions {
       const api = this.api.forAction(x.epoch, () => {
         dispatched = true;
       });
-      const requiresReview = await checkEdit(api, ref, x.method, args);
+      const check: EditCheck = {};
+      const requiresReview = await checkEdit(api, ref, x.method, args, check);
       if (x.auto && !verdict(ref, x.method, args, requiresReview))
         throw new ActionApplyError("This change now requires manual review. Submit it again.");
       const bytes = x.file ? await this.#files.read(x.file) : undefined;
       if (x.epoch !== (await this.api.epoch())) throw new Error("EmDash account changed.");
-      const d = await sendChange(api, this.grant, { ...x, ref, args }, bytes);
+      const d = await sendChange(api, this.grant, { ...x, ref, args }, bytes, check);
       releaseFile = true;
       const answer: Answer = { epoch: x.epoch };
       if (x.method === "call") answer.result = { state: "complete", ...d };

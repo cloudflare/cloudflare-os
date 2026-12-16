@@ -1,3 +1,4 @@
+import { richTextFields } from "./rich-text";
 import { ActionApplyError } from "@gadgets/gatekeeper-kit/actions";
 import type { ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
 import {
@@ -17,6 +18,7 @@ import {
   record,
   memberTerm,
   bylineConflict,
+  entryModel,
   referenceConflict,
   roles,
   transfer,
@@ -424,6 +426,7 @@ export async function sendChange(
   grant: Grant,
   change: Change,
   bytes?: Uint8Array,
+  check: EditCheck = {},
 ): Promise<Data> {
   const { ref: r, method, args: a, review } = change;
   requireWriteAccess(r, method, a);
@@ -497,8 +500,7 @@ export async function sendChange(
         status: "draft",
         translationOf: a.entryId,
       };
-      if (await useContentTool(api, input, "content_create"))
-        return tool("content_create", { ...body, collection: r.id });
+      if (check.useContentTool) return tool("content_create", { ...body, collection: r.id });
       return post(collectionPath(r.id), body);
     }
     case "Collection.duplicate": {
@@ -514,7 +516,7 @@ export async function sendChange(
     }
     case "Entry.update": {
       const body = edits(a);
-      if (await useContentTool(api, obj(a.changes), "content_update"))
+      if (check.useContentTool)
         return tool("content_update", { ...body, collection: r.collection, id: r.id });
       return put(path(), body);
     }
@@ -876,43 +878,32 @@ function role(value: unknown) {
   if (n < 1) throw new Error("Unknown role.");
   return n * 10;
 }
-async function useContentTool(api: Source, input: Data, name: "content_create" | "content_update") {
-  if (
-    input.references ||
-    (name === "content_create" ? input.createdAt : input.bylines || input.slug === null)
-  )
-    return false;
-  return (
-    Object.values(obj(input.fields ?? {})).some((v) => typeof v === "string") &&
-    (await supports(api, name))
-  );
-}
+/** The transport choice is recomputed at apply and never persisted in the action. */
+export type EditCheck = { preview?: ChangePreview; useContentTool?: boolean };
 
-// Only the MCP content tools convert Markdown. A plain string may be a
-// perfectly valid text field, so check just the known Portable Text fields.
-async function checkPortableText(api: Source, slug: string, input: Data, model?: Data) {
-  const supplied = obj(input.fields ?? {});
-  if (!Object.values(supplied).some((value) => typeof value === "string")) return;
-  const tool = model ? "content_update" : "content_create";
-  if (!model) {
-    try {
-      model = record(await api.get(modelPath(slug), { includeFields: true }));
-    } catch (error) {
-      // An author may have content access without schema discovery.
-      if (error instanceof ProviderError && error.status === 403) return;
-      throw error;
-    }
-  }
-  if (
-    rows(model.fields).some(
-      (field) => field.type === "portableText" && typeof supplied[str(field.slug)] === "string",
-    ) &&
-    !(await useContentTool(api, input, tool))
-  )
+/** Check the wire format even when a draft has not been assigned its permanent ID. */
+export async function contentTransport(
+  api: Source,
+  input: Data,
+  tool: "content_create" | "content_update",
+  model?: Data,
+) {
+  const fields = obj(input.fields ?? {});
+  const { markdown } = richTextFields(model, fields);
+  const restOnly =
+    input.references ||
+    (tool === "content_create" ? input.createdAt : input.bylines || input.slug === null);
+  const hasText =
+    markdown.size > 0 ||
+    Object.values(fields).some((v) => typeof v === "string" || (!model && Array.isArray(v)));
+  if (!restOnly && hasText && (await supports(api, tool))) return true;
+  if (markdown.size)
     throw new ActionApplyError(
       "Use a Portable Text array for this write. Markdown needs the MCP content tool.",
     );
+  return false;
 }
+
 async function transferStep(api: Source, name: string, args: Data, rest: () => Promise<Data>) {
   return route(api, name, args, rest, true);
 }
@@ -1000,8 +991,9 @@ export async function checkEdit(
   r: Ref,
   method: string,
   a: Data,
-  preview?: ChangePreview,
+  check: EditCheck = {},
 ) {
+  const { preview } = check;
   requireWriteAccess(r, method, a);
   if (
     r.kind === "Byline" &&
@@ -1028,8 +1020,15 @@ export async function checkEdit(
     const saved = assertId(record(await api.tool("byline_get", { id: r.id })), r.id);
     return cleared.some((key) => !!saved[key]);
   }
-  if (r.kind === "Collection" && (method === "createDraft" || method === "createTranslation"))
-    await checkPortableText(api, str(r.id), obj(a.input));
+  if (r.kind === "Collection" && (method === "createDraft" || method === "createTranslation")) {
+    const input = obj(a.input);
+    if (
+      Object.values(obj(input.fields ?? {})).some((v) => typeof v === "string" || Array.isArray(v))
+    ) {
+      const model = await entryModel(api, r, true);
+      check.useContentTool = await contentTransport(api, input, "content_create", model);
+    }
+  }
   if (r.kind !== "Entry" && r.kind !== "Discussion" && r.kind !== "Thread") return false;
   const { item, revision } = await entry(
     api,
@@ -1052,17 +1051,14 @@ export async function checkEdit(
   if (method === "update") {
     if (bylineConflict(item, changes))
       throw new ActionApplyError("The bylines changed. Read the entry again before saving.");
-    let model: Data;
-    try {
-      model = record(await api.get(modelPath(r.collection), { includeFields: true }));
-    } catch (error) {
-      if (!(error instanceof ProviderError && error.status === 403)) throw error;
+    const model = await entryModel(api, r, true);
+    check.useContentTool = await contentTransport(api, changes, "content_update", model);
+    if (!model) {
       await checkWithoutSchema(api, r, item, changes);
       // Rule 5. A collection field might propagate to a translation added
       // during the save. Require a decision even for an isolated draft.
       return removesContent || !!changes.fields;
     }
-    await checkPortableText(api, str(r.collection), changes, model);
     const fields = rows(model.fields);
     if (changes.references) {
       const conflict = await referenceConflict(
