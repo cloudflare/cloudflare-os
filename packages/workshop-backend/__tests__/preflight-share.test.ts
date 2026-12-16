@@ -204,14 +204,14 @@ it("preflightConnect scopes collaborators (including transitive gadgets) and eva
 
     // Private workspace with only a shared gadget: still reports ownerOnly: true for solo warning,
     // with no blocked collaborators, and skips live ACL calls when no collaborators are in scope.
-    expect(await impl.preflightConnect({ vendorId: "test", resourceTypeId: "mail" }, undefined, clientUser))
+    expect(await impl.preflightConnect({ kind: "type", vendorId: "test", resourceTypeId: "mail" }, undefined, clientUser))
       .toEqual({ ownerOnly: true, blocked: [], unknown: [] });
-    expect(await impl.preflightConnect({ accountId: 1, resourceUrl: file }, undefined, clientUser))
+    expect(await impl.preflightConnect({ kind: "resource", accountId: 1, resourceUrl: file }, undefined, clientUser))
       .toEqual({ ownerOnly: false, blocked: [], unknown: [] });
     expect(describeResourceAccessFor).toHaveBeenCalledWith(1, file, { skipLiveAccess: true });
 
     // Connecting an ownerOnly resource to gadget 7 warns Bob (live use), not Carol (viewOnly).
-    expect(await impl.preflightConnect({ vendorId: "test", resourceTypeId: "mail" }, { gadgetId: 7 }, clientUser))
+    expect(await impl.preflightConnect({ kind: "type", vendorId: "test", resourceTypeId: "mail" }, { gadgetId: 7 }, clientUser))
       .toEqual({ ownerOnly: true, blocked: [bobProfile], unknown: [] });
 
     // Transitive reach: parent gadget 12 user is also in scope when connecting to gadget 7.
@@ -220,12 +220,12 @@ it("preflightConnect scopes collaborators (including transitive gadgets) and eva
       { profile: bobProfile, access: { role: "use" as const, gadgetIds: [12] } },
       { profile: localProfile, access: { role: "build" as const } },
     ];
-    expect(await impl.preflightConnect({ accountId: 1, resourceUrl: file }, { gadgetId: 7 }, clientUser))
+    expect(await impl.preflightConnect({ kind: "resource", accountId: 1, resourceUrl: file }, { gadgetId: 7 }, clientUser))
       .toEqual({ ownerOnly: false, blocked: [bobProfile], unknown: [localProfile], shareUrl: file });
 
     // Provider failure fails open as unknown rather than blocking.
     describeResourceAccessFor.mockRejectedValueOnce(new Error("provider down"));
-    expect(await impl.preflightConnect({ accountId: 1, resourceUrl: file }, undefined, clientUser))
+    expect(await impl.preflightConnect({ kind: "resource", accountId: 1, resourceUrl: file }, undefined, clientUser))
       .toEqual({ ownerOnly: false, blocked: [], unknown: [aliceProfile, localProfile] });
   });
 });

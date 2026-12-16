@@ -14438,7 +14438,7 @@ class OverseerImpl implements AgentHooks {
     let resource: SupportedResource | undefined;
     let access: AccessDescription | undefined;
     try {
-      if ("accountId" in candidate) {
+      if (candidate.kind === "resource") {
         let described = await bounded(
           clientUser.describeResourceAccessFor(candidate.accountId, candidate.resourceUrl, { skipLiveAccess: !hasEmailCandidate }),
         );

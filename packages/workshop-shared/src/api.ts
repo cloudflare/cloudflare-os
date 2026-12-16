@@ -10310,8 +10310,8 @@ export type PreflightShareResult = {
 
 /** Candidate resource checked by Overseer.preflightConnect() before binding it. */
 export type PreflightConnectCandidate =
-  | { accountId: number; resourceUrl: string }
-  | { vendorId: string; resourceTypeId?: string; urlPattern?: string };
+  | { kind: "resource"; accountId: number; resourceUrl: string }
+  | { kind: "type"; vendorId: string; resourceTypeId?: string; urlPattern?: string };
 
 /** Target of a candidate connection in Overseer.preflightConnect(). */
 export type PreflightConnectTarget = {
