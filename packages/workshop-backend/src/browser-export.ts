@@ -219,6 +219,7 @@ function makeExportHtml(
 
 /** Raised only when the gadget's own client.js module throws during bootstrap. */
 class GadgetClientModuleError extends Error {}
+class GadgetThumbnailOptOutError extends Error {}
 
 async function openIsolatedGadgetPage(
   page: Page,
@@ -255,6 +256,9 @@ async function openIsolatedGadgetPage(
   onSessionCloser(rpcSession.getRemoteMain());
   if (options.thumbnailMode) {
     const status = await page.evaluate(waitForThumbnailClientModule);
+    if (status === "opted_out") {
+      throw new GadgetThumbnailOptOutError("Gadget opted out of thumbnail capture.");
+    }
     if (status === "module_error") {
       throw new GadgetClientModuleError("Gadget client module failed to initialize.");
     }
@@ -530,13 +534,17 @@ export async function captureGadgetThumbnailInBrowser(
           closer => { sessionCloser = closer; },
         );
       } catch (error) {
+        if (error instanceof GadgetThumbnailOptOutError) return { kind: "opted_out" };
         // Only treat confirmed client-module failures as non-capturable; ephemeral Kitesurf or CDP
         // setup disconnects propagate so the capture retries cleanly instead of being suppressed.
         if (error instanceof GadgetClientModuleError) return { kind: "non_capturable" };
         throw error;
       }
 
-      if (moduleError) return { kind: "non_capturable" };
+      if (moduleError) {
+        if (await page.evaluate(isThumbnailUnavailable)) return { kind: "opted_out" };
+        return { kind: "non_capturable" };
+      }
       const lightBudgetEnd = Date.now() + THUMBNAIL_MAX_SETTLE_MS;
       await isolatedRealm.evaluate(settleThumbnailFrame, documentTitle, DOM_SETTLE_MS, THUMBNAIL_MAX_SETTLE_MS);
       if (await page.evaluate(isThumbnailUnavailable)) return { kind: "opted_out" };
