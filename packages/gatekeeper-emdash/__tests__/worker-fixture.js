@@ -834,7 +834,16 @@ export class Test extends DurableObject {
       for (const id of expected) {
         const transferFrame = await transferUser.startResourceConfigurator(id);
         using picker = transferFrame.ui;
-        if (!(await picker.browse(root)).items.length) throw Error("empty transfer picker");
+        const transferPage = await picker.browse(root);
+        if (!transferPage.items.length) throw Error("empty transfer picker");
+        if (id === "transfers") {
+          const note = transferPage.items[0].subtitle;
+          if (
+            note.includes("Use a token") !== (code === "exporter" && mode === "REST") ||
+            note.includes("Could not check") !== (code === "executor")
+          )
+            throw Error("misleading MCP transfer notice for " + code);
+        }
       }
       const transferUrl = "https://login.example.org/_emdash/admin/transfer";
       const { class: transferClass } = await transferUser.getGatekeeperClassFor(transferUrl);

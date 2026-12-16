@@ -1200,7 +1200,14 @@ export async function sendChange(
             if (!saved) throw error;
             const current = assertId(record(saved), r.id);
             if (current.state !== "planned" || !current.planDigest) throw error;
-            check.oversizedPlanDigest = str(current.planDigest);
+            // The POST gave us no digest. Another admin may already have
+            // replaced its plan with one that fits. Only a bounded read of
+            // the saved plan can confirm that the size warning still applies.
+            const oversized = await api.get(imp() + "/plan").then(
+              () => false,
+              (failure: unknown) => failure instanceof ResponseTooLargeError,
+            );
+            if (oversized) check.oversizedPlanDigest = str(current.planDigest);
             return saved;
           }
         },

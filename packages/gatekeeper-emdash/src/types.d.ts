@@ -1507,8 +1507,8 @@ export type EmDashTransferStatus =
       errorCode?: string;
       packageDigest?: string;
       planDigest?: string;
-      /** The saved analysis response exceeded the 8 MiB plan and 64 KiB envelope allowance.
-       * Reduce the package and start a new import. Do not repeat the same analysis. */
+      /** The last plan read after analysis exceeded the 8 MiB plan and 64 KiB envelope allowance.
+       * Check plan() again before reducing the package. Another administrator can replace the plan. */
       planResponseTooLarge?: true;
       /** Wait this many milliseconds before another step. On status(), this includes any remaining delay from the last step on this binding. */
       nextRequestInMs?: number | null;

@@ -7891,7 +7891,9 @@ describe("domain behavior and observer coverage", () => {
       const req = new Request(url, init);
       calls.push(req.method + " " + new URL(req.url).pathname);
       const plan =
-        req.method === "POST" ? { data: "x".repeat(8 * 1024 * 1024 + 65536) } : undefined;
+        req.method === "POST" || req.url.endsWith("/plan")
+          ? { data: "x".repeat(8 * 1024 * 1024 + 65536) }
+          : undefined;
       return Response.json({ success: true, data: { operation, plan } });
     });
     try {
@@ -7900,6 +7902,7 @@ describe("domain behavior and observer coverage", () => {
       expect(calls).toEqual([
         "POST /_emdash/api/admin/transfer/imports/job/analyze",
         "GET /_emdash/api/admin/transfer/imports/job",
+        "GET /_emdash/api/admin/transfer/imports/job/plan",
       ]);
       get.mockResolvedValueOnce({ operation });
       expect(await job.read("status")).toMatchObject({
@@ -7912,6 +7915,25 @@ describe("domain behavior and observer coverage", () => {
       vi.unstubAllGlobals();
     }
   });
+  it.each(["replaced", "unavailable"])(
+    "does not mark the plan oversized when the follow-up plan is %s",
+    async (state) => {
+      const { session, actions, queue, get, send } = setup();
+      const job = await session({ kind: "Import", id: "staged" });
+      await job.write("analyze");
+      send.mockRejectedValueOnce(new ResponseTooLargeError());
+      const operation = { id: "staged", state: "planned", ...stagedDigests };
+      get.mockResolvedValueOnce({ operation });
+      if (state === "replaced") get.mockResolvedValueOnce(stagedResponse);
+      else get.mockRejectedValueOnce(new Error("timeout"));
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(get).toHaveBeenLastCalledWith("admin/transfer/imports/staged/plan");
+      get.mockResolvedValueOnce({ operation });
+      expect(await job.read("status")).not.toHaveProperty("planResponseTooLarge");
+      expect(await job.read("plan")).toMatchObject(stagedDigests);
+    },
+  );
   it.each(["denied", "different", "incomplete"])(
     "leaves an oversized analysis uncertain if the saved operation is %s",
     async (result) => {

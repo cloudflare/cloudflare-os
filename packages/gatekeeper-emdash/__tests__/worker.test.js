@@ -151,7 +151,10 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           "unconfirmed",
         ].includes(code);
         return Response.json({
-          access_token: distinct || code === "subscriber" ? code + "-token" : "fake-access-token",
+          access_token:
+            distinct || ["subscriber", "analyzer", "executor"].includes(code)
+              ? code + "-token"
+              : "fake-access-token",
           token_type: "Bearer",
           refresh_token: distinct ? code + "-refresh" : "fake-refresh-token",
           scope: granted === "omitted" ? undefined : granted,
@@ -163,6 +166,8 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
         ![
           "Bearer fake-access-token",
           "Bearer subscriber-token",
+          "Bearer analyzer-token",
+          "Bearer executor-token",
           "Bearer replacement-token",
           "Bearer swapped-token",
           "Bearer dropped-admin-token",
@@ -253,6 +258,16 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
     if (path === "mcp") {
       const msg = await req.json();
       if (!msg.id && msg.id !== 0) return new Response(null, { status: 202 });
+      if (msg.method === "tools/list") {
+        if (req.headers.get("Authorization") === "Bearer analyzer-token")
+          return Response.json({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { tools: [{ name: "plugin__huge", description: "x".repeat(2 * 1024 * 1024) }] },
+          });
+        if (req.headers.get("Authorization") === "Bearer executor-token")
+          return new Response(null, { status: 503 });
+      }
       if (msg.method === "tools/call") {
         assert.equal(mode, "MCP");
         const result = (data) =>

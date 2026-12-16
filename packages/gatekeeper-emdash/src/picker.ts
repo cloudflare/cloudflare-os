@@ -421,14 +421,17 @@ export class Picker extends RpcTarget implements PickerApi {
     const root = api.origin + "/_emdash/admin";
     if (!path.includes(":")) {
       let note = resource.description;
-      if (kind === "Bylines" || kind === "Site" || kind === "Transfers") {
-        const tools = await api.tools().catch(() => []);
-        if (kind === "Bylines" && !tools.some((t) => t.name === "byline_list"))
-          throw new Error("This connection needs the EmDash MCP byline tools.");
-        if (kind === "Site" && !tools.some((t) => t.name === "content_get"))
-          note += " MCP is unavailable. Markdown reads, history and bylines may be unavailable.";
-        if (kind === "Transfers" && !tools.some((t) => t.name === "site_export_start"))
-          note += " Site review through MCP is unavailable. Use a token with transfer scopes.";
+      if (kind === "Bylines" && !(await supports(api, "byline_list")))
+        throw new Error("This connection needs the EmDash MCP byline tools.");
+      if (kind === "Site" && !(await supports(api, "content_get")))
+        note += " MCP is unavailable. Markdown reads, history and bylines may be unavailable.";
+      if (kind === "Transfers") {
+        const review = await supports(api, "site_export_start").catch(() => undefined);
+        if (review === false)
+          note +=
+            " Export review through MCP is unavailable. Use a token with transfer:export to start an export.";
+        if (review === undefined)
+          note += " Could not check MCP export review availability. Try again later.";
       }
       return [
         {
