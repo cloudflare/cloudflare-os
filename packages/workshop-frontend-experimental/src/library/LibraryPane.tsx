@@ -57,7 +57,7 @@ export type LibraryPaneProps = {
 
 /**
  * The Library page (`LibraryView`) over what it shows: everything made and run in the user's
- * workspaces and those shared with them (outputs and automations), the formats the
+ * workspaces and those shared with them (apps, outputs, and automations), the formats the
  * deployment offers, per-tab filters/orders, and page-wide search.
  */
 export const LibraryPane = ({ tab, query, resetKey, onTabChange, onOpenOutput, outputHref, onOpenWorkspace, workspaceHref, onNew, onExplore, onOpenSettings }: LibraryPaneProps) => {

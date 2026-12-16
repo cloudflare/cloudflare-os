@@ -331,7 +331,8 @@ export const LibraryView = ({
 
   const note = 'flex flex-wrap items-center justify-center gap-x-3 px-4 text-center text-base text-kumo-subtle'
   const shownAutomations = automations ? automations.groups.reduce((sum, { rows }) => sum + rows.length, 0) : 0
-  const showDesktopSearchRow = !narrow && !allLibraryEmpty
+  const hideControlsForEmpty = allLibraryEmpty && !searching
+  const showDesktopSearchRow = !narrow && !hideControlsForEmpty
   const showDesktopToolbar = !narrow && !activeTabEmpty
 
   const renderCard = (value: OutputSummary, time: string, variant: 'tile' | 'card') => (
@@ -350,7 +351,6 @@ export const LibraryView = ({
     renderKey: string,
     cardStyle: 'tiles' | 'cards' | 'by-kind',
   ) => {
-    const showListHeadings = outputGroups.some((group) => !group.labelHidden)
     const toGridGroups = (subset: typeof outputGroups, variant: 'tile' | 'card') =>
       subset.map(({ key, label, labelHidden, entries }) => ({
         key,
@@ -361,30 +361,16 @@ export const LibraryView = ({
     return (
       <div key={renderKey}>
         {list.mode === 'list'
-          ? showListHeadings
-            ? (
-                <div className="flex flex-col gap-6">
-                  {outputGroups.map(({ key, label, labelHidden, entries }) => (
-                    <section key={key} className="flex flex-col gap-2">
-                      {!labelHidden && <h2 className="px-4 text-sm font-normal text-kumo-subtle">{label}</h2>}
-                      <ListGroup label={label}>
-                        {entries.map(({ value, time }) => (
-                          <LibraryRow key={outputKey(value)} {...propsOf(value)} detail={outputDetail(value)} time={time} />
-                        ))}
-                      </ListGroup>
-                    </section>
-                  ))}
-                </div>
-              )
-            : (
-                <GroupedList
-                  groups={outputGroups.map(({ key, label, entries }) => ({
-                    key,
-                    label,
-                    rows: entries.map(({ value, time }) => ({ key: outputKey(value), content: <LibraryRow {...propsOf(value)} detail={outputDetail(value)} time={time} /> })),
-                  }))}
-                />
-              )
+          ? (
+              <GroupedList
+                groups={outputGroups.map(({ key, label, labelHidden, entries }) => ({
+                  key,
+                  label,
+                  labelHidden: labelHidden ?? false,
+                  rows: entries.map(({ value, time }) => ({ key: outputKey(value), content: <LibraryRow {...propsOf(value)} detail={outputDetail(value)} time={time} /> })),
+                }))}
+              />
+            )
           : cardStyle === 'by-kind'
             ? (
                 <div className="flex flex-col gap-5">
@@ -406,7 +392,7 @@ export const LibraryView = ({
   return (
     <PageLayout
       fill={activeTabEmpty && !searching}
-      footer={narrow && !allLibraryEmpty ? toolbar : undefined}
+      footer={narrow && !hideControlsForEmpty ? toolbar : undefined}
       header={(
         <>
           <HeaderBubble>
@@ -420,7 +406,7 @@ export const LibraryView = ({
             <HeaderBubble origin="end">
               <Button variant="ghost" icon={DiscoverCircleIcon} onClick={onExplore} className="prism-button">Explore</Button>
             </HeaderBubble>
-            {(narrow || allLibraryEmpty) && <HeaderBubble origin="end">{startNew}</HeaderBubble>}
+            {(narrow || hideControlsForEmpty) && <HeaderBubble origin="end">{startNew}</HeaderBubble>}
           </div>
         </>
       )}

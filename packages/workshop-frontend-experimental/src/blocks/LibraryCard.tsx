@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
-import { Avatar, EditableTitle, LinkButton, Tooltip } from '@gadgets/ui'
+import { EditableTitle, LinkButton, Tooltip } from '@gadgets/ui'
 import { ContextMenu } from '@/components/ContextMenu'
-import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
+import type { FormatIconName } from '@/components/FormatIcon'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import type { WorkspaceLook } from '@/prefs/preferenceFields'
 import { AppPinIcon } from './AppPinIcon'
@@ -14,13 +14,13 @@ import { WaitingBadge } from './WaitingBadge'
 
 export type LibraryCardProps = {
   title: string
-  /** What it is, in a word, for a reader: "Document". Its icon says it to the eye. */
+  /** What it is, in a word: "Document". Shown under the title on preview cards. */
   kind: string
   /** What it is drawn as, when its blueprint says; otherwise an app. */
   icon?: FormatIconName
   /**
    * How the item is drawn in a grid: a compact app tile (`AppPinIcon` over title, for Apps), or a
-   * larger preview card (`TemplatePreview` with workspace, type, owner, and activity, for Outputs).
+   * larger preview card (`TemplatePreview` with workspace badge, title, and type, for Outputs).
    */
   variant?: 'tile' | 'card'
   /**
@@ -55,10 +55,10 @@ const TOOLTIP_DELAY = 150
 /**
  * One item on the Library page in grid view: either a compact icon tile (`variant="tile"`, for
  * Apps, matching the sidebar's pinned apps) or a larger preview card (`variant="card"`, for
- * formatted Outputs, opening with `TemplatePreview`, workspace and type badges, owner, and
- * activity). Right-clicked, or pressed and held on a touch screen, both open `LibraryMoreItems`.
+ * formatted Outputs, opening with `TemplatePreview` and workspace badge over the title and type).
+ * Right-clicked, or pressed and held on a touch screen, both open `LibraryMoreItems`.
  */
-export const LibraryCard = ({ title, kind, icon, variant = 'tile', workspace, owner, time, starred, onStarredChange, href, onSelect, more, waiting = 0, sidebar, pin }: LibraryCardProps) => {
+export const LibraryCard = ({ title, kind, icon, variant = 'tile', workspace, starred, onStarredChange, href, onSelect, more, waiting = 0, sidebar, pin }: LibraryCardProps) => {
   const [renaming, setRenaming] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const { onRename } = more ?? {}
@@ -66,32 +66,17 @@ export const LibraryCard = ({ title, kind, icon, variant = 'tile', workspace, ow
   const menuItems = { href, ...more, onRename: onRename && (() => setRenaming(true)), sidebar, star: { starred, onStarredChange } }
 
   if (variant === 'card') {
-    const whose = owner && (owner.you ? 'Yours' : `Shared by ${owner.name}`)
     const content = (name: ReactNode) => (
       <>
-        <span className="relative block">
+        <span data-pin-icon className="relative block">
           {/* As round as the card is, less the room around it. */}
           <TemplatePreview icon={icon} className="rounded-[1.125rem]" />
-          {/* After the workspace's, which is over it, outside the link. */}
-          <Tooltip delay={TOOLTIP_DELAY} content={kind}>
-            <span role="img" aria-label={kind} data-pin-icon className="absolute bottom-2 left-[2.625rem] grid size-7 place-items-center rounded-lg bg-kumo-base text-kumo-subtle ring-1 ring-kumo-line">
-              <FormatIcon name={icon} className="size-4" />
-            </span>
-          </Tooltip>
         </span>
-        <span className="flex min-w-0 flex-1 flex-col gap-1 px-2.5 pt-3 pb-2.5 leading-snug">
+        <span className="flex min-w-0 flex-col gap-0.5 px-2.5 pt-2.5 pb-2 leading-snug">
           {name}
-          {/* At the card's end, so that they line up along a line of cards that say more or less. */}
-          <span className="mt-auto flex min-h-6 min-w-0 items-center gap-2 pt-2 text-sm text-kumo-subtle">
-            {owner && (
-              <Tooltip delay={TOOLTIP_DELAY} content={whose}>
-                <span role="img" aria-label={whose} className="flex shrink-0 rounded-full">
-                  <Avatar name={owner.name} src={owner.avatarUrl} className="size-6 bg-kumo-base text-[0.625rem]" />
-                </span>
-              </Tooltip>
-            )}
-            {time && <span className="truncate">{time}</span>}
-            {waiting > 0 && <WaitingBadge count={waiting} className="ms-auto" />}
+          <span className="flex min-w-0 items-center gap-2 text-sm text-kumo-subtle">
+            <span className="truncate">{kind}</span>
+            {waiting > 0 && <WaitingBadge count={waiting} className="ms-auto shrink-0" />}
           </span>
         </span>
       </>
@@ -110,10 +95,11 @@ export const LibraryCard = ({ title, kind, icon, variant = 'tile', workspace, ow
             <LinkButton
               href={href}
               onClick={onSelect}
+              title={title}
               data-result
               className={cn(CARD, 'cursor-pointer outline-none')}
             >
-              {content(<span className="line-clamp-2 font-medium wrap-anywhere text-kumo-default">{title}</span>)}
+              {content(<span className="truncate font-medium text-kumo-default">{title}</span>)}
             </LinkButton>
           </PinTrigger>
         )}

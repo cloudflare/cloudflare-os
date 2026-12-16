@@ -66,12 +66,14 @@ type HarnessProps = {
   id: number
   initialTab?: string
   initialSearch?: string
+  outputsOverride?: OutputSummary[]
   emptyAutomations?: boolean
   loadingFeeds?: boolean
   catchingUp?: boolean
   libraryError?: { message: string; retry: () => void }
   automationsError?: { message: string; retry: () => void }
   waitingByWorkpiece?: Record<number, number>
+  onRename?: (output: OutputSummary, title: string) => void
   noOutputsOrFormats?: boolean
   onTryAutomation?: (prompt: string) => void
   onAddAutomation?: () => void
@@ -81,19 +83,21 @@ const Harness = ({
   id,
   initialTab = APPS_TAB,
   initialSearch = '',
+  outputsOverride,
   emptyAutomations = false,
   loadingFeeds = false,
   catchingUp = false,
   libraryError,
   automationsError,
   waitingByWorkpiece,
+  onRename,
   noOutputsOrFormats = false,
   onTryAutomation = () => {},
   onAddAutomation = () => {},
 }: HarnessProps) => {
   const [tab, setTab] = useState(initialTab)
   const [searchValue, setSearchValue] = useState(initialSearch)
-  const outputs = noOutputsOrFormats ? OUTPUTS.filter((o) => !o.output) : OUTPUTS
+  const outputs = outputsOverride ?? (noOutputsOrFormats ? OUTPUTS.filter((o) => !o.output) : OUTPUTS)
   const formats = noOutputsOrFormats ? [] : FORMATS
   const automations = emptyAutomations ? [] : AUTOMATIONS
   const list = useListView(`test-library-${id}`, libraryList(outputs, formats))
@@ -125,6 +129,7 @@ const Harness = ({
       stars={[]}
       onStarredChange={() => {}}
       waitingOf={waitingByWorkpiece ? (output) => waitingByWorkpiece[output.workpieceId] ?? 0 : undefined}
+      actionsOf={onRename ? (output) => ({ onRename: (next) => onRename(output, next) }) : undefined}
       onOpenOutput={() => {}}
       onOpenWorkspace={() => {}}
       onNew={() => {}}
@@ -275,7 +280,7 @@ describe('LibraryView', () => {
     expect(docsHeading.className).not.toContain('sr-only')
   })
 
-  it('renders Outputs as larger preview cards with workspace badges while Apps stay compact icon tiles', async () => {
+  it('renders Outputs as larger preview cards with workspace badge and type subtitle while Apps stay compact icon tiles', async () => {
     const container = await mount({ initialTab: APPS_TAB })
     // Apps tab uses compact icon tiles (no separate "Open <workspace>" badge link).
     expect(container.querySelector('[aria-label="Open Finance"]')).toBeNull()
@@ -283,8 +288,89 @@ describe('LibraryView', () => {
     const outputsTab = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((el) => el.textContent?.includes('Outputs'))!
     await userEvent.click(outputsTab)
     await vi.waitFor(() => expect(container.textContent).toContain('Morning Notes'))
-    // Outputs tab uses the larger preview cards with workspace badge + format icon badge.
+    // Outputs tab uses the larger preview cards with workspace badge and plain type subtitle (no floating type icon or date).
     expect(container.querySelector('[aria-label="Open Finance"]')).not.toBeNull()
-    expect(container.querySelector('[role="img"][aria-label="Document"]')).not.toBeNull()
+    expect(container.querySelector('[role="img"][aria-label="Document"]')).toBeNull()
+    expect(container.textContent).toContain('Document')
+    expect(container.textContent).not.toContain('hours ago')
+  })
+
+  it('keeps the search field visible when searching an empty library on desktop and narrow screens', async () => {
+    const container = await mount({
+      initialTab: AUTOMATIONS_TAB,
+      initialSearch: 'budget',
+      outputsOverride: [],
+      emptyAutomations: true,
+    })
+    const desktopSearch = container.querySelector<HTMLInputElement>('input[type="search"]')
+    expect(desktopSearch?.value).toBe('budget')
+
+    await page.viewport(390, 844)
+    await vi.waitFor(() => {
+      const mobileSearch = container.querySelector<HTMLInputElement>('input[type="search"]')
+      expect(mobileSearch?.value).toBe('budget')
+    })
+  })
+
+  it('keeps an in-progress row rename alive when an approval arrives in List view', async () => {
+    const twoApps: OutputSummary[] = [
+      OUTPUTS[0],
+      {
+        workspaceId: 'w1',
+        workpieceId: 3,
+        title: 'Invoice Hub',
+        workspaceTitle: 'Finance',
+        created: new Date('2026-12-15T09:00:00Z'),
+        lastActive: new Date('2026-12-16T08:00:00Z'),
+      },
+    ]
+    const renamed = vi.fn<(output: OutputSummary, title: string) => void>()
+    const id = ++mountId
+    await page.viewport(1280, 900)
+    localStorage.clear()
+    host = document.createElement('div')
+    host.style.cssText = 'height: 900px; display: flex; flex-direction: column;'
+    document.body.append(host)
+    root = createRoot(host)
+    root.render(<Harness id={id} initialTab={APPS_TAB} outputsOverride={twoApps} onRename={renamed} />)
+    await vi.waitFor(() => expect(host!.textContent).toContain('Expense Tracker'))
+
+    // Switch to List view.
+    const listRadio = host.querySelector<HTMLButtonElement>('[role="radio"][data-mode="list"]')!
+    await userEvent.click(listRadio)
+    await vi.waitFor(() => expect(listRadio.getAttribute('aria-checked')).toBe('true'))
+
+    // Start renaming Expense Tracker from its More menu (hovering the row reveals RowAction).
+    const rowBtn = [...host.querySelectorAll<HTMLButtonElement>('[data-result]')].find((el) => el.textContent?.includes('Expense Tracker'))!
+    await userEvent.hover(rowBtn)
+    const moreBtn = host.querySelector<HTMLButtonElement>('button[aria-label="More for Expense Tracker"]')!
+    await userEvent.click(moreBtn)
+    const renameItem = await vi.waitFor(() => {
+      const el = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent?.trim() === 'Rename')
+      expect(el).toBeDefined()
+      return el!
+    })
+    await userEvent.click(renameItem)
+    const titleInput = await vi.waitFor(() => {
+      const input = host!.querySelector<HTMLInputElement>('input[aria-label="Title"]')
+      expect(input).not.toBeNull()
+      return input!
+    })
+    await userEvent.fill(titleInput, 'Budget Tracker')
+
+    // Now an approval arrives on the other app (Invoice Hub), creating the visible Needs you group.
+    root.render(<Harness id={id} initialTab={APPS_TAB} outputsOverride={twoApps} waitingByWorkpiece={{ 3: 1 }} onRename={renamed} />)
+    await vi.waitFor(() => {
+      const needsYou = [...host!.querySelectorAll('h2')].find((el) => el.textContent?.trim() === 'Needs you')
+      expect(needsYou).toBeDefined()
+      expect(needsYou!.className).not.toContain('sr-only')
+    })
+
+    // The in-progress rename input stayed mounted with the typed text and commits on Enter.
+    const sameInput = host.querySelector<HTMLInputElement>('input[aria-label="Title"]')
+    expect(sameInput).toBe(titleInput)
+    expect(sameInput?.value).toBe('Budget Tracker')
+    await userEvent.keyboard('{Enter}')
+    await vi.waitFor(() => expect(renamed).toHaveBeenCalledWith(expect.objectContaining({ workpieceId: 1 }), 'Budget Tracker'))
   })
 })
