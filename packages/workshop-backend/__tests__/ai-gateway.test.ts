@@ -8,6 +8,7 @@ import { DEFAULT_ADMIN_CONFIG, type AdminConfig } from "../src/storage-schema/ad
 import {
   AiGatewayConfig,
   AiGatewayLogRetryableError,
+  FAST_QUALITY_MODEL,
   GatewayModels,
   gatewayModelConfig,
   gatewayRunConfig,
@@ -306,6 +307,26 @@ describe("GatewayModels", () => {
     expect(models.providerSettings.map(({ provider }) => provider)).toEqual(
         ["openai", "anthropic", "cloudflare-auto-router", "cloudflare", "google"]);
     expect(models.addableProviders).toEqual(["openai", "anthropic", "cloudflare"]);
+  });
+
+  it("resolves FAST_QUALITY_MODEL when its provider is on and the model is not disabled", () => {
+    const expected = {
+      provider: FAST_QUALITY_MODEL.provider,
+      model: FAST_QUALITY_MODEL.model,
+      apiToken: "",
+    };
+    expect(gatewayModels({}, "anthropic,cloudflare").getFastQualityModelConfig())
+        .toStrictEqual(expected);
+    // Admin-enabled provider and hidden mode still resolve.
+    expect(gatewayModels({
+      addedProviders: ["anthropic"],
+      modelModes: { [FAST_QUALITY_MODEL.model]: "hidden" },
+    }, "cloudflare").getFastQualityModelConfig()).toStrictEqual(expected);
+    // Off when the provider is unavailable or the admin explicitly disabled the model.
+    expect(gatewayModels({}, "cloudflare,openai").getFastQualityModelConfig()).toBeUndefined();
+    expect(gatewayModels({
+      modelModes: { [FAST_QUALITY_MODEL.model]: "disabled" },
+    }, "anthropic,cloudflare").getFastQualityModelConfig()).toBeUndefined();
   });
 
   it("resolves an added model with its limits in the config", () => {

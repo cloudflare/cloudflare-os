@@ -11093,16 +11093,18 @@ class OverseerImpl implements AgentHooks {
         // during this turn (never persisted).
         liveChat.iconTurn = {modelConfig: aiModel.config, initiator, userGateway: byokRouting};
 
-        // Draw the workspace's custom icon once, in the background, billed the way this turn just
-        // decided to bill. Checked after usage admission and cancellation so a blocked or stopped
-        // turn never starts a background request.
+        // Draw the workspace's custom icon once, in the background (platform-funded via
+        // FAST_QUALITY_MODEL when available, else using this turn's model and billing). Checked
+        // after usage admission and cancellation so a blocked or stopped turn never starts a
+        // background request.
         if (chatId === 0 && this.ownerId && !this.storage.deleting.get() &&
             this.storage.customIcon.get() === "pending") {
           let subject = this.#workspaceIconSubject();
           this.storage.customIcon.put("done");
           if (subject !== undefined) {
             this.ctx.waitUntil(
-                this.#drawWorkspaceIcon(subject, aiModel.config, initiator, byokRouting));
+                this.#drawWorkspaceIcon(
+                    subject, aiModel.config, initiator, byokRouting, controller.signal));
           }
         }
 
@@ -12742,6 +12744,9 @@ class OverseerImpl implements AgentHooks {
   }
 
   // Shared one-shot completion + accounting runner for background workspace and gadget icon draws.
+  // When AI Gateway mode has FAST_QUALITY_MODEL enabled, icons run on the platform gateway and are
+  // not billed to the user (matching title generation); otherwise they fall back to the turn's
+  // model and billing route.
   async #completeCustomIcon<T>(opts: {
     source: "workspace-icon" | "gadget-icon";
     eventPrefix: "workspace.icon" | "gadget.icon";
@@ -12757,10 +12762,21 @@ class OverseerImpl implements AgentHooks {
   }): Promise<T | null> {
     let model: ReturnType<typeof getModel> | undefined;
     let result: AssistantMessage | undefined;
+    let billUser = false;
+    let userGateway: UserGatewayRouting | undefined;
     const logCtx = opts.workpieceId !== undefined ? { workpieceId: opts.workpieceId } : {};
     try {
-      model = getModel(this.env, opts.modelConfig, opts.initiator, {
-        userGateway: opts.userGateway,
+      let gatewayModels = await getGatewayModels(this.env);
+      if (opts.signal?.aborted || !this.ownerId || this.storage.deleting.get() ||
+          !this.storage.chatMeta.get(opts.chatId)) {
+        return null;
+      }
+      let platformIconModel = gatewayModels?.getFastQualityModelConfig();
+      let modelConfig = platformIconModel ?? opts.modelConfig;
+      userGateway = platformIconModel ? undefined : opts.userGateway;
+      billUser = !platformIconModel;
+      model = getModel(this.env, modelConfig, opts.initiator, {
+        userGateway,
         metadata: { source: opts.source, gadgetId: this.ctx.id.toString(), chatId: opts.chatId },
       });
       let written = await completeText(model, {
@@ -12795,22 +12811,23 @@ class OverseerImpl implements AgentHooks {
       });
       return null;
     } finally {
-      if (model && this.ownerId && !this.storage.deleting.get()) {
+      if (billUser && model && this.ownerId && !this.storage.deleting.get()) {
         this.#addRequestCost(
             opts.chatId, result?.usage, model.lastResponse?.aiGatewayLogId,
             model.aiGatewayLogRoute, false);
       }
-      if (opts.userGateway && this.ownerId) {
+      if (billUser && userGateway && this.ownerId) {
         this.#scheduleBalanceRefresh();
       }
     }
   }
 
-  // Draws the workspace's custom icon once with chat 0's model from the opening prompt, then
-  // stores it in `storage.look` so the existing listing pipeline fans it out live.
+  // Draws the workspace's custom icon once from the opening prompt, then stores it in
+  // `storage.look` so the existing listing pipeline fans it out live.
   async #drawWorkspaceIcon(
     subject: string, modelConfig: AiModelConfig, initiator: AiChatAuthorInfo,
     userGateway: UserGatewayRouting | undefined,
+    signal: AbortSignal,
   ): Promise<void> {
     let custom = await this.#completeCustomIcon({
       source: "workspace-icon",
@@ -12822,6 +12839,7 @@ class OverseerImpl implements AgentHooks {
       modelConfig,
       initiator,
       userGateway,
+      signal,
     });
     if (!custom) return;
     let status = this.storage.customIcon.get();
@@ -12850,9 +12868,9 @@ class OverseerImpl implements AgentHooks {
     this.ctx.waitUntil(next);
   }
 
-  // Draws a scratch-built gadget's custom stroke icon once with the turn's model from the
-  // gadget's public title/preset hint, then stores it on `GadgetRecord.look` so live workpiece
-  // subscribers and the outputs listing fan it out.
+  // Draws a scratch-built gadget's custom stroke icon once from the gadget's public title/preset
+  // hint, then stores it on `GadgetRecord.look` so live workpiece subscribers and the outputs
+  // listing fan it out.
   async #drawGadgetIcon(
     gadgetId: WorkpieceId, subject: string, chatId: number,
     modelConfig: AiModelConfig, initiator: AiChatAuthorInfo,
