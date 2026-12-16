@@ -3,6 +3,7 @@ import type { ActionKind } from "@gadgets/workshop-shared/gatekeeper";
 import {
   assertPurePolicyData,
   compileWithForge,
+  deriveOpenApiClientOperations,
   hasAccountOrZoneScope,
   isOperationAllowedForGatekeeperAudience,
   prepareOpenApiForForge,
@@ -10,7 +11,7 @@ import {
   resolvePolicySlices,
   scaffoldPolicyBlanks,
   type RawOpenApiDocument,
-} from "../scripts/forge-compiler.js";
+} from "../scripts/forge-compiler.ts";
 import {
   PINNED_OPENAPI_SHA256,
   PINNED_OPENAPI_URL,
@@ -21,6 +22,10 @@ import {
   parseOpenApiDocument,
   resolveProvenanceOpenApiUrl,
 } from "../scripts/compile-cf-metadata.js";
+import {
+  OPENAPI_SCHEMA_BIN,
+  runOpenApiGeneration,
+} from "../scripts/generate-openapi.ts";
 import {
   CF_ACTIONS,
   CF_OPERATIONS,
@@ -1457,6 +1462,235 @@ describe("forge metadata compiler & runtime safety policy", () => {
       expect(() =>
         scaffoldPolicyBlanks(doc, ["GET /accounts/{account_id}/terraform-only"]),
       ).toThrow(/non-SDK x-fern-audiences/);
+      expect(() =>
+        deriveOpenApiClientOperations(doc, {
+          overlay: "1.0.0",
+          platformClientOperations: ["GET /accounts/{account_id}/terraform-only"],
+          slices: { items: makeTestSlice("items") },
+          operations: {},
+        }),
+      ).toThrow(/non-SDK x-fern-audiences/);
+    });
+
+    it("derives OpenAPI client allowlist directly from policy.config.ts and validates platformClientOperations", () => {
+      const accountParam = [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }];
+      const doc: RawOpenApiDocument = {
+        openapi: "3.0.3",
+        info: { title: "Allowlist Test", version: "1.0.0" },
+        paths: {
+          "/accounts": {
+            get: { operationId: "accounts-list", responses: { "200": { description: "ok" } } },
+          },
+          "/accounts/{account_id}/items": {
+            get: { operationId: "items-list", parameters: accountParam, responses: { "200": { description: "ok" } } },
+            post: { operationId: "items-create", parameters: accountParam, responses: { "200": { description: "ok" } } },
+          },
+          "/accounts/{account_id}/hidden-op": {
+            get: {
+              operationId: "items-hidden",
+              "x-forge-hidden": true,
+              parameters: accountParam,
+              responses: { "200": { description: "ok" } },
+            },
+          },
+        },
+      };
+
+      const overlay: GatekeeperOverlayDocument = {
+        overlay: "1.0.0",
+        platformClientOperations: ["GET /accounts"],
+        slices: { items: makeTestSlice("items") },
+        operations: {
+          "GET /accounts/{account_id}/items": makeTestReadOp({ slice: "items", methodName: "listItems" }),
+          "POST /accounts/{account_id}/items": makeTestWriteOp({
+            slice: "items",
+            methodName: "createItem",
+            openapiClient: false,
+            actionKind: { tag: "items.create", label: "Create item" },
+          }),
+          "GET /accounts/{account_id}/hidden-op": makeTestReadOp({
+            slice: "items",
+            methodName: "getHidden",
+            quirks: { allowHidden: true },
+          }),
+        },
+      };
+
+      const derived = deriveOpenApiClientOperations(doc, overlay);
+      expect(derived).toEqual([
+        { operationId: "accounts-list", method: "GET", path: "/accounts" },
+        { operationId: "items-hidden", method: "GET", path: "/accounts/{account_id}/hidden-op", hidden: true },
+        { operationId: "items-list", method: "GET", path: "/accounts/{account_id}/items" },
+      ]);
+
+      // Rejects non-GET entries in platformClientOperations (POST, HEAD, OPTIONS)
+      for (const op of ["POST /accounts/{account_id}/items", "HEAD /accounts/{account_id}/items"]) {
+        expect(() => deriveOpenApiClientOperations(doc, { ...overlay, platformClientOperations: [op] })).toThrow(
+          /must be a read-only HTTP method/,
+        );
+      }
+
+      // Rejects overlap between platformClientOperations and operations
+      expect(() =>
+        deriveOpenApiClientOperations(doc, {
+          ...overlay,
+          platformClientOperations: ["GET /accounts/{account_id}/items"],
+        }),
+      ).toThrow(/already declared in operations/);
+
+      // Rejects missing OpenAPI paths in platformClientOperations
+      expect(() =>
+        deriveOpenApiClientOperations(doc, {
+          ...overlay,
+          platformClientOperations: ["GET /accounts/{account_id}/missing"],
+        }),
+      ).toThrow(/was not found in the OpenAPI document/);
+
+      // Rejects x-forge-hidden entries in platformClientOperations
+      const { "GET /accounts/{account_id}/hidden-op": _hiddenOp, ...opsWithoutHidden } = overlay.operations;
+      expect(() =>
+        deriveOpenApiClientOperations(doc, {
+          ...overlay,
+          platformClientOperations: ["GET /accounts/{account_id}/hidden-op"],
+          operations: opsWithoutHidden,
+        }),
+      ).toThrow(/x-forge-hidden/);
+
+      // Parent x-forge-hidden: true cannot be bypassed by a non-hidden alias in x-forge-aliases
+      const docWithHiddenAliasedOp: RawOpenApiDocument = {
+        ...doc,
+        paths: {
+          ...doc.paths,
+          "/accounts/{account_id}/hidden-aliased-op": {
+            get: {
+              operationId: "hiddenAliasedOp",
+              "x-forge-hidden": true,
+              "x-forge-aliases": [{ operationId: "visibleAlias" }],
+              "x-forge-oauth-scopes": ["account:read"],
+              responses: { "200": { description: "ok" } },
+            },
+          },
+        },
+      };
+      expect(() =>
+        deriveOpenApiClientOperations(docWithHiddenAliasedOp, {
+          ...overlay,
+          platformClientOperations: ["GET /accounts/{account_id}/hidden-aliased-op"],
+          operations: opsWithoutHidden,
+        }),
+      ).toThrow(/x-forge-hidden/);
+    });
+
+    it("runs generate-openapi via Node and redacts remote diagnostics while keeping local diagnostics", () => {
+      const overlay: GatekeeperOverlayDocument = {
+        overlay: "1.0.0",
+        slices: { test: makeTestSlice("test") },
+        operations: {
+          "GET /accounts/{account_id}/a": makeTestReadOp({ slice: "test", methodName: "getA" }),
+          "GET /accounts/{account_id}/b": makeTestReadOp({ slice: "test", methodName: "getB" }),
+        },
+      };
+
+      // Duplicate operationId in a remote spec must be redacted, while local spec keeps full detail
+      const dupOpId = "UNTRUSTED_DUP_OP_ID_CANARY";
+      const dupRaw = Buffer.from(
+        JSON.stringify({
+          openapi: "3.0.3",
+          info: { title: "Dup", version: "1.0.0" },
+          paths: {
+            "/accounts/{account_id}/a": {
+              get: { operationId: dupOpId, responses: { "200": { description: "ok" } } },
+            },
+            "/accounts/{account_id}/b": {
+              get: { operationId: dupOpId, responses: { "200": { description: "ok" } } },
+            },
+          },
+        }),
+        "utf8",
+      );
+      let remoteDeriveErr = "";
+      try {
+        runOpenApiGeneration({
+          openApiSource: "https://internal.example.com/openapi.json?token=secret-tok",
+          raw: dupRaw,
+          actualSha: "a".repeat(64),
+          overlayDoc: overlay,
+        });
+      } catch (err) {
+        remoteDeriveErr = err instanceof Error ? err.message : String(err);
+      }
+      expect(remoteDeriveErr).toContain("configured OpenAPI URL");
+      expect(remoteDeriveErr).not.toContain(dupOpId);
+      expect(remoteDeriveErr).not.toContain("secret-tok");
+
+      let localDeriveErr = "";
+      try {
+        runOpenApiGeneration({
+          openApiSource: "/tmp/local-openapi.json",
+          raw: dupRaw,
+          actualSha: "a".repeat(64),
+          overlayDoc: overlay,
+        });
+      } catch (err) {
+        localDeriveErr = err instanceof Error ? err.message : String(err);
+      }
+      expect(localDeriveErr).toContain(dupOpId);
+
+      // Valid spec invokes process.execPath with OPENAPI_SCHEMA_BIN, pipes stdio for remote, and redacts child failures
+      const validRaw = Buffer.from(
+        JSON.stringify({
+          openapi: "3.0.3",
+          info: { title: "Ok", version: "1.0.0" },
+          paths: {
+            "/accounts/{account_id}/a": {
+              get: { operationId: "opA", responses: { "200": { description: "ok" } } },
+            },
+            "/accounts/{account_id}/b": {
+              get: { operationId: "opB", responses: { "200": { description: "ok" } } },
+            },
+          },
+        }),
+        "utf8",
+      );
+      const calls: Array<{ file: string; args: readonly string[]; stdio: unknown }> = [];
+      const fakeExec = ((file: string, args: readonly string[], opts?: { stdio?: unknown }) => {
+        calls.push({ file, args, stdio: opts?.stdio });
+        return Buffer.alloc(0);
+      }) as unknown as typeof import("node:child_process").execFileSync;
+
+      runOpenApiGeneration({
+        openApiSource: "/tmp/local-openapi.json",
+        raw: validRaw,
+        actualSha: "b".repeat(64),
+        overlayDoc: overlay,
+        execFile: fakeExec,
+      });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.file).toBe(process.execPath);
+      expect(calls[0]!.args[0]).toBe(OPENAPI_SCHEMA_BIN);
+      expect(calls[0]!.stdio).toBe("inherit");
+
+      const failingRemoteExec = ((file: string, args: readonly string[], opts?: { stdio?: unknown }) => {
+        calls.push({ file, args, stdio: opts?.stdio });
+        throw new Error("CHILD_STDERR_UNTRUSTED_CANARY");
+      }) as unknown as typeof import("node:child_process").execFileSync;
+      let remoteChildErr = "";
+      try {
+        runOpenApiGeneration({
+          openApiSource: "https://internal.example.com/openapi.json?token=secret-tok",
+          raw: validRaw,
+          actualSha: "b".repeat(64),
+          overlayDoc: overlay,
+          execFile: failingRemoteExec,
+        });
+      } catch (err) {
+        remoteChildErr = err instanceof Error ? err.message : String(err);
+      }
+      expect(calls).toHaveLength(2);
+      expect(calls[1]!.stdio).toBe("pipe");
+      expect(remoteChildErr).toContain("configured OpenAPI URL");
+      expect(remoteChildErr).not.toContain("CHILD_STDERR_UNTRUSTED_CANARY");
+      expect(remoteChildErr).not.toContain("secret-tok");
     });
 
     it("parses X-RateLimit-Reset fallback when Retry-After is absent or unparseable", () => {

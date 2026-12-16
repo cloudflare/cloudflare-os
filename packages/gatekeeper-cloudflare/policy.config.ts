@@ -44,6 +44,16 @@ const WORKER_ADMIN_SCOPES = ["workers-scripts.admin"] as const;
 
 export default defineGatekeeperPolicy({
   overlay: "1.0.0",
+
+  // Internal read-only identity/account/picker endpoints needed by the typed
+  // OpenAPI client (never exposed as agent-callable Gatekeeper actions).
+  platformClientOperations: [
+    "GET /accounts",
+    "GET /accounts/{account_id}",
+    "GET /user",
+    "GET /accounts/{account_id}/workers/scripts",
+  ],
+
   slices: {
     "account-observability": {
       title: "Cloudflare Account Observability",
@@ -160,6 +170,7 @@ export default defineGatekeeperPolicy({
       family: "Workers Observability",
       slice: "account-observability",
       methodName: "queryTelemetry",
+      openapiClient: false,
       // Dynamic: read-only when dry-run, mutating when saving a query.
       semantics: { access: "dynamic", dataExposure: "content" },
       actionKind: {
@@ -182,6 +193,7 @@ export default defineGatekeeperPolicy({
       family: "Workers Observability",
       slice: "account-observability",
       methodName: "listTelemetryKeys",
+      openapiClient: false,
       semantics: { access: "read", dataExposure: "metadata" },
     },
 
@@ -189,6 +201,7 @@ export default defineGatekeeperPolicy({
       family: "Workers Observability",
       slice: "account-observability",
       methodName: "listTelemetryValues",
+      openapiClient: false,
       semantics: { access: "read", dataExposure: "content" },
     },
 
@@ -199,6 +212,7 @@ export default defineGatekeeperPolicy({
       family: "Workers Deploy",
       slice: "worker-script",
       methodName: "getScriptContent",
+      openapiClient: false,
       semantics: { access: "read", dataExposure: "content", responseCodec: "multipart" },
     },
 
@@ -253,6 +267,7 @@ export default defineGatekeeperPolicy({
       family: "Workers Deploy",
       slice: "worker-script",
       methodName: "uploadVersion",
+      openapiClient: false,
       semantics: { access: "write", dataExposure: "content", requestCodec: "multipart" },
       actionKind: { tag: "worker.version.upload", label: "Upload Worker version" },
       delivery: "continue-with-simulation",

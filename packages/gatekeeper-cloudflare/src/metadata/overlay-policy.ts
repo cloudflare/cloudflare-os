@@ -302,11 +302,22 @@ export interface GatekeeperOperationExtension {
   readonly quirks?: GatekeeperOperationQuirks;
   /** Additional OAuth scopes required for this operation beyond the slice baseline. */
   readonly requiredOAuthScopes?: readonly string[];
+  /**
+   * Whether `generate:openapi` includes this operation in the generated
+   * `src/openapi/index.d.ts` REST client allowlist. Defaults to `true`.
+   */
+  readonly openapiClient?: boolean;
 }
 
 /** Root schema of a Gatekeeper policy config (`policy.config.ts`). */
 export interface GatekeeperOverlayDocument {
   readonly overlay: string;
+  /**
+   * Read-only internal Cloudflare REST endpoints (e.g. account/user identity
+   * and picker listing endpoints) included in the generated OpenAPI client
+   * (`src/openapi/index.d.ts`) without exposing them as Gatekeeper actions.
+   */
+  readonly platformClientOperations?: readonly string[];
   readonly slices: Readonly<Record<string, SliceMetadataInput>>;
   readonly operations: Readonly<Record<string, GatekeeperOperationExtension>>;
 }

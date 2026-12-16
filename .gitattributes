@@ -9,6 +9,7 @@
 # Written by `pnpm types:generate` (`wrangler types`) and checked by `types:generate --check`.
 **/worker-configuration.d.ts linguist-generated
 
-# Written by `@gadgets/cloudflare-gatekeeper` (`compile:metadata`).
+# Written by `@gadgets/cloudflare-gatekeeper` (`generate:openapi` / `compile:metadata`).
+packages/gatekeeper-cloudflare/src/openapi/** linguist-generated
 packages/gatekeeper-cloudflare/src/metadata/generated/** linguist-generated
 packages/gatekeeper-cloudflare/src/configurator/*-configurator-ui.tsx linguist-generated

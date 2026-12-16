@@ -9,6 +9,7 @@
     "compile:metadata": "node scripts/compile-cf-metadata.ts",
     "compile:metadata:check": "node scripts/compile-cf-metadata.ts --check",
     "scaffold:policy": "node scripts/compile-cf-metadata.ts --scaffold",
+    "generate:openapi": "node scripts/generate-openapi.ts",
     "test:run": "vitest run && vitest run -c vitest.worker.config.ts",
     "clean": "rm -rf dist src/generated"
   },
