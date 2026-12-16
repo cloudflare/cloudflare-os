@@ -4001,13 +4001,18 @@ export interface AdminApi {
    * whoever the new owner is: a super admin transfers a workspace alone, to themself included.
    * Anyone else's stays pending for ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS.
    *
+   * `expectedOwner`, when given, is the owner the caller means to take the workspace from, by
+   * canonical user id: the request is refused `workspaceChanged` unless the directory lists them
+   * as its owner, so that a workspace which changed hands since the caller looked is not taken
+   * from someone they never saw.
+   *
    * Refused `writesOff`, `workspaceNotFound` for a malformed id, and (ADMIN_GRANT_ERROR_CODES)
    * `newOwnerNotFound` for an id no user has, `alreadyOwner` for the user the directory lists as
    * its owner, and `workspaceUnlisted`, `requestPending` and `tooManyRequests` as
    * requestContentAccess() refuses them.
    */
   requestOwnershipTransfer(workspaceId: string, newOwner: string, keepPreviousOwner: boolean,
-                           reason: string): Promise<AdminContentRequest>;
+                           reason: string, expectedOwner?: string): Promise<AdminContentRequest>;
 
   /**
    * Approve a pending transfer, the caller's own included, as a super admin. The workspace checks
