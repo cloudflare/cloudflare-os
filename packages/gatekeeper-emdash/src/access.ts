@@ -273,13 +273,13 @@ async function probe(
     case "folders":
       return read("media/folders", { limit: 1 });
     case "folder":
-      return obj((await api.get("media/folders/" + seg(a))).item).id === a;
+      // Both routes require media:read. Historical IDs survive deletion,
+      // while new reads still check the live folder and asset membership.
+      return !!a && read("media/folders", { limit: 1 });
     case "asset":
     case "file": {
       const data = obj((await api.get("media/" + seg(a))).item);
-      // The binding checks membership on every new read. Past disclosures
-      // require access to the original folder (recorded separately) and the
-      // stable asset, even when the asset has since moved.
+      // Folder access never substitutes for the asset or its bytes.
       if (data.id !== a) return false;
       if (kind === "file") {
         const response = await api.binary(deliveryUrl(api, data));

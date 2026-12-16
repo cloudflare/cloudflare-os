@@ -2638,15 +2638,44 @@ describe("MCP and REST adapters", () => {
     );
     expect(send).not.toHaveBeenCalled();
   });
+  it.each(["MediaLibrary", "MediaFolder"] as const)(
+    "sends a large %s upload to its folder in one multipart write",
+    async (kind) => {
+      const { session, actions, api, queue, send } = setup();
+      const ref: Ref = kind === "MediaFolder" ? { kind, id: "f1" } : { kind };
+      const target = await session(ref);
+      const size = 1024 * 1024 + 1;
+      const file = {
+        filename: "photo.jpg",
+        contentType: "image/jpeg",
+        size,
+        bytes: new Uint8Array(size),
+      };
+      send.mockResolvedValueOnce({ item: { id: "a1", folderId: "f1", size } });
+      await target.write("upload", {
+        file,
+        options: { folderId: kind === "MediaFolder" ? "other" : "f1" },
+      });
+      expect(send).not.toHaveBeenCalled();
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith("POST", "media", expect.any(FormData));
+      const form = send.mock.calls[0][2] as FormData;
+      expect(form.get("folderId")).toBe("f1");
+      expect(form.get("deduplicate")).toBe("false");
+      expect(form.get("file")).toMatchObject({ name: file.filename, size });
+      expect(api.uploadTarget).not.toHaveBeenCalled();
+    },
+  );
   it("confirms a large staged upload only after approval and releases the file", async () => {
     const { api, session, actions, queue, send, store } = setup();
     const bytes = new Uint8Array(1024 * 1024 + 1);
     const target = { mediaId: "a1", uploadUrl: "https://storage.example.com/pending" };
     send
       .mockResolvedValueOnce(target)
-      .mockResolvedValueOnce({ item: { id: "a1", folderId: "f1", size: bytes.length } });
+      .mockResolvedValueOnce({ item: { id: "a1", size: bytes.length } });
     await (
-      await session({ kind: "MediaFolder", id: "f1" })
+      await session({ kind: "MediaLibrary" })
     ).write("upload", {
       file: { filename: "a.jpg", contentType: "image/jpeg", bytes, size: bytes.length },
     });
@@ -2656,7 +2685,7 @@ describe("MCP and REST adapters", () => {
       1,
       "POST",
       "media/upload-url",
-      expect.objectContaining({ folderId: "f1", deduplicate: false }),
+      expect.objectContaining({ size: bytes.length, deduplicate: false }),
     );
     expect(api.uploadTarget).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenLastCalledWith("POST", "media/a1/confirm", { size: bytes.length });
@@ -6006,6 +6035,33 @@ describe("domain behavior and observer coverage", () => {
       { id: asset.id },
     ]);
   });
+  it("checks historical folder permission independently of current membership and file access", async () => {
+    const { api, session, get, queue } = setup();
+    const folder = await session({ kind: "MediaFolder", id: "news" });
+    const asset = { id: "photo", folderId: "news", storageKey: "photo.png" };
+    let removed = false;
+    get.mockImplementation(async (path) => {
+      if (path === "media/folders") return { items: [] };
+      if (path === "media/folders/news" && !removed) return { item: { id: "news", name: "News" } };
+      if (path === "media/photo") return { item: { ...asset, folderId: removed ? null : "news" } };
+      throw new ProviderError(404, "NOT_FOUND");
+    });
+    await folder.read("read");
+    const history = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    expect(history).toEqual(requirements(origin, [["folder", "news"]]));
+    removed = true;
+    await expect(folder.read("read")).rejects.toThrow("NOT_FOUND");
+    await expect(folder.child("Asset", "photo").read("read")).rejects.toThrow("NOT_FOUND");
+    const file = requirements(origin, [
+      ["asset", "photo"],
+      ["file", "photo"],
+    ]);
+    vi.mocked(api.binary).mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, [...history, ...file])).toEqual([true, true, false]);
+    expect(get).toHaveBeenCalledWith("media/folders", { limit: 1 });
+    get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, history)).toEqual([false]);
+  });
   it("limits folder assets to reads and requires a direct or library binding for edits", async () => {
     const { get, session, api, queue, send } = setup();
     const asset = {
@@ -6017,6 +6073,7 @@ describe("domain behavior and observer coverage", () => {
     };
     get.mockImplementation(async (path) => {
       if (path === "media/folders/f1") return { item: { id: "f1" } };
+      if (path === "media/folders") return { items: [] };
       if (path === "media/photo") return { item: asset };
       if (path === "media") return { items: [asset] };
       throw new Error(path);

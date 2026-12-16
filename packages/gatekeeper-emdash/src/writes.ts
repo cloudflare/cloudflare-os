@@ -151,6 +151,15 @@ function requireWriteAccess(ref: Ref, method: string, args: Data) {
     if (method === "update" && (typeof locale !== "string" || !locale.trim()))
       throw new ActionApplyError("Pass the taxonomy locale returned by read().");
   }
+  if (method === "upload" && (ref.kind === "MediaFolder" || ref.kind === "MediaLibrary")) {
+    const folder = ref.kind === "MediaFolder" ? ref.id : obj(args.options ?? {}).folderId;
+    // Multipart reserves this value for uploads to the unfiled library.
+    if (
+      (ref.kind === "MediaFolder" || folder !== undefined) &&
+      (typeof folder !== "string" || !folder || folder === "unfiled")
+    )
+      throw new ActionApplyError("Choose a media folder or omit the library upload's folder ID.");
+  }
   // The media endpoints accept an asset ID but cannot enforce folder membership.
   if (ref.kind === "Asset" && ref.folder)
     throw new ActionApplyError("Open the asset directly or through the media library to edit it.");
@@ -328,9 +337,10 @@ async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
       raw += String.fromCharCode(...bytes.subarray(at, at + 8192));
     return api.tool("media_upload", { filename, contentType, base64: btoa(raw) }, true);
   }
-  // Confirmation does not accept alt text or captions. In that case use
-  // multipart to keep the metadata and file in the same atomic operation.
-  if (bytes.length > 1024 * 1024 && !withText) {
+  // Confirmation cannot check placement if a folder was deleted during
+  // upload, or set alt text and captions. Multipart inserts the ready row
+  // with its folder foreign key and metadata in one write.
+  if (bytes.length > 1024 * 1024 && !folderId && !withText) {
     const target = await api.send("POST", "media/upload-url", {
       filename,
       contentType,
@@ -342,11 +352,7 @@ async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
     await api.uploadTarget(target, bytes);
     const confirmed = await api.send("POST", "media/" + id + "/confirm", { size: bytes.length });
     const item = record(confirmed);
-    if (
-      item.id !== target.mediaId ||
-      item.size !== bytes.length ||
-      (folderId && item.folderId !== folderId)
-    )
+    if (item.id !== target.mediaId || item.size !== bytes.length)
       throw new Error("The confirmed file did not match this upload.");
     return confirmed;
   }
