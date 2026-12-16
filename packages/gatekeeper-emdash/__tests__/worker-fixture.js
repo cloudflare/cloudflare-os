@@ -436,6 +436,11 @@ export class Test extends DurableObject {
       )
         throw Error("could not select an author credit on the second page");
     }
+    const menuCard = await user.startResourceConfigurator("menu");
+    using menuPicker = menuCard.ui;
+    const menus = await menuPicker.browse(root);
+    if (menus.items.length !== 1 || !menus.items[0].id.endsWith("/menus/one/en"))
+      throw Error("unsupported menu name hid a valid menu");
     const widgetCard = await user.startResourceConfigurator("widget-area");
     using widgetPicker = widgetCard.ui;
     const overflow = await widgetPicker.browse(root);

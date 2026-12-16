@@ -6963,6 +6963,38 @@ describe("domain behavior and observer coverage", () => {
     await actions.apply(id);
     expect(tool).toHaveBeenCalledWith("byline_delete", { id: "person" }, true);
   });
+  it("keeps menus addressable by name and locale, including translations", async () => {
+    const { session, get, tool, queue } = setup();
+    const layout = await session({ kind: "Layout" });
+    const valid = { name: "main", locale: "en", label: "Main", id: "one" };
+    const invalid = [
+      { name: "footer/legal", locale: "en" },
+      { name: "main", locale: "en/us" },
+      { name: "main", locale: "en" + "-us".repeat(171) },
+    ];
+    for (const input of invalid)
+      await expect(
+        layout.write("createMenu", { input: { ...input, label: "Main" } }),
+      ).rejects.toThrow("Choose");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    get.mockResolvedValue({ items: [...invalid, valid] });
+    tool.mockResolvedValue({ translations: [...invalid, valid] });
+    expect(await layout.read("listMenus")).toEqual([valid]);
+    expect(await layout.read("menuTranslations", { id: valid.id })).toEqual([valid]);
+  });
+  it("keeps section slugs addressable across creation, rename and listing", async () => {
+    const { session, get, queue } = setup();
+    const layout = await session({ kind: "Layout" });
+    const slug = "a".repeat(513);
+    const input = { title: "Intro", content: [], slug };
+    await expect(layout.write("createSection", { input })).rejects.toThrow("section slug");
+    await expect(
+      layout.child("Section", "intro").write("update", { patch: { slug } }),
+    ).rejects.toThrow("section slug");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    get.mockResolvedValue({ items: [input, { ...input, slug: "intro" }] });
+    expect(await layout.read("listSections")).toMatchObject([{ slug: "intro" }]);
+  });
   it("only creates and lists widget areas that can be reopened by name", async () => {
     const { session, get, queue } = setup();
     const layout = await session({ kind: "Layout" });
@@ -8144,6 +8176,34 @@ describe("domain behavior and observer coverage", () => {
     expect(store.get("allocation:totalBytes")).toBe(0);
     expect(queue.submitAction).not.toHaveBeenCalled();
   });
+  it.each([
+    ["create", 400, "VALIDATION_ERROR", false],
+    ["update", 400, "VALIDATION_ERROR", false],
+    ["update", 500, "VALIDATION_ERROR", true],
+    ["create", 400, "OTHER", true],
+  ] as const)(
+    "classifies byline %s refusal %i %s without access to field definitions",
+    async (method, status, code, unknown) => {
+      const { session, get, queue, tool, actions } = setup();
+      const directory = await session({ kind: "Bylines" });
+      get.mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
+      const customFields = { position: "Editor" };
+      if (method === "create")
+        await directory.write("create", {
+          input: { displayName: "Alice", slug: "alice", customFields },
+        });
+      else await directory.child("Byline", "one").write("update", { patch: { customFields } });
+      tool.mockRejectedValueOnce(new ProviderError(status, code));
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+      expect(tool).toHaveBeenCalledWith(
+        "byline_" + method,
+        expect.objectContaining({ customFields }),
+        true,
+      );
+      expect(!!failed?.outcomeUnknown).toBe(unknown);
+      if (!unknown) expect(failed?.message).toContain("field definitions");
+    },
+  );
   it("checks an entire custom byline edit against the current field definitions", async () => {
     const { session, get, queue, tool, actions } = setup();
     const directory = await session({ kind: "Bylines" });

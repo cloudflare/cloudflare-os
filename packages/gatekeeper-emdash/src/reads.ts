@@ -2345,7 +2345,12 @@ export async function lookup(
           : await api.tool("menu_translations", { id: a.id });
       return result(
         rows(d.translations ?? d.items)
-          .filter((row) => !pending.some((x) => matchesLayoutDeletion(x, "Menu", row)))
+          .filter(
+            (row) =>
+              supportsSegment(row.name) &&
+              supportsSegment(row.locale) &&
+              !pending.some((x) => matchesLayoutDeletion(x, "Menu", row)),
+          )
           // The inventory exposes translation groups under content:read.
           // Only an actual menu read needs item and target permissions.
           .map((m) => pick(m, menuKeys)),
@@ -2403,7 +2408,7 @@ export async function lookup(
       const kind = sections ? "Section" : "WidgetArea";
       const visible = rows(data.items).filter(
         (row) =>
-          (sections || supportsSegment(row.name)) &&
+          supportsSegment(sections ? row.slug : row.name) &&
           !pending.some((x) => matchesLayoutDeletion(x, kind, row)),
       );
       return page(

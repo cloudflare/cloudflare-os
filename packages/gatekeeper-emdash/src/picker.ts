@@ -451,7 +451,7 @@ export class Picker extends RpcTarget implements PickerApi {
         : ["Taxonomy", "Menu", "WidgetArea"].includes(kind)
           ? x.name
           : x.id;
-      if (kind === "WidgetArea" && !supportsSegment(id)) continue;
+      if (!supportsSegment(id) || (kind === "Menu" && !supportsSegment(x.locale))) continue;
       add(id, x);
     }
     return options;

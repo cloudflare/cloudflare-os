@@ -156,12 +156,26 @@ function only(value: unknown, keys: string) {
 }
 
 function requireWriteAccess(ref: Ref, method: string, args: Data) {
+  if (ref.kind === "Layout" && (method === "createWidgetArea" || method === "createMenu")) {
+    const input = obj(args.input);
+    if (!supportsSegment(input.name))
+      throw new ActionApplyError("Choose a name that fits in one URL path segment.");
+    if (
+      method === "createMenu" &&
+      (!validTermLocale(input.locale) || !supportsSegment(input.locale))
+    )
+      throw new ActionApplyError("Choose a valid menu locale such as en or fr-CA.");
+  }
   if (
-    ref.kind === "Layout" &&
-    method === "createWidgetArea" &&
-    !supportsSegment(obj(args.input).name)
-  )
-    throw new ActionApplyError("Choose a widget area name that fits in one URL path segment.");
+    (ref.kind === "Layout" && method === "createSection") ||
+    (ref.kind === "Section" && method === "update" && obj(args.patch).slug !== undefined)
+  ) {
+    const slug = obj(method === "update" ? args.patch : args.input).slug;
+    if (typeof slug !== "string" || !/^[a-z0-9-]+$/.test(slug) || !supportsSegment(slug))
+      throw new ActionApplyError(
+        "Use at most 512 lowercase letters, numbers and hyphens for the section slug.",
+      );
+  }
   if (ref.kind === "Bylines") {
     const source = method === "create" ? obj(args.input).translationOf : undefined;
     if (method === "delete" || source !== undefined) {

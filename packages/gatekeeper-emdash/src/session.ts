@@ -1106,6 +1106,17 @@ export class Actions {
         );
       if (
         dispatched &&
+        ((x.ref.kind === "Bylines" && x.method === "create") ||
+          (x.ref.kind === "Byline" && x.method === "update")) &&
+        e instanceof ProviderError &&
+        e.status === 400 &&
+        e.code === "VALIDATION_ERROR"
+      )
+        throw new ActionApplyError(
+          "EmDash rejected the byline. Check the current field definitions and values before submitting again.",
+        );
+      if (
+        dispatched &&
         x.ref.kind === "Bylines" &&
         x.method === "create" &&
         e instanceof ProviderError &&

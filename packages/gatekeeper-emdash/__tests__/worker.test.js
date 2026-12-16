@@ -462,7 +462,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           collections: [],
         },
       },
-      menus: empty,
+      menus: { items: [{ ...resource, name: "footer/legal" }, resource] },
       "menus/one": { ...resource, items: [] },
       "sections/one": { ...resource, title: "Footer", content: [], source: "user" },
       "widget-areas/one": { ...resource, widgets: [] },
