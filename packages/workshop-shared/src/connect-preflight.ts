@@ -83,22 +83,24 @@ const formatNames = (names: readonly string[]) => {
   return `${names[0]}, ${names[1]} and ${rest} ${rest === 1 ? 'other' : 'others'}`
 }
 
-/** Warning shown before connecting a resource that would block existing collaborators. */
+/** Warning shown before connecting a resource that is private (`ownerOnly`) or would block existing collaborators. */
 export const connectNotice = (
   result: PreflightConnectResult,
   viewerId: string,
   gadget = false,
 ): ConnectNotice | undefined => {
-  if (result.blocked.length === 0) return undefined
+  if (!result.ownerOnly && result.blocked.length === 0) return undefined
   const names: string[] = []
   let viewerAffected = false
   for (const profile of result.blocked) {
     if (sameId(profile.id, viewerId)) viewerAffected = true
     else names.push(profile.name)
   }
-  const formatted = formatNames(viewerAffected ? ['You', ...names] : names)
+  const subject = result.blocked.length > 0
+    ? formatNames(viewerAffected ? ['You', ...names] : names)
+    : 'Others'
   return {
     title: gadget ? 'This locks down live use of this gadget' : 'This locks down the workspace',
-    description: `This resource is private to one account. ${formatted} won’t be able to ${gadget ? 'use this gadget live' : 'open this workspace'}.`,
+    description: `This resource is private to one account. ${subject} won’t be able to ${gadget ? 'use this gadget live' : 'open this workspace'}.`,
   }
 }

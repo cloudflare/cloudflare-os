@@ -17,8 +17,16 @@ const fakeOverseer = (collaborators: CollaboratorInfo[]) => () => ({
 const mailCandidate = { vendorId: 'google', resourceTypeId: 'gmail' }
 
 describe('connectAccessWarning', () => {
-  it('returns undefined when no collaborators are blocked', () => {
-    expect(connectNotice({ ownerOnly: true, blocked: [], unknown: [] }, 'ada')).toBeUndefined()
+  it('returns undefined for non-ownerOnly resources with no blocked collaborators, and warns for solo ownerOnly', () => {
+    expect(connectNotice({ ownerOnly: false, blocked: [], unknown: [] }, 'ada')).toBeUndefined()
+    expect(connectNotice({ ownerOnly: true, blocked: [], unknown: [] }, 'ada')).toEqual({
+      title: 'This locks down the workspace',
+      description: 'This resource is private to one account. Others won’t be able to open this workspace.',
+    })
+    expect(connectNotice({ ownerOnly: true, blocked: [], unknown: [] }, 'ada', true)).toEqual({
+      title: 'This locks down live use of this gadget',
+      description: 'This resource is private to one account. Others won’t be able to use this gadget live.',
+    })
   })
 
   it('formats 1, 2, 3+ blocked collaborators and labels an affected viewer as You', () => {
