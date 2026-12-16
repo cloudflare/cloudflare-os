@@ -592,9 +592,12 @@ function transformSegs(segs: Seg[], m: Mat, checkPrefit: boolean): Seg[] | null 
   return out;
 }
 
-// Computes signed polygon area for each flattened closed subpath (positive = clockwise in SVG y-down).
-function subpathSignedAreas(segs: Seg[]): number[] {
-  const areas: number[] = [];
+type FlattenedSubpath = { pts: [number, number][]; area: number };
+
+// Flattens each closed subpath into a polygon ring and computes its signed area
+// (positive = clockwise in SVG y-down).
+function flattenSubpaths(segs: Seg[]): FlattenedSubpath[] {
+  const out: FlattenedSubpath[] = [];
   let pts: [number, number][] = [];
   let cx = 0, cy = 0, sx = 0, sy = 0;
   const addPt = (x: number, y: number) => { pts.push([x, y]); };
@@ -605,9 +608,9 @@ function subpathSignedAreas(segs: Seg[]): number[] {
         const [x0, y0] = pts[i]!, [x1, y1] = pts[(i + 1) % pts.length]!;
         area += x0 * y1 - x1 * y0;
       }
-      areas.push(area * 0.5);
+      out.push({ pts, area: area * 0.5 });
     } else if (pts.length > 0) {
-      areas.push(0);
+      out.push({ pts, area: 0 });
     }
     pts = [];
   };
@@ -644,14 +647,58 @@ function subpathSignedAreas(segs: Seg[]): number[] {
     }
   }
   flush();
-  return areas;
+  return out;
+}
+
+// Nonzero winding number of point (px, py) with respect to a closed polygon ring.
+function ringWinding(ring: [number, number][], px: number, py: number): number {
+  let winding = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const [x0, y0] = ring[i]!;
+    const [x1, y1] = ring[(i + 1) % ring.length]!;
+    if (y0 <= py) {
+      if (y1 > py && (x1 - x0) * (py - y0) - (px - x0) * (y1 - y0) > 0) winding++;
+    } else if (y1 <= py && (x1 - x0) * (py - y0) - (px - x0) * (y1 - y0) < 0) {
+      winding--;
+    }
+  }
+  return winding;
+}
+
+// Rejects mixed-winding layers whose subpaths cancel out under SVG's nonzero fill rule (e.g.
+// coincident clockwise + counter-clockwise outlines), while keeping punched holes and disjoint
+// opposite-wound marks.
+function hasNonzeroFilledArea(subpaths: FlattenedSubpath[]): boolean {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const { pts } of subpaths) {
+    for (const [x, y] of pts) {
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+  }
+  const w = maxX - minX, h = maxY - minY;
+  if (!(w > 0 && h > 0)) return false;
+  const N = 16;
+  let filled = 0;
+  for (let iy = 0; iy < N; iy++) {
+    const py = minY + ((iy + 0.5) / N) * h;
+    for (let ix = 0; ix < N; ix++) {
+      const px = minX + ((ix + 0.5) / N) * w;
+      let winding = 0;
+      for (const { pts } of subpaths) winding += ringWinding(pts, px, py);
+      if (winding !== 0) filled++;
+    }
+  }
+  return filled > 0 && (filled / (N * N)) * (w * h) >= 0.25;
 }
 
 // Reverses a single closed subpath so independent primitives share clockwise nonzero winding
 // when concatenated into one layer `<path d>`. Multi-subpath `<path>`s keep authored hole winding.
 function ensureClockwiseSingleSubpath(segs: Seg[]): Seg[] {
   if (segs.filter((s) => s.t === "M").length !== 1) return segs;
-  const [area = 0] = subpathSignedAreas(segs);
+  const area = flattenSubpaths(segs)[0]?.area ?? 0;
   if (area >= 0) return segs;
   const first = segs[0];
   if (!first || first.t !== "M") return segs;
@@ -859,17 +906,21 @@ function emitSegs(segs: Seg[]): string | null {
       cx = qx; cy = qy;
     }
   }
-  // Check individual subpaths (not net signed sum) so disjoint opposite-wound marks are kept while
-  // collapsed or collinear subpaths are rejected.
-  const areas = subpathSignedAreas(quantized);
-  if (areas.length === 0) return null;
+  // Check individual subpaths and verify mixed-winding paths do not cancel out under SVG's
+  // default nonzero fill rule (keeping disjoint opposite-wound marks and punched holes).
+  const subpaths = flattenSubpaths(quantized);
+  if (subpaths.length === 0) return null;
   let maxArea = 0;
-  for (const a of areas) {
-    const abs = Math.abs(a);
+  let hasPos = false, hasNeg = false;
+  for (const { area } of subpaths) {
+    const abs = Math.abs(area);
     if (abs < 0.05) return null;
     if (abs > maxArea) maxArea = abs;
+    if (area > 0) hasPos = true;
+    else hasNeg = true;
   }
   if (maxArea < 0.25) return null;
+  if (hasPos && hasNeg && !hasNonzeroFilledArea(subpaths)) return null;
   return parts.join("");
 }
 

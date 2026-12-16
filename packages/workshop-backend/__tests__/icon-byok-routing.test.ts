@@ -227,10 +227,27 @@ async function runByokWorkspaceTurn(options: {
   const stub = env.TEST_OVERSEER.getByName(`icon-byok-${crypto.randomUUID()}`);
   let totalCost = 0;
   let look: WorkspaceLook | undefined;
+  let callsAfterStop = 0;
 
-  await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+  await runInDurableObject(stub, async (instance: OverseerDurableObject, state) => {
     const impl: OverseerImpl = instance["impl"];
+    const waitUntilTasks: Promise<unknown>[] = [];
+    const origWaitUntil = state.waitUntil.bind(state);
+    vi.spyOn(state, "waitUntil").mockImplementation((promise: Promise<unknown>) => {
+      waitUntilTasks.push(Promise.resolve(promise).catch(() => {}));
+      origWaitUntil(promise);
+    });
+    const drainWaitUntil = async () => {
+      let drained = 0;
+      while (drained < waitUntilTasks.length) {
+        const batch = waitUntilTasks.slice(drained);
+        drained = waitUntilTasks.length;
+        await Promise.all(batch);
+      }
+    };
+
     const serialized = serializeAdminConfig({ ...DEFAULT_ADMIN_CONFIG, ...options.adminConfig });
+    let holdConfigRead = Boolean(options.cancelDuringConfigRead);
     impl.env = {
       ...impl.env,
       ENABLE_CLOUDFLARE_LIMITS: "true",
@@ -241,7 +258,7 @@ async function runByokWorkspaceTurn(options: {
       CF_AI_GATEWAY_PROVIDERS: "anthropic,cloudflare",
       BLUEPRINTS: makeAdminConfigKv(async () => {
         adminConfigRead.resolve();
-        if (options.cancelDuringConfigRead) {
+        if (holdConfigRead) {
           await releaseAdminConfig.promise;
         }
         return serialized;
@@ -268,6 +285,17 @@ async function runByokWorkspaceTurn(options: {
       impl.cancelAgent(0);
       releaseAdminConfig.resolve();
       await impl.waitForAllAgentsToComplete();
+      await drainWaitUntil();
+      callsAfterStop = calls.filter(c => c.source === "workspace-icon").length;
+      expect(impl.storage.customIcon.get()).toBe("pending");
+      expect(impl.storage.look.get()).toBeUndefined();
+
+      // Retrying chat 0 with opt-in still draws the workspace icon exactly once.
+      holdConfigRead = false;
+      holdIcon.resolve();
+      impl.startAgent(0, { profile: CHAT_MODEL, config: CHAT_MODEL_CONFIG }, OWNER, OWNER_USER_ID, false, true);
+      await impl.waitForAllAgentsToComplete();
+      await drainWaitUntil();
     } else {
       await impl.waitForAllAgentsToComplete();
       // Wait for the chat turn's own BYOK balance refresh and cost fetch to finish before
@@ -291,7 +319,7 @@ async function runByokWorkspaceTurn(options: {
     look = impl.storage.look.get();
   });
 
-  return { calls, iconLogReads, getBalanceRefreshes: () => balanceRefreshes, totalCost, look };
+  return { calls, callsAfterStop, iconLogReads, getBalanceRefreshes: () => balanceRefreshes, totalCost, look };
 }
 
 describe("custom icon BYOK isolation and cancellation", () => {
@@ -332,11 +360,12 @@ describe("custom icon BYOK isolation and cancellation", () => {
     expect(result.getBalanceRefreshes()).toBe(2);
   });
 
-  it("does not dispatch a workspace icon request if Stop arrives while resolving gateway models", async () => {
+  it("does not dispatch a workspace icon request if Stop arrives while resolving gateway models, and still draws once on retry", async () => {
     const result = await runByokWorkspaceTurn({ cancelDuringConfigRead: true });
 
-    expect(result.calls.filter(c => c.source === "workspace-icon")).toHaveLength(0);
-    expect(result.look).toBeUndefined();
+    expect(result.callsAfterStop).toBe(0);
+    expect(result.calls.filter(c => c.source === "workspace-icon")).toHaveLength(1);
+    expect(result.look?.shape).toBe("custom");
   });
 
   it("does not dispatch a gadget icon request if the gadget is removed while resolving gateway models", async () => {
@@ -372,8 +401,14 @@ describe("custom icon BYOK isolation and cancellation", () => {
     });
 
     const stub = env.TEST_OVERSEER.getByName(`gadget-revert-${crypto.randomUUID()}`);
-    await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+    await runInDurableObject(stub, async (instance: OverseerDurableObject, state) => {
       const impl: OverseerImpl = instance["impl"];
+      const waitUntilTasks: Promise<unknown>[] = [];
+      const origWaitUntil = state.waitUntil.bind(state);
+      vi.spyOn(state, "waitUntil").mockImplementation((promise: Promise<unknown>) => {
+        waitUntilTasks.push(Promise.resolve(promise).catch(() => {}));
+        origWaitUntil(promise);
+      });
       const serialized = serializeAdminConfig(DEFAULT_ADMIN_CONFIG);
       impl.env = {
         ...impl.env,
@@ -413,6 +448,13 @@ describe("custom icon BYOK isolation and cancellation", () => {
       }
       releaseGadgetConfig.resolve();
       await impl.waitForAllAgentsToComplete();
+      // Drain every ctx.waitUntil task (including #gadgetIconQueue) before checking calls.
+      let drained = 0;
+      while (drained < waitUntilTasks.length) {
+        const batch = waitUntilTasks.slice(drained);
+        drained = waitUntilTasks.length;
+        await Promise.all(batch);
+      }
     });
 
     expect(calls.filter(c => c.source === "gadget-icon")).toHaveLength(0);

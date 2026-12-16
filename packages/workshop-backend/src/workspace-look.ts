@@ -39,3 +39,18 @@ export function parseTitleAndLook(answer: string): {title: string, look?: Worksp
   let shape = WORKSPACE_ICON_SHAPES.find(shape => words.includes(shape));
   return {title: title.trim(), ...(shape && {look: {shape}})};
 }
+
+/**
+ * Strips chat-derived custom artwork (and `"custom"` shape, which falls back to `"folder"` on the
+ * client) while keeping any preset shape and colour. Used for recipients who cannot read chat
+ * state (`use` role or unverified observers) and when chat 0 is deleted.
+ */
+export function stripCustomLook(look: WorkspaceLook): WorkspaceLook;
+export function stripCustomLook(look: WorkspaceLook | undefined): WorkspaceLook | undefined;
+export function stripCustomLook(look: WorkspaceLook | undefined): WorkspaceLook | undefined {
+  if (!look || (!look.custom && look.shape !== "custom")) return look;
+  let out: WorkspaceLook = {};
+  if (look.shape && look.shape !== "custom") out.shape = look.shape;
+  if (look.color) out.color = look.color;
+  return out;
+}

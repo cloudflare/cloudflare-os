@@ -317,15 +317,7 @@ export class GatewayModels {
    * undefined when the deployment does not enable its provider or an admin disabled the model.
    */
   getFastQualityModelConfig(): AiModelConfig | undefined {
-    let model = this.#byId.get(FAST_QUALITY_MODEL.model);
-    if (!model || model.provider !== FAST_QUALITY_MODEL.provider || model.mode === "disabled") {
-      return undefined;
-    }
-    return {
-      provider: FAST_QUALITY_MODEL.provider,
-      model: FAST_QUALITY_MODEL.model,
-      apiToken: "",
-    };
+    return this.resolve(FAST_QUALITY_MODEL.model)?.config;
   }
 
   /**

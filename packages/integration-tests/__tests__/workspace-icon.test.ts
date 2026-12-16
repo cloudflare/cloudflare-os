@@ -33,8 +33,8 @@ it("draws a custom workspace icon once on chat 0, preserves it across colour/pre
   const { id } = await ws.getMetadata();
 
   // Share the workspace with a collaborator before chat 0 finishes so live fanout is verified.
-  const { key } = await ws.createShareLink("workspace");
-  using collabWs = await collabApi.openWorkspace(id, key);
+  const wsShare = await ws.createShareLink("workspace");
+  using collabWs = await collabApi.openWorkspace(id, wsShare.key);
   await collabWs.getMetadata();
 
   const chatId = await ws.newChat("A tracker for my sourdough starter", SCRIPTED_MODEL_ID, "auto", {
@@ -83,6 +83,29 @@ it("draws a custom workspace icon once on chat 0, preserves it across colour/pre
   const iconRequests = model.auxiliaryRequests.filter(request => request.kind === "workspace-icon");
   expect(iconRequests).toHaveLength(1);
   expect(JSON.stringify(iconRequests[0]?.body)).toContain("A tracker for my sourdough starter");
+
+  // Also share a gadget so revoking the workspace link downgrades the collaborator to "use",
+  // and verify the downgrade strips prompt-derived custom artwork while keeping the colour.
+  using sharedGadget = await ws.createGadget("Starter Log", undefined, "STARTER_LOG");
+  const gadgetId = await sharedGadget.getId();
+  const gadgetShare = await ws.createShareLink({ gadgetId });
+  using _collabGadgetAccess = await collabApi.openWorkspace(id, gadgetShare.key);
+  await ws.revokeShareLink(wsShare.linkId, []);
+  const downgraded = await waitFor("custom artwork stripped on downgrade to use", async () => {
+    const found = (await collabApi.listWorkspaces()).find(w => w.id === id);
+    return found && found.role === "use" && found.look?.custom === undefined && found.look?.shape !== "custom"
+      ? found : null;
+  });
+  expect(downgraded.look).toEqual({ color: "orange" });
+
+  // Deleting chat 0 strips prompt-derived custom artwork from the workspace look while keeping
+  // the user-chosen colour.
+  await ws.deleteChat(chatId);
+  const afterDelete = await waitFor("custom artwork cleared after deleteChat(0)", async () => {
+    const found = (await ownerApi.listWorkspaces()).find(w => w.id === id);
+    return found && found.look?.custom === undefined && found.look?.shape !== "custom" ? found : null;
+  });
+  expect(afterDelete.look).toEqual({ color: "orange" });
 });
 
 it("does not draw a custom icon unless requested by chat 0 or when chat 0 is human-only", async () => {

@@ -76,6 +76,12 @@ describe("parseWorkspaceCustomIcon", () => {
     );
     expect(oppositeWoundMarks).not.toBeNull();
     expect(oppositeWoundMarks!.marks).toBeTruthy();
+
+    // Punched hole (outer clockwise + smaller inner counter-clockwise) retains real filled area.
+    const punchedHole = parseWorkspaceCustomIcon(
+      '<svg viewBox="0 0 64 60"><g id="back"><path d="M8 8H56V52H8ZM22 20V40H42V20Z"/></g><g id="front"><circle cx="32" cy="30" r="8"/></g></svg>',
+    );
+    expect(punchedHole).not.toBeNull();
   });
 
   it("rejects scripts, styles, forbidden elements, entities, strokes, and fill=none", () => {
@@ -124,6 +130,13 @@ describe("parseWorkspaceCustomIcon", () => {
     // Zero-area collinear layers
     expect(parseWorkspaceCustomIcon(
       '<svg viewBox="0 0 64 60"><g id="back"><path d="M8 8L56 52Z"/></g><g id="front"><path d="M8 52L56 8Z"/></g></svg>',
+    )).toBeNull();
+    // Coincident opposite-winding outlines cancel to zero filled area under nonzero fill rule
+    expect(parseWorkspaceCustomIcon(
+      '<svg viewBox="0 0 64 60">' +
+      '<g id="back"><path d="M8 8H56V52H8ZM8 8V52H56V8Z"/></g>' +
+      '<g id="front"><path d="M16 16H48V44H16ZM16 16V44H48V16Z"/></g>' +
+      '</svg>',
     )).toBeNull();
     // Single-arc circle whose quantized endpoints coincide (draws nothing in SVG)
     expect(parseWorkspaceCustomIcon(

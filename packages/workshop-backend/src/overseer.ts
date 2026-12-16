@@ -48,7 +48,7 @@ import {
   isChatParticipation, type StoredAssistantMessage, type StoredChatMessage, type StoredChatMetadata,
   type StoredActionDescription, type WorkpieceRecord, type WorktreeRecord,
 } from "./storage-schema/overseer-storage";
-import { LOOK_PROMPT, parseTitleAndLook } from "./workspace-look";
+import { LOOK_PROMPT, parseTitleAndLook, stripCustomLook } from "./workspace-look";
 import {
   gadgetIconPrompt,
   gadgetIconSubject,
@@ -191,15 +191,9 @@ import {
 
 const logger = createWorkshopLogger("workshop.overseer");
 
-// Strips chat-derived custom artwork (and `"custom"` shape, which falls back to `"folder"` on the
-// client) for recipients who cannot read chat state (`use` role or unverified observers).
-function stripCustomLook(look: WorkspaceLook | undefined): WorkspaceLook | undefined {
-  if (!look || (!look.custom && look.shape !== "custom")) return look;
-  let out: WorkspaceLook = {};
-  if (look.shape && look.shape !== "custom") out.shape = look.shape;
-  if (look.color) out.color = look.color;
-  return out;
-}
+// Per-request deadline for background custom icon completions so a stalled provider stream cannot
+// block queued gadget icon draws in the same workspace indefinitely.
+const CUSTOM_ICON_TIMEOUT_MS = 30_000;
 
 function isCountableChatMessage(message: StoredChatMessage): boolean {
 
@@ -11095,13 +11089,17 @@ class OverseerImpl implements AgentHooks {
 
         // Draw the workspace's custom icon once, in the background (platform-funded via
         // FAST_QUALITY_MODEL when available, else using this turn's model and billing). Checked
-        // after usage admission and cancellation so a blocked or stopped turn never starts a
-        // background request.
-        if (chatId === 0 && this.ownerId && !this.storage.deleting.get() &&
+        // after usage admission and cancellation, and gated on this turn's opt-in, so a blocked,
+        // stopped, or non-opted-in turn never starts a background request. `customIcon` stays
+        // `"pending"` until `#completeCustomIcon` finishes its gateway-model lookup so Stop
+        // arriving before dispatch lets a later opted-in retry still draw once.
+        if (chatId === 0 && this.storage.activeAgents.get(chatId)?.drawCustomIcon === true &&
+            this.ownerId && !this.storage.deleting.get() &&
             this.storage.customIcon.get() === "pending") {
           let subject = this.#workspaceIconSubject();
-          this.storage.customIcon.put("done");
-          if (subject !== undefined) {
+          if (subject === undefined) {
+            this.storage.customIcon.put("done");
+          } else {
             this.ctx.waitUntil(
                 this.#drawWorkspaceIcon(
                     subject, aiModel.config, initiator, byokRouting, controller.signal));
@@ -12771,6 +12769,10 @@ class OverseerImpl implements AgentHooks {
           !this.storage.chatMeta.get(opts.chatId)) {
         return null;
       }
+      if (opts.source === "workspace-icon") {
+        if (this.storage.customIcon.get() !== "pending") return null;
+        this.storage.customIcon.put("done");
+      }
       if (opts.workpieceId !== undefined) {
         let gadget = this.storage.gadgets.get(opts.workpieceId);
         if (gadget?.type !== "gadget" || gadget.look?.custom) return null;
@@ -12783,10 +12785,12 @@ class OverseerImpl implements AgentHooks {
         userGateway,
         metadata: { source: opts.source, gadgetId: this.ctx.id.toString(), chatId: opts.chatId },
       });
+      const timeout = AbortSignal.timeout(CUSTOM_ICON_TIMEOUT_MS);
+      const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
       let written = await completeText(model, {
         prompt: opts.prompt,
         maxTokens: Math.min(opts.maxTokens, model.model.maxTokens),
-        signal: opts.signal,
+        signal,
         ...(platformIconModel ? { headers: { "cf-aig-collect-log-payload": "false" } } : {}),
         onResult: (msg) => { result = msg; },
       });
@@ -17729,6 +17733,18 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     // below also clears this via the tracked promise's finally, but the chat may have no live
     // agent in memory, e.g. after a restart before resumption ran.)
     this.impl.storage.activeAgents.delete(chatId);
+
+    // Remove chat-0-derived custom artwork when its source chat is deleted, preserving any
+    // user-chosen preset shape and colour and letting the existing listing sync update caches.
+    if (chatId === 0) {
+      if (this.impl.storage.customIcon.get() === "pending") {
+        this.impl.storage.customIcon.put("done");
+      }
+      let look = this.impl.storage.look.get();
+      if (look && (look.custom || look.shape === "custom")) {
+        this.impl.storage.look.put(stripCustomLook(look));
+      }
+    }
 
     // Clean up all in-memory live state for this chat.
     this.impl.destroyLiveChat(chatId);

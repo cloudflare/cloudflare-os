@@ -133,7 +133,7 @@ export const LibraryCard = ({ title, kind, icon, look, workspace, owner, time, s
             // Darkened when pointed at, icon and all, as the icon leaves little of the tile to shade.
             className="pointer-events-auto absolute bottom-2 left-2 grid size-7 cursor-pointer place-items-center rounded-lg bg-kumo-base ring-1 ring-kumo-line transition-[filter] duration-75 hover:brightness-90 focus-visible:brightness-90"
           >
-            <WorkspaceIcon label={workspace.label} shape={workspace.shape} color={workspace.color} small />
+            <WorkspaceIcon label={workspace.label} shape={workspace.shape} color={workspace.color} custom={workspace.custom} small />
           </LinkButton>
         </Tooltip>
       </span>
