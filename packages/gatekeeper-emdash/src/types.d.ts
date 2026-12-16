@@ -1581,7 +1581,8 @@ export interface EmDashImport {
   /** Reads the analyzed plan, including blockers and both digests needed to execute it. */
   plan(): Promise<EmDashImportPlan>;
 
-  /** Starts the reviewed import. EmDash suspends ordinary content writes during execution. */
+  /** Starts the reviewed import. With only transfer:analyze, use MCP to request one-time approval
+   * and check status() after Workshop approves. EmDash suspends ordinary content writes during execution. */
   execute(packageDigest: string, planDigest: string): Promise<void>;
 
   /** Continues the same import request following review in EmDash. */

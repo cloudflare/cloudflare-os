@@ -71,6 +71,17 @@ function probeMcp<T>(request: Promise<T>, discover = false) {
   });
 }
 
+function scopeCheck(scope: string) {
+  const granted = new Set(scope.split(" "));
+  // EmDash keeps plugin calls separate from admin. Older content writers
+  // already hold the two granular permissions for menus and taxonomies.
+  if (granted.has("content:write")) {
+    granted.add("menus:manage");
+    granted.add("taxonomies:manage");
+  }
+  return (s: string) => granted.has(s) || (s !== "mcp:tools" && granted.has("admin"));
+}
+
 export class EmDashAccount extends McpAccountBase<Env> {
   protected baseUrl() {
     return baseUrl(this.env);
@@ -124,18 +135,14 @@ export class EmDashAccount extends McpAccountBase<Env> {
     // A PAT has no scope introspection. Restrict it to the types selected in Workshop.
     // OAuth may narrow consent. Omitted scope means the requested scope was granted.
     if (scope === undefined) return types;
-    const granted = new Set(scope.split(" "));
-    // EmDash keeps plugin calls separate from admin. Older content writers
-    // already hold the two granular permissions for menus and taxonomies.
-    if (granted.has("content:write")) {
-      granted.add("menus:manage");
-      granted.add("taxonomies:manage");
-    }
-    return types.filter((id) =>
-      requestedScopes([id], false).every(
-        (s) => granted.has(s) || (s !== "mcp:tools" && granted.has("admin")),
-      ),
-    );
+    const held = scopeCheck(scope);
+    return types.filter((id) => {
+      const scopes = requestedScopes([id], false);
+      // Transfer operations have independent scopes. A user can stage an
+      // import with analyze alone and seek one-time approval via MCP.
+      if (id === "transfers" || id === "import") return scopes.some(held);
+      return scopes.every(held);
+    });
   }
   async expand(nonce: string, ids: string[]) {
     const current = this.#granted(this.#types(), this.grantedOAuthScope());
@@ -272,8 +279,16 @@ export class EmDashAccount extends McpAccountBase<Env> {
     const additions = this.ctx.storage.kv.get<string[] | boolean>("expansion:" + serverId);
     if (!additions) return;
     const next = this.#granted(this.#types(serverId), scope);
-    const live = this.#granted(this.#types(), this.grantedOAuthScope());
-    if (!live.every((id) => next.includes(id))) {
+    const current = this.grantedOAuthScope();
+    const live = this.#granted(this.#types(), current);
+    // Resource IDs alone cannot distinguish import analysis from execution
+    // or read-only access from editing. Preserve the existing OAuth scopes
+    // for those resources as well. Personal tokens are probed separately.
+    const lostScope =
+      current !== undefined &&
+      scope !== undefined &&
+      !requestedScopes(live).filter(scopeCheck(current)).every(scopeCheck(scope));
+    if (lostScope || !live.every((id) => next.includes(id))) {
       this.#forget(serverId);
       throw new Error(
         "This consent no longer covers all connected resources. Reopen EmDash permissions in Workshop.",

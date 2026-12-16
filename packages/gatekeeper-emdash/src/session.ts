@@ -1129,6 +1129,19 @@ export class Actions {
         });
         return;
       }
+      // A pending decision and an expired approval have the same code.
+      // EmDash did not start the transfer. Preserve the request for a later decision.
+      if (
+        dispatched &&
+        (x.ref.kind === "Import" || x.ref.kind === "Export") &&
+        x.method === "resumeAfterReview" &&
+        e instanceof ProviderError &&
+        e.status === 403 &&
+        e.code === "TRANSFER_APPROVAL_INVALID"
+      )
+        throw new ActionApplyError(
+          "EmDash refused this approval and did not start the transfer. Check the decision in EmDash. Wait for approval if pending, or request a fresh review if denied or expired.",
+        );
       if (
         dispatched &&
         x.ref.kind === "Import" &&

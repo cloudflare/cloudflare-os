@@ -254,7 +254,20 @@ export class Test extends DurableObject {
         if (waiting.state !== "awaitingReview" || waiting.id !== requestId)
           throw Error("export review lost across turns");
         await review.resumeAfterReview();
-        await approve(facet, after.actions[0].id);
+        const refusal = await facet.applyActions(
+          { branch: null },
+          [after.actions[0].id],
+          new RpcTarget(),
+        );
+        if (
+          refusal.failed?.outcomeUnknown ||
+          !refusal.failed?.message.includes("Check the decision in EmDash")
+        )
+          throw Error("did not recognize a refused transfer approval");
+        if ((await review.status()).state !== "awaitingReview")
+          throw Error("pending approval lost");
+        await review.resumeAfterReview();
+        await approve(facet, after.actions[1].id);
         using finalSession = await facet.startSession(new Queue());
         using completed = await finalSession.getExport(requestId);
         if ((await completed.status()).id !== "one") throw Error("approved export ID lost");
@@ -798,6 +811,45 @@ export class Test extends DurableObject {
       rejectedLibrary = true;
     }
     if (!rejectedLibrary) throw Error("asset-only account allowed the whole media library");
+    for (const code of ["analyzer", "executor", "exporter"]) {
+      const transferUser = await oauthAccount(
+        ["transfers", "import", "export"],
+        "transfer:export transfer:analyze transfer:execute",
+        code,
+      );
+      const type = code === "exporter" ? "export" : "import";
+      const expected = [type, "transfers"];
+      if (
+        (await transferUser.describe()).grantedResourceTypeIds.toSorted().join() !==
+          expected.join() ||
+        (await transferUser.ensureResources(expected)).url
+      )
+        throw Error("transfer access did not follow the consented scope");
+      for (const id of expected) {
+        const transferFrame = await transferUser.startResourceConfigurator(id);
+        using picker = transferFrame.ui;
+        if (!(await picker.browse(root)).items.length) throw Error("empty transfer picker");
+      }
+      if (code === "analyzer") {
+        await oauthAccount(
+          [],
+          "transfer:export transfer:analyze transfer:execute",
+          "swapped",
+          await transferUser.ensureResources(["export"]),
+        );
+        let refusedSwap = false;
+        try {
+          await transferUser.commitReconnect(await this.env.TEST.getByName("reconnect").stage());
+        } catch (error) {
+          refusedSwap = error.message.includes("no longer covers");
+        }
+        if (
+          !refusedSwap ||
+          (await transferUser.describe()).grantedResourceTypeIds.includes("export")
+        )
+          throw Error("adding Export displaced import analysis access");
+      }
+    }
     const admin = await oauthAccount(["users", "plugin-tools"], "admin mcp:tools", "admin-only");
     if (
       (await admin.describe()).grantedResourceTypeIds.join() !== "users" ||

@@ -3752,6 +3752,44 @@ describe("MCP and REST adapters", () => {
     await expect(job.write("resumeAfterReview")).rejects.toThrow("plan()");
     expect(queue.submitAction).toHaveBeenCalledTimes(1);
   });
+  it.each([
+    [403, "TRANSFER_APPROVAL_INVALID", false],
+    [500, "TRANSFER_APPROVAL_INVALID", true],
+    [403, "OTHER", true],
+  ] as const)(
+    "classifies import approval errors %i %s without discarding the request",
+    async (status, code, unknown) => {
+      const { api, session, actions, queue, tool, get } = setup();
+      const digests = { packageDigest: "package", planDigest: "plan" };
+      get.mockResolvedValue({ operation: { id: "staged", state: "planned", ...digests } });
+      api.tools = async () => [{ name: "site_import_start" }];
+      const job = await session({ kind: "Import", id: "staged" });
+      tool
+        .mockRejectedValueOnce(
+          new ProviderError(403, "TRANSFER_APPROVAL_REQUIRED", {
+            approvalId: "decision",
+            expiresAt: "tomorrow",
+          }),
+        )
+        .mockRejectedValueOnce(new ProviderError(status, code))
+        .mockResolvedValue({ operation: { id: "staged", state: "running" } });
+      await job.write("execute", digests);
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      await job.write("resumeAfterReview");
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[1][0]);
+      expect(!!failed?.outcomeUnknown).toBe(unknown);
+      if (unknown) return;
+      expect(failed?.message).toContain("Check the decision in EmDash");
+      expect(await job.read("status")).toMatchObject({ state: "awaitingReview" });
+      await job.write("resumeAfterReview");
+      await actions.apply(queue.submitAction.mock.calls[2][0]);
+      expect(tool).toHaveBeenLastCalledWith(
+        "site_import_start",
+        { ...digests, operationId: "staged", approvalId: "decision" },
+        true,
+      );
+    },
+  );
   it("retires a stale EmDash import review on a confirmed digest refusal", async () => {
     const { api, session, actions, queue, tool, get } = setup();
     get.mockResolvedValue({

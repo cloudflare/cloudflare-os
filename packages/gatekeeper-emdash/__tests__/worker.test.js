@@ -65,6 +65,7 @@ test("REST-only connect skips an oversized catalog but still needs a valid authe
 
 test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", async (mode) => {
   let writerSlug = "one";
+  let approvalPending = true;
   const titles = { site: "A", writer: "Own draft" };
   const drafts = [];
   const revoked = [];
@@ -124,6 +125,10 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           ["displaced", "media:read media:write"],
           ["unconfirmed", "media:read media:write"],
           ["admin-only", "admin"],
+          ["analyzer", "transfer:analyze"],
+          ["swapped", "transfer:execute transfer:export"],
+          ["executor", "transfer:execute"],
+          ["exporter", "transfer:export"],
           ["writer", "content:read content:write"],
           ["subscriber", "content:read media:read"],
         ]).get(form.get("code"));
@@ -131,6 +136,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           throw Error("missing PKCE verifier or unknown code");
         const code = form.get("code");
         const distinct = [
+          "swapped",
           "narrowed",
           "unchanged",
           "displaced",
@@ -151,6 +157,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           "Bearer fake-access-token",
           "Bearer subscriber-token",
           "Bearer replacement-token",
+          "Bearer swapped-token",
           "Bearer narrowed-token",
           "Bearer unchanged-token",
           "Bearer displaced-token",
@@ -282,6 +289,14 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
               },
             });
           assert.equal(msg.params.arguments.approvalId, "decision");
+          if (approvalPending) {
+            approvalPending = false;
+            return Response.json({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { content: [], isError: true, _meta: { code: "TRANSFER_APPROVAL_INVALID" } },
+            });
+          }
           return result({ operation: { id: "one", state: "running" } });
         }
         if (msg.params.name === "extra__check") return result({ ok: true });
@@ -602,6 +617,8 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
     verified: true,
   });
   assert.deepEqual(revoked, [
+    { token: "swapped-token" },
+    { token: "swapped-refresh" },
     { token: "narrowed-token" },
     { token: "narrowed-refresh" },
     { token: "unchanged-token" },

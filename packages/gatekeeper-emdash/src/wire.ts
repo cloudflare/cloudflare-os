@@ -93,6 +93,7 @@ const diagnosticCodes = new Set([
   "RATE_LIMITED",
   "USE_SITE_COMMENT_FORM",
   "TRANSFER_APPROVAL_REQUIRED",
+  "TRANSFER_APPROVAL_INVALID",
   "TRANSFER_FILE_NOT_DECLARED",
   "TRANSFER_FILE_SIZE_MISMATCH",
   "TRANSFER_FILE_DIGEST_MISMATCH",
@@ -502,10 +503,11 @@ export class EmDashApi implements Source {
               code === "TRANSFER_PACKAGE_DIGEST_MISMATCH" ||
               code === "TRANSFER_PLAN_DIGEST_MISMATCH"
             ? 409
-            : code &&
-                /^(INSUFFICIENT_SCOPE|INSUFFICIENT_PERMISSIONS|FORBIDDEN|PERMISSION_DENIED)$/.test(
-                  code,
-                )
+            : code === "TRANSFER_APPROVAL_INVALID" ||
+                (code &&
+                  /^(INSUFFICIENT_SCOPE|INSUFFICIENT_PERMISSIONS|FORBIDDEN|PERMISSION_DENIED)$/.test(
+                    code,
+                  ))
               ? 403
               : 400,
         code,
