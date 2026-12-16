@@ -16,8 +16,11 @@ export const useGadgetLooks = () => {
   // often than a look does, as with each message anywhere, and the lookup is the same one until
   // a look changes, so that what is drawn from it, such as every row of a chat, is not drawn
   // again for nothing.
-  const looked = library.status === 'ready' ? library.outputs.flatMap((output) => (output.look ? [[outputKey(output), output.look] as const] : [])) : []
-  const said = JSON.stringify(looked.toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+  // Read once for each library, not for each time what asks is drawn, as a chat is with each word.
+  const said = useMemo(() => {
+    const looked = library.status === 'ready' ? library.outputs.flatMap((output) => (output.look ? [[outputKey(output), output.look] as const] : [])) : []
+    return JSON.stringify(looked.toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+  }, [library])
   return useMemo(() => {
     const looks = new Map(JSON.parse(said) as [string, GadgetLook][])
     return (gadget: OutputRef): GadgetLook | undefined => looks.get(outputKey(gadget))
