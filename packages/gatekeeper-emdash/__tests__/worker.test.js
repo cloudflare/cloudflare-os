@@ -324,6 +324,11 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       }
     }
     if (path === "widget-areas") {
+      if (mode === "MCP" && new URL(req.url).searchParams.get("limit") === "50")
+        return Response.json({
+          success: true,
+          data: { items: [{ name: "bad/area" }, { name: "one", label: "Valid area" }] },
+        });
       return Response.json({
         success: true,
         data: { items: [{ name: "footer", widgets: [{ content: "x".repeat(2 * 1024 * 1024) }] }] },

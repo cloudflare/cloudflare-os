@@ -44,6 +44,15 @@ export function segment(value: unknown): string {
     throw new Error("Invalid EmDash path component.");
   return encodeURIComponent(id);
 }
+/** Only list names that a child handle can address. */
+export function supportsSegment(value: unknown) {
+  try {
+    segment(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
 export function filePath(value: unknown) {
   return str(value).split("/").map(segment).join("/");
 }
@@ -76,6 +85,8 @@ const diagnosticCodes = new Set([
   "TRANSFER_FILE_NOT_DECLARED",
   "TRANSFER_FILE_SIZE_MISMATCH",
   "TRANSFER_FILE_DIGEST_MISMATCH",
+  "TRANSFER_PACKAGE_DIGEST_MISMATCH",
+  "TRANSFER_PLAN_DIGEST_MISMATCH",
   "TRANSFER_PATH_INVALID",
   "TRANSFER_INVALID_STATE",
   "INVALID_RESPONSE",
@@ -475,7 +486,10 @@ export class EmDashApi implements Source {
       throw new ProviderError(
         code === "NOT_FOUND"
           ? 404
-          : code === "CONFLICT" || code === "LIST_CONFLICT"
+          : code === "CONFLICT" ||
+              code === "LIST_CONFLICT" ||
+              code === "TRANSFER_PACKAGE_DIGEST_MISMATCH" ||
+              code === "TRANSFER_PLAN_DIGEST_MISMATCH"
             ? 409
             : code &&
                 /^(INSUFFICIENT_SCOPE|INSUFFICIENT_PERMISSIONS|FORBIDDEN|PERMISSION_DENIED)$/.test(

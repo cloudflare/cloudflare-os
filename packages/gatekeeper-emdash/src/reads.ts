@@ -47,6 +47,7 @@ import {
   route,
   rows,
   segment as seg,
+  supportsSegment,
   str,
   type Data,
   type Source,
@@ -880,7 +881,7 @@ async function bylineTranslations(api: Source, id: string, pending: Change[]): P
   return result;
 }
 
-function bylineFieldPatch(change: Change) {
+function bylineFieldPatch(change: Pick<Change, "ref" | "method" | "args">) {
   if (change.ref.kind === "Byline" && change.method === "update")
     return obj(change.args.patch).customFields;
   if (change.ref.kind === "Bylines" && change.method === "create")
@@ -926,17 +927,74 @@ export async function previewBylineFields(api: Source, result: Result, pending: 
   }
 }
 
-async function bylineFieldScopes(api: Source) {
-  const scopes = new Map<string, boolean>();
+async function bylineDefinitions(api: Source) {
   try {
     const fields = rows((await api.get("admin/byline-fields")).items);
-    for (const field of fields)
-      if (typeof field.translatable === "boolean") scopes.set(str(field.slug), field.translatable);
+    return new Map(fields.map((field) => [str(field.slug), field]));
   } catch {
     // The directory can be readable without schema permissions.
-    return new Map<string, boolean>();
+    return undefined;
   }
-  return scopes;
+}
+
+// EmDash validates every custom value before writing any part of a byline.
+function validBylineFields(fields: unknown, definitions: Map<string, Data>) {
+  return Object.entries(obj(fields)).every(([key, value]) => {
+    const field = definitions.get(key);
+    if (!field) return false;
+    if (value === null) return true;
+    if (field.type === "boolean") return typeof value === "boolean";
+    if (typeof value !== "string") return false;
+    switch (field.type) {
+      case "text":
+      case "string":
+        return true;
+      case "url":
+        return (
+          !value || (URL.canParse(value) && ["http:", "https:"].includes(new URL(value).protocol))
+        );
+      case "select": {
+        const choices = obj(field.validation ?? {}).options;
+        return Array.isArray(choices) && choices.includes(value);
+      }
+      default:
+        return false;
+    }
+  });
+}
+
+/** Validate a complete custom-field edit at submission and again before dispatch. */
+export async function checkBylineFields(api: Source, ref: Ref, method: string, args: Data) {
+  const fields = bylineFieldPatch({ ref, method, args });
+  if (fields === undefined) return;
+  const definitions = await bylineDefinitions(api);
+  if (definitions && !validBylineFields(fields, definitions))
+    throw new ActionApplyError(
+      "The byline custom fields do not match the current definitions. Check the names, value types and choices.",
+    );
+}
+
+/** Keep an invalidated change and every dependent creation out of all byline reads. */
+export async function effectiveBylineChanges(api: Source, pending: Change[]) {
+  if (!pending.some(bylineFieldPatch)) return pending;
+  const definitions = await bylineDefinitions(api);
+  if (!definitions) return pending;
+  const invalid = new Set<string>();
+  return pending.filter((change) => {
+    const fields = bylineFieldPatch(change);
+    const source =
+      change.ref.kind === "Bylines" && change.method === "create"
+        ? obj(change.args.input).translationOf
+        : undefined;
+    if (
+      (typeof source === "string" && invalid.has(source)) ||
+      (fields !== undefined && !validBylineFields(fields, definitions))
+    ) {
+      invalid.add(change.key);
+      return false;
+    }
+    return !change.ref.id || !invalid.has(change.ref.id);
+  });
 }
 
 // Fold changes against the working slug. Restore saved filter fields only
@@ -956,15 +1014,19 @@ async function previewBylinePage(
     pending.some(
       (x) => x.ref.kind === "Bylines" && x.method === "create" && obj(x.args.input).translationOf,
     );
-  const scopes =
+  const definitions =
     family && (inherit || pending.some(bylineFieldPatch))
-      ? await bylineFieldScopes(api)
+      ? await bylineDefinitions(api)
       : undefined;
+  const scopes = new Map<string, boolean>();
+  if (definitions)
+    for (const [slug, field] of definitions)
+      if (typeof field.translatable === "boolean") scopes.set(slug, field.translatable);
   type FieldWrite = { value: unknown; author: string };
   const shared = new Map<string, FieldWrite>();
   const fields = new Map<string, Map<string, FieldWrite>>();
   function updateFields(id: string, custom: unknown) {
-    if (!scopes || !custom) return;
+    if (!definitions || !custom || !validBylineFields(custom, definitions)) return;
     for (const [key, value] of Object.entries(obj(custom))) {
       if (!scopes.has(key)) continue;
       const write = { value, author: id };
@@ -1063,7 +1125,7 @@ async function previewBylinePage(
     if (options.userId === undefined || options.userId === row.userId) visible.push(row);
   }
   if (visible.some((row) => candidates.localized.has(row))) result.needs.push(["content-locales"]);
-  if (family && scopes?.size) {
+  if (family && scopes.size) {
     for (const row of working.values()) {
       const original = obj(row.customFields ?? {});
       let usesLocale = false;
@@ -2340,7 +2402,9 @@ export async function lookup(
           });
       const kind = sections ? "Section" : "WidgetArea";
       const visible = rows(data.items).filter(
-        (row) => !pending.some((x) => matchesLayoutDeletion(x, kind, row)),
+        (row) =>
+          (sections || supportsSegment(row.name)) &&
+          !pending.some((x) => matchesLayoutDeletion(x, kind, row)),
       );
       return page(
         { ...data, items: visible },

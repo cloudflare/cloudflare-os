@@ -59,6 +59,7 @@ import {
   rows,
   supports,
   segment as seg,
+  supportsSegment,
   str,
   type Data,
   type Source,
@@ -155,6 +156,12 @@ function only(value: unknown, keys: string) {
 }
 
 function requireWriteAccess(ref: Ref, method: string, args: Data) {
+  if (
+    ref.kind === "Layout" &&
+    method === "createWidgetArea" &&
+    !supportsSegment(obj(args.input).name)
+  )
+    throw new ActionApplyError("Choose a widget area name that fits in one URL path segment.");
   if (ref.kind === "Bylines") {
     const source = method === "create" ? obj(args.input).translationOf : undefined;
     if (method === "delete" || source !== undefined) {

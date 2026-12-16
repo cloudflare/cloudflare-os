@@ -3503,6 +3503,44 @@ describe("MCP and REST adapters", () => {
       expect(send).not.toHaveBeenCalled();
     },
   );
+  it.each([
+    ["execute", 409, "TRANSFER_PACKAGE_DIGEST_MISMATCH", false],
+    ["execute", 409, "TRANSFER_PLAN_DIGEST_MISMATCH", false],
+    ["execute", 500, "TRANSFER_PLAN_DIGEST_MISMATCH", true],
+    ["execute", 409, "CONFLICT", true],
+    ["advance", 409, "TRANSFER_PLAN_DIGEST_MISMATCH", true],
+  ] as const)(
+    "reports import %s %i %s according to its dispatch outcome",
+    async (method, status, code, unknown) => {
+      const { session, actions, queue, send } = setup();
+      const job = await session({ kind: "Import", id: "staged" });
+      await job.write(
+        method,
+        method === "execute" ? { packageDigest: "package", planDigest: "plan" } : {},
+      );
+      send.mockRejectedValueOnce(new ProviderError(status, code));
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+      expect(!!failed?.outcomeUnknown).toBe(unknown);
+      if (!unknown) expect(failed?.message).toContain("plan()");
+    },
+  );
+  it("retires a stale EmDash import review on a confirmed digest refusal", async () => {
+    const { api, session, actions, queue, tool } = setup();
+    api.tools = async () => [{ name: "site_import_start" }];
+    const job = await session({ kind: "Import", id: "staged" });
+    tool.mockRejectedValueOnce(
+      new ProviderError(403, "TRANSFER_APPROVAL_REQUIRED", {
+        approvalId: "old",
+        expiresAt: "tomorrow",
+      }),
+    );
+    await job.write("execute", { packageDigest: "package", planDigest: "plan" });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    await job.write("resumeAfterReview");
+    tool.mockRejectedValueOnce(new ProviderError(409, "TRANSFER_PLAN_DIGEST_MISMATCH"));
+    await expect(actions.apply(queue.submitAction.mock.calls[1][0])).rejects.toThrow("plan()");
+    await expect(job.write("resumeAfterReview")).rejects.toThrow("No review");
+  });
   it("keeps a transfer tied to the original approval and reads status without advancing", async () => {
     const { api, session, actions, queue, tool, send } = setup();
     api.tools = async () => [{ name: "site_export_start" }, { name: "site_export_status" }];
@@ -6925,6 +6963,19 @@ describe("domain behavior and observer coverage", () => {
     await actions.apply(id);
     expect(tool).toHaveBeenCalledWith("byline_delete", { id: "person" }, true);
   });
+  it("only creates and lists widget areas that can be reopened by name", async () => {
+    const { session, get, queue } = setup();
+    const layout = await session({ kind: "Layout" });
+    const invalid = ["sidebar/promo", "..", "bad%name", "a".repeat(513)];
+    for (const name of invalid)
+      await expect(
+        layout.write("createWidgetArea", { input: { name, label: "Area" } }),
+      ).rejects.toThrow("URL path segment");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    const valid = { name: "front page", label: "Front" };
+    get.mockResolvedValue({ items: [...invalid.map((name) => ({ name })), valid] });
+    expect(await layout.read("listWidgetAreas")).toEqual([valid]);
+  });
   it("requires a valid slug to create a byline and accepts an update without it", async () => {
     const { session, queue, actions, tool } = setup();
     const directory = await session({ kind: "Bylines" });
@@ -7378,9 +7429,9 @@ describe("domain behavior and observer coverage", () => {
       expect(path).toBe("admin/byline-fields");
       return {
         items: [
-          { slug: "region", translatable: false },
-          { slug: "temporary", translatable: false },
-          { slug: "homepage", translatable: true },
+          { slug: "region", type: "string", translatable: false },
+          { slug: "temporary", type: "string", translatable: false },
+          { slug: "homepage", type: "string", translatable: true },
         ],
       };
     });
@@ -7420,8 +7471,8 @@ describe("domain behavior and observer coverage", () => {
         ? { i18n: { defaultLocale: "en", locales: ["en", "fr"] } }
         : {
             items: [
-              { slug: "region", translatable: false },
-              { slug: "homepage", translatable: true },
+              { slug: "region", type: "string", translatable: false },
+              { slug: "homepage", type: "string", translatable: true },
             ],
           },
     );
@@ -7460,7 +7511,7 @@ describe("domain behavior and observer coverage", () => {
     const { session, get, tool } = setup();
     const en = { id: "one", locale: "en", slug: "one", customFields: { region: "Old" } };
     const fr = { id: "two", locale: "fr", slug: "une", customFields: { region: "Old" } };
-    get.mockResolvedValue({ items: [{ slug: "region", translatable: false }] });
+    get.mockResolvedValue({ items: [{ slug: "region", type: "string", translatable: false }] });
     tool.mockImplementation(async (name, args) =>
       name === "byline_get" ? (args.id === en.id ? en : fr) : { items: [en, fr] },
     );
@@ -8092,6 +8143,50 @@ describe("domain behavior and observer coverage", () => {
     ).rejects.toThrow("declared size");
     expect(store.get("allocation:totalBytes")).toBe(0);
     expect(queue.submitAction).not.toHaveBeenCalled();
+  });
+  it("checks an entire custom byline edit against the current field definitions", async () => {
+    const { session, get, queue, tool, actions } = setup();
+    const directory = await session({ kind: "Bylines" });
+    const author = directory.child("Byline", "one");
+    const row = {
+      id: "one",
+      slug: "author",
+      locale: "en",
+      bio: "Old",
+      customFields: { region: "Old" },
+    };
+    const sibling = { id: "two", slug: "auteur", locale: "fr", customFields: { region: "Old" } };
+    tool.mockImplementation(async (name) =>
+      name === "byline_get" ? row : { items: [row, sibling] },
+    );
+    const defs = [
+      { slug: "region", type: "string", translatable: false },
+      { slug: "site", type: "url", translatable: false },
+      { slug: "member", type: "boolean", translatable: true },
+      { slug: "position", type: "select", validation: { options: ["Editor"] }, translatable: true },
+    ];
+    get.mockResolvedValue({ items: defs });
+    const update = (values: Data) =>
+      author.write("update", {
+        patch: { bio: "Changed", customFields: { region: "New", ...values } },
+      });
+    for (const invalid of [
+      { unknown: null },
+      { site: "relative" },
+      { member: "false" },
+      { position: "Other" },
+    ])
+      await expect(update(invalid)).rejects.toThrow("current definitions");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    await update({ position: "Editor", member: false, site: "https://example.com" });
+    defs.pop();
+    expect(await directory.read("translations", { id: "two" })).toEqual([row, sibling]);
+    expect(await directory.read("list")).toEqual([row, sibling]);
+    expect(await author.read("read")).toEqual(row);
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "current definitions",
+    );
+    expect(tool.mock.calls.some(([name]) => name === "byline_update")).toBe(false);
   });
   it("requires Bylines to edit potentially shared custom fields", async () => {
     const { session, queue, actions, tool } = setup();

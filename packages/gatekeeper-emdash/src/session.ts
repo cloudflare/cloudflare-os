@@ -22,6 +22,8 @@ import {
   prepareEntryRead,
   pendingByline,
   previewBylineFields,
+  checkBylineFields,
+  effectiveBylineChanges,
   collectionDeletion,
   entryModel,
   includeIncomingMedia,
@@ -468,7 +470,11 @@ export class Actions {
     if (r.kind === "Entry" && (method === "read" || method === "compare"))
       this.#checkPendingEntry(view, r, epoch);
     args = this.#arguments(r, method, args, epoch);
-    const relevant = this.#pending(view, epoch);
+    const changes = this.#pending(view, epoch);
+    const relevant =
+      r.kind === "Byline" || r.kind === "Bylines"
+        ? await effectiveBylineChanges(this.api, changes)
+        : changes;
     const privateResult = (value: unknown) => ({ value, needs: [privateNeed(r)] });
     if (r.kind === "PluginCall") {
       const answer = this.#answer(str(r.id), epoch);
@@ -698,6 +704,8 @@ export class Actions {
       method === "call" ? a : projectChange(r, method, a),
       epoch,
     );
+    if (r.kind === "Byline" || r.kind === "Bylines")
+      await checkBylineFields(this.api, r, method, input);
     if (typeof input.revision === "string" && input.revision.startsWith("preview:"))
       throw new ActionApplyError(reread);
     if (
@@ -961,6 +969,8 @@ export class Actions {
         dispatched = true;
       });
       const check: EditCheck = {};
+      if (ref.kind === "Byline" || ref.kind === "Bylines")
+        await checkBylineFields(api, ref, x.method, args);
       const requiresReview = await checkEdit(api, ref, x.method, args, check);
       if (x.auto && !verdict(ref, x.method, args, requiresReview))
         throw new ActionApplyError("This change now requires manual review. Submit it again.");
@@ -1021,6 +1031,28 @@ export class Actions {
           },
         });
         return;
+      }
+      if (
+        dispatched &&
+        x.ref.kind === "Import" &&
+        (x.method === "execute" || x.method === "resumeAfterReview") &&
+        e instanceof ProviderError &&
+        e.status === 409 &&
+        (e.code === "TRANSFER_PACKAGE_DIGEST_MISMATCH" ||
+          e.code === "TRANSFER_PLAN_DIGEST_MISMATCH")
+      ) {
+        if (x.method === "resumeAfterReview") {
+          const key = reviewKey(this.#ref(x.ref, x.epoch));
+          const current = this.storage.kv.get<Data>(key);
+          if (
+            current?.epoch === x.epoch &&
+            obj(current.params).approvalId === obj(x.review?.params).approvalId
+          )
+            this.storage.kv.delete(key);
+        }
+        throw new ActionApplyError(
+          "The import package or plan changed. Read plan() and review the current mappings and digests before executing again.",
+        );
       }
       if (
         x.ref.kind === "Import" &&

@@ -440,12 +440,16 @@ export class Test extends DurableObject {
     using widgetPicker = widgetCard.ui;
     const overflow = await widgetPicker.browse(root);
     const widgetRoot = new URL(resourceUrl).origin + "/_emdash/admin/widget-areas/";
-    if (
-      overflow.items.length ||
-      !overflow.notice?.includes(widgetRoot) ||
-      !overflow.notice.includes("Use a link")
-    )
-      throw Error("missing widget area link instructions");
+    if (mode === "REST") {
+      if (
+        overflow.items.length ||
+        !overflow.notice?.includes(widgetRoot) ||
+        !overflow.notice.includes("Use a link")
+      )
+        throw Error("missing widget area link instructions");
+    } else if (overflow.items.length !== 1 || overflow.items[0].id !== widgetRoot + "one") {
+      throw Error("unsupported area name hid a valid widget area");
+    }
     if ((await widgetPicker.selected(widgetRoot + "one")) !== widgetRoot + "one")
       throw Error("could not select a known widget area by link");
     const sectionCard = await user.startResourceConfigurator("section");

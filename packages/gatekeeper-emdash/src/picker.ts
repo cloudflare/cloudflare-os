@@ -17,7 +17,17 @@ import {
 } from "./access";
 import { lookup, record, transfer } from "./reads";
 import { entryTitle } from "./simulation";
-import { type Source, ProviderError, supports, str, rows, segment, obj, type Data } from "./wire";
+import {
+  type Source,
+  ProviderError,
+  supports,
+  str,
+  rows,
+  segment,
+  supportsSegment,
+  obj,
+  type Data,
+} from "./wire";
 import type { PickerApi } from "./configurator/picker-types";
 
 const paths = {
@@ -441,6 +451,7 @@ export class Picker extends RpcTarget implements PickerApi {
         : ["Taxonomy", "Menu", "WidgetArea"].includes(kind)
           ? x.name
           : x.id;
+      if (kind === "WidgetArea" && !supportsSegment(id)) continue;
       add(id, x);
     }
     return options;
