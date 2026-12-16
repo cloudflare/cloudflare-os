@@ -1556,6 +1556,7 @@ export interface EmDashImportPlan {
   };
   choices: EmDashImportChoices;
   warnings: { code: string; message: string }[];
+  /** Resolve all blockers before executing. plan_too_large means the stored plan exceeds 8 MiB. */
   blockers: { code: string; message: string }[];
   transformations: EmDashObject[];
 }

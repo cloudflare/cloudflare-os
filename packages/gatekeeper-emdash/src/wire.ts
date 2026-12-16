@@ -103,6 +103,9 @@ const diagnosticCodes = new Set([
   "COLLECTION_NOT_FOUND",
   "WORK_LEASE_ACTIVE",
   "WORK_CHANGED",
+  "SEARCH_NOT_ENABLED",
+  "NO_SEARCHABLE_FIELDS",
+  "SEARCH_UNAVAILABLE",
   "BLOCK_TYPE_BREAKING_CHANGE",
   "ENTRY_LOCKED",
   "INVALID_CURSOR",
@@ -213,8 +216,8 @@ async function catalogTools(
 export function digest(parts: unknown[]) {
   return sha256Hex(JSON.stringify(parts));
 }
-export async function sha256Hex(text: string) {
-  const bytes = new TextEncoder().encode(text);
+export async function sha256Hex(value: string | Uint8Array) {
+  const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (n) =>
     n.toString(16).padStart(2, "0"),
   ).join("");

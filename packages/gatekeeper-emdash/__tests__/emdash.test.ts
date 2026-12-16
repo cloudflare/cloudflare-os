@@ -3561,6 +3561,26 @@ describe("MCP and REST adapters", () => {
       { collection: "posts" },
     ]);
   });
+  it.each([
+    [400, "SEARCH_NOT_ENABLED", "search configuration"],
+    [400, "NO_SEARCHABLE_FIELDS", "search configuration"],
+    [503, "SEARCH_UNAVAILABLE", "unavailable"],
+    [500, "SEARCH_NOT_ENABLED", null],
+    [500, "REBUILD_ERROR", null],
+    [400, "VALIDATION_ERROR", null],
+  ] as const)(
+    "distinguishes search preflight refusals from rebuild failures (%i %s)",
+    async (status, code, reason) => {
+      const { session, queue, send, actions } = setup();
+      const maintenance = await session({ kind: "Maintenance" });
+      await maintenance.write("rebuildSearch", { collection: "posts" });
+      send.mockRejectedValueOnce(new ProviderError(status, code));
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+      expect(failed).toBeDefined();
+      expect(!!failed?.outcomeUnknown).toBe(reason === null);
+      if (reason) expect(failed?.message).toContain(reason);
+    },
+  );
   it("always reviews the collection deletion risk of media maintenance", async () => {
     const { session, queue, send, actions } = setup();
     const maintenance = await session({ kind: "Maintenance" });
@@ -7431,7 +7451,11 @@ describe("domain behavior and observer coverage", () => {
         "POST",
         "admin/transfer/imports/job/analyze",
       ]);
-      expect(await job.read("plan")).toMatchObject({ planDigest, packageDigest: "package" });
+      expect(await job.read("plan")).toMatchObject({
+        planDigest,
+        packageDigest: "package",
+        blockers: [],
+      });
       expect(queue.authorizeObservation).toHaveBeenCalledTimes(1);
       plan.target.siteId = plan.target.siteId.slice(1);
       await expect(job.read("plan")).rejects.toThrow("Reread plan()");
@@ -7448,6 +7472,21 @@ describe("domain behavior and observer coverage", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+  it("reports an execution blocker when a verified plan uses one byte of the envelope allowance", async () => {
+    const { session, get } = setup();
+    const job = await session({ kind: "Import", id: "job" });
+    const existing = { code: "unique_violation", message: "Duplicate" };
+    const plan = { blockers: [existing], target: { siteId: "" } };
+    // Exactly 8 MiB in UTF-16 code units, one byte more in UTF-8.
+    plan.target.siteId = "é" + "x".repeat(8 * 1024 * 1024 - JSON.stringify(plan).length - 1);
+    const planDigest = "sha256:" + (await sha256Hex(JSON.stringify(plan)));
+    get.mockResolvedValue({ plan, planDigest });
+    const result = await job.read<Data>("plan");
+    expect(result.blockers).toEqual([
+      existing,
+      { code: "plan_too_large", message: expect.stringContaining("8 MiB") },
+    ]);
   });
   it("preserves a full 8 MiB export manifest and cancels overflow before authorizing reads", async () => {
     const { api, session, queue } = setup();

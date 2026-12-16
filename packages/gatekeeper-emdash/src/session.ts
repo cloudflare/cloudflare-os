@@ -1339,6 +1339,26 @@ export class Actions {
       if (
         dispatched &&
         x.ref.kind === "Maintenance" &&
+        x.method === "rebuildSearch" &&
+        e instanceof ProviderError
+      ) {
+        // These checks run before EmDash drops the live index. A later
+        // failure, including an error reading the new stats, is ambiguous.
+        if (
+          e.status === 400 &&
+          (e.code === "SEARCH_NOT_ENABLED" || e.code === "NO_SEARCHABLE_FIELDS")
+        )
+          throw new ActionApplyError(
+            "EmDash did not start the rebuild. Check the collection’s search configuration and enable at least one searchable field.",
+          );
+        if (e.status === 503 && e.code === "SEARCH_UNAVAILABLE")
+          throw new ActionApplyError(
+            "EmDash did not start the rebuild. Built-in search is unavailable on this database.",
+          );
+      }
+      if (
+        dispatched &&
+        x.ref.kind === "Maintenance" &&
         x.method === "retryCollectionDeletion" &&
         e instanceof ProviderError
       ) {

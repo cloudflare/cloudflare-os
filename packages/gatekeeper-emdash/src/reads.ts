@@ -2698,13 +2698,24 @@ export async function lookup(
       const plan = obj(d.plan);
       // The staged file and the operation row are read and updated separately.
       // Check the entire file, including fields omitted from the public result.
-      if ("sha256:" + (await sha256Hex(canonicalPlanJson(plan))) !== d.planDigest)
+      const bytes = new TextEncoder().encode(canonicalPlanJson(plan));
+      if ("sha256:" + (await sha256Hex(bytes)) !== d.planDigest)
         throw new Error(
           "The import plan does not match its digest. Reread plan() before editing or executing.",
         );
       const settings = obj(plan.settings ?? {});
+      const blockers = rows(plan.blockers ?? []);
+      // The response includes space for its envelope. Execution reads only
+      // the canonical file and cannot use that extra space.
+      if (bytes.byteLength > maxManifestBytes)
+        blockers.push({
+          code: "plan_too_large",
+          message:
+            "This plan exceeds EmDash’s 8 MiB execution limit. Reduce the package and analyze it again before executing.",
+        });
       return result({
-        ...pick(plan, "packageDigest counts warnings blockers transformations"),
+        ...pick(plan, "packageDigest counts warnings transformations"),
+        blockers,
         planDigest: d.planDigest,
         settings: {
           title: importSetting(settings.title),
