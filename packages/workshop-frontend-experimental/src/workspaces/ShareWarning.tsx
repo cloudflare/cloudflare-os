@@ -1,6 +1,10 @@
 import { useState, type ReactNode } from 'react'
 import { Button } from '@gadgets/ui'
-import type { PreflightWarningItem } from '@gadgets/workshop-shared/share-preflight-ui'
+import {
+  groupShareWarnings,
+  shareWarningSubtitle,
+  type PreflightWarningItem,
+} from '@gadgets/workshop-shared/share-preflight-ui'
 import { ServiceLogo } from '@/components/ServiceLogo'
 import type { ProtectedResource } from './sharingRules'
 
@@ -20,12 +24,7 @@ export const ShareWarning = ({ resources, checking = false, onRecheck, onReview,
     setOpenedTitle(item.title)
   }
 
-  const denied = resources.filter((item) => item.status !== 'unknown')
-  const unverified = resources.filter((item) => item.status === 'unknown')
-  const groups = [
-    { key: 'denied', label: unverified.length > 0 ? 'Can’t open' : undefined, items: denied },
-    { key: 'unverified', label: 'Couldn’t verify', items: unverified },
-  ].filter((group) => group.items.length > 0)
+  const groups = groupShareWarnings(resources)
 
   return (
     <div className="flex flex-col rounded-2xl bg-kumo-base shadow-xs ring-1 ring-kumo-contrast/6">
@@ -36,12 +35,7 @@ export const ShareWarning = ({ resources, checking = false, onRecheck, onReview,
           )}
           <ul className="divide-y divide-kumo-line/60">
             {group.items.map((item) => {
-              const opened = openedKeys.has(item.key)
-              const subtitle = item.status === 'private'
-                ? 'Private to your account'
-                : item.status === 'denied'
-                  ? (opened ? 'Doesn’t have access · Opened in new tab' : 'Doesn’t have access')
-                  : 'Couldn’t verify access'
+              const subtitle = shareWarningSubtitle(item.status, openedKeys.has(item.key))
               return (
                 <li key={item.key} className="flex items-center gap-3 px-3.5 py-3">
                   <ServiceLogo name={item.service.name} src={item.service.logoUrl} color={item.service.color} small />

@@ -1,6 +1,10 @@
 import { useState, type ReactNode } from 'react'
 import { WarningCircle } from '@phosphor-icons/react'
-import type { PreflightWarningItem } from '@gadgets/workshop-shared/share-preflight-ui'
+import {
+  groupShareWarnings,
+  shareWarningSubtitle,
+  type PreflightWarningItem,
+} from '@gadgets/workshop-shared/share-preflight-ui'
 import { GatekeeperIcon } from '../../components/GatekeeperIcon'
 import type { VendorBranding } from '../../useVendorBranding'
 
@@ -21,12 +25,7 @@ export const ShareWarning = ({ resources, checking = false, onRecheck, onReview,
     setOpenedTitle(item.title)
   }
 
-  const denied = resources.filter((item) => item.status !== 'unknown')
-  const unverified = resources.filter((item) => item.status === 'unknown')
-  const groups = [
-    { key: 'denied', label: unverified.length > 0 ? 'Can’t open' : undefined, items: denied },
-    { key: 'unverified', label: 'Couldn’t verify', items: unverified },
-  ].filter((group) => group.items.length > 0)
+  const groups = groupShareWarnings(resources)
 
   return (
     <section aria-label="Access check" role="alert" className="mt-2.5 flex flex-col gap-2.5 rounded-xl border border-kumo-line bg-kumo-tint/50 p-3 text-[12px]">
@@ -44,12 +43,7 @@ export const ShareWarning = ({ resources, checking = false, onRecheck, onReview,
             )}
             <ul className="divide-y divide-kumo-line/60">
               {group.items.map((item) => {
-                const opened = openedKeys.has(item.key)
-                const subtitle = item.status === 'private'
-                  ? 'Private to your account'
-                  : item.status === 'denied'
-                    ? (opened ? 'Doesn’t have access · Opened in new tab' : 'Doesn’t have access')
-                    : 'Couldn’t verify access'
+                const subtitle = shareWarningSubtitle(item.status, openedKeys.has(item.key))
                 return (
                   <li key={item.key} className="flex items-center justify-between gap-2.5 px-3 py-2.5">
                     <GatekeeperIcon

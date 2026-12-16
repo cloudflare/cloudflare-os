@@ -771,12 +771,16 @@ export default function ShareModal({
   }>({ status: 'idle', key: '' })
   const [preflightNonce, setPreflightNonce] = useState(0)
 
+  const hasCheckableResources = useMemo(
+    () => (requirements ?? []).some(need => !need.ambient),
+    [requirements],
+  )
   const preflightRecipients = useMemo(() => {
-    if (!open || !canInvite || (requirements?.length ?? 0) === 0) return []
+    if (!open || !canInvite || !hasCheckableResources) return []
     if (confirmationTarget?.kind === 'upgrade') return [confirmationTarget.profileId]
     if (inviteAccess === 'use' && staged.length > 0) return staged.map(r => r.id)
     return []
-  }, [open, canInvite, requirements, confirmationTarget, inviteAccess, staged])
+  }, [open, canInvite, hasCheckableResources, confirmationTarget, inviteAccess, staged])
   const preflightKey = preflightRecipients.join('\0')
 
   useEffect(() => {
@@ -798,33 +802,38 @@ export default function ShareModal({
 
   const { privateKeys, total, preflightSummary } = useMemo(() => {
     const byId = new Map(vendors.map(vendor => [vendor.id.toLowerCase(), vendor]))
-    const buildResource = (need: ObserverBindingNeed): WarningResource => {
+    const grouped = new Map<string, { item: WarningResource; isPrivate: boolean; ambient: boolean; gatekeeperIds: number[] }>()
+    for (const need of requirements ?? []) {
+      const key = protectedResourceIdentity(need)
       const vendor = byId.get(need.vendorId.toLowerCase())
       const resource = vendor && resolveBindingResource(vendor.supportedResources, need)
-      return {
-        key: protectedResourceIdentity(need),
-        title: need.resourceTitle || vendor?.description.displayName || need.vendorId,
-        serviceName: vendor?.description.displayName || need.vendorId,
-        logoUrl: resource?.icon?.url ?? vendor?.description.logo?.url,
-        color: resource?.icon ? undefined : vendor?.description.color,
+      const isPrivate = Boolean(vendor && resource?.ownerOnly)
+      const existing = grouped.get(key)
+      if (existing) {
+        if (isPrivate) existing.isPrivate = true
+        if (!need.ambient) existing.ambient = false
+        if (!existing.gatekeeperIds.includes(need.gatekeeperId)) existing.gatekeeperIds.push(need.gatekeeperId)
+      } else {
+        grouped.set(key, {
+          item: {
+            key,
+            title: need.resourceTitle || vendor?.description.displayName || need.vendorId,
+            serviceName: vendor?.description.displayName || need.vendorId,
+            logoUrl: resource?.icon?.url ?? vendor?.description.logo?.url,
+            color: resource?.icon ? undefined : vendor?.description.color,
+          },
+          isPrivate,
+          ambient: Boolean(need.ambient),
+          gatekeeperIds: [need.gatekeeperId],
+        })
       }
     }
-    const isPrivate = (need: ObserverBindingNeed) => {
-      const vendor = byId.get(need.vendorId.toLowerCase())
-      return Boolean(vendor && resolveBindingResource(vendor.supportedResources, need)?.ownerOnly)
-    }
     const activeReport = preflight.key === preflightKey ? preflight.report : undefined
-    const summary = summarizeSharePreflight({
-      requirements: requirements ?? [],
-      report: activeReport,
-      keyOf: protectedResourceIdentity,
-      isPrivate,
-      buildItem: buildResource,
-    })
+    const summary = summarizeSharePreflight([...grouped.values()], activeReport)
     const privateList = summary.warnings.filter(item => item.status === 'private')
     return {
       privateKeys: new Set(privateList.map(resource => resource.key)),
-      total: summary.checkedCount,
+      total: grouped.size,
       preflightSummary: summary,
     }
   }, [requirements, vendors, preflight, preflightKey])
@@ -1227,7 +1236,7 @@ export default function ShareModal({
                 onValueChange={(value: GadgetAccess) => {
                   if (value === held) return
                   if (value === 'use' && !checkReady) return
-                  if (value === 'use' && (requirements?.length ?? 0) > 0) {
+                  if (value === 'use' && hasCheckableResources) {
                     setConfirmationTarget({ kind: 'upgrade', profileId: profile.id })
                     return
                   }

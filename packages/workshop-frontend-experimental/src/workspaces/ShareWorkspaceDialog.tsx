@@ -95,6 +95,8 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     report?: PreflightShareResult
   }>({ status: 'idle' })
   const preflightSeq = useRef(0)
+  // Cancel any in-flight preflight grant if the dialog closes while checking.
+  useEffect(() => () => { preflightSeq.current++ }, [])
   // Whose access to the gadget is being changed, and what came of the last change.
   const [changing, setChanging] = useState<string>()
   const [changed, setChanged] = useState<{ tone: 'success' | 'info' | 'error'; message: string }>()
@@ -158,16 +160,10 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     const { profile } = person
     if (heldOf(person) === 'view' && access === 'use') {
       if (!checkReady) return
-      if (!confirmed && (resources?.length ?? 0) > 0) {
+      if (!confirmed && hasCheckableResources) {
         setChanged(undefined)
         setConfirmation({ kind: 'upgrade', userId: profile.id })
-        const seq = preflightSeq.current + 1
-        void runPreflight(profile.id).then((report) => {
-          if (seq !== preflightSeq.current) return
-          if (summarizePreflight(report).warnings.length === 0) {
-            changeAccess(person, 'use', true)
-          }
-        })
+        void runPreflight(profile.id, () => changeAccess(person, 'use', true))
         return
       }
     }
@@ -190,26 +186,20 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   const feedbackId = `share-${workspaceId}-feedback`
   const removable = (person: CollaboratorInfo) => standing !== undefined && person.profile.id !== user.id && canChange(person, standing, user.id)
   const resources = ready?.requirements && protectedResources(ready.requirements, ready.vendors)
-  const resourceByGatekeeper = useMemo(() => {
-    const map = new Map<number, ProtectedResource>()
-    for (const resource of resources ?? []) {
-      for (const need of resource.needs) map.set(need.gatekeeperId, resource)
-    }
-    return map
-  }, [resources])
-  const summarizePreflight = (report?: PreflightShareResult) =>
-    summarizeSharePreflight({
-      requirements: (ready?.requirements ?? []).filter((need) => resourceByGatekeeper.has(need.gatekeeperId)),
-      report,
-      keyOf: (need) => resourceByGatekeeper.get(need.gatekeeperId)!.key,
-      isPrivate: (need) => resourceByGatekeeper.get(need.gatekeeperId)?.ownerOnly === true,
-      buildItem: (need) => resourceByGatekeeper.get(need.gatekeeperId)!,
-    })
+  const preflightEntries = useMemo(
+    () => (resources ?? []).map((resource) => ({
+      item: resource,
+      isPrivate: resource.ownerOnly === true,
+      ambient: resource.needs.length > 0 && resource.needs.every((need) => need.ambient === true),
+      gatekeeperIds: resource.needs.map((need) => need.gatekeeperId),
+    })),
+    [resources],
+  )
+  const hasCheckableResources = preflightEntries.some((entry) => !entry.ambient)
   const preflightReport = preflight.userId === confirmation?.userId ? preflight.report : undefined
   const preflightSummary = useMemo(
-    () => summarizePreflight(preflightReport),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [ready?.requirements, resourceByGatekeeper, preflightReport],
+    () => summarizeSharePreflight(preflightEntries, preflightReport),
+    [preflightEntries, preflightReport],
   )
   const preflightChecking = preflight.status === 'checking' && preflight.userId === confirmation?.userId
   const checkReady = Boolean(ready?.requirementsSettled && (ready.requirements?.length === 0 || ready.vendors !== undefined || ready.vendorsFailed))
@@ -217,34 +207,30 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     : preflightSummary.warnings.length > 1 ? 'Can’t open it without access to these' : undefined
   const confirmingInvite = confirmation?.kind === 'invite' && (preflightChecking || warning !== undefined || preflightSummary.allAllowed)
 
-  const runPreflight = async (userId: string): Promise<PreflightShareResult | undefined> => {
+  const runPreflight = async (userId: string, onClear?: () => void) => {
     const seq = ++preflightSeq.current
     setPreflight({ status: 'checking', userId })
+    let report: PreflightShareResult | undefined
     try {
-      const report = await session.preflightShare([userId], grantOf(target, 'use'))
-      if (seq !== preflightSeq.current) return undefined
-      setPreflight({ status: 'done', userId, report })
-      return report
+      report = await session.preflightShare([userId], grantOf(target, 'use'))
     } catch {
-      if (seq !== preflightSeq.current) return undefined
-      setPreflight({ status: 'done', userId })
-      return undefined
+      report = undefined
+    }
+    if (seq !== preflightSeq.current) return
+    setPreflight({ status: 'done', userId, report })
+    if (onClear && summarizeSharePreflight(preflightEntries, report).warnings.length === 0) {
+      onClear()
     }
   }
 
   const handleInviteSubmit = (userId: string) => {
     if (inviteAccess === 'use' && !checkReady) return
-    if (inviteAccess === 'use' && !refusal(userId) && (resources?.length ?? 0) > 0) {
+    if (inviteAccess === 'use' && !refusal(userId) && hasCheckableResources) {
       invite.setValue(userId)
       setConfirmation({ kind: 'invite', userId })
-      const seq = preflightSeq.current + 1
-      void runPreflight(userId).then((report) => {
-        if (seq !== preflightSeq.current) return
-        const summary = summarizePreflight(report)
-        if (summary.warnings.length === 0) {
-          setConfirmation(undefined)
-          invite.invite(userId)
-        }
+      void runPreflight(userId, () => {
+        setConfirmation(undefined)
+        invite.invite(userId)
       })
       return
     }

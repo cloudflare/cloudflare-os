@@ -285,25 +285,19 @@ describe('resourceTree', () => {
 })
 
 describe('summarizeSharePreflight', () => {
-  const reqs: ObserverBindingNeed[] = [
-    { gatekeeperId: 1, vendorId: 'google', resourceTitle: 'Q4 Forecast', resourceUrl: 'https://docs.google.com/spreadsheets/d/1' },
-    { gatekeeperId: 2, vendorId: 'google', resourceTitle: 'Gmail', resourceTypeId: 'gmail' },
-    { gatekeeperId: 3, vendorId: 'slack', resourceTitle: '#eng' },
+  const entries = [
+    { item: { key: '1', title: 'Q4 Forecast' }, isPrivate: false, gatekeeperIds: [1] },
+    { item: { key: '2', title: 'Gmail' }, isPrivate: true, gatekeeperIds: [2] },
+    { item: { key: '3', title: '#eng' }, isPrivate: false, gatekeeperIds: [3] },
   ]
 
   it('orders private, then denied (with shareUrl), then unknown, and sets canRecheck', () => {
-    const summary = summarizeSharePreflight({
-      requirements: reqs,
-      report: {
-        connections: [
-          { gatekeeperId: 1, recipients: [{ recipient: 'bob@example.com', result: { status: 'denied', resources: [{ url: 'https://docs.google.com/spreadsheets/d/1' }] } }] },
-          { gatekeeperId: 2, recipients: [{ recipient: 'bob@example.com', result: { status: 'denied' } }] },
-          { gatekeeperId: 3, recipients: [{ recipient: 'bob@example.com', result: { status: 'unknown' } }] },
-        ],
-      },
-      keyOf: (r) => String(r.gatekeeperId),
-      isPrivate: (r) => r.resourceTypeId === 'gmail',
-      buildItem: (r) => ({ key: String(r.gatekeeperId), title: r.resourceTitle }),
+    const summary = summarizeSharePreflight(entries, {
+      connections: [
+        { gatekeeperId: 1, recipients: [{ recipient: 'bob@example.com', result: { status: 'denied', resources: [{ url: 'https://docs.google.com/spreadsheets/d/1' }] } }] },
+        { gatekeeperId: 2, recipients: [{ recipient: 'bob@example.com', result: { status: 'denied' } }] },
+        { gatekeeperId: 3, recipients: [{ recipient: 'bob@example.com', result: { status: 'unknown' } }] },
+      ],
     })
 
     expect(summary.warnings).toEqual([
@@ -316,19 +310,17 @@ describe('summarizeSharePreflight', () => {
     expect(summary.checkedCount).toBe(3)
   })
 
-  it('marks allAllowed when every connection returns allowed', () => {
-    const shareable = reqs.filter((r) => r.resourceTypeId !== 'gmail')
-    const summary = summarizeSharePreflight({
-      requirements: shareable,
-      report: {
-        connections: [
-          { gatekeeperId: 1, recipients: [{ recipient: 'bob@example.com', result: { status: 'allowed' } }] },
-          { gatekeeperId: 3, recipients: [{ recipient: 'bob@example.com', result: { status: 'allowed' } }] },
-        ],
-      },
-      keyOf: (r) => String(r.gatekeeperId),
-      isPrivate: () => false,
-      buildItem: (r) => ({ key: String(r.gatekeeperId), title: r.resourceTitle }),
+  it('marks allAllowed when every non-ambient connection returns allowed, ignoring ambient unknown', () => {
+    const shareable = [
+      ...entries.filter((e) => !e.isPrivate),
+      { item: { key: '4', title: 'Scheduled Tasks' }, isPrivate: false, ambient: true, gatekeeperIds: [4] },
+    ]
+    const summary = summarizeSharePreflight(shareable, {
+      connections: [
+        { gatekeeperId: 1, recipients: [{ recipient: 'bob@example.com', result: { status: 'allowed' } }] },
+        { gatekeeperId: 3, recipients: [{ recipient: 'bob@example.com', result: { status: 'allowed' } }] },
+        { gatekeeperId: 4, recipients: [{ recipient: 'bob@example.com', result: { status: 'unknown' } }] },
+      ],
     })
 
     expect(summary.warnings).toEqual([])
