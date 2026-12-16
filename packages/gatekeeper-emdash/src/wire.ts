@@ -44,8 +44,15 @@ export function segment(value: unknown): string {
     throw new Error("Invalid EmDash path component.");
   return encodeURIComponent(id);
 }
-/** Only list names that a child handle can address. */
-export function supportsSegment(value: unknown) {
+export function temporary(value: unknown): value is string {
+  return typeof value === "string" && /^pending:[a-f0-9-]{36}$/.test(value);
+}
+export function pendingReference(value: unknown): value is string {
+  return typeof value === "string" && temporary(value.replace(/^revision:/, ""));
+}
+/** A saved resource must fit in its URL and never resolve as a pending action or revision. */
+export function supportsResourceKey(value: unknown): value is string {
+  if (pendingReference(value)) return false;
   try {
     segment(value);
     return true;

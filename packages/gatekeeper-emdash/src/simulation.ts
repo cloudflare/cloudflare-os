@@ -1,12 +1,9 @@
 import type { Ref } from "./resources";
 import { privateNeed, taxonomyGroup, type Need } from "./access";
 import type { Change } from "./writes";
-import { obj, pick, rows, segment, str, type Data } from "./wire";
+import { obj, pick, rows, segment, str, temporary, type Data } from "./wire";
 import type { Result } from "./reads";
 
-export function temporary(value: unknown): value is string {
-  return typeof value === "string" && /^pending:[a-f0-9-]{36}$/.test(value);
-}
 /** Only creation returns a token computed from the inserted row. Updates can return another editor's intervening draft. */
 export const createsEntry = (x: Change) =>
   x.method === "createDraft" || x.method === "createTranslation";

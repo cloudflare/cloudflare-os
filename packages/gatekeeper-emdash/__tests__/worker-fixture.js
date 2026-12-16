@@ -461,6 +461,12 @@ export class Test extends DurableObject {
     using sectionPicker = sectionCard.ui;
     const filter = { ...root, query: "Footer" };
     const firstPage = await sectionPicker.browse(filter);
+    if (
+      firstPage.items.length !== 1 ||
+      !firstPage.items[0].id.endsWith("/sections/first") ||
+      !firstPage.nextCursor
+    )
+      throw Error("unsupported section slug hid a valid section or the next page");
     const more = await sectionPicker.browse({ ...filter, cursor: firstPage.nextCursor });
     if (!more.items[0]?.id.endsWith("/sections/late") || more.nextCursor)
       throw Error("missing section on the second page");

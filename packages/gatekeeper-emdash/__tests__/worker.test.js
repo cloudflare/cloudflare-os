@@ -327,7 +327,13 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       if (mode === "MCP" && new URL(req.url).searchParams.get("limit") === "50")
         return Response.json({
           success: true,
-          data: { items: [{ name: "bad/area" }, { name: "one", label: "Valid area" }] },
+          data: {
+            items: [
+              { name: "bad/area" },
+              { name: "pending:" + crypto.randomUUID() },
+              { name: "one", label: "Valid area" },
+            ],
+          },
         });
       return Response.json({
         success: true,
@@ -341,7 +347,10 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       return Response.json({
         success: true,
         data: {
-          items: [{ slug: more ? "late" : "first", title: "Footer" }],
+          items: [
+            { slug: "a".repeat(513), title: "Footer" },
+            { slug: more ? "late" : "first", title: "Footer" },
+          ],
           nextCursor: more ? undefined : "more-sections",
         },
       });
@@ -462,7 +471,13 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           collections: [],
         },
       },
-      menus: { items: [{ ...resource, name: "footer/legal" }, resource] },
+      menus: {
+        items: [
+          { ...resource, name: "footer/legal" },
+          { ...resource, name: "pending:" + crypto.randomUUID() },
+          resource,
+        ],
+      },
       "menus/one": { ...resource, items: [] },
       "sections/one": { ...resource, title: "Footer", content: [], source: "user" },
       "widget-areas/one": { ...resource, widgets: [] },

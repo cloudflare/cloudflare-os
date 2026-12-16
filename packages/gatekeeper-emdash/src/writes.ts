@@ -9,7 +9,6 @@ import {
   setsTermParent,
   termInputIssue,
   validTermLocale,
-  temporary,
 } from "./simulation";
 import { richTextFields } from "./rich-text";
 import { ActionApplyError } from "@gadgets/gatekeeper-kit/actions";
@@ -59,8 +58,9 @@ import {
   rows,
   supports,
   segment as seg,
-  supportsSegment,
+  supportsResourceKey,
   str,
+  temporary,
   type Data,
   type Source,
 } from "./wire";
@@ -158,11 +158,13 @@ function only(value: unknown, keys: string) {
 function requireWriteAccess(ref: Ref, method: string, args: Data) {
   if (ref.kind === "Layout" && (method === "createWidgetArea" || method === "createMenu")) {
     const input = obj(args.input);
-    if (!supportsSegment(input.name))
-      throw new ActionApplyError("Choose a name that fits in one URL path segment.");
+    if (!supportsResourceKey(input.name))
+      throw new ActionApplyError(
+        "Choose a name that fits in one URL path segment and is not reserved for pending actions.",
+      );
     if (
       method === "createMenu" &&
-      (!validTermLocale(input.locale) || !supportsSegment(input.locale))
+      (!validTermLocale(input.locale) || !supportsResourceKey(input.locale))
     )
       throw new ActionApplyError("Choose a valid menu locale such as en or fr-CA.");
   }
@@ -171,7 +173,7 @@ function requireWriteAccess(ref: Ref, method: string, args: Data) {
     (ref.kind === "Section" && method === "update" && obj(args.patch).slug !== undefined)
   ) {
     const slug = obj(method === "update" ? args.patch : args.input).slug;
-    if (typeof slug !== "string" || !/^[a-z0-9-]+$/.test(slug) || !supportsSegment(slug))
+    if (typeof slug !== "string" || !/^[a-z0-9-]+$/.test(slug) || !supportsResourceKey(slug))
       throw new ActionApplyError(
         "Use at most 512 lowercase letters, numbers and hyphens for the section slug.",
       );

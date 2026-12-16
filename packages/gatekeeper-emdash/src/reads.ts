@@ -37,7 +37,6 @@ import {
   validTermLocale,
   matchesLayoutDeletion,
   sameResource,
-  temporary,
 } from "./simulation";
 import {
   filePath,
@@ -47,8 +46,9 @@ import {
   route,
   rows,
   segment as seg,
-  supportsSegment,
+  supportsResourceKey,
   str,
+  temporary,
   type Data,
   type Source,
 } from "./wire";
@@ -2347,8 +2347,8 @@ export async function lookup(
         rows(d.translations ?? d.items)
           .filter(
             (row) =>
-              supportsSegment(row.name) &&
-              supportsSegment(row.locale) &&
+              supportsResourceKey(row.name) &&
+              supportsResourceKey(row.locale) &&
               !pending.some((x) => matchesLayoutDeletion(x, "Menu", row)),
           )
           // The inventory exposes translation groups under content:read.
@@ -2408,7 +2408,7 @@ export async function lookup(
       const kind = sections ? "Section" : "WidgetArea";
       const visible = rows(data.items).filter(
         (row) =>
-          supportsSegment(sections ? row.slug : row.name) &&
+          supportsResourceKey(sections ? row.slug : row.name) &&
           !pending.some((x) => matchesLayoutDeletion(x, kind, row)),
       );
       return page(

@@ -300,6 +300,8 @@ describe("resource grants", () => {
       base + "/plugins/tools",
       base + "#tool=x",
       base + "/content//id",
+      base + "/menus/pending%3A" + crypto.randomUUID() + "/en",
+      base + "/widget-areas/revision%3Apending%3A" + crypto.randomUUID(),
     ])
       expect(() => parseGrant(url, origin)).toThrow();
     for (const id of ["..", "a/b", "%2f", "a\\b", ""]) expect(() => segment(id)).toThrow();
@@ -6969,6 +6971,8 @@ describe("domain behavior and observer coverage", () => {
     const valid = { name: "main", locale: "en", label: "Main", id: "one" };
     const invalid = [
       { name: "footer/legal", locale: "en" },
+      { name: "pending:" + crypto.randomUUID(), locale: "en" },
+      { name: "revision:pending:" + crypto.randomUUID(), locale: "en" },
       { name: "main", locale: "en/us" },
       { name: "main", locale: "en" + "-us".repeat(171) },
     ];
@@ -6998,7 +7002,14 @@ describe("domain behavior and observer coverage", () => {
   it("only creates and lists widget areas that can be reopened by name", async () => {
     const { session, get, queue } = setup();
     const layout = await session({ kind: "Layout" });
-    const invalid = ["sidebar/promo", "..", "bad%name", "a".repeat(513)];
+    const invalid = [
+      "sidebar/promo",
+      "..",
+      "bad%name",
+      "a".repeat(513),
+      "pending:" + crypto.randomUUID(),
+      "revision:pending:" + crypto.randomUUID(),
+    ];
     for (const name of invalid)
       await expect(
         layout.write("createWidgetArea", { input: { name, label: "Area" } }),

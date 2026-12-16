@@ -2,7 +2,7 @@ import { RpcTarget } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
 import type * as T from "./types";
 import type { Session, Pager } from "./session";
-import { temporary } from "./simulation";
+import { temporary } from "./wire";
 import type { Root } from "./resources";
 
 // Only the methods of the selected class cross the RPC boundary. Internal state is

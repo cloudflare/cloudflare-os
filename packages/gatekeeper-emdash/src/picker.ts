@@ -24,7 +24,7 @@ import {
   str,
   rows,
   segment,
-  supportsSegment,
+  supportsResourceKey,
   obj,
   type Data,
 } from "./wire";
@@ -203,12 +203,14 @@ export class Picker extends RpcTarget implements PickerApi {
       const nextCursor = data.nextCursor ? str(data.nextCursor) : null;
       if (nextCursor && cursor === nextCursor) throw new Error("EmDash repeated a media page.");
       return {
-        items: rows(data.items).map((row) => ({
-          id: base + view.path.replace(":id", segment(row.id)),
-          title: String((assets ? row.filename : row.name) || row.id),
-          subtitle: str(row.id),
-          kind: "leaf" as const,
-        })),
+        items: rows(data.items)
+          .filter((row) => supportsResourceKey(row.id))
+          .map((row) => ({
+            id: base + view.path.replace(":id", segment(row.id)),
+            title: String((assets ? row.filename : row.name) || row.id),
+            subtitle: str(row.id),
+            kind: "leaf" as const,
+          })),
         nextCursor,
         notice: assets ? "" : "Search folders by name.",
       };
@@ -228,12 +230,14 @@ export class Picker extends RpcTarget implements PickerApi {
       );
       const nextCursor = data.nextCursor ? str(data.nextCursor) : null;
       if (nextCursor && nextCursor === cursor) throw new Error("EmDash repeated a byline page.");
-      const items = rows(data.items).map((row) => ({
-        id: base + "/" + segment(row.id),
-        title: str(row.displayName || row.slug || row.id),
-        subtitle: [row.slug, row.locale, row.id].filter(Boolean).join(" · "),
-        kind: "leaf" as const,
-      }));
+      const items = rows(data.items)
+        .filter((row) => supportsResourceKey(row.id))
+        .map((row) => ({
+          id: base + "/" + segment(row.id),
+          title: str(row.displayName || row.slug || row.id),
+          subtitle: [row.slug, row.locale, row.id].filter(Boolean).join(" · "),
+          kind: "leaf" as const,
+        }));
       if (directory && !cursor && !query.trim())
         items.unshift({
           id: base,
@@ -255,7 +259,8 @@ export class Picker extends RpcTarget implements PickerApi {
       if (nextCursor && nextCursor === cursor) throw new Error("EmDash repeated a page.");
       return {
         items: rows(data.items).flatMap((item) => {
-          const key = str(section ? item.slug : (item.id ?? item.operationId));
+          const key = section ? item.slug : (item.id ?? item.operationId);
+          if (!supportsResourceKey(key)) return [];
           const title = section ? str(item.title || key) : key;
           const subtitle = section ? key : String(item.state ?? "");
           if (
@@ -321,7 +326,8 @@ export class Picker extends RpcTarget implements PickerApi {
       return {
         notice,
         items: models.flatMap((model) => {
-          const slug = str(model.slug);
+          const slug = model.slug;
+          if (!supportsResourceKey(slug)) return [];
           const title = str(model.label || slug);
           if (!matches(title + " " + slug)) return [];
           if (model.titleField) this.#titles.set(slug, str(model.titleField));
@@ -347,6 +353,7 @@ export class Picker extends RpcTarget implements PickerApi {
     // displayed values on this page and let the user request the next one.
     const page = await sizedPage(api, collectionPath(slug), { cursor }, 8);
     const items = rows(page.items).flatMap((item) => {
+      if (!supportsResourceKey(item.id)) return [];
       const data = obj(item.data);
       const title = entryTitle(data, item.slug, titleField) ?? str(item.id);
       const subtitle = [item.id, item.locale, item.status].filter(Boolean).join(" · ");
@@ -451,7 +458,7 @@ export class Picker extends RpcTarget implements PickerApi {
         : ["Taxonomy", "Menu", "WidgetArea"].includes(kind)
           ? x.name
           : x.id;
-      if (!supportsSegment(id) || (kind === "Menu" && !supportsSegment(x.locale))) continue;
+      if (!supportsResourceKey(id) || (kind === "Menu" && !supportsResourceKey(x.locale))) continue;
       add(id, x);
     }
     return options;

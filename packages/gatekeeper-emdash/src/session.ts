@@ -60,12 +60,13 @@ import {
   rows,
   segment,
   str,
+  temporary,
+  pendingReference,
   type Data,
   type Source,
 } from "./wire";
 import {
   createsEntry,
-  temporary,
   localRead,
   mediaMoves,
   overlay,
@@ -213,10 +214,7 @@ function mapReferences(ref: Ref, method: string, args: Data, visit: (id: string)
   const paths = referencePaths[ref.kind + "." + method];
   if (!paths) return args;
   function map(value: unknown, path: string[]): unknown {
-    if (!path.length)
-      return typeof value === "string" && temporary(value.replace(/^revision:/, ""))
-        ? visit(value)
-        : value;
+    if (!path.length) return pendingReference(value) ? visit(value) : value;
     if (!value || typeof value !== "object") return value;
     const [key, ...rest] = path;
     if (key === "*") {
@@ -237,7 +235,7 @@ function mapReferences(ref: Ref, method: string, args: Data, visit: (id: string)
 function dependencies(change: Change) {
   const refs = new Set<string>();
   function visit(value: string) {
-    if (temporary(value.replace(/^revision:/, ""))) refs.add(value);
+    if (pendingReference(value)) refs.add(value);
     return value;
   }
   // Resuming a transfer uses a saved review record, not a pending creation.
@@ -311,7 +309,7 @@ export class Actions {
     return answer;
   }
   #resolve(value: unknown, epoch: string, required: boolean): unknown {
-    if (typeof value === "string" && temporary(value.replace(/^revision:/, ""))) {
+    if (pendingReference(value)) {
       const rev = value.startsWith("revision:");
       const stored = this.#answer(rev ? value.slice(9) : value, epoch);
       const resolved = rev ? stored?.revision : stored?.id;

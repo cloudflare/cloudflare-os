@@ -1,6 +1,6 @@
 import type { SupportedResource } from "@gadgets/workshop-shared/gatekeeper";
 import { validateCustomEndpoint } from "@gadgets/mcp-shared/endpoint";
-import { segment } from "./wire";
+import { supportsResourceKey } from "./wire";
 
 const definitions = {
   Site: ["", "Editorial site", "Content, media, bylines, taxonomy and layout."],
@@ -233,7 +233,7 @@ export function parseGrant(input: string, origin: string) {
     for (const key of ["collection", "id", "locale"] as const) {
       const i = fields.indexOf(":" + key);
       if (i >= 0) {
-        segment(parts[i]);
+        if (!supportsResourceKey(parts[i])) throw new Error("Invalid EmDash resource identifier.");
         ref[key] = parts[i];
       }
     }
