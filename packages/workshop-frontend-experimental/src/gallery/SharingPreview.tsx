@@ -54,9 +54,10 @@ const CHECKLIST = { id: 7, title: 'Launch checklist' }
 
 // What the workspace reads that whoever it is shared with is asked about.
 const REQUIREMENTS: ObserverBindingNeed[] = [
-  { gatekeeperId: 3, vendorId: 'google', resourceTitle: 'Q3 budget' },
+  { gatekeeperId: 2, vendorId: 'google', resourceTypeId: 'gmail', resourceTitle: 'Gmail — ada@example.com', resourceUrl: 'https://mail.google.com/' },
+  { gatekeeperId: 3, vendorId: 'google', resourceTypeId: 'drive-folder', resourceTitle: 'Q3 budget', resourceUrl: 'https://drive.google.com/drive/folders/q3-budget' },
   { gatekeeperId: 4, vendorId: 'gitlab', resourceTitle: 'All repositories', resourceUrl: 'https://gitlab.com' },
-  { gatekeeperId: 6, vendorId: 'google', resourceTitle: 'Hiring plan' },
+  { gatekeeperId: 6, vendorId: 'google', resourceTypeId: 'document', resourceTitle: 'Hiring plan', resourceUrl: 'https://docs.google.com/document/d/hiring-plan/edit' },
   { gatekeeperId: 5, vendorId: ADMIN_CONNECTION_ID, resourceTitle: 'Deployment admin' },
 ]
 const DIGEST: ObserverBindingPathStep = { type: 'agentSpawner', id: 20, title: 'Weekly digest' }
@@ -84,6 +85,7 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
     { profile: GRACE, addedBy: [by('ada')], access: BUILD },
     { profile: ALAN, addedBy: [by('grace')], access: { role: 'use', gadgetIds: [CHECKLIST.id] } },
   ]
+  let requirements = [...REQUIREMENTS]
   let own: ShareLinkInfo | undefined
   const meta: WorkspaceMetadata = {
     id: 'notes',
@@ -104,7 +106,14 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
     }),
     listCollaborators: () => later(() => structuredClone(people)),
     // A gadget's say how each is reached, as the server's do for one shared to use.
-    listObserverRequirements: (grant: CollaboratorGrant) => later(() => (grant === 'workspace' ? REQUIREMENTS : REQUIREMENTS.map((need) => ({ ...need, paths: REACHED[need.gatekeeperId] ?? [[]] })))),
+    listObserverRequirements: (grant: CollaboratorGrant) => later(() => (grant === 'workspace' ? requirements : requirements.map((need) => ({ ...need, paths: REACHED[need.gatekeeperId] ?? [[]] })))),
+    getGatekeeperById: (id: number) => ({
+      getId: () => later(() => id),
+      listChatsUsing: () => later(() => (id === 2 ? [{ id: 101, title: 'Weekly inbox triage', created: new Date(0), updated: new Date(0) }] : [])),
+      remove: () => later(() => { requirements = requirements.filter((need) => need.gatekeeperId !== id) }),
+      [Symbol.dispose]: () => {},
+    }),
+    deleteChat: () => later(() => {}),
     addCollaborator: (username: string, grant: CollaboratorGrant) => later(() => {
       const found = DIRECTORY.find(({ id }) => id === username.trim().toLowerCase())
       if (!found) return null
@@ -139,7 +148,18 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
   } satisfies SharingOverseer
   const api = {
     openWorkspace: () => overseer,
-    listGatekeeperVendors: () => later(() => [{ id: 'google', description: { displayName: 'Google Drive', color: '#1a73e8' }, supportedResources: [] }, { id: 'gitlab', description: { displayName: 'GitLab', color: '#fc6d26' }, supportedResources: [] }]),
+    listGatekeeperVendors: () => later(() => [
+      {
+        id: 'google',
+        description: { displayName: 'Google', color: '#1a73e8' },
+        supportedResources: [
+          { id: 'gmail', urlPattern: 'https://mail.google.com/*', title: 'Gmail Mailbox', description: '', ownerOnly: true },
+          { id: 'drive-folder', urlPattern: 'https://drive.google.com/drive/folders/:folderId', title: 'Google Drive Folder', description: '' },
+          { id: 'document', urlPattern: 'https://docs.google.com/document/d/:docId/*', title: 'Google Doc', description: '' },
+        ],
+      },
+      { id: 'gitlab', description: { displayName: 'GitLab', color: '#fc6d26' }, supportedResources: [] },
+    ]),
     searchUsers: (query: string, exclude: string[]) => later(() =>
       DIRECTORY.filter(({ id, name }) => !exclude.includes(id) && name.toLowerCase().includes(query.toLowerCase()))),
   }
@@ -418,13 +438,28 @@ const RESOURCE_LISTS: { label: string; entries: ProtectedResourceEntry[] }[] = [
   },
 ]
 
+const PRIVATE_GMAIL = resource('gmail', 'Gmail — ada@example.com', GOOGLE, { url: 'https://mail.google.com/' })
+
 /** Sharing a workspace: the dialog over fake workspaces, and each of the blocks it is made of. */
 export const SharingPreview = () => (
   <>
     <Section title="ShareWorkspaceDialog (invite by username, grace or katherine, say, to edit everything in it; a name that changes nothing says why without asking; what its connections ask of whoever joins; remove from a person's menu, which asks first and lists who they let in; your own link, on or off, and Copy link follows it; from a gadget, people added use that gadget alone, under one line for everyone who can edit, and its protected resources say what puts each in scope; restricted data and owner-only cautions; someone who can only use it is told they can't share; one that can't be read says so with Try again)">
       {Object.keys(SETUPS).map((setup) => <DialogDemo key={setup} setup={setup} />)}
     </Section>
-    <Section title="ProtectedResourceList (what whoever it is shared with must see for themselves, each under its service’s logo, linked where it has an address; a gadget’s under what puts each in scope: what it reads itself first, then its agents, the gadgets they use, its automations, and what it only read in the past, one reached more than one way under each)">
+    <Section title="ProtectedResourceList (what whoever it is shared with must see for themselves, each under its service’s logo, linked where it has an address; Private resources sorted into their own subsection above everything else)">
+      <figure className="flex w-full max-w-md flex-col gap-2 self-start">
+        <figcaption className="text-sm text-kumo-subtle">With a private connection (Private · Other protected resources)</figcaption>
+        <div className="flex flex-col gap-5">
+          <ProtectedResourceList
+            heading={{ title: 'Private', count: 1, description: 'These resources prevent other people from opening this workspace.' }}
+            entries={[PRIVATE_GMAIL]}
+          />
+          <ProtectedResourceList
+            heading={{ title: 'Other protected resources', count: 3 }}
+            entries={[BUDGET, REPOS, ADMIN]}
+          />
+        </div>
+      </figure>
       {RESOURCE_LISTS.map(({ label, entries }) => (
         <figure key={label} className="flex w-full max-w-md flex-col gap-2 self-start">
           <figcaption className="text-sm text-kumo-subtle">{label}</figcaption>

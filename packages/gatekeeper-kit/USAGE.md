@@ -18,7 +18,8 @@ sequencing that span more than one symbol.
 These sequences compose Layer-1 leaves; the kit ships no connect assembly. The conformance account
 in [`__tests__/workerd/conformance/gatekeeper.ts`](__tests__/workerd/conformance/gatekeeper.ts) is
 the executable reference. Production gatekeepers stage and commit reconnects; GitLab also fences
-each connect on its connection generation, as the variants below do, and GitHub does not yet.
+each connect and reconnect commit on its connection generation, as the variants below do, while
+GitHub fences its first connect and not yet its reconnect commit.
 `disposeMintIfSafe`, `revokeLiveGrantBestEffort`, and `toGrant`
 are gatekeeper-owned placeholders, not kit exports; `client` is an `OAuthClient` (see
 [OAuth token endpoint](#oauth-token-endpoint)).
@@ -32,11 +33,12 @@ so a disconnect or newer connect cannot be overwritten during the exchange:
 type ConnectAttempt = { codeVerifier: string; redirectUri: string; startedUnder: string };
 
 const pkce = await createPkce();
-const state = advanceToOAuth<ConnectAttempt>(kv, linkNonce, Date.now(), {
+// A factory, so a link that is no longer valid mints no generation in a wiped account.
+const state = advanceToOAuth<ConnectAttempt>(kv, linkNonce, Date.now(), () => ({
   codeVerifier: pkce.codeVerifier,
   redirectUri,
   startedUnder: this.#creds.connectionGeneration(),
-});
+}));
 if (state === null) throw new Error("This connect link has expired. Start again.");
 const authorize = client.authorizationUrl({
   redirectUri, state, scopes, codeChallenge: pkce.codeChallenge,
@@ -111,9 +113,8 @@ the form is shown and give the form a second one:
 
 ```ts
 // GET /<account>/<linkNonce>
-const formNonce = advanceToOAuth(kv, linkNonce, Date.now(), {
-  startedUnder: this.#creds.connectionGeneration(),
-});
+const formNonce = advanceToOAuth(kv, linkNonce, Date.now(),
+  () => ({ startedUnder: this.#creds.connectionGeneration() }));
 if (formNonce === null) throw new Error("This connect link has expired. Start again.");
 return formPageResponse(connectFormHtml({
   title: "Connect Vendor",
@@ -157,7 +158,10 @@ for Workshop to call `commitReconnect(stageId)`:
 ```ts
 type ReconnectStage = { grant: Grant; startedUnder: string };
 
-if (this.#creds.connectionGeneration() !== claim.startedUnder) {
+if (
+  !isCurrentConnectAttempt(this.ctx.storage.kv, oauthNonce)
+  || !this.#creds.isCurrentConnection(claim.startedUnder)
+) {
   await disposeMintIfSafe(grant);
   throw new Error("This account's connection changed while reconnecting. Start again.");
 }
@@ -570,6 +574,35 @@ const storage = {
 Persisted RPC stubs, `RpcTarget` behavior, and `crypto.subtle.timingSafeEqual` need workerd tests.
 Those suites live under [`__tests__/workerd/`](__tests__/workerd/) and load
 `@gadgets/scripts/assert-workerd`, so a failed Workers pool cannot pass silently in Node.
+
+### Test a gatekeeper through `./testing`
+
+A gatekeeper's own workerd suite starts from a connected account and reaches its gatekeeper as the
+overseer does. `./testing` holds what is the same in each (alongside `branchHarnessCases` and
+`runBranchHarness` for checking branch isolation):
+
+- `seedCredentials(kv, grant)` stores a grant as a finished connect flow does. The coordinator's
+  records are its own layout: a test that writes them by key breaks when the layout moves.
+- `GatekeeperTestHost` is the Durable Object a test worker subclasses, naming its gatekeeper's class.
+  It instantiates the gatekeeper as a facet and runs a scenario there, since neither a facet's stub
+  nor a session's can be handed to a test: `run()` for calls on a session (optionally on a
+  `BranchView`), `queueLog()` for what the session's `RecordingQueue` was asked,
+  `refuseObservations()` to have it refuse a read, as a user may, and `applyActions()`,
+  `stageActions()`, and `rejectAction()` to decide what it staged. Its facet stubs are minted
+  through the host's `ctx.restore()`, as the overseer's are, so the gatekeeper's own `ctx.restore()`
+  works under test, e.g. for a hook's delivery stub, and what it mints restores the facet after an
+  abort. The test worker needs the `allow_irrevocable_stub_storage` compatibility flag, without
+  which `ctx.restore` is undefined (see the kit's [`vitest.worker.config.ts`](vitest.worker.config.ts)).
+  A stored stub cannot be the first call into a new test Worker isolate: the host installs what
+  lets the pool reach `[restore]` when it is constructed, so make an ordinary host call first.
+  The host keeps each facet's first `props` in its storage, so they must be storable. A binding
+  such as a fake vendor's `Fetcher` fails there with `DataCloneError`; resolve it from `this.env`
+  in `gatekeeperClass()` instead.
+- `run()`, `applyActions()`, `stageActions()`, and `rejectAction()` return an `Outcome`, read with
+  `unwrap()` or `failure()`: a rejection that crosses RPC is reported as unhandled even where the
+  test expects it. `queueLog()` returns the log itself, and `refuseObservations()` nothing.
+
+No deployed Worker imports this module.
 
 ## Caching
 

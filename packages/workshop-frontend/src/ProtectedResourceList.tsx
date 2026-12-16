@@ -5,7 +5,8 @@ import { Info, ShieldCheck, Trash } from '@phosphor-icons/react'
 import type { RpcStub } from 'capnweb'
 import {
   ADMIN_CONNECTION_ID,
-  type AiChatMetadata, type ObserverBindingNeed, type ObserverBindingPathStep, type Overseer, type WorkpieceId,
+  type AiChatMetadata, type ObserverBindingNeed, type ObserverBindingPathStep, type Overseer,
+  type WorkpieceId,
 } from '@gadgets/workshop-shared/api'
 import { GatekeeperIcon } from './components/GatekeeperIcon'
 import { WorkshopButton, WorkshopIconButton } from './components/WorkshopControls'
@@ -60,6 +61,13 @@ const describeStep = (step: ObserverBindingPathStep, owner: string) => {
   }
 }
 
+/** Stable identity for deduplicating connections that read the same underlying resource. */
+export const protectedResourceIdentity = (need: Pick<ObserverBindingNeed, 'vendorId' | 'resourceUrl' | 'resourceTitle'>): string =>
+  need.vendorId.toLowerCase() + (need.resourceUrl ? ' url:' + need.resourceUrl : ' title:' + need.resourceTitle)
+
+const countDistinctResources = (requirements: readonly ObserverBindingNeed[]): number =>
+  new Set(requirements.map(protectedResourceIdentity)).size
+
 type ConnectionDeletion = {
   requirement: ObserverBindingNeed
   chats: Pick<AiChatMetadata, 'id' | 'title'>[] | 'loading' | 'failed'
@@ -79,11 +87,17 @@ export const ProtectedResourceList = ({
   requirements,
   failed,
   vendorBranding,
+  privateResourceKeys,
+  gadget = false,
   deletion,
 }: {
   requirements: ObserverBindingNeed[]
   failed: boolean
   vendorBranding: ReadonlyMap<string, VendorBranding>
+  /** Resource identities statically private to the owner's account (`ownerOnly`). */
+  privateResourceKeys?: ReadonlySet<string>
+  /** True when showing a single gadget's resources rather than a whole workspace's. */
+  gadget?: boolean
   /**
    * `onDeleted` drops the row. Focus still in the row has moved to the next row's control, or the
    * previous one's; with none left it is still in the dropped row, for the dialog to place. Focus
@@ -100,11 +114,21 @@ export const ProtectedResourceList = ({
   // The row expanded to confirm its deletion, at most one at a time.
   const [confirmation, setConfirmation] = useState<ConnectionDeletion | null>(null)
   const [deleting, setDeleting] = useState(false)
-  const listRef = useRef<HTMLUListElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const rowTextId = useId()
   // The ambient row whose "Always included" status is shown, pinned when tapped open.
   const [statusTooltip, setStatusTooltip] = useState<{ gatekeeperId: WorkpieceId; pinned: boolean } | null>(null)
+
+  // A failed refresh replaces the rows with its notice, except an open confirmation's: a deletion
+  // may be in flight there, and it must stay where focus and the outcome can reach it. The list
+  // keeps its place in the tree either way, so React doesn't remount the row focus is in.
+  const rows = failed ? (confirmation ? [confirmation.requirement] : []) : requirements
+  const privateRows = rows.filter(requirement => privateResourceKeys?.has(protectedResourceIdentity(requirement)))
+  const otherRows = rows.filter(requirement => !privateResourceKeys?.has(protectedResourceIdentity(requirement)))
+  const displayed = [...privateRows, ...otherRows]
+  const privateCount = countDistinctResources(privateRows)
+  const otherCount = countDistinctResources(otherRows)
 
   const controlOf = (gatekeeperId: WorkpieceId) => listRef.current?.querySelector<HTMLElement>(
     `li[data-gatekeeper-id="${gatekeeperId}"] [data-resource-control]`)
@@ -175,8 +199,8 @@ export const ProtectedResourceList = ({
     const focusInRow = listRef.current?.querySelector(`li[data-gatekeeper-id="${requirement.gatekeeperId}"]`)
       ?.contains(document.activeElement) ?? false
     flushSync(() => setDeleting(false))
-    const index = requirements.findIndex(candidate => candidate.gatekeeperId === requirement.gatekeeperId)
-    const neighbor = requirements[index + 1] ?? requirements[index - 1]
+    const index = displayed.findIndex(candidate => candidate.gatekeeperId === requirement.gatekeeperId)
+    const neighbor = displayed[index + 1] ?? displayed[index - 1]
     if (focusInRow && neighbor) controlOf(neighbor.gatekeeperId)?.focus()
     setConfirmation(null)
     deletion.onDeleted(requirement.gatekeeperId)
@@ -337,7 +361,6 @@ export const ProtectedResourceList = ({
 
   const renderBranches = (branches: Branches, owner?: string): ReactNode => (
     <ul
-      ref={owner === undefined ? listRef : undefined}
       role="list"
       className={owner === undefined
         ? 'overflow-hidden rounded-2xl border border-kumo-line/80 bg-kumo-base p-2'
@@ -361,10 +384,6 @@ export const ProtectedResourceList = ({
     </ul>
   )
 
-  // A failed refresh replaces the rows with its notice, except an open confirmation's: a deletion
-  // may be in flight there, and it must stay where focus and the outcome can reach it. The list
-  // keeps its place in the tree either way, so React doesn't remount the row focus is in.
-  const rows = failed ? (confirmation ? [confirmation.requirement] : []) : requirements
   return (
     <>
       {failed && (
@@ -372,7 +391,35 @@ export const ProtectedResourceList = ({
           Couldn’t check which resources recipients will be asked to verify.
         </p>
       )}
-      {(!failed || rows.length > 0) && renderBranches(buildTree(rows))}
+      {(!failed || rows.length > 0) && (
+        <div ref={listRef} className={privateRows.length > 0 ? 'space-y-4' : undefined}>
+          {privateRows.length > 0 && (
+            <section aria-label="Private" className="space-y-1.5">
+              <div className="px-1">
+                <h3 className="text-[13px] leading-5 font-medium text-kumo-default">
+                  Private <span className="font-normal text-kumo-subtle">({privateCount})</span>
+                </h3>
+                <p className="text-[12px] leading-4 text-kumo-subtle">
+                  {gadget
+                    ? 'These resources prevent other people from using this gadget live.'
+                    : 'These resources prevent other people from opening this workspace.'}
+                </p>
+              </div>
+              {renderBranches(buildTree(privateRows))}
+            </section>
+          )}
+          {otherRows.length > 0 && (
+            <div className={privateRows.length > 0 ? 'space-y-1.5' : undefined}>
+              {privateRows.length > 0 && (
+                <h3 className="px-1 text-[13px] leading-5 font-medium text-kumo-default">
+                  Other protected resources <span className="font-normal text-kumo-subtle">({otherCount})</span>
+                </h3>
+              )}
+              {renderBranches(buildTree(otherRows))}
+            </div>
+          )}
+        </div>
+      )}
     </>
   )
 }

@@ -29,7 +29,7 @@ import { useUserDirectorySearch } from './features/user-directory/useUserDirecto
 import { ShareWarning, type WarningResource } from './features/sharing/ShareWarning'
 import { useGatekeeperVendorsStatus } from './useGatekeeperVendors'
 import { useVendorBranding } from './useVendorBranding'
-import { ProtectedResourceList } from './ProtectedResourceList'
+import { ProtectedResourceList, protectedResourceIdentity } from './ProtectedResourceList'
 import { ShareSnapshotPreview } from './ShareSnapshotPreview'
 import { getStoredSelectedModel, newChatMode } from './modelSelection'
 import { logRpcFailure } from './rpcErrors'
@@ -762,14 +762,13 @@ export default function ShareModal({
 
   const { vendors, settled: vendorsSettled } = useGatekeeperVendorsStatus(open ? authenticatedApi : null)
   const checkReady = requirementsStatus !== 'loading' && (requirements?.length === 0 || vendorsSettled)
-  const { privateResources, total } = useMemo(() => {
+  const { privateResources, privateKeys, total } = useMemo(() => {
     const byId = new Map(vendors.map(vendor => [vendor.id.toLowerCase(), vendor]))
     const resources = new Map<string, WarningResource | undefined>()
     for (const need of requirements ?? []) {
-      const vendorId = need.vendorId.toLowerCase()
-      const key = vendorId + (need.resourceUrl ? ' url:' + need.resourceUrl : ' title:' + need.resourceTitle)
+      const key = protectedResourceIdentity(need)
       if (resources.get(key)) continue
-      const vendor = byId.get(vendorId)
+      const vendor = byId.get(need.vendorId.toLowerCase())
       const resource = vendor && resolveBindingResource(vendor.supportedResources, need)
       resources.set(key, vendor && resource?.ownerOnly ? {
         key,
@@ -779,7 +778,12 @@ export default function ShareModal({
         color: resource.icon ? undefined : vendor.description.color,
       } : undefined)
     }
-    return { privateResources: [...resources.values()].filter(item => item !== undefined), total: resources.size }
+    const privateList = [...resources.values()].filter(item => item !== undefined)
+    return {
+      privateResources: privateList,
+      privateKeys: new Set(privateList.map(resource => resource.key)),
+      total: resources.size,
+    }
   }, [requirements, vendors])
 
   // Staged chips already identify the invite; only an upgrade needs a separate target.
@@ -1298,29 +1302,37 @@ export default function ShareModal({
               People you add must verify access to these resources before they can use
               this {gadgetId === undefined ? 'workspace' : 'gadget'}.
             </p>
-            <ProtectedResourceList
-              requirements={requirements ?? []}
-              failed={requirementsFailed}
-              vendorBranding={vendorBranding}
-              deletion={gadgetId === undefined ? {
-                overseer,
-                onDeleted: gatekeeperId => {
-                  const focused = document.activeElement
-                  flushSync(() => setRequirements(current =>
-                    current && current.filter(requirement => requirement.gatekeeperId !== gatekeeperId)))
-                  // The page closes with its last connection. Forget it was open, or a refresh
-                  // that lists a new connection would reopen it unasked.
-                  if (!resourcesButtonRef.current) setSubpage(current => current === 'resources' ? null : current)
-                  // Focus was on the deleted row, with no row left to take it, or on the page's
-                  // opener, which closed with it.
-                  if (focused instanceof HTMLElement && !focused.isConnected) {
-                    (backButtonRef.current ?? peopleInputRef.current)?.focus({ preventScroll: true })
-                  }
-                  onConnectionDeleted?.(gatekeeperId)
-                },
-                onFocusLost: () => backButtonRef.current?.focus({ preventScroll: true }),
-              } : undefined}
-            />
+            {!vendorsSettled && !requirementsFailed ? (
+              <p role="status" className="py-6 text-center text-[13px] text-kumo-subtle">
+                Loading resources…
+              </p>
+            ) : (
+              <ProtectedResourceList
+                requirements={requirements ?? []}
+                failed={requirementsFailed}
+                vendorBranding={vendorBranding}
+                privateResourceKeys={privateKeys}
+                gadget={gadgetId !== undefined}
+                deletion={gadgetId === undefined ? {
+                  overseer,
+                  onDeleted: gatekeeperId => {
+                    const focused = document.activeElement
+                    flushSync(() => setRequirements(current =>
+                      current && current.filter(requirement => requirement.gatekeeperId !== gatekeeperId)))
+                    // The page closes with its last connection. Forget it was open, or a refresh
+                    // that lists a new connection would reopen it unasked.
+                    if (!resourcesButtonRef.current) setSubpage(current => current === 'resources' ? null : current)
+                    // Focus was on the deleted row, with no row left to take it, or on the page's
+                    // opener, which closed with it.
+                    if (focused instanceof HTMLElement && !focused.isConnected) {
+                      (backButtonRef.current ?? peopleInputRef.current)?.focus({ preventScroll: true })
+                    }
+                    onConnectionDeleted?.(gatekeeperId)
+                  },
+                  onFocusLost: () => backButtonRef.current?.focus({ preventScroll: true }),
+                } : undefined}
+              />
+            )}
           </div>
         )}
         {shownSubpage === 'snapshot' && gadgetId !== undefined && (

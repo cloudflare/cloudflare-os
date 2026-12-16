@@ -118,8 +118,9 @@ export type TextInputProps = {
 
 /** Props of {@link RadioCards}. */
 export type RadioCardsProps = {
+  /** Selected option value; callers should pass `null` or an enabled option. */
   value?: string | null;
-  options: Array<{ value: string; title: string; description: string }>;
+  options: Array<{ value: string; title: string; description: string; disabled?: boolean }>;
   onChange(value: string): void;
   /**
    * One bordered list of single-line rows, each its radio, its title and then its description, for

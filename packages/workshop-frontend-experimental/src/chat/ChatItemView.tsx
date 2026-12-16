@@ -62,6 +62,8 @@ export type ChatItemHandlers = {
   /** Sets up what an agent asked to be connected to (`SetUpConnection`). */
   onSetUpConnection: (request: ConnectionItem) => ActionResult
   onDenyConnection: (requestId: string) => ActionResult
+  /** Warning shown on pending connection requests that would block existing collaborators. */
+  connectionWarning?: (request: ConnectionItem) => { title: string; description?: string } | undefined
   onApproveWebFetch: (requestIds: readonly string[]) => ActionResult
   onDenyWebFetch: (requestId: string) => ActionResult
   /** Sends what a view in an answer suggested, as the viewer's message; resolves to whether it went. */
@@ -249,6 +251,7 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
         ? (
           <ConnectionRequestCard
             {...request}
+            warning={handlers.connectionWarning?.(item)}
             state="pending"
             onSetUp={() => handlers.onSetUpConnection(item)}
             onDeny={() => handlers.onDenyConnection(item.requestId)}

@@ -197,6 +197,8 @@ export const AddConnection = memo(function AddConnection({ workspaceId, open, on
         <ConnectResource
           open={open}
           onOpenChange={onOpenChange}
+          workspaceId={workspaceId}
+          gadgetId={gadget?.id}
           vendorId={chosen.vendorId}
           name={chosen.service.name}
           logoUrl={chosen.service.logoUrl}
