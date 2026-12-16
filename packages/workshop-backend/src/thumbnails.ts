@@ -148,8 +148,16 @@ export interface ThumbnailPoolStats {
 
 async function closeBrowserSessionById(binding: BrowserRun, sessionId: string): Promise<"closing" | "closed"> {
   if (typeof binding.closeSession === "function") {
-    const result = await binding.closeSession(sessionId);
-    return result.status;
+    try {
+      const result = await binding.closeSession(sessionId);
+      return result.status;
+    } catch (error) {
+      // Miniflare wraps the binding in an RPC Proxy where `typeof binding.closeSession === "function"`
+      // is true even though calling it throws a missing-method error; fall back to HTTP DELETE only
+      // for that case while propagating real close failures to reconciliation.
+      const msg = error instanceof Error ? error.message : String(error);
+      if (!msg.includes("does not implement the method")) throw error;
+    }
   }
   // Local Miniflare exposes session closure over the Browser Run HTTP route rather than RPC.
   const res = await binding.fetch(
@@ -1233,7 +1241,10 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
       } else {
         const nextAttempts = currentRow.attempts + 1;
         if (nextAttempts >= THUMBNAIL_MAX_ATTEMPTS) {
-          const deleted = this.#sql.exec(
+          // Reserve markThumbnailFailed() for confirmed non_capturable gadget errors; transient
+          // retryable errors (e.g. R2 outages) simply drop the queued job so fresh demand recovers
+          // once infrastructure is healthy.
+          this.#sql.exec(
             `DELETE FROM pending_captures
              WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ? AND generation = ?`,
             job.workspace_id,
@@ -1241,16 +1252,6 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
             claimId,
             job.generation,
           );
-          if (deleted.rowsWritten > 0) {
-            try {
-              const overseer = this.ctx.exports.OverseerDurableObject.get(
-                this.ctx.exports.OverseerDurableObject.idFromString(job.workspace_id),
-              );
-              await overseer.markThumbnailFailed(job.workpiece_id, job.generation);
-            } catch {
-              // Best-effort; Overseer remains safe without failure suppression.
-            }
-          }
         } else {
           const backoffMs = EAGER_DEBOUNCE_MS * (2 ** (nextAttempts - 1));
           this.#sql.exec(

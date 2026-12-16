@@ -516,7 +516,7 @@ export const useLibraryThumbnails = ({
       (entries) => {
         for (const entry of entries) {
           const key = keysByElementRef.current.get(entry.target)
-          if (!key) continue
+          if (!key || elementsByKeyRef.current.get(key) !== entry.target) continue
           if (entry.isIntersecting) {
             if (!visibleKeysRef.current.has(key)) {
               visibleKeysRef.current.add(key)
