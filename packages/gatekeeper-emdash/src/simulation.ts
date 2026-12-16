@@ -385,11 +385,15 @@ export function previewTermUpdates(
     for (const [member, childGroup] of groups)
       if (!deleted.has(member) && parentOf(childGroup) === group) return "children";
   }
-  let renamed = false;
+  const affectedSlugs = new Set<string>();
   for (const [index, change] of changes.entries()) {
     if (change.method === "deleteTerm") {
       const id = str(change.args.id);
-      if (!deletionIssue(id)) deleted.add(id);
+      if (!deletionIssue(id)) {
+        deleted.add(id);
+        const slug = terms.get(id)?.slug;
+        if (slug) affectedSlugs.add(str(slug));
+      }
       continue;
     }
     if (change.method === "reorderTerms") {
@@ -475,12 +479,13 @@ export function previewTermUpdates(
       if (!patch.parentId) continue;
     } else {
       if (patch.slug !== undefined) {
-        renamed = true;
         const saved = terms.get(id);
         if (!saved || !termUrlMatches(change, { ...saved, ...local.get(id) })) continue;
         if (patch.slug !== saved.slug) {
           const locale = resolve(saved.locale);
           if (!claimUrl(id, patch.slug, locale)) continue;
+          affectedSlugs.add(str(saved.slug));
+          affectedSlugs.add(str(patch.slug));
           occupied.delete(termUrlKey(saved.slug, locale));
         }
       }
@@ -498,7 +503,7 @@ export function previewTermUpdates(
     groups,
     created,
     anchors,
-    renamed,
+    affectedSlugs,
     deleted,
     position(term: Data) {
       return positions.get(groups.get(str(term.id)) ?? taxonomyGroup(term)) ?? 0;

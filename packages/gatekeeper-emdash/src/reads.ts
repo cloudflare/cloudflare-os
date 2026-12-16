@@ -623,7 +623,10 @@ export async function effectiveTermChanges(
   const family = pending.filter((x) => x.ref.kind === "Taxonomy" && x.ref.id === r.id);
   let hierarchical = false;
   let definitionId: string | undefined;
-  if (checkParent || family.some((x) => setsTermParent(x.method, x.args))) {
+  if (
+    checkParent ||
+    family.some((x) => x.method === "delete" || setsTermParent(x.method, x.args))
+  ) {
     if (temporary(r.id)) {
       const create = pending.find(
         (x) => x.ref.kind === "Taxonomies" && x.method === "create" && x.key === r.id,
@@ -632,7 +635,10 @@ export async function effectiveTermChanges(
     } else {
       const definition = record(await api.get("taxonomies/" + seg(r.id)));
       hierarchical = definition.hierarchical === true;
-      if (family.some((x) => x.method === "update")) definitionId = taxonomyGroup(definition);
+      if (family.some((x) => x.method === "update" || x.method === "delete"))
+        definitionId = taxonomyGroup(definition);
+      if (definitionId && family.some((x) => x.method === "delete" && x.targetId === definitionId))
+        throw new Error("Wait for the taxonomy deletion decision before using its terms.");
     }
   }
   const changes: Change[] = [];
@@ -1558,8 +1564,7 @@ export async function lookup(
         ) ?? [];
       if (
         method === "getTerm" &&
-        !preview?.renamed &&
-        !preview?.deleted.size &&
+        !preview?.affectedSlugs.has(str(a.slug)) &&
         !additions(preview).some((row) => row.slug === a.slug)
       ) {
         const row = obj((await api.get(path + "/" + seg(a.slug), { locale })).term);
@@ -1590,13 +1595,34 @@ export async function lookup(
         inventory && !termLocale
           ? [...inventory.values()]
           : flattenTerms(rows((await api.get(path, { locale: termLocale })).terms));
+      // The tree is ordered for display. It cannot tell us which of
+      // several equivalent locale spellings wins a slug lookup.
+      let preferred: unknown;
+      if (method === "getTerm" && termLocale && terms.filter((t) => t.slug === a.slug).length > 1)
+        preferred = obj((await api.get(path + "/" + seg(a.slug), { locale })).term).id;
       const visible = visibleTerms((view) => {
         const items = edited(view, [...terms, ...additions(view)]);
         if (method === "getTerm") {
           const matches = items.filter((term) => term.slug === a.slug);
+          if (matches.length <= 1) return matches;
           if (!termLocale)
-            matches.sort((left, right) => str(left.locale).localeCompare(str(right.locale)));
-          return matches.slice(0, 1);
+            return matches
+              .toSorted(
+                (left, right) =>
+                  str(left.locale).localeCompare(str(right.locale)) ||
+                  str(left.id).localeCompare(str(right.id)),
+              )
+              .slice(0, 1);
+          const winner =
+            matches.find((row) => row.id === preferred) ??
+            matches.find(
+              (row) =>
+                String(row.locale).toLowerCase() ===
+                String(view?.filter ?? termLocale).toLowerCase(),
+            );
+          if (!winner)
+            throw new Error("Wait for the term changes before resolving this locale's aliases.");
+          return [winner];
         }
         const parent = options.parentId
           ? terms.find((term) => term.id === options.parentId)

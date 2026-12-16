@@ -307,6 +307,9 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   )
     summary =
       "Update this taxonomy term. Changing the slug can break links to the old archive URL.";
+  if (x.ref.kind === "Taxonomy" && x.method === "delete")
+    summary =
+      "Delete this taxonomy in every locale. EmDash permanently removes all its definitions, every term and all term assignments, including those on published entries.";
   if (x.ref.kind === "Taxonomy" && x.method === "deleteTerm")
     summary =
       "Delete this term. If this is the last locale variant, EmDash removes every assignment to the term across the site, including on published entries.";
