@@ -565,6 +565,11 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     }
   }
 
+  /** Read the actual group's preflight description over the facet RPC. */
+  async gmailDescribeAccess(facetName: string, id: string, props: GmailGatekeeperImplProps, ids: string[]) {
+    return this.#gatekeeper(facetName, id, props).describeAccess(ids);
+  }
+
   /** The facet's verifyObserverAccess(), with each observer's verifier minted for its account. */
   async gmailVerifyObserverAccess(
       facetName: string, id: string, props: GmailGatekeeperImplProps,

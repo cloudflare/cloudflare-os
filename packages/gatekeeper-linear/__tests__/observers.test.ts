@@ -414,7 +414,11 @@ describe("renderActionCard RPC", () => {
       { id: "state-todo", name: "Todo", type: "unstarted" },
       { id: "state-prog", name: "In Progress", type: "started" },
     ];
-    linearApi((query) => {
+    const members = [
+      { id: "user-alex", name: "Alex", displayName: "Alex", email: "alex@acme.dev", active: true, app: false },
+      { id: "bot-coder", name: "Coder", displayName: "Coder", email: null, active: true, app: true },
+    ];
+    linearApi((query, vars) => {
       if (query.includes("teams(")) {
         return { teams: { nodes: [{ id: "team-1", key: "ENG", name: "Engineering" }] } };
       }
@@ -423,6 +427,15 @@ describe("renderActionCard RPC", () => {
       }
       if (query.includes("labels(")) {
         return { team: { labels: { nodes: [{ id: "lbl-1", name: "bug" }] } } };
+      }
+      if (query.includes("users(")) {
+        const filterJson = JSON.stringify(vars?.filter ?? {});
+        const filtered = members.filter(m =>
+          filterJson.includes(`"${m.id}"`)
+          || (m.email && filterJson.includes(`"${m.email}"`))
+          || filterJson.includes(`"${m.name}"`),
+        );
+        return { users: { nodes: filtered } };
       }
       if (query.includes("issue(")) {
         return {
@@ -447,18 +460,21 @@ describe("renderActionCard RPC", () => {
       descriptionMarkdown: "Show tickets natively.",
       state: "In Progress",
       priority: "high",
+      assignee: "alex@acme.dev",
       labels: ["bug"],
     });
     const issue = (await session.getIssue("ENG-42")) as unknown as LinearIssue;
     await issue.setState("In Progress");
+    await issue.setAssignee("Coder");
     await issue.postComment("Looks good");
 
-    expect(actions).toHaveLength(3);
+    expect(actions).toHaveLength(4);
     expect(actions[0]!.description.descriptionIsComplete).toBe(true);
     expect("cardHtml" in actions[0]!.description).toBe(false);
 
     const createdCard = await gk.renderActionCard(actions[0]!.id, actions[0]!.description as never);
     expect(createdCard).toContain("Add &lt;resource&gt; cards");
+    expect(createdCard).toContain("Alex (alex@acme.dev)");
     expect(createdCard).toContain("In Progress");
     expect(createdCard).toContain("bug");
     expect(createdCard).not.toContain("team-1");
@@ -469,12 +485,15 @@ describe("renderActionCard RPC", () => {
     expect(movedCard).toContain("In Progress");
     expect(movedCard).toContain("&rarr;");
 
-    const commentCard = await gk.renderActionCard(actions[2]!.id, actions[2]!.description as never);
+    const assignedCard = await gk.renderActionCard(actions[2]!.id, actions[2]!.description as never);
+    expect(assignedCard).toContain("Coder (bot-coder) (app)");
+
+    const commentCard = await gk.renderActionCard(actions[3]!.id, actions[3]!.description as never);
     expect(commentCard).toContain("ENG-42");
     expect(commentCard).toContain("Looks good");
 
     // Once rejected, renderActionCard returns null.
-    await gk.rejectAction(actions[2]!.id);
-    expect(await gk.renderActionCard(actions[2]!.id, actions[2]!.description as never)).toBeNull();
+    await gk.rejectAction(actions[3]!.id);
+    expect(await gk.renderActionCard(actions[3]!.id, actions[3]!.description as never)).toBeNull();
   });
 });

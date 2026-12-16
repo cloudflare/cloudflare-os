@@ -1,7 +1,8 @@
 /* eslint-disable react/react-in-jsx-scope */
-// Classic Workshop approval card rendering in real Chromium: on-demand gatekeeper HTML cards in
-// ReviewRequest and PendingChangesTray, per-mount nonced CSP blocking gatekeeper scripts, live
-// theme updates, Exact request disclosure, restricted-mode bypass, and Try again retry handling.
+// Classic Workshop approval card rendering in real Chromium: shared @gadgets/ui ActionCardFrame in
+// ReviewRequest and PendingChangesTray, per-mount nonced CSP blocking gatekeeper scripts, observed
+// auto-resize from initial height, live theme updates, Exact request disclosure, restricted-mode
+// bypass, and keyboard-focus preservation across async Try again retries.
 
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -79,7 +80,12 @@ it('renders gatekeeper card HTML in an opaque nonced sandbox inside ReviewReques
 
     const iframe = await vi.waitUntil(() => container.querySelector('iframe'))
     expect(iframe.getAttribute('sandbox')).toBe('allow-scripts')
-    await vi.waitUntil(() => Number.parseFloat(iframe.style.height) > 40)
+    // Shared ActionCardFrame starts at MIN_HEIGHT (24px); waiting until it resizes above 60px
+    // proves the host bootstrap ran and laid out the rendered card HTML before asserting isolation.
+    await vi.waitUntil(() => Number.parseFloat(iframe.style.height) > 60)
+    const renderedHeight = Number.parseFloat(iframe.style.height)
+    expect(renderedHeight).toBeGreaterThan(60)
+    expect(renderedHeight).toBeLessThan(200)
     expect(loadActionCard).toHaveBeenCalledWith(11)
     expect(escaped).not.toHaveBeenCalled()
 
@@ -118,12 +124,13 @@ it('never calls loadActionCard or mounts an iframe in restricted mode and keeps 
   expect(loadActionCard).not.toHaveBeenCalled()
 })
 
-it('shows an inline error with Try again when card rendering rejects while keeping verbatim fields readable', async () => {
+it('shows an inline error with Try again and keeps keyboard focus through async retry into Exact request', async () => {
   let calls = 0
+  const retryResult = Promise.withResolvers<string | null>()
   const loadActionCard = vi.fn<(actionId: number) => Promise<string | null>>(async () => {
     calls++
     if (calls === 1) throw new Error('Connection restarting.')
-    return SAMPLE_CARD
+    return retryResult.promise
   })
 
   await act(async () => root.render(
@@ -143,9 +150,23 @@ it('shows an inline error with Try again when card rendering rejects while keepi
   expect(container.textContent).toContain('Connection restarting.')
   expect(container.textContent).toContain('verbatim-audit-991')
 
-  await act(async () => { await userEvent.click(retryBtn) })
+  // Pressing Enter keeps focus on the retry control while the retry is in flight (never BODY),
+  // then hands focus to Exact request once the card mounts.
+  retryBtn.focus()
+  expect(document.activeElement).toBe(retryBtn)
+  await act(async () => { await userEvent.keyboard('{Enter}') })
+  expect(retryBtn.textContent?.trim()).toBe('Retrying…')
+  expect(document.activeElement).toBe(retryBtn)
+
+  await act(async () => {
+    retryResult.resolve(SAMPLE_CARD)
+    await retryResult.promise
+  })
   const iframe = await vi.waitUntil(() => container.querySelector('iframe'))
-  await vi.waitUntil(() => Number.parseFloat(iframe.style.height) > 40)
+  await vi.waitUntil(() => Number.parseFloat(iframe.style.height) > 60)
+  const exactBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Exact request'))
+  expect(exactBtn).toBeDefined()
+  expect(document.activeElement).toBe(exactBtn)
   expect(loadActionCard).toHaveBeenCalledTimes(2)
 })
 
@@ -178,7 +199,6 @@ it('wires loadActionCard through PendingChangesTray when a pending item is expan
     />,
   ))
 
-  // Expand the resource group, then expand the action row inside it.
   const groupBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Linear'))
   expect(groupBtn).toBeDefined()
   await act(async () => { await userEvent.click(groupBtn!) })
@@ -188,6 +208,6 @@ it('wires loadActionCard through PendingChangesTray when a pending item is expan
   await act(async () => { await userEvent.click(actionBtn) })
 
   const iframe = await vi.waitUntil(() => container.querySelector('iframe'))
-  await vi.waitUntil(() => Number.parseFloat(iframe.style.height) > 40)
+  await vi.waitUntil(() => Number.parseFloat(iframe.style.height) > 60)
   expect(loadActionCard).toHaveBeenCalledWith(14)
 })

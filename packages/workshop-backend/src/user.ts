@@ -320,6 +320,10 @@ async function checkGatekeeperVendorFilter(
     vendorId: string,
     filter: GatekeeperVendorFilter): Promise<boolean> {
   try {
+    if (filter.vendorIds !== undefined && !filter.vendorIds.includes(vendorId)) {
+      return false;
+    }
+
     if (filter.resourceUrl) {
       let resources = await vendor.getSupportedResources();
       let matched = false;
@@ -2572,10 +2576,12 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
     let promises: Promise<GatekeeperVendorInfo | null>[] = [];
 
-    for (let [id, vendor] of this.vendors) {
-      if (disabledGatekeeperSet.has(id)) {
-        continue;  // Whole gatekeeper disabled by admin.
-      }
+    let ids = filter.vendorIds !== undefined
+        ? new Set(filter.vendorIds)
+        : this.vendors.keys();
+    for (let id of ids) {
+      let vendor = this.vendors.get(id);
+      if (!vendor || disabledGatekeeperSet.has(id)) continue;
       promises.push((async () => {
         if (filter && !(await checkGatekeeperVendorFilter(vendor, id, filter))) {
           return null;

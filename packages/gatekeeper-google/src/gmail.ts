@@ -1,8 +1,8 @@
 import {DurableObject, RpcStub, RpcTarget, restore} from "cloudflare:workers";
 import {skipRpcValidation, validateRpc} from "capnweb-validate";
 import type {
-  ActionDescription, ActionField, ActionKind, ApprovalQueue, Cursor, Gatekeeper, GatekeeperUserVerifier,
-  GitCache, ResourceDescription,
+  AccessDescription, ActionDescription, ActionField, ActionKind, ApprovalQueue, Cursor, Gatekeeper,
+  GatekeeperUserVerifier, GitCache, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
   base64UrlDecodedByteLength, decodeBase64UrlToBytes, enumerateGmailAttachments,
@@ -1386,13 +1386,16 @@ type DescribedSender = {mailbox: string; delegated: boolean};
 // message it answers, and every recipient receives them.
 // Mail from any address but the connected mailbox says whose it is, naming the mailbox as a field,
 // since prose is the gatekeeper's own words.
+const DELEGATED_SENDER_PROSE =
+  "Sent as another person's address that the connected mailbox may send mail for " +
+  "(Gmail's \"Treat as an alias\" is off).";
+
 function describeMessage(
     sender: DescribedSender, intro: string, message: DescribedMessage): ActionDescriptionBuilder {
   const builder = buildDescription(intro).inline("From", message.from);
   const address = senderAddress(message.from);
   if (sender.delegated) {
-    builder.prose("Sent as another person's address that the connected mailbox may send mail for " +
-      "(Gmail's \"Treat as an alias\" is off).")
+    builder.prose(DELEGATED_SENDER_PROSE)
       .inline("Connected mailbox", sender.mailbox);
   } else if (address !== undefined && address.toLowerCase() !== sender.mailbox.toLowerCase()) {
     builder.prose("Sent from one of the connected mailbox's Send mail as addresses.")
@@ -1563,8 +1566,8 @@ function renderGmailCardFromDescription(description: ActionDescription): SafeHtm
   // and work) see which mailbox sends the message without opening Exact request.
   const showFrom = from !== undefined;
   const showMailbox = connectedMailbox !== undefined;
-  // `describeMessage()` records delegated Send-mail-as (`treatAsAlias: false`) in gatekeeper prose.
-  const isDelegated = description.description.includes("Sent as another person's address");
+  // `describeMessage()` records delegated Send-mail-as (`treatAsAlias: false`) with the shared prose constant.
+  const isDelegated = description.description.includes(DELEGATED_SENDER_PROSE);
   const excerpt = cardExcerpt(plainText, 420);
   const hasHeaders = showFrom || showMailbox || to.length > 0 || cc.length > 0 || bcc.length > 0 || replyTo.length > 0;
 
@@ -6280,5 +6283,19 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
       if (parseGmailSubresource(id).kind !== reported) throw new Error("Not a subresource this Gmail binding reports.");
     }
     return verifyGoogleSubresourceAccess(observers, subresources);
+  }
+
+  async describeAccess(subresources: string[]): Promise<AccessDescription> {
+    if (!this.ctx.props.groupAddress) return {}; // Mailbox admission is ownerOnly, not a provider ACL.
+    // Use the pinned group, not a new directory lookup or a list of its members.
+    let state = new GmailGroupState(this.ctx.storage);
+    let group = state.pinnedGroup;
+    if (!group || state.gone) return {};
+    let subresourceId = gmailGroupSubresourceId(group);
+    if (!subresources.includes(subresourceId)) return {};
+    return { subresources: [{
+      subresourceId,
+      access: { kind: "principals", principals: [{ kind: "group", email: group.address }] },
+    }] };
   }
 }

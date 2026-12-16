@@ -2702,6 +2702,15 @@ function fieldListValue(description: ActionDescription, label: string): string[]
   return field.kind === "list" ? field.items : undefined;
 }
 
+// Formats a Linear assignee with unique identity (email, falling back to ID) and labels app users
+// because assigning a coding-agent app can trigger a billed run.
+function formatAssigneeCard(user: RawUser): string {
+  const name = user.displayName ?? user.name;
+  const identity = user.email ?? user.id;
+  const base = identity && identity !== name ? `${name} (${identity})` : name;
+  return user.app ? `${base} (app)` : base;
+}
+
 // On-demand approval card rendered strictly from the gatekeeper's pending `StoredAction` and the
 // submitted `ActionDescription` (no provider API calls, nothing stored in Overseer SQL).
 function renderLinearActionCard(action: StoredAction, description: ActionDescription) {
@@ -2709,7 +2718,7 @@ function renderLinearActionCard(action: StoredAction, description: ActionDescrip
     case "createIssue": {
       const attrs: ItemCardAttribute[] = [];
       if (action.synthetic.assignee) {
-        attrs.push({ label: "Assignee", value: action.synthetic.assignee.displayName ?? action.synthetic.assignee.name });
+        attrs.push({ label: "Assignee", value: formatAssigneeCard(action.synthetic.assignee) });
       }
       const labelNodes = action.synthetic.labels?.nodes ?? [];
       if (labelNodes.length) {
@@ -2760,7 +2769,7 @@ function renderLinearActionCard(action: StoredAction, description: ActionDescrip
       if ("assignee" in action.patch) {
         attrs.push({
           label: "Assignee",
-          value: action.patch.assignee ? (action.patch.assignee.displayName ?? action.patch.assignee.name) : "",
+          value: action.patch.assignee ? formatAssigneeCard(action.patch.assignee) : "",
         });
       }
       if (action.patch.priority !== undefined) {
