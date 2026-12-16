@@ -149,6 +149,21 @@ export interface ThumbnailPoolStats {
   quotaBlockedUntil: number;
 }
 
+/** Bounds a Browser Run control-plane call so a stalled RPC cannot wedge the pool scheduler or alarm(). */
+async function withControlTimeout<T>(op: Promise<T>, timeoutMs = 5_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      op,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Browser Run control call timed out")), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function closeBrowserSessionById(binding: BrowserRun, sessionId: string): Promise<"closing" | "closed"> {
   if (typeof binding.closeSession === "function") {
     try {
@@ -749,8 +764,9 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
       this.#armRecoveryBackstop(tickNow + unknownWindowMs);
 
       let acquired: { sessionId: string } | undefined;
+      let acquireOp: Promise<{ sessionId: string }> | undefined;
       try {
-        const limitInfo = await limits(binding);
+        const limitInfo = await withControlTimeout(limits(binding), 5_000);
         this.#maxConcurrentObserved = Math.max(1, limitInfo.maxConcurrentSessions);
         const postLimitsNow = Date.now();
         const refreshedMaxLanes = this.#configuredMaxLanes();
@@ -828,10 +844,11 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
           leaseId,
         );
         this.#armRecoveryBackstop(acquireStart + unknownWindowMs);
-        acquired = await acquire(binding, {
+        acquireOp = acquire(binding, {
           keep_alive: requestedKeepAlive,
           guardrails: { allowedDomains: [] },
         });
+        acquired = await withControlTimeout(acquireOp, 15_000);
         const acquireMs = Date.now() - acquireStart;
 
         this.#sql.exec(
@@ -861,6 +878,16 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
             `UPDATE scheduler_state SET quota_blocked_until = MAX(quota_blocked_until, ?) WHERE id = 1`,
             quota.blockedUntil,
           );
+        } else if (acquireOp && error instanceof Error && error.message === "Browser Run control call timed out") {
+          // Preserve the durable acquiring reservation until unknown_acquire_until and close any
+          // late-arriving session once the underlying acquire() eventually resolves.
+          const lateAcquire = acquireOp;
+          this.ctx.waitUntil(
+            lateAcquire
+              .then(({ sessionId }) => withControlTimeout(closeBrowserSessionById(binding, sessionId), 5_000))
+              .catch(() => {}),
+          );
+          this.#recordInfraBackoff(errNow);
         } else if (isDefiniteAcquireRefusal(error)) {
           this.#sql.exec(`DELETE FROM lanes WHERE lane_id = ? AND lease_id = ?`, nextLaneId, leaseId);
           this.#sql.exec(
@@ -933,20 +960,6 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
     if (closing.length === 0 && expiredUnknown.length === 0) return;
 
     let activeSessionIds: Set<string> | undefined;
-    const withControlTimeout = async <T>(op: Promise<T>): Promise<T> => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        return await Promise.race([
-          op,
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error("Browser Run control call timed out")), 5_000);
-          }),
-        ]);
-      } finally {
-        clearTimeout(timer);
-      }
-    };
-
     const ensureActiveSet = async () => {
       if (activeSessionIds) return activeSessionIds;
       try {
@@ -1368,7 +1381,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
         );
         if (binding) {
           try {
-            const status = await closeBrowserSessionById(binding, lane.sessionId);
+            const status = await withControlTimeout(closeBrowserSessionById(binding, lane.sessionId), 5_000);
             if (status === "closed") {
               this.#sql.exec(
                 `DELETE FROM lanes WHERE lane_id = ? AND lease_id = ? AND session_id = ?`,
@@ -1377,7 +1390,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
                 lane.sessionId,
               );
             } else {
-              const list = await sessions(binding).catch(() => undefined);
+              const list = await withControlTimeout(sessions(binding), 5_000).catch(() => undefined);
               if (list && !list.some(s => s.sessionId === lane.sessionId)) {
                 this.#sql.exec(
                   `DELETE FROM lanes WHERE lane_id = ? AND lease_id = ? AND session_id = ?`,
@@ -1388,7 +1401,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
               }
             }
           } catch {
-            // Remains 'closing' for alarm reconciliation.
+            // Remains 'closing' for alarm reconciliation once #closingLeases releases in finally.
           }
         } else {
           this.#sql.exec(`DELETE FROM lanes WHERE lane_id = ? AND lease_id = ?`, lane.laneId, lane.leaseId);

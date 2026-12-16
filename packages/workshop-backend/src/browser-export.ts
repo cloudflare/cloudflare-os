@@ -626,19 +626,22 @@ export async function captureGadgetThumbnailInBrowser(
         return { kind: "non_capturable" };
       }
 
+      let lastLightShotAt = Date.now();
       let light = await page.screenshot({ type: "webp", quality: 80 });
       let lightBlank = await isolatedRealm.evaluate(isWebpUniformBlank, Buffer.from(light).toString("base64"));
-      // If the initial quiet frame was still blank, resample within the remaining settle budget
-      // so gadgets whose first async paint lands after quietMs are still captured on this page.
-      while (lightBlank) {
-        const remaining = lightBudgetEnd - Date.now();
-        if (remaining <= 100) break;
-        await new Promise<void>(resolve => setTimeout(resolve, Math.min(300, remaining)));
-        const settleRemaining = Math.max(THUMBNAIL_DOM_SETTLE_MS, lightBudgetEnd - Date.now());
-        await isolatedRealm.evaluate(settleThumbnailFrame, "", THUMBNAIL_DOM_SETTLE_MS, settleRemaining);
+      // Resample blank frames through lightBudgetEnd (including one final sample at the deadline
+      // based on the screenshot timestamp, not post-decode time).
+      while (lightBlank && lastLightShotAt < lightBudgetEnd) {
+        const waitMs = Math.min(300, Math.max(0, lightBudgetEnd - Date.now()));
+        if (waitMs > 0) await new Promise<void>(resolve => setTimeout(resolve, waitMs));
+        const settleBudget = lightBudgetEnd - Date.now();
+        if (settleBudget > THUMBNAIL_DOM_SETTLE_MS) {
+          await isolatedRealm.evaluate(settleThumbnailFrame, "", THUMBNAIL_DOM_SETTLE_MS, settleBudget);
+        }
         if (moduleError || await page.evaluate(isThumbnailUnavailable)) {
           return { kind: "non_capturable" };
         }
+        lastLightShotAt = Date.now();
         light = await page.screenshot({ type: "webp", quality: 80 });
         lightBlank = await isolatedRealm.evaluate(isWebpUniformBlank, Buffer.from(light).toString("base64"));
       }
@@ -648,36 +651,49 @@ export async function captureGadgetThumbnailInBrowser(
       }
       if (lightBlank) return { kind: "blank_frame" };
 
-      await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
-      const darkBudgetEnd = Date.now() + 800;
-      await isolatedRealm.evaluate(settleThumbnailFrame, "", THUMBNAIL_DOM_SETTLE_MS, 800);
-      let darkCandidate = await page.screenshot({ type: "webp", quality: 80 });
-      let [lightHash, darkHash] = await Promise.all([
-        sha256Hex(light),
-        sha256Hex(darkCandidate),
-      ]);
-      let hasDark = darkHash !== lightHash;
-      let darkBlank = hasDark
-        ? await isolatedRealm.evaluate(isWebpUniformBlank, Buffer.from(darkCandidate).toString("base64"))
-        : false;
-      while (darkBlank) {
-        const remaining = darkBudgetEnd - Date.now();
-        if (remaining <= 100) break;
-        await new Promise<void>(resolve => setTimeout(resolve, Math.min(250, remaining)));
-        const settleRemaining = Math.max(THUMBNAIL_DOM_SETTLE_MS, darkBudgetEnd - Date.now());
-        await isolatedRealm.evaluate(settleThumbnailFrame, "", THUMBNAIL_DOM_SETTLE_MS, settleRemaining);
+      const lightHash = await sha256Hex(light);
+      let darkCandidate: Uint8Array = light;
+      let darkHash = lightHash;
+      let hasDark = false;
+      try {
+        // Optional dark variant: once the light frame is validated, a renderer/transport error
+        // during dark capture or resampling degrades cleanly to light-only rather than discarding light.
+        await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
+        const darkBudgetEnd = Date.now() + 800;
+        await isolatedRealm.evaluate(settleThumbnailFrame, "", THUMBNAIL_DOM_SETTLE_MS, 800);
+        let lastDarkShotAt = Date.now();
         darkCandidate = await page.screenshot({ type: "webp", quality: 80 });
         darkHash = await sha256Hex(darkCandidate);
         hasDark = darkHash !== lightHash;
-        darkBlank = hasDark
+        let darkBlank = hasDark
           ? await isolatedRealm.evaluate(isWebpUniformBlank, Buffer.from(darkCandidate).toString("base64"))
           : false;
+        // Resample both blank dark redraws and equal-to-light frames (delayed matchMedia dark
+        // redraws) up through darkBudgetEnd, including one final sample at the deadline.
+        while ((darkBlank || !hasDark) && lastDarkShotAt < darkBudgetEnd) {
+          const waitMs = Math.min(300, Math.max(0, darkBudgetEnd - Date.now()));
+          if (waitMs > 0) await new Promise<void>(resolve => setTimeout(resolve, waitMs));
+          const settleBudget = darkBudgetEnd - Date.now();
+          if (settleBudget > THUMBNAIL_DOM_SETTLE_MS) {
+            await isolatedRealm.evaluate(settleThumbnailFrame, "", THUMBNAIL_DOM_SETTLE_MS, settleBudget);
+          }
+          lastDarkShotAt = Date.now();
+          darkCandidate = await page.screenshot({ type: "webp", quality: 80 });
+          darkHash = await sha256Hex(darkCandidate);
+          hasDark = darkHash !== lightHash;
+          darkBlank = hasDark
+            ? await isolatedRealm.evaluate(isWebpUniformBlank, Buffer.from(darkCandidate).toString("base64"))
+            : false;
+        }
+        if (hasDark) {
+          const darkDims = parseWebpDimensions(darkCandidate);
+          if (!darkDims || lightDims.width !== darkDims.width || lightDims.height !== darkDims.height || darkBlank) {
+            hasDark = false;
+          }
+        }
+      } catch {
+        hasDark = false;
       }
-      const darkDims = parseWebpDimensions(darkCandidate);
-      if (!darkDims || lightDims.width !== darkDims.width || lightDims.height !== darkDims.height) {
-        throw new Error("Captured dark thumbnail WebP header was invalid or mismatched.");
-      }
-      if (darkBlank) hasDark = false;
       const digest = hasDark ? await sha256Hex(light, darkCandidate) : lightHash;
 
       return {
