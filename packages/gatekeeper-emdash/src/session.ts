@@ -308,6 +308,20 @@ export class Actions {
       if (review?.epoch === epoch)
         return privateResult({ id: r.id, ...pick(review, "state adminUrl expiresAt") });
     }
+    const removedFolders = new Set(
+      relevant
+        .filter((x) => x.ref.kind === "MediaFolder" && x.method === "delete")
+        .map((x) => str(x.ref.id)),
+    );
+    // A deletion unfiles the entire folder, including files outside the
+    // current page. A filtered query cannot recover all incoming files.
+    if (
+      removedFolders.size &&
+      ((r.kind === "MediaFolder" && removedFolders.has(str(r.id))) ||
+        (r.kind === "Asset" && r.folder && removedFolders.has(r.folder)) ||
+        (r.kind === "MediaLibrary" && method === "list" && obj(args.options ?? {}).unfiledOnly))
+    )
+      throw new Error("Wait for the folder deletion decision before reading this view.");
     // Only a library or site binding can supply a move. A standalone folder
     // grant must keep checking the saved membership, even for a download.
     const library = this.grant.ref.kind === "MediaLibrary" || this.grant.ref.kind === "Site";
@@ -382,7 +396,7 @@ export class Actions {
       await ensureParent(this.api, r);
     // Recheck provisional IDs until approval supplies the saved ID. Only
     // carry forward delivered rows, even when authorization has to retry.
-    const previous = typeof cursor === "object" && "previewIds" in cursor ? cursor : undefined;
+    const previous = typeof cursor === "object" ? cursor.preview : undefined;
     const shown = previous?.shown ?? new Set<string>();
     const previewIds: string[] = [];
     if (previous) {
@@ -397,6 +411,16 @@ export class Actions {
       base.needs = base.needs.filter(([kind, id]) => kind !== "asset" || !shown.has(id));
     }
     const result = overlay(base, r, method, args, relevant, !cursor);
+    if (
+      removedFolders.size &&
+      ((r.kind === "MediaLibrary" && method === "list") ||
+        (r.kind === "Asset" && method === "read"))
+    ) {
+      const items = method === "list" ? rows(result.value) : [obj(result.value)];
+      for (const item of items)
+        if (typeof item.folderId === "string" && removedFolders.has(item.folderId))
+          item.folderId = null;
+    }
     if (r.kind === "Collection" && method === "listEntries")
       await filterDraftLocales(this.api, result, str(r.id), obj(args.options ?? {}).locale);
     if ((await this.api.epoch()) !== epoch)
@@ -404,15 +428,27 @@ export class Actions {
     const folders = r.kind === "MediaLibrary" && method === "listFolders";
     const media = (r.kind === "MediaLibrary" || r.kind === "MediaFolder") && method === "list";
     if (
-      (folders || media || (r.kind === "Redirects" && method === "list")) &&
-      typeof result.cursor === "string"
+      result.cursor &&
+      (previous ||
+        result.supplementalIds ||
+        folders ||
+        media ||
+        (r.kind === "Redirects" && method === "list"))
     ) {
-      // Every folder can move in sort order after a rename. Assets and
-      // redirects only need to remember previews inserted on the first page.
-      if (folders || !cursor) {
-        for (const item of rows(result.value)) previewIds.push(str(item.id));
+      // Any folder can move in sort order. Remember only out-of-order
+      // additions for entry lists, after filtering by status and locale.
+      for (const item of rows(result.value)) {
+        const id = str(item.id);
+        if (
+          folders ||
+          (!cursor && (media || r.kind === "Redirects")) ||
+          result.supplementalIds?.has(id)
+        )
+          previewIds.push(id);
       }
-      result.cursor = { main: result.cursor, shown, previewIds };
+      const continuation =
+        typeof result.cursor === "string" ? { main: result.cursor } : result.cursor;
+      result.cursor = { ...continuation, preview: { shown, previewIds } };
     }
     if (r.kind === "Collection" && method === "listTrash") {
       const locale = obj(args.options ?? {}).locale;

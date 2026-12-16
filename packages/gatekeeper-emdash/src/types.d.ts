@@ -781,7 +781,8 @@ export interface EmDashMediaFolder {
   /** Renames the folder. The trimmed name must have 1 to 200 characters. */
   rename(name: string): Promise<void>;
 
-  /** Removes the folder and returns its assets to the main library. */
+  /** Removes the folder and returns its assets to the main library.
+   * Wait for approval or rejection before reading the folder or the unfiled-only list. */
   delete(): Promise<void>;
 }
 

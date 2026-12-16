@@ -1644,6 +1644,44 @@ describe("queued changes", () => {
     expect(get).toHaveBeenCalledTimes(1);
     expect(queue.authorizeObservation).not.toHaveBeenCalled();
   });
+  it.each([false, true])(
+    "deduplicates a supplemental publication after approval with a continuing scan=%s",
+    async (continuing) => {
+      const { get, session, actions, queue } = setup();
+      const posts = await session({ kind: "Collection", id: "posts" });
+      const fallback = get.getMockImplementation()!;
+      const published = (id: string) => ({ ...story, id, status: "published" });
+      get.mockImplementation(async (path, params) => {
+        if (path === "content/posts/other") return { item: { ...story, id: "other" }, _rev: "1" };
+        if (path !== "content/posts") return fallback(path, params);
+        if (!params?.status)
+          return params?.cursor ? { items: [] } : { items: [story], nextCursor: "scan" };
+        if (params.cursor === "last") return { items: [published(story.id), published("last")] };
+        if (params.cursor === "next") return { items: [published("next")], nextCursor: "last" };
+        if (Number(params.limit) > 2) throw new ResponseTooLargeError();
+        return { items: [published("first"), published("second")], nextCursor: "next" };
+      });
+      await posts.child("Entry", story.id).write("publish", { revision: "1" });
+      if (continuing) await posts.child("Entry", "other").write("publish", { revision: "1" });
+      const pages = posts.pages("listEntries", { options: { status: "published" } });
+      expect(await pages.next()).toMatchObject([
+        { id: "first" },
+        { id: "second" },
+        { id: story.id, status: "published" },
+      ]);
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      expect(await pages.next()).toMatchObject([{ id: "next" }]);
+      expect(await pages.next()).toMatchObject([{ id: "last" }]);
+      expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+        requirements(origin, [
+          ["list", "posts"],
+          ["published", "posts", "last"],
+        ]),
+      );
+      expect(await pages.next()).toBeNull();
+      pages.close();
+    },
+  );
   it("retains filtered pages and their cursor if a supplemental scan is too large", async () => {
     const { get, session } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
@@ -5713,6 +5751,32 @@ describe("domain behavior and observer coverage", () => {
     expect(await pages.next()).toEqual([third]);
     expect(await pages.next()).toBeNull();
     pages.close();
+  });
+  it("previews unfiling only in the deleting chat and defers incomplete membership views", async () => {
+    const { session, get, queue, actions } = setup();
+    const asset = { id: "one", folderId: "news", filename: "today.png" };
+    get.mockImplementation(async (path) => {
+      if (path === "media/one") return { item: asset };
+      if (path === "media") return { items: [asset] };
+      if (path === "media/folders/news") return { item: { id: "news", name: "News" } };
+      throw Error(path);
+    });
+    const library = await session({ kind: "MediaLibrary" }, "editor");
+    const folder = library.child("MediaFolder", "news");
+    await folder.write("delete");
+    const pending = "folder deletion decision";
+    await expect(folder.read("list")).rejects.toThrow(pending);
+    await expect(folder.child("Asset", asset.id).read("read")).rejects.toThrow(pending);
+    await expect(library.read("list", { options: { unfiledOnly: true } })).rejects.toThrow(pending);
+    expect(await library.read("list")).toMatchObject([{ ...asset, folderId: null }]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["library"], ["asset", asset.id]]),
+    );
+    expect(await library.child("Asset", asset.id).read("read")).toMatchObject({ folderId: null });
+    const other = await session({ kind: "MediaLibrary" }, "other");
+    expect(await other.child("MediaFolder", "news").read("list")).toMatchObject([asset]);
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    expect(await folder.read("list")).toMatchObject([asset]);
   });
   it("uses the durable inventory permission even after a listed folder is deleted", async () => {
     const { session, get, queue, api } = setup();

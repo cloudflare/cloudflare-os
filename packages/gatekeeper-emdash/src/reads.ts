@@ -49,7 +49,7 @@ type TransitionCursor = { main?: string; scan: string; remaining: string[] };
 type OrderedEntryCursor = { main: string; allStatuses: true };
 // The last delivered page joins the saved-ID set only when the caller resumes.
 // A denied observation must leave that page available for a retry.
-type PreviewCursor = { main: string; shown: Set<string>; previewIds: string[] };
+type PreviewState = { shown: Set<string>; previewIds: string[] };
 type InboxCursor = {
   main?: string;
   sources: Record<string, string>;
@@ -59,7 +59,13 @@ type InboxCursor = {
 export type Result = {
   value: unknown;
   needs: Need[];
-  cursor?: string | TransitionCursor | OrderedEntryCursor | PreviewCursor | InboxCursor;
+  cursor?:
+    | string
+    | ((TransitionCursor | OrderedEntryCursor | { main: string } | InboxCursor) & {
+        preview?: PreviewState;
+      });
+  /** Rows fetched outside the status-filtered page, before the preview is filtered. */
+  supplementalIds?: Set<string>;
   staleActions?: Set<string>;
   titleField?: string;
   /** Keep fallback values for pending edits separate from the RPC summary. */
@@ -944,6 +950,7 @@ export async function lookup(
       const mainCursor = main.nextCursor ? str(main.nextCursor) : undefined;
       return {
         value: [...items, ...entering].map(project),
+        supplementalIds: new Set(entering.map((row) => str(row.id))),
         needs,
         staleActions,
         titleField,

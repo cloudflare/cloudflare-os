@@ -221,6 +221,8 @@ export function mediaMoves(changes: Change[]) {
   for (const x of changes) {
     if (x.ref.kind === "MediaLibrary" && x.method === "move")
       moves.set(str(x.args.id), x.args.folderId === null ? null : str(x.args.folderId));
+    if (x.ref.kind === "MediaFolder" && x.method === "delete")
+      for (const [id, folder] of moves) if (folder === x.ref.id) moves.set(id, null);
     if (x.ref.kind === "Asset" && x.method === "delete") moves.delete(str(x.ref.id));
   }
   return moves;
