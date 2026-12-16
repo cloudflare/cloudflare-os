@@ -1945,7 +1945,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     // choice where it may be used (see #chosenQuickModel), else in AI Gateway mode the
     // deployment's own.
     let fallbackQuick = models?.gateway.getQuickModelConfig();
-    if (fallbackQuick && models?.get(fallbackQuick.model)?.mode === "disabled") {
+    if (fallbackQuick && models?.isDisabled(fallbackQuick.model)) {
       fallbackQuick = undefined;
     }
     result.quickModel = this.#chosenQuickModel(models)?.config ?? fallbackQuick;

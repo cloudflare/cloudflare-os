@@ -466,17 +466,21 @@ describe("UserDurableObject gateway model modes", () => {
     expect(languageIds.filter(id => decisionIds.includes(id))).toEqual([]);
   }, { addedProviders: ["cloudflare"] }));
 
-  it("skips the fallback quick model when an admin explicitly adds and disables it", () =>
-    inGatewayUser(async user => {
+  it("skips the fallback quick model when an admin disables it, even if Workers AI is off", async () => {
+    const addedGemma = [{
+      provider: "cloudflare" as const,
+      id: "@cf/google/gemma-4-26b-a4b-it",
+      name: "Gemma 4 26B",
+      contextWindow: 256000,
+    }];
+    const disabledMode = { "@cf/google/gemma-4-26b-a4b-it": "disabled" as const };
+    await inGatewayUser(async user => {
       expect((await user.getChatContext(null)).quickModel).toBeUndefined();
-    }, {
-      addedProviders: ["cloudflare"],
-      addedModels: [{
-        provider: "cloudflare",
-        id: "@cf/google/gemma-4-26b-a4b-it",
-        name: "Gemma 4 26B",
-        contextWindow: 256000,
-      }],
-      modelModes: { "@cf/google/gemma-4-26b-a4b-it": "disabled" },
-    }));
+    }, { addedProviders: ["cloudflare"], addedModels: addedGemma, modelModes: disabledMode });
+    // Turning Workers AI back off drops its models from GatewayModels.get(), but the stored
+    // disabled override must still block the quick-model fallback.
+    await inGatewayUser(async user => {
+      expect((await user.getChatContext(null)).quickModel).toBeUndefined();
+    }, { addedProviders: [], addedModels: addedGemma, modelModes: disabledMode });
+  });
 });

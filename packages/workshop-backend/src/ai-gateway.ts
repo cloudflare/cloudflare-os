@@ -204,6 +204,8 @@ export class GatewayModels {
   readonly #byId = new Map<string, AdminModel>();
   /** The stored added models, including the ones this table leaves out. */
   readonly #added: readonly GatewayModel[];
+  /** Model IDs explicitly set to `disabled` in admin config, even if their provider is turned off. */
+  readonly #disabledIds: ReadonlySet<string>;
   /** The reasoning level of a model whose settings give none. */
   readonly #defaultReasoning: ReasoningLevel | null;
   /** Every provider, enabled or not, in listing order. */
@@ -217,6 +219,10 @@ export class GatewayModels {
       ...gateway.providers,
       ...config.addedProviders.filter(provider => GATEWAY_PROVIDERS.has(provider)),
     ]);
+    this.#disabledIds = new Set(
+        Object.entries(config.modelModes)
+            .filter(([, mode]) => mode === "disabled")
+            .map(([id]) => id));
     this.#added = config.addedModels;
     this.userModels = config.userModelsEnabled;
     this.#defaultReasoning = config.defaultReasoning;
@@ -278,6 +284,11 @@ export class GatewayModels {
   /** The gateway model with this ID, in any mode: even a disabled model's ID stays reserved. */
   get(id: string): AdminModel | undefined {
     return this.#byId.get(id);
+  }
+
+  /** True when admin config stores `disabled` for `id`, even if its provider is currently off. */
+  isDisabled(id: string): boolean {
+    return this.#disabledIds.has(id);
   }
 
   /**
