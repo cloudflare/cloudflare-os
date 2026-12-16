@@ -23,6 +23,8 @@ declare module '@tanstack/react-router' {
     // On a phone, the gadget that the chat this entry shows was opened over. The pane's
     // visibility isn't in the URL, so this is how Back from the chat knows to reopen the gadget
     // (see GadgetEditor).
-    gadgetUnderChat?: number
+    // `openedAt` tells apart two opens of the same chat over the same gadget, which TanStack
+    // would otherwise take for one location and not push again.
+    gadgetUnderChat?: { gadgetId: number; openedAt: number }
   }
 }

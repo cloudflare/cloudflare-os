@@ -110,6 +110,7 @@ import type { TitledFocus } from './features/gadget-focus/paneFocus'
 import { useFocusUrl, withWorkpiece } from './features/gadget-focus/useFocusUrl'
 import { usePaneFocus } from './features/gadget-focus/usePaneFocus'
 import { ChatTokenIndex } from './features/chat/agents/chatTokenIndex'
+import { anyComposerHasDraft } from './features/chat/composer/draft/composerDraftPresence'
 import { FullscreenExitHint } from './components/FullscreenExitHint'
 
 const NO_GADGETS: ReadonlySet<WorkpieceId> = new Set()
@@ -1455,7 +1456,7 @@ export default function GadgetEditor() {
         // Naming the gadget also pushes an entry for a chat already selected, whose URL wouldn't
         // change. Replacing the entry keeps its state, which TanStack otherwise clears.
         state: options?.gadgetUnderChat !== undefined
-          ? { gadgetUnderChat: options.gadgetUnderChat }
+          ? { gadgetUnderChat: { gadgetId: options.gadgetUnderChat, openedAt: Date.now() } }
           : options?.replace ? true : undefined,
       })
     },
@@ -1479,9 +1480,10 @@ export default function GadgetEditor() {
   shownGadgetRef.current = shownGadget
   // A passive request only changes which chat is selected, so it replaces the history entry: Back
   // belongs to the gadget, and an entry per selection would make it step through chats instead.
+  // It gives way to a draft in the composer, which the switch would remount.
   const showChat = (chatId: number, { passive }: { passive: boolean }) => {
     if (passive) {
-      navigateToChat(chatId, { replace: true })
+      if (!anyComposerHasDraft()) navigateToChat(chatId, { replace: true })
       return
     }
     exitGadgetFullscreen()
@@ -1495,16 +1497,19 @@ export default function GadgetEditor() {
   }
   const showChatRef = useRef(showChat)
   showChatRef.current = showChat
-  // Back from a chat opened over a gadget on a phone reopens the gadget.
+  // Back from a chat opened over a gadget on a phone reopens the gadget, and Forward covers it again.
   const location = useLocation()
   const leftLocationRef = useRef(location)
   useEffect(() => {
     const left = leftLocationRef.current
     leftLocationRef.current = location
-    const gadgetId = left.state.gadgetUnderChat
-    if (gadgetId !== undefined && location.pathname === left.pathname &&
-        location.state.__TSR_index < left.state.__TSR_index && isSinglePaneLayout()) {
-      setWorkspaceVisibility('open', gadgetId)
+    if (location.pathname !== left.pathname || !isSinglePaneLayout()) return
+    const back = location.state.__TSR_index < left.state.__TSR_index
+    const forward = location.state.__TSR_index > left.state.__TSR_index
+    if (back && left.state.gadgetUnderChat) {
+      setWorkspaceVisibility('open', left.state.gadgetUnderChat.gadgetId)
+    } else if (forward && location.state.gadgetUnderChat) {
+      setWorkspaceVisibility('closed')
     }
   }, [location, setWorkspaceVisibility])
   const handleOpenAgentChat = async (

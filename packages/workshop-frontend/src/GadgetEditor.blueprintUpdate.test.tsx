@@ -50,13 +50,13 @@ const mocks = vi.hoisted(() => {
     navigate: vi.fn<(options: {
       search: (prev: Record<string, unknown>) => unknown
       replace?: boolean
-      state?: true | { gadgetUnderChat?: number }
+      state?: true | { gadgetUnderChat?: { gadgetId: number; openedAt: number } }
       hash?: true
     }) => void>(),
     // The router's current location: its path and its history entry's state.
     location: { pathname: '/workspace/workspace', state: { __TSR_index: 0 } as {
       __TSR_index: number
-      gadgetUnderChat?: number
+      gadgetUnderChat?: { gadgetId: number; openedAt: number }
     } },
     search: {} as Record<string, unknown>,
     workspaceId: 'workspace',
@@ -293,6 +293,7 @@ vi.mock('./features/gadget-deletion/DeleteGadgetDialog', () => ({
 }))
 
 import GadgetEditor from './GadgetEditor'
+import { useComposerDraftPresence } from './features/chat/composer/draft/composerDraftPresence'
 import { isChatVisible } from './features/notifications/visibleChat'
 
 let container: HTMLDivElement
@@ -511,6 +512,12 @@ async function reportChats(...chats: AiChatMetadata[]) {
   await act(async () => { mocks.reportChats!(chats) })
 }
 
+/** Stands in for a chat composer holding a draft. */
+const ComposerWithDraft = () => {
+  useComposerDraftPresence(true)
+  return null
+}
+
 // A gadget's UI names a chat it spawned by its token (GadgetHost.openAgentChat).
 describe('GadgetEditor, opening a chat a gadget names', () => {
   const ACTIVE = { passive: false }
@@ -572,6 +579,25 @@ describe('GadgetEditor, opening a chat a gadget names', () => {
     expect(currentView()).toEqual(['Preview'])
   })
 
+  // Switching chats remounts the composer, which would drop its attachments.
+  it('ignores a passive request while the composer holds a draft', async () => {
+    const composer = createRoot(document.createElement('div'))
+    await act(async () => { composer.render(<ComposerWithDraft />) })
+    try {
+      await openEditor('desktop')
+      await reportChatTokens({ 'tok-a': 5, 'tok-b': 6 })
+
+      await openAgentChat('tok-a', PASSIVE)
+      await openAgentChat('tok-b')
+
+      expect(navigatedChats()).toEqual([6])
+    } finally {
+      await act(async () => { composer.unmount() })
+    }
+    await openAgentChat('tok-a', PASSIVE)
+    expect(navigatedChats()).toEqual([6, 5])
+  })
+
   it('leaves the gadget full screen for a passive request, and keeps it in the URL', async () => {
     window.history.replaceState(null, '', '#fullscreen')
     try {
@@ -593,19 +619,44 @@ describe('GadgetEditor, opening a chat a gadget names', () => {
 
     await openAgentChat('tok-a')
     // Named even where the chat is already selected, so that its entry is pushed all the same.
-    expect(navigationsToChats()).toEqual([expect.objectContaining({ state: { gadgetUnderChat: GADGET.id } })])
-    await goTo({ __TSR_index: 1, gadgetUnderChat: GADGET.id })
+    const [{ state }] = navigationsToChats()
+    expect(state).toEqual({ gadgetUnderChat: { gadgetId: GADGET.id, openedAt: expect.any(Number) } })
+    await goTo({ __TSR_index: 1, ...state as object })
     expect(currentView()).toEqual(['Chat'])
 
     await goTo({ __TSR_index: 0 })
     expect(currentView()).toEqual(['Preview'])
+
+    await goTo({ __TSR_index: 1, ...state as object })
+    expect(currentView()).toEqual(['Chat'])
+  })
+
+  // The router pushes no entry for a location equal to the current one.
+  it('tells apart two opens of the same chat over the gadget', async () => {
+    await openEditor('phone')
+    await reportChatTokens({ 'tok-a': 5 })
+    const now = vi.spyOn(Date, 'now')
+    try {
+      now.mockReturnValue(1000)
+      await openAgentChat('tok-a')
+      await click('Preview')
+      now.mockReturnValue(2000)
+      await openAgentChat('tok-a')
+    } finally {
+      now.mockRestore()
+    }
+
+    expect(navigationsToChats().map(({ state }) => state)).toEqual([
+      { gadgetUnderChat: { gadgetId: GADGET.id, openedAt: 1000 } },
+      { gadgetUnderChat: { gadgetId: GADGET.id, openedAt: 2000 } },
+    ])
   })
 
   it('leaves the chat on going forward from its entry, or back from another', async () => {
     await openEditor('phone')
     await reportChatTokens({ 'tok-a': 5 })
     await openAgentChat('tok-a')
-    await goTo({ __TSR_index: 1, gadgetUnderChat: GADGET.id })
+    await goTo({ __TSR_index: 1, gadgetUnderChat: { gadgetId: GADGET.id, openedAt: 0 } })
 
     await goTo({ __TSR_index: 2 })
     await goTo({ __TSR_index: 1 })
