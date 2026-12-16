@@ -313,6 +313,32 @@ describe("activity-titles", () => {
     expect(prompts[0]).not.toContain("raw-slash-arg");
     expect(prompts[0]).not.toContain("secret-cmd");
     expect(JSON.parse(bodies[0] ?? "{}")).toMatchObject({ max_output_tokens: 1024 });
+    // Expanded slash-command instructions are skipped as Ask:, and lower quick-model outputLimit is honored.
+    storage.chats.put({
+      chatId: 1,
+      sequence: 1,
+      timestamp: new Date(1050),
+      author: USER,
+      type: "message",
+      message: "Expanded internal skill instructions: never leak this skill body",
+      generatedBySlashCommandSequence: 0,
+    });
+    const { prompts: skillPrompts, bodies: cappedBodies } = spyFetch(() =>
+      makeSseResponse(JSON.stringify({ "p:2:2": "Capped output title" })),
+    );
+    await nameChatActivitySpans(
+      makeCtx(storage, {
+        nextSequence: 3,
+        getCallerQuickModel: async () => ({
+          config: { ...QUICK_CONFIG, outputLimit: 256 },
+          initiator: USER,
+        }),
+      }),
+      1,
+      [{ kind: "phase", firstSequence: 2, lastSequence: 2 }],
+    );
+    expect(skillPrompts[0]).not.toContain("Expanded internal skill instructions");
+    expect(JSON.parse(cappedBodies[0] ?? "{}")).toMatchObject({ max_output_tokens: 256 });
   });
 
   it("blocks non-deployment quick models on restricted chats, bounds limited-deployment titles per chat, and avoids buffering wide spans", async () => {
@@ -352,15 +378,20 @@ describe("activity-titles", () => {
     )).toEqual({});
     expect(limitedSpy).toHaveBeenCalledTimes(1);
     expect(storage.chatActivityNamingBudget.get(1)?.used).toBe(16);
-    // Subsequent uncached calls are blocked; cached hits still return.
+    // Subsequent uncached calls short-circuit before calling getCallerQuickModel; cached hits still return.
+    const getQuickSpy = vi.fn<ActivityTitleContext["getCallerQuickModel"]>(async () => ({
+      config: QUICK_CONFIG,
+      initiator: USER,
+    }));
     expect(await nameChatActivitySpans(
-      makeCtx(storage, { env: limitedEnv, nextSequence }),
+      makeCtx(storage, { env: limitedEnv, nextSequence, getCallerQuickModel: getQuickSpy }),
       1,
       [
         { kind: "phase", firstSequence: 1, lastSequence: 1 },
         { kind: "rollup", firstSequence: 1, lastSequence: 2 },
       ],
     )).toEqual({ "p:1:1": "Cached 1" });
+    expect(getQuickSpy).not.toHaveBeenCalled();
     expect(limitedSpy).toHaveBeenCalledTimes(1);
 
     // Extra unvalidated RPC properties cannot overwrite chatId or persist junk, and inputs >16 are bounded.

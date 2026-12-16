@@ -186,7 +186,12 @@ function findPrecedingAsk(storage: OverseerStorage, chatId: number, beforeSeq: n
     reverse: true,
     limit: MAX_ASK_LOOKBACK,
   })) {
-    if (msg.type === "message" && msg.author.type === "user" && !msg.steered) {
+    if (
+      msg.type === "message" &&
+      msg.author.type === "user" &&
+      !msg.steered &&
+      msg.generatedBySlashCommandSequence === undefined
+    ) {
       return clipClean(msg.message, MAX_ASK_CHARS);
     }
   }
@@ -388,6 +393,12 @@ export async function nameChatActivitySpans(
 
   // Only generate titles while the chat is idle so live phases never freeze prematurely.
   if (missing.length === 0 || ctx.active) return resolved;
+  if (
+    isCloudflareLimitsEnabled(ctx.env) &&
+    (ctx.storage.chatActivityNamingBudget.get(chatId)?.used ?? 0) >= MAX_LIMITED_NAMING_CALLS_PER_CHAT
+  ) {
+    return resolved;
+  }
 
   // Resolve the caller's quick model before acquiring any shared lock so a collaborator with a
   // personal (non-shared) endpoint never blocks the owner or other viewers on the per-chat queue.
@@ -462,16 +473,14 @@ export async function nameChatActivitySpans(
 
     let text: string;
     try {
-      text = await completeText(
-        getModel(ctx.env, resolvedQuick.config, resolvedQuick.initiator, {
-          metadata: { source: "activity-titles", gadgetId: ctx.gadgetId, chatId },
-        }),
-        {
-          signal: AbortSignal.timeout(QUICK_MODEL_TIMEOUT_MS),
-          maxTokens: MAX_OUTPUT_TOKENS,
-          prompt: `${PROMPT_PREAMBLE}\n\n${sections.join("\n\n")}`,
-        },
-      );
+      const handle = getModel(ctx.env, resolvedQuick.config, resolvedQuick.initiator, {
+        metadata: { source: "activity-titles", gadgetId: ctx.gadgetId, chatId },
+      });
+      text = await completeText(handle, {
+        signal: AbortSignal.timeout(QUICK_MODEL_TIMEOUT_MS),
+        maxTokens: Math.min(MAX_OUTPUT_TOKENS, handle.model.maxTokens),
+        prompt: `${PROMPT_PREAMBLE}\n\n${sections.join("\n\n")}`,
+      });
     } catch (err) {
       // Omit raw Error text so upstream provider bodies never reach server logs.
       logger.warn("Failed to generate chat activity titles", {
