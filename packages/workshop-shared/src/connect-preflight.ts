@@ -62,8 +62,14 @@ export async function preflightConnect(
   if (!ownerOnly) return EMPTY_RESULT
 
   // `SharingManager.listCollaborators()` excludes the workspace owner (who is never gated by
-  // observer admission), so no separate `getMetadata()` lookup is needed.
-  const collaborators: readonly CollaboratorInfo[] = await openOverseer().listCollaborators()
+  // observer admission), so no separate `getMetadata()` lookup is needed. If the lookup fails,
+  // still report `ownerOnly: true` so the static lockdown warning is shown.
+  let collaborators: readonly CollaboratorInfo[]
+  try {
+    collaborators = await openOverseer().listCollaborators()
+  } catch {
+    return { ownerOnly: true, blocked: [], unknown: [] }
+  }
   const gadgetId = target?.gadgetId
   const blocked = collaborators
     .filter(({ access }) =>
@@ -83,13 +89,21 @@ const formatNames = (names: readonly string[]) => {
   return `${names[0]}, ${names[1]} and ${rest} ${rest === 1 ? 'other' : 'others'}`
 }
 
-/** Warning shown before connecting a resource that would block existing collaborators. */
+/** Warning shown before connecting a resource that is private (`ownerOnly`) or would block existing collaborators. */
 export const connectNotice = (
   result: PreflightConnectResult,
   viewerId: string,
   gadget = false,
 ): ConnectNotice | undefined => {
-  if (result.blocked.length === 0) return undefined
+  if (result.blocked.length === 0) {
+    if (!result.ownerOnly) return undefined
+    return {
+      title: gadget ? 'This locks down live use of this gadget' : 'This locks down the workspace',
+      description: gadget
+        ? 'This resource is private to one account. Others can still view a snapshot of this gadget.'
+        : 'This resource is private to one account, so others won’t be able to open this workspace.',
+    }
+  }
   const names: string[] = []
   let viewerAffected = false
   for (const profile of result.blocked) {
