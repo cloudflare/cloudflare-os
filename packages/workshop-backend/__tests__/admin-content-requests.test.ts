@@ -365,3 +365,101 @@ describe("the listing", () => {
     expect(await harness.inDo(admin => admin.listContentAccessRequests({ pending: true }))).toStrictEqual([]);
   });
 });
+
+describe("a transfer request", () => {
+  const NEW_OWNER = "carol@example.test";
+  const transferRequest = (overrides: Partial<AdminContentRequest> = {}) => request({
+    transfer: { newOwner: NEW_OWNER, keepPreviousOwner: true }, ...overrides,
+  });
+  // A harness whose environment lets admins write to workspaces, which bounds a transfer.
+  beforeEach(() => {
+    harness = adminSettingsHarness({ ADMIN_WORKSPACE_WRITES: "on" });
+  });
+
+  it("is recorded with what it asks for, by its own methods", async () => {
+    const made = await transferRequest();
+    await harness.inDo(admin => admin.denyContentAccess(made.id, actor(OTHER_ADMIN), true));
+
+    expect(grantRecords().map(({ method, transfer }) => ({ method, transfer }))).toStrictEqual([
+      { method: "requestOwnershipTransfer", transfer: made.transfer },
+      { method: "denyOwnershipTransfer", transfer: made.transfer },
+    ]);
+    expect(await stored(made.id)).toMatchObject({ state: "denied", resolvedBy: OTHER_ADMIN });
+  });
+
+  it("is not a content access request, nor one a transfer", async () => {
+    const transfer = await transferRequest();
+    const content = await request({ workspaceId: "b".repeat(64) });
+    for (const [id, asTransfer] of [[transfer.id, false], [content.id, true]] as const) {
+      expect(await codeOf(harness.inDo(admin =>
+          admin.claimContentAccess(id, actor(OTHER_ADMIN), asTransfer))))
+          .toBe(ADMIN_GRANT_ERROR_CODES.requestNotFound);
+      expect(await codeOf(harness.inDo(admin =>
+          admin.denyContentAccess(id, actor(OTHER_ADMIN), asTransfer))))
+          .toBe(ADMIN_GRANT_ERROR_CODES.requestNotFound);
+    }
+    expect(await stored(transfer.id)).toMatchObject({ state: "pending" });
+  });
+
+  it("is bounded by the write switch, not the level, when claimed", async () => {
+    const made = await transferRequest();
+    // Below "content", where a content access request is refused, a transfer is claimed.
+    await harness.inDo(admin => harness.storageOf(admin).adminConfig.put(DEFAULT_ADMIN_CONFIG));
+    expect(await codeOf(harness.inDo(
+        admin => admin.claimContentAccess(made.id, actor(OTHER_ADMIN), true),
+        { ADMIN_WORKSPACE_WRITES: "off" }))).toBe(ADMIN_ACCESS_ERROR_CODES.writesOff);
+    expect(await stored(made.id)).toMatchObject({ state: "pending" });
+
+    const claimed = await harness.inDo(
+        admin => admin.claimContentAccess(made.id, actor(OTHER_ADMIN), true));
+    expect(claimed).toMatchObject({ state: "approved", resolvedBy: OTHER_ADMIN });
+  });
+
+  it("is a super admin's to claim, their own to themself included, and nobody else's", async () => {
+    const made = await transferRequest({
+      requestedBy: OTHER_ADMIN, transfer: { newOwner: OTHER_ADMIN, keepPreviousOwner: false },
+    });
+    expect(await codeOf(harness.inDo(admin => admin.claimContentAccess(made.id, actor(ADMIN), true))))
+        .toBe(ADMIN_GRANT_ERROR_CODES.superAdminRequired);
+    expect(await stored(made.id)).toMatchObject({ state: "pending" });
+
+    const claimed = await harness.inDo(
+        admin => admin.claimContentAccess(made.id, actor(OTHER_ADMIN), true));
+    expect(claimed).toMatchObject({ state: "approved", resolvedBy: OTHER_ADMIN });
+  });
+
+  it("stores whether the workspace changed hands, once, and holds the workspace until then",
+      async () => {
+    const made = await transferRequest();
+    await harness.inDo(admin => admin.claimContentAccess(made.id, actor(OTHER_ADMIN), true));
+    // Its approval awaits the workspace's answer, so a second request waits.
+    expect(await codeOf(harness.inDo(admin => admin.requestContentAccess(
+        pendingRequest({ requestedBy: OTHER_ADMIN }), actor(OTHER_ADMIN)))))
+        .toBe(ADMIN_GRANT_ERROR_CODES.requestPending);
+
+    const settled = await harness.inDo(
+        admin => admin.settleContentAccess(made.id, { completed: false }));
+    expect(settled).toMatchObject({
+      state: "approved", transfer: { newOwner: NEW_OWNER, keepPreviousOwner: true, completed: false },
+    });
+    // A later answer changes nothing, and the workspace takes a new request.
+    expect(await harness.inDo(admin => admin.settleContentAccess(made.id, { completed: true })))
+        .toStrictEqual(settled);
+    await request({ requestedBy: OTHER_ADMIN });
+  });
+
+  it("fails when the workspace refuses, or answers as it would a content access request",
+      async () => {
+    for (const [answer, error] of [
+      [{ error: "No user has that id." }, "No user has that id."],
+      [{ grantId: "grant" }, undefined],
+    ] as const) {
+      const made = await transferRequest({ workspaceId: crypto.randomUUID().repeat(2).slice(0, 64) });
+      await harness.inDo(admin => admin.claimContentAccess(made.id, actor(OTHER_ADMIN), true));
+      const settled = await harness.inDo(admin => admin.settleContentAccess(made.id, answer));
+      if (error) expect(settled).toMatchObject({ state: "failed", error });
+      // A grant's id answers a request of either kind: it is what the workspace gave.
+      else expect(settled).toMatchObject({ state: "approved", grantId: "grant" });
+    }
+  });
+});

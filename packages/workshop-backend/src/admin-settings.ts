@@ -108,6 +108,15 @@ const CONTENT_REQUEST_SETTLE_MS = 15 * 60 * 1000;
 const GRANT_ANSWER_LOST =
     "The workspace's answer never arrived, so whether it gave the grant is unknown.";
 
+// Whether an approved request still waits for its workspace's answer: the grant it gave, or what
+// came of the transfer.
+const awaitsWorkspace = (request: AdminContentRequest) => request.state === "approved" &&
+    request.grantId === undefined && request.transfer?.completed === undefined;
+
+// What the workspace answered to an approval: the grant it gave, whether it changed hands, or why
+// it did neither.
+type ApprovalAnswer = { grantId: string } | { completed: boolean } | { error: string };
+
 /**
  * Deployment-wide admin settings singleton.
  *
@@ -668,7 +677,11 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
     await this.#mutateAdminConfig(actor, config => ({ ...config, feedbackReportRetentionDays: days }));
   }
 
-  // --- Requests to read a workspace's content without its owner ---
+  // --- Requests to read a workspace's content without its owner, or to transfer it ---
+  //
+  // A request to transfer a workspace (AdminContentRequest.transfer) is kept and decided as one
+  // to read its content is, with what differs said on each method: `transfer` says which kind a
+  // caller means, and a request of the other kind is refused `requestNotFound`.
   //
   // A request is stored while it is pending and for a day after it is resolved. A request and a
   // denial are each recorded in the deployment-wide audit log before they are stored, so that a
@@ -688,11 +701,14 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
     return result;
   }
 
-  // The request stored under `id`. Ids are crypto.randomUUID()s, so a string of any other length
-  // names none, and is never used as a storage key.
-  #storedContentRequest(id: string): AdminContentRequest {
+  // The request stored under `id`, of the kind `transfer` says when given. Ids are
+  // crypto.randomUUID()s, so a string of any other length names none, and is never used as a
+  // storage key.
+  #storedContentRequest(id: string, transfer?: boolean): AdminContentRequest {
     let request = id.length === 36 ? this.storage.contentAccessRequests.get(id) : undefined;
-    if (!request) throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotFound);
+    if (!request || (transfer !== undefined && (request.transfer !== undefined) !== transfer)) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotFound);
+    }
     return request;
   }
 
@@ -700,10 +716,13 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
   // cannot be appended, which refuses the step.
   async #recordContentRequest(request: AdminContentRequest, method: AdminGrantMethod,
                               actor: AdminGrantActor): Promise<void> {
-    let { id, workspaceId, workspaceOwner, workspaceTitle, reason, requestedBy } = request;
+    let { id, workspaceId, workspaceOwner, workspaceTitle, reason, requestedBy, transfer } = request;
     await this.audits.getByName("").append({
       kind: "grant", at: new Date(), ...actor, workspaceId, workspaceOwner, workspaceTitle, reason,
       method, requestId: id, requestedBy,
+      ...transfer && { transfer: {
+        newOwner: transfer.newOwner, keepPreviousOwner: transfer.keepPreviousOwner,
+      } },
     }, adminAccessPolicy(await this.committedAdminConfig(), this.env).retentionDays);
   }
 
@@ -735,7 +754,7 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
           ...(!overdue && { error: "Its requester is no longer a deployment admin." }),
         };
       }
-    } else if (request.state === "approved" && request.grantId === undefined) {
+    } else if (awaitsWorkspace(request)) {
       if (resolvedAt + CONTENT_REQUEST_SETTLE_MS <= now) {
         swept = { ...request, state: "failed", error: GRANT_ANSWER_LOST };
       }
@@ -757,14 +776,14 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
       let requests = this.#sweepContentRequests();
       let pending = requests.filter(stored => stored.state === "pending");
       if (requests.some(stored => stored.workspaceId === request.workspaceId
-          && (stored.state === "pending"
-              || (stored.state === "approved" && stored.grantId === undefined)))) {
+          && (stored.state === "pending" || awaitsWorkspace(stored)))) {
         throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestPending);
       }
       if (pending.length >= MAX_PENDING_CONTENT_REQUESTS) {
         throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.tooManyRequests);
       }
-      await this.#recordContentRequest(request, "requestContentAccess", actor);
+      await this.#recordContentRequest(request,
+          request.transfer ? "requestOwnershipTransfer" : "requestContentAccess", actor);
       this.storage.contentAccessRequests.put(request);
     });
   }
@@ -811,19 +830,26 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
    * pending, and `contentOff` while the level in force is below "content". A super admin may claim
    * any request, their own included. Not recorded: the workspace
    * records the approval before it stores the grant. Returns the request.
+   *
+   * A transfer is bounded by ADMIN_WORKSPACE_WRITES in place of the level (`writesOff`).
    */
-  claimContentAccess(id: string, actor: AdminGrantActor): Promise<AdminContentRequest> {
+  claimContentAccess(id: string, actor: AdminGrantActor, transfer = false)
+      : Promise<AdminContentRequest> {
     return this.#serializeContentRequests(async () => {
       requireAdmin(this.env, actor.admin);
       this.#sweepContentRequests();
-      let request = this.#storedContentRequest(id);
+      let request = this.#storedContentRequest(id, transfer);
       if (request.state !== "pending") {
         throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending);
       }
       if (!isSuperAdmin(this.env, actor.admin)) {
         throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.superAdminRequired);
       }
-      if (adminAccessPolicy(await this.committedAdminConfig(), this.env).access !== "content") {
+      if (request.transfer) {
+        if (!adminWorkspaceWritesEnabled(this.env)) {
+          throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.writesOff);
+        }
+      } else if (adminAccessPolicy(await this.committedAdminConfig(), this.env).access !== "content") {
         throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff);
       }
       // Read again: the config read awaited. The tail holds every other transition back, so
@@ -839,27 +865,31 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
     });
   }
 
-  /** Stores what the workspace answered to the claimed request `id`: the grant it gave, or why it
-   * gave none ("failed"). A request already settled, by an earlier call or by the sweep, is
-   * returned as it is, except that a grant the workspace confirmed replaces the sweep's "answer
-   * lost": the claim stays spent, and the grant it gave is the one recorded. Returns the request. */
-  settleContentAccess(id: string, result: { grantId: string } | { error: string })
-      : Promise<AdminContentRequest> {
+  /** Stores what the workspace answered to the claimed request `id`: the grant it gave, whether
+   * it changed hands (AdminOwnershipTransfer.completed), or why it did neither ("failed"). A
+   * request already settled, by an earlier call or by the sweep, is returned as it is, except
+   * that an answer the workspace confirmed replaces the sweep's "answer lost": the claim stays
+   * spent, and what the workspace did is what is recorded. Returns the request. */
+  settleContentAccess(id: string, result: ApprovalAnswer): Promise<AdminContentRequest> {
     return this.#serializeContentRequests(async () => {
       let request = this.#storedContentRequest(id);
-      let lost = request.state === "failed" && request.error === GRANT_ANSWER_LOST;
-      if (lost && "grantId" in result) {
+      // The request with the workspace's answer, which an error is not.
+      let answered = (claimed: AdminContentRequest): AdminContentRequest | undefined =>
+          "grantId" in result ? { ...claimed, grantId: result.grantId }
+          : "completed" in result && claimed.transfer
+              ? { ...claimed, transfer: { ...claimed.transfer, completed: result.completed } }
+          : undefined;
+      if (request.state === "failed" && request.error === GRANT_ANSWER_LOST) {
         let { error: _lost, ...claimed } = request;
-        let confirmed: AdminContentRequest =
-            { ...claimed, state: "approved", grantId: result.grantId };
+        let confirmed = answered({ ...claimed, state: "approved" });
+        if (!confirmed) return request;
         this.storage.contentAccessRequests.put(confirmed);
         return confirmed;
       }
-      if (request.state !== "approved" || request.grantId !== undefined) return request;
-      let settled: AdminContentRequest = "grantId" in result
-          ? { ...request, grantId: result.grantId }
-          : { ...request, state: "failed",
-              error: cutAdminAuditText(result.error, MAX_ADMIN_AUDIT_ARG_LENGTH) };
+      if (!awaitsWorkspace(request)) return request;
+      let settled: AdminContentRequest = answered(request) ?? { ...request, state: "failed",
+          error: cutAdminAuditText("error" in result ? result.error : "The workspace's answer " +
+              "was not one to this kind of request.", MAX_ADMIN_AUDIT_ARG_LENGTH) };
       this.storage.contentAccessRequests.put(settled);
       return settled;
     });
@@ -867,15 +897,16 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
 
   /** Records that `actor` denied the pending request `id`, then stores it as denied. Refused
    * `requestNotPending` for a request that has left "pending", an overdue one included. */
-  denyContentAccess(id: string, actor: AdminGrantActor): Promise<void> {
+  denyContentAccess(id: string, actor: AdminGrantActor, transfer = false): Promise<void> {
     return this.#serializeContentRequests(async () => {
       requireAdmin(this.env, actor.admin);
       this.#sweepContentRequests();
-      let request = this.#storedContentRequest(id);
+      let request = this.#storedContentRequest(id, transfer);
       if (request.state !== "pending") {
         throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending);
       }
-      await this.#recordContentRequest(request, "denyContentAccess", actor);
+      await this.#recordContentRequest(request,
+          transfer ? "denyOwnershipTransfer" : "denyContentAccess", actor);
       // Under the tail nothing else can have moved the request while its record was appended, so
       // it is not read again.
       this.storage.contentAccessRequests.put(
@@ -2085,6 +2116,11 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
       expiresAt: new Date(requestedAt.getTime() + ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS * 1000),
       state: "pending",
     };
+    return await this.#storeRequest(request);
+  }
+
+  // Stores `request`, and approves it at once for a super admin.
+  async #storeRequest(request: AdminContentRequest): Promise<AdminContentRequest> {
     let stored = this.admin.requestContentAccess(request, this.#grantActor());
     if (!isSuperAdmin(this.env, this.adminUserId)) {
       await stored;
@@ -2094,20 +2130,22 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     // records the approval before the workspace gives any grant. The whole chain runs under waitUntil(),
     // as an approval's does, so that a client hanging up once the request is stored does not
     // leave it pending.
-    let settled = stored.then(() => this.#approveOwnRequest(request.id));
+    let settled = stored.then(() => this.#approveOwnRequest(request));
     this.ctx.waitUntil(settled.catch(() => {}));
     return await settled;
   }
 
-  // Approves a super admin's own request `id`, just stored. Where the claim is refused for the
-  // request's state or the level, the caller gets the request as stored: still pending, or decided
-  // by another admin in between. Any other refusal, `notAdmin` included, is the caller's.
-  async #approveOwnRequest(id: string): Promise<AdminContentRequest> {
+  // Approves a super admin's own request, just stored. Where the claim is refused for the
+  // request's state, the level or the write switch, the caller gets the request as stored: still
+  // pending, or decided by another admin in between. Any other refusal, `notAdmin` included, is
+  // the caller's.
+  async #approveOwnRequest({ id, transfer }: AdminContentRequest): Promise<AdminContentRequest> {
     try {
-      return await this.approveContentAccess(id);
+      return await this.#approve(id, transfer !== undefined);
     } catch (error) {
       let code = getAdminAccessErrorCode(error) ?? getAdminGrantErrorCode(error);
       if (code !== ADMIN_ACCESS_ERROR_CODES.contentOff
+          && code !== ADMIN_ACCESS_ERROR_CODES.writesOff
           && code !== ADMIN_GRANT_ERROR_CODES.superAdminRequired
           && code !== ADMIN_GRANT_ERROR_CODES.requestNotPending) {
         throw error;
@@ -2131,6 +2169,11 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
   }
 
   async approveContentAccess(requestId: string): Promise<AdminContentRequest> {
+    return await this.#approve(requestId, false);
+  }
+
+  // Approves the pending request `requestId`, of the kind `transfer` says.
+  async #approve(requestId: string, transfer: boolean): Promise<AdminContentRequest> {
     this.#requireAdmin();
     // Checked here too, so that an AdminSettings or a workspace still on an older version, which
     // took any admin but the requester, is never asked by an admin who is not a super admin.
@@ -2140,24 +2183,29 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     // A claim spends the request, so the claim and the grant it asks for both go on even if this
     // client hangs up: the session's Worker is otherwise free to drop work nobody is waiting for.
     // The caller hears of a refused claim, so waitUntil() is not also handed the rejection.
-    let settled = this.admin.claimContentAccess(requestId, this.#grantActor())
+    let settled = this.admin.claimContentAccess(requestId, this.#grantActor(), transfer)
         .then(claimed => this.#grantContent(claimed));
     this.ctx.waitUntil(settled.catch(() => {}));
     return await settled;
   }
 
-  // Has the workspace give the grant a claimed request asks for, and stores what came of it. The
-  // one caller of OverseerDurableObject.grantAdminContent(), reached only once AdminSettings has
-  // claimed the request for a super admin. The workspace is asked once: a
+  // Has the workspace give the grant a claimed request asks for, or change hands as a claimed
+  // transfer asks, and stores what came of it. The one caller of
+  // OverseerDurableObject.grantAdminContent() and of its transferOwnership(), reached only once
+  // AdminSettings has claimed the request for a super admin. The workspace is asked once: a
   // call whose answer is lost is failed by the next sweep, never asked again.
   async #grantContent(request: AdminContentRequest): Promise<AdminContentRequest> {
     let workspace = this.overseers.idFromString(request.workspaceId);
-    let result: { grantId: string } | { error: string };
+    let result: ApprovalAnswer;
     try {
-      result = await this.overseers.get(workspace).grantAdminContent({
+      let call = {
         requestId: request.id, requestedBy: request.requestedBy, reason: request.reason,
         workspaceOwner: request.workspaceOwner, ...this.#grantActor(),
-      });
+      };
+      let { transfer } = request;
+      result = transfer
+          ? await this.overseers.get(workspace).transferOwnership({ ...call, transfer })
+          : await this.overseers.get(workspace).grantAdminContent(call);
     } catch (error) {
       await this.#dropIfMissing(workspace, error);
       // A reset or a lost connection can reach this after the workspace committed the grant, so
@@ -2181,6 +2229,57 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
   async denyContentAccess(requestId: string): Promise<void> {
     this.#requireAdmin();
     await this.admin.denyContentAccess(requestId, this.#grantActor());
+  }
+
+  // --- Ownership transfer ---
+
+  async requestOwnershipTransfer(workspaceId: string, newOwner: string,
+      keepPreviousOwner: boolean, reason: string): Promise<AdminContentRequest> {
+    this.#requireAdmin();
+    reason = validateAdminAccessReason(reason);
+    let id: DurableObjectId;
+    try {
+      id = this.overseers.idFromString(workspaceId);
+    } catch {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
+    }
+    // The approval and the workspace check the switch again.
+    if (!adminWorkspaceWritesEnabled(this.env)) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.writesOff);
+    }
+
+    // As for a content access request, the workspace is never reached: its title and owner are
+    // the directory's. The new owner's account says who they are, by the id it holds, and an id
+    // too long for a record to keep whole names no one.
+    let listing = await this.#directoryListing(id.toString());
+    if (!listing.ownerId) throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.workspaceUnlisted);
+    let profile = newOwner.length > MAX_ADMIN_AUDIT_ARG_LENGTH ? null
+        : await this.users.get(this.users.idFromName(newOwner)).whoamiIfExists();
+    if (!profile || profile.id.length > MAX_ADMIN_AUDIT_ARG_LENGTH) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.newOwnerNotFound);
+    }
+    if (profile.id === listing.ownerId) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.alreadyOwner);
+    }
+    let requestedAt = new Date();
+    return await this.#storeRequest({
+      id: crypto.randomUUID(), workspaceId: id.toString(),
+      transfer: { newOwner: profile.id, keepPreviousOwner },
+      workspaceTitle: cutAdminAuditText(listing.title, MAX_ADMIN_AUDIT_ARG_LENGTH),
+      workspaceOwner: auditOwnerId(listing.ownerId), reason, requestedBy: this.adminUserId,
+      via: this.via, requestedAt,
+      expiresAt: new Date(requestedAt.getTime() + ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS * 1000),
+      state: "pending",
+    });
+  }
+
+  async approveOwnershipTransfer(requestId: string): Promise<AdminContentRequest> {
+    return await this.#approve(requestId, true);
+  }
+
+  async denyOwnershipTransfer(requestId: string): Promise<void> {
+    this.#requireAdmin();
+    await this.admin.denyContentAccess(requestId, this.#grantActor(), true);
   }
 
   /** Asks only for an admin, whatever the access level: ending a grant only takes access away.

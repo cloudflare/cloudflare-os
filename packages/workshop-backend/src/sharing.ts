@@ -193,8 +193,8 @@ type GraphChange = {
 
 export class SharingManager {
   /**
-   * `ownerProfileId` is stable for the lifetime of a gadget, so it's supplied once at
-   * construction rather than per call.
+   * `ownerProfileId` is supplied once at construction rather than per call: it changes only when
+   * transferOwnership() gives the workspace a new owner.
    *
    * `ownerInvitesOnly` reports the Overseer's `ownerInvitesOnly` flag (see
    * `ObservationDescription.ownerInvitesOnly`). `computeEffectiveAccess` reads it to count only
@@ -288,6 +288,69 @@ export class SharingManager {
   getEffectiveAccess(profileId: string): CollaboratorAccess | undefined {
     if (profileId === this.ownerProfileId) return BUILD;
     return this.computeEffectiveAccess().get(profileId);
+  }
+
+  /**
+   * Make `to` the owner in place of `from`, the owner until now. The root of the permission graph
+   * moves with the ownership: every grant the previous owner made and every share link they
+   * created becomes the new owner's, so that nobody else's access changes.
+   *
+   * What the new owner shared as a collaborator stays only while it counts. Where it counts for
+   * nothing, because they do not hold "build" now (they were removed or narrowed, and their
+   * grants left in place) or because `ownerInvitesOnly` is set, their grants are dropped and
+   * their links revoked rather than made to count as the owner's. The new owner's own record is
+   * deleted, as an owner has none.
+   *
+   * With `keep`, the previous owner becomes a "build" collaborator the new owner added. Without,
+   * they are left with no access, and the links they created are revoked, keeping everyone who
+   * joined by one, so that a link they still hold does not let them back in. Synchronous: the
+   * caller runs it in the transaction that stores the new owner.
+   */
+  transferOwnership(from: AiChatAuthorInfo, to: string, keep: boolean): void {
+    let dropOwn = this.ownerInvitesOnly() ||
+        this.computeEffectiveAccess().get(to)?.role !== "build";
+    this.storage.collaborators.delete(to);
+    // Each listing is taken whole first, since the loop writes to what it lists.
+    for (let record of Array.from(this.storage.collaborators.list())) {
+      let moved = record.addedBy.filter(
+          (edge): edge is UserEdge => edge.type === "user" && edge.sharer === from.id);
+      let gone = new Set<PermissionEdge>(dropOwn
+          ? record.addedBy.filter(edge => edge.type === "user" && edge.sharer === to) : []);
+      for (let edge of moved) gone.add(edge);
+      if (!gone.size) continue;
+      record.addedBy = record.addedBy.filter(edge => !gone.has(edge));
+      // Through #grantEdge(), so that the new owner's edges to one person never repeat each other.
+      for (let {role = "build", gadgetId, mode, note} of moved) {
+        this.#grantEdge(record, to,
+            {role, ...gadgetId !== undefined && {gadgetId}, ...mode && {mode}}, note);
+      }
+      this.storage.collaborators.put(record);
+    }
+    let moved: ShareLinkRecord[] = [];
+    for (let link of Array.from(this.#listLinks())) {
+      if (link.createdBy === to && dropOwn && !link.revoked) {
+        this.storage.shareKeys.put({...link, revoked: true});
+        this.storage.shareKeys.byAlias.delete(link.id);
+      }
+      if (link.createdBy !== from.id) continue;
+      // A creator holds one default link per target: a second stays, as an unnamed link.
+      let {default: wasDefault, ...rest} = {...link, createdBy: to};
+      let taken: ShareLinkRecord =
+          wasDefault && !link.revoked && !this.#findDefaultLink(to, link) ? {...rest, default: true}
+              : rest;
+      this.storage.shareKeys.put(taken);
+      moved.push(taken);
+    }
+    this.ownerProfileId = to;
+    if (keep) {
+      let record: CollaboratorRecord = {profile: from, addedBy: []};
+      this.#grantEdge(record, to, {role: "build"});
+      this.storage.collaborators.put(record);
+      return;
+    }
+    for (let link of moved) {
+      if (!link.revoked) this.#revokeLink({profileId: to, isOwner: true}, link, "everyone");
+    }
   }
 
   /**

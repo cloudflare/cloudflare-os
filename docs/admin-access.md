@@ -821,7 +821,9 @@ any grant is an access record that names it.
 ## Writes
 
 An admin can also change a workspace, in two ways: stop an agent, or restart the workspace.
-Neither gives the admin access to anything in the workspace. Writes are off unless the
+Neither gives the admin access to anything in the workspace. A third change, giving a workspace a
+new owner, does give access, so it is not a write an admin makes alone: see
+[Transferring a workspace](#transferring-a-workspace). Writes are off unless the
 deployment's `ADMIN_WORKSPACE_WRITES` is `on` (see
 [The environment's bounds](#the-environments-bounds)). A write runs when an admin calls for it, with
 no second admin and no second factor. What bounds it is the switch and the record the workspace
@@ -899,6 +901,99 @@ as a `stopAgent` of a chat that does not exist, shows as the caller's error and 
 appended keeps its record and runs nothing (see [Run](#run)). A write cut short (the object lost
 midway) leaves its record and may have changed the workspace in part: a restart aborts the
 workspace about 100 ms after it answers, and an operation can throw partway.
+
+## Transferring a workspace
+
+An admin can ask for a workspace to be given a new owner, for when its owner has left or handed
+the work on. It is the one admin action that gives someone a workspace, so it takes a super
+admin, who asks for it or approves it, as reading content without the owner does, and it is requested, listed, approved
+and denied through the same store (`AdminContentRequest`, whose `transfer` says to whom, and
+whether the previous owner stays): see
+[Asking for content without the owner](#asking-for-content-without-the-owner). What differs:
+
+- **The write switch bounds it, not the level.** A request, its approval and the workspace's part
+  are refused `writesOff` unless `ADMIN_WORKSPACE_WRITES` is `on`. A denial is not: it only ends a
+  request.
+- **Its own methods.** `requestOwnershipTransfer(workspaceId, newOwner, keepPreviousOwner,
+  reason)`, `approveOwnershipTransfer(requestId)` and `denyOwnershipTransfer(requestId)`
+  (`cf-os api get-admin-api request-ownership-transfer <workspaceId> <newOwner>
+  <keepPreviousOwner> <reason>`). Each refuses a request of the other kind `requestNotFound`;
+  `listContentAccessRequests()` and `getContentAccessRequest()` return both kinds. A workspace has
+  one request pending, of either kind.
+- **The new owner must have an account** (`newOwnerNotFound`) and not own the workspace already
+  (`alreadyOwner`), by the directory at the request and by the workspace at the approval.
+- **A super admin transfers a workspace alone.** As for content access, a super admin's own
+  request is approved at once, and a super admin may approve any pending transfer, one to
+  themself included. So a super admin can take any workspace, with no second person's check.
+  What stands against that is what stands for content access: only the environment names super
+  admins, the write switch is the environment's too, and the request's and the approval's records
+  name the accounts, their sessions, the new owner and the reason. Unlike a content grant, the
+  workspace's members also see who its new owner is.
+
+### What the workspace does
+
+`OverseerDurableObject.transferOwnership()`, which only `AdminApiImpl` calls for a claimed
+request, checks again in its own environment what `AdminSettings` checked, and that the workspace
+still has the owner the request named (`workspaceChanged`). It appends the approval's record
+(`approveOwnershipTransfer`) and only then holds the transfer (`pendingTransfer`), for a day
+(`ADMIN_TRANSFER_LIFETIME_SECONDS`).
+
+**The new owner is verified before the workspace is theirs.** An owner is the one person never
+verified as an observer of what the workspace has read ([observers.md](observers.md)), so nobody
+becomes one without passing that check. While a transfer is held, its new owner may open the
+workspace to be verified against all of it (`OverseerImpl.authorizeCollaborator()`). The workspace
+changes hands the moment that passes:
+
+- **at the approval**, if they are verified without being asked anything: the workspace has
+  nothing to verify, or they are a collaborator whose account choices still verify
+  (`transfer.completed` is `true`);
+- **when they open it**, if they must choose accounts first (`completed` is `false`). A new owner
+  who cannot be verified never becomes the owner, and the transfer runs out.
+
+Until then nothing has changed: the previous owner is still the owner, and the new owner holds
+no access by the transfer. The sharing graph knows nothing of it, so they are listed nowhere and
+share nothing, and one who is refused keeps exactly the access they had: a collaborator who uses
+gadgets still opens those.
+
+**A held transfer stops in three ways.** It runs out after a day. A later approval for the same
+workspace replaces it, which is how a transfer to the wrong person is put right. And it is not
+carried out while `ADMIN_WORKSPACE_WRITES` is off: the switch that bounds an approval also stops
+what an approval left to be done. There is no call that only cancels one.
+
+**Changing hands** (`OverseerImpl.completeTransfer()`) is one transaction:
+
+- the owner changes, and the directory is told;
+- every grant the previous owner made and every share link they created becomes the new owner's
+  (`SharingManager.transferOwnership()`), so that nobody else's access changes, whether or not
+  only the owner's grants count (see `ownerInvitesOnly` in [sharing.md](sharing.md));
+- what the new owner shared as a collaborator stays only while it counted: where they did not
+  hold `build`, their grants are dropped and their links revoked rather than revived as the
+  owner's;
+- the previous owner becomes a `build` collaborator the new owner added, or is left with no
+  access, as the request said. Left out, the links they created are revoked, keeping everyone
+  who joined by one, so that a link they still hold does not let them back in;
+- ambient connections, which come from the owner's own accounts, are removed as a disconnected
+  account's are, with the bindings gadgets and chats held to them, for the new owner's to be
+  provisioned when they open the workspace. A gadget bound to one must be bound again;
+- both accounts are owed the change, delivered and retried as any listing update is, so that the
+  new owner lists the workspace as theirs and the previous owner as shared, or not at all.
+
+Every session on the workspace then ends, as after a revocation, and each opens again under the
+new owner. The directory is told before that restart.
+
+**What does not change.** The workspace's own grant to admins, whoever gave it, stands until it
+runs out, as does a grant an earlier approval gave: neither was the previous owner's alone. The
+previous owner's account-wide grant no longer covers the workspace, and the new owner's does.
+
+**What stays with the previous owner.** A connection keeps running on the account that created
+it, as a collaborator's does, the previous owner's included, until someone replaces it. A blueprint
+published from the workspace stays in its publisher's library until it is published again, by the
+new owner.
+
+**What the workspace's members see.** Unlike a content grant, a transfer is not hidden: the
+workspace names its new owner to every member. Nothing says an admin did it. That, with the
+reason, is in the audit log: the request's record, and the approval's or the denial's, each naming
+the new owner.
 
 ## Through an agent
 
@@ -1212,6 +1307,13 @@ settings across deploys, while a variable only bounds what an admin session can 
 
   A request that runs out, and a grant that runs out, record nothing: no admin did anything.
 
+  The steps of an [ownership transfer](#transferring-a-workspace) are grant records too, each
+  with its `transfer` (the new owner, and whether the previous one stays):
+  `requestOwnershipTransfer` and `denyOwnershipTransfer`, recorded by `AdminSettings`, and
+  `approveOwnershipTransfer`, recorded by the workspace before it holds the transfer. The
+  workspace changing hands later, when its new owner opens it, records nothing: no admin did
+  anything then.
+
 **An owner's grant has no record.** The log records what admins do, and an owner's grant is the
 owner's own record (see
 [An owner's grant is the owner's own record](#an-owners-grant-is-the-owners-own-record)): giving,
@@ -1494,7 +1596,7 @@ Expected refusals carry a code from `ADMIN_ACCESS_ERROR_CODES` (read with
 | `ADMIN_WORKSPACE_ACCESS_OFF` | The level is `"off"`: by the setting, by the cap, or because either holds a value that is not a level. |
 | `ADMIN_VIEW_EXPIRED` | The view's lifetime has run out. |
 | `ADMIN_WORKSPACE_CONTENT_OFF` | The level in force is below `"content"`: an open asking for content, a content read on a view opened for it, an owner's grant or renewal, the account-wide grant, and a content access request, its approval or its grant. |
-| `ADMIN_WORKSPACE_WRITES_OFF` | `ADMIN_WORKSPACE_WRITES` is not `on`: a write, refused by `AdminApiImpl` or by its workspace. |
+| `ADMIN_WORKSPACE_WRITES_OFF` | `ADMIN_WORKSPACE_WRITES` is not `on`: a write, refused by `AdminApiImpl` or by its workspace, and an ownership transfer's request or approval. |
 | `ADMIN_CONTENT_NOT_REQUESTED` | A content read on a view opened for metadata. Inspect again, asking for content. |
 | `ADMIN_GRANT_REQUIRED` | A content read with no live grant for the workspace: its owner can give one, or a super admin can approve a request for one. |
 
@@ -1511,6 +1613,8 @@ The admins' grant methods refuse with a code from `ADMIN_GRANT_ERROR_CODES` (rea
 | `ADMIN_GRANT_WORKSPACE_UNLISTED` | A request for a workspace the directory does not list: whoever approves must see its owner. |
 | `ADMIN_GRANT_WORKSPACE_CHANGED` | An approval reached a workspace whose owner is not the one the request named, so no grant was given. |
 | `ADMIN_GRANT_SUPER_ADMIN_REQUIRED` | An admin who is not a super admin tried to approve a request, or the workspace was handed such an approval: a super admin must approve it. |
+| `ADMIN_GRANT_NEW_OWNER_NOT_FOUND` | A transfer to an id no user has. |
+| `ADMIN_GRANT_ALREADY_OWNER` | A transfer to the workspace's owner. |
 
 The feedback report methods refuse with a code from `FEEDBACK_REPORT_ERROR_CODES`, listed in
 [feedback-reports.md](feedback-reports.md#error-codes); the admins' also refuse with
@@ -1732,6 +1836,12 @@ Integration suites, in `packages/integration-tests/__tests__/`:
   approved at once, read under, and recorded as a request and an approval; another admin's
   request left pending, refused to every admin who is not a super admin and approved by one; and
   every request refused below level content.
+- `workshop-admin-transfer.test.ts`: ownership transfers end to end. A workspace with nothing to
+  verify given to its new owner at the approval, its members kept, both accounts' listings and the
+  directory changed, and the request and approval recorded; the previous owner left with no
+  access when not kept; a workspace whose new owner must choose an account held until they open
+  it; a transfer approved only by a super admin, their own to themself at once, and denied by any
+  admin; and a new owner with no account, or who owns it already, refused.
 - `workshop-admin-writes.test.ts`: writes end to end. A write refused to a non-admin, whose
   capabilities run none; a write recorded once, before the effect, with nothing entered in the
   workspace's action log; a stopped turn that reads as any stop; a failed write's record kept;

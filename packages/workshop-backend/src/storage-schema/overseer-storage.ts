@@ -1505,8 +1505,11 @@ export type BlueprintGadgetRecord = {
 export function makeOverseerStorage(storage: DurableObjectStorage) {
   return createTypedStorage(storage, {
     singletons: {
-      // Initialized on first startup.
+      // Initialized on first startup, and changed only by OverseerImpl.completeTransfer().
       ownerId: <string | undefined>undefined,
+      // The transfer an admin's approval left for a new owner who must open the workspace to be
+      // verified before it is theirs (see OverseerDurableObject.transferOwnership()).
+      pendingTransfer: <PendingTransfer | null>null,
       // Set when the workspace starts being deleted. From then on it can't be opened. Its storage is
       // wiped only after every user who had it listed has confirmed removing it, along with their
       // unread state and queued notifications for it (see pendingUserUpdates).
@@ -2060,6 +2063,20 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
   });
 }
 
+/** An approved ownership transfer the workspace holds until its new owner opens it. */
+export type PendingTransfer = {
+  /** The request it was approved through (AdminContentRequest.id). */
+  requestId: string;
+  /** The owner it is taken from, as their account named them at the approval. */
+  from: AiChatAuthorInfo;
+  /** The new owner, as their account named them at the approval. */
+  to: AiChatAuthorInfo;
+  /** Whether `from` stays, as a "build" collaborator. */
+  keepPreviousOwner: boolean;
+  /** When the workspace stops holding it: ADMIN_TRANSFER_LIFETIME_SECONDS after the approval. */
+  expiresAt: Date;
+};
+
 /** What a user's User DO is still owed of a workspace (see `pendingUserUpdates`). */
 export type PendingUserUpdate = {
   /** The recipient's User DO ID. */
@@ -2069,6 +2086,10 @@ export type PendingUserUpdate = {
   profileId?: string;
   /** Their new role to send, or `null` for removal. */
   role?: CollaboratorRole | null;
+  /** Ownership changed hands: `null` for the user who now owns the workspace, the new owner's
+   * profile for the one who owned it. Sent before the role (see
+   * UserDurableObject.setWorkspaceOwner()). */
+  owner?: AiChatAuthorInfo | null;
   /** The parts of the workspace listing they are owed, each sent as it stands when sent. */
   parts?: ListingPart[];
   /** The hooks they are owed (see WorkspaceListing.hooks), each sent as it stands when sent. */

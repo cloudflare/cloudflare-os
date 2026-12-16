@@ -121,6 +121,12 @@ them:
   cannot widen them. The cap fails closed (any value that is not a level is `off`), and an invalid
   floor falls back to 90 days. Admins choose a level and a retention within them;
   `adminAccessPolicy()` holds the choice inside them wherever it is enforced.
+- An admin gives a workspace a new owner through a request a super admin approves, kept in the
+  store that holds content access requests (`AdminContentRequest.transfer`) and bounded by
+  `ADMIN_WORKSPACE_WRITES`. The workspace holds an approved transfer (`pendingTransfer`) until
+  its new owner passes observer verification, and only then changes hands
+  (`OverseerImpl.completeTransfer()`). See "Transferring a workspace" in
+  [docs/admin-access.md](../../docs/admin-access.md).
 - Admin investigation rests on the `AdminAuditDurableObject` (`src/admin-audit.ts`, the
   deployment-wide audit log) and the `UserDirectoryDurableObject` (`src/user-directory.ts`), which
   lists users and workspaces for admins as well as serving user search, fed lazily by user DOs and

@@ -22,7 +22,7 @@ import {
   isAdminWorkspaceAccess,
   type ActionLogEntry, type AdminAccessRecord, type AdminAgentOrigin, type AdminChatState,
   type AdminFileContent,
-  type AdminContentRequest, type AdminGrantRecord, type AdminSettingChange,
+  type AdminContentRequest, type AdminOwnershipTransfer, type AdminGrantRecord, type AdminSettingChange,
   type AdminSettingRecord, type AdminVia, type AdminViewAccess,
   type AdminWorkspaceAccess, type AdminWorkspaceMethod, type AiChatAuthorInfo,
   type AiChatHistoryPage, type AiChatMetadata, type BlueprintGadgetSummary, type BoundHookInfo,
@@ -211,6 +211,11 @@ export function adminAgentOf(caller: AdminCaller): { agent?: AdminAgentOrigin } 
  * can be initialised again for someone else. */
 export type AdminContentGrantCall = AdminGrantActor &
     Pick<AdminContentRequest, "reason" | "requestedBy" | "workspaceOwner"> & { requestId: string };
+
+/** What OverseerDurableObject.transferOwnership() is given: a claimed transfer request, as
+ * AdminContentGrantCall carries a content access request, and what it asked for. */
+export type AdminTransferCall = AdminContentGrantCall &
+    { transfer: Pick<AdminOwnershipTransfer, "newOwner" | "keepPreviousOwner"> };
 
 /** What an admin view is minted with (see OverseerDurableObject.openForAdmin() and
  * UserDurableObject.openForAdmin()), fixed for the view's life. */
