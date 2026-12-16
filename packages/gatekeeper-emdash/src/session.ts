@@ -125,17 +125,111 @@ type View = {
   users: number;
 };
 
-// The kit checks these references against the submitting view, and withdraws
+// These are the only resource-handle fields that can carry a provisional ID.
+const handleKeys = ["id", "folder", "entry", "collection"] as const;
+
+// Map the projected argument shape, never arbitrary values from fields,
+// JSON, plugin inputs, URL strings or other user-authored text. A wildcard
+// traverses one array or dictionary level, including user-named selections.
+const referencePaths: Record<string, string[]> = {
+  "Collection.listEntries": ["options.bylines.*"],
+  "Collection.createDraft": ["input.bylines.*.bylineId", "input.references.*.*"],
+  "Collection.createTranslation": ["entryId", "input.bylines.*.bylineId"],
+  "Collection.duplicate": ["entryId"],
+  "Collection.translations": ["entryId"],
+  "Entry.update": [
+    "revision",
+    "changes.bylines.expected.*.bylineId",
+    "changes.bylines.replacement.*.bylineId",
+    "changes.references.*.expected.*",
+    "changes.references.*.replacement.*",
+  ],
+  "Entry.publish": ["revision"],
+  "Entry.unpublish": ["revision"],
+  "Entry.schedule": ["revision"],
+  "Entry.discardDraft": ["revision"],
+  "Entry.setTerms": ["termIds.*", "expectedTermIds.*"],
+  "Entry.postComment": ["input.parentId"],
+  "Discussion.start": ["revision"],
+  "Discussion.updateAnchors": ["revision", "changes.*.threadId"],
+  "Thread.editComment": ["id"],
+  "Thread.deleteComment": ["id"],
+  "MediaLibrary.upload": ["options.folderId"],
+  "MediaLibrary.move": ["id", "folderId"],
+  "Bylines.create": ["input.translationOf", "input.avatarMediaId"],
+  "Bylines.delete": ["id"],
+  "Bylines.translations": ["id"],
+  "Byline.update": ["patch.avatarMediaId"],
+  "Taxonomies.create": ["input.translationOf"],
+  "Taxonomy.listTerms": ["options.parentId"],
+  "Taxonomy.termTranslations": ["id"],
+  "Taxonomy.createTerm": ["input.parentId", "input.translationOf"],
+  "Taxonomy.updateTerm": ["id", "patch.parentId"],
+  "Taxonomy.deleteTerm": ["id"],
+  "Taxonomy.reorderTerms": ["parentId", "termIds.*"],
+  "Layout.menuTranslations": ["id"],
+  "Layout.createMenu": ["input.translationOf"],
+  "Layout.createSection": ["input.previewMediaId"],
+  "Menu.addItem": ["parentId", "item.referenceId"],
+  "Menu.updateItem": ["id", "patch.referenceId"],
+  "Menu.deleteItem": ["id"],
+  "Menu.reorder": ["items.*.id", "items.*.parentId"],
+  "Menu.replaceItems": ["items.*.referenceId"],
+  "Section.update": ["patch.previewMediaId"],
+  "WidgetArea.updateWidget": ["id"],
+  "WidgetArea.deleteWidget": ["id"],
+  "WidgetArea.reorder": ["ids.*"],
+  "Moderation.get": ["id"],
+  "Moderation.setStatus": ["id"],
+  "Moderation.delete": ["id"],
+  "Moderation.bulk": ["ids.*"],
+  "Administration.updateSettings": ["patch.logo.mediaId", "patch.favicon.mediaId"],
+  "Administration.invalidateCache": ["target.entries.*.id"],
+  "Redirects.get": ["id"],
+  "Redirects.update": ["id"],
+  "Redirects.delete": ["id"],
+  "Maintenance.usage": ["id"],
+  "Maintenance.retryMediaWork": ["contentId"],
+};
+
+function mapReferences(ref: Ref, method: string, args: Data, visit: (id: string) => string) {
+  const paths = referencePaths[ref.kind + "." + method];
+  if (!paths) return args;
+  function map(value: unknown, path: string[]): unknown {
+    if (!path.length)
+      return typeof value === "string" && temporary(value.replace(/^revision:/, ""))
+        ? visit(value)
+        : value;
+    if (!value || typeof value !== "object") return value;
+    const [key, ...rest] = path;
+    if (key === "*") {
+      if (Array.isArray(value)) return value.map((child) => map(child, rest));
+      return Object.fromEntries(
+        Object.entries(value).map(([name, child]) => [name, map(child, rest)]),
+      );
+    }
+    if (!Object.hasOwn(value, key)) return value;
+    return { ...value, [key]: map(obj(value)[key], rest) };
+  }
+  for (const path of paths) args = obj(map(args, path.split(".")));
+  return args;
+}
+
+// The kit checks references against the submitting view and withdraws
 // dependent changes when a provisional ID or revision loses its creator.
 function dependencies(change: Change) {
   const refs = new Set<string>();
-  function visit(value: unknown) {
-    if (typeof value === "string" && temporary(value.replace(/^revision:/, ""))) refs.add(value);
-    else if (value && typeof value === "object") Object.values(value).forEach(visit);
+  function visit(value: string) {
+    if (temporary(value.replace(/^revision:/, ""))) refs.add(value);
+    return value;
   }
   // Resuming a transfer uses a saved review record, not a pending creation.
-  if (change.method !== "resumeAfterReview") visit(change.ref);
-  if (change.method !== "call") visit(change.args);
+  if (change.method !== "resumeAfterReview")
+    for (const key of handleKeys) {
+      const id = change.ref[key];
+      if (id) visit(id);
+    }
+  mapReferences(change.ref, change.method, change.args, visit);
   return [...refs];
 }
 
@@ -217,18 +311,11 @@ export class Actions {
     // Only resolve the provisional handle. Pinned grants retain their exact locale.
     if (r.kind === "Menu" && !r.pin && temporary(r.id))
       r.locale = this.#answer(r.id, epoch)?.menuLocale ?? r.locale;
-    for (const key of ["id", "folder", "entry", "collection"] as const)
-      if (r[key]) r[key] = str(this.#resolve(r[key], epoch, required));
+    for (const key of handleKeys) if (r[key]) r[key] = str(this.#resolve(r[key], epoch, required));
     return r;
   }
-  #arguments(args: Data, epoch: string, required: boolean): Data {
-    const map = (x: unknown): unknown => {
-      if (Array.isArray(x)) return x.map(map);
-      if (x && typeof x === "object")
-        return Object.fromEntries(Object.entries(x).map(([key, v]) => [key, map(v)]));
-      return this.#resolve(x, epoch, required);
-    };
-    return obj(map(args));
+  #arguments(ref: Ref, method: string, args: Data, epoch: string, required = false) {
+    return mapReferences(ref, method, args, (id) => str(this.#resolve(id, epoch, required)));
   }
   // submit() awaits Workshop before pending() includes the action. Cover
   // overlapping calls in this branch while that decision is outstanding.
@@ -284,7 +371,7 @@ export class Actions {
         ...x,
         ref: this.#ref(x.ref, epoch),
         targetId: this.#targetId(x, epoch),
-        args: x.method === "call" ? x.args : this.#arguments(x.args, epoch, false),
+        args: this.#arguments(x.ref, x.method, x.args, epoch),
       }));
   }
   async read(
@@ -298,7 +385,7 @@ export class Actions {
     const r = this.#ref(ref, epoch);
     if (r.kind === "Entry" && (method === "read" || method === "compare"))
       this.#checkPendingEntry(view, r, epoch);
-    args = this.#arguments(args, epoch, false);
+    args = this.#arguments(r, method, args, epoch);
     const relevant = this.#pending(view, epoch);
     const privateResult = (value: unknown) => ({ value, needs: [privateNeed(r)] });
     if (r.kind === "PluginCall") {
@@ -511,8 +598,12 @@ export class Actions {
     if (file) a.file = pick(file, "filename contentType size");
     delete a.bytes;
     delete a.manifest;
-    const input =
-      method === "call" ? a : projectChange(r, method, this.#arguments(a, epoch, false));
+    const input = this.#arguments(
+      r,
+      method,
+      method === "call" ? a : projectChange(r, method, a),
+      epoch,
+    );
     if (typeof input.revision === "string" && input.revision.startsWith("preview:"))
       throw new ActionApplyError(reread);
     if (
@@ -729,7 +820,7 @@ export class Actions {
         throw new Error("EmDash reconnected. Review this change again.");
       const resume = x.method === "resumeAfterReview";
       const ref = this.#ref(x.ref, x.epoch, !resume);
-      const args = x.method === "call" ? x.args : this.#arguments(x.args, x.epoch, true);
+      const args = this.#arguments(ref, x.method, x.args, x.epoch, true);
       const api = this.api.forAction(x.epoch, () => {
         dispatched = true;
       });

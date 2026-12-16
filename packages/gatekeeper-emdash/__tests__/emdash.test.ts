@@ -150,6 +150,7 @@ async function pendingDeletion() {
     draftsDenied?: boolean;
     entries?: Data[];
     trash?: Data[];
+    overflow?: string;
   } = {};
   const pages = {
     id: "pages1",
@@ -175,6 +176,7 @@ async function pendingDeletion() {
     },
   ];
   get.mockImplementation(async (path) => {
+    if (path === access.overflow) throw new ResponseTooLargeError();
     if (path === "relations") {
       if (access.error) throw access.error;
       return { relations };
@@ -1462,6 +1464,27 @@ describe("queued changes", () => {
       expect(send).not.toHaveBeenCalled();
     },
   );
+  it.each(["content/posts", "content/posts/trash"])(
+    "keeps the saved schema visible when %s exceeds the read limit",
+    async (path) => {
+      const { schema, pages, queue, actions, access, send } = await pendingDeletion();
+      access.overflow = path;
+      expect(await schema.read("listCollections")).toHaveLength(2);
+      expect(await schema.child("CollectionModel", "pages").read("read")).toMatchObject({
+        fields: pages.fields,
+      });
+      expect(await schema.child("CollectionModel", "posts").read("read")).toMatchObject({
+        slug: "posts",
+      });
+      await expect(schema.write("deleteCollection", { slug: "posts" })).rejects.toThrow(
+        "Inspect the collection and its Trash",
+      );
+      const result = await actions.applyResult(queue.submitAction.mock.calls[0][0], "edit");
+      expect(result.failed?.message).toContain("Inspect the collection and its Trash");
+      expect(result.failed?.outcomeUnknown).toBeFalsy();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
   it("keeps deletion observations checkable after the content table is dropped", async () => {
     const { schema, queue, get, api, actions } = await pendingDeletion();
     const approval = queue.authorizeObservation.mock.calls[0][0].subresources!;
@@ -1736,6 +1759,36 @@ describe("queued changes", () => {
         patch,
         undefined,
       );
+    },
+  );
+  it.each([
+    { relation: "legacy_links" },
+    { relationSide: "parent" },
+    { relation: "other", targetCollection: "pages" },
+  ])(
+    "refuses direct relation identity edits at submission and dispatch (%j)",
+    async (validation) => {
+      const { session, get, queue, send, api } = setup();
+      const ref: Ref = { kind: "CollectionModel", id: "posts" };
+      const posts = await session(ref);
+      const field = { id: "legacy", slug: "featured", type: "reference", searchable: false };
+      get.mockResolvedValue({ item: field });
+      const args = { slug: field.slug, patch: { validation } };
+      await expect(posts.write("updateField", args)).rejects.toThrow("relation identity");
+      expect(queue.submitAction).not.toHaveBeenCalled();
+      await expect(
+        sendChange(api, grant, {
+          ref,
+          method: "updateField",
+          args,
+          targetId: field.id,
+          createdAt: "",
+          auto: true,
+          epoch: "first",
+          key: "old",
+        }),
+      ).rejects.toThrow("relation identity");
+      expect(send).not.toHaveBeenCalled();
     },
   );
   it("rechecks an unexpected legacy bind at dispatch", async () => {
@@ -2990,6 +3043,50 @@ describe("queued changes", () => {
       draft: { title: "After" },
       hasChanges: true,
     });
+  });
+  it("resolves only reference positions when identical strings appear in content", async () => {
+    const { session, queue, actions, send } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const first = await posts.write("createDraft", { input: { fields: { title: "Draft" } } });
+    const literal = "pending:" + crypto.randomUUID();
+    const fields = {
+      title: first,
+      nested: { id: first, references: [{ referenceId: literal }] },
+      plain: ["revision:" + first, literal],
+    };
+    const input = {
+      fields,
+      references: { related: [first] },
+      seo: { title: first },
+      bylines: [{ bylineId: "author", roleLabel: first }],
+    };
+    const next = await posts.write("createDraft", { input });
+    const [create, follow] = queue.submitAction.mock.calls;
+    await actions.apply(create[0]);
+    const preview = posts.child("Entry", next);
+    expect(await preview.read("read")).toMatchObject({ fields });
+    expect(await preview.read("references")).toMatchObject({ related: { ids: [story.id] } });
+    await actions.apply(follow[0]);
+    expect(send.mock.calls.at(-1)?.[2]).toMatchObject({
+      data: fields,
+      references: { related: [story.id] },
+      seo: input.seo,
+      bylines: input.bylines,
+    });
+    await expect(
+      posts.write("createDraft", { input: { fields, references: { related: [literal] } } }),
+    ).rejects.toThrow("depends on");
+  });
+  it("does not withdraw a literal text or JSON value with a rejected draft", async () => {
+    const { session, queue, actions, send } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const first = await posts.write("createDraft", { input: { fields: { title: "Draft" } } });
+    const fields = { title: first, nested: { data: [{ id: first }] } };
+    await posts.write("createDraft", { input: { fields } });
+    const [create, literal] = queue.submitAction.mock.calls;
+    await actions.reject(create[0]);
+    await actions.apply(literal[0]);
+    expect(send.mock.calls.at(-1)?.[2]).toMatchObject({ data: fields });
   });
   it("resolves pending IDs and revisions in order", async () => {
     const { session, actions, queue, send } = setup();

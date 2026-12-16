@@ -452,6 +452,10 @@ export async function collectionDeletion(api: Source, slug: string) {
         "This collection has recoverable entries in Trash. Review them in EmDash before deleting the collection.",
       );
   } catch (error) {
+    if (error instanceof ResponseTooLargeError)
+      throw new ActionApplyError(
+        "A content listing was too large to verify emptiness. Inspect the collection and its Trash in EmDash.",
+      );
     if (error instanceof ProviderError && error.status === 403)
       throw new ActionApplyError(
         "Draft access is required to verify that the collection and Trash are empty.",

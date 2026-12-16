@@ -635,7 +635,8 @@ export interface EmDashCollectionModel {
    * type outside the string, text and slug aliases requires a manual content migration.
    * Binding a legacy reference requires approval. It combines translations, can drop live links
    * and disables indexing. Wait for the binding before editing validation. Wired targets cannot
-   * change. Removing a field from search requires approval and can disable collection search. */
+   * change. Leave relation and relationSide to EmDash. Removing a field from search requires
+   * approval and can disable collection search. */
   updateField(slug: string, patch: Partial<Omit<EmDashFieldDefinition, "slug">>): Promise<void>;
 
   /** Deletes the selected field and its stored values. A replacement under the same slug requires a new decision. */

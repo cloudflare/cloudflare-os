@@ -467,7 +467,9 @@ function fieldEditNeedsReview(field: Data, patch: Data) {
     throw new ActionApplyError("This change requires a manual content migration in EmDash.");
   const update = fieldUpdate(field, patch);
   if (!update)
-    throw new ActionApplyError("A wired reference field cannot change its target collection.");
+    throw new ActionApplyError(
+      "A reference cannot change its target collection or relation identity directly. Use targetCollection alone to bind a legacy reference.",
+    );
   // Rule 1. Backfill merges translations, ignores unresolved targets and
   // can drop live links. Removing the last searchable field also disables search.
   return bindsReference(field, patch) || (update.searchable === false && field.searchable === true);

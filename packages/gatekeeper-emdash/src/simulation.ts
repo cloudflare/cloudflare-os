@@ -619,6 +619,11 @@ export function fieldUpdate(field: Data, patch: Data) {
   if (field.type !== "reference" || patch.validation === undefined) return patch;
   const saved = obj(field.validation ?? {});
   const validation = obj(patch.validation ?? {});
+  // Without a target EmDash would store a caller-supplied relation as-is,
+  // abandoning the old column without backfilling its selections.
+  for (const key of ["relation", "relationSide"])
+    if (Object.hasOwn(validation, key) && (!saved.relation || validation[key] !== saved[key]))
+      return undefined;
   if (saved.relation) {
     if (
       validation.targetCollection !== undefined &&
@@ -636,9 +641,12 @@ export function fieldUpdate(field: Data, patch: Data) {
     };
   }
   if (!bindsReference(field, patch)) return patch;
-  const binding: Data = { ...validation, relationSide: "parent" };
-  delete binding.relation;
-  return { ...patch, indexed: false, searchable: false, validation: binding };
+  return {
+    ...patch,
+    indexed: false,
+    searchable: false,
+    validation: { ...validation, relationSide: "parent" },
+  };
 }
 
 function compareKeys(a: string, b: string) {
