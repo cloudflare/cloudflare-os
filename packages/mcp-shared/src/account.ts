@@ -525,7 +525,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     const discoveryKey = reconnect ? RECONNECT_DISCOVERY_KEY : "oauthDiscovery";
     // A code exchange can also be displaced before saveTokens runs. Retain
     // its own discovery and client for disposal, never the newer flow's.
-    const exchange = reconnect && this.independentOAuthGrants ? {
+    const exchange = this.independentOAuthGrants ? {
       discovery: this.ctx.storage.kv.get<OAuthDiscoveryState>(discoveryKey),
       client: this.ctx.storage.kv.get<StoredOAuthClientInformation>(clientKey),
     } : null;
@@ -743,10 +743,13 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
       if (!this.isCurrentConnection(server, pending.generation)) return null;
       return await this.complete(server, probed, pending.generation, reconnect);
     } catch (err) {
-      // A first connect that fails here is deleted by the abandonment alarm. A reconnect is on a
-      // connected account, which the alarm leaves alone, so the grant the exchange parked would
-      // otherwise sit unused and unrevoked until the next reconnect overwrote it.
       if (reconnect) await this.discardParkedReconnect(server, pending.generation);
+      else if (this.independentOAuthGrants && this.isCurrentConnection(server, pending.generation)
+          && !this.ctx.storage.kv.get<boolean>("connected")) {
+        // No owner received the account. Once complete starts the handoff, the
+        // Workshop may hold the account even if its response is lost.
+        await this.revoke();
+      }
       throw err;
     }
   }
@@ -1193,12 +1196,11 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
       }
       return;
     }
-    // A first connect's abandonment alarm tests whether
-    // the account was ever handed to the Workshop, not whether an endpoint was recorded: a connect
-    // that chose an endpoint and then failed -- a rejected authorization, a server that stopped
-    // answering -- used to leave a permanent account holding no usable credentials, which the user
-    // never saw and so could never remove.
-    if (!this.ctx.storage.kv.get<boolean>("connected")) await this.ctx.storage.deleteAll();
+    // A first connect may have exchanged its code before the probe was
+    // interrupted. Revoke the unclaimed grant before deleting its discovery.
+    if (kv.get<boolean>("connected")) return;
+    if (this.independentOAuthGrants) await this.revoke();
+    else await this.ctx.storage.deleteAll();
   }
 
   async revoke(): Promise<void> {
@@ -1207,6 +1209,9 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     const client = this.ctx.storage.kv.get<StoredOAuthClientInformation>("oauthClient");
     if (this.independentOAuthGrants) {
       this.advanceConnectionGeneration();
+      // Take the grant before the first await. An abandonment alarm can run
+      // while a failed first probe is already cleaning up.
+      this.ctx.storage.kv.delete("tokens");
       const parked = this.takeParkedReconnect();
       const staged = discardStagedCredentials<StagedReconnect>(this.ctx.storage.kv);
       await this.revokeUnusedGrant(parked);

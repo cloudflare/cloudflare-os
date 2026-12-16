@@ -46,10 +46,11 @@ import {
 // The transition scan has its own provider cursor. Never pass a cursor for
 // one status filter to a query with a different filter.
 type TransitionCursor = { main?: string; scan: string; remaining: string[] };
+type RedirectCursor = { main: string; firstPageIds: string[] };
 export type Result = {
   value: unknown;
   needs: Need[];
-  cursor?: string | TransitionCursor;
+  cursor?: string | TransitionCursor | RedirectCursor;
   staleActions?: Set<string>;
   titleField?: string;
   /** Keep fallback values for pending edits separate from the RPC summary. */
@@ -657,7 +658,7 @@ export async function lookup(
         dateFrom: date.from,
         dateTo: date.to,
       };
-      const resume = typeof cursor === "object" ? cursor : undefined;
+      const resume = typeof cursor === "object" && "scan" in cursor ? cursor : undefined;
       const main: Data = translations
         ? await all(path, params, "translations")
         : resume && !resume.main
@@ -1308,13 +1309,11 @@ export async function lookup(
         if (patch.groupName !== undefined) delete filters.group;
       }
       const data = await api.get("redirects", { ...filters, ...query });
-      if (!options.search || !edits.length) return page(data, redirect);
+      if (cursor || !options.search || !edits.length) return page(data, redirect);
       const edited = editedRedirectPaths(edits);
       const items = rows(data.items);
-      // Changed paths can enter a search from outside the saved results. Include
-      // them on the first page and skip their original rows on subsequent pages.
-      if (cursor)
-        return result(items.filter((row) => !edited.has(str(row.id))).map(redirect), data);
+      // Changed paths can enter a search from outside the saved results.
+      // Only the first page supplements the provider's own matches.
       for (const redirectId of edited) {
         if (items.some((row) => row.id === redirectId)) continue;
         try {

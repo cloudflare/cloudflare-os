@@ -149,7 +149,10 @@ export interface EmDashCollectionEntry extends EmDashEntry {
   /** Moves this entry to trash and returns its recovery capability. */
   trash(): Promise<EmDashTrashedEntry>;
 
-  /** Cancels the saved publication time shown for approval. Wait for a new schedule to apply first. */
+  /**
+   * Cancels the saved publication time shown for approval. Wait for a new schedule to apply first.
+   * After cancellation, read the entry again before submitting any revision-based changes.
+   */
   unschedule(): Promise<void>;
 
   /** Takes or refreshes this chat's lease on this binding. An explicit takeover replaces the holder. */

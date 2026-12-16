@@ -242,10 +242,12 @@ export class Actions {
         throw new ActionApplyError("Wait for the pending Trash decision for this entry.");
       if (
         (method === "unschedule" && publicationActions.has(change.method)) ||
-        (change.method === "unschedule" && method && publicationActions.has(method))
+        (change.method === "unschedule" &&
+          method &&
+          (revision !== undefined || publicationActions.has(method)))
       )
         throw new ActionApplyError(
-          "Wait for the pending publication decision, then read the schedule again.",
+          "Wait for the pending publication decision, then read the entry again for its saved schedule and revision.",
         );
       if (change.method === "restoreRevision")
         throw new ActionApplyError(
@@ -375,6 +377,20 @@ export class Actions {
     if ((await this.api.epoch()) !== epoch)
       throw new Error("Your EmDash account changed during this read.");
     const result = overlay(base, r, method, args, relevant, !cursor);
+    if (r.kind === "Redirects" && method === "list") {
+      // Only page one adds rules outside the provider's order. Remember the
+      // IDs actually shown after filtering. Pending edits can change between
+      // pages, and a provisional creation may now have a provider ID.
+      const firstPageIds =
+        typeof cursor === "object" && "firstPageIds" in cursor
+          ? cursor.firstPageIds
+          : rows(result.value).map((item) => str(item.id));
+      if (cursor) {
+        const shown = new Set(firstPageIds.map((id) => this.#resolve(id, epoch, false)));
+        result.value = rows(result.value).filter((row) => !shown.has(row.id));
+      }
+      if (typeof result.cursor === "string") result.cursor = { main: result.cursor, firstPageIds };
+    }
     if (r.kind === "Collection" && method === "listTrash") {
       const locale = obj(args.options ?? {}).locale;
       const page: TrashPage = {

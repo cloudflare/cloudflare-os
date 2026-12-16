@@ -636,6 +636,30 @@ describe("queued changes", () => {
       { id: automatic.id },
     ]);
   });
+  it("deduplicates only redirects delivered on this cursor before the pending edits changed", async () => {
+    const { session, get, actions, queue } = setup();
+    const routes = await session({ kind: "Redirects" });
+    const rule = { source: "/News", destination: "/original", enabled: true };
+    const injected = { ...rule, id: "injected" };
+    const hidden = { ...rule, id: "hidden" };
+    const later = { ...rule, id: "later" };
+    get.mockImplementation(async (path, query) => {
+      if (path === "redirects/injected") return injected;
+      if (path === "redirects/hidden") return hidden;
+      return query?.cursor === "next"
+        ? { items: [injected, later, hidden] }
+        : { items: [], nextCursor: "next" };
+    });
+    await routes.write("update", { id: injected.id, patch: { destination: "/first" } });
+    await routes.write("update", { id: hidden.id, patch: { source: "/hidden" } });
+    const pages = routes.pages("list", { options: { search: "News" } });
+    expect(await pages.next()).toMatchObject([{ id: injected.id, destination: "/first" }]);
+    for (const [id] of queue.submitAction.mock.calls) await actions.reject(id);
+    await routes.write("update", { id: later.id, patch: { destination: "/last" } });
+    expect(await pages.next()).toMatchObject([{ id: later.id, destination: "/last" }, hidden]);
+    expect(await pages.next()).toBeNull();
+    pages.close();
+  });
   it("preserves the site's case-sensitive search on unchanged redirect paths", async () => {
     const { session, get } = setup();
     const routes = await session({ kind: "Redirects" });
@@ -1287,6 +1311,27 @@ describe("queued changes", () => {
       ]);
       await actions.reject(queue.submitAction.mock.calls.at(-1)![0]);
     }
+  });
+  it("waits for a cancellation before queuing a revision-bound edit from compare", async () => {
+    const { session, queue, get, actions } = setup();
+    const item = { ...story, status: "scheduled", scheduledAt: "2030-01-01T12:00:00Z" };
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/compare")) return { live: null, draft: item.data, hasChanges: true };
+      if (path.startsWith("schema/")) return { item: model };
+      return { item, _rev: "1" };
+    });
+    const entry = await session(collectionEntry, "editor");
+    await entry.write("unschedule");
+    const { revision } = await entry.read<Data>("compare");
+    const args = { revision, changes: { fields: { title: "Revised" }, allowLiveChanges: true } };
+    await expect(entry.write("update", args)).rejects.toThrow("read the entry again");
+    await expect(entry.write("discardDraft", { revision })).rejects.toThrow("read the entry again");
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+    const separate = await session(collectionEntry, "other");
+    await separate.write("update", args);
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    await entry.write("update", args);
+    expect(queue.submitAction).toHaveBeenCalledTimes(3);
   });
   it("refuses to cancel a different scheduled publication and previews the newer time", async () => {
     const { session, queue, get, actions, send } = setup();

@@ -612,6 +612,42 @@ describe("connect initiation nonce", () => {
     expect(noTtlReconnect.mock.calls[0][1]).toBeInstanceOf(Date);
   });
 
+  it.each(["failure", "alarm", "handoff"])("cleans up only unclaimed first grants on %s", async step => {
+    const context = fakeContext();
+    const { revoked } = stubOAuthServer();
+    const complete = vi.fn(async () => HANDOFF);
+    class FirstConnection extends OAuthFlowAccount {
+      protected override readonly independentOAuthGrants = true;
+      protected override async probe(target: ConnectedServer, token: string | null): Promise<never> {
+        if (token && step === "failure") throw new Error("probe failed");
+        if (token && step === "alarm") await this.alarm();
+        return super.probe(target, token);
+      }
+    }
+    const account = new FirstConnection(context as never, {});
+    const nonce = "5".repeat(64);
+    await account.setCallback({ complete } as never, nonce);
+    const start = await account.beginConnect(nonce, server("https://mcp.example/mcp"));
+    if (start.kind !== "redirect") throw new Error("Expected authorization");
+    const state = new URL(start.url).searchParams.get("state")!;
+    const result = account.acceptAuthCode("code", state.slice(state.indexOf(":") + 1));
+    if (step === "failure") await expect(result).rejects.toThrow("probe failed");
+    else await result;
+    await account.alarm();
+    if (step === "handoff") {
+      expect(complete).toHaveBeenCalledOnce();
+      expect(revoked).toEqual([]);
+      expect(context.storage.kv.get("tokens")).toMatchObject({ access_token: "access-token" });
+    } else {
+      expect(complete).not.toHaveBeenCalled();
+      expect(context.storage.kv.get("tokens")).toBeUndefined();
+      expect(revoked).toEqual([
+        "token=access-token&token_type_hint=access_token&client_id=client-id",
+        "token=refresh-token&token_type_hint=refresh_token&client_id=client-id",
+      ]);
+    }
+  });
+
   it.each(["exchange", "probe"])("revokes a grant superseded during its %s", async step => {
     const started = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
