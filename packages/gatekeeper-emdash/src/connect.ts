@@ -31,9 +31,10 @@ const slots = ["pat:", "extra:", "actor:", "types:", "expansion:"];
 // Plugin calls have no side-effect-free scope check, so use OAuth or a
 // separate connection for those. The provider still checks every write.
 const tokenReads: Record<Root, string[]> = {
-  Site: ["search?q=emdash", "schema/collections", "media", "menus", "taxonomies"],
-  Collection: ["search?q=emdash"],
-  Entry: ["search?q=emdash"],
+  // Public search ignores bearer credentials. Taxonomy reads enforce content:read.
+  Site: ["schema/collections", "media", "menus", "taxonomies"],
+  Collection: ["taxonomies"],
+  Entry: ["taxonomies"],
   MediaLibrary: ["media"],
   MediaFolder: ["media/folders"],
   Asset: ["media"],

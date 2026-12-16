@@ -681,20 +681,41 @@ describe("queued changes", () => {
       expect(await canRead(api, need)).toEqual([false]);
     },
   );
-  it("does not guess an inaccessible site default for a filtered draft preview", async () => {
-    const { session, get } = setup();
-    const fallback = get.getMockImplementation()!;
-    get.mockImplementation(async (path, params) => {
-      if (path === "manifest") throw new ProviderError(403, "FORBIDDEN");
-      return fallback(path, params);
-    });
-    const posts = await session({ kind: "Collection", id: "posts" });
-    const id = await posts.write("createDraft", { input: { fields: story.data } });
-    await expect(
-      posts.read("listEntries", { options: { status: "draft", locale: "en" } }),
-    ).rejects.toThrow("without a locale filter");
-    expect(await posts.read("listEntries")).toMatchObject([{ id }]);
-  });
+  it.each([true, false])(
+    "keeps saved pages independent of unrelated draft locales (manifest access %s)",
+    async (admin) => {
+      const { session, get, queue } = setup();
+      const fallback = get.getMockImplementation()!;
+      get.mockImplementation(async (path, params) => {
+        if (path === "manifest") {
+          if (!admin) throw new ProviderError(403, "FORBIDDEN");
+          return { contentLocale: { defaultLocale: "fr" } };
+        }
+        if (path === "content/posts")
+          return { items: [{ ...story, status: params?.status ?? "draft" }] };
+        return fallback(path, params);
+      });
+      const posts = await session({ kind: "Collection", id: "posts" });
+      const id = await posts.write("createDraft", { input: { fields: story.data } });
+      expect(
+        await posts.read("listEntries", { options: { status: "published", locale: "en" } }),
+      ).toMatchObject([{ id: story.id }]);
+      expect(get.mock.calls.some(([path]) => path === "manifest")).toBe(false);
+      expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+        requirements(origin, [
+          ["list", "posts"],
+          ["published", "posts", story.id],
+        ]),
+      );
+      expect(
+        await posts.read("listEntries", { options: { status: "draft", locale: "en" } }),
+      ).toMatchObject([{ id: story.id }]);
+      expect(queue.authorizeObservation.mock.calls[1][0].subresources).not.toContain(
+        requirements(origin, [["content-locales"]])[0],
+      );
+      expect(await posts.read("listEntries")).toMatchObject([{ id }, { id: story.id }]);
+    },
+  );
   it("tracks a draft's first pending edit across resolution of its ID and revision", async () => {
     const { session, actions, queue, send } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });

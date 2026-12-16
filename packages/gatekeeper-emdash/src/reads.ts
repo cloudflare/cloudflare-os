@@ -1,5 +1,5 @@
 import { richTextFields } from "./rich-text";
-import { readBytesCapped } from "@gadgets/gatekeeper-kit/response-body";
+import { readBytesCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import {
   asset,
   deliveryUrl,
@@ -59,7 +59,6 @@ export type Result = {
   cursor?: string | TransitionCursor | RedirectCursor | InboxCursor;
   staleActions?: Set<string>;
   titleField?: string;
-  draftLocales?: { defaultLocale?: string; canonical: Map<string, string> };
   /** Keep fallback values for pending edits separate from the RPC summary. */
   titleSources?: Map<string, Data>;
 };
@@ -524,6 +523,62 @@ function pendingAssignment(
   return false;
 }
 
+/**
+ * Resolve locales after the other filters and pending actions have run.
+ * Saved pages already match the site's query. A restricted manifest must
+ * never make them depend on admin access or on a draft that was filtered out.
+ */
+export async function filterDraftLocales(
+  api: Source,
+  result: Result,
+  collection: string,
+  locale: unknown,
+) {
+  const items = rows(result.value);
+  if (!items.some((item) => temporary(item.id))) return;
+  if (locale) {
+    const requested = str(locale);
+    const canonical = new Map<string, string>();
+    let fallback: string | undefined;
+    try {
+      const manifest = await api.get("manifest");
+      const i18n = obj(manifest.i18n ?? {});
+      const defaultLocale = obj(manifest.contentLocale ?? {}).defaultLocale ?? i18n.defaultLocale;
+      if (typeof defaultLocale === "string") {
+        fallback = defaultLocale;
+        canonical.set(defaultLocale.toLowerCase(), defaultLocale);
+      }
+      if (Array.isArray(i18n.locales))
+        for (const code of i18n.locales) canonical.set(str(code).toLowerCase(), str(code));
+      for (const [alias, code] of Object.entries(obj(i18n.localeAliases ?? {})))
+        if (!canonical.has(alias.toLowerCase()))
+          canonical.set(alias.toLowerCase(), canonical.get(str(code).toLowerCase()) ?? str(code));
+    } catch (error) {
+      if (!(
+        error instanceof ResponseTooLargeError ||
+        (error instanceof ProviderError && [403, 404].includes(error.status))
+      ))
+        throw error;
+    }
+    const resolve = (code: string) => canonical.get(code.toLowerCase()) ?? code;
+    let usedManifest = false;
+    result.value = items.filter((item) => {
+      if (!temporary(item.id)) return true;
+      const code = item.locale ?? fallback;
+      if (!code) return false;
+      const actual = resolve(str(code));
+      if (resolve(requested).toLowerCase() !== actual.toLowerCase()) return false;
+      if (actual !== item.locale || actual.toLowerCase() !== requested.toLowerCase())
+        usedManifest = true;
+      item.locale = actual;
+      return true;
+    });
+    if (usedManifest) result.needs.push(["content-locales"]);
+  }
+  if (rows(result.value).some((item) => temporary(item.id)))
+    result.needs.push(["editorial", collection]);
+}
+
 export async function lookup(
   api: Source,
   grant: Grant,
@@ -549,7 +604,6 @@ export async function lookup(
   const protect = () => needs.push(privateNeed(r));
   const staleActions = new Set<string>();
   let titleField: string | undefined;
-  let draftLocales: Result["draftLocales"];
   const titleSources = new Map<string, Data>();
   const isStale = async (change: Change, item: Data, revision: string | undefined) => {
     if (change.method === "unschedule")
@@ -572,7 +626,6 @@ export async function lookup(
       cursor: d?.nextCursor ? str(d.nextCursor) : undefined,
       ...(staleActions.size && { staleActions }),
       ...(titleField && { titleField }),
-      ...(draftLocales && { draftLocales }),
       ...(titleSources.size && { titleSources }),
     };
   };
@@ -753,39 +806,6 @@ export async function lookup(
         : resume && !resume.main
           ? { items: [] }
           : await sizedPage(api, path, params, query.limit);
-      // Astro locale settings live in the admin manifest. Read them only
-      // when a pending creation can affect the first locale-filtered page.
-      if (
-        method === "listEntries" &&
-        !cursor &&
-        options.locale &&
-        pending.some((x) => x.method === "createDraft" && sameResource(r, x))
-      ) {
-        try {
-          const manifest = await api.get("manifest");
-          const i18n = obj(manifest.i18n ?? {});
-          const defaultLocale =
-            obj(manifest.contentLocale ?? {}).defaultLocale ?? i18n.defaultLocale;
-          const canonical = new Map<string, string>();
-          if (typeof defaultLocale === "string")
-            canonical.set(defaultLocale.toLowerCase(), defaultLocale);
-          if (Array.isArray(i18n.locales))
-            for (const code of i18n.locales) canonical.set(str(code).toLowerCase(), str(code));
-          for (const [alias, code] of Object.entries(obj(i18n.localeAliases ?? {})))
-            if (!canonical.has(alias.toLowerCase()))
-              canonical.set(
-                alias.toLowerCase(),
-                canonical.get(str(code).toLowerCase()) ?? str(code),
-              );
-          draftLocales = {
-            defaultLocale: typeof defaultLocale === "string" ? defaultLocale : undefined,
-            canonical,
-          };
-          add("content-locales");
-        } catch (error) {
-          if (!(error instanceof ProviderError && [403, 404].includes(error.status))) throw error;
-        }
-      }
       // Empty pages and rows containing only a conventional title need no
       // schema lookup. Pending edits and supplemental pages can add other fields.
       if (

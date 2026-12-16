@@ -36,7 +36,8 @@ export interface EmDashCollection {
   /**
    * Lists active entries visible to the connected account, newest first. Unpublished
    * filters require draft access. Omit locale to use the site's default listing behavior.
-   * If the supplementary preview is too large or unavailable, a pending status change may
+   * Omit locale to include drafts awaiting the site's default locale when the account
+   * cannot read that setting. If the supplementary preview is too large or unavailable, a pending status change may
    * be absent from a filtered list. Read the individual entry for its current preview.
    */
   listEntries(options?: {

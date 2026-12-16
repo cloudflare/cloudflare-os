@@ -599,18 +599,6 @@ export function overlay(
       if (first && sameResource(r, change) && change.method === "createDraft") {
         const item = draft(change, result.titleField);
         sources.set(change.key, obj(item.fields));
-        if (options.locale) {
-          const locales = result.draftLocales;
-          const code = item.locale ?? locales?.defaultLocale;
-          if (!code)
-            throw new Error(
-              "Cannot confirm the default locale for this pending draft. List without a locale filter or wait for approval.",
-            );
-          const resolve = (locale: unknown) =>
-            locales?.canonical.get(str(locale).toLowerCase()) ?? str(locale);
-          item.locale = resolve(code);
-          if (resolve(options.locale).toLowerCase() !== str(item.locale).toLowerCase()) continue;
-        }
         if (
           options.query &&
           !JSON.stringify(item.fields).toLowerCase().includes(String(options.query).toLowerCase())
@@ -651,7 +639,6 @@ export function overlay(
       }
     }
     const visible = items.filter((item) => !options.status || item.status === options.status);
-    if (visible.some((item) => temporary(item.id))) result.needs.push(["editorial", String(r.id)]);
     const ids = new Set(visible.map((item) => item.id));
     result.needs = result.needs.filter(
       ([kind, , id]) => (kind !== "draft" && kind !== "published") || ids.has(id),

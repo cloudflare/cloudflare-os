@@ -122,7 +122,11 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       });
     if (req.headers.get("Authorization") === "Bearer ec_pat_viewer" && path === "content/posts/one")
       return Response.json({ error: { code: "FORBIDDEN" } }, { status: 403 });
-    if (path === "admin/users" && req.headers.get("Authorization") === "Bearer ec_pat_viewer")
+    if (path === "search") return Response.json({ success: true, data: { items: [] } });
+    if (
+      ["admin/users", "taxonomies"].includes(path) &&
+      req.headers.get("Authorization") === "Bearer ec_pat_viewer"
+    )
       return new Response(null, { status: 403 });
     if (path === "auth/me") {
       if (mode === "REST" || owner === "writer") return new Response(null, { status: 403 });
@@ -385,7 +389,6 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
         },
       },
       media: empty,
-      search: empty,
       "media/folders/one": { item: resource },
       "media/one": {
         item: {

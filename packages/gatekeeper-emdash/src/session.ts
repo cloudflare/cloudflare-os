@@ -22,6 +22,7 @@ import {
   prepareEntryRead,
   entryModel,
   includeIncomingMedia,
+  filterDraftLocales,
   lookup,
   maxManifestBytes,
   maxQueuedFileBytes,
@@ -374,9 +375,11 @@ export class Actions {
       ["listTerms", "getTerm", "termTranslations"].includes(method)
     )
       await ensureParent(this.api, r);
+    const result = overlay(base, r, method, args, relevant, !cursor);
+    if (r.kind === "Collection" && method === "listEntries" && !cursor)
+      await filterDraftLocales(this.api, result, str(r.id), obj(args.options ?? {}).locale);
     if ((await this.api.epoch()) !== epoch)
       throw new Error("Your EmDash account changed during this read.");
-    const result = overlay(base, r, method, args, relevant, !cursor);
     if (r.kind === "Redirects" && method === "list") {
       // Only page one adds rules outside the provider's order. Remember the
       // IDs actually shown after filtering. Pending edits can change between

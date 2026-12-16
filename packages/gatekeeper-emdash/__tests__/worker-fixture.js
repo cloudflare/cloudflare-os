@@ -565,29 +565,31 @@ export class Test extends DurableObject {
     using newSession = await rebound.startSession(new Queue());
     using current = await newSession.getEntry("one");
     await current.read();
-    // Authorize A, open B, then confirm A before finishing B's handoff.
     const { user: mediaOnly } = await connect("ec_pat_viewer", ["asset"]);
     const photoUrl = "https://site.example.org:8443/_emdash/admin/media/assets/one";
     const pinned = await mediaOnly.getGatekeeperClassFor(photoUrl);
     const photoBinding = this.ctx.facets.get("media-only", () => ({ class: pinned.class }));
-    const users = await mediaOnly.ensureResources(["users"]);
-    const unsuccessful = await worker.fetch(
-      new Request(users.url, {
-        method: "POST",
-        headers: { Origin: new URL(users.url).origin },
-        body: new URLSearchParams({ token: "ec_pat_viewer", replace: "yes" }),
-      }),
-      this.env,
-      this.ctx,
-    );
-    if (
-      !(await unsuccessful.text()).includes("existing and requested resources") ||
-      (await mediaOnly.describe()).grantedResourceTypeIds.join() !== "asset"
-    )
-      throw Error("personal token gained an unverified resource");
-    using preserved = await photoBinding.startSession(new Queue());
-    if ((await preserved.read()).filename !== "x.png")
-      throw Error("failed personal token expansion broke the existing asset");
+    for (const missing of ["users", "entry", "collection"]) {
+      const expansion = await mediaOnly.ensureResources([missing]);
+      const unsuccessful = await worker.fetch(
+        new Request(expansion.url, {
+          method: "POST",
+          headers: { Origin: new URL(expansion.url).origin },
+          body: new URLSearchParams({ token: "ec_pat_viewer", replace: "yes" }),
+        }),
+        this.env,
+        this.ctx,
+      );
+      if (
+        !(await unsuccessful.text()).includes("existing and requested resources") ||
+        (await mediaOnly.describe()).grantedResourceTypeIds.join() !== "asset"
+      )
+        throw Error("personal token gained an unverified resource");
+      using preserved = await photoBinding.startSession(new Queue());
+      if ((await preserved.read()).filename !== "x.png")
+        throw Error("failed personal token expansion broke the existing asset");
+    }
+    // Authorize A, open B, then confirm A before finishing B's handoff.
     const { user: expanding } = await connect("ec_pat_example", ["entry"]);
     const stage = async ({ url: consentUrl }) => {
       const response = await worker.fetch(
