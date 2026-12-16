@@ -1606,7 +1606,8 @@ describe("queued changes", () => {
       expect(await pages.next()).toEqual([]);
       get.mockClear();
       expect(await pages.next()).toEqual([]);
-      expect(get).toHaveBeenCalledTimes(1);
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(get).toHaveBeenLastCalledWith("redirects/r");
       await actions.reject(queue.submitAction.mock.calls[0][0]);
       expect(await pages.next()).toEqual([rule]);
       expect(await pages.next()).toEqual([]);
@@ -1614,6 +1615,59 @@ describe("queued changes", () => {
       pages.close();
     },
   );
+  it.each(["type", "path", "hits"])(
+    "rechecks a hidden redirect after its saved %s changes",
+    async (field) => {
+      const { session, get } = setup();
+      const routes = await session({ kind: "Redirects" });
+      const saved = { id: "rule", source: "/old", destination: "/summer", type: 301, hits: 0 };
+      get.mockImplementation(async (path, query) => {
+        if (path === "redirects/rule") return saved;
+        expect(query?.search).toBe("summer");
+        if (query?.cursor === "after") return { items: [] };
+        return { items: saved.destination.includes("summer") ? [saved] : [], nextCursor: "after" };
+      });
+      await routes.write("update", { id: saved.id, patch: { destination: "/winter" } });
+      const pages = routes.pages("list", { options: { search: "summer" } });
+      expect(await pages.next()).toEqual([]);
+      if (field === "type") saved.type = 302;
+      else if (field === "path") saved.destination = "/Summer";
+      else saved.hits++;
+      get.mockClear();
+      expect(await pages.next()).toEqual(field === "type" ? [saved] : []);
+      expect(get).toHaveBeenCalledWith("redirects/rule");
+      expect(get.mock.calls.some(([path, query]) => path === "redirects" && !query?.cursor)).toBe(
+        field !== "hits",
+      );
+      expect(await pages.next()).toBeNull();
+      pages.close();
+    },
+  );
+  it("drains hidden baseline checks without repeating them after the saved cursor ends", async () => {
+    const { session, get } = setup();
+    const routes = await session({ kind: "Redirects" });
+    const saved = Array.from({ length: 10 }, (_, i) => ({
+      id: String(i),
+      source: "/old" + i,
+      destination: "/summer",
+      enabled: true,
+    }));
+    get.mockImplementation(async (path, query) => {
+      if (path !== "redirects") return saved[Number(path.split("/").at(-1))];
+      return query?.cursor ? { items: [] } : { items: saved, nextCursor: "after" };
+    });
+    for (const { id } of saved) await routes.write("delete", { id });
+    const pages = routes.pages("list");
+    expect(await pages.next()).toEqual([]);
+    saved[9].enabled = false;
+    get.mockClear();
+    expect(await pages.next()).toEqual([]);
+    expect(get).toHaveBeenCalledTimes(9);
+    expect(await pages.next()).toEqual([saved[9]]);
+    expect(get).toHaveBeenCalledTimes(11);
+    expect(await pages.next()).toBeNull();
+    pages.close();
+  });
   it("keeps the provider's search decisions for stale and reverted redirect edits", async () => {
     const { session, get } = setup();
     const routes = await session({ kind: "Redirects" });

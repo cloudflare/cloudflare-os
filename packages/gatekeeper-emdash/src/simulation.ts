@@ -1069,10 +1069,10 @@ export function overlay(
       const cursor = result.cursor;
       if (typeof cursor === "object" && cursor.hiddenRedirects) {
         for (const item of visible) saved.delete(item.id);
-        for (const key of saved.keys()) {
+        for (const [key, rule] of saved) {
           const id = str(key);
           if (cursor.redirectEdits?.has(id) && !base.supplementalIds?.has(id))
-            cursor.hiddenRedirects.add(id);
+            cursor.hiddenRedirects.set(id, JSON.stringify(redirectConfig(rule)));
         }
       }
       result.value = visible;

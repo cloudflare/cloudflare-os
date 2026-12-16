@@ -28,6 +28,7 @@ import {
   bylineUrlMatches,
   unavailableBylines,
   editedRedirectPaths,
+  redirectConfig,
   menuNeeds,
   matchesMedia,
   mediaMoves,
@@ -83,7 +84,7 @@ export type Result = {
         /** Keep outstanding IDs across approval or rejection of their actions. */
         deferredRedirects?: Set<string>;
         /** Provider matches consumed but hidden by a pending edit or deletion. */
-        hiddenRedirects?: Set<string>;
+        hiddenRedirects?: Map<string, string>;
       });
   /** Rows fetched outside the provider's filtered page, before the preview is filtered. */
   supplementalIds?: Set<string>;
@@ -609,6 +610,18 @@ export function status(d: Data) {
 const clean = (x: unknown) =>
   x ? Object.fromEntries(Object.entries(obj(x)).filter(([key]) => !key.startsWith("_"))) : null;
 const redirect = (x: Data) => pick(x, "id source destination type enabled groupName hits");
+
+async function savedRedirect(api: Source, target: string, options: Data) {
+  try {
+    const data = await currentRow(api.get("redirects/" + seg(target)));
+    const rule = data && record(data);
+    if (rule?.id === target && (options.auto === undefined || options.auto === rule.auto))
+      return rule;
+  } catch (error) {
+    if (!(error instanceof ResponseTooLargeError)) throw error;
+  }
+  return undefined;
+}
 const user = (x: Data) => ({
   ...pick(x, "id name email disabled lastLogin"),
   role: roles[Number(x.role) / 10],
@@ -2621,13 +2634,15 @@ export async function lookup(
       const paths = options.search ? editedRedirectPaths(edits) : new Set<string>();
       const items = rows(data.items);
       const supplementalIds = new Set<string>();
-      const hiddenRedirects = new Set<string>();
+      const hiddenRedirects = new Map<string, string>();
+      const deferredRedirects = new Set<string>();
+      let budget = 8;
       const revisit = new Set<string>();
       const missed = new Set<string>();
       const candidates = new Set([
-        ...redirectEdits.keys(),
         ...(pendingIds ?? []),
-        ...(previous?.hiddenRedirects ?? []),
+        ...redirectEdits.keys(),
+        ...(previous?.hiddenRedirects?.keys() ?? []),
         ...(scan?.remaining ?? []),
       ]);
       for (const target of candidates) {
@@ -2638,9 +2653,29 @@ export async function lookup(
         )
           continue;
         const changed = previous?.redirectEdits?.get(target) !== redirectEdits.get(target);
-        const hidden = previous?.hiddenRedirects?.has(target);
-        if (hidden && !changed) hiddenRedirects.add(target);
-        const deferred = pendingIds?.has(target) || (hidden && changed);
+        const hidden = previous?.hiddenRedirects?.get(target);
+        if (hidden && !changed && !scan?.remaining.has(target)) {
+          // An editor can invalidate a hiding action without changing its key.
+          // Check once per saved page. Preview-only continuations drain just
+          // the unfinished checks, so an unchanged rule cannot keep them open.
+          if (!previous?.main && !pendingIds?.has(target)) {
+            hiddenRedirects.set(target, hidden);
+            continue;
+          }
+          if (!budget) {
+            hiddenRedirects.set(target, hidden);
+            deferredRedirects.add(target);
+            continue;
+          }
+          budget--;
+          const rule = await savedRedirect(api, target, options);
+          if (!rule) continue;
+          if (JSON.stringify(redirectConfig(rule)) === hidden) hiddenRedirects.set(target, hidden);
+          else if (options.search) missed.add(target);
+          else items.push(rule);
+          continue;
+        }
+        const deferred = pendingIds?.has(target) || (hidden !== undefined && changed);
         // Recheck consumed rows when the edit hiding them changes. Let the
         // provider decide whether their saved paths still match the search.
         if (
@@ -2708,31 +2743,16 @@ export async function lookup(
       }
       // Check a bounded number of individually edited paths on each page.
       // Unvisited changes stay eligible even if the main cursor has ended.
-      const deferredRedirects = new Set<string>();
-      let budget = 8;
       for (const redirectId of revisit) {
         if (!budget) {
           deferredRedirects.add(redirectId);
           continue;
         }
         budget--;
-        try {
-          const rule = record(await api.get("redirects/" + seg(redirectId)));
-          if (
-            rule.id === redirectId &&
-            (options.auto === undefined || options.auto === rule.auto)
-          ) {
-            items.push(rule);
-            if (options.search) supplementalIds.add(redirectId);
-          }
-        } catch (error) {
-          if (error instanceof ResponseTooLargeError) continue;
-          if (!(
-            error instanceof ProviderError &&
-            error.status === 404 &&
-            error.code === "NOT_FOUND"
-          ))
-            throw error;
+        const rule = await savedRedirect(api, redirectId, options);
+        if (rule) {
+          items.push(rule);
+          if (options.search) supplementalIds.add(redirectId);
         }
       }
       const matches = result(items.map(redirect), data);
