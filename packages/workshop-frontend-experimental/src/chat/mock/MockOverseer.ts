@@ -159,6 +159,8 @@ export class MockOverseer {
   #gadgetAsks: Scenario['gadgetAsks']
   // The Google Doc the workspace is connected to (`Scenario.doc`).
   #doc: Scenario['doc']
+  #connections: ObserverBindingNeed[]
+  #actionCards: Record<string, string>
   #outside = new Map<number, ActionLogEntry & { type: 'action' }>()
   // The workspace's other chats, by id, and what else was read and set up outside any chat (`Scenario.workspace`).
   #others = new Map<number, MockChat>()
@@ -216,6 +218,8 @@ export class MockOverseer {
     this.#templateUpdate = scenario.templateUpdate ?? false
     this.#gadgetAsks = scenario.gadgetAsks
     this.#doc = scenario.doc
+    this.#connections = scenario.connections ?? []
+    this.#actionCards = scenario.actionCards ?? {}
     for (const entry of scenario.gadgetAsks?.waiting ?? []) if (entry.type === 'action') this.#outside.set(entry.id, entry)
     for (const other of scenario.workspace?.chats ?? []) this.#others.set(other.chat.id, { ...other, messages: [...other.messages] })
     this.#automations = (scenario.workspace?.automations ?? []).map((each) => ({ ...each, hooks: each.hooks.map((hook) => ({ ...hook })) }))
@@ -231,12 +235,14 @@ export class MockOverseer {
     this.#agents = scenario.agents ?? { spawners: [], gadgets: [], runs: [] }
     // The gadgets bound to them are listed from the start.
     for (const { id, title } of this.#agents.gadgets) this.#gadgets.set(id, new MockGadget(title, () => this.#backUp()))
+    const initialPending = this.#queued().length
     this.#metadata = {
       id: CHAT_ID,
       title: scenario.title,
       started: scenario.history[0]?.timestamp ?? new Date(0),
       lastActive: scenario.history.at(-1)?.timestamp ?? new Date(0),
       mode: scenario.mode === 'auto' && scenario.restricted ? 'review' : scenario.mode ?? 'review',
+      ...(initialPending ? { pendingActions: initialPending } : {}),
     }
     this.player = new ScriptPlayer(scenario.script, (step) => this.#run(step))
   }
@@ -259,6 +265,29 @@ export class MockOverseer {
         if (name === 'getGatekeeperById') {
           return (id: number) => {
             if (id === this.#doc?.gatekeeperId) return mockDocConnection(() => this.#readDoc())
+            const conn = this.#connections.find((entry) => entry.gatekeeperId === id)
+            const hasCard = conn !== undefined && this.#messages.some((msg) =>
+              msg.type === 'action' && msg.actionLog?.type === 'action'
+              && msg.actionLog.gatekeeperId === id
+              && Object.hasOwn(this.#actionCards, msg.actionLog.description.title),
+            )
+            if (conn) {
+              return {
+                describe: async () => ({
+                  url: conn.resourceUrl ?? '',
+                  title: conn.resourceTitle,
+                  snippet: '',
+                  suggestedBindingName: 'CONN',
+                  tsType: 'unknown',
+                  ...(hasCard ? { hasActionCard: true as const } : {}),
+                }),
+                getUiBundle: async () => null,
+                connectToGadget: async (): Promise<never> => {
+                  throw new Error('No live UI for this mock connection.')
+                },
+                [Symbol.dispose]: () => {},
+              }
+            }
             // As a stub to one that is not there: given all the same, and each call of it refused.
             const refused = async (): Promise<never> => {
               throw new Error('No such connection in this scenario.')
@@ -588,6 +617,12 @@ export class MockOverseer {
     return { id: MOCK_WORKSPACE_ID, title: this.#title, owner: this.#owner, role: 'build', containsRestrictedData: this.#restricted, storageBytes: this.#storageBytes }
   }
 
+  /** Mirrors live workspace metadata subscription so mock scenarios exercise `useLiveWorkspace`. */
+  async subscribeToMetadata(callback: (metadata: WorkspaceMetadata) => void): Promise<Disposable> {
+    callback(await this.getMetadata())
+    return { [Symbol.dispose]() {} }
+  }
+
   /** Everyone with access but the owner: whoever else is there, each let in by the owner to edit. */
   async listCollaborators(): Promise<CollaboratorInfo[]> {
     const owner = this.#owner ?? VIEWER
@@ -614,9 +649,13 @@ export class MockOverseer {
     return limit === undefined ? listed : listed.slice(0, limit)
   }
 
-  /** The workspace's connections: the scenario's doc, where it has one. */
+  /** The workspace's connections: the scenario's extra connections plus its doc, where it has one. */
   async listObserverRequirements(): Promise<ObserverBindingNeed[]> {
-    return this.#doc ? [{ gatekeeperId: this.#doc.gatekeeperId, vendorId: 'google-docs', resourceTitle: this.#doc.title }] : []
+    const hasDoc = this.#doc !== undefined && !this.#connections.some(({ gatekeeperId }) => gatekeeperId === this.#doc?.gatekeeperId)
+    return [
+      ...this.#connections,
+      ...(hasDoc && this.#doc ? [{ gatekeeperId: this.#doc.gatekeeperId, vendorId: 'google', resourceTitle: this.#doc.title, resourceTypeId: 'google-doc' }] : []),
+    ]
   }
 
   /** The workspace's agent spawners, as the scenario has them; none waits in a chat here. */
@@ -828,6 +867,16 @@ export class MockOverseer {
     return { entries: page, nextBeforeId: page.at(-1)!.id }
   }
 
+  /** Mirrors `Overseer.renderActionCard`: on-demand HTML for pending actions, `null` when restricted or decided. */
+  async renderActionCard(id: number): Promise<string | null> {
+    if (this.#restricted) return null
+    const message = this.#messages.find(
+      (msg): msg is ActionMessage => msg.type === 'action' && msg.actionLog?.id === id,
+    )
+    const entry = message?.actionLog
+    if (!entry || entry.type !== 'action' || entry.state !== 'pending') return null
+    return Object.hasOwn(this.#actionCards, entry.description.title) ? this.#actionCards[entry.description.title]! : null
+  }
   async approveAction(id: number) {
     if (this.#outside.has(id)) return this.#resolveOutside(id, { state: 'approved', resolvedBy: VIEWER })
     if (this.#resolveOther(id, { state: 'approved', resolvedBy: VIEWER })) return

@@ -4,7 +4,12 @@ import { sameLiveFields, type LiveWorkspaceFields } from './LiveWorkspace'
 
 export type WorkspacesState =
   | { status: 'loading' }
-  | { status: 'ready'; workspaces: WorkspaceMetadataWithTimestamps[] }
+  | {
+      status: 'ready'
+      workspaces: WorkspaceMetadataWithTimestamps[]
+      /** Workspaces whose live metadata (`containsRestrictedData`, cost, storage) has arrived on this connection. */
+      liveIds?: ReadonlySet<string>
+    }
   | { status: 'failed'; message: string }
 
 /**
@@ -63,6 +68,10 @@ export class WorkspacesFeed {
   // What the account said, with the changes made here since, by id.
   #rows: ReadonlyMap<string, WorkspaceMetadataWithTimestamps> | undefined
   #liveFields = new Map<string, LiveWorkspaceFields>()
+  // Tracks workspaces whose active `LiveWorkspace` subscription has delivered fresh metadata on
+  // the current connection. Cleared independently of `#liveFields` on disconnect/restart so an
+  // existing restricted-data warning stays visible while previews wait for a fresh policy snapshot.
+  #liveReady = new Set<string>()
   #listeners = new Set<() => void>()
   #backend: ListBackend | undefined
   #lease: Promise<Disposable> | undefined
@@ -82,6 +91,10 @@ export class WorkspacesFeed {
 
   start(backend: ListBackend) {
     this.#backend = backend
+    // Invalidate live readiness across reconnects so previews wait for fresh metadata, while
+    // retaining `#liveFields` so a known `containsRestrictedData: true` warning never drops if
+    // the account listing arrives ahead of the replacement `LiveWorkspace` snapshot.
+    this.#liveReady.clear()
     this.#retryDelay = 0
     this.#subscribe()
   }
@@ -104,9 +117,19 @@ export class WorkspacesFeed {
    */
   live = (id: string, fields: LiveWorkspaceFields) => {
     const known = this.#liveFields.get(id)
-    if (known && sameLiveFields(known, fields)) return
+    const wasReady = this.#liveReady.has(id)
+    this.#liveReady.add(id)
+    if (known && sameLiveFields(known, fields) && wasReady) return
     this.#liveFields.set(id, fields)
     if (this.#rows) this.#publish(this.#rows)
+  }
+
+  /**
+   * Marks live metadata stale when leaving a workspace or losing its subscription so previews
+   * wait for a fresh snapshot, while preserving any previously known restriction warning.
+   */
+  clearLive = (id: string) => {
+    if (this.#liveReady.delete(id) && this.#rows) this.#publish(this.#rows)
   }
 
   #subscribe() {
@@ -168,7 +191,7 @@ export class WorkspacesFeed {
         return fields ? { ...workspace, ...fields } : workspace
       })
       .toSorted((a, b) => b.lastActive.getTime() - a.lastActive.getTime())
-    this.#setState({ status: 'ready', workspaces })
+    this.#setState({ status: 'ready', workspaces, liveIds: new Set(this.#liveReady) })
   }
 
   #setState(state: WorkspacesState) {

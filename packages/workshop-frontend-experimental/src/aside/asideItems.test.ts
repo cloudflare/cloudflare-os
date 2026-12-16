@@ -15,6 +15,7 @@ const action = (id: number, gatekeeperId: number, location?: string): ActionItem
   kind: 'action', id, key: `action:${id}`, actionId: id, title: `Action ${id}`, description: '', fields: [], state: 'pending', incomplete: false,
   waitsForKeep: true, kept: false, needsApproval: false, goesAhead: false, inline: false, gatekeeperId, resource: { title: `Doc ${gatekeeperId}`, url: `https://docs.example.com/${gatekeeperId}` },
   location: location === undefined ? undefined : { anchor: location, label: `File ${location}` },
+  turnId: '0',
 })
 const ready = (items: ChatItem[], pinned: Array<OutputItem | ActionItem> = []): ChatSnapshot => ({
   status: 'ready', title: undefined, notificationsRequireParticipation: false, agent: undefined, usage: {}, items, pinned, activity: undefined, work: [], agentActive: false, waiting: [],

@@ -25,6 +25,8 @@ export type WorkspacesContextValue = {
   remove: (id: string, removal: WorkspaceRemoval) => Promise<void>
   /** What the open workspace says of itself that the list does not keep (see `useLiveWorkspace`), shown in the list. */
   update: (id: string, fields: LiveWorkspaceFields) => void
+  /** Drops the live overlay for a workspace when its subscription closes. */
+  clearLive: (id: string) => void
 }
 
 export const WorkspacesContext = createContext<WorkspacesContextValue | null>(null)
@@ -62,3 +64,6 @@ export const useRemoveWorkspace = (): WorkspacesContextValue['remove'] => useWor
 
 /** Shows what the open workspace said of itself in the list (`useLiveWorkspace`). */
 export const useUpdateWorkspace = (): WorkspacesContextValue['update'] => useWorkspacesContext().update
+
+/** Clears a workspace's live overlay when its subscription closes (`useLiveWorkspace`). */
+export const useClearLiveWorkspace = (): WorkspacesContextValue['clearLive'] => useWorkspacesContext().clearLive

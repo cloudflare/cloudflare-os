@@ -107,6 +107,8 @@ export type ChatSnapshot =
       hasEarlier: boolean
       loadingEarlier: boolean
       historyError: string | undefined
+      /** Increments each time the session opens a fresh `#overseer`, so callers clear stale card caches on reconnect. */
+      actionCardEpoch?: number
     }
   | { status: 'failed'; message: string }
   /** The chat was deleted while it was open, by the viewer or by anyone else in the workspace. */
@@ -123,6 +125,7 @@ type Calls =
   | 'getChatAttachmentContent'
   | 'retryAgent'
   | 'stopAgent'
+  | 'renderActionCard'
   | 'approveAction'
   | 'rejectAction'
   | 'denyConnectionRequest'
@@ -547,6 +550,7 @@ export class ChatSession {
 
   #release() {
     this.#releaseView()
+    this.#actionCards.clear()
     for (const lease of this.#leases.splice(0)) {
       void lease.then(
         (held) => held[Symbol.dispose](),
@@ -946,6 +950,34 @@ export class ChatSession {
 
   // The summaries read so far, by where their compaction cut: a compaction's does not change.
   #summaries = new Map<number, Promise<string>>()
+  // Rendered approval card HTML by Overseer action id, cached for the life of this connection and
+  // cleared on reconnect/reset; rejections are evicted so transient failures retry on re-open.
+  #actionCards = new Map<number, Promise<string | null>>()
+  #actionCardEpoch = 0
+
+  /**
+   * Renders a gatekeeper-authored static HTML approval card for pending action `actionId` over
+   * this session's existing `#overseer` stub, returning `null` when the action has no card, is no
+   * longer pending, or belongs to a restricted workspace.
+   */
+  renderActionCard = (actionId: number): Promise<string | null> => {
+    const known = this.#actionCards.get(actionId)
+    if (known) return known
+    const overseer = this.#overseer
+    if (!overseer || this.options.connection?.down) {
+      return Promise.reject(new Error('The workspace can’t be reached right now.'))
+    }
+    const reading = Promise.resolve(overseer.renderActionCard(actionId)).then((html) => {
+      if (typeof html !== 'string') return null
+      const trimmed = html.trim()
+      return trimmed === '' ? null : trimmed
+    })
+    this.#actionCards.set(actionId, reading)
+    reading.catch(() => {
+      if (this.#actionCards.get(actionId) === reading) this.#actionCards.delete(actionId)
+    })
+    return reading
+  }
 
   /**
    * What a compaction left the agent to work from in place of the messages before `compactedTo`
@@ -1168,6 +1200,7 @@ export class ChatSession {
     this.#reading = Promise.resolve()
     clearTimeout(this.#keepTimer)
     this.#keep = undefined
+    this.#actionCards.clear()
     this.#codeBase = { known: false }
     this.#codeFed = ''
   }
@@ -1216,6 +1249,7 @@ export class ChatSession {
       hasEarlier: this.#nextBeforeSequence !== undefined,
       loadingEarlier: this.#loadingEarlier,
       historyError: this.#historyError,
+      actionCardEpoch: this.#actionCardEpoch,
     })
   }
 
@@ -1223,6 +1257,7 @@ export class ChatSession {
   async #load(run: number, refreshing: boolean) {
     const overseer = this.open()
     this.#overseer = overseer
+    this.#actionCardEpoch++
     try {
       // Subscribe before reading anything, so nothing that happens meanwhile is missed.
       const leases = [

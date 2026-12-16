@@ -256,10 +256,8 @@ export class SharingManager {
     }
   }
 
-  // The edge fields recording `grant` from `caller`, as addCollaborator() shares it: refused once
-  // `ownerInvitesOnly` is set unless the caller is the owner, for a gadget that can't be shared,
-  // and unless the caller holds "build" (see #requireCanShare).
-  #sharedGrantFields(caller: SharingCaller, grant: CollaboratorGrant): GrantFields {
+  /** Check the same invitation policy for preflight and the actual grant, returning its edge fields. */
+  sharedGrantFields(caller: SharingCaller, grant: CollaboratorGrant): GrantFields {
     if (this.ownerInvitesOnly() && !caller.isOwner) {
       throw new Error(
           "Only the workspace owner can add people to a workspace that contains sensitive data.");
@@ -408,7 +406,7 @@ export class SharingManager {
       throw new Error("Cannot add the workspace owner as a collaborator.");
     }
 
-    let fields = this.#sharedGrantFields(opts.caller, opts.grant);
+    let fields = this.sharedGrantFields(opts.caller, opts.grant);
 
     let record = this.storage.collaborators.get(opts.profile.id) ??
         {profile: opts.profile, addedBy: []};
@@ -505,7 +503,7 @@ export class SharingManager {
     let view: GrantFields | undefined;
     if (keepView) {
       if (gadgetId === undefined) throw new Error("Only a gadget's grants can keep its view.");
-      view = this.#sharedGrantFields(caller, {gadgetId, mode: "view"});
+      view = this.sharedGrantFields(caller, {gadgetId, mode: "view"});
     }
 
     let baseline = this.computeEffectiveAccess();

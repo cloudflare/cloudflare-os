@@ -349,6 +349,8 @@ describe("sensitive observations", () => {
           access: { role: "build" },
         });
         using daveOverseer = await opens(daveApi, daveAccount);
+        await expect(daveOverseer.preflightShare([carol], { gadgetId }))
+            .rejects.toThrow(/Only the workspace owner/);
         await expect(daveOverseer.addCollaborator(carol, { gadgetId }))
             .rejects.toThrow(/Only the workspace owner/);
 

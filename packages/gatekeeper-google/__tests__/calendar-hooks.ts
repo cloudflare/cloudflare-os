@@ -133,6 +133,16 @@ export class CalendarTestHooks extends DurableObject<Env> {
       new ApplyThenLoseReplyQueue(id => this.#gatekeeper(facetName).applyAction(id)));
   }
 
+  /** Render the on-demand approval card for a pending Calendar action. */
+  async renderActionCard(facetName: string, actionId: number, description: ActionDescription): Promise<string | null> {
+    return this.#gatekeeper(facetName).renderActionCard(actionId, description);
+  }
+
+  /** Reject a pending action on the facet. */
+  async rejectAction(facetName: string, actionId: number): Promise<void> {
+    await this.#gatekeeper(facetName).rejectAction(actionId);
+  }
+
   /** Apply an action, returning the error it threw, if any. */
   async applyAction(facetName: string, actionId: number): Promise<string | null> {
     try {
