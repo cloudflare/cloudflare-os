@@ -87,7 +87,11 @@ function setup(binding: Grant = grant) {
         return tool(...args);
       },
     }),
-    binary: vi.fn(),
+    binary: vi.fn<Source["binary"]>(async (path, params) => {
+      if (params) await get(path, params);
+      else await get(path);
+      return new Response();
+    }),
     uploadTarget: vi.fn(),
   };
   const store = new Map<string, unknown>();
@@ -522,6 +526,40 @@ describe("observations", () => {
       expect(unstable).toHaveBeenCalledTimes(2);
     },
   );
+  it("checks draft access without buffering a large unrelated Trash row", async () => {
+    const { api, session, get } = setup();
+    const cancel = vi.fn();
+    vi.mocked(api.binary).mockImplementation(async (path, params) => {
+      expect(path).toBe("content/posts/trash");
+      expect(params).toEqual({ limit: 1 });
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new Uint8Array(2 * 1024 * 1024 + 1));
+          },
+          cancel,
+        }),
+      );
+    });
+    const posts = await session({ kind: "Collection", id: "posts" });
+    get.mockImplementation(async (path) => {
+      if (path === "content/posts/trash") throw new ResponseTooLargeError();
+      return { items: [] };
+    });
+    const needs = requirements(origin, [
+      ["editorial", "posts"],
+      ["trashed", "posts", "old"],
+    ]);
+    expect(await canRead(api, needs)).toEqual([true, true]);
+    expect(await posts.read("listEntries", { options: { status: "draft" } })).toEqual([]);
+    expect(cancel).toHaveBeenCalledTimes(3);
+    await expect(posts.read("listTrash")).rejects.toThrow(ResponseTooLargeError);
+    vi.mocked(api.binary).mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, needs)).toEqual([false, false]);
+    await expect(posts.read("listEntries", { options: { status: "draft" } })).rejects.toThrow(
+      "Draft access",
+    );
+  });
   it("discards observer checks split across two connections to the same site", async () => {
     const { api, get, epoch } = setup();
     const ids = requirements(origin, [["catalog"], ["library"]]);
@@ -7137,10 +7175,14 @@ describe("domain behavior and observer coverage", () => {
       ["asset", "photo"],
       ["file", "photo"],
     ]);
-    vi.mocked(api.binary).mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
+    vi.mocked(api.binary).mockImplementation(async (path) => {
+      if (path === "media/folders") return new Response();
+      expect(path).toBe(origin + "/_emdash/api/media/file/photo.png");
+      throw new ProviderError(403, "FORBIDDEN");
+    });
     expect(await canRead(api, [...history, ...file])).toEqual([true, true, false]);
-    expect(get).toHaveBeenCalledWith("media/folders", { limit: 1 });
-    get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
+    expect(api.binary).toHaveBeenCalledWith("media/folders", { limit: 1 });
+    vi.mocked(api.binary).mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
     expect(await canRead(api, history)).toEqual([false]);
   });
   it("limits folder assets to reads and requires a direct or library binding for edits", async () => {

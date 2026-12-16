@@ -52,8 +52,9 @@ const tokenReads: Record<Root, string[]> = {
   Moderation: ["admin/comments/counts"],
   Administration: ["auth/me", "settings"],
   Users: ["admin/users"],
-  // The media check enforces admin even on sites without full-text search.
-  Maintenance: ["admin/media-usage/progress"],
+  // Activation status enforces admin before indexing starts and on sites
+  // without full-text search. Neither progress nor search stats does both.
+  Maintenance: ["admin/media-usage/activation"],
   Redirects: ["redirects", "redirects/404s"],
   Transfers: ["admin/transfer/exports", "admin/transfer/imports"],
   Export: ["admin/transfer/exports"],

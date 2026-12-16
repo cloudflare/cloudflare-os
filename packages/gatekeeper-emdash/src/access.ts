@@ -55,10 +55,17 @@ export async function draftSnapshot(api: Source, r: Ref, id: string) {
     throw new Error("EmDash returned a revision for a different entry.");
   return obj(snapshot.data);
 }
+// A permission probe needs only the authenticated GET status. Even one row
+// can exceed the response limit. Membership checks still parse the actual data.
+async function canGet(api: Source, path: string, params?: Data) {
+  const response = params ? await api.binary(path, params) : await api.binary(path);
+  await response.body?.cancel();
+  return response.ok;
+}
+
 export async function drafts(api: Source, collection: string) {
   try {
-    await api.get(collectionPath(collection) + "/trash", { limit: 1 });
-    return true;
+    return await canGet(api, collectionPath(collection) + "/trash", { limit: 1 });
   } catch (e) {
     if (e instanceof ProviderError && e.status === 403) return false;
     throw e;
@@ -111,8 +118,7 @@ async function menuAccess(api: Source, collection: string, target: string) {
   // The revision editors route tests the menu's draft permission. It reads
   // the global revisions table even if the collection has since been dropped.
   try {
-    await api.get(path + "/" + seg(target) + "/revisions/editors");
-    return async () => true;
+    if (await canGet(api, path + "/" + seg(target) + "/revisions/editors")) return async () => true;
   } catch (error) {
     if (!(error instanceof ProviderError && [403, 404].includes(error.status))) throw error;
   }
@@ -217,10 +223,7 @@ async function probe(
   inventoryAccess: (path: "taxonomies" | "sections" | "widget-areas") => Promise<boolean>,
 ): Promise<boolean> {
   const [a, b, c] = ids;
-  const read = async (path: string, params?: Data) => {
-    await api.get(path, params);
-    return true;
-  };
+  const read = (path: string, params?: Data) => canGet(api, path, params);
   switch (kind) {
     case "catalog":
       return read("schema/collections");
@@ -373,10 +376,7 @@ export async function canRead(api: Source, ids: string[], generation?: string) {
   function inventoryAccess(path: "taxonomies" | "sections" | "widget-areas") {
     let allowed = inventories.get(path);
     if (!allowed) {
-      allowed = api.binary(path).then(async (response) => {
-        await response.body?.cancel();
-        return response.ok;
-      });
+      allowed = canGet(api, path);
       inventories.set(path, allowed);
     }
     return allowed;

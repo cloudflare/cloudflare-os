@@ -186,7 +186,7 @@ export interface Source {
     data?: Data | FormData | Uint8Array,
     params?: Data,
   ): Promise<Data>;
-  binary(path: string): Promise<Response>;
+  binary(path: string, params?: Data): Promise<Response>;
   uploadTarget(target: Data, bytes: Uint8Array): Promise<void>;
   tools(): Promise<McpTool[]>;
   plugins(names: string[], view: PluginView): Promise<Plugin[]>;
@@ -364,8 +364,8 @@ export class EmDashApi implements Source {
       if (!response.ok) throw new ProviderError(response.status, "UPLOAD_FAILED");
     }
   }
-  async binary(path: string) {
-    if (!path.includes("://")) return this.#request("GET", path);
+  async binary(path: string, params?: Data) {
+    if (!path.includes("://")) return this.#request("GET", path, undefined, params);
     // A delivery URL may name the site's asset CDN. Never attach CMS credentials to it.
     if (!isAllowedUrl(path)) throw new Error("Invalid delivery URL.");
     const response = await guardedFetch(path, { method: "GET" }, { timeoutMs: 45000 });
