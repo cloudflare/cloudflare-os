@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from "node:crypto";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import capnwebValidate from "capnweb-validate/vite";
 import { kCurrentWorker } from "miniflare";
@@ -6,6 +7,16 @@ import deployed from "./cloudflare.config.ts";
 import { textModules } from "./vitest.text-modules.ts";
 
 const { compatibilityDate, compatibilityFlags } = deployed.worker;
+
+/**
+ * The Chat app's service-account key pair: fresh, since the token endpoint is mocked. Tests get the
+ * public half (`inject("chatAppPublicKey")`) to check what the worker signed with the private one.
+ */
+const CHAT_APP_KEYS = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: "spki", format: "pem" },
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+});
 
 /**
  * Workerd coverage for Google resource configurators and the Gmail, Chat, Calendar and BigQuery
@@ -35,6 +46,10 @@ export default defineConfig({
           CLIENT_ID: "test-client", CLIENT_SECRET: "test-secret",
           PUBSUB_CHAT_TOPIC: "projects/test/topics/chat", PUBSUB_GMAIL_TOPIC: "projects/test/topics/gmail",
           PUBSUB_PUSH_SERVICE_ACCOUNT: "push@test.iam.gserviceaccount.com",
+          CHAT_APP_PROJECT_NUMBER: "1234567890",
+          CHAT_APP_SERVICE_ACCOUNT_JSON: JSON.stringify({
+            client_email: "bot@test.iam.gserviceaccount.com", private_key: CHAT_APP_KEYS.privateKey,
+          }),
         },
         durableObjects: {
           BigQueryGatekeeperImpl: {className: "BigQueryGatekeeperImpl", useSQLite: true},
@@ -56,11 +71,13 @@ export default defineConfig({
   ],
   test: {
     testTimeout: 15_000,
+    provide: { chatAppPublicKey: CHAT_APP_KEYS.publicKey },
     include: [
       "__tests__/workerd/account-credentials.test.ts",
       "__tests__/workerd/bigquery-observers.test.ts",
       "__tests__/workerd/calendar-observers.test.ts",
       "__tests__/workerd/chat-actions.test.ts",
+      "__tests__/workerd/chat-app.test.ts",
       "__tests__/workerd/chat-hooks.test.ts",
       "__tests__/workerd/chat-observers.test.ts",
       "__tests__/workerd/configurators.test.ts",
