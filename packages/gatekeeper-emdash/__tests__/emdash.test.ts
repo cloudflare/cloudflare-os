@@ -3719,6 +3719,10 @@ describe("MCP and REST adapters", () => {
     },
   );
   it.each([
+    ["execute", 503, "STORAGE_NOT_CONFIGURED", false],
+    ["advance", 503, "STORAGE_NOT_CONFIGURED", false],
+    ["advance", 503, "TRANSFER_STORAGE_ERROR", true],
+    ["advance", 500, "STORAGE_NOT_CONFIGURED", true],
     ["execute", 409, "TRANSFER_PACKAGE_DIGEST_MISMATCH", false],
     ["execute", 409, "TRANSFER_PLAN_DIGEST_MISMATCH", false],
     ["execute", 500, "TRANSFER_PLAN_DIGEST_MISMATCH", true],
@@ -3741,7 +3745,10 @@ describe("MCP and REST adapters", () => {
       send.mockRejectedValueOnce(new ProviderError(status, code));
       const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
       expect(!!failed?.outcomeUnknown).toBe(unknown);
-      if (!unknown) expect(failed?.message).toContain("plan()");
+      if (!unknown)
+        expect(failed?.message).toContain(
+          code === "STORAGE_NOT_CONFIGURED" ? "destination storage" : "plan()",
+        );
     },
   );
   it.each([
@@ -4267,6 +4274,8 @@ describe("MCP and REST adapters", () => {
   it.each([
     [409, "TRANSFER_LEASE_ACTIVE", false],
     [409, "TRANSFER_INVALID_STATE", false],
+    [503, "STORAGE_NOT_CONFIGURED", false],
+    [503, "TRANSFER_STORAGE_ERROR", true],
     [422, "TRANSFER_DECISIONS_INVALID", false],
     [500, "TRANSFER_DECISIONS_INVALID", true],
   ] as const)("classifies a refused analysis %i %s", async (http, code, unknown) => {
@@ -4587,6 +4596,18 @@ describe("MCP and REST adapters", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+  it("reports missing destination storage before a file upload without replaying bytes", async () => {
+    const { session, actions, queue, get, send, store } = setup();
+    get.mockResolvedValue({ items: [] });
+    const imp = await session({ kind: "Import", id: "im1" });
+    await imp.write("uploadFile", { path: "data/a", bytes: new Uint8Array([1]) });
+    send.mockRejectedValueOnce(new ProviderError(503, "STORAGE_NOT_CONFIGURED"));
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(failed?.message).toContain("Restore destination storage");
+    expect(failed?.outcomeUnknown).toBeFalsy();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(store.get("allocation:totalBytes")).toBe(0);
   });
   it.each([true, false])(
     "lets the exact upload confirm a file after one missing page (verified=%s)",
@@ -10230,6 +10251,34 @@ describe("domain behavior and observer coverage", () => {
       ).rejects.toThrow("401");
       expect(fetcher).toHaveBeenCalledTimes(1);
       expect(notify).toHaveBeenCalledExactlyOnceWith(origin + "/_emdash/api/mcp", 2, 7);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it("maps a built-in MCP transfer storage refusal to the REST status", async () => {
+    const api = new EmDashApi(origin, {
+      epoch: async () => "first",
+      getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+      hasPluginScope: async () => true,
+      assertConnectionCurrent: vi.fn(),
+      setMcpSessionId: vi.fn(),
+      noteCredentialsExpired: vi.fn(),
+    });
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const { id } = (await new Request(url, init).json()) as Data;
+      return Response.json({
+        jsonrpc: "2.0",
+        id,
+        result: { isError: true, content: [], _meta: { code: "STORAGE_NOT_CONFIGURED" } },
+      });
+    });
+    try {
+      await expect(
+        api.tool("site_import_resume", { operationId: "staged" }, true),
+      ).rejects.toMatchObject({
+        status: 503,
+        code: "STORAGE_NOT_CONFIGURED",
+      });
     } finally {
       vi.unstubAllGlobals();
     }

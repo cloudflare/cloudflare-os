@@ -1236,6 +1236,26 @@ export class Actions {
         });
         return;
       }
+      // These REST routes and built-in MCP tools check for configured
+      // storage before touching the operation. A later storage error is
+      // ambiguous. The plan read before execute can fail this check too.
+      if (e instanceof ProviderError && e.status === 503 && e.code === "STORAGE_NOT_CONFIGURED") {
+        if (x.ref.kind === "Transfers" && x.method === "createImport")
+          throw new ActionApplyError(
+            "EmDash did not create the import. Configure destination storage before trying again.",
+          );
+        if (
+          x.ref.kind === "Import" &&
+          ["uploadFile", "analyze", "execute", "resumeAfterReview", "advance"].includes(x.method)
+        )
+          throw new ActionApplyError(
+            "EmDash did not run this import step. Restore destination storage before trying again.",
+          );
+        if (x.ref.kind === "Export" && x.method === "advance")
+          throw new ActionApplyError(
+            "EmDash did not advance the export. Restore source storage before trying again.",
+          );
+      }
       if (
         dispatched &&
         x.ref.kind === "Transfers" &&
@@ -1244,10 +1264,6 @@ export class Actions {
       ) {
         // EmDash parses the manifest and inspects the destination before
         // allocating an operation. Storage failures after that can leave one.
-        if (e.status === 503 && e.code === "STORAGE_NOT_CONFIGURED")
-          throw new ActionApplyError(
-            "EmDash did not create the import. Configure destination storage before trying again.",
-          );
         if (e.status === 409 && e.code === "TRANSFER_TARGET_NOT_EMPTY")
           throw new ActionApplyError(
             "EmDash did not create the import. Use an empty destination site.",

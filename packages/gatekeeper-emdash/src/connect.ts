@@ -24,7 +24,7 @@ export const baseUrl = (env: Env) =>
   stripTrailingSlashes(env.BASE_URL ?? "http://localhost:8787/gatekeeper/emdash");
 const logger = createLogger<McpLogFields>({ component: "gatekeeper.emdash", vendorId: "emdash" });
 
-const slots = ["pat:", "extra:", "actor:", "types:", "expansion:"];
+const slots = ["pat:", "extra:", "scopes:", "actor:", "types:", "expansion:"];
 
 // Personal tokens have no scope introspection. Verify reads with the
 // proposed token before a permission expansion can displace the live grant.
@@ -229,13 +229,23 @@ export class EmDashAccount extends McpAccountBase<Env> {
       this.server()?.auth === "oauth" && !!(Array.isArray(additions) ? additions.length : additions)
     );
   }
+  #consentScopes(types: string[]) {
+    const scopes = new Set(requestedScopes(types));
+    // An editor can hold schema:read without enough access for the Schema
+    // card. Include such grants in the displayed and submitted request.
+    if (this.#expandingOAuth()) {
+      const live = this.requireServer().serverId;
+      for (const s of this.#oauthPermissions(live, this.grantedOAuthScope())) scopes.add(s);
+    }
+    return [...scopes];
+  }
   async selection(nonce: string) {
     if (!this.awaitingSelection(nonce)) return null;
     return {
       origin: this.hasConnectedServer() ? new URL(this.requireServer().endpoint).origin : "",
       oauthOnly: this.#expandingOAuth(),
       unverified: this.hasConnectedServer() && this.#identity().startsWith("connection:"),
-      scopes: requestedScopes(this.ctx.storage.kv.get<string[]>("requestedTypes") ?? []),
+      scopes: this.#consentScopes(this.ctx.storage.kv.get<string[]>("requestedTypes") ?? []),
       extra: this.hasConnectedServer()
         ? (this.ctx.storage.kv.get<string[]>("extra:" + this.requireServer().serverId) ?? [])
         : [],
@@ -258,6 +268,7 @@ export class EmDashAccount extends McpAccountBase<Env> {
       this.ctx.storage.kv.put(key, token);
     }
     const types = this.ctx.storage.kv.get<string[]>("requestedTypes") ?? [];
+    const scopes = new Set(this.#consentScopes(types));
     this.ctx.storage.kv.put("types:" + id, types);
     const additions = this.ctx.storage.kv.get<string[] | boolean>("requestedExpansion");
     if (Array.isArray(additions) ? additions.length : additions)
@@ -273,11 +284,15 @@ export class EmDashAccount extends McpAccountBase<Env> {
       if (outcome.kind === "invalid") this.#forget(id);
       if (outcome.kind === "redirect") {
         const url = new URL(outcome.url);
-        const scopes = new Set(requestedScopes(types));
-        const selected = extra.filter((scope) => optionalScopes.some(([name]) => scope === name));
-        // Only the server selected by the committed handoff supplies reconnect defaults.
-        this.ctx.storage.kv.put("extra:" + id, selected);
-        for (const s of selected) scopes.add(s);
+        for (const s of extra) if (optionalScopes.some(([name]) => name === s)) scopes.add(s);
+        // A later popup or token refresh may change the live grant. Keep
+        // exactly what this request sent, including carried permissions.
+        this.ctx.storage.kv.put("scopes:" + id, [...scopes]);
+        const base = new Set(requestedScopes(types));
+        this.ctx.storage.kv.put(
+          "extra:" + id,
+          [...scopes].filter((s) => !base.has(s)),
+        );
         url.searchParams.set("scope", [...scopes].join(" "));
         return { ...outcome, url: url.href };
       }
@@ -292,12 +307,13 @@ export class EmDashAccount extends McpAccountBase<Env> {
   }
   // An omitted OAuth scope confirms the permissions requested in this popup.
   #oauthPermissions(id: string, scope: string | undefined) {
-    return scope === undefined
-      ? [
-          ...requestedScopes(this.#types(id)),
-          ...(this.ctx.storage.kv.get<string[]>("extra:" + id) ?? []),
-        ]
-      : scope.split(" ").filter(Boolean);
+    if (scope !== undefined) return scope.split(" ").filter(Boolean);
+    return (
+      this.ctx.storage.kv.get<string[]>("scopes:" + id) ?? [
+        ...requestedScopes(this.#types(id)),
+        ...(this.ctx.storage.kv.get<string[]>("extra:" + id) ?? []),
+      ]
+    );
   }
   protected override validateReconnectGrant(serverId: string, scope: string | undefined) {
     // Another popup may have committed between showing consent and this

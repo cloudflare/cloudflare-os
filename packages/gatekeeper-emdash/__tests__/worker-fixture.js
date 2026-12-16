@@ -953,6 +953,31 @@ export class Test extends DurableObject {
     }
     if (!lostAdmin || (await elevated.describe()).grantedResourceTypeIds.join() !== "collection")
       throw Error("adding Asset replaced the optional administration grant");
+    const partial = await oauthAccount(
+      ["asset", "schema"],
+      "media:read media:write schema:read schema:write",
+      "partial-schema",
+    );
+    if ((await partial.describe()).grantedResourceTypeIds.join() !== "asset")
+      throw Error("partial schema permission granted the entire card");
+    const addBylines = await partial.ensureResources(["bylines"]);
+    const partialForm = await worker.fetch(new Request(addBylines.url), this.env, this.ctx);
+    if (!(await partialForm.text()).includes("schema:read"))
+      throw Error("partial schema permission hidden from expansion consent");
+    await oauthAccount(
+      [],
+      "media:read media:write content:read content:write schema:read",
+      "expanded-schema",
+      addBylines,
+    );
+    await partial.commitReconnect(await this.env.TEST.getByName("reconnect").stage());
+    const addMenu = await partial.ensureResources(["menu"]);
+    const nextForm = await worker.fetch(new Request(addMenu.url), this.env, this.ctx);
+    if (
+      (await partial.describe()).grantedResourceTypeIds.toSorted().join() !== "asset,bylines" ||
+      !(await nextForm.text()).includes("schema:read")
+    )
+      throw Error("omitted scope lost the carried permission on the next expansion");
     const admin = await oauthAccount(["users", "plugin-tools"], "admin mcp:tools", "admin-only");
     if (
       (await admin.describe()).grantedResourceTypeIds.join() !== "users" ||
