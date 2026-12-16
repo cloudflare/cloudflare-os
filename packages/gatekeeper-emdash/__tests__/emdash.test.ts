@@ -7103,33 +7103,93 @@ describe("domain behavior and observer coverage", () => {
         name === "byline_list" ? { items: [] } : { id: "one", userId: "u" },
       );
       const remove = () => directory.write("delete", { id: "one" });
-      if (removeFirst) await remove();
-      const translated = await directory.write("create", {
-        input: { slug: "alice", displayName: "Alice", locale: "fr", translationOf: "one" },
-      });
-      if (!removeFirst) await remove();
-      const read = () => directory.child("Byline", translated).read("read");
-      const result = await directory.read("list", { options: { locale: "fr", userId: "u" } });
-      if (removeFirst) {
-        await directory.write("create", {
-          input: {
-            slug: "alice-de",
-            displayName: "Alice",
-            locale: "de",
-            translationOf: translated,
-            userId: "other",
-          },
+      const create = () =>
+        directory.write("create", {
+          input: { slug: "alice", displayName: "Alice", locale: "fr", translationOf: "one" },
         });
-        expect(result).toEqual([]);
+      if (removeFirst) {
+        await remove();
+        await expect(create()).rejects.toThrow("pending deletion");
         expect(await directory.read("list")).toEqual([]);
-        await expect(read()).rejects.toThrow("translation source was deleted");
         expect(tool.mock.calls.some(([name]) => name === "byline_get")).toBe(false);
+        const other = await session({ kind: "Bylines" }, "other");
+        // The default branch is shared with every chat.
+        await expect(
+          other.write("create", {
+            input: { slug: "alice", displayName: "Alice", locale: "fr", translationOf: "one" },
+          }),
+        ).rejects.toThrow("pending deletion");
       } else {
+        const translated = await create();
+        await remove();
+        const result = await directory.read("list", { options: { locale: "fr", userId: "u" } });
         expect(result).toMatchObject([{ id: translated, userId: "u" }]);
-        expect(await read()).toMatchObject({ id: translated });
+        expect(await directory.child("Byline", translated).read("read")).toMatchObject({
+          id: translated,
+        });
       }
     },
   );
+  it("rejects empty byline IDs and ignores malformed deletions in older queues", async () => {
+    const { session, tool, store, queue } = setup();
+    const directory = await session({ kind: "Bylines" });
+    for (const id of ["", "   "]) {
+      await expect(directory.write("delete", { id })).rejects.toThrow("nonempty byline ID");
+      await expect(
+        directory.write("create", {
+          input: { slug: "alice", displayName: "Alice", locale: "fr", translationOf: id },
+        }),
+      ).rejects.toThrow("nonempty byline ID");
+    }
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    await directory.write("delete", { id: "older-delete" });
+    let legacy = false;
+    for (const [key, value] of store) {
+      const text = JSON.stringify(value);
+      if (!text.includes("older-delete")) continue;
+      store.set(key, JSON.parse(text.replaceAll("older-delete", "")));
+      legacy = true;
+    }
+    expect(legacy).toBe(true);
+    const row = { id: "valid", slug: "alice", displayName: "Alice" };
+    tool.mockImplementation(async (name) => (name === "byline_list" ? { items: [row] } : row));
+    expect(await directory.child("Byline", "valid").read("read")).toEqual(row);
+    expect(await directory.read("list")).toEqual([row]);
+  });
+  it("keeps pending translation previews tied to their exact source after a separate deletion saves", async () => {
+    const { session, tool, actions, queue } = setup();
+    const directory = await session({ kind: "Bylines" }, "translate");
+    const other = await session({ kind: "Bylines" }, "delete");
+    let removed = false;
+    tool.mockImplementation(async (name) => {
+      if (name === "byline_list") return { items: [] };
+      if (name === "byline_delete") {
+        removed = true;
+        return {};
+      }
+      if (removed) throw new ProviderError(404, "NOT_FOUND");
+      return { id: "one", userId: "u" };
+    });
+    await other.write("delete", { id: "one" });
+    const id = await directory.write("create", {
+      input: {
+        displayName: "Alice",
+        slug: "alice",
+        locale: "fr",
+        translationOf: "one",
+        userId: null,
+      },
+    });
+    const credit = directory.child("Byline", id);
+    expect(await credit.read("read")).toMatchObject({ userId: null });
+    expect(await directory.read("list")).toMatchObject([{ id, userId: null }]);
+    await actions.apply(queue.submitAction.mock.calls[0][0], "delete");
+    expect(await directory.read("list")).toEqual([]);
+    await expect(credit.read("read")).rejects.toThrow("translation source was deleted");
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[1][0], "translate");
+    expect(failed?.message).toContain("translation source no longer exists");
+    expect(failed?.outcomeUnknown).toBeFalsy();
+  });
   it("defers an unknown byline alias and avoids inherited user lookups for unrelated rows", async () => {
     const { session, tool, get } = setup();
     const directory = await session({ kind: "Bylines" });

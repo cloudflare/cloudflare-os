@@ -195,10 +195,6 @@ export function localRead(r: Ref, method: string, change: Change, titleField?: s
         return { needs: [["sections"]], value: { source: "user", ...created } };
       if (r.kind === "WidgetArea")
         return { needs: [["widget-areas"]], value: { ...created, widgets: [] } };
-      if (r.kind === "Byline") {
-        const { translationOf: _source, ...credit } = input;
-        return { needs: [["bylines"]], value: { isGuest: false, ...credit, id: change.key } };
-      }
       if (r.kind === "Taxonomy") return { needs: [["taxonomies"]], value: created };
       return { needs, value: created };
     }
@@ -280,10 +276,15 @@ export function unavailableBylines(changes: Change[]) {
   const unavailable = new Set<string>();
   for (const change of changes) {
     if (change.ref.kind !== "Bylines") continue;
-    if (change.method === "delete") unavailable.add(str(change.args.id));
+    if (change.method === "delete" && typeof change.args.id === "string" && change.args.id.trim())
+      unavailable.add(change.args.id);
     if (change.method === "create") {
       const source = obj(change.args.input).translationOf;
-      if (source && unavailable.has(str(source))) unavailable.add(change.key);
+      if (
+        source !== undefined &&
+        (typeof source !== "string" || !source.trim() || unavailable.has(source))
+      )
+        unavailable.add(change.key);
     }
   }
   return unavailable;

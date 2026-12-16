@@ -20,6 +20,7 @@ import { optionalWritePermission, type Grant, type Kind, type Ref } from "./reso
 import { ensureParent, privateNeed, requirements, taxonomyGroup, type TrashPage } from "./access";
 import {
   prepareEntryRead,
+  pendingByline,
   collectionDeletion,
   entryModel,
   includeIncomingMedia,
@@ -59,7 +60,15 @@ import {
   type Data,
   type Source,
 } from "./wire";
-import { createsEntry, temporary, localRead, mediaMoves, overlay, revisionFor } from "./simulation";
+import {
+  createsEntry,
+  temporary,
+  localRead,
+  mediaMoves,
+  overlay,
+  revisionFor,
+  unavailableBylines,
+} from "./simulation";
 export { allowedKinds } from "./policy";
 
 type Queue = RpcStub<ApprovalQueue>;
@@ -524,7 +533,10 @@ export class Actions {
               saved: obj(obj(create.args.input).fields ?? {}),
             })
           : undefined;
-      base = localRead(r, method, create, titleField);
+      base =
+        r.kind === "Byline"
+          ? await pendingByline(this.api, relevant, provisional)
+          : localRead(r, method, create, titleField);
     } else {
       const transitions =
         method === "listEntries" && obj(args.options ?? {}).status
@@ -583,7 +595,10 @@ export class Actions {
       base.value = rows(base.value).filter((item) => !shown.has(str(item.id)));
       base.needs = base.needs.filter(([kind, id]) => kind !== "asset" || !shown.has(id));
     }
-    const result = overlay(base, r, method, args, relevant, !cursor);
+    const result =
+      r.kind === "Byline" && temporary(r.id)
+        ? base
+        : overlay(base, r, method, args, relevant, !cursor);
     if (
       removedFolders.size &&
       ((r.kind === "MediaLibrary" && method === "list") ||
@@ -882,7 +897,22 @@ export class Actions {
         throw new ActionApplyError("The declared size differs from the supplied file.");
       if ((await this.#writeEpoch(method)) !== epoch)
         throw new ActionApplyError("EmDash reconnected. Review this change again.");
-      if (r.kind === "BlockType") {
+      if (r.kind === "Bylines") {
+        const source = method === "create" ? obj(input.input).translationOf : undefined;
+        if (source) {
+          const pending = this.#pendingAndSubmitting(view)
+            .filter((prior) => prior.epoch === epoch && prior.ref.kind === "Bylines")
+            .map((prior) => ({
+              ...prior,
+              args: this.#arguments(prior.ref, prior.method, prior.args, epoch),
+            }));
+          if (unavailableBylines(pending).has(str(this.#resolve(source, epoch, false))))
+            throw new ActionApplyError(
+              "The translation source is pending deletion. Choose another byline.",
+            );
+        }
+        this.#submitting.set(change, view.branch);
+      } else if (r.kind === "BlockType") {
         // A preceding patch can introduce metadata without changing the fingerprint.
         if (this.#checkPendingBlock(view, r, epoch, change)) change.auto = false;
         this.#submitting.set(change, view.branch);
@@ -1049,6 +1079,18 @@ export class Actions {
       )
         throw new ActionApplyError(
           "EmDash refused a duplicate byline. Check the slug, locale and linked user before submitting again.",
+        );
+      if (
+        dispatched &&
+        x.ref.kind === "Bylines" &&
+        x.method === "create" &&
+        obj(x.args.input).translationOf &&
+        e instanceof ProviderError &&
+        e.status === 404 &&
+        e.code === "NOT_FOUND"
+      )
+        throw new ActionApplyError(
+          "The translation source no longer exists. Choose another byline.",
         );
       // EmDash checks for content both before and after removing relations.
       // Even COLLECTION_HAS_CONTENT can mean a partial deletion.

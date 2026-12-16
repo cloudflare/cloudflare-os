@@ -774,6 +774,15 @@ export async function filterDraftLocales(
   if (visible.some((item) => temporary(item.id))) result.needs.push(["editorial", collection]);
 }
 
+/** A provisional credit uses the same translation checks as a directory page. */
+export async function pendingByline(api: Source, pending: Change[], id: string): Promise<Result> {
+  const result: Result = { value: [], needs: [["bylines"]] };
+  await previewBylinePage(api, result, {}, pending, true, id);
+  const [credit] = rows(result.value);
+  if (!credit) throw new Error("This byline or its translation source was deleted.");
+  return { ...result, value: credit };
+}
+
 // Fold changes against the working slug. Restore saved filter fields only
 // after checking every patch, since the provider filters before pagination.
 async function previewBylinePage(
@@ -782,6 +791,7 @@ async function previewBylinePage(
   options: Data,
   pending: Change[],
   first: boolean,
+  only?: string,
 ) {
   const saved = rows(result.value);
   const unavailable = unavailableBylines(pending);
@@ -796,19 +806,21 @@ async function previewBylinePage(
       if (row && bylineUrlMatches(change, row)) Object.assign(row, obj(change.args.patch));
     }
     if (change.ref.kind !== "Bylines") continue;
-    if (change.method === "delete") working.delete(str(change.args.id));
+    if (change.method === "delete" && typeof change.args.id === "string")
+      working.delete(change.args.id);
     if (first && change.method === "create") {
       const { translationOf, ...input } = obj(change.args.input);
-      if (options.userId !== undefined && translationOf && input.userId === undefined) {
-        const id = str(translationOf);
-        const source = working.get(id);
-        const link = inherited.get(id);
-        if (source?.userId !== undefined) input.userId = source.userId;
-        else if (link) inherited.set(change.key, link);
-        else if (!temporary(id)) inherited.set(change.key, { source: id, before: index });
+      if (typeof translationOf === "string" && translationOf.trim()) {
+        const source = working.get(translationOf);
+        const link = inherited.get(translationOf);
+        if (source && input.userId === undefined) input.userId = source.userId;
+        // Even an explicit user override requires the source to still exist.
+        if (link) inherited.set(change.key, link);
+        else if (!source && !temporary(translationOf))
+          inherited.set(change.key, { source: translationOf, before: index });
       }
       working.set(change.key, { isGuest: false, ...input, id: change.key });
-      if (!unavailable.has(change.key)) added.push(change.key);
+      if ((!only || change.key === only) && !unavailable.has(change.key)) added.push(change.key);
     }
   }
   const search = String(options.search ?? "").toLowerCase();
@@ -817,7 +829,9 @@ async function previewBylinePage(
     if (
       !row ||
       (options.isGuest !== undefined && options.isGuest !== row.isGuest) ||
-      (options.userId !== undefined && row.userId !== options.userId && !inherited.has(id)) ||
+      (options.userId !== undefined &&
+        row.userId !== options.userId &&
+        (row.userId !== undefined || !inherited.has(id))) ||
       (search &&
         ![row.displayName, row.slug].some((value) => String(value).toLowerCase().includes(search)))
     )
@@ -830,33 +844,35 @@ async function previewBylinePage(
     localized: new Set<Data>(),
   }));
   const visible = [];
-  const sources = new Map<string, Data | undefined>();
+  const sources = new Map<string, Data | null | undefined>();
   for (const row of candidates.visible) {
     const link = inherited.get(str(row.id));
-    if (link && row.userId === undefined) {
+    if (link) {
       const { source, before } = link;
       if (!sources.has(source)) {
         try {
-          const savedSource = await api.tool("byline_get", { id: source });
-          sources.set(source, assertId(record(savedSource), source));
+          const savedSource = await currentRow(api.tool("byline_get", { id: source }));
+          sources.set(source, savedSource ? assertId(record(savedSource), source) : null);
         } catch {
           // A failed translation preview must not hide the saved directory.
           sources.set(source, undefined);
         }
       }
       const original = sources.get(source);
-      if (!original) continue;
-      const credit = { ...original };
-      for (const change of pending.slice(0, before)) {
-        if (
-          change.ref.kind === "Byline" &&
-          change.ref.id === source &&
-          change.method === "update" &&
-          bylineUrlMatches(change, credit)
-        )
-          Object.assign(credit, obj(change.args.patch));
+      if (original === null) continue;
+      if (original && row.userId === undefined) {
+        const credit = { ...original };
+        for (const change of pending.slice(0, before)) {
+          if (
+            change.ref.kind === "Byline" &&
+            change.ref.id === source &&
+            change.method === "update" &&
+            bylineUrlMatches(change, credit)
+          )
+            Object.assign(credit, obj(change.args.patch));
+        }
+        row.userId = credit.userId ?? null;
       }
-      row.userId = credit.userId ?? null;
     }
     if (options.userId === undefined || options.userId === row.userId) visible.push(row);
   }

@@ -8,6 +8,7 @@ import {
   termUrlMatches,
   setsTermParent,
   termInputIssue,
+  validTermLocale,
   temporary,
 } from "./simulation";
 import { richTextFields } from "./rich-text";
@@ -154,6 +155,15 @@ function only(value: unknown, keys: string) {
 }
 
 function requireWriteAccess(ref: Ref, method: string, args: Data) {
+  if (ref.kind === "Bylines") {
+    const source = method === "create" ? obj(args.input).translationOf : undefined;
+    if (method === "delete" || source !== undefined) {
+      const id = method === "delete" ? args.id : source;
+      if (typeof id !== "string" || !id.trim())
+        throw new ActionApplyError("Choose a nonempty byline ID.");
+      seg(id);
+    }
+  }
   // These endpoints address resources by name. A preliminary GET cannot
   // enforce a pinned ID on the mutation, including for older queued actions.
   if (ref.collectionId)
@@ -280,6 +290,8 @@ export function projectChange(ref: Ref, method: string, args: Data) {
       );
     if (typeof value.displayName === "string" && !value.displayName.trim())
       throw new ActionApplyError("Enter a byline display name.");
+    if (value.locale !== undefined && !validTermLocale(value.locale))
+      throw new ActionApplyError("Choose a valid byline locale such as en or fr-CA.");
     if (value.translationOf && !value.locale)
       throw new ActionApplyError("Choose a locale for the byline translation.");
   }
