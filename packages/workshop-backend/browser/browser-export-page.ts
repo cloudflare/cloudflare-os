@@ -217,20 +217,39 @@ export async function isWebpUniformBlank(base64Webp: string): Promise<boolean> {
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
   const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/webp" }));
   try {
-    const canvas = new OffscreenCanvas(160, 100);
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return false;
-    ctx.drawImage(bitmap, 0, 0, 160, 100);
-    const data = ctx.getImageData(0, 0, 160, 100).data;
-    const r0 = data[0] ?? 0;
-    const g0 = data[1] ?? 0;
-    const b0 = data[2] ?? 0;
-    const a0 = data[3] ?? 255;
-    for (let i = 4; i < data.length; i += 4) {
-      if (Math.abs((data[i] ?? 0) - r0) > 2 ||
-          Math.abs((data[i + 1] ?? 0) - g0) > 2 ||
-          Math.abs((data[i + 2] ?? 0) - b0) > 2 ||
-          Math.abs((data[i + 3] ?? 255) - a0) > 2) {
+    // Fast 160x100 downscaled scan clears normal painted frames in <0.5 ms; only confirm uniform
+    // results at native capture resolution so fine stripes/patterns are never averaged flat.
+    const small = new OffscreenCanvas(160, 100);
+    const smallCtx = small.getContext("2d");
+    if (!smallCtx) return false;
+    smallCtx.drawImage(bitmap, 0, 0, 160, 100);
+    const sData = smallCtx.getImageData(0, 0, 160, 100).data;
+    const sr0 = sData[0] ?? 0;
+    const sg0 = sData[1] ?? 0;
+    const sb0 = sData[2] ?? 0;
+    const sa0 = sData[3] ?? 255;
+    for (let i = 4; i < sData.length; i += 4) {
+      if (Math.abs((sData[i] ?? 0) - sr0) > 2 ||
+          Math.abs((sData[i + 1] ?? 0) - sg0) > 2 ||
+          Math.abs((sData[i + 2] ?? 0) - sb0) > 2 ||
+          Math.abs((sData[i + 3] ?? 255) - sa0) > 2) {
+        return false;
+      }
+    }
+    const full = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const fullCtx = full.getContext("2d");
+    if (!fullCtx) return false;
+    fullCtx.drawImage(bitmap, 0, 0);
+    const fData = fullCtx.getImageData(0, 0, bitmap.width, bitmap.height).data;
+    const fr0 = fData[0] ?? 0;
+    const fg0 = fData[1] ?? 0;
+    const fb0 = fData[2] ?? 0;
+    const fa0 = fData[3] ?? 255;
+    for (let i = 4; i < fData.length; i += 4) {
+      if (Math.abs((fData[i] ?? 0) - fr0) > 2 ||
+          Math.abs((fData[i + 1] ?? 0) - fg0) > 2 ||
+          Math.abs((fData[i + 2] ?? 0) - fb0) > 2 ||
+          Math.abs((fData[i + 3] ?? 255) - fa0) > 2) {
         return false;
       }
     }

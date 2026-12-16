@@ -695,12 +695,16 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
       now - DEMAND_TTL_MS,
     );
 
-    // 3. Reconcile orphaned or failed closing lanes and expired unknown-acquire reservations.
     const binding = this.env.BROWSER;
     if (!binding) return;
-    await this.#reconcileClosingAndUnknownLanes(binding);
 
-    // 4. Pack due work into already-open lowest-index lanes first, and close expired idle/excess lanes.
+    // 3. Dispatch due work into already-open healthy lanes first so a slow reconciliation call on
+    // another lease never delays usable browsers.
+    this.#dispatchAndRetireLiveLanes();
+
+    // 4. Reconcile orphaned or failed closing lanes and expired unknown-acquire reservations with
+    // bounded control-plane timeouts so a stalled Browser Run call cannot stall alarm().
+    await this.#reconcileClosingAndUnknownLanes(binding);
     this.#dispatchAndRetireLiveLanes();
 
     // 5. Scale up pack-first (lowest unused lane_id) while work still exceeds open-lane capacity.
@@ -929,10 +933,24 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
     if (closing.length === 0 && expiredUnknown.length === 0) return;
 
     let activeSessionIds: Set<string> | undefined;
+    const withControlTimeout = async <T>(op: Promise<T>): Promise<T> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          op,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("Browser Run control call timed out")), 5_000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
     const ensureActiveSet = async () => {
       if (activeSessionIds) return activeSessionIds;
       try {
-        const list = await sessions(binding);
+        const list = await withControlTimeout(sessions(binding));
         activeSessionIds = new Set(list.map(s => s.sessionId));
       } catch {
         activeSessionIds = undefined;
@@ -947,7 +965,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
       }
       this.#closingLeases.add(lane.lease_id);
       try {
-        const status = await closeBrowserSessionById(binding, lane.session_id);
+        const status = await withControlTimeout(closeBrowserSessionById(binding, lane.session_id));
         if (status === "closed") {
           this.#sql.exec(
             `DELETE FROM lanes WHERE lane_id = ? AND lease_id = ? AND session_id = ?`,
