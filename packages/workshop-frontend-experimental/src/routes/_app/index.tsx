@@ -267,7 +267,7 @@ function Home() {
         if (!connection?.blocked()) addHybridShortcut(preferences, hybridKeys, customKeys, key, at)
       },
       onKeep: (shortcut) => {
-        if (!connection?.blocked()) setShortcutStarred(preferences, shortcutKey(shortcut), true, customKeys)
+        if (!connection?.blocked()) setShortcutStarred(preferences, shortcutKey(shortcut), true)
       },
       onRemove: (shortcut) => {
         if (connection?.blocked()) return

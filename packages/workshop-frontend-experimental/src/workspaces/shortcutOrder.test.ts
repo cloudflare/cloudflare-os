@@ -178,6 +178,18 @@ describe('shortcutOrder preferences', () => {
     expect(third.store.getSnapshot().starOrder).toEqual(['workspace:c2', 'workspace:c1'])
   })
 
+  it('appends picker additions after absent saved shortcuts in starOrder', async () => {
+    const { store, server } = started()
+    await server().updated({
+      workspaceStars: JSON.stringify(['a', 'b']),
+      starredOutputs: JSON.stringify([{ workspaceId: 'x', workpieceId: 9 }]),
+      starOrder: JSON.stringify(['workspace:a', 'app:x/9', 'workspace:b']),
+    })
+    // Output x/9 is not currently in the outputs feed, so customKeys only lists [a, b].
+    addHybridShortcut(store, ['workspace:a', 'workspace:b'], ['workspace:a', 'workspace:b'], workspacePinKey('c'))
+    expect(store.getSnapshot().starOrder).toEqual(['workspace:a', 'app:x/9', 'workspace:b', 'workspace:c'])
+  })
+
   it('lands an incoming shortcut at the exact hybrid slot dropped on, promoting preceding suggestions', async () => {
     const candidates = [
       { key: 'workspace:c', lastActive: 500 },

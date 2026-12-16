@@ -22,7 +22,10 @@ import '@/styles.css'
 let container: HTMLDivElement
 let root: Root
 
-beforeEach(() => {
+beforeEach(async () => {
+  // Reset Playwright's pointer from any earlier browser test so mounting the composer under a
+  // leftover cursor position never fires `onPointerEnter` before the test interacts with it.
+  await userEvent.unhover(document.body)
   container = document.body.appendChild(document.createElement('div'))
   root = createRoot(container)
 })

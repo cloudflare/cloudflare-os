@@ -209,7 +209,7 @@ export const addHybridShortcut = (
   at?: number,
 ) => {
   if (at === undefined) {
-    setShortcutStarred(preferences, key, true, customKeys)
+    setShortcutStarred(preferences, key, true)
     return
   }
   if (workspaceOfPinKey(key) === undefined && appOfPinKey(key) === undefined) return

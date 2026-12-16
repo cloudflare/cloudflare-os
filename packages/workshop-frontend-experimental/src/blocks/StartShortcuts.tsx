@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
 import { DropdownMenu, LinkButton, OptionPicker } from '@gadgets/ui'
 import { nearestSlot } from '@/components/cardGridLayout'
@@ -92,13 +92,35 @@ const TILE_LINK = 'flex w-full flex-col items-center gap-2 rounded-2xl px-1.5 pt
 const MEDALLION = 'relative grid size-12 shrink-0 place-items-center rounded-2xl bg-kumo-fill'
 const TILE_TITLE = 'line-clamp-2 w-full text-center text-xs/tight font-medium wrap-break-word hyphens-auto text-kumo-default'
 
+const visibleBoundsOf = (element: HTMLElement) => {
+  let { left, top, right, bottom } = element.getBoundingClientRect()
+  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+    const { overflowX, overflowY } = getComputedStyle(parent)
+    if (overflowX === 'visible' && overflowY === 'visible') continue
+    const clip = parent.getBoundingClientRect()
+    if (overflowX !== 'visible') {
+      left = Math.max(left, clip.left)
+      right = Math.min(right, clip.right)
+    }
+    if (overflowY !== 'visible') {
+      top = Math.max(top, clip.top)
+      bottom = Math.min(bottom, clip.bottom)
+    }
+  }
+  return { left, top, right, bottom }
+}
+
 const placeAmongShortcuts = (area: HTMLElement | null, x: number, y: number) => {
-  const box = area?.getBoundingClientRect()
-  if (!area || !box || x < box.left || x > box.right || y < box.top || y > box.bottom) return undefined
+  if (!area) return undefined
+  const box = visibleBoundsOf(area)
+  if (x < box.left || x > box.right || y < box.top || y > box.bottom) return undefined
+  // Also exclude parts covered by an overlay (such as a floating header or another pane).
+  const hit = document.elementFromPoint(x, y)
+  if (hit && !area.contains(hit)) return undefined
   const cells = Array.from(area.querySelectorAll<HTMLElement>(`[data-card]:not([data-card="${ADD_TILE}"])`))
   if (cells.length === 0) return 0
   const slots = cells.map((cell) => ({ left: cell.offsetLeft, top: cell.offsetTop, width: cell.offsetWidth, height: cell.offsetHeight }))
-  const grid = cells[0].offsetParent?.getBoundingClientRect() ?? box
+  const grid = cells[0].offsetParent?.getBoundingClientRect() ?? area.getBoundingClientRect()
   return nearestSlot(slots, x - grid.left, y - grid.top)
 }
 
@@ -288,6 +310,9 @@ const StartShortcutsInner = ({ shortcuts, addable = [], autoSlots = 4, onSelect,
   // Remember the drop zone's idle height so replacing a tall two-line tile with the placeholder
   // during a drag never shrinks the drop bounds above the pointer and triggers accidental removal.
   const idleHeightRef = useRef<number>(undefined)
+  // Remember the index of a tile removed from its context menu so keyboard focus lands on the
+  // next/previous surviving tile (or `+`) instead of falling back to `document.body`.
+  const removedFocusRef = useRef<{ key: string; index: number }>(undefined)
   const [announcement, setAnnouncement] = useState('')
 
   const keys = shortcuts.map(shortcutKey)
@@ -383,6 +408,28 @@ const StartShortcutsInner = ({ shortcuts, addable = [], autoSlots = 4, onSelect,
     }
   }, [visible])
 
+  const keysSignature = keys.join('\0')
+  useEffect(() => {
+    const removed = removedFocusRef.current
+    if (!removed || keys.includes(removed.key)) return
+    removedFocusRef.current = undefined
+    const restore = () => {
+      const grid = gridRef.current
+      if (!grid) return
+      const active = document.activeElement
+      if (active && active !== document.body && !active.closest('[role="menu"], [role="menuitem"]') && !grid.contains(active)) return
+      const tiles = Array.from(grid.querySelectorAll<HTMLElement>('[data-pin-key]'))
+      const target = tiles.length > 0
+        ? tiles[Math.min(removed.index, tiles.length - 1)]
+        : grid.querySelector<HTMLElement>(`[data-card="${ADD_TILE}"] button`)
+      target?.focus({ preventScroll: true })
+    }
+    restore()
+    const frame = requestAnimationFrame(restore)
+    return () => cancelAnimationFrame(frame)
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by keysSignature so only list changes run focus restoration
+  }, [keysSignature, canAdd])
+
   useLayoutEffect(() => {
     if (!held && dropRef.current) idleHeightRef.current = dropRef.current.offsetHeight
     motionRef.current?.sync([{ key: 'shortcuts', cards: keys, reorder: onReorder }])
@@ -435,7 +482,13 @@ const StartShortcutsInner = ({ shortcuts, addable = [], autoSlots = 4, onSelect,
                   ghost={shortcutKey(cell) === ghostKey}
                   onSelect={() => onSelect(cell)}
                   onKeep={onKeep ? () => onKeep(cell) : undefined}
-                  onRemove={onRemove ? () => onRemove(cell) : undefined}
+                  onRemove={onRemove
+                    ? () => {
+                        const key = shortcutKey(cell)
+                        removedFocusRef.current = { key, index: keys.indexOf(key) }
+                        onRemove(cell)
+                      }
+                    : undefined}
                   onPinChange={onPinChange ? (pinned) => onPinChange(cell, pinned) : undefined}
                 />
               ))}

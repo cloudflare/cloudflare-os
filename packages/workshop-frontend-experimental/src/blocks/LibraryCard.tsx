@@ -43,10 +43,11 @@ const TILE = 'flex flex-1 flex-col items-center gap-2.5 rounded-2xl px-2 pt-4 pb
 
 /**
  * One output on the Library page, as a tile matching the sidebar's pinned apps (`AppPinIcon`): its
- * icon (with a corner dot while asks wait on the viewer) over its title on two lines at most.
- * Right-clicked, or pressed and held on a touch screen, it has its more menu (`LibraryMoreItems`).
+ * icon (with a corner dot while asks wait on the viewer) over its title (two lines at most) and a
+ * compact workspace caption so same-named outputs stay distinguishable. Right-clicked, or pressed
+ * and held on a touch screen, it has its more menu (`LibraryMoreItems`).
  */
-export const LibraryCard = ({ title, icon, starred, onStarredChange, href, onSelect, more, waiting = 0, sidebar, pin }: LibraryCardProps) => {
+export const LibraryCard = ({ title, icon, workspace, starred, onStarredChange, href, onSelect, more, waiting = 0, sidebar, pin }: LibraryCardProps) => {
   const [renaming, setRenaming] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const { onRename } = more ?? {}
@@ -59,11 +60,15 @@ export const LibraryCard = ({ title, icon, starred, onStarredChange, href, onSel
           <span aria-hidden="true" className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-kumo-warning ring-2 ring-kumo-tint" />
         )}
       </span>
-      <span className="flex w-full min-w-0 flex-col items-center leading-snug">
+      <span className="flex w-full min-w-0 flex-col items-center gap-0.5 leading-snug">
         {name}
+        {workspace.title && (
+          <span className="w-full truncate text-xs text-kumo-subtle">{workspace.title}</span>
+        )}
       </span>
     </>
   )
+  const accessibleName = [title, workspace.title, waiting > 0 ? `${waiting} waiting` : undefined].filter(Boolean).join(', ')
   const menuItems = { href, ...more, onRename: onRename && (() => setRenaming(true)), sidebar, star: { starred, onStarredChange } }
   const card = (
     <div className="group relative flex flex-col rounded-2xl [-webkit-touch-callout:none] hover:bg-kumo-contrast/5 has-focus-visible:bg-kumo-contrast/5 data-popup-open:bg-kumo-contrast/5 has-data-popup-open:bg-kumo-contrast/5">
@@ -78,7 +83,8 @@ export const LibraryCard = ({ title, icon, starred, onStarredChange, href, onSel
           <LinkButton
             href={href}
             onClick={onSelect}
-            aria-label={waiting > 0 ? `${title}, ${waiting} waiting` : undefined}
+            aria-label={accessibleName}
+            title={workspace.title ? `${title} — ${workspace.title}` : title}
             data-result
             className={cn(TILE, 'cursor-pointer outline-none')}
           >
@@ -90,7 +96,7 @@ export const LibraryCard = ({ title, icon, starred, onStarredChange, href, onSel
   )
   return (
     // Not while it is being renamed, when a right-click is the field's own.
-    <ContextMenu trigger={card} aria-label={`${title}, options`} open={menuOpen} onOpenChange={(open) => setMenuOpen(open && !editing)}>
+    <ContextMenu trigger={card} aria-label={workspace.title ? `${title} (${workspace.title}), options` : `${title}, options`} open={menuOpen} onOpenChange={(open) => setMenuOpen(open && !editing)}>
       <LibraryMoreItems {...menuItems} />
     </ContextMenu>
   )

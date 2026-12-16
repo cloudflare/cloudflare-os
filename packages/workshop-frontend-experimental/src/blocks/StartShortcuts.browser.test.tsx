@@ -1,4 +1,5 @@
 /* eslint-disable react/react-in-jsx-scope */
+import { useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
@@ -13,7 +14,8 @@ import { WorkspaceCard } from './WorkspaceCard'
 let host: HTMLDivElement | undefined
 let root: Root | undefined
 
-afterEach(() => {
+afterEach(async () => {
+  await userEvent.unhover(document.body)
   root?.unmount()
   host?.remove()
   host = undefined
@@ -330,8 +332,9 @@ describe('StartShortcuts', () => {
 
     await vi.waitFor(() => {
       expect(host!.querySelector(`a[aria-label="Engineering Notes, unread, ${CHATS_PAUSED.toLowerCase()}"]`)).not.toBeNull()
-      expect(host!.querySelector('a[aria-label="Q3 Plan, 3 waiting"]')).not.toBeNull()
+      expect(host!.querySelector('a[aria-label="Q3 Plan, Engineering Notes, 3 waiting"]')).not.toBeNull()
     })
+    expect(host.textContent).toContain('Engineering Notes')
   })
 
   it('keeps the + tile on the same row and previews the trailing suggestion stepping aside on an incoming drop', async () => {
@@ -513,5 +516,113 @@ describe('StartShortcuts', () => {
 
     expect(headingRect.right).toBeLessThanOrEqual(hostRect.right + 1)
     expect(sendRect.right).toBeLessThanOrEqual(hostRect.right + 1)
+  })
+
+  it('removes a shortcut when dropped over the clipped part of a scrolled grid', async () => {
+    const onRemove = vi.fn<(shortcut: StartShortcut) => void>()
+    const onReorder = vi.fn<(keys: string[], movedKey?: string) => void>()
+    const many: StartShortcut[] = Array.from({ length: 15 }, (_, index) => ({
+      kind: 'workspace',
+      workspace: { id: `w${index}`, title: `Workspace ${index}`, workspaceLabel: `W${index}` },
+    }))
+
+    host = document.createElement('div')
+    host.className = 'flex h-[320px] w-[600px] flex-col pt-16'
+    document.body.appendChild(host)
+    root = createRoot(host)
+
+    root.render(
+      <PinDragProvider>
+        <div data-scroller className="min-h-0 flex-1 overflow-y-auto px-4">
+          <StartShortcuts
+            shortcuts={many}
+            addable={[]}
+            onSelect={() => {}}
+            onRemove={onRemove}
+            onReorder={onReorder}
+          />
+        </div>
+      </PinDragProvider>,
+    )
+
+    const scroller = await vi.waitFor(() => {
+      const el = host!.querySelector<HTMLElement>('[data-scroller]')
+      expect(el).not.toBeNull()
+      expect(el!.querySelectorAll('[data-card]').length).toBe(15)
+      return el!
+    })
+    scroller.scrollTop = scroller.scrollHeight
+
+    const lastTile = host.querySelector<HTMLElement>('[data-card="workspace:w14"]')!
+    const tileRect = lastTile.getBoundingClientRect()
+    const dropBox = host.querySelector<HTMLElement>('[data-start-drop]')!.getBoundingClientRect()
+    const scrollerRect = scroller.getBoundingClientRect()
+    // A point inside the grid's DOM rect vertically, but clipped above the scroll container's top edge.
+    const clippedY = Math.max(dropBox.top + 8, scrollerRect.top - 24)
+    expect(clippedY).toBeGreaterThanOrEqual(dropBox.top)
+    expect(clippedY).toBeLessThan(scrollerRect.top)
+
+    const startX = tileRect.left + tileRect.width / 2
+    const startY = tileRect.top + tileRect.height / 2
+    lastTile.querySelector('[data-pin-key]')!.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1, pointerType: 'mouse', clientX: startX, clientY: startY }),
+    )
+    window.dispatchEvent(
+      new PointerEvent('pointermove', { bubbles: true, pointerId: 1, pointerType: 'mouse', clientX: startX, clientY: clippedY }),
+    )
+    window.dispatchEvent(
+      new PointerEvent('pointerup', { bubbles: true, pointerId: 1, pointerType: 'mouse', clientX: startX, clientY: clippedY }),
+    )
+
+    expect(onRemove).toHaveBeenCalledWith(expect.objectContaining({ kind: 'workspace', workspace: expect.objectContaining({ id: 'w14' }) }))
+    expect(onReorder).not.toHaveBeenCalled()
+  })
+
+  it('keeps keyboard focus inside the grid after removing a shortcut from its menu', async () => {
+    const initial: StartShortcut[] = [
+      { kind: 'workspace', workspace: { id: 'a', title: 'Alpha', workspaceLabel: 'AL' } },
+      { kind: 'workspace', workspace: { id: 'b', title: 'Beta', workspaceLabel: 'BE' } },
+      { kind: 'workspace', workspace: { id: 'c', title: 'Gamma', workspaceLabel: 'GA' } },
+    ]
+
+    function Harness() {
+      const [items, setItems] = useState(initial)
+      return (
+        <StartShortcuts
+          shortcuts={items}
+          addable={ADDABLE}
+          onSelect={() => {}}
+          onAdd={() => {}}
+          onRemove={(removed) => setItems((current) => current.filter((each) => each !== removed))}
+        />
+      )
+    }
+
+    host = document.createElement('div')
+    host.className = 'flex justify-center p-12'
+    document.body.appendChild(host)
+    root = createRoot(host)
+    root.render(<Harness />)
+
+    const middle = await vi.waitFor(() => {
+      const el = host!.querySelector<HTMLElement>('[data-pin-key="workspace:b"]')
+      expect(el).not.toBeNull()
+      return el!
+    })
+    middle.focus()
+    await userEvent.keyboard('{Shift>}{F10}{/Shift}')
+
+    const removeItem = await vi.waitFor(() => {
+      const found = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((el) => el.textContent?.includes('Remove shortcut'))
+      expect(found).toBeDefined()
+      return found!
+    })
+    removeItem.focus()
+    await userEvent.keyboard('{Enter}')
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector('[data-pin-key="workspace:b"]')).toBeNull()
+      expect(document.activeElement).toBe(host!.querySelector('[data-pin-key="workspace:c"]'))
+    })
   })
 })
