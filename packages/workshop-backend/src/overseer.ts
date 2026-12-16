@@ -9886,14 +9886,18 @@ class OverseerImpl implements AgentHooks {
       this.ctx.waitUntil(tracked.catch(() => {}));
     }
     let deleteTimer: ReturnType<typeof setTimeout> | undefined;
+    let current = this.#r2DeleteInFlight;
     try {
       await Promise.race([
-        this.#r2DeleteInFlight,
+        current,
         new Promise<never>((_, reject) => {
           deleteTimer = setTimeout(() => reject(new Error("Thumbnail R2 delete timed out")), 10_000);
         }),
       ]);
     } catch (error) {
+      // Expire the single-flight slot on timeout/error so the next alarm pass issues a fresh DELETE
+      // covering any newly journaled keys; late settlement still verifies exact `createdAt` entries.
+      if (this.#r2DeleteInFlight === current) this.#r2DeleteInFlight = undefined;
       thumbnailLogger.warn("failed to batch-delete orphaned thumbnail R2 objects", {
         event: "thumbnails.r2.delete.failed",
         workspaceId: this.ctx.id.toString(),
