@@ -371,8 +371,17 @@ export function matchesLayoutDeletion(change: Change, kind: Ref["kind"], row: Da
   return row.name === change.ref.id && (kind !== "Menu" || row.locale === change.ref.locale);
 }
 
+/** EmDash accepts gaps but not fractional, negative or unsafe positions. */
+export function validMenuPositions(order: Data[]) {
+  return order.every(
+    ({ sortOrder }) =>
+      typeof sortOrder === "number" && Number.isSafeInteger(sortOrder) && sortOrder >= 0,
+  );
+}
+
 /** Partial menu reorders are one batch, including any parent moves. */
 export function validMenuOrder(items: Data[], order: Data[]) {
+  if (!validMenuPositions(order)) return false;
   const original = new Map(items.map((item) => [item.id, item.parentId ?? null]));
   const parents = new Map(original);
   for (const { id, parentId } of order) {

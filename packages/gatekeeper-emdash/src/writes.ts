@@ -7,6 +7,7 @@ import {
   canDeleteSection,
   orderedWidgets,
   validMenuOrder,
+  validMenuPositions,
   termUrlMatches,
   setsTermParent,
   termInputIssue,
@@ -219,6 +220,8 @@ function requireWriteAccess(ref: Ref, method: string, args: Data) {
     );
   if (ref.pin && ["Menu", "Section", "WidgetArea"].includes(ref.kind))
     throw new ActionApplyError("Edit menus, sections and widget areas through Layout.");
+  if (ref.kind === "Menu" && method === "reorder" && !validMenuPositions(rows(args.items)))
+    throw new ActionApplyError("Use a nonnegative integer for each menu position.");
   if (ref.kind === "Taxonomy") {
     if (ref.pin) throw new ActionApplyError("Edit this family and its terms through Taxonomies.");
     const locale = obj(args.patch ?? {}).locale;
@@ -781,7 +784,7 @@ export async function sendChange(
     checkMembers(members, [a.parentId, a.id]);
     if (method === "reorder" && !validMenuOrder(members, rows(a.items)))
       throw new ActionApplyError(
-        "A menu item or parent is missing, or the order creates a cycle. Read the menu and submit a new order.",
+        "A menu position is invalid, an item or parent is missing, or the order creates a cycle. Read the menu and submit a new order.",
       );
     if (method === "replaceItems")
       rows(a.items).forEach((x, i) => {

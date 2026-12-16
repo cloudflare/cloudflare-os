@@ -2641,7 +2641,7 @@ export async function lookup(
           options.search &&
           (scan?.remaining.has(target) ||
             (cursor && equality.has(target) && changed) ||
-            (deferred && !paths.has(target)))
+            (deferred && (changed || !paths.has(target))))
         )
           missed.add(target);
         if (

@@ -24,6 +24,7 @@ import {
 import pluginPicker from "../src/configurator/plugins-configurator-ui";
 import picker from "../src/configurator/resource-configurator-ui";
 import { lookup } from "../src/reads";
+import { overlay } from "../src/simulation";
 import { canRead, checkObserverBatches, requirements } from "../src/access";
 import { allowedKinds, verdict } from "../src/policy";
 import { checkEdit, sendChange, type Change } from "../src/writes";
@@ -1484,6 +1485,30 @@ describe("queued changes", () => {
     await actions.apply(queue.submitAction.mock.calls[8][0]);
     Object.assign(saved[8], patch);
     expect(await pages.next()).toEqual([saved[8]]);
+    expect(await pages.next()).toBeNull();
+    pages.close();
+  });
+  it("checks deferred search membership after the first of two path edits saves", async () => {
+    const { session, get, queue, actions } = setup();
+    const routes = await session({ kind: "Redirects" });
+    const saved = Array.from({ length: 9 }, (_, i) => ({
+      id: String(i),
+      source: "/winter" + i,
+      destination: "/home",
+    }));
+    get.mockImplementation(async (path, query) => {
+      if (path !== "redirects") return saved[Number(path.split("/").at(-1))];
+      expect(query?.search).toBe("summer");
+      return { items: saved.filter((rule) => rule.destination === "/summer") };
+    });
+    const patch = { destination: "/summer" };
+    for (const { id } of saved) await routes.write("update", { id, patch });
+    await routes.write("update", { id: "8", patch: { ...patch, groupName: "events" } });
+    const pages = routes.pages("list", { options: { search: "summer" } });
+    expect(await pages.next()).toHaveLength(8);
+    await actions.apply(queue.submitAction.mock.calls[8][0]);
+    Object.assign(saved[8], patch);
+    expect(await pages.next()).toEqual([{ ...saved[8], groupName: "events" }]);
     expect(await pages.next()).toBeNull();
     pages.close();
   });
@@ -6822,6 +6847,40 @@ describe("domain behavior and observer coverage", () => {
       }
     },
   );
+  it("blocks invalid menu positions before submission and ignores old invalid batches", async () => {
+    const { session, api, get, queue, send } = setup();
+    const ref: Ref = { kind: "Menu", id: "main", locale: "en" };
+    const menu = await session(ref);
+    const items = [
+      { id: "a", parentId: null, sortOrder: 0 },
+      { id: "b", parentId: null, sortOrder: 1 },
+    ];
+    get.mockResolvedValue({ id: "nav", name: "main", locale: "en", items });
+    const saved = await lookup(api, grant, ref, "read");
+    for (const sortOrder of [-1, 0.5, Number.NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      const args = {
+        items: [
+          { ...items[0], sortOrder: 2 },
+          { ...items[1], sortOrder },
+        ],
+      };
+      await expect(menu.write("reorder", args)).rejects.toThrow("nonnegative integer");
+      const change: Change = {
+        ref,
+        args,
+        method: "reorder",
+        targetId: "nav",
+        key: "legacy",
+        createdAt: "",
+        epoch: "first",
+        auto: false,
+      };
+      expect(overlay(saved, ref, "read", {}, [change], true).value).toMatchObject({ items });
+      await expect(sendChange(api, grant, change)).rejects.toThrow("position");
+    }
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
   it("requires a complete menu link, clears the old destination and sends its type", async () => {
     const { session, get, send, queue, actions } = setup();
     const menu = await session({ kind: "Menu", id: "main", locale: "en" });
