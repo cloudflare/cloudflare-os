@@ -158,7 +158,8 @@ export class PluginDefinitionError extends Error {}
 function mcpFailure(error: unknown): never {
   if (error instanceof PluginDefinitionError || error instanceof ProviderError) throw error;
   if (error instanceof McpResponseLimitError && error.method === "tools/list")
-    throw new Error(
+    throw new McpResponseLimitError(
+      "tools/list",
       "The site's MCP tool catalog exceeds 2 MiB. Ask the site administrator to reduce the enabled tools or their schemas. Search runs after the catalog loads.",
     );
   if (error instanceof McpCallNotDispatchedError)
@@ -267,6 +268,14 @@ export async function supports(api: Source, name: string) {
   try {
     return (await api.tools(transfer ? name : undefined)).some((t) => t.name === name);
   } catch (error) {
+    // EmDash registers the built-in tools independently of the plugin
+    // schemas that can overflow tools/list. Never guess a plugin name.
+    if (
+      restTransferScopes.has(name) &&
+      error instanceof McpResponseLimitError &&
+      error.method === "tools/list"
+    )
+      return true;
     if (transfer) throw error;
     return false;
   }
@@ -504,7 +513,10 @@ export class EmDashApi implements Source {
       throw error;
     });
     if (truncated && requireDecisionFor && !tools.some((t) => t.name === requireDecisionFor))
-      throw new Error("The MCP catalog is incomplete. Cannot confirm transfer tool availability.");
+      throw new McpResponseLimitError(
+        "tools/list",
+        "The MCP catalog is incomplete. Cannot confirm transfer tool availability.",
+      );
     return tools;
   }
   async #loadTools() {

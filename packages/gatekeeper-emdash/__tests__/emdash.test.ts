@@ -7872,6 +7872,68 @@ describe("domain behavior and observer coverage", () => {
       "emdash-thread-reply",
     );
   });
+  it("reconciles a successful oversized REST analysis with the saved plan without replay", async () => {
+    const real = new EmDashApi(origin, {
+      epoch: async () => "first",
+      getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+      transferScopes: async () => ["transfer:analyze"],
+      hasPluginScope: async () => true,
+      assertConnectionCurrent: vi.fn(),
+      setMcpSessionId: vi.fn(),
+      noteCredentialsExpired: vi.fn(),
+    });
+    const { session, actions, queue, api, get } = setup();
+    api.forAction = real.forAction.bind(real);
+    const job = await session({ kind: "Import", id: "job" });
+    const operation = { id: "job", state: "planned", ...stagedDigests };
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const req = new Request(url, init);
+      calls.push(req.method + " " + new URL(req.url).pathname);
+      const plan =
+        req.method === "POST" ? { data: "x".repeat(8 * 1024 * 1024 + 65536) } : undefined;
+      return Response.json({ success: true, data: { operation, plan } });
+    });
+    try {
+      await job.write("analyze");
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      expect(calls).toEqual([
+        "POST /_emdash/api/admin/transfer/imports/job/analyze",
+        "GET /_emdash/api/admin/transfer/imports/job",
+      ]);
+      get.mockResolvedValueOnce({ operation });
+      expect(await job.read("status")).toMatchObject({
+        state: "planned",
+        planResponseTooLarge: true,
+      });
+      get.mockResolvedValueOnce({ operation: { ...operation, planDigest: "different" } });
+      expect(await job.read("status")).not.toHaveProperty("planResponseTooLarge");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it.each(["denied", "different", "incomplete"])(
+    "leaves an oversized analysis uncertain if the saved operation is %s",
+    async (result) => {
+      const { session, actions, queue, get, send } = setup();
+      const job = await session({ kind: "Import", id: "job" });
+      await job.write("analyze");
+      send.mockRejectedValueOnce(new ResponseTooLargeError());
+      if (result === "denied") get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
+      else
+        get.mockResolvedValueOnce({
+          operation: {
+            id: result === "different" ? "another" : "job",
+            state: result === "incomplete" ? "analyzing" : "planned",
+            ...stagedDigests,
+          },
+        });
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+      expect(failed?.outcomeUnknown).toBe(true);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(get).toHaveBeenCalledExactlyOnceWith("admin/transfer/imports/job");
+    },
+  );
   it("accepts an 8 MiB plan in both REST responses without widening other routes", async () => {
     const real = new EmDashApi(origin, {
       epoch: async () => "first",
@@ -10496,8 +10558,56 @@ describe("domain behavior and observer coverage", () => {
     try {
       await expect(supports(api, "site_export_status")).rejects.toThrow();
       await expect(supports(api, "site_export_status")).resolves.toBe(true);
-      await expect(supports(api, "site_import_resume")).rejects.toThrow("incomplete");
+      await expect(api.tools("site_import_resume")).rejects.toThrow("incomplete");
+      await expect(supports(api, "site_import_resume")).resolves.toBe(true);
+      await expect(supports(api, "site_import_unknown")).rejects.toThrow("incomplete");
       expect(calls).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it("advances once through MCP despite a persistent catalog overflow on an analysis-only grant", async () => {
+    const { session, api, queue, actions, get } = setup();
+    const real = new EmDashApi(origin, {
+      epoch: async () => "first",
+      getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+      transferScopes: async () => ["transfer:analyze"],
+      hasPluginScope: async () => false,
+      assertConnectionCurrent: vi.fn(),
+      setMcpSessionId: vi.fn(),
+      noteCredentialsExpired: vi.fn(),
+    });
+    const operation = { id: "job", state: "running", ...stagedDigests };
+    api.forAction = real.forAction.bind(real);
+    get.mockResolvedValue({ operation });
+    const job = await session({ kind: "Import", id: "job" });
+    await job.write("advance", stagedDigests);
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const req = new Request(url, init);
+      if (req.method === "GET") {
+        calls.push(req.method);
+        return Response.json({ success: true, data: { operation } });
+      }
+      expect(req.url).toBe(origin + "/_emdash/api/mcp");
+      const msg = (await req.json()) as Data;
+      calls.push(String(msg.method));
+      if (msg.method === "tools/list")
+        return Response.json({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: { tools: [{ name: "plugin__huge", description: "x".repeat(2 * 1024 * 1024) }] },
+        });
+      expect(msg.params).toEqual({ name: "site_import_resume", arguments: { operationId: "job" } });
+      return Response.json({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: { content: [], structuredContent: { operation } },
+      });
+    });
+    try {
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      expect(calls).toEqual(["GET", "tools/list", "tools/call"]);
     } finally {
       vi.unstubAllGlobals();
     }

@@ -1188,7 +1188,22 @@ export async function sendChange(
         api,
         "site_import_analyze",
         { operationId: r.id, decisions: a.choices },
-        () => post(imp() + "/analyze", { decisions: a.choices }),
+        async () => {
+          try {
+            return await post(imp() + "/analyze", { decisions: a.choices });
+          } catch (error) {
+            // A successful REST response includes the full saved plan. An
+            // oversized body can be reconciled with a bounded status read.
+            // Never rerun the step or mistake a failed read for a refusal.
+            if (!(error instanceof ResponseTooLargeError)) throw error;
+            const saved = await api.get(imp()).catch(() => undefined);
+            if (!saved) throw error;
+            const current = assertId(record(saved), r.id);
+            if (current.state !== "planned" || !current.planDigest) throw error;
+            check.oversizedPlanDigest = str(current.planDigest);
+            return saved;
+          }
+        },
       );
     case "Import.execute":
       await checkImportStart(api, r, a, change.verifiedPlanDigest);
@@ -1231,6 +1246,7 @@ function role(value: unknown) {
 }
 /** The transport choice is recomputed at apply and never persisted in the action. */
 export type EditCheck = {
+  oversizedPlanDigest?: string;
   preview?: ChangePreview;
   contentToolFields?: Data;
   selectedField?: Data;

@@ -123,6 +123,9 @@ function trashPageKey(collection: unknown, id: unknown) {
 function importPlanKey(r: Ref) {
   return "approvedImport:" + str(r.id);
 }
+function oversizedPlanKey(r: Ref, epoch: string) {
+  return "oversizedPlan:" + JSON.stringify([epoch, r.id]);
+}
 function retryKey(r: Ref, epoch: string) {
   return "transferRetry:" + JSON.stringify([epoch, r.kind, r.id]);
 }
@@ -766,6 +769,15 @@ export class Actions {
     if ((await this.api.epoch()) !== epoch)
       throw new Error("Your EmDash account changed during this read.");
     if (method === "status" && (r.kind === "Export" || r.kind === "Import") && !temporary(r.id)) {
+      if (r.kind === "Import") {
+        const op = obj(result.value);
+        if (
+          op.state === "planned" &&
+          op.planDigest &&
+          this.storage.kv.get<string>(oversizedPlanKey(r, epoch)) === op.planDigest
+        )
+          op.planResponseTooLarge = true;
+      }
       // MCP reports zero or omits the delay on a status-only read. Keep the
       // last step's deadline across sessions, but never past a terminal state.
       const key = retryKey(r, epoch);
@@ -1215,6 +1227,11 @@ export class Actions {
           (ref.kind === "Export" || ref.kind === "Import") &&
           (x.method === "advance" || x.method === "analyze")
         ) {
+          if (ref.kind === "Import" && x.method === "analyze") {
+            const key = oversizedPlanKey(ref, x.epoch);
+            if (check.oversizedPlanDigest) this.storage.kv.put(key, check.oversizedPlanDigest);
+            else this.storage.kv.delete(key);
+          }
           const operation = record(d);
           const delay = d.nextRequestInMs ?? operation.nextRequestInMs;
           const key = retryKey(ref, x.epoch);
