@@ -2,6 +2,7 @@ import {
   bylineUrlMatches,
   fieldMigrationNeeded,
   fieldUpdate,
+  bindsReference,
   canDeleteSection,
   orderedWidgets,
   termUrlMatches,
@@ -62,6 +63,7 @@ import {
 
 export interface ChangePreview {
   stagesDraft?: boolean;
+  bindsReference?: boolean;
   restoreBaseline?: string;
   restoreScheduledAt?: string;
   cancelScheduledAt?: string;
@@ -466,8 +468,9 @@ function fieldEditNeedsReview(field: Data, patch: Data) {
   const update = fieldUpdate(field, patch);
   if (!update)
     throw new ActionApplyError("A wired reference field cannot change its target collection.");
-  // Rule 1. Removing the last searchable field disables the collection's public search index.
-  return update.searchable === false && field.searchable === true;
+  // Rule 1. Backfill merges translations, ignores unresolved targets and
+  // can drop live links. Removing the last searchable field also disables search.
+  return bindsReference(field, patch) || (update.searchable === false && field.searchable === true);
 }
 
 function targetsTaxonomy(r: Ref, method: string) {
@@ -800,7 +803,11 @@ export async function sendChange(
         );
       if (method === "deleteField") return del(fieldPath);
       if (fieldEditNeedsReview(field, patch) && change.auto)
-        throw new ActionApplyError("Removing a field from search requires manual review.");
+        throw new ActionApplyError(
+          "Binding a reference or removing a field from search requires manual review.",
+        );
+      if (bindsReference(field, patch) !== !!change.bindsReference)
+        throw new ActionApplyError("The reference binding changed. Review the field again.");
       return put(fieldPath, patch);
     }
     case "CollectionModel.reorderFields":
@@ -1220,7 +1227,11 @@ export async function checkEdit(
       );
     if (field.slug !== a.slug) throw new ActionApplyError("Read the collection fields again.");
     preview.targetId = str(field.id);
-    if (method === "updateField") return fieldEditNeedsReview(field, obj(a.patch));
+    if (method === "updateField") {
+      const patch = obj(a.patch);
+      if (bindsReference(field, patch)) preview.bindsReference = true;
+      return fieldEditNeedsReview(field, patch);
+    }
   }
   if (preview && targetsTaxonomy(r, method))
     preview.targetId = taxonomyGroup(record(await api.get("taxonomies/" + seg(r.id))));

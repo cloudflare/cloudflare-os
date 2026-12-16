@@ -119,11 +119,12 @@ function setup(binding: Grant = grant) {
   };
   const session = (ref: Ref, branch: string | null = null) =>
     Session.open(host, ref, queue as never, { branch });
+  const applyResult = async (id: number, branch: string | null = null) =>
+    host.bound.applyList({ branch }, [id], { generation: await epoch() });
   const actions = {
+    applyResult,
     apply: async (id: number, branch: string | null = null) => {
-      const result = await host.bound.applyList({ branch }, [id], {
-        generation: await epoch(),
-      });
+      const result = await applyResult(id, branch);
       if (result.failed) throw new Error(result.failed.message);
       return result.applied;
     },
@@ -142,9 +143,14 @@ function setup(binding: Grant = grant) {
 }
 
 async function pendingDeletion() {
-  const { session, get, queue, actions, send } = setup();
+  const { session, api, get, queue, actions, send } = setup();
   const schema = await session({ kind: "Schema" }, "edit");
-  const access: { error?: ProviderError; draftsDenied?: boolean; entries?: Data[] } = {};
+  const access: {
+    error?: ProviderError;
+    draftsDenied?: boolean;
+    entries?: Data[];
+    trash?: Data[];
+  } = {};
   const pages = {
     id: "pages1",
     slug: "pages",
@@ -175,7 +181,7 @@ async function pendingDeletion() {
     }
     if (path === "content/posts/trash") {
       if (access.draftsDenied) throw new ProviderError(403, "FORBIDDEN");
-      return { items: [] };
+      return { items: access.trash ?? [] };
     }
     if (path === "content/posts") return { items: access.entries ?? [] };
     if (path.endsWith("/posts/fields")) return { items: model.fields };
@@ -185,7 +191,7 @@ async function pendingDeletion() {
     return { item: path === "schema/collections/pages" ? pages : model };
   });
   await schema.write("deleteCollection", { slug: "posts" });
-  return { session, schema, queue, actions, send, access, pages, relations };
+  return { session, schema, queue, actions, send, access, pages, relations, api, get };
 }
 
 function termRoutes(terms: Data[]) {
@@ -1430,14 +1436,20 @@ describe("queued changes", () => {
     await schema.write("reorderFields", { slugs: ["body"] });
     expect(await schema.read("listFields")).toMatchObject([{ ...body, sortOrder: 0 }, headline]);
   });
-  it.each(["draft", "permission"])(
+  it.each(["draft", "permission", "trashed entry"])(
     "keeps both sides of a relation when deletion is blocked by a new %s",
     async (reason) => {
       const { schema, queue, actions, send, access, pages } = await pendingDeletion();
       const posts = schema.child("CollectionModel", "posts");
       const surviving = schema.child("CollectionModel", "pages");
-      const error = reason === "draft" ? "has content" : "Draft access";
+      const error =
+        reason === "draft"
+          ? "has content"
+          : reason === "permission"
+            ? "Draft access"
+            : "recoverable entries";
       if (reason === "draft") access.entries = [{ ...story, locale: "fr" }];
+      else if (reason === "trashed entry") access.trash = [{ ...story, deletedAt: "2026-01-01" }];
       else access.draftsDenied = true;
       expect(await schema.read("listCollections")).toHaveLength(2);
       expect(await posts.read("read")).toMatchObject({ slug: "posts" });
@@ -1450,12 +1462,38 @@ describe("queued changes", () => {
       expect(send).not.toHaveBeenCalled();
     },
   );
-  it("records the provider's collection content refusal after the last check as definite", async () => {
+  it("keeps deletion observations checkable after the content table is dropped", async () => {
+    const { schema, queue, get, api, actions } = await pendingDeletion();
+    const approval = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    await schema.read("listCollections");
+    const catalog = queue.authorizeObservation.mock.calls.at(-1)![0].subresources!;
+    expect(catalog).toEqual(approval);
+    await actions.apply(queue.submitAction.mock.calls[0][0], "edit");
+    let allowed = true;
+    get.mockImplementation(async (path) => {
+      if (path === "schema/collections" || path === "relations") return {};
+      if (path === "content/posts/permission-check/revisions/editors") {
+        if (!allowed) throw new ProviderError(403, "FORBIDDEN");
+        return { items: [] };
+      }
+      throw new ProviderError(500, "CONTENT_LIST_ERROR");
+    });
+    expect(await canRead(api, approval)).toEqual([true, true, true]);
+    allowed = false;
+    expect(await canRead(api, approval)).toEqual([true, true, false]);
+  });
+  it("keeps a possibly partial deletion uncertain even on a content refusal", async () => {
     const { actions, queue, send } = await pendingDeletion();
     send.mockRejectedValueOnce(new ProviderError(400, "COLLECTION_HAS_CONTENT"));
-    await expect(actions.apply(queue.submitAction.mock.calls[0][0], "edit")).rejects.toThrow(
-      "refused to delete",
-    );
+    const id = queue.submitAction.mock.calls[0][0];
+    for (let i = 0; i < 2; i++) {
+      const { failed } = await actions.applyResult(id, "edit");
+      expect(failed).toMatchObject({
+        outcomeUnknown: true,
+        retryable: false,
+        message: expect.stringContaining("Check the collection and its relations"),
+      });
+    }
     expect(send).toHaveBeenCalledOnce();
   });
   it("ignores a stale collection deletion across the catalog, reorders and both sides of a relation", async () => {
@@ -1546,7 +1584,7 @@ describe("queued changes", () => {
     const [id, description] = queue.submitAction.mock.calls[0];
     expect(queue.authorizeObservation).toHaveBeenCalledBefore(queue.submitAction);
     expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
-      requirements(origin, [["catalog"], ["relations", "posts"], ["editorial", "posts"]]),
+      requirements(origin, [["catalog"], ["relations", "posts"], ["draft-reader", "posts"]]),
     );
     expect(description.autoApprovable).toBe(false);
     expect(JSON.stringify(description.fields)).toContain("pages.featured");
@@ -1561,7 +1599,7 @@ describe("queued changes", () => {
         ["model", "pages", pages.id],
         ["catalog"],
         ["relations", "posts"],
-        ["editorial", "posts"],
+        ["draft-reader", "posts"],
       ]),
     );
     await expect(featured()).rejects.toThrow("pending deletion");
@@ -1664,44 +1702,63 @@ describe("queued changes", () => {
       );
     },
   );
-  it("requires approval when binding a legacy reference implicitly removes public search", async () => {
-    const { session, get, actions, send, queue } = setup();
+  it.each([true, false])(
+    "requires approval to bind a legacy reference with searchable=%s",
+    async (searchable) => {
+      const { session, get, actions, send, queue } = setup();
+      const posts = await session({ kind: "CollectionModel", id: "posts" });
+      const saved = { id: "rf", slug: "featured", type: "reference", searchable, indexed: true };
+      get.mockImplementation(async (path) =>
+        path.endsWith("/featured") ? { item: saved } : { item: model },
+      );
+      const patch = { validation: { targetCollection: "pages" } };
+      const edit = (validation: Data | null) =>
+        posts.write("updateField", { slug: saved.slug, patch: { validation } });
+      await edit(patch.validation);
+      const [id, review] = queue.submitAction.mock.calls[0];
+      expect(review.autoApprovable).toBe(false);
+      expect(JSON.stringify(review)).toContain("remove live links");
+      expect(JSON.stringify(review)).toContain("removes the field from public search");
+      for (const next of [{ targetCollection: "articles" }, null, { multiple: true }])
+        await expect(edit(next)).rejects.toThrow("Wait for EmDash to bind");
+      expect(queue.submitAction).toHaveBeenCalledOnce();
+      const detail = await posts.read<Data>("getField", { slug: saved.slug });
+      expect(detail).toMatchObject({
+        indexed: false,
+        searchable: false,
+        validation: { targetCollection: "pages", relationSide: "parent" },
+      });
+      expect(detail.validation).not.toHaveProperty("relation");
+      await actions.apply(id);
+      expect(send).toHaveBeenCalledWith(
+        "PUT",
+        "schema/collections/posts/fields/featured",
+        patch,
+        undefined,
+      );
+    },
+  );
+  it("rechecks an unexpected legacy bind at dispatch", async () => {
+    const { session, get, queue, send, actions } = setup();
     const posts = await session({ kind: "CollectionModel", id: "posts" });
-    const saved = {
+    const saved: Data = {
       id: "rf",
       slug: "featured",
       type: "reference",
       searchable: false,
-      indexed: true,
+      validation: { relation: "links", targetCollection: "pages" },
     };
-    get.mockImplementation(async (path) =>
-      path.endsWith("/featured") ? { item: saved } : { item: model },
-    );
-    const patch = { validation: { targetCollection: "pages" } };
-    const edit = () => posts.write("updateField", { slug: saved.slug, patch });
-    await edit();
+    get.mockResolvedValue({ item: saved });
+    await posts.write("updateField", {
+      slug: saved.slug,
+      patch: { validation: { targetCollection: "pages" } },
+    });
     expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(true);
-    saved.searchable = true;
+    delete saved.validation;
     await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
       "manual review",
     );
     expect(send).not.toHaveBeenCalled();
-    await edit();
-    const [id, review] = queue.submitAction.mock.calls[1];
-    expect(review.autoApprovable).toBe(false);
-    expect(JSON.stringify(review)).toContain("removes the field from public search");
-    expect(await posts.read("getField", { slug: saved.slug })).toMatchObject({
-      indexed: false,
-      searchable: false,
-      validation: { targetCollection: "pages", relationSide: "parent" },
-    });
-    await actions.apply(id);
-    expect(send).toHaveBeenCalledWith(
-      "PUT",
-      "schema/collections/posts/fields/featured",
-      patch,
-      undefined,
-    );
   });
   it.each([{ multiple: true }, null])(
     "preserves the wired reference identity with a %j validation patch",

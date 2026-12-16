@@ -436,15 +436,28 @@ export async function collectionDeletion(api: Source, slug: string) {
       boundFields: boundFields.toSorted((a, b) => a.name.localeCompare(b.name)),
     });
   }
-  // The unfiltered list includes every locale and status only for draft
-  // readers. Subscribers silently get published rows even with no filter.
-  if (!(await drafts(api, slug)))
-    throw new ActionApplyError("Draft access is required to verify that the collection is empty.");
-  const entries = await api.get(collectionPath(slug), { limit: 1 });
-  if (rows(entries.items).length || entries.nextCursor)
-    throw new ActionApplyError(
-      "This collection has content. Only empty collections can be deleted.",
-    );
+  // The active listing can silently omit drafts. A successful Trash
+  // read proves draft access and covers recoverable entries which EmDash's
+  // own non-forced delete would otherwise permanently erase.
+  const path = collectionPath(slug);
+  try {
+    const entries = await api.get(path, { limit: 1 });
+    if (rows(entries.items).length || entries.nextCursor)
+      throw new ActionApplyError(
+        "This collection has content. Only empty collections can be deleted.",
+      );
+    const trash = await api.get(path + "/trash", { limit: 1 });
+    if (rows(trash.items).length || trash.nextCursor)
+      throw new ActionApplyError(
+        "This collection has recoverable entries in Trash. Review them in EmDash before deleting the collection.",
+      );
+  } catch (error) {
+    if (error instanceof ProviderError && error.status === 403)
+      throw new ActionApplyError(
+        "Draft access is required to verify that the collection and Trash are empty.",
+      );
+    throw error;
+  }
   return {
     collectionId: str(target.id),
     removedFields: removedFields.toSorted((a, b) => a.name.localeCompare(b.name)),
@@ -1014,7 +1027,7 @@ export async function lookup(
         }
         if (!catalogRows) add("catalog");
         add("relations", slug);
-        add("editorial", slug);
+        add("draft-reader", slug);
       } catch (error) {
         // The relation and draft checks can fail even when schema reads
         // still work. Keep the saved answer without the unused permissions.

@@ -110,15 +110,18 @@ export async function ensureParent(api: Source, r: Ref) {
   if (r.folder) assertId(obj((await api.get("media/folders/" + seg(r.folder))).item), r.folder);
 }
 
+// The editors endpoint checks content:read_drafts against the global
+// revisions table even after a collection's own content table is gone.
+const revisionEditors = (collection: string, target: string) =>
+  collectionPath(collection) + "/" + seg(target) + "/revisions/editors";
+
 // EmDash shows all menu links to draft readers. Other readers can see
 // links to a published row or translation group. Remember the IDs seen so
 // far so several links in one collection can share a single paged scan.
 async function menuAccess(api: Source, collection: string, target: string) {
   const path = collectionPath(collection);
-  // The revision editors route tests the menu's draft permission. It reads
-  // the global revisions table even if the collection has since been dropped.
   try {
-    if (await canGet(api, path + "/" + seg(target) + "/revisions/editors")) return async () => true;
+    if (await canGet(api, revisionEditors(collection, target))) return async () => true;
   } catch (error) {
     if (!(error instanceof ProviderError && [403, 404].includes(error.status))) throw error;
   }
@@ -244,6 +247,10 @@ async function probe(
     case "trashed":
     case "editorial":
       return drafts(api, a);
+    case "draft-reader":
+      // An empty collection has no entry to probe. The route checks the
+      // same site permission on an empty result for a placeholder ID.
+      return read(revisionEditors(a, "permission-check"));
     case "reference-target":
     case "published":
     // Older publication previews included the snapshot ID. EmDash can

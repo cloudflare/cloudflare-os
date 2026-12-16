@@ -561,7 +561,7 @@ export class Actions {
         subresources: requirements(this.grant.origin, [
           ["catalog"],
           ["relations", slug],
-          ["editorial", slug],
+          ["draft-reader", slug],
         ]),
         containsRestrictedData: false,
       });
@@ -592,9 +592,19 @@ export class Actions {
       ) {
         // A pending same-slug replacement can shadow a still-saved field.
         // Select the branch's field now. Dispatch rechecks its permanent ID.
-        check.selectedField = obj(
-          (await this.read(view, r, "getField", { slug: input.slug })).value,
-        );
+        const field = obj((await this.read(view, r, "getField", { slug: input.slug })).value);
+        if (
+          method === "updateField" &&
+          obj(input.patch).validation !== undefined &&
+          this.#pending(view, epoch).some(
+            (change) =>
+              change.bindsReference && change.ref.id === r.id && change.targetId === field.id,
+          )
+        )
+          throw new ActionApplyError(
+            "Wait for EmDash to bind this reference before editing its validation.",
+          );
+        check.selectedField = field;
       }
       requiresReview = await checkEdit(this.api, r, method, input, check);
     } else if (method === "update" && r.kind === "Entry") {
@@ -806,14 +816,11 @@ export class Actions {
         throw new ActionApplyError(
           "A media folder already has that name. Choose a different folder name.",
         );
-      if (
-        dispatched &&
-        x.method === "deleteCollection" &&
-        e instanceof ProviderError &&
-        e.code === "COLLECTION_HAS_CONTENT"
-      )
-        throw new ActionApplyError(
-          "EmDash refused to delete the collection because it has content.",
+      // EmDash checks for content both before and after removing relations.
+      // Even COLLECTION_HAS_CONTENT can mean a partial deletion.
+      if (dispatched && x.method === "deleteCollection")
+        throw new ActionOutcomeUnknownError(
+          "EmDash may have removed relations and linked fields even if the collection remains. Check the collection and its relations in EmDash before trying again.",
         );
       if (
         dispatched &&

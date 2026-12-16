@@ -604,6 +604,14 @@ export function fieldMigrationNeeded(field: Data, patch: Data) {
   );
 }
 
+export function bindsReference(field: Data, patch: Data) {
+  return (
+    field.type === "reference" &&
+    !obj(field.validation ?? {}).relation &&
+    !!obj(patch.validation ?? {}).targetCollection
+  );
+}
+
 /** EmDash preserves wired identities and disables both indexes when
  * converting a legacy reference column to a relation. A new relation's
  * generated slug is unknown until the provider saves it. */
@@ -627,13 +635,10 @@ export function fieldUpdate(field: Data, patch: Data) {
       },
     };
   }
-  if (!validation.targetCollection) return patch;
-  return {
-    ...patch,
-    indexed: false,
-    searchable: false,
-    validation: { ...validation, relationSide: "parent" },
-  };
+  if (!bindsReference(field, patch)) return patch;
+  const binding: Data = { ...validation, relationSide: "parent" };
+  delete binding.relation;
+  return { ...patch, indexed: false, searchable: false, validation: binding };
 }
 
 function compareKeys(a: string, b: string) {
@@ -799,7 +804,8 @@ function previewFields(
       if (
         i >= 0 &&
         change.method === "updateField" &&
-        !fieldMigrationNeeded(items[i], obj(a.patch))
+        !fieldMigrationNeeded(items[i], obj(a.patch)) &&
+        bindsReference(items[i], obj(a.patch)) === !!change.bindsReference
       )
         Object.assign(items[i], fieldUpdate(items[i], obj(a.patch)));
     }
