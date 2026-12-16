@@ -126,8 +126,18 @@ export function extractCodeIntent(
   let firstLine = "";
   let terminated = false;
 
+  // Recognize all four ECMAScript LineTerminator code units (LF, CR, LS, PS) via charCodeAt so
+  // Worker bundles stay strictly Latin-1 and bare CR / U+2028 / U+2029 cannot bleed code into the
+  // comment intent.
   while (lineStart < head.length) {
-    const nl = head.indexOf("\n", lineStart);
+    let nl = -1;
+    for (let i = lineStart; i < head.length; i++) {
+      const c = head.charCodeAt(i);
+      if (c === 0x0a || c === 0x0d || c === 0x2028 || c === 0x2029) {
+        nl = i;
+        break;
+      }
+    }
     const rawLine = nl === -1 ? head.slice(lineStart) : head.slice(lineStart, nl);
     const trimmed = rawLine.trim();
     if (trimmed.length > 0) {
@@ -139,7 +149,7 @@ export function extractCodeIntent(
       break;
     }
     if (nl === -1) return null;
-    lineStart = nl + 1;
+    lineStart = head.charCodeAt(nl) === 0x0d && head.charCodeAt(nl + 1) === 0x0a ? nl + 2 : nl + 1;
   }
 
   if (!firstLine) return null;

@@ -387,17 +387,36 @@ describe("activity-titles", () => {
     extraSpans.push({ kind: "phase", firstSequence: 1, lastSequence: 1 });
     expect(await nameChatActivitySpans(makeCtx(storage, { nextSequence }), 1, extraSpans)).toEqual({});
 
-    // Collaborator using a personal (non-deployment) model receives titles without writing shared cache.
+    // Collaborator using a personal (non-deployment) model receives titles without writing shared
+    // cache and without holding the per-chat lock while the owner runs.
     const collabStorage = makeOverseerStorage(makeMockStorage());
     const { nextSequence: collabNext } = seedChat(collabStorage, 3);
-    spyFetch(() => makeSseResponse(JSON.stringify({ "p:1:1": "Personal endpoint title" })));
-    expect(await nameChatActivitySpans(
+    const collabGate = Promise.withResolvers<void>();
+    let callNum = 0;
+    spyFetch(async () => {
+      callNum++;
+      if (callNum === 1) {
+        await collabGate.promise;
+        return makeSseResponse(JSON.stringify({ "p:1:1": "Personal endpoint title" }));
+      }
+      return makeSseResponse(JSON.stringify({ "p:1:1": "Owner shared title" }));
+    });
+    const collabPromise = nameChatActivitySpans(
       makeCtx(collabStorage, { nextSequence: collabNext, isOwner: false }),
       3,
       [{ kind: "phase", firstSequence: 1, lastSequence: 1 }],
-    )).toEqual({ "p:1:1": "Personal endpoint title" });
-    expect([...collabStorage.chatActivityTitles.list()]).toEqual([]);
-
+    );
+    const ownerResult = await nameChatActivitySpans(
+      makeCtx(collabStorage, { nextSequence: collabNext, isOwner: true }),
+      3,
+      [{ kind: "phase", firstSequence: 1, lastSequence: 1 }],
+    );
+    expect(ownerResult).toEqual({ "p:1:1": "Owner shared title" });
+    collabGate.resolve();
+    expect(await collabPromise).toEqual({ "p:1:1": "Personal endpoint title" });
+    expect([...collabStorage.chatActivityTitles.list()]).toEqual([
+      { chatId: 3, kind: "phase", firstSequence: 1, lastSequence: 1, title: "Owner shared title" },
+    ]);
     // Concurrent viewers requesting the same span coalesce under the per-chat lock and spend 1 budget slot.
     const concStorage = makeOverseerStorage(makeMockStorage());
     const { nextSequence: concNext } = seedChat(concStorage, 4);
