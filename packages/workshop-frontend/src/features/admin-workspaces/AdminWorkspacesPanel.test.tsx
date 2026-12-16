@@ -149,8 +149,8 @@ describe('AdminWorkspacesPanel', () => {
     await ask('alice@example.test')
 
     expect(admin.requestOwnershipTransfer.mock.calls).toEqual([
-      [LAUNCH.id, 'alice@example.test', true, 'Its owner moved teams'],
-      [STANDUP.id, 'alice@example.test', true, 'Its owner moved teams'],
+      [LAUNCH.id, 'alice@example.test', true, 'Its owner moved teams', OWNER.id],
+      [STANDUP.id, 'alice@example.test', true, 'Its owner moved teams', OWNER.id],
     ])
     expect(document.body.querySelector('[role="dialog"]')).toBeNull()
     expect(admin.listWorkspaces).toHaveBeenCalledTimes(2)
@@ -212,6 +212,34 @@ describe('AdminWorkspacesPanel', () => {
     // One held for a new owner to open can be replaced by another.
     expect(container.textContent).toContain('Waiting for alice@example.test to open it')
     expect(buttons('Transfer Standup notes')).toHaveLength(1)
+  })
+
+  it('still shows a transfer as held after a later request for the workspace was denied', async () => {
+    await render(fakeAdmin([STANDUP], [
+      transferRequest({
+        id: 'request-2', workspaceId: STANDUP.id, state: 'approved', requestedAt: new Date('2026-10-21T10:00:00Z'),
+        transfer: { newOwner: 'alice@example.test', keepPreviousOwner: false, completed: false },
+      }),
+      transferRequest({
+        id: 'request-3', workspaceId: STANDUP.id, state: 'denied', requestedAt: new Date('2026-10-21T11:00:00Z'),
+        transfer: { newOwner: 'bob@example.test', keepPreviousOwner: false },
+      }),
+    ]))
+
+    expect(container.textContent).toContain('Waiting for alice@example.test to open it')
+  })
+
+  it('takes the rows away while a new search is on its way', async () => {
+    const admin = await render()
+    let answer!: (page: { workspaces: AdminWorkspaceRecord[] }) => void
+    admin.listWorkspaces.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    await type(field('Owner'), 'someone-else@example.test')
+    await click(button('Search'))
+
+    expect(container.textContent).not.toContain('Launch tracker')
+    expect(button('Transfer ownership').disabled).toBe(true)
+    await act(async () => answer({ workspaces: [STANDUP] }))
+    expect(container.textContent).toContain('Standup notes')
   })
 
   it('shows no transfer as under way once the workspace has left the owner it was held for', async () => {

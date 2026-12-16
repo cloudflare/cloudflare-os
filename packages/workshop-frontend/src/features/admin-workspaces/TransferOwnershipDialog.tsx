@@ -113,7 +113,8 @@ export const TransferOwnershipDialog = ({ workspaces, superAdmin, onCancel, onRe
               </li>
               <li>
                 Connections people added keep running on the accounts that created them until
-                replaced. Built-in ones switch to the new owner&rsquo;s.
+                replaced. Built-in ones are removed and set up again from the new owner&rsquo;s
+                accounts, so a gadget bound to one has to be bound again.
               </li>
               <li>
                 A workspace whose connections ask the new owner to choose an account changes hands

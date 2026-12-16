@@ -936,7 +936,8 @@ whether the previous owner stays): see
 
 **In the Workshop.** The admin page's Workspaces tab lists the deployment's workspaces
 (`listWorkspaces()`), by owner or by id and title, and transfers those selected, or one from its
-row, each by its own request. Its dialog asks for the new owner, what becomes of the previous one
+row, each by its own request, which names the owner the row showed (`expectedOwner`). Its dialog
+asks for the new owner, what becomes of the previous one
 and the reason, and says what a transfer does. The tab lists the transfers waiting for approval
 with Approve, offered to a super admin, beside Deny, or Withdraw on the
 admin's own. A workspace whose transfer waits for approval says so and cannot be put in another;

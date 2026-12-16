@@ -29,23 +29,24 @@ const queryFor = ({ owner, query }: Filter, cursor?: string): AdminWorkspaceQuer
   limit: PAGE_SIZE,
 })
 
-// Where a workspace's latest transfer stands, if it is still under way: "waiting" for a super
-// admin, or for the workspace's answer to an approval, during which the server takes no other
-// request for it; or "held" for a new owner who has not opened it yet, which a later transfer
-// replaces. A transfer held for an owner the workspace has since left is over.
-type TransferUnderWay = { request: AdminContentRequest; stands: 'waiting' | 'held' }
+// What is under way for a workspace, of its transfers: one `waiting` for a super admin, or for
+// the workspace's answer to an approval, during which the server takes no other request for it;
+// and one `held` for a new owner who has not opened the workspace yet, which only a later
+// approval replaces. So the two are told apart: a request denied after a transfer was held leaves
+// that transfer held. A transfer held for an owner the workspace has since left is over.
+type TransfersUnderWay = { waiting?: AdminContentRequest; held?: AdminContentRequest }
 
-const transferOf = (workspace: AdminWorkspaceRecord, transfers: AdminContentRequest[]): TransferUnderWay | undefined => {
-  const request = transfers
+const transfersOf = (workspace: AdminWorkspaceRecord, transfers: AdminContentRequest[]): TransfersUnderWay => {
+  const latestFirst = transfers
     .filter((made) => made.workspaceId === workspace.id)
-    .toSorted((a, b) => b.requestedAt.getTime() - a.requestedAt.getTime())[0]
-  if (!request) return undefined
-  if (request.state === 'pending') return { request, stands: 'waiting' }
-  if (request.state !== 'approved') return undefined
-  if (request.transfer?.completed === undefined) return { request, stands: 'waiting' }
-  return !request.transfer.completed && request.workspaceOwner === workspace.owner.id
-    ? { request, stands: 'held' }
-    : undefined
+    .toSorted((a, b) => b.requestedAt.getTime() - a.requestedAt.getTime())
+  const waiting = latestFirst.find((made) =>
+    made.state === 'pending' || (made.state === 'approved' && made.transfer?.completed === undefined))
+  // The latest approval the workspace answered is the one it acted on.
+  const answered = latestFirst.find((made) => made.state === 'approved' && made.transfer?.completed !== undefined)
+  const held = answered?.transfer?.completed === false && answered.workspaceOwner === workspace.owner.id
+    ? answered : undefined
+  return { ...(waiting && { waiting }), ...(held && { held }) }
 }
 
 // What came of the transfers asked for at once, as a toast: an error when any failed.
@@ -165,7 +166,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
 
   const shown = workspaces ?? []
   // A workspace whose transfer waits can't be put in another; one held for a new owner can.
-  const selectable = shown.filter((workspace) => transferOf(workspace, transfers)?.stands !== 'waiting')
+  const selectable = shown.filter((workspace) => transfersOf(workspace, transfers).waiting === undefined)
   const selected = selectable.filter((workspace) => selectedIds.has(workspace.id))
   const pending = transfers.filter((request) => request.state === 'pending')
 
@@ -192,7 +193,9 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
     const made: AdminContentRequest[] = []
     for (const workspace of chosen) {
       try {
-        made.push(await admin.requestOwnershipTransfer(workspace.id, newOwner, keepPreviousOwner, reason))
+        // Naming the owner the dialog showed: one that changed hands meanwhile is refused.
+        made.push(await admin.requestOwnershipTransfer(
+          workspace.id, newOwner, keepPreviousOwner, reason, workspace.owner.id))
       } catch (err) {
         const code = getAdminGrantErrorCode(err) ?? getAdminAccessErrorCode(err)
         if (code === ADMIN_GRANT_ERROR_CODES.newOwnerNotFound && made.length === 0 && err instanceof Error) {
@@ -206,6 +209,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
         })
         // Only a refusal that is about this workspace leaves the rest worth asking for.
         if (code !== ADMIN_GRANT_ERROR_CODES.requestPending && code !== ADMIN_GRANT_ERROR_CODES.alreadyOwner &&
+            code !== ADMIN_GRANT_ERROR_CODES.workspaceChanged &&
             code !== ADMIN_GRANT_ERROR_CODES.workspaceUnlisted && code !== ADMIN_ACCESS_ERROR_CODES.workspaceNotFound) {
           break
         }
@@ -239,10 +243,11 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
                 <p className="text-sm font-semibold text-kumo-default break-words">
                   {request.workspaceTitle || 'Untitled'}: {request.workspaceOwner} to {request.transfer?.newOwner}
                 </p>
+                <p className="font-mono text-xs text-kumo-subtle break-all">{request.workspaceId}</p>
                 <p className="mt-1 text-sm text-kumo-subtle break-words">
                   {request.transfer?.keepPreviousOwner
-                    ? 'The previous owner stays as a collaborator who can edit.'
-                    : 'The previous owner loses access.'}{' '}
+                    ? 'The previous owner is to stay as a collaborator who can edit.'
+                    : 'The previous owner is to lose access.'}{' '}
                   Requested by {request.requestedBy}: {request.reason}
                 </p>
                 <RequestDecision
@@ -266,7 +271,11 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
           aria-label="Filter workspaces"
           onSubmit={(event) => {
             event.preventDefault()
+            // The rows shown answer the filter being replaced, so nothing can be selected,
+            // transferred or paged from them while the new one's first page is on its way.
             setSelectedIds(new Set())
+            setWorkspaces(null)
+            setNextCursor(undefined)
             setFilter({ owner: draft.owner.trim(), query: draft.query.trim() })
           }}
         >
@@ -301,6 +310,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
               variant="primary"
               size="sm"
               icon={ArrowsLeftRight}
+              disabled={workspaces === null}
               onClick={() => {
                 if (selected.length === 0) setHint(true)
                 else setAsking(selected)
@@ -349,8 +359,8 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
                   </Table.Row>
                 )}
                 {shown.map((workspace) => {
-                  const transfer = transferOf(workspace, transfers)
-                  const waiting = transfer?.stands === 'waiting'
+                  const { waiting: waitingRequest, held } = transfersOf(workspace, transfers)
+                  const waiting = waitingRequest !== undefined
                   const title = workspace.title || 'Untitled'
                   return (
                     <Table.Row key={workspace.id}>
@@ -364,8 +374,8 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
                         <span className="flex flex-wrap items-center gap-1.5">
                           <span className="text-sm text-kumo-default break-words">{title}</span>
                           {waiting && <Badge variant="info">Transfer pending</Badge>}
-                          {transfer?.stands === 'held' && (
-                            <Badge variant="orange">Waiting for {transfer.request.transfer?.newOwner} to open it</Badge>
+                          {held && (
+                            <Badge variant="orange">Waiting for {held.transfer?.newOwner} to open it</Badge>
                           )}
                         </span>
                         <span className="block font-mono text-xs text-kumo-subtle break-all">{workspace.id}</span>

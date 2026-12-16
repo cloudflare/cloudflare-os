@@ -193,8 +193,9 @@ const GrantDetails = ({ record, decision, onFilterBy }: {
       {record.transfer && (
         <>
           <Detail term="New owner">{record.transfer.newOwner}</Detail>
+          {/* What the request asks for: a step's record does not say the workspace changed hands. */}
           <Detail term="Previous owner">
-            {record.transfer.keepPreviousOwner ? 'Kept as a collaborator who can edit' : 'Left with no access'}
+            {record.transfer.keepPreviousOwner ? 'To stay as a collaborator who can edit' : 'To lose access'}
           </Detail>
         </>
       )}

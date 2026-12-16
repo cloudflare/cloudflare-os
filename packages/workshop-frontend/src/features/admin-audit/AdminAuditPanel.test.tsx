@@ -1588,7 +1588,7 @@ describe('AdminAuditPanel', () => {
       expect(kindCell(0).textContent).toContain('Pending')
       const details = await expand(0)
       expect(detail(details, 'New owner')).toBe('new-owner@example.test')
-      expect(detail(details, 'Previous owner')).toBe('Left with no access')
+      expect(detail(details, 'Previous owner')).toBe('To lose access')
 
       await click(within(details, 'Approve'))
       expect(admin.approveOwnershipTransfer).toHaveBeenCalledExactlyOnceWith('request-1')
