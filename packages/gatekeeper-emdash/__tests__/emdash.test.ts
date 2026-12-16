@@ -51,7 +51,7 @@ const story = {
   translationGroup: "g1",
 };
 const grant: Grant = { origin, url: base, ref: { kind: "Site" } };
-function setup() {
+function setup(binding: Grant = grant) {
   const get = vi.fn(async (path: string, _options?: Data): Promise<Data> => {
     if (path === "schema/collections") return { items: [model] };
     if (path === "schema/collections/posts") return { item: model };
@@ -105,7 +105,7 @@ function setup() {
         ),
     },
   };
-  const host = new Actions(storage as never, api, grant);
+  const host = new Actions(storage as never, api, binding);
   const queue = {
     submitAction: vi.fn(async (_id: number, _d: ActionDescription) => {}),
     authorizeObservation: vi.fn(async (_d: ObservationDescription) => {}),
@@ -269,6 +269,29 @@ describe("observations", () => {
     );
     slug = "renamed";
     expect(await canRead(api, needs)).toEqual([true, true]);
+  });
+  it.each([
+    [{ order: "asc" }, "createdAt"],
+    [{ order: "desc" }, "createdAt"],
+    [{ order: "asc", orderBy: "slug" }, "slug"],
+  ] as const)("keeps the sort on every entry page for %j", async (sort, field) => {
+    const { session, get } = setup();
+    get.mockImplementation(async (path, params) =>
+      path === "content/posts" && !params?.cursor
+        ? { items: [], nextCursor: "second" }
+        : { items: [] },
+    );
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const pages = posts.pages("listEntries", { options: { status: "published", ...sort } });
+    expect(await pages.next()).toEqual([]);
+    expect(await pages.next()).toEqual([]);
+    expect(await pages.next()).toBeNull();
+    pages.close();
+    for (const cursor of [undefined, "second"])
+      expect(get).toHaveBeenCalledWith(
+        "content/posts",
+        expect.objectContaining({ cursor, order: sort.order, orderBy: field }),
+      );
   });
   it("authorizes every page of an array read and rejects repeating cursors", async () => {
     const { session, get, queue } = setup();
@@ -5735,6 +5758,62 @@ describe("domain behavior and observer coverage", () => {
         const [selection] = await real.plugins([name], "pin");
         await expect(real.tool(name, {}, true, selection.hash)).rejects.toThrow("plugin changed");
         expect(calls).toEqual(["tools/list", "tools/list"]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+  it.each(["changed", "removed", "ambiguous", "oversized"])(
+    "retries a catalog outage but settles a queued call for a %s plugin",
+    async (reason) => {
+      const real = new EmDashApi(origin, {
+        epoch: async () => "first",
+        getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+        assertConnectionCurrent: vi.fn(),
+        setMcpSessionId: vi.fn(),
+        noteCredentialsExpired: vi.fn(),
+      });
+      const name = "example__send";
+      const tool = { name, inputSchema: { type: "object" } };
+      const methods: string[] = [];
+      vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+        const request = (await new Request(url, init).json()) as { id: number; method: string };
+        methods.push(request.method);
+        if (methods.length === 2) return new Response(null, { status: 503 });
+        const tools =
+          methods.length === 1
+            ? [tool]
+            : reason === "removed"
+              ? []
+              : reason === "ambiguous"
+                ? [tool, tool]
+                : reason === "oversized"
+                  ? [{ name, inputSchema: { type: "x".repeat(100000) } }]
+                  : [{ ...tool, description: "new" }];
+        return Response.json({ jsonrpc: "2.0", id: request.id, result: { tools } });
+      });
+      try {
+        const [selected] = await real.plugins([name], "pin");
+        const ref = { kind: "PluginTools" } as const;
+        const { session, api, actions, queue } = setup({
+          ...grant,
+          ref,
+          tools: { [name]: selected.hash },
+        });
+        api.forAction = real.forAction.bind(real);
+        const plugins = await session(ref);
+        const id = await plugins.write("call", { name, input: {} });
+        const call = plugins.child("PluginCall", id);
+        const action = queue.submitAction.mock.calls[0][0];
+        await expect(actions.apply(action)).rejects.toThrow();
+        expect(await call.read("result")).toEqual({ state: "pending" });
+        await expect(actions.apply(action)).rejects.toThrow("Reselect");
+        const reopened = (await session(ref)).child("PluginCall", id);
+        expect(await reopened.read("result")).toMatchObject({
+          state: "failed",
+          message: expect.stringContaining("Reselect"),
+        });
+        expect(methods).toEqual(["tools/list", "tools/list", "tools/list"]);
       } finally {
         vi.unstubAllGlobals();
       }

@@ -70,6 +70,9 @@ export class ProviderError extends Error {
     );
   }
 }
+/** A complete catalog check found the selected definition unusable. */
+export class PluginDefinitionError extends Error {}
+
 type PluginView = "pin" | "summary" | "schema";
 type Plugin = McpTool & { hash: string };
 type PluginSummary = McpTool & { unavailable?: string };
@@ -102,7 +105,7 @@ async function catalogTools(
       ? "Ambiguous EmDash plugin tool."
       : pluginSchemaError(tool.inputSchema);
     if (issue) {
-      if (view !== "summary") throw new Error(issue);
+      if (view !== "summary") throw new PluginDefinitionError(issue);
       unavailable.add(name);
       return false;
     }
@@ -125,7 +128,7 @@ async function catalogTools(
       [...matches].filter(([name]) => !unavailable.has(name)).map(([, summary]) => summary),
     );
   if (matches.size !== names.length)
-    throw new Error("Choose existing EmDash plugin tools by their exact names.");
+    throw new PluginDefinitionError("Choose existing EmDash plugin tools by their exact names.");
   return Promise.all(matches.values());
 }
 export async function digest(parts: unknown[]) {
@@ -392,7 +395,9 @@ export class EmDashApi implements Source {
         if (hash) {
           const [current] = await catalogTools(client, [name], "pin");
           if (current.hash !== hash)
-            throw new Error("The selected plugin changed. Reconnect the plugin tool.");
+            throw new PluginDefinitionError(
+              "The selected plugin changed. Reselect the plugin tool.",
+            );
         }
         attempted = write;
         return client.callTool(name, args);

@@ -43,6 +43,7 @@ export interface EmDashCollection {
   listEntries(options?: {
     status?: EmDashStatus;
     locale?: string;
+    /** Defaults to createdAt, including when only order is supplied. */
     orderBy?: string;
     order?: "asc" | "desc";
     query?: string;

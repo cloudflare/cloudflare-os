@@ -793,6 +793,8 @@ export async function lookup(
       const params = {
         ...query,
         ...pick(options, "locale order orderBy authorId fieldFilters includeInferredBylines"),
+        // EmDash ignores direction unless the sort field is also present.
+        ...(options.order && !options.orderBy ? { orderBy: "createdAt" } : {}),
         status: options.status,
         q: options.query,
         bylines: Array.isArray(options.bylines) ? options.bylines.join(",") : options.bylines,

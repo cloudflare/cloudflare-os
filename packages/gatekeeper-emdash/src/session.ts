@@ -45,6 +45,7 @@ import {
   digest,
   obj,
   pick,
+  PluginDefinitionError,
   ProviderError,
   rows,
   segment,
@@ -701,14 +702,28 @@ export class Actions {
         e.code === "USE_SITE_COMMENT_FORM"
       )
         throw new ActionApplyError("The site declined this visitor comment. Use its comment form.");
-      if (!dispatched && !(e instanceof ActionApplyError)) throw e;
+      // Reselection creates a new binding. This queued call cannot acquire
+      // its new fingerprint, whereas a catalog outage can still be retried.
+      const changed = x.method === "call" && !dispatched && e instanceof PluginDefinitionError;
+      const failure = changed
+        ? new ActionApplyError(
+            "The selected plugin changed or is unavailable. Reselect the tool and submit a new call.",
+          )
+        : e;
+      if (!dispatched && !(failure instanceof ActionApplyError)) throw failure;
       releaseFile = true;
       if (x.method === "call")
         this.storage.kv.put("answer:" + x.key, {
           epoch: x.epoch,
-          result: { state: "failed", message: "EmDash could not complete this plugin call." },
+          result: {
+            state: "failed",
+            message:
+              failure instanceof ActionApplyError
+                ? failure.message
+                : "EmDash could not complete this plugin call.",
+          },
         });
-      if (e instanceof ActionApplyError) throw e;
+      if (failure instanceof ActionApplyError) throw failure;
       throw new ActionOutcomeUnknownError(APPLY_OUTCOME_UNKNOWN_MESSAGE);
     } finally {
       if (releaseFile || dispatched) this.#files.delete(x.file);
