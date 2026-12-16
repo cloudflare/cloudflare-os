@@ -958,7 +958,8 @@ export interface EmDashEditableTaxonomy extends EmDashTaxonomy {
   /** Deletes this taxonomy in every locale, all its terms and their assignments. */
   delete(): Promise<void>;
 
-  /** Creates a term. Setting a parent when translating moves all variants under that parent. */
+  /** Creates a term. A supplied slug must be a single URL path component.
+   * Setting a parent when translating moves all variants under that parent. */
   createTerm(input: {
     label: string;
     slug?: string;
@@ -969,7 +970,8 @@ export interface EmDashEditableTaxonomy extends EmDashTaxonomy {
   }): Promise<string>;
 
   /** Updates a term's label, slug, parent or description. The parent must belong to this taxonomy. Pass null to detach it.
-   * Wait for creation to finish before renaming. Changing the slug requires approval because
+   * Use a single URL path component as the slug. Wait for creation to finish before renaming.
+   * Changing the slug requires approval because
    * links to the previous archive URL can break. Reopen the term if its saved URL changes. */
   updateTerm(
     id: string,

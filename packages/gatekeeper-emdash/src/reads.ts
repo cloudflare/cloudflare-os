@@ -645,7 +645,8 @@ export async function effectiveTermChanges(
     (x) =>
       x.ref.kind === "Taxonomy" &&
       x.ref.id === r.id &&
-      (x.method !== "createTerm" || !termInputIssue(obj(x.args.input))),
+      (x.method !== "createTerm" || !termInputIssue(obj(x.args.input))) &&
+      (x.method !== "updateTerm" || !termInputIssue(obj(x.args.patch))),
   );
   let hierarchical = false;
   let definitionId: string | undefined;
@@ -1531,7 +1532,6 @@ export async function lookup(
       );
       const items = [];
       for (const x of variants) {
-        if (method === "translations") add("taxonomy", x.name, x.id, x.locale);
         const value =
           method === "list"
             ? x
@@ -1548,7 +1548,7 @@ export async function lookup(
       if (r.pin && taxonomyGroup(x) !== r.pin)
         throw new Error("The taxonomy changed. Select it again.");
       checkDefinitionTarget(x);
-      add("taxonomy", r.id, x.id, x.locale);
+      add("taxonomies", x.locale);
       return result(pick(x, taxonomyKeys));
     }
     case "Taxonomy.listTerms":
@@ -1581,16 +1581,8 @@ export async function lookup(
             JSON.stringify(items.map((row) => pick(row, termKeys)));
           if (comparable(visible) !== comparable(render(other))) add("content-locales");
         }
-        return visible.map(project);
+        return visible.map((row) => pick(row, termKeys));
       }
-      const created = preview?.created ?? [];
-      const project = (x: Data) => {
-        // The entire tree is returned under taxonomies:read. Keep exact
-        // IDs for single-term and translation lookups, not list history.
-        if (method !== "listTerms" && !created.some((row) => row.id === x.id))
-          add("term", r.id, x.id);
-        return pick(x, termKeys);
-      };
       const edited = (view: TermView | undefined, items: Data[]) =>
         view
           ? items.filter((row) => !view.deleted.has(str(row.id))).map((row) => view.edit(row))
@@ -1615,7 +1607,12 @@ export async function lookup(
         const member = temporary(requested) ? preview?.anchors.get(requested) : requested;
         const translations: Data[] = [];
         if (member) {
-          project(inventory?.get(member) ?? (await memberTerm(api, str(r.id), member)));
+          // The MCP call only takes an ID. Check live membership in the bound
+          // taxonomy even though history uses the site-wide read permission.
+          if (inventory) {
+            if (!inventory.has(member))
+              throw new Error("The term is outside the selected taxonomy.");
+          } else await memberTerm(api, str(r.id), member);
           const data = await api.tool("taxonomy_term_translations", { id: member });
           translations.push(...rows(data.translations));
         }

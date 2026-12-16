@@ -55,19 +55,47 @@ export function parseJson(text: string): unknown {
     throw new Error("EmDash returned invalid JSON.");
   }
 }
+// Exception messages and enumerable properties can cross RPC into logs.
+// A provider's code field can contain arbitrary diagnostics, even in capitals.
+const diagnosticCodes = new Set([
+  "CONFLICT",
+  "LIST_CONFLICT",
+  "ENTRY_LOCKED",
+  "INVALID_CURSOR",
+  "NOT_FOUND",
+  "INSUFFICIENT_SCOPE",
+  "INSUFFICIENT_PERMISSIONS",
+  "FORBIDDEN",
+  "PERMISSION_DENIED",
+  "PAYLOAD_TOO_LARGE",
+  "RATE_LIMITED",
+  "USE_SITE_COMMENT_FORM",
+  "TRANSFER_APPROVAL_REQUIRED",
+  "TRANSFER_FILE_NOT_DECLARED",
+  "TRANSFER_FILE_SIZE_MISMATCH",
+  "TRANSFER_FILE_DIGEST_MISMATCH",
+  "TRANSFER_PATH_INVALID",
+  "TRANSFER_INVALID_STATE",
+  "INVALID_RESPONSE",
+  "UPLOAD_FAILED",
+  "DOWNLOAD_FAILED",
+]);
+
 export class ProviderError extends Error {
+  readonly code: string;
+  readonly #details?: Data;
   constructor(
     readonly status: number,
-    readonly code: string,
-    readonly details?: Data,
+    code: unknown,
+    details?: Data,
   ) {
-    super(
-      "EmDash request failed (" +
-        status +
-        ", " +
-        (/^[A-Z_]{1,60}$/.test(code) ? code : "REQUEST_FAILED") +
-        ").",
-    );
+    const known = typeof code === "string" && diagnosticCodes.has(code) ? code : "REQUEST_FAILED";
+    super("EmDash request failed (" + status + ", " + known + ").");
+    this.code = known;
+    if (known === "TRANSFER_APPROVAL_REQUIRED") this.#details = details;
+  }
+  get details() {
+    return this.#details;
   }
 }
 /** A complete catalog check found the selected definition unusable. */
@@ -296,7 +324,7 @@ export class EmDashApi implements Source {
       }
       if (visitor && method === "POST" && [400, 401, 403].includes(response.status))
         throw new ProviderError(response.status, "USE_SITE_COMMENT_FORM");
-      throw new ProviderError(response.status, String(error.code ?? "HTTP_ERROR"));
+      throw new ProviderError(response.status, error.code);
     }
     return response;
   }
@@ -429,14 +457,15 @@ export class EmDashApi implements Source {
       .flatMap((block) => (block.type === "text" ? [block.text] : []))
       .join("\n");
     if (result.isError) {
-      const code = String(result._meta?.code ?? "MCP_ERROR");
+      const code = typeof result._meta?.code === "string" ? result._meta.code : undefined;
       const details = result._meta?.details;
       throw new ProviderError(
         code === "NOT_FOUND"
           ? 404
           : code === "CONFLICT" || code === "LIST_CONFLICT"
             ? 409
-            : /^(INSUFFICIENT_SCOPE|INSUFFICIENT_PERMISSIONS|FORBIDDEN|PERMISSION_DENIED)$/.test(
+            : code &&
+                /^(INSUFFICIENT_SCOPE|INSUFFICIENT_PERMISSIONS|FORBIDDEN|PERMISSION_DENIED)$/.test(
                   code,
                 )
               ? 403

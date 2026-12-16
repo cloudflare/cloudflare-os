@@ -214,7 +214,7 @@ async function probe(
   kind: string,
   ids: string[],
   targets: Map<string, Awaited<ReturnType<typeof menuAccess>>>,
-  inventories: Map<string, ReturnType<typeof termInventory>>,
+  inventoryAccess: (path: "taxonomies" | "sections" | "widget-areas") => Promise<boolean>,
 ): Promise<boolean> {
   const [a, b, c] = ids;
   const read = async (path: string, params?: Data) => {
@@ -294,7 +294,6 @@ async function probe(
       return obj(d.item ?? d).id === a;
     }
     case "menus":
-    case "taxonomies":
       return read(kind, { locale: a });
     case "menu":
       return (await api.get("menus/" + seg(a), { locale: c })).id === b;
@@ -307,38 +306,26 @@ async function probe(
       }
       return allowed(b);
     }
+    // Inventories and details share their respective permissions, including
+    // full section content and widgets. Older observations used exact IDs.
     case "section":
-    case "sections":
+      return (ids.length === 1 || ids.length === 2) && inventoryAccess("sections");
     case "area":
-    case "widget-areas": {
-      // Both inventories include the full contents under the same permission
-      // as their detail route. Old observations used an ID or a name and ID.
-      if (kind === "section" && ids.length !== 1 && ids.length !== 2) return false;
-      if (kind === "area" && ids.length !== 2) return false;
-      if ((kind === "sections" || kind === "widget-areas") && ids.length !== 0) return false;
-      const response = await api.binary(
-        kind === "section" || kind === "sections" ? "sections" : "widget-areas",
-      );
-      await response.body?.cancel();
-      return response.ok;
-    }
-    case "taxonomy": {
-      const d = await api.get("taxonomies/" + seg(a), { locale: c });
-      return obj(d.taxonomy ?? d.item ?? d).id === b;
-    }
+      return ids.length === 2 && inventoryAccess("widget-areas");
+    case "sections":
+    case "widget-areas":
+      return !ids.length && inventoryAccess(kind);
+    // All four GET routes enforce content:read and taxonomies:read, even
+    // when the observed locale, term or entire family has since disappeared.
+    case "taxonomies":
+      return ids.length <= 1 && inventoryAccess("taxonomies");
+    case "taxonomy":
+      return (ids.length === 2 || ids.length === 3) && inventoryAccess("taxonomies");
     case "term-list":
-      return read("taxonomies/" + seg(a) + "/terms", { locale: b });
-    case "term": {
-      // Older observations also carried the mutable slug before the ID.
-      const id = c ?? b;
-      if (!id) return false;
-      let inventory = inventories.get(a);
-      if (!inventory) {
-        inventory = termInventory(api, a);
-        inventories.set(a, inventory);
-      }
-      return (await inventory).has(id);
-    }
+      return (ids.length === 1 || ids.length === 2) && inventoryAccess("taxonomies");
+    case "term":
+      // Legacy fragments included the mutable slug and optional locale.
+      return ids.length >= 2 && ids.length <= 4 && inventoryAccess("taxonomies");
     default:
       return false;
   }
@@ -381,7 +368,19 @@ export async function canRead(api: Source, ids: string[], generation?: string) {
   // Never combine the old user's permissions with the new user's.
   const epoch = generation ?? (await api.epoch());
   const results: boolean[] = [];
-  const inventories = new Map<string, ReturnType<typeof termInventory>>();
+  // Discard every result at the end of this account and generation check.
+  const inventories = new Map<string, Promise<boolean>>();
+  function inventoryAccess(path: "taxonomies" | "sections" | "widget-areas") {
+    let allowed = inventories.get(path);
+    if (!allowed) {
+      allowed = api.binary(path).then(async (response) => {
+        await response.body?.cancel();
+        return response.ok;
+      });
+      inventories.set(path, allowed);
+    }
+    return allowed;
+  }
   const targets = new Map<string, Awaited<ReturnType<typeof menuAccess>>>();
   for (const id of ids) {
     let decoded;
@@ -403,7 +402,7 @@ export async function canRead(api: Source, ids: string[], generation?: string) {
           root.name,
           args.map((a) => a.id),
           targets,
-          inventories,
+          inventoryAccess,
         ),
       );
     } catch (e) {

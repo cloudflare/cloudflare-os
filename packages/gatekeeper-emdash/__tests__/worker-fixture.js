@@ -569,7 +569,7 @@ export class Test extends DurableObject {
     const photoUrl = "https://site.example.org:8443/_emdash/admin/media/assets/one";
     const pinned = await mediaOnly.getGatekeeperClassFor(photoUrl);
     const photoBinding = this.ctx.facets.get("media-only", () => ({ class: pinned.class }));
-    for (const missing of ["users", "entry", "collection"]) {
+    for (const missing of ["users", "entry", "collection", "maintenance"]) {
       const expansion = await mediaOnly.ensureResources([missing]);
       const unsuccessful = await worker.fetch(
         new Request(expansion.url, {
@@ -621,6 +621,9 @@ export class Test extends DurableObject {
     const finalGrants = (await expanding.describe()).grantedResourceTypeIds;
     if (!finalGrants.includes("collection") || !finalGrants.includes("asset"))
       throw Error("reopened consent lost a resource");
+    await expanding.commitReconnect(await stage(await expanding.ensureResources(["maintenance"])));
+    if (!(await expanding.describe()).grantedResourceTypeIds.includes("maintenance"))
+      throw Error("adding Maintenance required full-text search");
     const oauthAccount = async (resourceTypeIds, scopes, code, reconnect) => {
       const o =
         reconnect ??

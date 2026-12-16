@@ -1,7 +1,7 @@
 import type { Ref } from "./resources";
 import { privateNeed, taxonomyGroup, type Need } from "./access";
 import type { Change } from "./writes";
-import { obj, pick, rows, str, type Data } from "./wire";
+import { obj, pick, rows, segment, str, type Data } from "./wire";
 import type { Result } from "./reads";
 
 export function temporary(value: unknown): value is string {
@@ -321,9 +321,16 @@ export function validTermLocale(value: unknown): value is string {
 }
 
 export function termInputIssue(input: Data) {
+  if (input.slug !== undefined) {
+    try {
+      segment(input.slug);
+    } catch {
+      return "Provide a nonempty term slug that fits in a single URL path component, or omit it.";
+    }
+  }
   if (input.locale !== undefined && !validTermLocale(input.locale))
     return "Choose a valid locale code such as en or fr-CA.";
-  if (input.label === "" || input.slug === "" || input.translationOf === "")
+  if (input.label === "" || input.translationOf === "")
     return "Provide a nonempty term label and omit unused slug and translation fields.";
 }
 

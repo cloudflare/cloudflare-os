@@ -151,10 +151,12 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       return Response.json({ error: { code: "FORBIDDEN" } }, { status: 403 });
     if (path === "search") return Response.json({ success: true, data: { items: [] } });
     if (
-      ["admin/users", "taxonomies"].includes(path) &&
+      ["admin/users", "taxonomies", "admin/media-usage/progress"].includes(path) &&
       req.headers.get("Authorization") === "Bearer ec_pat_viewer"
     )
       return new Response(null, { status: 403 });
+    if (path === "search/stats" && mode === "REST")
+      return Response.json({ error: { code: "SEARCH_UNAVAILABLE" } }, { status: 503 });
     if (path === "auth/me") {
       if (mode === "REST" || owner === "writer") return new Response(null, { status: 403 });
       const id = req.headers.get("Authorization") === "Bearer ec_pat_another" ? "other" : "editor";
@@ -448,6 +450,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       redirects: empty,
       "admin/users": empty,
       "search/stats": { collections: {} },
+      "admin/media-usage/progress": { complete: true },
       "admin/transfer/exports": empty,
       "admin/transfer/exports/one": operation,
       "admin/transfer/imports/one": operation,

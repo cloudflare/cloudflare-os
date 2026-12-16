@@ -2996,9 +2996,12 @@ describe("domain behavior and observer coverage", () => {
     child.slug = "after";
     get.mockClear();
     const old = requirements(origin, [["term", "topics", "before", "two", "fr"]]);
+    vi.mocked(api.binary).mockImplementation(async () => Response.json({ taxonomies: [] }));
     expect(await canRead(api, [...ids, ...old])).toEqual([true, true, true]);
-    expect(get).toHaveBeenCalledTimes(1);
-    expect(get).toHaveBeenCalledWith("taxonomies/topics/terms");
+    expect(api.binary).toHaveBeenCalledTimes(1);
+    expect(api.binary).toHaveBeenCalledWith("taxonomies");
+    expect(await taxonomy.read("getTerm", { slug: "after" })).toEqual(child);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(inventory);
     tool.mockResolvedValueOnce({ translations: [child] });
     expect(await taxonomy.read("termTranslations", { id: child.id })).toMatchObject([
       { id: child.id },
@@ -3012,10 +3015,12 @@ describe("domain behavior and observer coverage", () => {
       { locale: "fr" },
     );
     terms[0].children = [];
-    expect(await canRead(api, inventory)).toEqual([true]);
-    get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
-    expect(await canRead(api, inventory)).toEqual([false]);
-    expect(await canRead(api, ids)).toEqual([true, false]);
+    await expect(taxonomy.read("termTranslations", { id: child.id })).rejects.toThrow("outside");
+    expect(tool).toHaveBeenCalledTimes(1);
+    const history = [...inventory, ...old, ...ids];
+    expect(await canRead(api, history)).toEqual(history.map(() => true));
+    vi.mocked(api.binary).mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, history)).toEqual(history.map(() => false));
   });
   it("requires review for removed repeater rows and rechecks the list on apply", async () => {
     const { alternativeEdit, get, queue, actions, send } = setup();
@@ -3167,7 +3172,7 @@ describe("domain behavior and observer coverage", () => {
       slug: "new",
     });
     expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toContain(
-      requirements(origin, [["term", "topics", "row-fr"]])[0],
+      requirements(origin, [["term-list", "topics", locale]])[0],
     );
     await expect(editing.read("getTerm", { slug: "old", locale })).rejects.toThrow("No term");
     expect(await editing.read("getTerm", { slug: "old", locale: "en" })).toEqual(terms[0]);
@@ -3419,6 +3424,30 @@ describe("domain behavior and observer coverage", () => {
       expect(list.find((row) => row.id === id)).toMatchObject({ slug: "nom", locale: "fr" });
       expect(list.find((row) => row.id === "legacy")).toMatchObject({ locale: "fr-FR" });
     }
+  });
+  it("rejects unaddressable slugs before staging term creation or rename", async () => {
+    const { session, queue, get } = setup();
+    const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
+    for (const slug of [
+      "spring/summer",
+      ".",
+      "..",
+      "a?b",
+      "a#b",
+      "a%2Fb",
+      "a\\b",
+      "a\nb",
+      "x".repeat(513),
+    ]) {
+      await expect(
+        taxonomy.write("createTerm", { input: { label: "Spring", slug } }),
+      ).rejects.toThrow("path component");
+      await expect(
+        taxonomy.write("updateTerm", { id: "current", patch: { slug } }),
+      ).rejects.toThrow("path component");
+    }
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
   });
   it("refuses invalid term locales and ignores old invalid actions without probing them", async () => {
     const { session, get, api, queue } = setup();
@@ -3738,7 +3767,7 @@ describe("domain behavior and observer coverage", () => {
     expect(await editing.read("termTranslations", { id })).toEqual(saved);
     expect(tool).toHaveBeenLastCalledWith("taxonomy_term_translations", { id: en.id });
     expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toContain(
-      requirements(origin, [["term", "topics", en.id]])[0],
+      requirements(origin, [["term-list", "topics"]])[0],
     );
     expect(JSON.stringify(queue.authorizeObservation.mock.calls)).not.toContain(id);
     await actions.reject(queue.submitAction.mock.calls[0][0]);
@@ -5243,7 +5272,7 @@ describe("domain behavior and observer coverage", () => {
       );
     });
     expect(await canRead(api, [inventory, legacy])).toEqual([true, true]);
-    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(cancel).toHaveBeenCalledTimes(1);
     vi.mocked(api.binary).mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
     expect(await canRead(api, [inventory, legacy])).toEqual([false, false]);
   });
@@ -6610,11 +6639,12 @@ describe("domain behavior and observer coverage", () => {
     expect(await directory.read("list", { locale: "fr" })).toEqual([row]);
     const observed = queue.authorizeObservation.mock.calls[0][0].subresources!;
     expect(observed).toEqual(requirements(origin, [["taxonomies", "fr"]]));
-    get.mockResolvedValueOnce({ taxonomies: [] });
-    expect(await canRead(api, observed)).toEqual([true]);
-    expect(get).toHaveBeenLastCalledWith("taxonomies", { locale: "fr" });
-    get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
-    expect(await canRead(api, observed)).toEqual([false]);
+    const prior = requirements(origin, [["taxonomy", "topics", "old", "fr"]]);
+    vi.mocked(api.binary).mockResolvedValueOnce(Response.json({ taxonomies: [] }));
+    expect(await canRead(api, [...observed, ...prior])).toEqual([true, true]);
+    expect(api.binary).toHaveBeenCalledWith("taxonomies");
+    vi.mocked(api.binary).mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, [...observed, ...prior])).toEqual([false, false]);
   });
   it("explains family deletion and blocks only matching term reads in the editing chat", async () => {
     const { session, get, queue, actions, tool } = setup();
@@ -7225,6 +7255,46 @@ describe("domain behavior and observer coverage", () => {
     expect(queue.authorizeObservation.mock.calls.every(([d]) => d.containsRestrictedData)).toBe(
       true,
     );
+  });
+  it("keeps provider diagnostics out of REST and MCP observer errors", async () => {
+    const api = new EmDashApi(origin, {
+      epoch: async () => "first",
+      getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+      hasPluginScope: async () => true,
+      assertConnectionCurrent: vi.fn(),
+      setMcpSessionId: vi.fn(),
+      noteCredentialsExpired: vi.fn(),
+    });
+    const code = "PRIVATE_DIAGNOSTIC";
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const req = new Request(url, init);
+      if (req.method === "GET") return Response.json({ error: { code } }, { status: 503 });
+      const { id } = (await req.json()) as Data;
+      return Response.json({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          isError: true,
+          content: [],
+          _meta: { code, details: { message: code } },
+        },
+      });
+    });
+    try {
+      for (const [kind, status] of [
+        ["catalog", 503],
+        ["bylines", 400],
+      ] as const) {
+        await expect(canRead(api, requirements(origin, [[kind]]))).rejects.toMatchObject({
+          status,
+          code: "REQUEST_FAILED",
+          message: "EmDash request failed (" + status + ", REQUEST_FAILED).",
+          details: undefined,
+        });
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
   it("keeps MCP error text out of observer failures and preserves dispatch state", async () => {
     let sessionId: string | null = "current";

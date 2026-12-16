@@ -242,12 +242,10 @@ export function projectChange(ref: Ref, method: string, args: Data) {
     }
     return { ...args, body };
   }
-  if (op === "Taxonomy.createTerm") {
-    const issue = termInputIssue(obj(args.input));
+  if (op === "Taxonomy.createTerm" || op === "Taxonomy.updateTerm") {
+    const issue = termInputIssue(obj(op === "Taxonomy.createTerm" ? args.input : args.patch));
     if (issue) throw new ActionApplyError(issue);
   }
-  if (op === "Taxonomy.updateTerm" && obj(args.patch).slug === "")
-    throw new ActionApplyError("Provide a nonempty term slug or omit it to keep the current URL.");
   const shape = actionObjects[op];
   if (!shape || args[shape[0]] === undefined) return args;
   const [param, keys] = shape;
@@ -894,6 +892,8 @@ export async function sendChange(
       return del(target.resource, target.query);
     }
     case "Taxonomy.updateTerm": {
+      const issue = termInputIssue(patch);
+      if (issue) throw new ActionApplyError(issue);
       if (patch.parentId) await memberTerm(api, str(r.id), patch.parentId);
       const term = await memberTerm(api, str(r.id), a.id);
       if (patch.slug !== undefined && !termUrlMatches(change, term))
