@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import { RpcTarget, type RpcStub } from 'capnweb'
-import type { GatekeeperVendorInfo, ObserverAccountChoice, ObserverConfigCallback, Overseer } from '@gadgets/workshop-shared/api'
+import {
+  ACCESS_CONFIRMATION_ERROR_CODES,
+  createAccessConfirmationError,
+  type GatekeeperVendorInfo,
+  type ObserverAccountChoice,
+  type ObserverConfigCallback,
+  type Overseer,
+} from '@gadgets/workshop-shared/api'
 import {
   connectNotice,
   preflightConnect,
@@ -15,7 +22,7 @@ export type { ConnectNotice }
 // (`withObserverAccess` injects the interactive prompt whenever the 3rd arg is omitted).
 class NonInteractiveObserverConfig extends RpcTarget implements ObserverConfigCallback {
   configure(): Promise<ObserverAccountChoice[]> {
-    return Promise.reject(new Error('Advisory connect check is non-interactive.'))
+    return Promise.reject(createAccessConfirmationError(ACCESS_CONFIRMATION_ERROR_CODES.notAsked))
   }
 }
 
@@ -59,7 +66,7 @@ export const useWorkspaceConnectWarning = ({ workspaceId, candidate, ownerOnly, 
       openOverseer,
       resolved,
       gadgetId !== undefined ? { gadgetId } : undefined,
-      { viewerId, ownerOnly, listVendors: () => api.listGatekeeperVendors() },
+      { ownerOnly, listVendors: () => api.listGatekeeperVendors() },
     ).then(
       (result) => {
         if (!current) return
@@ -113,7 +120,7 @@ export const usePendingConnectWarnings = (
 
     Promise.all(
       requests.map(async ({ id, candidate }) => {
-        const result = await preflightConnect(openOverseer, candidate, undefined, { viewerId, listVendors })
+        const result = await preflightConnect(openOverseer, candidate, undefined, { listVendors })
         return [id, connectNotice(result, viewerId)] as const
       }),
     ).then(

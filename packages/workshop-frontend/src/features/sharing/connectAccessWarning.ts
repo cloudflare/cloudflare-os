@@ -44,7 +44,7 @@ export const useOverseerConnectWarning = ({ overseer, viewerId, candidate, owner
       () => overseer,
       resolved,
       gadgetId !== undefined ? { gadgetId } : undefined,
-      { viewerId, ownerOnly },
+      { ownerOnly },
     ).then(
       (result) => {
         if (!current) return

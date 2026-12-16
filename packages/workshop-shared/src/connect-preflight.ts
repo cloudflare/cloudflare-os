@@ -2,6 +2,7 @@ import type { RpcStub } from 'capnweb'
 import type { AiChatAuthorInfo, CollaboratorInfo, GatekeeperVendorInfo, Overseer } from './api.js'
 import { findResourceType } from './gatekeeper.js'
 
+/** Warning shown before connecting a resource that would block existing collaborators. */
 export type ConnectNotice = {
   title: string
   description?: string
@@ -25,8 +26,8 @@ export type PreflightConnectResult = {
   shareUrl?: string
 }
 
+/** Local-only context used by `preflightConnect()` until #1475 moves the check to the backend. */
 export type LocalPreflightContext = {
-  viewerId: string
   /** Known static `ownerOnly` flag from caller's already-loaded vendor metadata, if available. */
   ownerOnly?: boolean
   /** Lazy vendor lookup used only when `ownerOnly` is not already known by the caller. */
@@ -45,7 +46,7 @@ const EMPTY_RESULT: PreflightConnectResult = { ownerOnly: false, blocked: [], un
  * (and add the `!ownerOnly && shareUrl` branch to `connectNotice` below). No UI callers need to change.
  */
 export async function preflightConnect(
-  openOverseer: () => Pick<RpcStub<Overseer>, 'getMetadata' | 'listCollaborators'>,
+  openOverseer: () => Pick<RpcStub<Overseer>, 'listCollaborators'>,
   candidate: PreflightConnectCandidate,
   target: PreflightConnectTarget | undefined,
   local: LocalPreflightContext,
@@ -60,20 +61,17 @@ export async function preflightConnect(
   }
   if (!ownerOnly) return EMPTY_RESULT
 
-  const overseer = openOverseer()
-  const [metadata, collaborators]: [{ owner?: AiChatAuthorInfo }, readonly CollaboratorInfo[]] =
-    await Promise.all([overseer.getMetadata(), overseer.listCollaborators()])
-  const ownerId = metadata.owner?.id ?? local.viewerId
+  // `SharingManager.listCollaborators()` excludes the workspace owner (who is never gated by
+  // observer admission), so no separate `getMetadata()` lookup is needed.
+  const collaborators: readonly CollaboratorInfo[] = await openOverseer().listCollaborators()
   const gadgetId = target?.gadgetId
   const blocked = collaborators
-    .filter(({ profile, access }) => {
-      if (sameId(profile.id, ownerId)) return false
-      return access.role === 'build'
-        || (gadgetId !== undefined
-          && access.role === 'use'
-          && access.gadgetIds.includes(gadgetId)
-          && access.viewOnly?.includes(gadgetId) !== true)
-    })
+    .filter(({ access }) =>
+      access.role === 'build'
+      || (gadgetId !== undefined
+        && access.role === 'use'
+        && access.gadgetIds.includes(gadgetId)
+        && access.viewOnly?.includes(gadgetId) !== true))
     .map(({ profile }) => profile)
   return { ownerOnly: true, blocked, unknown: [] }
 }

@@ -9,8 +9,7 @@ const person = (id: string, name: string, access: CollaboratorInfo['access']): C
 
 const profile = (id: string, name: string): AiChatAuthorInfo => ({ id, name })
 
-const fakeOverseer = (collaborators: CollaboratorInfo[], owner?: AiChatAuthorInfo) => () => ({
-  getMetadata: async () => ({ owner }),
+const fakeOverseer = (collaborators: CollaboratorInfo[]) => () => ({
   listCollaborators: async () => collaborators,
 }) as unknown as ReturnType<Parameters<typeof preflightConnect>[0]>
 
@@ -44,25 +43,19 @@ describe('connectAccessWarning', () => {
     })
   })
 
-  it('picks non-owner build collaborators for workspaces and live use collaborators for gadgets', async () => {
+  it('picks build collaborators for workspaces and live use collaborators for gadgets', async () => {
     const collaborators: CollaboratorInfo[] = [
-      person('ada', 'Ada', { role: 'build' }),
       person('bob', 'Bob', { role: 'build' }),
       person('ryan', 'Ryan', { role: 'use', gadgetIds: [7] }),
       person('carol', 'Carol', { role: 'use', gadgetIds: [7], viewOnly: [7] }),
       person('dana', 'Dana', { role: 'use', gadgetIds: [9] }),
     ]
 
-    // Owner viewing: metadata.owner is undefined, so viewer ('ada') is the owner.
-    const ws = await preflightConnect(fakeOverseer(collaborators), mailCandidate, undefined, { viewerId: 'ada', ownerOnly: true })
+    const ws = await preflightConnect(fakeOverseer(collaborators), mailCandidate, undefined, { ownerOnly: true })
     expect(ws.blocked.map((p) => p.name)).toEqual(['Bob'])
 
-    // Non-owner builder viewing: metadata.owner is Ada, so Bob is warned about self-lockout.
-    const self = await preflightConnect(fakeOverseer(collaborators, profile('ada', 'Ada')), mailCandidate, undefined, { viewerId: 'bob', ownerOnly: true })
-    expect(self.blocked.map((p) => p.name)).toEqual(['Bob'])
-
-    // Gadget 7: non-owner build collaborators + live gadget 7 users (not view-only, not gadget 9).
-    const gadget = await preflightConnect(fakeOverseer(collaborators), mailCandidate, { gadgetId: 7 }, { viewerId: 'ada', ownerOnly: true })
+    // Gadget 7: build collaborators + live gadget 7 users (not view-only, not gadget 9).
+    const gadget = await preflightConnect(fakeOverseer(collaborators), mailCandidate, { gadgetId: 7 }, { ownerOnly: true })
     expect(gadget.blocked.map((p) => p.name)).toEqual(['Bob', 'Ryan'])
   })
 
@@ -72,8 +65,8 @@ describe('connectAccessWarning', () => {
       person('carol', 'Carol', { role: 'use', gadgetIds: [7], viewOnly: [7] }),
     ]
     const open = fakeOverseer(gadgetOnly)
-    expect((await preflightConnect(open, mailCandidate, undefined, { viewerId: 'ada', ownerOnly: true })).blocked).toEqual([])
-    expect((await preflightConnect(open, mailCandidate, { gadgetId: 7 }, { viewerId: 'ada', ownerOnly: true })).blocked.map((p) => p.name)).toEqual(['Ryan'])
-    expect((await preflightConnect(open, mailCandidate, { gadgetId: 9 }, { viewerId: 'ada', ownerOnly: true })).blocked).toEqual([])
+    expect((await preflightConnect(open, mailCandidate, undefined, { ownerOnly: true })).blocked).toEqual([])
+    expect((await preflightConnect(open, mailCandidate, { gadgetId: 7 }, { ownerOnly: true })).blocked.map((p) => p.name)).toEqual(['Ryan'])
+    expect((await preflightConnect(open, mailCandidate, { gadgetId: 9 }, { ownerOnly: true })).blocked).toEqual([])
   })
 })
