@@ -588,7 +588,16 @@ overseer does. `./testing` holds what is the same in each (alongside `branchHarn
   nor a session's can be handed to a test: `run()` for calls on a session (optionally on a
   `BranchView`), `queueLog()` for what the session's `RecordingQueue` was asked,
   `refuseObservations()` to have it refuse a read, as a user may, and `applyActions()`,
-  `stageActions()`, and `rejectAction()` to decide what it staged.
+  `stageActions()`, and `rejectAction()` to decide what it staged. Its facet stubs are minted
+  through the host's `ctx.restore()`, as the overseer's are, so the gatekeeper's own `ctx.restore()`
+  works under test, e.g. for a hook's delivery stub, and what it mints restores the facet after an
+  abort. The test worker needs the `allow_irrevocable_stub_storage` compatibility flag, without
+  which `ctx.restore` is undefined (see the kit's [`vitest.worker.config.ts`](vitest.worker.config.ts)).
+  A stored stub cannot be the first call into a new test Worker isolate: the host installs what
+  lets the pool reach `[restore]` when it is constructed, so make an ordinary host call first.
+  The host keeps each facet's first `props` in its storage, so they must be storable. A binding
+  such as a fake vendor's `Fetcher` fails there with `DataCloneError`; resolve it from `this.env`
+  in `gatekeeperClass()` instead.
 - `run()`, `applyActions()`, `stageActions()`, and `rejectAction()` return an `Outcome`, read with
   `unwrap()` or `failure()`: a rejection that crosses RPC is reported as unhandled even where the
   test expects it. `queueLog()` returns the log itself, and `refuseObservations()` nothing.

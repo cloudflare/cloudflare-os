@@ -1,6 +1,6 @@
 // Fixture for the suites that need real Durable Object storage rather than the cloning Node fake.
 
-import { DurableObject, RpcTarget, WorkerEntrypoint, type RpcStub } from "cloudflare:workers";
+import { DurableObject, RpcTarget, WorkerEntrypoint, restore, type RpcStub } from "cloudflare:workers";
 import type {
   ApplyActionsResult, ApprovalQueue, BranchView, Gatekeeper, GitCache,
 } from "@gadgets/workshop-shared/gatekeeper";
@@ -209,8 +209,19 @@ class ScriptedSession extends RpcTarget {
   }
 }
 
+/** What a stub the facet mints with `ctx.restore()` reaches. */
+class Echo extends RpcTarget {
+  constructor(private readonly tag: string) {
+    super();
+  }
+
+  echo(): string {
+    return `echo:${this.tag}`;
+  }
+}
+
 /** Minimal gatekeeper facet for exercising GatekeeperTestHost and RecordingQueue transitions. */
-export class ScriptedGatekeeperFacet extends DurableObject {
+export class ScriptedGatekeeperFacet extends DurableObject<unknown, FixtureProps> {
   nextApply: ScriptedApply = { kind: "result", result: { applied: [] } };
   nextReject: ScriptedReject = { kind: "result", result: undefined };
   openCursors = 0;
@@ -236,12 +247,49 @@ export class ScriptedGatekeeperFacet extends DurableObject {
     if (this.nextReject.kind === "throw") throw new Error(this.nextReject.message);
     return this.nextReject.result;
   }
+
+  #minted = false;
+
+  /** Mints a stub to this facet through its own `ctx.restore()`, as a hook's delivery stub is. */
+  async mintEcho(tag: string): Promise<RpcStub<Echo>> {
+    this.#minted = true;
+    return await this.ctx.restore({ tag });
+  }
+
+  [restore]({ tag }: { tag: string }): Echo {
+    // An instance that did not mint the stub is a fresh one: the facet was restored cold.
+    return new Echo(`${tag}:${this.#minted ? "warm" : "cold"}:${this.ctx.props.label ?? ""}`);
+  }
 }
 
+/** The props a test names a scripted facet's binding with. */
+type FixtureProps = { label?: string };
+
 /** GatekeeperTestHost subclass backed by ScriptedGatekeeperFacet. */
-export class TestHostFixture extends GatekeeperTestHost<Record<string, never>> {
-  protected gatekeeperClass(props: Record<string, never>): DurableObjectClass<Gatekeeper<any>> {
+export class TestHostFixture extends GatekeeperTestHost<FixtureProps> {
+  protected gatekeeperClass(props: FixtureProps): DurableObjectClass<Gatekeeper<any>> {
     return this.ctx.exports.ScriptedGatekeeperFacet({ props }) as unknown as DurableObjectClass<Gatekeeper<any>>;
+  }
+
+  /**
+   * Has the facet named `facetName` mint a stub to itself, keeps it in storage, aborts the facet,
+   * and calls the stub read back, which restores the facet cold.
+   */
+  async echoAfterAbort(facetName: string, tag: string, props: FixtureProps): Promise<string> {
+    const facet = await this.gatekeeper(facetName, props) as unknown as Fetcher<ScriptedGatekeeperFacet>;
+    using minted = await facet.mintEcho(tag);
+    this.ctx.storage.kv.put("echo", minted);
+    // Read back the committed token, not the pending write's live stub.
+    await this.ctx.storage.sync();
+    this.ctx.facets.abort(facetName, new Error("aborted by the test"));
+    using restored = this.ctx.storage.kv.get<RpcStub<Echo>>("echo")!;
+    return await restored.echo();
+  }
+
+  /** Looks up a fresh facet twice at once with different props, then replays it as above. */
+  async echoAfterRacingFirstUse(facetName: string): Promise<string> {
+    await Promise.all([this.gatekeeper(facetName, { label: "a" }), this.gatekeeper(facetName, { label: "b" })]);
+    return await this.echoAfterAbort(facetName, "r", {});
   }
 }
 
