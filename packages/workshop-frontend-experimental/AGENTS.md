@@ -2177,9 +2177,9 @@ any other's the deletion: its Settings tab opens it there.
 A workspace's icon is a folder with its initials until it has a look: one of the shapes
 and colours of the shared API (`WorkspaceLook`), named and filled by
 `components/workspaceLook.ts`. The look is the workspace's (`WorkspaceMetadata.look`), the same
-for everyone who sees it, as its title is. The server guesses the shape when the workspace is
-named, never the colour, which starts as the page's opposite so that a list of them is not a mix
-of colours nobody chose. On its page the icon is a button, as its title is a field
+for everyone who sees it, as its title is. Nothing guesses one: every workspace starts as the
+folder in the page's opposite, so that a list of them is not a mix of shapes and colours nobody
+chose. On its page the icon is a button, as its title is a field
 (`WorkspaceIconPicker`): it opens a menu of the shapes and, under them, the colours
 (`DropdownMenu.SwatchGroup`), which stays open beside the icon so that each choice is seen on it.
 A choice is sent to the workspace (`useSetWorkspaceLook`, `Overseer.setLook()`), shown at once and

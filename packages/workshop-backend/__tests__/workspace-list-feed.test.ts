@@ -100,17 +100,9 @@ it("mirrors the workspace's rename and activity to its owner", async () => {
     .toMatchObject({title: "Roadmap", lastActive, totalCost: 2.5}));
 });
 
-it("mirrors a workspace's look, guessed or set by a client, to its owner and to a collaborator", async () => {
+it("mirrors a workspace's look, set by a client, to its owner and to a collaborator", async () => {
   const {owner, reader, workspace, workspaceId} = await setup();
-  using ownerFeed = await subscribed(owner);
   using readerFeed = await subscribed(reader);
-  const guessed = {shape: "rocket"} as const;
-  await withImpl(workspace, impl => impl.guessLook(guessed));
-  await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1))
-    .toMatchObject([workspaceId, {id: workspaceId, look: guessed}]));
-  await vi.waitFor(() => expect(readerFeed.updates.updates.at(-1))
-    .toMatchObject([workspaceId, {id: workspaceId, look: guessed}]));
-
   const look = {shape: "house", color: "teal"} as const;
   const ownerId = owner.id.toString(), ownerProfileId = (await owner.whoami()).id;
   await runInDurableObject(env.TEST_OVERSEER.get(workspace.id), async (instance: OverseerDurableObject) => {
@@ -124,10 +116,6 @@ it("mirrors a workspace's look, guessed or set by a client, to its owner and to 
   expect((await owner.getWorkspace(workspaceId))?.look).toEqual(look);
   await vi.waitFor(() => expect(readerFeed.updates.updates.at(-1))
     .toMatchObject([workspaceId, {id: workspaceId, look}]));
-
-  // A later guess, as from naming the workspace again, leaves the look someone set.
-  await withImpl(workspace, impl => impl.guessLook({shape: "cloud"}));
-  await withImpl(workspace, impl => expect(impl.storage.look.get()).toEqual(look));
 });
 
 it("ignores activity from a listing older than one already taken", async () => {
