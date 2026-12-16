@@ -283,6 +283,13 @@ export function termUrlMatches(change: Change, saved?: Data) {
   return !!previous && saved?.slug === previous.slug && saved.locale === previous.locale;
 }
 
+function editSection(section: Data, patch: Data) {
+  // Only the server can turn a media ID into a storage URL. Do not show
+  // the previous image after a replacement or removal.
+  if (patch.previewMediaId !== undefined) delete section.previewUrl;
+  Object.assign(section, patch);
+}
+
 export function canDeleteSection(section: Data) {
   return section.source === "user" || section.source === "import";
 }
@@ -670,8 +677,10 @@ function simulateList(
   if (r.kind === "Discussion" && method === "list")
     return simulateDiscussion(items, r, args, changes, first);
   if (r.kind === "Layout" && method === "listSections") {
-    // Keep the original page and cursor. Match the saved slug and row ID
-    // before any patch can change the slug shown in the preview.
+    // EmDash searches saved titles, descriptions and keywords before
+    // pagination. Preserve those matches and their cursor as a unit.
+    if (obj(args.options ?? {}).search) return;
+    // Keep the address that getSection can still open until a rename saves.
     for (const section of items) {
       const slug = section.slug;
       for (const change of changes)
@@ -682,7 +691,8 @@ function simulateList(
           change.targetId &&
           change.targetId === section.id
         )
-          Object.assign(section, obj(change.args.patch));
+          editSection(section, obj(change.args.patch));
+      section.slug = slug;
     }
     return;
   }
@@ -1055,7 +1065,9 @@ export function overlay(
       const value = obj(result.value);
       if (x.method === "delete") throw new Error("This resource was deleted.");
       if (r.kind === "Byline" && x.method === "update" && !bylineUrlMatches(x, value)) continue;
-      if (r.kind === "Taxonomy" && x.method === "update") editTaxonomy(value, obj(x.args.patch));
+      if (r.kind === "Section" && x.method === "update") editSection(value, obj(x.args.patch));
+      else if (r.kind === "Taxonomy" && x.method === "update")
+        editTaxonomy(value, obj(x.args.patch));
       else if (x.method === "update" || x.method === "updateSettings")
         Object.assign(value, obj(x.args.patch ?? x.args.changes ?? x.args.settings ?? {}));
       if (x.method === "rename") Object.assign(value, x.args);

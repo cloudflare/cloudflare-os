@@ -6189,7 +6189,11 @@ describe("domain behavior and observer coverage", () => {
     await independent.write("update", { patch: clear });
     expect(queue.submitAction.mock.calls[2][1].autoApprovable).toBe(true);
     await actions.apply(queue.submitAction.mock.calls[0][0], "edit");
-    Object.assign(hero, patch);
+    Object.assign(hero, {
+      content: [],
+      description: patch.description,
+      previewUrl: "/_emdash/media/saved.png",
+    });
     await actions.apply(queue.submitAction.mock.calls[1][0], "edit");
     expect(send).toHaveBeenLastCalledWith("PUT", "sections/hero", clear, undefined);
     await expect(actions.apply(queue.submitAction.mock.calls[2][0], "other")).rejects.toThrow(
@@ -6306,7 +6310,7 @@ describe("domain behavior and observer coverage", () => {
     expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(true);
     Object.assign(row, {
       description: "Saved copy",
-      previewMediaId: "original",
+      previewUrl: "/_emdash/media/original.png",
       keywords: ["kept", "extra"],
     });
     await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
@@ -6319,6 +6323,66 @@ describe("domain behavior and observer coverage", () => {
     expect(JSON.stringify(review)).toContain("Remove saved section content");
     await actions.apply(id);
     expect(send).toHaveBeenCalledWith("PUT", "sections/hero", patch, undefined);
+  });
+  it.each([null, "new-media"])(
+    "hides the saved preview URL when the pending image is %j",
+    async (previewMediaId) => {
+      const { session, get, queue } = setup();
+      const layout = await session({ kind: "Layout" });
+      const saved = {
+        id: "one",
+        slug: "hero",
+        source: "user",
+        title: "Hero",
+        content: [],
+        previewUrl: "/_emdash/media/image.png",
+      };
+      get.mockImplementation(async (path) =>
+        path === "sections" ? { items: [saved] } : { item: saved },
+      );
+      const hero = layout.child("Section", saved.slug);
+      expect(await hero.read("read")).toEqual(saved);
+      expect(await layout.read("listSections")).toEqual([saved]);
+      await hero.write("update", { patch: { previewMediaId } });
+      const { previewUrl: _old, ...rest } = saved;
+      expect(await hero.read("read")).toEqual({ ...rest, previewMediaId });
+      expect(await layout.read("listSections")).toEqual([{ ...rest, previewMediaId }]);
+      if (previewMediaId === null)
+        expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(false);
+    },
+  );
+  it("keeps section search on saved matches and the listed slug usable before a rename", async () => {
+    const { session, get } = setup();
+    const layout = await session({ kind: "Layout" });
+    const row = {
+      id: "one",
+      slug: "hero",
+      title: "Hero",
+      source: "user",
+      keywords: ["banner"],
+      description: "Front",
+      content: [],
+    };
+    get.mockImplementation(async (path, query) => {
+      if (path === "sections/hero") return { item: row };
+      if (path !== "sections") throw new ProviderError(404, "NOT_FOUND");
+      if (query?.cursor) return { items: [] };
+      return { items: query?.search === "Welcome" ? [] : [row], nextCursor: "end" };
+    });
+    const patch = { title: "Welcome", description: "New", keywords: ["hello"], slug: "welcome" };
+    await layout.child("Section", "hero").write("update", { patch });
+    const [listed] = await layout.read<{ slug: string }[]>("listSections", {
+      options: { source: "user" },
+    });
+    expect(listed).toEqual({ ...row, ...patch, slug: row.slug });
+    expect(await layout.child("Section", listed.slug).read("read")).toMatchObject(patch);
+    for (const search of ["Hero", "banner", "Front", "Welcome"]) {
+      const pages = layout.pages("listSections", { options: { search } });
+      expect(await pages.next()).toEqual(search === "Welcome" ? [] : [row]);
+      expect(await pages.next()).toEqual([]);
+      expect(await pages.next()).toBeNull();
+      pages.close();
+    }
   });
   it("reviews removal of a pending section's description and image", async () => {
     const { session, queue } = setup();

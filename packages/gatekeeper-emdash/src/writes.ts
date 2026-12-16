@@ -523,7 +523,9 @@ export function sectionRemovals(saved: Data, patch: Data) {
   const removed: string[] = [];
   for (const key of ["title", "description", "previewMediaId"]) {
     const next = patch[key];
-    if (saved[key] && (next === null || (typeof next === "string" && !next.trim())))
+    const present =
+      key === "previewMediaId" ? saved.previewUrl || saved.previewMediaId : saved[key];
+    if (present && (next === null || (typeof next === "string" && !next.trim())))
       removed.push(key === "previewMediaId" ? "preview image" : key);
   }
   const keywords = patch.keywords;

@@ -1940,7 +1940,7 @@ export async function lookup(
           pick(
             x,
             sections
-              ? "id slug title content keywords description previewMediaId source themeId"
+              ? "id slug title content keywords description previewUrl source themeId"
               : "name label",
           ),
       );
@@ -1956,7 +1956,7 @@ export async function lookup(
         pick(
           x,
           section
-            ? "id slug title content keywords description previewMediaId source themeId"
+            ? "id slug title content keywords description previewUrl source themeId"
             : "name label widgets",
         ),
       );

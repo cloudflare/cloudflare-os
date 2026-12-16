@@ -1009,7 +1009,9 @@ export interface EmDashLayout {
     translationOf?: string;
   }): Promise<EmDashLayoutMenu>;
 
-  /** Finds reusable sections by title, slug or source. */
+  /** Lists sections by their saved slug, optionally filtered by source. Text search uses saved
+   * titles, descriptions and keywords. Without a search, edits appear in the saved page order.
+   * Open the section for a preview of its pending slug and other edits. */
   listSections(options?: {
     search?: string;
     source?: "theme" | "user" | "import";
@@ -1109,6 +1111,7 @@ export interface EmDashSectionInput {
   content: EmDashObject[];
   keywords?: string[];
   description?: string;
+  /** Set the preview image by media ID. Pending edits show the ID until EmDash returns its URL. */
   previewMediaId?: string | null;
   source?: "user" | "import";
   themeId?: string;
@@ -1117,6 +1120,8 @@ export interface EmDashSectionInput {
 /** A stored section including theme-defined sections. */
 export interface EmDashSectionInfo extends Omit<EmDashSectionInput, "source"> {
   id: string;
+  /** Site-relative URL of the saved preview image. */
+  previewUrl?: string;
   source: "theme" | "user" | "import";
 }
 
