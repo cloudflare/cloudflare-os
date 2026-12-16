@@ -99,6 +99,7 @@ it("describeParsedResourceAccess skips Drive root and describes concrete Drive t
   vi.stubGlobal("fetch", fetch);
 
   expect(await describeParsedResourceAccess(token, { kind: "driveFolder", folderId: "root" })).toBeUndefined();
+  expect(await describeParsedResourceAccess(token, { kind: "driveFile", fileId: "root" })).toBeUndefined();
   expect(await describeParsedResourceAccess(token, { kind: "gmail" })).toBeUndefined();
   expect(fetch).not.toHaveBeenCalled();
 
