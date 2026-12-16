@@ -1136,6 +1136,26 @@ export class Actions {
         throw new ActionApplyError(
           "The translation source no longer exists. Choose another byline.",
         );
+      if (
+        dispatched &&
+        x.ref.kind === "Maintenance" &&
+        x.method === "retryCollectionDeletion" &&
+        e instanceof ProviderError
+      ) {
+        // Only the deletion retry is a single conditional change. Retrying
+        // media work can invalidate coverage before reporting a conflict.
+        if (e.status === 409 && e.code === "WORK_LEASE_ACTIVE")
+          throw new ActionApplyError(
+            "The collection deletion is still leased. Read the job state again after the lease expires before retrying.",
+          );
+        if (
+          (e.status === 409 && e.code === "WORK_CHANGED") ||
+          (e.status === 404 && e.code === "NOT_FOUND")
+        )
+          throw new ActionApplyError(
+            "The collection deletion changed or is no longer available. Read the job state again before retrying.",
+          );
+      }
       // EmDash checks for content both before and after removing relations.
       // Even COLLECTION_HAS_CONTENT can mean a partial deletion.
       if (dispatched && x.method === "deleteCollection")

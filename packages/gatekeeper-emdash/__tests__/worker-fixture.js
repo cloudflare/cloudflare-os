@@ -207,6 +207,9 @@ export class Test extends DurableObject {
           if (
             first.state !== (state ?? "failed") ||
             late.state !== first.state ||
+            first.collectionSlug !== "photos" ||
+            late.collectionSlug !== "posts" ||
+            late.phase !== "registry" ||
             late.collectionId !== "late"
           )
             throw Error("lost collection deletion state across pages");

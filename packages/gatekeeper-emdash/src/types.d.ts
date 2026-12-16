@@ -1377,8 +1377,15 @@ export interface EmDashUsers {
 /** A unit of media-index background work. Deleted collections have no contentId. */
 export interface EmDashMediaJob {
   collectionId: string;
+  /** The saved slug remains available even after the collection leaves the registry. Retry by ID. */
+  collectionSlug: string;
   contentId?: string;
-  state: string;
+  state: "pending" | "retry" | "leased" | "failed";
+  /** Collection deletion phase, absent for media indexing. */
+  phase?: string;
+  nextAttemptAt: string;
+  leaseExpiresAt: string | null;
+  updatedAt: string;
   attempts?: number;
 }
 

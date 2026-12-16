@@ -2352,6 +2352,22 @@ describe("queued changes", () => {
       requirements(origin, [["editorial", "posts"]]),
     );
   });
+  it("keeps published list access only on EmDash's authorized missing-collection response", async () => {
+    const { session, api, queue, get } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const options = { status: "published" };
+    expect(await posts.read("listEntries", { options })).toEqual([]);
+    const list = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    get.mockRejectedValue(new ProviderError(404, "COLLECTION_NOT_FOUND"));
+    expect(
+      await canRead(api, [...list, ...requirements(origin, [["published", "posts", story.id]])]),
+    ).toEqual([true, false]);
+    await expect(posts.read("listEntries", { options })).rejects.toThrow("COLLECTION_NOT_FOUND");
+    get.mockRejectedValue(new ProviderError(404, "NOT_FOUND"));
+    expect(await canRead(api, list)).toEqual([false]);
+    get.mockRejectedValue(new ProviderError(403, "COLLECTION_NOT_FOUND"));
+    expect(await canRead(api, list)).toEqual([false]);
+  });
   it("keeps empty and populated published pages readable by subscribers", async () => {
     const { session, api, queue, get } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
@@ -3453,6 +3469,31 @@ describe("MCP and REST adapters", () => {
     expect(scopes("Entry")).not.toContain("admin");
     expect(requestedScopes([])).toEqual([]);
   });
+  it.each([
+    ["retryCollectionDeletion", 409, "WORK_LEASE_ACTIVE", false],
+    ["retryCollectionDeletion", 409, "WORK_CHANGED", false],
+    ["retryCollectionDeletion", 404, "NOT_FOUND", false],
+    ["retryCollectionDeletion", 500, "WORK_LEASE_ACTIVE", true],
+    ["retryCollectionDeletion", 409, "OTHER", true],
+    ["retryMediaWork", 409, "WORK_LEASE_ACTIVE", true],
+  ] as const)(
+    "classifies %s refusal %i %s only for definite deletion failures",
+    async (method, status, code, unknown) => {
+      const { session, queue, send, actions } = setup();
+      const maintenance = await session({ kind: "Maintenance" });
+      await maintenance.write(
+        method,
+        method === "retryMediaWork"
+          ? { collectionId: "col", contentId: "item" }
+          : { collectionId: "col" },
+      );
+      send.mockRejectedValueOnce(new ProviderError(status, code));
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(!!failed?.outcomeUnknown).toBe(unknown);
+      if (!unknown) expect(failed?.message).toContain("Read the job state again");
+    },
+  );
   it("keeps site-wide asset usage behind Maintenance's admin scope", async () => {
     const { session, get, queue, api } = setup();
     for (const kind of ["MediaLibrary", "Site"] as const) {

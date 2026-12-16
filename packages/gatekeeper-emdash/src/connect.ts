@@ -14,7 +14,7 @@ import {
   INVALID_LINK_HTML,
   PAGE_STYLE,
 } from "@gadgets/mcp-shared/html";
-import { readTextCapped } from "@gadgets/gatekeeper-kit/response-body";
+import { readTextCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import { McpAuthRequiredError, McpClient } from "@gadgets/mcp-shared/client";
 import { resources, site, requestedScopes, type Root } from "./resources";
 import { canRead } from "./access";
@@ -386,8 +386,14 @@ export class EmDashAccount extends McpAccountBase<Env> {
         "settings",
         "admin/transfer/capabilities",
       ]) {
-        if (await this.#tokenRead(server, token, path, "connect"))
-          return { info: {}, sessionId: null };
+        try {
+          if (await this.#tokenRead(server, token, path, "connect"))
+            return { info: {}, sessionId: null };
+        } catch (probeError) {
+          // Some authenticated inventories ignore limit. Try another
+          // endpoint, still requiring a complete EmDash success envelope.
+          if (!(probeError instanceof ResponseTooLargeError)) throw probeError;
+        }
       }
       throw new Error("Cannot validate EmDash access.", { cause: error });
     }

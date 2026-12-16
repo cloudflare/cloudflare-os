@@ -543,7 +543,13 @@ const user = (x: Data) => ({
   ...pick(x, "id name email disabled lastLogin"),
   role: roles[Number(x.role) / 10],
 });
-const job = (x: Data) => ({ ...pick(x, "collectionId contentId state"), attempts: x.attemptCount });
+const job = (x: Data) => ({
+  ...pick(
+    x,
+    "collectionId collectionSlug contentId state phase nextAttemptAt leaseExpiresAt updatedAt",
+  ),
+  attempts: x.attemptCount,
+});
 const comment = (x: Data) =>
   pick(x, "id collection contentId body authorName authorEmail status createdAt");
 const commentStatuses = ["pending", "approved", "spam", "trash"];

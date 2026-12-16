@@ -260,7 +260,20 @@ async function probe(
     case "block":
       return ids.length === 2 && inventoryAccess("schema/block-types");
     case "list":
-      return read(collectionPath(a), { status: "published", limit: 1 });
+      if (ids.length !== 1) return false;
+      try {
+        return await read(collectionPath(a), { status: "published", limit: 1 });
+      } catch (error) {
+        // The list route checks content:read before opening the collection
+        // table. Returned entries still have their own visibility checks.
+        if (
+          error instanceof ProviderError &&
+          error.status === 404 &&
+          error.code === "COLLECTION_NOT_FOUND"
+        )
+          return true;
+        throw error;
+      }
     case "trashed":
     case "editorial":
     case "draft-reader":

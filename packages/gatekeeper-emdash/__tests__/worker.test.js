@@ -28,6 +28,41 @@ test("only exposes a fixed diagnostic for server-written MCP probe failures", as
   assert.equal(request.mock.calls.length, 2);
 });
 
+test("REST-only connect skips an oversized catalog but still needs a valid authenticated read", async () => {
+  const account = env.ACCOUNT.get(env.ACCOUNT.newUniqueId());
+  const paths = [];
+  let mediaAllowed = true;
+  vi.stubGlobal("fetch", async (url, init) => {
+    const request = new Request(url, init);
+    const path = new URL(request.url).pathname.split("/_emdash/api/")[1];
+    if (path === "mcp") return new Response(null, { status: 404 });
+    assert.equal(request.headers.get("Authorization"), "Bearer ec_pat_example");
+    paths.push(path);
+    if (path === "schema/collections")
+      return Response.json({ success: true, data: { items: ["x".repeat(1024 * 1024)] } });
+    if (path === "media" && mediaAllowed)
+      return Response.json({ success: true, data: { items: [] } });
+    return new Response(null, { status: 403 });
+  });
+  await runInDurableObject(account, async (instance, state) => {
+    const server = {
+      endpoint: "https://site.example.org/_emdash/api/mcp",
+      serverId: "test",
+      auth: "token",
+    };
+    state.storage.kv.put("pat:test", "ec_pat_example");
+    await instance.probe(server, null);
+    assert.deepEqual(paths, ["schema/collections", "media", "auth/me"]);
+    mediaAllowed = false;
+    try {
+      await instance.probe(server, null);
+      assert.fail("accepted an oversized response as proof of access");
+    } catch (error) {
+      assert.equal(error.message, "Cannot validate EmDash access.");
+    }
+  });
+});
+
 test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", async (mode) => {
   let writerSlug = "one";
   const titles = { site: "A", writer: "Own draft" };
@@ -157,7 +192,18 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       return Response.json({
         success: true,
         data: {
-          items: [{ collectionId: more ? "late" : "first", state, attemptCount: 1 }],
+          items: [
+            {
+              collectionId: more ? "late" : "first",
+              collectionSlug: more ? "posts" : "photos",
+              state,
+              attemptCount: 1,
+              phase: "registry",
+              nextAttemptAt: "2026-01-01",
+              leaseExpiresAt: null,
+              updatedAt: "2026-01-01",
+            },
+          ],
           nextCursor: more ? undefined : state + "-next",
         },
       });
