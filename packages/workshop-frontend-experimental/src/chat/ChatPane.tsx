@@ -178,7 +178,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
             && item.state === 'pending'
             && item.vendorId !== AI_MODEL_CONNECTION_ID
             && item.vendorId !== AGENT_SPAWNER_CONNECTION_ID
-            ? [{ id: item.id, candidate: { vendorId: item.vendorId, urlPattern: item.resourceUrlPattern } }]
+            ? [{ id: item.id, vendorId: item.vendorId, urlPattern: item.resourceUrlPattern }]
             : [])
       : [],
     [chat],

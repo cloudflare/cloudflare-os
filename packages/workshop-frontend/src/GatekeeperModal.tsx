@@ -472,11 +472,11 @@ export default function GatekeeperModal({
   const ownerOnlyNotice = useOverseerConnectWarning({
     overseer,
     viewerId: userId,
-    candidate: open && !editMode && selectedConnection?.vendorId
-      ? { vendorId: selectedConnection.vendorId, urlPattern: selectedConnection.resources?.[0]?.urlPattern }
-      : undefined,
+    enabled: open && !editMode && Boolean(selectedConnection?.vendorId),
     ownerOnly: selectedConnection?.resources?.some(resource => resource.ownerOnly) === true,
     gadgetId,
+    serviceName: selectedConnection?.vendor,
+    resourceKind: selectedConnection?.resources?.[0]?.title,
   })
 
   // Pre-seed the selection for the agent requestConnection accept flow. Runs once per open after
@@ -1272,10 +1272,20 @@ export default function GatekeeperModal({
               {ownerOnlyNotice && (
                 <div role="alert" className="mb-4 flex items-start gap-2.5 rounded-2xl bg-kumo-warning-tint px-3 py-2.5 text-[12px] leading-[18px] text-kumo-default">
                   <ShieldWarning size={18} weight="duotone" className="mt-0.5 shrink-0 text-kumo-warning" />
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <p className="font-medium wrap-anywhere">{ownerOnlyNotice.title}</p>
                     {ownerOnlyNotice.description && <p className="wrap-anywhere">{ownerOnlyNotice.description}</p>}
                   </div>
+                  {ownerOnlyNotice.action && (
+                    <a
+                      href={ownerOnlyNotice.action.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-7 shrink-0 items-center rounded-full bg-kumo-warning/20 px-3 text-[12px] font-medium text-kumo-default hover:bg-kumo-warning/30"
+                    >
+                      {ownerOnlyNotice.action.label}
+                    </a>
+                  )}
                 </div>
               )}
 

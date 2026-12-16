@@ -1,79 +1,40 @@
 import type { RpcStub } from 'capnweb'
-import type { AiChatAuthorInfo, CollaboratorInfo, GatekeeperVendorInfo, Overseer } from './api.js'
-import { findResourceType } from './gatekeeper.js'
+import type {
+  Overseer,
+  PreflightConnectOptions,
+  PreflightConnectResult,
+} from './api.js'
 
-/** Warning shown before connecting a resource that would block existing collaborators. */
+export type { PreflightConnectOptions, PreflightConnectResult }
+
+/** Action button on a connect warning banner (e.g. "Share in Google"). */
+export type ConnectNoticeAction = {
+  label: string
+  url: string
+}
+
+/** Warning shown before connecting a resource that is private or would block existing collaborators. */
 export type ConnectNotice = {
   title: string
   description?: string
+  action?: ConnectNoticeAction
 }
 
-/** Mirrors `PreflightConnectCandidate` in #1475. */
-export type PreflightConnectCandidate =
-  | { accountId: number; resourceUrl: string }
-  | { vendorId: string; resourceTypeId?: string; urlPattern?: string }
-
-/** Mirrors `PreflightConnectTarget` in #1475. */
-export type PreflightConnectTarget = {
-  gadgetId?: number
-}
-
-/** Mirrors `PreflightConnectResult` in #1475. */
-export type PreflightConnectResult = {
-  ownerOnly: boolean
-  blocked: readonly AiChatAuthorInfo[]
-  unknown: readonly AiChatAuthorInfo[]
-  shareUrl?: string
-}
-
-/** Local-only context used by `preflightConnect()` until #1475 moves the check to the backend. */
-export type LocalPreflightContext = {
-  /** Known static `ownerOnly` flag from caller's already-loaded vendor metadata, if available. */
-  ownerOnly?: boolean
-  /** Lazy vendor lookup used only when `ownerOnly` is not already known by the caller. */
-  listVendors?: () => Promise<readonly GatekeeperVendorInfo[]>
+/** Context used to format a connect warning banner for a specific target and service. */
+export type ConnectNoticeContext = {
+  gadget?: boolean
+  serviceName?: string
+  resourceKind?: string
 }
 
 const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
-const EMPTY_RESULT: PreflightConnectResult = { ownerOnly: false, blocked: [], unknown: [] }
-
-/**
- * Local fallback for `Overseer.preflightConnect(candidate, target)` shared by both frontends
- * until #1475 lands.
- *
- * TODO(#1475): Replace this function body with `return overseer.preflightConnect(candidate, target)`
- * (and add the `!ownerOnly && shareUrl` branch to `connectNotice` below). No UI callers need to change.
- */
-export async function preflightConnect(
-  openOverseer: () => Pick<RpcStub<Overseer>, 'listCollaborators'>,
-  candidate: PreflightConnectCandidate,
-  target: PreflightConnectTarget | undefined,
-  local: LocalPreflightContext,
+/** Calls backend `Overseer.preflightConnect(opts)`. */
+export function preflightConnect(
+  openOverseer: () => Pick<RpcStub<Overseer>, 'preflightConnect'>,
+  opts?: PreflightConnectOptions,
 ): Promise<PreflightConnectResult> {
-  let ownerOnly = local.ownerOnly
-  if (ownerOnly === undefined && 'vendorId' in candidate && local.listVendors) {
-    const vendors = await local.listVendors()
-    const vendor = vendors.find((each) => each.id === candidate.vendorId)
-    ownerOnly = vendor
-      ? findResourceType(vendor.supportedResources, candidate.resourceTypeId, candidate.urlPattern)?.ownerOnly === true
-      : false
-  }
-  if (!ownerOnly) return EMPTY_RESULT
-
-  // `SharingManager.listCollaborators()` excludes the workspace owner (who is never gated by
-  // observer admission), so no separate `getMetadata()` lookup is needed.
-  const collaborators: readonly CollaboratorInfo[] = await openOverseer().listCollaborators()
-  const gadgetId = target?.gadgetId
-  const blocked = collaborators
-    .filter(({ access }) =>
-      access.role === 'build'
-      || (gadgetId !== undefined
-        && access.role === 'use'
-        && access.gadgetIds.includes(gadgetId)
-        && access.viewOnly?.includes(gadgetId) !== true))
-    .map(({ profile }) => profile)
-  return { ownerOnly: true, blocked, unknown: [] }
+  return openOverseer().preflightConnect(opts)
 }
 
 const formatNames = (names: readonly string[]) => {
@@ -83,13 +44,25 @@ const formatNames = (names: readonly string[]) => {
   return `${names[0]}, ${names[1]} and ${rest} ${rest === 1 ? 'other' : 'others'}`
 }
 
-/** Warning shown before connecting a resource that is private (`ownerOnly`) or would block existing collaborators. */
+const resourceNoun = (resourceKind?: string) => {
+  const lower = resourceKind?.toLowerCase() ?? ''
+  if (lower.includes('sheet')) return 'sheet'
+  if (lower.includes('slide') || lower.includes('presentation')) return 'presentation'
+  if (lower.includes('doc')) return 'doc'
+  if (lower.includes('folder')) return 'folder'
+  if (lower.includes('file')) return 'file'
+  return 'resource'
+}
+
+/** Formats a `PreflightConnectResult` into a warning banner notice. */
 export const connectNotice = (
   result: PreflightConnectResult,
   viewerId: string,
-  gadget = false,
+  context: ConnectNoticeContext = {},
 ): ConnectNotice | undefined => {
+  const { gadget = false, serviceName, resourceKind } = context
   if (!result.ownerOnly && result.blocked.length === 0) return undefined
+
   const names: string[] = []
   let viewerAffected = false
   for (const profile of result.blocked) {
@@ -99,8 +72,24 @@ export const connectNotice = (
   const subject = result.blocked.length > 0
     ? formatNames(viewerAffected ? ['You', ...names] : names)
     : 'Others'
+
+  if (result.ownerOnly) {
+    return {
+      title: gadget ? 'This locks down live use of this gadget' : 'This locks down the workspace',
+      description: `This resource is private to one account. ${subject} won’t be able to ${gadget ? 'use this gadget live' : 'open this workspace'}.`,
+    }
+  }
+
+  const pronoun = result.blocked.length === 1 && viewerAffected
+    ? 'You'
+    : result.blocked.length === 1
+      ? names[0]!
+      : 'They'
   return {
-    title: gadget ? 'This locks down live use of this gadget' : 'This locks down the workspace',
-    description: `This resource is private to one account. ${subject} won’t be able to ${gadget ? 'use this gadget live' : 'open this workspace'}.`,
+    title: `${subject} can’t open this ${resourceNoun(resourceKind)}`,
+    description: `${pronoun} won’t be able to ${gadget ? 'use this gadget live' : 'open this workspace'} until it’s shared.`,
+    ...(result.shareUrl
+      ? { action: { label: serviceName ? `Share in ${serviceName}` : 'Share', url: result.shareUrl } }
+      : {}),
   }
 }

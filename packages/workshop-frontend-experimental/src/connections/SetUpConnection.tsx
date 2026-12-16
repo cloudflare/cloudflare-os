@@ -11,7 +11,7 @@ import { useDevMode } from '@/hooks/useDevMode'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { accessNameProblem, agentAccessChoices, agentEnv, type ConnectionGadget } from './agentAccess'
-import { useWorkspaceConnectWarning } from './connectAccessWarning'
+import { useWorkspaceConnectWarning, type ConnectNotice } from './connectAccessWarning'
 import { openConnectWindow } from './connectHandoff'
 import { accountLabel, groupedKinds, isGranted, newAccountOf } from './connectionList'
 import { ResourceConfiguratorFrame } from './ResourceConfiguratorFrame'
@@ -281,7 +281,7 @@ export type ConnectResourceProps = Making & {
   /** Gadget being bound to, if any (also checks live gadget users for `ownerOnly` warnings). */
   gadgetId?: number
   /** Optional warning banner shown above the configurator (e.g. existing hooks that editing won't update). */
-  notice?: string | { title: string; description?: string }
+  notice?: string | ConnectNotice
   /** Restrict grouped configurators to this binding's exact resource type (e.g. when editing). */
   lockResourceType?: boolean
   /** Why the agent asked for it. */
@@ -309,14 +309,6 @@ export const ConnectResource = ({
   const vendor = listed?.[0]?.vendor
   const resources = listed?.[0]?.resources ?? []
   const kind = findResourceType(resources, resourceTypeId, pattern)
-  const ownerOnlyNotice = useWorkspaceConnectWarning({
-    workspaceId,
-    candidate: open && !create && !save && !lockResourceType && vendorId
-      ? { vendorId, resourceTypeId, urlPattern: pattern }
-      : undefined,
-    ownerOnly: kind?.ownerOnly === true,
-    gadgetId,
-  })
   const resolvedPattern = kind?.urlPattern ?? pattern
   // The kinds its form may choose: those shown with it, or just this type when creating, saving,
   // or editing an existing binding (so grouped pickers can't swap in an incompatible interface).
@@ -347,6 +339,15 @@ export const ConnectResource = ({
     ? accounts?.find(({ id }) => id === chosen)
     : accounts?.find(({ id }) => id === chosen) ?? accounts?.find(({ credentialsValid }) => credentialsValid) ?? accounts?.[0]
   const usable = selected?.credentialsValid ? selected : undefined
+  const ownerOnlyNotice = useWorkspaceConnectWarning({
+    workspaceId,
+    enabled: open && !create && !save && !lockResourceType && Boolean(vendorId),
+    ownerOnly: kind?.ownerOnly === true,
+    resource: usable && resourceUrl ? { accountId: usable.id, resourceUrl } : undefined,
+    gadgetId,
+    serviceName: name,
+    resourceKind: resource ?? kind?.title,
+  })
   const ungranted = usable ? grantable.filter((each) => !isGranted(usable.description.grantedResourceUrlPatterns, each)) : []
   // The form opens once the kind asked for may be reached, offering what else in it may be too;
   // giving access asks for all of them at once.
