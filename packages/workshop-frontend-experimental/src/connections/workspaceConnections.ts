@@ -1,4 +1,5 @@
 import { ADMIN_CONNECTION_ID, type AgentSpawnerInfo, type GatekeeperVendorInfo, type ObserverBindingNeed } from '@gadgets/workshop-shared/api'
+import { servicesOf } from './chatGatekeepers'
 
 /**
  * One of the connections a workspace has, whatever it is bound to: a service's resource, the
@@ -39,7 +40,7 @@ export const workspaceConnectionsOf = (
   spawners: readonly AgentSpawnerInfo[],
   vendors: readonly GatekeeperVendorInfo[] = [],
 ): WorkspaceConnection[] => {
-  const services = new Map(vendors.map(({ id, description }) => [id, { name: description.displayName || id, logoUrl: description.logo?.url, color: description.color }]))
+  const services = servicesOf(vendors)
   return [
     ...needs.filter(({ ambient }) => !ambient).map(({ gatekeeperId, vendorId, resourceTitle, resourceUrl }): WorkspaceConnection => {
       if (vendorId === ADMIN_CONNECTION_ID) return { id: gatekeeperId, title: resourceTitle || 'Deployment admin', kind: 'admin' }

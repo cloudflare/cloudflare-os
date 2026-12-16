@@ -64,6 +64,16 @@ const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ modules: [{ path: '
   return { preview, gatekeeper, overseer, frame, disposed, handshake, broken, sessionBroken, actions: () => actions! }
 }
 
+// How a page registers to be sent to a spot: a stub, which is kept as a copy of its own.
+const registered = () => {
+  const anchors: string[] = []
+  const navigate = Object.assign(async (anchor: string) => {
+    anchors.push(anchor)
+    return true
+  }, { dup: () => navigate, [Symbol.dispose]: () => {} })
+  return { anchors, navigate }
+}
+
 describe('ConnectionPreview', () => {
   it('draws the connection with the code its gatekeeper supplies, connected on the chat’s branch where it is given one', async () => {
     const { preview, gatekeeper, handshake } = setUp()
@@ -79,9 +89,63 @@ describe('ConnectionPreview', () => {
     preview.start()
     await vi.waitFor(() => expect(preview.getSnapshot()).toMatchObject({ status: 'ready' }))
     handshake()
-    const navigate = vi.fn<(anchor: string) => Promise<boolean>>(async () => true)
-    await roots[0].host.onNavigate(navigate)
-    expect(navigate).toHaveBeenCalledExactlyOnceWith('doc-1')
+    const sent = registered()
+    await roots[0].host.onNavigate(sent.navigate)
+    expect(sent.anchors).toEqual(['doc-1'])
+  })
+
+  it('passes where the reader is on to whoever keeps it, sends a new page back there over the item, and goes back to the item with no one keeping it', async () => {
+    const { preview, handshake } = setUp({ item: 'doc-1' })
+    const reports: unknown[] = []
+    let kept: string | undefined
+    const resets = vi.fn<() => void>()
+    preview.keepFocus({ latestAnchor: () => kept, onReport: (focus) => reports.push(focus), onReset: resets })
+    preview.start()
+    await vi.waitFor(() => expect(preview.getSnapshot()).toMatchObject({ status: 'ready' }))
+    handshake()
+    roots[0].host.reportFocus({ anchor: 'doc-1 para/4', label: 'Q3 plan › Paragraph 4' })
+    expect(reports).toEqual([{ anchor: 'doc-1 para/4', label: 'Q3 plan › Paragraph 4' }])
+    // A page that asks with nothing kept starts at the item; one kept is where a new page goes.
+    const first = registered()
+    await roots[0].host.onNavigate(first.navigate)
+    expect(first.anchors).toEqual(['doc-1'])
+    kept = 'doc-1 para/4'
+    preview.reload()
+    expect(resets).toHaveBeenCalled()
+    await vi.waitFor(() => expect(preview.getSnapshot()).toMatchObject({ status: 'ready' }))
+    handshake()
+    const second = registered()
+    await roots[1].host.onNavigate(second.navigate)
+    expect(second.anchors).toEqual(['doc-1 para/4'])
+    // Sent somewhere by a sent message's focus.
+    preview.sendTo('doc-1 para/9')
+    await vi.waitFor(() => expect(second.anchors).toEqual(['doc-1 para/4', 'doc-1 para/9']))
+    preview.keepFocus(undefined)
+    roots[1].host.reportFocus({ anchor: 'doc-1 para/1', label: 'Paragraph 1' })
+    expect(reports).toHaveLength(1)
+  })
+
+  it('starts at the item it draws where the spot kept is in another item, as an address edited by hand may say', async () => {
+    const { preview, handshake } = setUp({ item: 'doc-1' })
+    preview.keepFocus({ latestAnchor: () => 'doc-2 para/4', onReport: () => {}, onReset: () => {} })
+    preview.start()
+    await vi.waitFor(() => expect(preview.getSnapshot()).toMatchObject({ status: 'ready' }))
+    handshake()
+    const sent = registered()
+    await roots[0].host.onNavigate(sent.navigate)
+    expect(sent.anchors).toEqual(['doc-1'])
+  })
+
+  it('leaves whoever keeps the spot what they last heard when it is let go', async () => {
+    const { preview, handshake } = setUp()
+    const resets = vi.fn<() => void>()
+    preview.keepFocus({ latestAnchor: () => undefined, onReport: () => {}, onReset: resets })
+    preview.start()
+    await vi.waitFor(() => expect(preview.getSnapshot()).toMatchObject({ status: 'ready' }))
+    handshake()
+    resets.mockClear()
+    preview.stop()
+    expect(resets).not.toHaveBeenCalled()
   })
 
   it('says why it could not be drawn, and draws it again when asked', async () => {
@@ -190,6 +254,20 @@ describe('ConnectionPreview', () => {
     actions().entry(creation(61, 'approved'))
     expect(preview.getSnapshot()).toBe(again)
     expect(gatekeeper.getUiBundle).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops drawing a connection whose creation is denied, which deletes it, and does not load it again', async () => {
+    const { preview, gatekeeper, actions, disposed } = setUp()
+    preview.start()
+    await vi.waitFor(() => expect(preview.getSnapshot()).toMatchObject({ status: 'ready' }))
+    actions().entry(creation(62, 'rejected'))
+    actions().entry(action(61, 'rejected'))
+    expect(preview.getSnapshot()).toMatchObject({ status: 'ready' })
+    actions().entry(creation(61, 'rejected'))
+    expect(preview.getSnapshot()).toMatchObject({ status: 'failed' })
+    await vi.waitFor(() => expect(disposed.toSorted()).toEqual(['actions', 'gatekeeper', 'overseer']))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(gatekeeper.getUiBundle).toHaveBeenCalledOnce()
   })
 
   it('keeps the page while its connection is held back for a restart after the save, and draws it again after', async () => {

@@ -126,7 +126,10 @@ import { PendingChangesTray } from "./features/approvals/PendingChangesTray";
 import { CreatedResourceCard, type CreatedResourceKind } from "./features/approvals/CreatedResourceCard";
 import { StagedChangesBar } from "./features/approvals/StagedChangesBar";
 import { chatsWithChanges, type ChatWithChanges } from "./features/approvals/chatsWithChanges";
-import { previewKey, previewOf, type ConnectionPreview } from "./features/connection-preview/connectionPreview";
+import {
+  itemOf, previewKey, previewOf, type ChatConnectionPreview, type ConnectionPreview, type LoggedConnectionWork,
+} from "./features/connection-preview/connectionPreview";
+import { ConnectionPreviewChatCard } from "./features/connection-preview/ConnectionPreviewChatCard";
 import {
   acceptThrough, canApproveAlone, chatBranchPending, chatRequestIds, pendingChangeEntries,
   pendingChangeGroups, unsavedConnections, awaitsSave, branchChatId, needsReview, retryTarget,
@@ -2476,8 +2479,16 @@ interface ChatInterfaceProps {
   autoApproval?: AutoApprovalChannel;
   // Opens the Activity pane, which is where a standing auto-approval rule is turned off again.
   onViewActivity?: (view: ActivityView) => void;
-  // The previews offered of what has changes waiting, and what opens one beside the chat.
-  connectionPreviews?: { offered: readonly ConnectionPreview[]; onOpen: (preview: ConnectionPreview) => void };
+  // The previews of the chat's connections (see useChatConnectionPreviews), each whole-connection
+  // one by its connection, and what opens one beside the chat. `onConnectionsChange` hears of
+  // what the chat's log holds of them (the connections its messages brought in, and each one, or
+  // item of one, its logged actions worked on), when that changes and at each action logged.
+  connectionPreviews?: {
+    previews: readonly ChatConnectionPreview[];
+    whole: ReadonlyMap<WorkpieceId, ConnectionPreview>;
+    onOpen: (preview: ConnectionPreview) => void;
+    onConnectionsChange: (work: readonly LoggedConnectionWork[]) => void;
+  };
   sidebarMode?: boolean;
   sidebarWidth?: number;
   onSidebarResize?: (width: number) => void;
@@ -3377,11 +3388,12 @@ function ChatInterface({
 
   const onSelectedChatForkedChangeRef = useRef(onSelectedChatForkedChange);
   onSelectedChatForkedChangeRef.current = onSelectedChatForkedChange;
-  const codeChatForked = !!codeChatMetadata && (codeChatMetadata.mode === "fork" ||
-    (codeChatMetadata.pendingActions ?? 0) > 0 || chatHasProposedChanges(codeChatMetadata));
+  // Of the chat shown, whose connections' previews read on its branch while it is forked.
+  const selectedChatForked = !!currentChatMetadata && (currentChatMetadata.mode === "fork" ||
+    (currentChatMetadata.pendingActions ?? 0) > 0 || chatHasProposedChanges(currentChatMetadata));
   useEffect(() => {
-    onSelectedChatForkedChangeRef.current?.(codeChatForked);
-  }, [codeChatForked]);
+    onSelectedChatForkedChangeRef.current?.(selectedChatForked);
+  }, [selectedChatForked]);
 
   const currentRowBuffer =
     selectedChatId !== null ? (chatChangeRowsRef.current.get(selectedChatId) ?? null) : null;
@@ -4912,7 +4924,7 @@ function ChatInterface({
       // Of the oldest request, which is the one approved first.
       previewFor={group => {
         const key = previewKey(previewOf(group.gatekeeperId, group.entries[0]));
-        const preview = connectionPreviews?.offered.find(offered => previewKey(offered) === key);
+        const preview = connectionPreviews?.previews.find(offered => previewKey(offered.preview) === key)?.preview;
         return preview && { title: preview.title, onOpen: () => connectionPreviews?.onOpen(preview) };
       }}
     />
@@ -5416,6 +5428,145 @@ function ChatInterface({
 
     return out;
   }, [currentMessages, messageStates, outputOfWorkpiece]);
+
+  const onConnectionsChangeRef = useRef(connectionPreviews?.onConnectionsChange);
+  onConnectionsChangeRef.current = connectionPreviews?.onConnectionsChange;
+  // What the log holds of the chat's connections, as their listing reads it: told once logged,
+  // an action announced before then being one the listing may not hold yet.
+  const { loggedWork, lastAction } = useMemo(() => {
+    const work = new Map<string, LoggedConnectionWork>();
+    const add = (gatekeeperId: WorkpieceId, item?: LoggedConnectionWork["item"]) =>
+      work.set(previewKey({ gatekeeperId, item: item?.anchor }), { gatekeeperId, item });
+    for (const m of currentMessages) {
+      if (m.type === "connectionRequest") {
+        if (m.state === "accepted" && m.gatekeeperId !== undefined) add(m.gatekeeperId);
+      } else if (m.type === "message") {
+        if (m.author.type === "user") {
+          m.capsules?.forEach((capsule) => add(capsule.gatekeeperId));
+          // Pointing at a connection grants it to the chat, as a capsule does.
+          if (m.focus) add(m.focus.gadgetId);
+        }
+      } else if (m.type === "action") {
+        const log = m.actionLog;
+        // A preview's own reads are no work.
+        if (log?.gatekeeperId !== undefined && log.type !== "bindHook" &&
+            !(log.type === "observation" && log.gadgetId === log.gatekeeperId)) {
+          add(log.gatekeeperId, itemOf(log));
+        }
+      }
+    }
+    return {
+      loggedWork: JSON.stringify([...work.values()]),
+      // Each later action asks again, for what a listing that failed missed.
+      lastAction: currentMessages.findLast((m) => m.type === "action")?.sequence,
+    };
+  }, [currentMessages]);
+  useEffect(() => {
+    const work: LoggedConnectionWork[] = JSON.parse(loggedWork);
+    if (work.length > 0) onConnectionsChangeRef.current?.(work);
+  }, [loggedWork, lastAction]);
+
+  // The previews the turn's work offers: of each item a change names, and of each connection with
+  // a preview of its own that the turn read or changed. Once each in a turn, under the same anchor
+  // as its created workpieces (or the write's own row, when nothing else holds it), and opened
+  // only from the card.
+  const chatPreviews = connectionPreviews?.previews;
+  const wholePreviews = connectionPreviews?.whole;
+  const previewCardsByTurnItemSeq = useMemo(() => {
+    const out = new Map<number, ChatConnectionPreview[]>();
+    if (!chatPreviews || !wholePreviews) return out;
+    const known = new Map(chatPreviews.map((card) => [previewKey(card.preview), card]));
+    const icons = new Map(chatPreviews.flatMap(({ preview }) =>
+      preview.iconUrl ? [[preview.gatekeeperId, preview.iconUrl] as const] : []));
+    let lastAgentMessageSeq: number | null = null;
+    let lastVisibleWorkSeq: number | null = null;
+    // A write with no agent's work around it (a gadget's, say) has a row of its own to hold its card.
+    let lastActionRowSeq: number | null = null;
+    let cards: ChatConnectionPreview[] = [];
+    let cardKeys = new Set<string>();
+    let cardAnchorSeq: number | null = null;
+
+    const attachCards = () => {
+      if (cards.length === 0) return;
+      const anchorSeq = lastAgentMessageSeq ?? lastVisibleWorkSeq ?? lastActionRowSeq;
+      if (anchorSeq === null) return;
+      if (cardAnchorSeq !== null && cardAnchorSeq !== anchorSeq) out.delete(cardAnchorSeq);
+      out.set(anchorSeq, cards);
+      cardAnchorSeq = anchorSeq;
+    };
+
+    const resetTurn = () => {
+      lastAgentMessageSeq = null;
+      lastVisibleWorkSeq = null;
+      lastActionRowSeq = null;
+      cards = [];
+      cardKeys = new Set();
+      cardAnchorSeq = null;
+    };
+
+    const cardOf = (log: ActionLogEntry | undefined): ChatConnectionPreview | undefined => {
+      const gatekeeperId = log?.gatekeeperId;
+      if (!log || gatekeeperId === undefined || log.type === "bindHook") return undefined;
+      // A draft discarded is gone with its connection, and the preview's own reads are no work.
+      if (log.type === "action" && log.creation && log.state === "rejected") return undefined;
+      if (log.type === "observation" && log.gadgetId === gatekeeperId) return undefined;
+      if (log.type === "action" && log.description.location) {
+        const preview = previewOf(gatekeeperId, log, { iconUrl: icons.get(gatekeeperId) });
+        return known.get(previewKey(preview)) ?? { preview, hasPending: false };
+      }
+      const whole = wholePreviews.get(gatekeeperId);
+      return whole && (known.get(previewKey(whole)) ?? { preview: whole, hasPending: false });
+    };
+
+    for (const m of currentMessages) {
+      // A call delivered to the agent starts a turn of its own; a message steered into a turn
+      // continues it.
+      if (m.type === "slashCommand" || m.type === "merge" || m.type === "revert" || m.type === "agentCallback") {
+        resetTurn();
+        continue;
+      }
+
+      if (m.type === "message") {
+        if (m.author.type === "user") {
+          if (!m.steered) resetTurn();
+        } else if (!isEmptyAssistantMessage(m)) {
+          lastAgentMessageSeq = m.sequence;
+          lastVisibleWorkSeq = m.sequence;
+          attachCards();
+        }
+        continue;
+      }
+
+      if (m.type === "changes" && m.author.type === "user") {
+        resetTurn();
+        continue;
+      }
+
+      if (isObservationActionMessage(m) || m.type === "useGadget") lastVisibleWorkSeq = m.sequence;
+      else if (m.type === "action") lastActionRowSeq = m.sequence;
+      if (m.type === "action") {
+        const card = cardOf(m.actionLog);
+        const key = card && previewKey(card.preview);
+        if (card && key !== undefined && !cardKeys.has(key)) {
+          cardKeys.add(key);
+          cards = [...cards, card];
+        }
+      }
+      attachCards();
+    }
+
+    return out;
+  }, [currentMessages, chatPreviews, wholePreviews]);
+
+  const renderPreviewCards = (anchorSeq: number) =>
+    previewCardsByTurnItemSeq.get(anchorSeq)?.map(({ preview, hasPending }) => (
+      <ConnectionPreviewChatCard
+        key={previewKey(preview)}
+        preview={preview}
+        hasPending={hasPending}
+        onOpen={() => connectionPreviews?.onOpen(preview)}
+      />
+    ));
 
   const renderActionCard = (msg: ActionChatMessage) => {
     const log = msg.actionLog;
@@ -6525,6 +6676,7 @@ function ChatInterface({
                                 onOpen={() => onOpenGadget(created.workpieceId)}
                               />
                             ))}
+                            {renderPreviewCards(entry.lastMessageSequence)}
                           </div>
                         );
                       }
@@ -6726,6 +6878,7 @@ function ChatInterface({
                                 onOpen={() => onOpenGadget(created.workpieceId)}
                               />
                             ))}
+                            {renderPreviewCards(actionMessageSeq)}
 
                             {messageToolGroups && messageToolGroups.length > 0 && (
                               <div className="space-y-1">
@@ -6801,6 +6954,9 @@ function ChatInterface({
                           })()}
 
                         {msg.type === "action" && renderActionCard(msg)}
+                        {msg.type === "action" && previewCardsByTurnItemSeq.has(msg.sequence) && (
+                          <div className="mt-2 space-y-2">{renderPreviewCards(msg.sequence)}</div>
+                        )}
 
                         {msg.type === "connectionRequest" && (
                           <ConnectionRequestCard

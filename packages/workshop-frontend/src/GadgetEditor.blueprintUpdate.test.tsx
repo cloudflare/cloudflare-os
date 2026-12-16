@@ -8,6 +8,7 @@ import {
   SNAPSHOT_SHARING_ERROR_CODES,
   createSnapshotSharingError,
   type AiChatMetadata,
+  type ChatGatekeeperInfo,
   type WorkspaceMetadata,
   type GadgetSummary,
   type WorkpieceId,
@@ -65,12 +66,19 @@ const mocks = vi.hoisted(() => {
       codeChatId?: number | null
       returnChatId?: number | null
       pendingConsoleLogCount: number
+      paneFocus?: { focus: { gadgetId: number } }
       onNavigateToChat: (chatId: number | null) => void
       onOpenFocus: (focus: { gadgetId: number; gadgetTitle: string }) => void
+      onAgentActiveChange: (chatId: number | null, isActive: boolean) => void
+      onStreamingActiveFileChange: (chatId: number, file: { workpieceId: WorkpieceId; filename: string } | null) => void
     },
     // What each connection says of itself when asked, by its ID, and the preview last drawn.
     describes: {} as Record<number, Promise<{ hasGadgetUi: boolean }>>,
     preview: null as null | { gatekeeperId: number },
+    // What the open chat's connections are, as Overseer.listChatGatekeepers() lists them.
+    chatGatekeepers: [] as ChatGatekeeperInfo[],
+    // The chats they were listed for.
+    listedChats: [] as number[],
     codeView: null as null | { selectedChatId?: number | null },
     connections: null as null | { chatId?: number },
     gadgetUi: null as null | { onConsoleLog?: (log: unknown) => void },
@@ -100,6 +108,10 @@ const mocks = vi.hoisted(() => {
           getGatekeeperById: (id: number) => ({
             ...disposable, describe: () => mocks.describes[id], getCreationSpec: async () => undefined,
           }),
+          listChatGatekeepers: async (chatId: number) => {
+            mocks.listedChats.push(chatId)
+            return mocks.chatGatekeepers
+          },
           isViewOnly: async () => false,
           getGadgetSnapshot: () => disposable,
           listHooks: async () => [],
@@ -124,6 +136,7 @@ const mocks = vi.hoisted(() => {
     authenticatedApi: {
       whoami: async () => ({ type: 'user', id: 'dev', name: 'Dev' }),
       listWorkspaces: async () => [],
+      listGatekeeperVendors: async () => [],
     },
   }
 })
@@ -337,6 +350,8 @@ beforeEach(() => {
   mocks.gadgetUi = null
   mocks.describes = {}
   mocks.preview = null
+  mocks.chatGatekeepers = []
+  mocks.listedChats = []
   mocks.navigate.mockReset()
   mocks.search = {}
   mocks.workspaceId = 'workspace'
@@ -350,6 +365,7 @@ afterEach(() => {
   act(() => root.unmount())
   container.remove()
   delete GADGET.upstream
+  delete GADGET.chatId
   if (previousMatchMedia) Object.defineProperty(window, 'matchMedia', previousMatchMedia)
   else Reflect.deleteProperty(window, 'matchMedia')
 })
@@ -1013,6 +1029,136 @@ describe('GadgetEditor, opening the preview a sent message was focused on', () =
 
     await act(async () => slow.resolve({ hasGadgetUi: true }))
     expect(mocks.preview?.gatekeeperId).toBe(6)
+  })
+
+  it("drops a chip's late answer once another chat is shown, leaving that chat's turn to follow the agent", async () => {
+    const slow = Promise.withResolvers<{ hasGadgetUi: boolean }>()
+    mocks.describes = { 5: slow.promise }
+    mocks.workpieces = [{ id: 2, type: 'gadget', title: 'Budget', commitId: 'head' }]
+    mocks.search = { chat: 3 }
+    await openEditor('desktop')
+    await open(5)
+
+    mocks.search = { chat: 4 }
+    await openEditor('desktop')
+    await act(async () => mocks.chatPane!.onAgentActiveChange(4, true))
+    await act(async () => slow.resolve({ hasGadgetUi: true }))
+    mocks.navigate.mockClear()
+    await act(async () => mocks.chatPane!.onStreamingActiveFileChange(4, { workpieceId: 2, filename: 'app.tsx' }))
+
+    expect(mocks.navigate.mock.calls.map(([{ search }]) => search({}))).toContainEqual(expect.objectContaining({ w: 2 }))
+  })
+})
+
+describe("GadgetEditor, showing the chat's previews beside its gadgets", () => {
+  const tab = (title: string) => container.querySelector<HTMLButtonElement>(`button[title="${title}"]`)
+  const PLAN: ChatGatekeeperInfo =
+    { id: 9, resourceTitle: 'Plan', hasGadgetUi: true, creationSpec: { type: 'gatekeeper', vendorId: 'docs', typeUrlPattern: '' } }
+
+  it("lists those of a spawned agent's chat while it is shown over the working chat", async () => {
+    mocks.search = { chat: 3, agent: 5 }
+    await openEditor('desktop')
+
+    expect(mocks.listedChats).toEqual([5])
+  })
+
+  it('closes a preview when another chat is shown, whose branch it does not read', async () => {
+    mocks.search = { chat: 3 }
+    mocks.chatGatekeepers = [PLAN]
+    await openEditor('desktop')
+    await act(async () => tab('Plan')!.click())
+    expect(container.querySelector('[aria-label="Close preview"]')).not.toBeNull()
+
+    mocks.search = { chat: 4 }
+    await openEditor('desktop')
+
+    expect(container.querySelector('[aria-label="Close preview"]')).toBeNull()
+    expect(tab('Plan')?.getAttribute('aria-current')).toBeNull()
+  })
+
+  it('does not return from Activity to a preview whose chat was left meanwhile', async () => {
+    mocks.search = { chat: 3 }
+    mocks.chatGatekeepers = [PLAN]
+    await openEditor('desktop')
+    await act(async () => tab('Plan')!.click())
+    await click('Activity')
+    mocks.search = { chat: 4 }
+    await openEditor('desktop')
+    mocks.search = { chat: 3 }
+    await openEditor('desktop')
+
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Close activity"]')!.click())
+
+    expect(container.querySelector('[aria-label="Close preview"]')).toBeNull()
+  })
+
+  it('offers a preview from the menu when it is all the pane can show', async () => {
+    // A draft of another chat, which this one cannot show.
+    GADGET.chatId = 99
+    mocks.search = { chat: 3 }
+    mocks.chatGatekeepers = [PLAN]
+    await openEditor('phone')
+
+    await click('Plan')
+
+    expect(mocks.preview?.gatekeeperId).toBe(9)
+  })
+
+  it("offers a phone's preview to its own chat's composer only", async () => {
+    GADGET.chatId = 99
+    mocks.search = { chat: 3 }
+    mocks.chatGatekeepers = [PLAN]
+    await openEditor('phone')
+    await click('Plan')
+    await click('Chat')
+    expect(mocks.chatPane?.paneFocus?.focus.gadgetId).toBe(9)
+
+    mocks.search = { chat: 4 }
+    await openEditor('phone')
+
+    expect(mocks.chatPane?.paneFocus).toBeUndefined()
+  })
+
+  it('lists them among the gadget tabs, opening one only when its tab is picked', async () => {
+    mocks.search = { chat: 3 }
+    mocks.chatGatekeepers = [
+      { id: 9, resourceTitle: 'Plan', hasGadgetUi: true, creationSpec: { type: 'gatekeeper', vendorId: 'docs', typeUrlPattern: '' } },
+      // A connection with no preview of its own and no item changed has nothing to show.
+      { id: 10, resourceTitle: 'Inbox', hasGadgetUi: false, creationSpec: { type: 'gatekeeper', vendorId: 'mail', typeUrlPattern: '' } },
+    ]
+    await openEditor('desktop')
+
+    expect(tab('Plan')).not.toBeNull()
+    expect(tab('Inbox')).toBeNull()
+    expect(mocks.preview).toBeNull()
+    expect(tab('Itinerary')?.getAttribute('aria-current')).toBe('page')
+
+    await act(async () => tab('Plan')!.click())
+    expect(mocks.preview?.gatekeeperId).toBe(9)
+    expect(tab('Plan')?.getAttribute('aria-current')).toBe('page')
+    expect(tab('Itinerary')?.getAttribute('aria-current')).toBeNull()
+    // What only a gadget has is not offered for the preview.
+    expect(container.querySelector('[aria-label="Enter full screen"]')).toBeNull()
+    expect(container.querySelector('[aria-label="Close preview"]')).not.toBeNull()
+
+    await act(async () => tab('Itinerary')!.click())
+    expect(tab('Itinerary')?.getAttribute('aria-current')).toBe('page')
+    expect(container.querySelector('[aria-label="Enter full screen"]')).not.toBeNull()
+  })
+
+  it('stays on a preview picked while the agent works, as it goes on to edit another gadget', async () => {
+    mocks.search = { chat: 3 }
+    mocks.chatGatekeepers = [PLAN]
+    mocks.workpieces = [{ id: 2, type: 'gadget', title: 'Budget', commitId: 'head' }]
+    await openEditor('desktop')
+    await act(async () => mocks.chatPane!.onAgentActiveChange(3, true))
+    await act(async () => tab('Plan')!.click())
+    mocks.navigate.mockClear()
+
+    await act(async () => mocks.chatPane!.onStreamingActiveFileChange(3, { workpieceId: 2, filename: 'app.tsx' }))
+
+    expect(mocks.navigate.mock.calls.map(([{ search }]) => search({}))).not.toContainEqual(expect.objectContaining({ w: 2 }))
+    expect(tab('Plan')?.getAttribute('aria-current')).toBe('page')
   })
 })
 

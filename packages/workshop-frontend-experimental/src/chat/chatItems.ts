@@ -50,7 +50,7 @@ export type ToolEntry =
       /** Still being written or run. */
       running?: boolean
     }
-  | { type: 'observation'; key: string; label: string; resource?: ResourceLink; description: string; fields: ActionField[] }
+  | { type: 'observation'; key: string; label: string; resource?: ResourceLink; description: string; fields: ActionField[]; gatekeeperId?: number }
 
 /**
  * One thing in the making of a reply: a step taken, what was thought before something was said
@@ -132,7 +132,7 @@ export type ActionItem = Row & {
   /**
    * It creates something in one of the user's accounts (`ActionLogEntry.creation`), which approving
    * it asks where: through the connection it creates, whose creation spec says what and on which
-   * service. Only while it is pending.
+   * service. Only while it is pending, and once denied, which discarded that connection.
    */
   creation?: { gatekeeperId: number }
   /**
@@ -185,6 +185,26 @@ export type ActionItem = Row & {
    * reply. Under the turn is what the agent waits on, and a creation, which ask there and then.
    */
   inline: boolean
+}
+/**
+ * What a turn read or changed through a connection that draws it, once for each thing in the turn:
+ * the whole connection, where its gatekeeper draws what it reaches (`FeedContext.previewable`), or
+ * the one item an action names (`ActionDescription.location`), which is itself the offer of that
+ * item's drawing. Its card opens it beside the chat; nothing opens it by itself.
+ */
+export type PreviewItem = Row & {
+  kind: 'preview'
+  gatekeeperId: number
+  /** The one item drawn, by the anchor its connection's code is sent to. */
+  item?: string
+  /** The item's name, or the connection's. */
+  title: string
+  /** The connection's title, where the item has its own. */
+  connectionTitle?: string
+  /** Where it is at its service. */
+  url?: string
+  /** A change of the chat's to it waits to be decided. */
+  hasPending: boolean
 }
 export type HookItem = Row & {
   kind: 'hook'
@@ -270,7 +290,7 @@ export type ErrorItem = Row & {
  * where they happened, but for an action that is in the conversation from the start
  * (`ActionItem.inline`). An approval or a connection request is one only until it is decided.
  */
-export type ArtefactItem = OutputItem | HookItem | ActionItem | ConnectionItem | WebFetchItem
+export type ArtefactItem = OutputItem | PreviewItem | HookItem | ActionItem | ConnectionItem | WebFetchItem
 
 /** One row of the conversation. */
 export type ChatItem = UserItem | AssistantItem | ArtefactItem | NoticeItem | DividerItem | ErrorItem
@@ -314,6 +334,11 @@ export type FeedContext = {
   awaited?: boolean
   /** Formats seen while their `createGadget` call streamed, by tool call id. */
   outputFormats?: ReadonlyMap<string, OutputFormat>
+  /**
+   * The connections whose gatekeepers draw the whole of what they reach (`hasGadgetUi`), as far as
+   * they are known: what a turn reads or changes through one is offered as a card (`PreviewItem`).
+   */
+  previewable?: ReadonlySet<number>
   /**
    * The chat's actions not decided yet whose messages are not in `messages` (a slash command's has
    * none), oldest first, which are shown first under the conversation, with the open turn's
@@ -515,7 +540,7 @@ const actionItem = (id: number, log: ActionLog, automatic = false, awaited = fal
       state === 'pending' && gatekeeperId !== undefined && actionKind && description.autoApprovable === true
         ? { gatekeeperId, actionKind }
         : undefined,
-    creation: state === 'pending' && log.creation && gatekeeperId !== undefined ? { gatekeeperId } : undefined,
+    creation: state !== 'approved' && log.creation && gatekeeperId !== undefined ? { gatekeeperId } : undefined,
     waitsForKeep: state === 'pending' && description.awaitDecision !== true && !log.creation && !kept,
     kept,
     failure: state === 'pending' && log.applyError ? failureOf(log.applyError) : undefined,
@@ -569,6 +594,8 @@ const callEntry = (call: AiToolCall, reasoning: string | undefined): Omit<CallEn
 
 const observationEntry = (log: ActionLogEntry & { type: 'observation' }): Omit<ObservationEntry, 'key'> => ({
   type: 'observation',
+  // The connection the read brings into the chat: none for a connection's reads of itself, its own preview's.
+  gatekeeperId: log.gadgetId === log.gatekeeperId ? undefined : log.gatekeeperId,
   label: `Read ${log.description.title || log.resourceTitle || 'a resource'}`,
   resource: resourceOf(log),
   description: log.description.description,
@@ -659,6 +686,34 @@ const keptText = (message: Message<'merge'>, actor: string, titles: ReadonlyMap<
   return `${actor} kept changes to ${named.map((title) => `“${title}”`).join(' and ')}`
 }
 
+type Previewed = Pick<PreviewItem, 'gatekeeperId' | 'item' | 'title' | 'connectionTitle' | 'url'>
+
+/**
+ * What the chat's reads and actions offer to draw (`PreviewItem`), and whether a change of the
+ * chat's waits on each. Not a connection's reads of itself, which are its own drawing in the pane,
+ * nor anything of one whose creation was denied, which made nothing to draw.
+ */
+const previewsOf = (messages: readonly AiChatMessage[], { previewable, waitingBefore = [] }: FeedContext) => {
+  const logs = [...messages.flatMap((message) => (message.type === 'action' && message.actionLog ? [message.actionLog] : [])), ...waitingBefore]
+  const denied = new Set(logs.flatMap((log) => (log.type === 'action' && log.creation && log.state === 'rejected' && log.gatekeeperId !== undefined ? [log.gatekeeperId] : [])))
+  // What waits: each change, by its connection and the item it names.
+  const waiting = logs.filter((log) => log.type === 'action' && log.state === 'pending' && log.gatekeeperId !== undefined) as ActionLog[]
+  return {
+    of: (log: ActionLogEntry): Previewed | undefined => {
+      const { gatekeeperId } = log
+      if (gatekeeperId === undefined || log.type === 'bindHook' || denied.has(gatekeeperId)) return undefined
+      if (log.type === 'observation' && log.gadgetId === gatekeeperId) return undefined
+      const location = log.type === 'action' ? log.description.location : undefined
+      if (location) return { gatekeeperId, item: location.anchor, title: location.label, connectionTitle: log.resourceTitle || undefined }
+      if (!previewable?.has(gatekeeperId)) return undefined
+      return { gatekeeperId, title: log.resourceTitle || 'Connection', url: webUrl(log.resourceUrl) }
+    },
+    // The whole connection draws every change to it; an item only those that name it.
+    pending: ({ gatekeeperId, item }: Previewed) =>
+      waiting.some((log) => log.gatekeeperId === gatekeeperId && (item === undefined || log.description.location?.anchor === item)),
+  }
+}
+
 /**
  * Maps a chat's loaded messages, ascending, to what is rendered. Pure: pass the `previous` result
  * to get the same objects back for everything that did not change.
@@ -683,6 +738,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   // turn is over was left for a person, as all of it is behind one action that needs approval.
   const automatic = context.automatic === true && context.agentActive === true
   const actor = ({ id, name }: AiChatAuthorInfo) => (id === viewerId ? 'You' : name)
+  const previews = previewsOf(messages, context)
 
   const items: ChatItem[] = []
   let pinned: ArtefactItem[] = []
@@ -717,6 +773,19 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   let turn = 'start'
   let steers = 0
   const steerKey = () => `steer:${turn}:${steers++}`
+  // One card a turn for each thing, however often it is read or changed, under the turn until it
+  // ends: where it was first offered, named as the latest of them names it, as a file renamed between.
+  const preview = (id: number, log: ActionLogEntry) => {
+    const found = previews.of(log)
+    if (!found) return
+    const key = `preview:${turn}:${found.gatekeeperId}${found.item === undefined ? '' : `:${found.item}`}`
+    const offered = pinned.findIndex((item) => item.key === key)
+    const first = offered === -1 ? id : pinned[offered].id
+    const hasPending = previews.pending(found)
+    const card = emit<PreviewItem>(key, [first, found.title, found.connectionTitle, found.url, hasPending], () => ({ kind: 'preview', id: first, ...found, hasPending }))
+    if (offered === -1) pinned.push(card)
+    else pinned[offered] = card
+  }
 
   /** Ends the turn before the message, numbered `opener`, that starts the next. */
   const closeTurn = (opener: number) => {
@@ -863,8 +932,10 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
         carryOn()
         const log = message.actionLog
         if (!log) notice(message, 'unknown', 'An action whose details are not available')
-        else if (log.type === 'observation') work.push(emitStep<ObservationEntry>(`observation:${id}`, [message], () => observationEntry(log)))
-        else if (log.type === 'bindHook') {
+        else if (log.type === 'observation') {
+          work.push(emitStep<ObservationEntry>(`observation:${id}`, [message], () => observationEntry(log)))
+          preview(id, log)
+        } else if (log.type === 'bindHook') {
           pinned.push(emit<HookItem>(`hook:${id}`, [message], () => ({
             kind: 'hook',
             id,
@@ -889,6 +960,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
             pinned.push(item)
             decided.push({ item, at: log.appliedAt?.getTime() ?? 0 })
           }
+          preview(id, log)
         }
         break
       }

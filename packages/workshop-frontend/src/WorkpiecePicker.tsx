@@ -1,12 +1,13 @@
 import { useState } from 'react'
 import {
-  CaretLeft, CaretRight, Check, GitBranch, Lightning, PencilSimple, Pulse, X,
+  CaretLeft, CaretRight, Check, FileText, GitBranch, Lightning, PencilSimple, Pulse, X,
 } from '@phosphor-icons/react'
 import { FormatGlyph } from './components/format/FormatVisuals'
 import { Tooltip } from '@cloudflare/kumo'
 import type { GadgetSummary, WorkpieceId, WorktreeSummary } from '@gadgets/workshop-shared/api'
 import { CountBadge } from './components/CountBadge'
 import { WorkshopIconButton, WorkshopInput } from './components/WorkshopControls'
+import { previewKey, type ChatConnectionPreview, type ConnectionPreview } from './features/connection-preview/connectionPreview'
 import { GadgetContextMenu } from './features/gadget-deletion/GadgetContextMenu'
 import { isImeComposing } from './keyboardEvent'
 
@@ -31,6 +32,9 @@ interface WorkpiecePickerProps {
   onRename: (id: WorkpieceId, title: string) => void
   // Asks to delete a gadget, from its right-click menu; the caller confirms it.
   onDelete: (gadget: GadgetSummary) => void
+  // The previews of the selected chat's connections, in their own group after the worktrees.
+  previews: readonly ChatConnectionPreview[]
+  onSelectPreview: (preview: ConnectionPreview) => void
   pendingActivityCount: number
   onOpenActivity: () => void
 }
@@ -46,6 +50,8 @@ export default function WorkpiecePicker({
   onSelect,
   onRename,
   onDelete,
+  previews,
+  onSelectPreview,
   pendingActivityCount,
   onOpenActivity,
 }: WorkpiecePickerProps) {
@@ -246,6 +252,51 @@ export default function WorkpiecePicker({
                 </div>
               )
             })}
+          </>
+        )}
+
+        {previews.length > 0 && (
+          <>
+            {expanded ? (
+              <span className="mt-3 mb-1 px-2 text-[11px] font-medium uppercase tracking-[0.06em] text-kumo-inactive">
+                Previews
+              </span>
+            ) : (
+              <span aria-hidden="true" className="mx-2 mt-2 mb-1.5 border-t border-kumo-line" />
+            )}
+            {previews.map(({ preview, hasPending }) => (
+              <div
+                key={previewKey(preview)}
+                className={`flex items-center rounded-lg text-[13px] leading-[18px] tracking-[-0.25px] text-kumo-default transition-colors hover:bg-kumo-tint ${
+                  expanded ? 'h-8 gap-1 pl-2 pr-1' : 'h-9 w-9 justify-center self-center'
+                }`}
+              >
+                <Tooltip content={`${preview.title}${hasPending ? ' · Changes waiting' : ''}`} asChild>
+                  <button
+                    type="button"
+                    onClick={() => onSelectPreview(preview)}
+                    aria-label={expanded ? undefined : preview.title}
+                    className={`relative flex min-w-0 cursor-pointer items-center text-left ${
+                      expanded ? 'flex-1 gap-2' : 'h-full w-full justify-center'
+                    }`}
+                  >
+                    {preview.iconUrl
+                      ? <img src={preview.iconUrl} alt="" className={`flex-shrink-0 ${expanded ? 'size-[15px]' : 'size-[17px]'}`} />
+                      : <FileText size={expanded ? 15 : 17} className="flex-shrink-0 text-kumo-inactive" />}
+                    {expanded && (
+                      <span className="min-w-0 flex-1 truncate">{preview.title}</span>
+                    )}
+                    {hasPending && (
+                      <span
+                        role="img"
+                        aria-label="Changes waiting"
+                        className={`${expanded ? '' : 'absolute right-1 top-1'} h-1.5 w-1.5 flex-shrink-0 rounded-full bg-kumo-brand`}
+                      />
+                    )}
+                  </button>
+                </Tooltip>
+              </div>
+            ))}
           </>
         )}
 

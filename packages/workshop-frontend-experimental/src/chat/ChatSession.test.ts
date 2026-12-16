@@ -102,6 +102,8 @@ const fakeOverseer = (chats: Promise<AiChatMetadata[]>, histories: Record<number
     mergeChanges: vi.fn<Overseer['mergeChanges']>(async () => ({ outcome: 'merged' })),
     setChatMode: vi.fn<Overseer['setChatMode']>(async () => {}),
     listSlashCommands: vi.fn<Overseer['listSlashCommands']>(async () => []),
+    listChatGatekeepers: vi.fn<Overseer['listChatGatekeepers']>(async () => []),
+    getGatekeeperById: vi.fn<ChatOverseer['getGatekeeperById']>(),
     updateChatFromMainline: vi.fn<Overseer['updateChatFromMainline']>(async () => ({ conflictPaths: [] })),
     revertChanges: vi.fn<Overseer['revertChanges']>(async () => {}),
     submitCodeChange: vi.fn<Overseer['submitCodeChange']>(async (_chatId, { generation, revision }) => ({ generation, revision: revision + 1 })),
@@ -890,6 +892,20 @@ describe('ChatSession', () => {
       server.metadata(chat(0, 'Chat', 2))
 
       expect(ready(session)).toMatchObject({ work: [], activity: undefined, items: [{ kind: 'user' }, { kind: 'assistant', text: 'Done' }] })
+    })
+
+    it('says a connection was read while the agent is idle, as by a gadget beside the chat', async () => {
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]), { 0: page(userMessage(0, 'go'), agentMessage(1, 'Done')) })
+      const session = await started(fake)
+      const before = ready(session).gatekeepersSeen
+
+      fake.server().message(actionMessage(2, {
+        id: 8, type: 'observation', from: 'gadget', gadgetId: 4, gatekeeperId: 5, resourceTitle: 'Decisions', createdAt: new Date(0), state: 'approved',
+        description: { title: 'Read Decisions', description: '' },
+      }))
+
+      expect(ready(session)).toMatchObject({ agentActive: false, work: [] })
+      expect(ready(session).gatekeepersSeen).not.toBe(before)
     })
 
     it('remembers what a streamed creation was making, for the card it becomes', async () => {

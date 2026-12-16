@@ -410,9 +410,10 @@ at the place it waited; the two change places in one frame, with nothing leaving
 (`LiveRows.Row`'s `id`, which `MessageList` looks for). A card still under the turn when the reply
 lands, such as a new gadget's, slides down past the reply's steps on the row's own clock. The card is
 the conversation's width whatever its badge says (`ActionCard`), so "Waiting" becoming "Approved by
-…" does not resize it, and what a new gadget or a new change opens beside the chat opens once the
-card has arrived (`useOpenNewOutputs`' `AFTER_ARRIVAL`), not across its arrival; new changes are
-looked for through the whole conversation (`NewChanges`). Whoever answers one, or the Keep question, goes on
+…" does not resize it, and a new gadget the chat makes opens beside the chat once the card has
+arrived (`useOpenNewOutputs`' `AFTER_ARRIVAL`), not across its arrival; an older one of the open
+turn, paged in with earlier history, is no newer for that (`NewOutputs`). What a
+connection draws never opens by itself (see A connection beside the chat). Whoever answers one, or the Keep question, goes on
 in the draft: what they answered with goes away, and the focus would go with it, so the cursor is
 put in the message (`ChatPane`'s `answering`), except on a touch screen, where that would bring up the
 keyboard over the conversation.
@@ -463,10 +464,14 @@ gadget by the title it had then, and the spot in it its page had said) is a pill
 words, as it was in the draft (below, and Beside the page), with what was at the spot in its card.
 It is not among the words, and copying the message leaves it out. A message that waits for the
 agent says it too (`queuedSteers`). Choosing it shows that gadget beside the chat at that spot
-(`ChatPane`'s `onOpenFocus`, `aside.show` with the spot), which the composer then offers again as
-the message has it; what cannot be shown says so under the conversation (`canShowFocus`): a
-gadget since deleted, or a connection, which the old app shows in a gadget's place and this one
-does not.
+(`ChatPane`'s `onOpenFocus`, `aside.show` with the spot), or what the connection it names draws
+(`resolveFocusTarget`: the item of a folder the spot is in, its anchor or that and a space, where
+the chat changed or read that item, else the whole where the connection draws it, else the item,
+told by the chat's connections; before those are read, the loaded rows tell only an item they name
+exactly or a whole a turn's card offered, and anything else waits for them, Finding… under the
+conversation, rather than guess a whole document's spot to be an item of it), which the composer
+then offers again as the message has it; what cannot be shown says so under the conversation: a
+gadget since deleted.
 
 What the agent writes can say anything, so `Markdown` renders no HTML, links only web and mail
 addresses, and links an image from elsewhere instead of loading it, which would tell whoever is
@@ -808,7 +813,8 @@ there is no way to have it back but another offer. It is beside the draft, not i
 it is written, undone or kept. It is said to a screen reader with what the draft holds, as it
 comes and changes, and as it is taken off, and the draft says how Backspace takes it off. Whoever has the composer offers it (`useViewing`, from
 `aside/PaneFocus`, only what a message there may say: a gadget of the workspace the message goes
-to, and one still to be kept only to the chat that made it), and what the line says is what is
+to, one still to be kept only to the chat that made it, and a connection, which a message gives
+its chat, only to the chat it was shown beside), and what the line says is what is
 sent (`onSend`'s `focus`). The rules are the old app's. Each offer goes once, so one taken off
 stays off until the next: the gadget shown, even again, another spot, the viewer going into the
 gadget's page, a sent message's focus opened. A first message that could not be sent is given back
@@ -2501,13 +2507,12 @@ as it does for a pointer that is only beside one.
 
 ### A connection beside the chat
 
-What a chat's actions change through a connection whose gatekeeper draws what it reaches
-(`describe().hasGadgetUi`, asked once per connection, and a few times more, further apart, where it
-refuses, as its service may only be slow, `useConnectionPreviews`; an action that names
-the item it changes, `ActionDescription.location`, is itself the offer of that item) opens beside
-the chat as a connection item (`connection-<id>`, or `connection-<id>:<anchor>` for one file of a
-folder): a Google Doc, Sheet or Slides deck drawn by its gatekeeper's own code in the gadget
-sandbox (`ConnectionPreview`, `getUiBundle()`), read-only, through a session to the connection
+What a chat reads or changes through a connection whose gatekeeper draws what it reaches
+(`ChatGatekeeperInfo.hasGadgetUi`; an action that names the item it changes,
+`ActionDescription.location`, is itself the offer of that item) opens beside the chat as a
+connection item (`connection-<id>`, or `connection-<id>:<anchor>` for one file of a folder): a
+Google Doc, Sheet or Slides deck drawn by its gatekeeper's own code in the gadget sandbox
+(`ConnectionPreview`, `getUiBundle()`), read-only, through a session to the connection
 (`connectToGadget()`, on the chat's branch only in Fork) that shows the changes waiting on it
 marked, and told to read again (`{ type: 'refresh' }`) as the actions on what it draws change.
 Saving what a connection was to create (`ActionLogEntry.creation`, approved) restarts the
@@ -2517,31 +2522,62 @@ where the connection is held back until its workspace restarts (`pendingRestart`
 whoever reviews a change sees it in the document rather than imagining it from a diff, and whoever
 works on a document sees what it says without another tab. It is not edited here: the pane's menu
 opens it at its service (a file made in the chat at the address its saving gave it, which the
-changes made to it before have none of: the action that made it says it, and so does the
-workspace's connection, `drawnWith`), and the frame has no way out of its own. Ways in: an action card's resource, a request's row in the Keep card, the
-library's picker beside the chat, and by itself, the first time a chat changes a thing while it
-is open, as the change is queued. That is on the terms a new gadget opens on, which is shown when
-it is made and not when it is changed again: once, so not for a later change to the thing, nor to
-one the chat had changed before it was opened, nor to one that gave way to something made after
-it; in Auto as in Review; the later of the two where both come together; and one that Auto applied
-before its connection said it draws it as any other (`useOpenNewOutputs`, `NewToShow`). A file and
-a gadget are to open alike: a change to when one opens is a change to both. Answers stay
-in the chat: the Keep card is the one place a change is approved or denied. What an applied change
-did cannot be drawn, as a read shows what is saved; its action card's fields stay the record of it.
-The `doc-edit` scenario has one.
+changes made to it before have none of), and the frame has no way out of its own.
 
-The library beside a chat lists such a connection only while a change of the chat's waits on it
-(`listedBesideChat` over `chatAsideItems`, in `useChatLibrary`), with what the workspace made.
-The workspace says every action that waits, however far back, so the list is the same however
-much of the conversation is loaded; what the chat changed and kept, or was sent and has not
-changed, is not listed, as nothing says which chat can reach which connection but the messages
-themselves, which are not all loaded. Those are opened from where they are in the conversation:
-an action's card and the keep card beside the chat, the pill of the message one was sent with at
-its service. Whatever is shown is
-described all the same (`ChatLibrary.known`): by the chat's own rows, or by the workspace's
-connections (`connectionItems`), which say how each is drawn and where it is, read beside a chat
-alone (`useWorkspaceConnections`) and again when the chat has seen another made
-(`connectionsSeen`: sent with a message, or asked for and set up), as nothing says when one is.
+Which connections a chat can see, and what each draws, is the workspace's to say
+(`Overseer.listChatGatekeepers(chatId)`, read by `useChatGatekeepers`, plain in
+`connections/chatGatekeepers.ts`): every connection the chat's agent can see, whether it draws its
+whole, the items its actions changed, and its service's name and logo
+(`listGatekeeperVendors()`, read once a connection to the backend). They are shown as soon as they
+are listed, the listing's stub let go then; the logos join them once read, and one recorded before
+the workspace kept `hasGadgetUi` is taken to draw no whole until it is asked (`describe()`, once
+for as long as the app runs, which has the workspace keep it), so that a slow service holds back
+none of the rest. No reply is waited on past a deadline, after which its stubs are let go. They are
+read again whenever what the chat shows of its connections changes (`gatekeepersSeen`, written out
+rather than counted: each action and how it stands, as a creation denied deletes its connection,
+each read, each message's focus and capsules, each one asked for and how that stands), on a new
+connection to the backend, and a few more times, further apart, after a read that failed, but not
+for a workspace the viewer may only use, which is refused them. The conversation and the library
+beside it share one read.
+
+It never opens by itself, as a gadget the chat makes does. A turn that read or changed such a
+thing has a card for it at its end (`PreviewItem`, `ConnectionPreviewCard`, drawn as an output's
+card, with its service's logo and Pending changes while a change of the chat's waits on it), one
+for each thing however often the turn read or changed it, and the next turn that does has its own;
+nothing for a connection's reads of itself, as its own preview, nor for one whose creation was
+denied. The chat tells which connections draw their whole only once the workspace says
+(`ChatSession.showPreviewsOf`). Ways in: that card, an action card's resource, a request's row in
+the Keep card, and the library's picker beside the chat. Answers stay in the chat: the Keep card is
+the one place a change is approved or denied. What an applied change did cannot be drawn, as a read
+shows what is saved; its action card's fields stay the record of it. The `doc-edit` scenario has
+one.
+
+The library beside a chat lists, with what the workspace made, every connection of the chat's that
+draws its whole and every item of one its actions changed, however far back and whether or not a
+change still waits on it (`chatConnectionItems`), each once with what the loaded conversation
+says of it (`withChatConnections` over `chatAsideItems`: when it was last read or changed, and
+whether a change waits); what the conversation does not show yet comes after all that has a time.
+Whatever is shown is described all the same (`ChatLibrary.known`): by the chat's own rows, or by
+the chat's connections as wholes (`connectionItems`), which say how each is drawn and where it is,
+for one opened from the pill of the message it was sent with or from the address after a reload;
+and for one shown that those do not list, as a link can name, by the workspace's, read only then,
+as reading them asks each of its services. An item no listing names, as a file of a folder named by a
+message's focus, is shown as its connection is, on the chat's branch (`asideItemFor`).
+An item of a folder is named by its own label, and its connection's title (`connectionTitle`) is
+what a message's focus on it names.
+
+Where the reader is in what a connection draws is kept as a gadget's is (`ConnectionPreview`'s
+`keepFocus` and `sendTo` over its own `FocusRelay`, `useGadgetFocus` given it in `AsidePane`):
+reported by its page, offered to the composer by the connection's id and title once its code has
+loaded (`connectionFocusOf`: a message naming a connection the workspace does not have is refused
+whole, so a stale link's, or one deleted while shown, as a draft denied, is offered nothing), in
+the address as `?at=`, and sent back there; a page with no spot kept starts at the one item drawn
+(`defaultAnchor`), which is offered until the page reports a spot (`ShownGadget.spot`), and each
+item of a folder is left where it was apart (`focusKey`) and offered anew as it is shown. Its reader
+picks things (`ShownGadget.picks`), as the old app's preview does: another context under the same
+anchor is a new offer, and a pick let go (as a refresh lets text selected go) or a return to the
+item makes none, so an offer that went with a message stays gone. A preview whose connection's creation is
+denied stops, and says so.
 
 ## On a narrow screen
 

@@ -8,6 +8,25 @@ const cachedPromises = new WeakMap<RpcStub<AuthenticatedApi>, Promise<Gatekeeper
 
 const EMPTY: readonly GatekeeperVendorInfo[] = []
 
+/**
+ * The deployment's vendors (listGatekeeperVendors), listed once per session, and again after a
+ * listing that failed or had a vendor it could not load, which may load by then.
+ */
+export function loadGatekeeperVendors(api: RpcStub<AuthenticatedApi>): Promise<GatekeeperVendorInfo[]> {
+  let promise = cachedPromises.get(api)
+  if (!promise) {
+    promise = (async () => await api.listGatekeeperVendors())().then((list) => {
+      if (list.some(({ unavailable }) => unavailable)) cachedPromises.delete(api)
+      return list
+    }, (err: unknown) => {
+      cachedPromises.delete(api)
+      throw err
+    })
+    cachedPromises.set(api, promise)
+  }
+  return promise
+}
+
 /** The deployment's vendors (listGatekeeperVendors), plus whether the load has settled. */
 export function useGatekeeperVendorsStatus(
   authenticatedApi: RpcStub<AuthenticatedApi> | null,
@@ -22,17 +41,7 @@ export function useGatekeeperVendorsStatus(
     let cancelled = false
     setState((prev) => (prev.settled ? { vendors: EMPTY, settled: false } : prev))
 
-    let promise = cachedPromises.get(authenticatedApi)
-    if (!promise) {
-      const api = authenticatedApi
-      promise = (async () => await api.listGatekeeperVendors())().catch((err: unknown) => {
-        cachedPromises.delete(api)
-        throw err
-      })
-      cachedPromises.set(api, promise)
-    }
-
-    promise
+    loadGatekeeperVendors(authenticatedApi)
       .then((list) => { if (!cancelled) setState({ vendors: list, settled: true }) })
       .catch((err) => {
         logRpcFailure('Failed to load vendors:', err)

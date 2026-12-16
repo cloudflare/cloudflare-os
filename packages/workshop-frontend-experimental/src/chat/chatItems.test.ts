@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AiChatMessage } from '@gadgets/workshop-shared/api'
+import { gatekeepersSeen } from '@/aside/asideItems'
 import { continuesRun, outOfCreditsAt, toChatFeed, type ChatFeed, type ChatItem } from './chatItems'
 import recordedDevChat from './fixtures/dev-chat.json'
 import { readFixture } from './fixtures/readFixture'
@@ -421,10 +422,10 @@ describe('toChatFeed', () => {
       expect(rules).toEqual({ Label: { gatekeeperId: 7, actionKind: LABEL }, 'Create issue': undefined, Relabel: undefined })
     })
 
-    it('marks a pending action that creates something, to ask where, and not once it is decided', () => {
-      const result = feed(action({ title: 'Create Document', creation: true }), action({ title: 'Made', creation: true, state: 'approved' }), action({ title: 'Post' }))
+    it('marks a pending action that creates something, to ask where, and one denied, which discarded it, but not one approved', () => {
+      const result = feed(action({ title: 'Create Document', creation: true }), action({ title: 'Made', creation: true, state: 'approved' }), action({ title: 'Dropped', creation: true, state: 'denied' }), action({ title: 'Post' }))
       const creations = Object.fromEntries(only(result, 'action').map(({ title, creation }) => [title, creation]))
-      expect(creations).toEqual({ 'Create Document': { gatekeeperId: 7 }, Made: undefined, Post: undefined })
+      expect(creations).toEqual({ 'Create Document': { gatekeeperId: 7 }, Made: undefined, Dropped: { gatekeeperId: 7 }, Post: undefined })
     })
 
     it('marks the pending actions keeping applies, and not one the agent waits on, nor a creation', () => {
@@ -784,5 +785,68 @@ describe('toChatFeed', () => {
         { kind: 'user', text: 'Second message, sent live', from: undefined },
       ])
     })
+  })
+})
+
+// A record with more said of it than the builders say.
+const logged = (source: ReturnType<typeof action>, patch: Record<string, unknown>) => ({ ...source, actionLog: { ...source.actionLog!, ...patch } }) as ReturnType<typeof action>
+const previews = (result: ChatFeed) => only(result, 'preview')
+
+describe('what a connection draws', () => {
+  const DOC = 61
+  const FOLDER = 62
+  const readDoc = () => logged(observation({ title: 'Read Decisions', resource: { title: 'Decisions', url: 'https://docs.example.com/d' } }), { gatekeeperId: DOC })
+  const editDoc = (state: 'pending' | 'approved' = 'pending') => action({ title: 'Append', gatekeeperId: DOC, state, resource: { title: 'Decisions', url: 'https://docs.example.com/d' } })
+  const editFile = (anchor: string, state: 'pending' | 'approved' = 'pending') => {
+    const source = action({ title: 'Edit', gatekeeperId: FOLDER, state, resource: { title: 'Team folder' } })
+    return logged(source, { description: { ...(source.actionLog as { description: object }).description, location: { anchor, label: `File ${anchor}` } } })
+  }
+  const drawn = { ...viewer, previewable: new Set([DOC]) }
+
+  it('offers one card a turn for each thing read or changed through a connection that draws it, at the end of the turn', () => {
+    const result = toChatFeed(history([user('add a line'), readDoc(), editDoc(), readDoc(), agent({ text: 'Done.' })]), drawn)
+    expect(previews(result)).toMatchObject([{ key: 'preview:0:61', gatekeeperId: DOC, title: 'Decisions', url: 'https://docs.example.com/d', hasPending: true }])
+    // Under the turn, where an output's card is; the change that waits for Keep is where it was made.
+    expect(result.pinned.map(({ kind }) => kind)).toEqual(['preview'])
+    // The next turn that reads it again has a card of its own, and the last one's stays where its turn ended.
+    const next = toChatFeed(history([user('add a line'), readDoc(), editDoc('approved'), agent({ text: 'Done.' }), user('read it again'), readDoc()]), drawn)
+    expect(previews(next).map(({ key, hasPending }) => [key, hasPending])).toEqual([['preview:0:61', false], ['preview:4:61', false]])
+    expect(next.pinned.map(({ key }) => key)).toEqual(['preview:4:61'])
+  })
+
+  it('offers the item an action names whatever its connection says, one card for each item, under its folder’s title', () => {
+    const result = toChatFeed(history([user('edit them'), editFile('doc-1'), editFile('doc-1'), editFile('doc-2', 'approved')]), viewer)
+    expect(previews(result).map(({ key, item, title, connectionTitle, hasPending }) => [key, item, title, connectionTitle, hasPending])).toEqual([
+      ['preview:0:62:doc-1', 'doc-1', 'File doc-1', 'Team folder', true],
+      ['preview:0:62:doc-2', 'doc-2', 'File doc-2', 'Team folder', false],
+    ])
+  })
+
+  it('offers nothing for a connection not known to draw, a connection’s reads of itself, nor one whose creation was denied', () => {
+    expect(previews(toChatFeed(history([user('add a line'), readDoc(), editDoc()]), viewer))).toEqual([])
+    const ownRead = logged(readDoc(), { from: 'gadget', gadgetId: DOC })
+    expect(previews(toChatFeed(history([user('look'), ownRead]), drawn))).toEqual([])
+    const denied = logged(action({ title: 'Create', gatekeeperId: DOC, state: 'denied', creation: true }), {})
+    expect(previews(toChatFeed(history([user('make one'), denied, readDoc()]), drawn))).toEqual([])
+  })
+
+  it('names a turn’s card for an item as the turn’s latest change to it does, as one renamed between', () => {
+    const renamed = editFile('doc-1')
+    const final = logged(renamed, { description: { ...(renamed.actionLog as { description: object }).description, location: { anchor: 'doc-1', label: 'Final' } } })
+    const result = toChatFeed(history([user('edit it'), editFile('doc-1'), final]), viewer)
+    expect(previews(result).map(({ key, title }) => [key, title])).toEqual([['preview:0:62:doc-1', 'Final']])
+  })
+
+  it('brings no connection into the chat by its reads of itself, so that a gadget’s read of it does', () => {
+    const ownRead = logged(readDoc(), { from: 'gadget', gadgetId: DOC })
+    const looked = gatekeepersSeen(toChatFeed(history([user('look'), ownRead]), drawn))
+    expect(looked).toBe(gatekeepersSeen(toChatFeed(history([user('look')]), drawn)))
+    expect(gatekeepersSeen(toChatFeed(history([user('look'), ownRead, logged(readDoc(), { from: 'gadget', gadgetId: 5 })]), drawn))).not.toBe(looked)
+  })
+
+  it('counts a change waiting from before the loaded messages as pending', () => {
+    const waiting = editDoc().actionLog!
+    const result = toChatFeed(history([user('read it'), readDoc()]), { ...drawn, waitingBefore: [waiting] })
+    expect(previews(result)[0]).toMatchObject({ hasPending: true })
   })
 })

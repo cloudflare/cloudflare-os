@@ -6,7 +6,7 @@ import { useChatSessions } from './ChatSessionsContext'
 /** What can be asked of a chat. Each is stable for the life of the session. */
 export type ChatActions = Pick<
   ChatSession,
-  'send' | 'listCommands' | 'dismissSendError' | 'stopAgent' | 'loadEarlier' | 'retry' | 'approveAction' | 'rejectAction' | 'denyConnection' | 'alwaysApprove' | 'approveWebFetches' | 'denyWebFetch' | 'setHookEnabled' | 'rename' | 'markUnreadFrom' | 'keepChanges' | 'discardChanges' | 'attachmentContent' | 'messageFiles' | 'compactionSummary' | 'markRead' | 'view' | 'rawMessage' | 'setMode' | 'keepAlways' | 'denyActions' | 'rejectActions'
+  'send' | 'listCommands' | 'dismissSendError' | 'stopAgent' | 'loadEarlier' | 'retry' | 'approveAction' | 'rejectAction' | 'denyConnection' | 'alwaysApprove' | 'approveWebFetches' | 'denyWebFetch' | 'setHookEnabled' | 'rename' | 'markUnreadFrom' | 'keepChanges' | 'discardChanges' | 'attachmentContent' | 'messageFiles' | 'compactionSummary' | 'markRead' | 'view' | 'rawMessage' | 'setMode' | 'keepAlways' | 'denyActions' | 'rejectActions' | 'showPreviewsOf'
 >
 
 const LOADING: ChatSnapshot = { status: 'loading' }
@@ -32,11 +32,13 @@ export const useChatSession = (workspaceId: string, chatId: number): { chat: Cha
   return { chat, actions: session }
 }
 
-const OUTLINE = ['title', 'items', 'pinned', 'mode', 'agentActive'] as const
+const OUTLINE = ['title', 'items', 'pinned', 'mode', 'agentActive', 'gatekeepersSeen'] as const
 
 /**
  * What of a chat outlasts a word of its reply: its rows, what it is called, how its changes are
- * kept and whether its agent is at work. Not what is being written, which is new many times a second.
+ * kept, whether its agent is at work, and the signs of its connections (`gatekeepersSeen`), the
+ * turn's included, so that its listing is the one the chat itself reads. Not what is being
+ * written, which is new many times a second.
  */
 export type ChatOutline =
   | Exclude<ChatSnapshot, { status: 'ready' }>
@@ -46,8 +48,8 @@ export type ChatOutline =
 export const chatOutline = (was: ChatOutline, now: ChatSnapshot): ChatOutline => {
   if (now.status !== 'ready') return now
   if (was.status === 'ready' && OUTLINE.every((part) => was[part] === now[part])) return was
-  const { status, title, items, pinned, mode, agentActive } = now
-  return { status, title, items, pinned, mode, agentActive }
+  const { status, title, items, pinned, mode, agentActive, gatekeepersSeen } = now
+  return { status, title, items, pinned, mode, agentActive, gatekeepersSeen }
 }
 
 /**

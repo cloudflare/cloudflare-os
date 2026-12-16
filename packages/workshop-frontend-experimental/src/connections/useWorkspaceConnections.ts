@@ -9,7 +9,7 @@ import { readWorkspaceConnections, type WorkspaceConnection } from './workspaceC
  * read alone, and let go after. Nothing says when a connection is made, so what stays open while
  * one may be reads them again whenever `revision` changes, and has the last until the new are in.
  */
-export const useWorkspaceConnections = (workspaceId: string, open = true, revision = 0): WorkspaceConnection[] | undefined => {
+export const useWorkspaceConnections = (workspaceId: string, open = true, revision: number | string = 0): WorkspaceConnection[] | undefined => {
   const { api, reconnecting } = useApi()
   const [read, setRead] = useState<{ workspaceId: string; connections: WorkspaceConnection[] }>()
 

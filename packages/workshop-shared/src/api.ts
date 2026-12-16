@@ -6262,6 +6262,36 @@ export type AgentSpawnerInfo = {
   env?: AgentSpawnerEnvEntry[];
 };
 
+/** One connection a chat's agent can see, as Overseer.listChatGatekeepers() lists it. */
+export type ChatGatekeeperInfo = {
+  /** The connection's workpiece ID. */
+  id: WorkpieceId;
+
+  /** The resource's display title, when known. */
+  resourceTitle?: string;
+
+  /** The resource's external URL, when known. */
+  resourceUrl?: string;
+
+  /** How this connection was created (vendor, resource type, ambient, etc.). */
+  creationSpec: GatekeeperCreationSpec;
+
+  /**
+   * Whether the connection declared a whole-resource preview UI
+   * (`ResourceDescription.hasGadgetUi`). Absent on a connection not yet described since this flag
+   * was stored: one created before then, or a resource the agent created, a new draft among them.
+   * `GatekeeperClient.describe()` reports the flag and records it.
+   */
+  hasGadgetUi?: boolean;
+
+  /**
+   * Specific items inside this connection touched by actions in this chat
+   * (`ActionDescription.location`), deduplicated by anchor in order of first appearance, each with
+   * the latest label given for it. Absent when no action named one.
+   */
+  items?: GadgetFocus[];
+};
+
 /**
  * The id under which a deployment turns the admin connection (see Overseer.newAdminGatekeeper())
  * off, as it disables a vendor: AdminApi.setGatekeeperMode(ADMIN_CONNECTION_ID, "disabled") (see
@@ -6823,6 +6853,16 @@ export interface Overseer extends RpcTarget {
    * it was deleted. Not available in use-only sessions.
    */
   getChatMetadata(chatId: number): Promise<AiChatMetadata | undefined>;
+
+  /**
+   * List the connections a chat's agent can see, in workpiece ID order. They are those in its env
+   * from the outset (the workspace's bindings or its spawner's, and the ambient ones), those the
+   * chat brought in (pasted, focused, connected on request or created by the agent), and those its
+   * actions touched, each with the items those actions changed. Models and agent spawners are left
+   * out, as are connections since removed. Read from the workspace alone: no provider is called.
+   * Empty if no chat has that id. Not available in use-only sessions.
+   */
+  listChatGatekeepers(chatId: number): Promise<ChatGatekeeperInfo[]>;
 
   /**
    * List available language models; decision models are left out. The first listed model should

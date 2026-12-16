@@ -17,6 +17,7 @@ import {
   type AdminWriteRecord, type ObserverBindingPathStep,
   type AgentSpawnerEnvEntry, type AgentSpawnerInfo,
   type ChatAccessRequirement, type ChatAttachmentInfo, type ChatListOptions, type WaitingAsk, type WorkspaceSummary,
+  type ChatGatekeeperInfo, type GadgetFocus,
   type AdminGrantRecord, type FeedbackReportContext,
 } from "@gadgets/workshop-shared/api";
 import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeChange,
@@ -8113,6 +8114,7 @@ class OverseerImpl implements AgentHooks {
       gatekeeperRecord.resourceTitle = description.title;
       gatekeeperRecord.resourceUrl = description.url;
       gatekeeperRecord.hasSlashCommands = description.hasSlashCommands;
+      gatekeeperRecord.hasGadgetUi = Boolean(description.hasGadgetUi);
       this.storage.gatekeepers.put(gatekeeperRecord);
       options?.afterPublish?.(id);
     } catch (error) {
@@ -11487,6 +11489,62 @@ class OverseerImpl implements AgentHooks {
       }
     }
     return taken;
+  }
+
+  // The connections chat `chatId`'s agent can see, in ID order: its seed (or the default list it
+  // would take), every ambient one if it is a regular chat (see prepareChatBindings), those its log
+  // brought in, and those its actions and reads touched, with the items the actions changed. A
+  // connection's UI reading itself, drawn in the chat, brings nothing in. No provider is called.
+  listChatGatekeepers(chatId: number): ChatGatekeeperInfo[] {
+    if (!this.storage.chatMeta.get(chatId)) return [];
+    let {bindings, spawnerConfig} = this.getChatAgentContext(chatId);
+    let ids = new Set(Object.values(bindings ?? this.defaultBindingList()));
+    let items = new Map<WorkpieceId, Map<string, GadgetFocus>>();
+    let logged = new Set<number>();
+    let recordAction = (actionId: number) => {
+      let action = this.storage.actions.get(actionId);
+      if (!action || action.type === "bindHook" || (action.type === "observation" &&
+          callerGadgetId(action.caller) === action.gatekeeperId)) return;
+      ids.add(action.gatekeeperId);
+      let location = action.type === "action" ? action.description.location : undefined;
+      if (location) {
+        let byAnchor = items.get(action.gatekeeperId) ?? new Map<string, GadgetFocus>();
+        items.set(action.gatekeeperId, byAnchor.set(location.anchor, location));
+      }
+    };
+    for (let msg of this.storage.chats.list({prefix: chatKeyPrefix(chatId)})) {
+      if (msg.type === "message") {
+        for (let capsule of msg.capsules ?? []) ids.add(capsule.gatekeeperId);
+        if (msg.focus) ids.add(msg.focus.gadgetId);
+      } else if (msg.type === "connectionRequest") {
+        if (msg.gatekeeperId !== undefined) ids.add(msg.gatekeeperId);
+      } else if (msg.type === "action") {
+        logged.add(msg.actionId);
+        recordAction(msg.actionId);
+      }
+    }
+    // Those not logged yet, in ID order, so that an item keeps its latest label: the running
+    // step's, logged once its tool returns (see consumeCapturedActions), and pending ones, which
+    // a step being committed or a gadget's write has yet to log.
+    let unlogged = [...this.#capturedActions.get(chatId)?.actions ?? [],
+                    ...this.#pendingOnBranch(`chat:${chatId}`).map(({id}) => id)];
+    for (let actionId of new Set(unlogged.toSorted((a, b) => a - b))) {
+      if (!logged.has(actionId)) recordAction(actionId);
+    }
+    return [...this.storage.gatekeepers.list()].filter(({id, creationSpec: {type}}) =>
+        type !== "aiModel" && type !== "agentSpawner" && this.gatekeeperUsable(id) &&
+        (ids.has(id) || (type === "ambient" && !spawnerConfig))
+    ).map(record => {
+      let found = items.get(record.id);
+      return {
+        id: record.id,
+        resourceTitle: record.resourceTitle,
+        resourceUrl: record.resourceUrl,
+        creationSpec: record.creationSpec,
+        hasGadgetUi: record.hasGadgetUi,
+        items: found && [...found.values()],
+      };
+    });
   }
 
   // Choose a binding name for a resource using the quick model, validated and deduped. Returns
@@ -17007,6 +17065,10 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     return meta && this.impl.chatMetaForClient(meta);
   }
 
+  async listChatGatekeepers(chatId: number): Promise<ChatGatekeeperInfo[]> {
+    return this.impl.listChatGatekeepers(chatId);
+  }
+
   async listModels(): Promise<AiChatAuthorInfo[]> {
     return retryOnDoReset(() => this.#clientUser.listModels(), this.impl.logger);
   }
@@ -17938,6 +18000,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   async setChatNotificationsEnabled(_chatId: number, _enabled: boolean): Promise<void> { this.#deny(); }
   async listChats(_options?: ChatListOptions): Promise<AiChatMetadata[]> { this.#deny(); }
   async getChatMetadata(_chatId: number): Promise<AiChatMetadata | undefined> { this.#deny(); }
+  async listChatGatekeepers(_chatId: number): Promise<ChatGatekeeperInfo[]> { this.#deny(); }
   async listModels(): Promise<AiChatAuthorInfo[]> { this.#deny(); }
   async getChatHistory(_chatId: number, _beforeSequence?: number, _limit?: number): Promise<AiChatHistoryPage> {
     this.#deny();
@@ -19198,6 +19261,13 @@ class GatekeeperClientImpl<Session extends RpcCompatible<Session>>
   async describe(): Promise<ResourceDescription> {
     let description = await this.facet.describe();
     let record = this.impl.storage.gatekeepers.get(this.id);
+    // GatekeeperRecord.hasGadgetUi is absent on a record from before it was stored and on a
+    // resource the agent created (see createExternalResource), until this records it.
+    let hasGadgetUi = Boolean(description.hasGadgetUi);
+    if (record && record.hasGadgetUi !== hasGadgetUi) {
+      record.hasGadgetUi = hasGadgetUi;
+      this.impl.storage.gatekeepers.put(record);
+    }
     if (record?.creationSpec?.type === "agentSpawner" && record.resourceTitle) {
       return {...description, title: record.resourceTitle};
     }

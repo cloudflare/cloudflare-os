@@ -5,6 +5,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GadgetSummary } from '@gadgets/workshop-shared/api'
+import type { ChatConnectionPreview, ConnectionPreview } from './features/connection-preview/connectionPreview'
 import WorkpiecePicker from './WorkpiecePicker'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -41,9 +42,13 @@ describe('WorkpiecePicker', () => {
   async function render({
     expanded = true,
     onDelete = vi.fn<(gadget: GadgetSummary) => void>(),
+    previews = [],
+    onSelectPreview = vi.fn<(preview: ConnectionPreview) => void>(),
   }: {
     expanded?: boolean
     onDelete?: (gadget: GadgetSummary) => void
+    previews?: ChatConnectionPreview[]
+    onSelectPreview?: (preview: ConnectionPreview) => void
   } = {}) {
     host = document.createElement('div')
     document.body.append(host)
@@ -59,6 +64,8 @@ describe('WorkpiecePicker', () => {
         onSelect={vi.fn<(id: number) => void>()}
         onRename={vi.fn<(id: number, title: string) => void>()}
         onDelete={onDelete}
+        previews={previews}
+        onSelectPreview={onSelectPreview}
         pendingActivityCount={0}
         onOpenActivity={vi.fn<() => void>()}
       />,
@@ -68,6 +75,33 @@ describe('WorkpiecePicker', () => {
 
   const rowButton = (title: string) => [...host!.querySelectorAll('button')]
     .find(button => button.textContent?.includes(title))!
+
+  describe('previews', () => {
+    const plan: ConnectionPreview = { gatekeeperId: 7, title: 'Plan', iconUrl: 'data:,doc' }
+    const budget: ConnectionPreview = { gatekeeperId: 8, item: 'files:budget', title: 'Budget' }
+    const PENDING = '[role="img"][aria-label="Changes waiting"]'
+
+    it('lists the chat\'s previews in their own group, marking those with changes waiting', async () => {
+      const onSelectPreview = vi.fn<(preview: ConnectionPreview) => void>()
+      const container = await render({
+        previews: [{ preview: plan, hasPending: false }, { preview: budget, hasPending: true }], onSelectPreview,
+      })
+
+      expect(container.textContent).toContain('Previews')
+      expect(rowButton('Plan').querySelector('img')?.getAttribute('src')).toBe('data:,doc')
+      expect(rowButton('Plan').querySelector(PENDING)).toBeNull()
+      expect(rowButton('Budget').querySelector(PENDING)).not.toBeNull()
+      await act(async () => rowButton('Budget').click())
+      expect(onSelectPreview).toHaveBeenCalledExactlyOnceWith(budget)
+    })
+
+    it('names each preview on the collapsed rail, where no title is rendered', async () => {
+      const container = await render({ expanded: false, previews: [{ preview: budget, hasPending: true }] })
+
+      expect(container.textContent).not.toContain('Previews')
+      expect(container.querySelector('button[aria-label="Budget"]')?.querySelector(PENDING)).not.toBeNull()
+    })
+  })
 
   it('names the badge only on gadgets with an enabled hook', async () => {
     const container = await render()

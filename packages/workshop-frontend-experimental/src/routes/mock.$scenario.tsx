@@ -8,6 +8,7 @@ import { useChatLibrary } from '@/aside/useChatLibrary'
 import { ConnectionIsland } from '@/blocks/ConnectionIsland'
 import { LIBRARY_PICKER, LibraryPicker } from '@/blocks/LibraryPicker'
 import type { ItemFocus } from '@/chat/chatItems'
+import type { FocusTarget } from '@/chat/viewing'
 import { ChatPane, type ChatPaneProps } from '@/chat/ChatPane'
 import { ChatSettingsPane, type ChatSettingsTab } from '@/chat/ChatSettingsPane'
 import { ChatSessionsProvider } from '@/chat/ChatSessionsProvider'
@@ -153,7 +154,7 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
   const [at, setAt] = useState<{ of?: string; anchor?: string }>({})
   const anchor = at.of === open ? at.anchor : undefined
   const spot = useMemo(() => ({ anchor, onChange: (next: string | undefined) => setAt({ of: open, anchor: next }) }), [open, anchor])
-  const library = useChatLibrary(CHAT)
+  const library = useChatLibrary(CHAT, named)
   const { items, known } = library
   const pickable = items.map((item) => ({ key: item.key, title: item.title, icon: asideItemIcon(item) }))
   // The chat's settings, in the chat's place, with nothing beside them.
@@ -191,9 +192,9 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
       setOpen(next)
     },
     onOpenConnection: ({ gatekeeperId, item }: { gatekeeperId: number; item?: string }) => setOpen(formatAsideRef({ kind: 'connection', gatekeeperId, item })),
-    // What a sent message says its sender was looking at: the gadget, at that spot, as the app's chat page shows it.
-    onOpenFocus: ({ gadgetId, spot: sentAt }: ItemFocus) => {
-      const next = formatAsideRef({ kind: 'output', workpieceId: gadgetId })
+    // What a sent message says its sender was looking at: the gadget, or what the connection draws, at that spot, as the app's chat page shows it.
+    onOpenFocus: ({ gadgetId, spot: sentAt }: ItemFocus, target: FocusTarget) => {
+      const next = formatAsideRef(target)
       paneFocus.open(CHAT.workspaceId, { gadgetId, spot: sentAt })
       setOpen(next)
       if (sentAt) setAt({ of: next, anchor: sentAt.anchor })
@@ -241,6 +242,7 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
       onShrink={() => setFilling(false)}
       onExpand={() => setFilling(true)}
       besideChat={!workspace}
+      chatId={workspace ? undefined : CHAT.chatId}
       fullScreen={fullScreen}
       onFullScreenChange={setFullScreen}
       onUpdateProposed={handlers.onUpdateProposed}

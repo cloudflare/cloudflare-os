@@ -213,7 +213,7 @@ const AppFrame = () => {
   const pageChatId = itemPage?.search.chat
   const shownFrom = besideRef ?? (pageItem && pageChatId !== undefined ? { workspaceId: pageItem.workspaceId, chatId: pageChatId } : undefined)
   const named = besideOf && parseAsideRef(besideOf.open)
-  const library = useChatLibrary(shownFrom)
+  const library = useChatLibrary(shownFrom, named)
   const { items, known } = library
 
   // Full screen belongs to the page it was asked for on, so it is left behind with it, and with
@@ -346,6 +346,7 @@ const AppFrame = () => {
         onExpand={() => setExpanded(true)}
         // A chat, or one about to be: a workspace's own page is not.
         besideChat={workspacePage === undefined}
+        chatId={chatId}
         // Its page names the chat, which it goes back to, and a file is fetched through.
         onOpenPage={page && (() => navigate({ ...page, search: { chat: chatId }, state: { fromChat: true } }))}
       />

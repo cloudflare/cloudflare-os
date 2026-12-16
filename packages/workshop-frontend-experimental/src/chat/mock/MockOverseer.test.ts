@@ -124,6 +124,18 @@ describe('MockOverseer', () => {
     expect(seen.messages.at(-1)).toMatchObject({ message: 'And this?', focus: { gadgetId: 41, gadgetTitle: 'Q3 platform review' } })
   })
 
+  it('stamps a focus on the connection a preview draws with its title, making no gadget of it', async () => {
+    const overseer = new MockOverseer(scenario({ doc: { gatekeeperId: 61, title: 'Platform decisions', paragraphs: [] } }))
+    const seen = subscribed(overseer)
+    await overseer.sendChatMessage(0, 'Tighten this', 'model', { focus: { gadgetId: 61, spot: { anchor: 'para/2', label: 'Paragraph 2' } } })
+    expect(seen.messages.at(-1)).toMatchObject({ focus: { gadgetId: 61, gadgetTitle: 'Platform decisions' } })
+    const listed: number[] = []
+    overseer.subscribeToWorkpieces({ entry: ({ id }: { id: number }) => void listed.push(id), ready: () => {} } as unknown as Parameters<MockOverseer['subscribeToWorkpieces']>[0])
+    expect(listed).not.toContain(61)
+    // Reopened from the sent message, it is still the connection the chat sees.
+    expect((await overseer.listChatGatekeepers(0)).map(({ id, hasGadgetUi }) => [id, hasGadgetUi])).toEqual([[61, true]])
+  })
+
   it('delivers a resolved connection request as its chat message again', async () => {
     const request = connectionRequest({ vendorName: 'ClickHouse', reason: 'Read error rates.' })
     const overseer = new MockOverseer(scenario({ history: history([request]) }))

@@ -12,12 +12,13 @@ import { FeedDivider } from '@/blocks/FeedDivider'
 import { HookCard } from '@/blocks/HookCard'
 import { messageInfo, thinkingOf } from '@/blocks/messageInfo'
 import { OutputCard } from '@/blocks/OutputCard'
+import { ConnectionPreviewCard } from '@/blocks/ConnectionPreviewCard'
 import { SystemRow, type SystemRowProps } from '@/blocks/SystemRow'
 import { UserMessage } from '@/blocks/UserMessage'
 import type { ActionResult } from '@/blocks/usePending'
 import { useDevMode } from '@/hooks/useDevMode'
 import { useThinkingDisplay } from '@/hooks/useThinkingDisplay'
-import type { ActionItem, AssistantItem, ChatAttachment, ChatItem, ConnectionItem, ItemFocus, MessagePart, NoticeItem, OutputItem, UserItem } from './chatItems'
+import type { ActionItem, AssistantItem, ChatAttachment, ChatItem, ConnectionItem, ItemFocus, MessagePart, NoticeItem, OutputItem, PreviewItem, UserItem } from './chatItems'
 import { useOpenKeys, type DisclosureStore } from './DisclosureStore'
 import { isThinkingShown, thinkingKeys, toggleThinking } from './thinkingShown'
 
@@ -51,6 +52,10 @@ export type ChatItemHandlers = {
    * draws it (`hasGadgetUi`, or the item the action names); nothing where it does not.
    */
   previewOf?: (action: ActionItem) => (() => void) | undefined
+  /** Shows what a turn read or changed through a connection beside the chat, as its card offers it. */
+  onOpenPreview?: (preview: PreviewItem) => void
+  /** The service a connection goes through, as it is drawn, where that is known. */
+  serviceOf?: (gatekeeperId: number) => { name: string; logoUrl?: string; color?: string } | undefined
   /** Approves it; one that creates something (`ActionItem.creation`) asks first where. */
   onApprove: (action: ActionItem) => ActionResult
   onDeny: (actionId: number) => ActionResult
@@ -195,6 +200,11 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
           pin={handlers.outputPin?.(item)}
         />
       )
+    case 'preview': {
+      const { onOpenPreview } = handlers
+      if (!onOpenPreview) return null
+      return <ConnectionPreviewCard title={item.title} service={handlers.serviceOf?.(item.gatekeeperId)} hasPending={item.hasPending} onOpen={() => onOpenPreview(item)} />
+    }
     case 'action': {
       // Its resource, or the item of it it changes, opens it beside the chat where that can be drawn.
       const onPreview = handlers.previewOf?.(item)
