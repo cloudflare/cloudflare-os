@@ -92,16 +92,17 @@ export class EmDashAccount extends McpAccountBase<Env> {
     );
   }
   async expand(nonce: string, ids: string[]) {
-    const current = await this.grants();
-    if (ids.every((id) => current.includes(id))) return false;
-    await this.#prepare(nonce, [...new Set([...this.#types(), ...ids])], true);
+    const current = this.#granted(this.#types(), this.grantedOAuthScope());
+    const additions = ids.filter((id) => !current.includes(id));
+    if (!additions.length) return false;
+    await this.#prepare(nonce, [...new Set([...this.#types(), ...ids])], additions);
     return true;
   }
   override async prepareReconnect(nonce: string) {
     await this.#prepare(nonce, this.#types());
   }
-  async #prepare(nonce: string, ids: string[], expansion = false) {
-    this.ctx.storage.kv.put("requestedExpansion", expansion);
+  async #prepare(nonce: string, ids: string[], additions: string[] = []) {
+    this.ctx.storage.kv.put("requestedExpansion", additions);
     const live = this.requireServer().serverId;
     const staged = this.stagedServerId();
     for (const prefix of slots) {
@@ -179,8 +180,9 @@ export class EmDashAccount extends McpAccountBase<Env> {
     }
     const types = this.ctx.storage.kv.get<string[]>("requestedTypes") ?? [];
     this.ctx.storage.kv.put("types:" + id, types);
-    if (this.ctx.storage.kv.get("requestedExpansion"))
-      this.ctx.storage.kv.put("expansion:" + id, true);
+    const additions = this.ctx.storage.kv.get<string[] | boolean>("requestedExpansion");
+    if (Array.isArray(additions) ? additions.length : additions)
+      this.ctx.storage.kv.put("expansion:" + id, additions);
     try {
       const outcome = await this.beginConnect(nonce, {
         endpoint: endpoint(origin),
@@ -212,13 +214,25 @@ export class EmDashAccount extends McpAccountBase<Env> {
   protected override validateReconnectGrant(serverId: string, scope: string | undefined) {
     // Another popup may have committed between showing consent and this
     // handoff. Only an explicit reconnect may narrow the current grant.
-    if (!this.ctx.storage.kv.get("expansion:" + serverId)) return;
+    const additions = this.ctx.storage.kv.get<string[] | boolean>("expansion:" + serverId);
+    if (!additions) return;
     const next = this.#granted(this.#types(serverId), scope);
     const live = this.#granted(this.#types(), this.grantedOAuthScope());
     if (!live.every((id) => next.includes(id))) {
       this.#forget(serverId);
       throw new Error(
         "This consent no longer covers all connected resources. Reopen EmDash permissions in Workshop.",
+      );
+    }
+    // Check the additions requested by this popup. Granting a previously
+    // withheld resource unrelated to this expansion does not satisfy it.
+    if (
+      !Array.isArray(additions) ||
+      !additions.some((id) => next.includes(id) && !live.includes(id))
+    ) {
+      this.#forget(serverId);
+      throw new Error(
+        "No requested resource was added. The current EmDash connection is unchanged.",
       );
     }
   }

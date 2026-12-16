@@ -134,6 +134,8 @@ export class Picker extends RpcTarget implements PickerApi {
         id: encodeURIComponent(tool.name),
         title: tool.name,
         subtitle: tool.description?.slice(0, 160),
+        selectable: !tool.unavailable,
+        unselectableReason: tool.unavailable,
         kind: "leaf" as const,
       }));
       return {

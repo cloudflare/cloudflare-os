@@ -1,4 +1,5 @@
 import {
+  clampToolDefinition,
   clampToolSummary,
   McpCallNotDispatchedError,
   type McpClient,
@@ -71,6 +72,17 @@ export class ProviderError extends Error {
 }
 type PluginView = "pin" | "summary" | "schema";
 type Plugin = McpTool & { hash: string };
+type PluginSummary = McpTool & { unavailable?: string };
+
+// A single selected schema gets its own byte budget. Never let a truncated
+// catalog projection stand in for the JSON a caller needs to construct input.
+function pluginSchemaError(schema: unknown) {
+  if (!schema || typeof schema !== "object" || Array.isArray(schema))
+    return "This tool has no input schema.";
+  if (new TextEncoder().encode(JSON.stringify(schema)).byteLength > 96 * 1024)
+    return "This tool's input schema exceeds 96 KiB.";
+  return undefined;
+}
 
 // Fingerprint the complete wire definition before projection. Scan to the end
 // even for a single tool so an ambiguous name can never become a grant.
@@ -86,24 +98,25 @@ async function catalogTools(
     const name = tool.name;
     if (!selected.has(name) || !name.includes("__")) return false;
     if (matches.has(name)) throw new Error("Ambiguous EmDash plugin tool.");
-    const summary = view === "summary" ? clampToolSummary(tool) : { name };
+    const issue = pluginSchemaError(tool.inputSchema);
+    if (issue) throw new Error(issue);
+    const definition =
+      view === "schema"
+        ? { ...clampToolDefinition(tool), inputSchema: obj(tool.inputSchema) }
+        : view === "summary"
+          ? clampToolSummary(tool)
+          : { name };
     matches.set(
       name,
-      digest([tool]).then((hash) => ({ ...summary, hash })),
+      digest([tool]).then((hash) => ({ ...definition, hash })),
     );
-    return view === "schema";
+    // Keep only the checked projection above, never a second copy in the client.
+    return false;
   });
   if (catalog.truncated) throw new Error("This EmDash tool catalog exceeds the supported size.");
   if (matches.size !== names.length)
     throw new Error("Choose existing EmDash plugin tools by their exact names.");
-  const tools = await Promise.all(matches.values());
-  if (view === "schema") {
-    const [definition] = catalog.tools;
-    if (!definition?.inputSchema)
-      throw new Error("The plugin input schema is missing or exceeds the supported size.");
-    return [{ ...definition, hash: tools[0].hash }];
-  }
-  return tools;
+  return Promise.all(matches.values());
 }
 export async function digest(parts: unknown[]) {
   const bytes = new TextEncoder().encode(JSON.stringify(parts));
@@ -127,7 +140,7 @@ export interface Source {
   uploadTarget(target: Data, bytes: Uint8Array): Promise<void>;
   tools(): Promise<McpTool[]>;
   plugins(names: string[], view: PluginView): Promise<Plugin[]>;
-  pluginPage(search: string, offset: number): Promise<McpTool[]>;
+  pluginPage(search: string, offset: number): Promise<PluginSummary[]>;
   tool(name: string, args: Data, write?: boolean, hash?: string): Promise<Data>;
 }
 
@@ -346,15 +359,17 @@ export class EmDashApi implements Source {
       // Skip matches before projection so neither earlier pages nor unrelated
       // schemas consume the result budget. The extra match indicates another page.
       let skipped = 0;
-      return client.listMatchingToolSummaries(
-        51,
-        (tool) =>
-          tool.name.includes("__") &&
-          (tool.name + " " + (typeof tool.description === "string" ? tool.description : ""))
-            .toLowerCase()
-            .includes(search) &&
-          skipped++ >= offset,
-      );
+      const issues = new Map<string, string>();
+      const summaries = await client.listMatchingToolSummaries(51, (tool) => {
+        if (!tool.name.includes("__")) return false;
+        const description = typeof tool.description === "string" ? tool.description : "";
+        if (!(tool.name + " " + description).toLowerCase().includes(search) || skipped++ < offset)
+          return false;
+        const issue = pluginSchemaError(tool.inputSchema);
+        if (issue) issues.set(tool.name, issue);
+        return true;
+      });
+      return summaries.map((tool) => ({ ...tool, unavailable: issues.get(tool.name) }));
     });
   }
   async tool(name: string, args: Data, write = false, hash?: string) {

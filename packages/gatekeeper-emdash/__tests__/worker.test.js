@@ -58,6 +58,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           ["asset-only", "media:read media:write"],
           ["replacement", "media:read media:write"],
           ["narrowed", "content:read"],
+          ["unchanged", "media:read media:write"],
           ["displaced", "media:read media:write"],
           ["unconfirmed", "media:read media:write"],
           ["admin-only", "admin"],
@@ -67,7 +68,13 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
         if (!form.has("code_verifier") || !granted)
           throw Error("missing PKCE verifier or unknown code");
         const code = form.get("code");
-        const distinct = ["narrowed", "displaced", "replacement", "unconfirmed"].includes(code);
+        const distinct = [
+          "narrowed",
+          "unchanged",
+          "displaced",
+          "replacement",
+          "unconfirmed",
+        ].includes(code);
         return Response.json({
           access_token: distinct || code === "subscriber" ? code + "-token" : "fake-access-token",
           token_type: "Bearer",
@@ -83,6 +90,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           "Bearer subscriber-token",
           "Bearer replacement-token",
           "Bearer narrowed-token",
+          "Bearer unchanged-token",
           "Bearer displaced-token",
           "Bearer unconfirmed-token",
         ].includes(req.headers.get("Authorization"))
@@ -208,6 +216,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
                         "byline_list",
                         "extra__check",
                         ...Array.from({ length: 201 }, (_, i) => "catalog__tool" + i),
+                        "oversized__tool",
                         "site_export_start",
                       ].map((name) => ({
                         name,
@@ -216,7 +225,16 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
                         inputSchema: {
                           type: "object",
                           properties: {
-                            title: { type: "string", description: "t".repeat(2300) },
+                            title: {
+                              type: "string",
+                              description: "t".repeat(
+                                name === "oversized__tool"
+                                  ? 99000
+                                  : name === "catalog__tool200"
+                                    ? 21000
+                                    : 2300,
+                              ),
+                            },
                             body: { type: "string" },
                             publish: { type: "boolean" },
                           },
@@ -437,6 +455,8 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
   assert.deepEqual(revoked, [
     { token: "narrowed-token" },
     { token: "narrowed-refresh" },
+    { token: "unchanged-token" },
+    { token: "unchanged-refresh" },
     { token: "displaced-token" },
     { token: "displaced-refresh" },
     { token: "fake-access-token" },

@@ -117,12 +117,27 @@ export class Test extends DurableObject {
           if (!page.items.length || page.items.length > 50)
             throw Error("unexpected plugin page size");
           for (const tool of page.items) {
+            if (tool.id === "oversized__tool") {
+              if (tool.selectable !== false || !tool.unselectableReason?.includes("96 KiB"))
+                throw Error("unreadable schema offered");
+              continue;
+            }
             if (names.has(tool.id)) throw Error("repeated plugin tool");
             names.add(tool.id);
           }
           cursor = page.nextCursor;
         } while (cursor);
         if (names.size !== 202) throw Error("incomplete plugin catalog");
+        const oversize = await _picker.browse({ ...request, query: "oversized__tool" });
+        if (oversize.items.length !== 1 || oversize.items[0].selectable !== false)
+          throw Error("unavailable schema not explained");
+        let blocked = false;
+        try {
+          await user.getGatekeeperClassFor(link.replace("extra__check", "oversized__tool"));
+        } catch (error) {
+          blocked = String(error).includes("96 KiB");
+        }
+        if (!blocked) throw Error("unreadable schema bound by URL");
         const byDescription = await _picker.browse({ ...request, query: "last extension" });
         if (
           byDescription.items.length !== 1 ||
@@ -148,7 +163,7 @@ export class Test extends DurableObject {
           throw Error("unexpected plugin summaries");
         const last = await tools.getTool("catalog__tool200");
         if (
-          last.inputSchema.properties.title.description.length !== 2300 ||
+          last.inputSchema.properties.title.description.length !== 21000 ||
           last.description !== "Last extension" ||
           fullQueue.observations.length !== 2 ||
           !fullQueue.observations.every((item) => item.containsRestrictedData)
@@ -825,6 +840,17 @@ export class Test extends DurableObject {
     }
     if (!refusedGrant || (await oauthUser.describe()).grantedResourceTypeIds.join() !== "asset")
       throw Error("narrowed expansion replaced live grant");
+    await oauthAccount([], mediaScopes, "unchanged", await oauthUser.ensureResources(["users"]));
+    let unchanged = false;
+    try {
+      await oauthUser.commitReconnect(await this.env.TEST.getByName("reconnect").stage());
+    } catch (error) {
+      unchanged = error.message.includes("No requested resource was added");
+    }
+    if (!unchanged) throw Error("an empty expansion replaced the active grant");
+    using original = await editable.startSession(new Queue());
+    if ((await original.read()).filename !== "x.png")
+      throw Error("an empty expansion broke an existing binding");
     await oauthAccount([], mediaScopes, "displaced", await oauthUser.reconnect());
     const again = await oauthUser.reconnect();
     const form = await worker.fetch(new Request(again.url), this.env, this.ctx);
