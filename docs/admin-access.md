@@ -922,6 +922,10 @@ whether the previous owner stays): see
   one request pending, of either kind.
 - **The new owner must have an account** (`newOwnerNotFound`) and not own the workspace already
   (`alreadyOwner`), by the directory at the request and by the workspace at the approval.
+- **The request can name the owner it means to take the workspace from** (`expectedOwner`), and is
+  then refused `workspaceChanged` unless the directory lists that owner. The Workshop always
+  names the owner its dialog showed, so a workspace that changed hands while the dialog was open
+  is not taken from someone the admin never saw.
 - **A super admin transfers a workspace alone.** As for content access, a super admin's own
   request is approved at once, and a super admin may approve any pending transfer, one to
   themself included. So a super admin can take any workspace, with no second person's check.

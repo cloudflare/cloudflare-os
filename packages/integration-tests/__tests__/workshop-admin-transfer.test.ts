@@ -338,7 +338,8 @@ it("has a super admin approve, their own to themself at once, and lets any admin
         ["approveOwnershipTransfer", ADMIN_USERNAME]]);
 });
 
-it("refuses a new owner who has no account, or who owns the workspace already", async () => {
+it("refuses a new owner who has no account or owns it already, and an owner not the one expected",
+    async () => {
   using stack = new DisposableStack();
   const from = await person(stack, "refuser");
   const { id } = await newWorkspace(stack, from);
@@ -347,5 +348,8 @@ it("refuses a new owner who has no account, or who owns the workspace already", 
       .toBe(ADMIN_GRANT_ERROR_CODES.newOwnerNotFound);
   expect(await codeOf(superAdmin.requestOwnershipTransfer(id, from.name, true, REASON)))
       .toBe(ADMIN_GRANT_ERROR_CODES.alreadyOwner);
+  // Nor is it taken from an owner other than the one the caller says they mean.
+  expect(await codeOf(superAdmin.requestOwnershipTransfer(id, GRACE, true, REASON, HOPPER)))
+      .toBe(ADMIN_GRANT_ERROR_CODES.workspaceChanged);
   expect(await superAdmin.listContentAccessRequests({ pending: true })).toEqual([]);
 });

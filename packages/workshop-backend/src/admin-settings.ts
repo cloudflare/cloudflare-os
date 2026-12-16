@@ -2233,8 +2233,8 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
 
   // --- Ownership transfer ---
 
-  async requestOwnershipTransfer(workspaceId: string, newOwner: string,
-      keepPreviousOwner: boolean, reason: string): Promise<AdminContentRequest> {
+  async requestOwnershipTransfer(workspaceId: string, newOwner: string, keepPreviousOwner: boolean,
+      reason: string, expectedOwner?: string): Promise<AdminContentRequest> {
     this.#requireAdmin();
     reason = validateAdminAccessReason(reason);
     let id: DurableObjectId;
@@ -2253,6 +2253,9 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     // too long for a record to keep whole names no one.
     let listing = await this.#directoryListing(id.toString());
     if (!listing.ownerId) throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.workspaceUnlisted);
+    if (expectedOwner !== undefined && expectedOwner !== listing.ownerId) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.workspaceChanged);
+    }
     let profile = newOwner.length > MAX_ADMIN_AUDIT_ARG_LENGTH ? null
         : await this.users.get(this.users.idFromName(newOwner)).whoamiIfExists();
     if (!profile || profile.id.length > MAX_ADMIN_AUDIT_ARG_LENGTH) {
