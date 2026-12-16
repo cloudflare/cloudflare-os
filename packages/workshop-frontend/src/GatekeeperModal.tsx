@@ -27,7 +27,7 @@ import {
   WorkpieceId,
   validateBindingName,
 } from '@gadgets/workshop-shared/api'
-import { SupportedResource, VendorDescription, matchesResourceUrlPattern, getResourceTypeId, findResourceType, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper'
+import { SupportedResource, VendorDescription, matchesResourceUrlPattern, resolveRequestedResource, getResourceTypeId, findResourceType, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper'
 import { ResourceConfiguratorFrame } from '@gadgets/workshop-shared/gatekeeper'
 import { useAuthenticatedApi } from './AuthContext'
 import { useRefreshServerConfig, useServerConfig } from './ServerConfigContext'
@@ -484,17 +484,23 @@ export default function GatekeeperModal({
     return () => { current = false }
   }, [open, editMode, configuratorSelectionReady, configuratorFrameState])
   const candidateResourceUrl = previewResourceUrl ?? effectiveInitialResourceUrl
+  const matchedResource = candidateResourceUrl && selectedConnection?.resources
+    ? (() => {
+        const resolved = resolveRequestedResource(selectedConnection.resources, candidateResourceUrl)
+        return resolved.ok ? resolved.resource : undefined
+      })()
+    : undefined
   const ownerOnlyNotice = useOverseerConnectWarning({
     overseer,
     viewerId: userId,
     enabled: open && !editMode && Boolean(selectedConnection?.vendorId),
-    ownerOnly: selectedConnection?.resources?.some(resource => resource.ownerOnly) === true,
+    ownerOnly: matchedResource ? matchedResource.ownerOnly === true : selectedConnection?.resources?.some(resource => resource.ownerOnly) === true,
     resource: selectedAccountId !== null && candidateResourceUrl
       ? { accountId: selectedAccountId, resourceUrl: candidateResourceUrl }
       : undefined,
     gadgetId,
     serviceName: selectedConnection?.vendor,
-    resourceKind: selectedConnection?.resources?.[0]?.title,
+    resourceKind: matchedResource?.title ?? selectedConnection?.resources?.[0]?.title,
   })
 
   // Pre-seed the selection for the agent requestConnection accept flow. Runs once per open after
