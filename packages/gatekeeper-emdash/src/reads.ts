@@ -47,10 +47,11 @@ import {
 // one status filter to a query with a different filter.
 type TransitionCursor = { main?: string; scan: string; remaining: string[] };
 type RedirectCursor = { main: string; firstPageIds: string[] };
+type InboxCursor = { main?: string; sources: Record<string, string>; emitted: string[] };
 export type Result = {
   value: unknown;
   needs: Need[];
-  cursor?: string | TransitionCursor | RedirectCursor;
+  cursor?: string | TransitionCursor | RedirectCursor | InboxCursor;
   staleActions?: Set<string>;
   titleField?: string;
   /** Keep fallback values for pending edits separate from the RPC summary. */
@@ -380,6 +381,74 @@ const user = (x: Data) => ({
 const job = (x: Data) => ({ ...pick(x, "collectionId contentId state"), attempts: x.attemptCount });
 const comment = (x: Data) =>
   pick(x, "id collection contentId body authorName authorEmail status createdAt");
+const commentStatuses = ["pending", "approved", "spam", "trash"];
+
+function moderationDecisions(pending: Change[]) {
+  const decisions = new Map<string, string>();
+  for (const { ref, method, args } of pending) {
+    if (ref.kind !== "Moderation") continue;
+    const ids = method === "bulk" && Array.isArray(args.ids) ? args.ids : [args.id];
+    const action = method === "bulk" ? args.action : method === "delete" ? "delete" : args.status;
+    for (const id of ids)
+      if (decisions.get(str(id)) !== "delete")
+        decisions.set(str(id), action === "approve" ? "approved" : str(action));
+  }
+  return decisions;
+}
+
+// An inbox has no unfiltered view. Scan at most one page per source status
+// per next(), leaving collection and text matching to the site's database.
+async function inbox(api: Source, options: Data, cursor: Result["cursor"], pending: Change[]) {
+  const requestedStatus = str(options.status ?? "pending");
+  const decisions = moderationDecisions(pending);
+  const resume = typeof cursor === "object" && "sources" in cursor ? cursor : undefined;
+  const emitted = new Set(resume?.emitted);
+  const incoming = new Set(
+    [...decisions]
+      .filter(([id, next]) => next === requestedStatus && !emitted.has(id))
+      .map(([id]) => id),
+  );
+  const load = (selected: string, token?: string) =>
+    api.get("admin/comments", {
+      ...pick(options, "collection search"),
+      status: selected,
+      limit: 40,
+      cursor: token,
+    });
+  const main =
+    resume && !resume.main
+      ? { items: [] }
+      : await load(requestedStatus, typeof cursor === "string" ? cursor : resume?.main);
+  const items = rows(main.items)
+    .filter((row) => {
+      const id = str(row.id);
+      if (emitted.has(id) || (decisions.get(id) ?? row.status) !== requestedStatus) return false;
+      if (incoming.delete(id)) emitted.add(id);
+      return true;
+    })
+    .map(comment);
+  const sources: Record<string, string> = {};
+  for (const from of commentStatuses) {
+    if (!incoming.size) break;
+    if (from === requestedStatus || (resume && !resume.sources[from])) continue;
+    const page = await load(from, resume?.sources[from]);
+    for (const row of rows(page.items)) {
+      const id = str(row.id);
+      if (!incoming.delete(id)) continue;
+      items.push({ ...comment(row), status: requestedStatus });
+      emitted.add(id);
+    }
+    if (page.nextCursor) sources[from] = str(page.nextCursor);
+  }
+  const next = main.nextCursor ? str(main.nextCursor) : undefined;
+  const more = incoming.size && Object.keys(sources).length;
+  const continuation =
+    more || (next && emitted.size)
+      ? { main: next, sources: more ? sources : {}, emitted: [...emitted] }
+      : next;
+  return { items, continuation };
+}
+
 // Methods returning arrays must authorize the full list. Keep cursor-returning
 // methods lazy, and leave deliberately bounded queries (e.g. revisions) bounded.
 async function collectRows(load: (cursor?: string) => Promise<Data>, key = "items") {
@@ -1279,15 +1348,40 @@ export async function lookup(
   protect();
   const operation = () => transfer + (r.kind === "Export" ? "exports/" : "imports/") + id();
   switch (action) {
-    case "Moderation.list":
-      return page(
-        await api.get("admin/comments", { ...pick(options, "status collection search"), ...query }),
-        comment,
-      );
-    case "Moderation.counts":
-      return result(pick(await api.get("admin/comments/counts"), "pending approved spam trash"));
-    case "Moderation.get":
-      return result(comment(record(await api.get("admin/comments/" + seg(a.id)))));
+    case "Moderation.list": {
+      const { items, continuation } = await inbox(api, options, cursor, pending);
+      return { ...result(items), cursor: continuation };
+    }
+    case "Moderation.counts": {
+      const counts = pick(await api.get("admin/comments/counts"), commentStatuses.join(" "));
+      for (const [commentId, next] of moderationDecisions(pending)) {
+        let saved;
+        try {
+          saved = record(await api.get("admin/comments/" + seg(commentId)));
+        } catch (error) {
+          if (error instanceof ProviderError && error.status === 404 && error.code === "NOT_FOUND")
+            continue;
+          throw error;
+        }
+        const prior = str(saved.status);
+        if (prior === next) continue;
+        if (
+          saved.id !== commentId ||
+          !commentStatuses.includes(prior) ||
+          !(Number(counts[prior]) > 0)
+        )
+          throw new Error("The moderation inbox changed. Read counts again.");
+        counts[prior] = Number(counts[prior]) - 1;
+        if (next !== "delete") counts[next] = Number(counts[next]) + 1;
+      }
+      return result(counts);
+    }
+    case "Moderation.get": {
+      const next = moderationDecisions(pending).get(str(a.id));
+      if (next === "delete") throw new Error("This comment was deleted.");
+      const saved = comment(record(await api.get("admin/comments/" + seg(a.id))));
+      return result(next ? { ...saved, status: next } : saved);
+    }
     case "Administration.settings":
       return result(
         pick(

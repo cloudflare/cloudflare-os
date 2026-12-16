@@ -242,9 +242,9 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     return this.ctx.storage.kv.get<number>("connectionGeneration") ?? 0;
   }
 
-  // OAuth callbacks and live requests both become stale when a new attempt starts.
-  // Committing a ticket invalidates only live requests: another popup may already
-  // be partway through its own authorization and must still stage its own result.
+  // Popup attempts and live requests have separate generations. A connector
+  // with independent grants can continue sharing the live refresh until commit.
+  // Committing a ticket must not invalidate another popup's authorization.
   private liveGeneration(): number {
     return this.ctx.storage.kv.get<number>("liveGeneration") ?? this.connectionGeneration();
   }
@@ -253,8 +253,10 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     this.ctx.storage.kv.put("liveGeneration", this.liveGeneration() + 1);
   }
 
-  private advanceConnectionGeneration(): number {
-    this.advanceLiveGeneration();
+  private advanceConnectionGeneration(keepLiveGrant = false): number {
+    // Pin the fallback value on older accounts before the attempt counter moves.
+    if (keepLiveGrant) this.ctx.storage.kv.put("liveGeneration", this.liveGeneration());
+    else this.advanceLiveGeneration();
     const generation = this.connectionGeneration() + 1;
     this.ctx.storage.kv.put("connectionGeneration", generation);
     return generation;
@@ -349,7 +351,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
   }
 
   async prepareReconnect(initiationNonce: string): Promise<void> {
-    this.advanceConnectionGeneration();
+    this.advanceConnectionGeneration(this.independentOAuthGrants);
     this.ctx.storage.kv.put("expiredNotified", false);
     const displaced = this.takeParkedReconnect();
     // The flow works on a copy of the client registration, so what it learns (or the SDK
@@ -389,17 +391,18 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     if (!server || !claimed) return { kind: "invalid" };
     const reconnect = claimed.reconnect === true;
 
-    // Every claimed attempt advances the generation before its first await, invalidating old probe,
-    // OAuth callback, refresh, and session writes. A repoint additionally persists the new endpoint
+    // Every claimed attempt invalidates older probes and OAuth callbacks before
+    // its first await. A repoint also fences live calls and persists the new endpoint
     // *now*, not after its probe:
     // static tokens come from current deployment configuration, so leaving the old server record in
     // place during that await would let a stale old-endpoint facet pass `getConnection()` and receive
     // the new portal's token.
-    const generation = this.advanceConnectionGeneration();
+    const endpointChanged = existing !== undefined && existing.endpoint !== server.endpoint;
+    const generation = this.advanceConnectionGeneration(
+      reconnect && !endpointChanged && this.independentOAuthGrants);
     // A plain reconnect leaves the live session alone with the live tokens it was opened under;
     // both are replaced together when the Workshop commits (see `commitReconnect`). A repoint drops
     // everything minted for the old endpoint, staged or live.
-    const endpointChanged = existing !== undefined && existing.endpoint !== server.endpoint;
     if (endpointChanged) {
       this.ctx.storage.kv.put("server", server);
       // The reconnect copies go too, or the flow would present the old endpoint's `client_id` to the
@@ -1100,9 +1103,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
         fetchFn: sdkFetch(this.fetchOptions()),
       });
       if (!this.isCurrentGrant(server.endpoint, generation)) {
-        // A refresh may have minted an access token after the old grant was
-        // revoked. Opening a popup also supersedes the request, but leaves
-        // the original refresh grant live until confirmation.
+        // A refresh may have minted an access token after revocation.
         if (this.independentOAuthGrants) {
           const live = this.ctx.storage.kv.get<OAuthTokens>("tokens");
           const rotated = live?.refresh_token !== refreshToken && refreshed.refresh_token !== refreshToken;

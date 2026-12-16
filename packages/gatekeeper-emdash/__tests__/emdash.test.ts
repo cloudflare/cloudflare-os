@@ -382,6 +382,86 @@ describe("observations", () => {
     get.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
     expect(await canRead(api, ids)).toEqual([false]);
   });
+  it("moves pending single and bulk decisions between private moderation inboxes", async () => {
+    const { session, get, queue } = setup();
+    const ref = { kind: "Moderation" } as const;
+    const inbox = await session(ref, "moderating");
+    const other = await session(ref, "reading");
+    const comments = [
+      { id: "one", body: "First", status: "pending", collection: "posts" },
+      { id: "two", body: "Second", status: "pending", collection: "posts" },
+      { id: "three", body: "Last", status: "spam", collection: "pages" },
+      { id: "four", body: "Old", status: "approved", collection: "posts" },
+    ];
+    get.mockImplementation(async (path, params) => {
+      if (path.endsWith("/counts")) return { pending: 2, spam: 1, approved: 1, trash: 0 };
+      if (path !== "admin/comments") return comments.find((row) => path.endsWith("/" + row.id))!;
+      return {
+        items: comments.filter(
+          (row) =>
+            row.status === params?.status &&
+            (!params?.collection || row.collection === params.collection) &&
+            (!params?.search || row.body.includes(String(params.search))),
+        ),
+      };
+    });
+    await expect(
+      inbox.write("bulk", { ids: Array(101).fill("one"), action: "spam" }),
+    ).rejects.toThrow("100");
+    await inbox.write("setStatus", { id: "one", status: "approved" });
+    await inbox.write("bulk", { ids: ["two", "three"], action: "approve" });
+    await inbox.write("bulk", { ids: ["four"], action: "delete" });
+    expect(await inbox.read("list")).toEqual([]);
+    expect(await inbox.read("list", { options: { status: "approved" } })).toMatchObject([
+      { id: "one", status: "approved" },
+      { id: "two", status: "approved" },
+      { id: "three", status: "approved" },
+    ]);
+    expect(
+      await inbox.read("list", {
+        options: { status: "approved", collection: "posts", search: "Second" },
+      }),
+    ).toMatchObject([{ id: "two" }]);
+    expect(await inbox.read("get", { id: "three" })).toMatchObject({ status: "approved" });
+    await expect(inbox.read("get", { id: "four" })).rejects.toThrow("deleted");
+    await inbox.write("setStatus", { id: "three", status: "trash" });
+    expect(await inbox.read("counts")).toEqual({ pending: 0, approved: 2, trash: 1, spam: 0 });
+    expect(await other.read("list")).toEqual(comments.slice(0, 2));
+    for (const [observation] of queue.authorizeObservation.mock.calls)
+      expect(observation).toMatchObject({
+        containsRestrictedData: true,
+        subresources: requirements(origin, [["restricted-Moderation"]]),
+      });
+  });
+  it("retains both inbox cursors while approved comments move in from later pages", async () => {
+    const { session, get, queue, actions } = setup();
+    const inbox = await session({ kind: "Moderation" });
+    const moved = { id: "moved", status: "pending" };
+    get.mockImplementation(async (_path, params) => {
+      if (params?.status === "pending")
+        return params.cursor ? { items: [moved] } : { items: [], nextCursor: "pending-next" };
+      if (params?.status === "approved") {
+        if (params.cursor === "last") return { items: [{ ...moved, status: "approved" }] };
+        return params.cursor
+          ? { items: [], nextCursor: "last" }
+          : { items: [{ id: "other", status: "approved" }], nextCursor: "approved-next" };
+      }
+      return { items: [] };
+    });
+    await inbox.write("setStatus", { id: "moved", status: "approved" });
+    const pages = inbox.pages("list", { options: { status: "approved", search: "match" } });
+    expect(await pages.next()).toMatchObject([{ id: "other" }]);
+    expect(await pages.next()).toMatchObject([{ id: "moved", status: "approved" }]);
+    for (const status of ["pending", "approved"])
+      expect(get).toHaveBeenCalledWith(
+        "admin/comments",
+        expect.objectContaining({ cursor: status + "-next", status, search: "match" }),
+      );
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(await pages.next()).toEqual([]);
+    expect(await pages.next()).toBeNull();
+    pages.close();
+  });
   it("projects the ordered rows of the private missing-page summary", async () => {
     const { session, get, queue } = setup();
     const redirects = await session({ kind: "Redirects" });
@@ -4515,6 +4595,29 @@ describe("domain behavior and observer coverage", () => {
           draft: fields,
           hasChanges: true,
         });
+    },
+  );
+  it.each([true, false])(
+    "lists an unpublished entry's saved slug with revisions = %s",
+    async (revisions) => {
+      const { session, get } = setup();
+      get.mockImplementation(async (path) => {
+        if (path.endsWith("/trash")) return { items: [] };
+        if (path.startsWith("schema/"))
+          return { item: { ...model, supports: revisions ? ["revisions"] : [] } };
+        if (path === "content/posts") return { items: [story] };
+        return { item: story, _rev: "1" };
+      });
+      const posts = await session({ kind: "Collection", id: "posts" });
+      const entry = posts.child("Entry", story.id);
+      await entry.write("update", {
+        revision: "1",
+        changes: { slug: "proposed", fields: { title: "Working title" } },
+      });
+      expect(await entry.read("read")).toMatchObject({ title: "Working title", slug: "proposed" });
+      expect(await posts.read("listEntries", { options: { status: "draft" } })).toMatchObject([
+        { title: "Working title", slug: revisions ? story.slug : "proposed" },
+      ]);
     },
   );
   it("previews the matching working title and slug only in a republishing branch", async () => {

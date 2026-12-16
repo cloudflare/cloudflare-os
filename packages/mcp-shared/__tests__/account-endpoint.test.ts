@@ -231,7 +231,7 @@ async function startOldRefresh(independent = false) {
     }));
     await expect(refreshing).rejects.toThrow(/previous MCP connection|connection changed/);
   }
-  return { context, account, old, finishRefresh };
+  return { context, account, old, finishRefresh, refreshing, answerRefresh };
 }
 
 describe("connect initiation nonce", () => {
@@ -338,7 +338,27 @@ describe("connect initiation nonce", () => {
     });
   });
 
-  it.each(["popup", "commit", "disconnect", "rotation"])(
+  it("shares one live refresh while opening and probing an independent reconnect", async () => {
+    const { context, account, old, refreshing, answerRefresh } = await startOldRefresh(true);
+    const extraRequest = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", extraRequest);
+    const nonce = "4".repeat(64);
+    await account.prepareReconnect(nonce);
+    const waiting = account.getConnection(old.endpoint);
+    const reconnect = account.beginConnect(nonce, null);
+    const probing = account.getConnection(old.endpoint);
+    answerRefresh!(Response.json({ access_token: "shared", token_type: "Bearer" }));
+    const connections = await Promise.all([refreshing, waiting, probing]);
+    expect(connections.map(c => c.authorization)).toEqual(["shared", "shared", "shared"]);
+    account.failProbe();
+    await expect(reconnect).rejects.toThrow("stop test probe");
+    expect(extraRequest).not.toHaveBeenCalled();
+    expect(context.storage.kv.get("tokens")).toMatchObject({
+      access_token: "shared", refresh_token: "old-refresh",
+    });
+  });
+
+  it.each(["commit", "disconnect", "rotation"])(
     "retires late access from an independent grant after %s", async step => {
       const { context, account, old, finishRefresh } = await startOldRefresh(true);
       const revoked: string[] = [];
@@ -349,7 +369,6 @@ describe("connect initiation nonce", () => {
         return new Response(null);
       });
       if (step === "disconnect") await account.revoke();
-      else if (step === "popup") await account.prepareReconnect("4".repeat(64));
       else {
         const stageId = stageCredentials(context.storage.kv, {
           tokens: { access_token: "replacement", refresh_token: "current", token_type: "Bearer" },
@@ -359,13 +378,12 @@ describe("connect initiation nonce", () => {
       }
       await finishRefresh(step === "rotation" ? "late-old-refresh" : "old-refresh");
       expect(revoked).toEqual([
-        ...(step === "popup" ? [] : ["expired", "old-refresh"]),
+        "expired", "old-refresh",
         "late-old-access",
         ...(step === "rotation" ? ["late-old-refresh"] : []),
       ]);
       const tokens = context.storage.kv.get<{ refresh_token: string }>("tokens");
-      expect(tokens?.refresh_token).toBe(step === "popup" ? "old-refresh" :
-        step === "disconnect" ? undefined : "current");
+      expect(tokens?.refresh_token).toBe(step === "disconnect" ? undefined : "current");
     },
   );
 

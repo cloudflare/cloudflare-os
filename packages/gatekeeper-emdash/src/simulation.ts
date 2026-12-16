@@ -44,12 +44,13 @@ function draft(x: Change, titleField?: string): Data {
     bylines: input.bylines ?? [],
   };
 }
-function edit(value: Data, x: Change, titleField?: string) {
+function edit(value: Data, x: Change, titleField?: string, listing = false) {
   const changes = obj(x.args.changes ?? {});
   if (x.method === "update") {
     const fields = obj(changes.fields ?? {});
     value.fields = { ...obj(value.fields ?? {}), ...fields };
-    if (changes.slug !== undefined) value.slug = changes.slug;
+    // EmDash overlays draft fields in lists, but promotes _slug only on publication.
+    if (changes.slug !== undefined && !(listing && x.stagesDraft)) value.slug = changes.slug;
     value.title = entryTitle(obj(value.fields), value.slug, titleField);
     if (changes.seo) value.seo = { ...obj(value.seo ?? {}), ...obj(changes.seo) };
     if (changes.bylines) value.bylines = obj(changes.bylines).replacement;
@@ -540,7 +541,7 @@ function simulateList(
     if (
       (["Bylines.list", "Bylines.translations"].includes(op) &&
         (x.ref.kind === "Byline" || (owned && x.method === "delete"))) ||
-      (owned && ["Redirects.list", "Users.list", "Moderation.list"].includes(op))
+      (owned && ["Redirects.list", "Users.list"].includes(op))
     ) {
       const i = items.findIndex((y) => y.id === (x.ref.kind === "Byline" ? x.ref.id : a.id));
       if (i < 0) continue;
@@ -563,7 +564,13 @@ export function overlay(
   changes: Change[],
   first: boolean,
 ): Result {
-  if (!changes.length || base.value instanceof ReadableStream || base.value instanceof Uint8Array)
+  // Moderation folds decisions during lookup to merge filtered inbox pages.
+  if (
+    r.kind === "Moderation" ||
+    !changes.length ||
+    base.value instanceof ReadableStream ||
+    base.value instanceof Uint8Array
+  )
     return base;
   // A supplemental page may still need its status filter even if all its edits are stale.
   const stale = base.staleActions;
@@ -623,7 +630,7 @@ export function overlay(
         // Lists overlay draft fields on unpublished rows. The base title
         // is unavailable until EmDash clears the saved draft pointer.
         if (change.method === "discardDraft" && item.status !== "published") delete item.title;
-        else edit(item, change, result.titleField);
+        else edit(item, change, result.titleField, true);
         if (item.fields) sources.set(id, obj(item.fields));
         Object.assign(items[i], {
           status: item.status,

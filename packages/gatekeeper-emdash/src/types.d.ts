@@ -1181,7 +1181,7 @@ export interface EmDashModeratedComment {
 
 /** Site-wide visitor comment moderation. */
 export interface EmDashModeration {
-  /** Lists comments with optional status, collection and text filters. */
+  /** Lists the pending inbox by default. Filter by status, collection and text. Continue until next() returns null. */
   list(options?: {
     status?: EmDashCommentStatus;
     collection?: string;
