@@ -125,8 +125,11 @@ const sidebarSummaryHeadline = (description: string, fallbackTitle: string): str
   const firstLine = description.split(/\r?\n/).map((line) => line.trim()).find((line) => line.length > 0)
   if (!firstLine) return fallbackTitle
   const plain = firstLine
+    .replace(/^#+\s+/, '')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/[`*_#]/g, '')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, '$2')
+    .replace(/(^|[^\w])([*_])(?=\S)(.+?)(?<=\S)\2(?=[^\w]|$)/g, '$1$3')
     .replace(/\.$/, '')
     .trim()
   return plain || fallbackTitle

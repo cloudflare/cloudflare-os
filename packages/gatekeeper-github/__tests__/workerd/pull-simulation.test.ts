@@ -1120,10 +1120,12 @@ describe("pending commit walk", () => {
     const reviewQueue = new TestApprovalQueue();
     await gk.submitReview(reviewQueue, reviewAction);
     const reviewCard = await gk.renderActionCard(reviewAction.approvalId, reviewQueue.submitted[0].description);
+    expect(reviewCard).toContain("Reviewed head");
+    expect(reviewCard).toContain(HEAD1);
     expect(reviewCard).toContain("src/app.ts:42 (new)");
     expect(reviewCard).toContain("Check null &lt;guard&gt; before dereferencing.");
 
-    // Large inline review batches cap rows in the preview card and note remaining comments.
+    // Large inline review batches cap rows in the preview card and adjust wording when truncated.
     const bigReview: PostReviewActionData = {
       ...reviewAction,
       approvalId: 102,
@@ -1140,10 +1142,14 @@ describe("pending commit walk", () => {
     };
     const bigReviewQueue = new TestApprovalQueue();
     await gk.submitReview(bigReviewQueue, bigReview);
-    const bigReviewCard = await gk.renderActionCard(bigReview.approvalId, bigReviewQueue.submitted[0].description);
-    expect(bigReviewCard).toContain("src/f7.ts:8 (new)");
-    expect(bigReviewCard).not.toContain("src/f8.ts:9 (new)");
-    expect(bigReviewCard).toContain("+2 more diff comments");
+    const completeBigDesc = { ...bigReviewQueue.submitted[0].description, descriptionIsComplete: true as const };
+    const incompleteBigDesc = { ...bigReviewQueue.submitted[0].description, descriptionIsComplete: undefined };
+    const completeCard = await gk.renderActionCard(bigReview.approvalId, completeBigDesc);
+    expect(completeCard).toContain("src/f7.ts:8 (new)");
+    expect(completeCard).not.toContain("src/f8.ts:9 (new)");
+    expect(completeCard).toContain("+2 more diff comments; see Exact request below.");
+    const incompleteCard = await gk.renderActionCard(bigReview.approvalId, incompleteBigDesc);
+    expect(incompleteCard).toContain("+2 more diff comments; additional comments are not fully shown.");
 
     // removeLabels warns that it replaces the full label set from a submission-time snapshot.
     const removeSome: GitHubActionData = {

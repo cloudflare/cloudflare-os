@@ -491,7 +491,7 @@ const REVIEW_DECISION_TONE: Record<string, CardTone> = {
 
 // On-demand approval preview rendered from the gatekeeper's pending `GitHubAction` record.
 // Returns `null` for actions without a dedicated card (such as `gitPush`).
-function renderGitHubActionCard(action: GitHubAction) {
+function renderGitHubActionCard(action: GitHubAction, description: ActionDescription) {
   const repo = `${action.owner}/${action.repo}`;
   switch (action.type) {
     case "createIssue": {
@@ -578,19 +578,25 @@ function renderGitHubActionCard(action: GitHubAction) {
       const { review } = action;
       const MAX_REVIEW_COMMENT_ROWS = 8;
       const comments = review.diffComments ?? [];
-      const commentAttrs: ItemCardAttribute[] = comments.slice(0, MAX_REVIEW_COMMENT_ROWS).map(({ target, bodyMarkdown }) => {
-        const where = target.subjectType === "file"
-          ? `${target.path} (whole file)`
-          : `${target.path}:${target.startLine !== undefined
-            ? `${target.startLine}${target.startSide ? ` (${target.startSide})` : ""}-`
-            : ""}${target.line} (${target.side})`;
-        return { label: where, value: cardExcerpt(bodyMarkdown, 180) };
-      });
+      const attrs: ItemCardAttribute[] = [
+        { label: "Reviewed head", value: review.revision.headSha },
+        ...comments.slice(0, MAX_REVIEW_COMMENT_ROWS).map(({ target, bodyMarkdown }) => {
+          const where = target.subjectType === "file"
+            ? `${target.path} (whole file)`
+            : `${target.path}:${target.startLine !== undefined
+              ? `${target.startLine}${target.startSide ? ` (${target.startSide})` : ""}-`
+              : ""}${target.line} (${target.side})`;
+          return { label: where, value: cardExcerpt(bodyMarkdown, 180) };
+        }),
+      ];
       if (comments.length > MAX_REVIEW_COMMENT_ROWS) {
         const extra = comments.length - MAX_REVIEW_COMMENT_ROWS;
-        commentAttrs.push({
+        const remainderNote = description.descriptionIsComplete
+          ? "see Exact request below."
+          : "additional comments are not fully shown.";
+        attrs.push({
           label: "More comments",
-          value: `+${extra} more diff ${extra === 1 ? "comment" : "comments"}; review all below.`,
+          value: `+${extra} more diff ${extra === 1 ? "comment" : "comments"}; ${remainderNote}`,
         });
       }
       return itemCard({
@@ -598,7 +604,7 @@ function renderGitHubActionCard(action: GitHubAction) {
         key: `${repo}#${action.pullId}`,
         status: { label: review.decision, tone: REVIEW_DECISION_TONE[review.decision] ?? "neutral" },
         ...(review.bodyMarkdown ? { body: review.bodyMarkdown } : {}),
-        ...(commentAttrs.length ? { attributes: commentAttrs } : {}),
+        attributes: attrs,
       });
     }
     case "replyToDiffComment":
@@ -616,6 +622,7 @@ function renderGitHubActionCard(action: GitHubAction) {
         status: { label: options.method ?? "merge", tone: "info" },
         ...(options.commitTitle ? { title: options.commitTitle } : {}),
         ...(options.commitMessage ? { body: options.commitMessage } : {}),
+        ...(action.expectedHeadSha ? { attributes: [{ label: "Head commit", value: action.expectedHeadSha }] } : {}),
       });
     }
     default:
@@ -4668,10 +4675,12 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     }
   }
 
-  async renderActionCard(actionId: number, _description: ActionDescription): Promise<string | null> {
+  async renderActionCard(actionId: number, description: ActionDescription): Promise<string | null> {
     const record = this.#getActionRecord(actionId);
-    if (!record || record.state !== "pending") return null;
-    return renderGitHubActionCard(record.action)?.toHtml() ?? null;
+    // Overseer publishes the pending action before the submitAction() reply flips GitHub's own
+    // record from `staged` to `pending`, so accept either without mutating record state.
+    if (!record || (record.state !== "pending" && record.state !== "staged")) return null;
+    return renderGitHubActionCard(record.action, description)?.toHtml() ?? null;
   }
 
   async getTypeScriptTypes(): Promise<string> {

@@ -116,10 +116,3 @@ export const useConnectionCapabilities = (
     : EMPTY
 }
 
-/**
- * The connections among `gatekeeperIds` of the workspace whose gatekeepers draw what they reach
- * (`describe().hasGadgetUi`), as far as they have answered: a connection that has not is not
- * among them yet.
- */
-export const useConnectionPreviews = (workspaceId: string | undefined, gatekeeperIds: readonly number[]): ReadonlySet<number> =>
-  useConnectionCapabilities(workspaceId, gatekeeperIds).previews
