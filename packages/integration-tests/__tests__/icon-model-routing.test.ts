@@ -67,6 +67,7 @@ const model = scriptedChatCompletions([
 type CapturedAnthropicCall = {
   url: string;
   auth: string | null;
+  collectLogPayload: string | null;
   metadata: Record<string, unknown> | null;
   body: Record<string, unknown>;
 };
@@ -101,6 +102,7 @@ const network = new NetworkInterceptor({
       anthropicCalls.push({
         url: url.href,
         auth: headers.get("cf-aig-authorization"),
+        collectLogPayload: headers.get("cf-aig-collect-log-payload"),
         metadata,
         body,
       });
@@ -197,6 +199,7 @@ it("routes workspace and gadget icons through FAST_QUALITY_MODEL on the platform
   ]);
   for (const call of anthropicCalls) {
     expect(call.auth).toBe("Bearer read-run-token");
+    expect(call.collectLogPayload).toBe("false");
     expect(call.body.model).toBe("claude-sonnet-5-5");
     expect(call.body.thinking).toMatchObject({ type: "adaptive" });
     expect(call.body.output_config).toEqual({ effort: "low" });

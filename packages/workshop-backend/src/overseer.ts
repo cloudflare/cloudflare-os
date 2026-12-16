@@ -12771,6 +12771,10 @@ class OverseerImpl implements AgentHooks {
           !this.storage.chatMeta.get(opts.chatId)) {
         return null;
       }
+      if (opts.workpieceId !== undefined) {
+        let gadget = this.storage.gadgets.get(opts.workpieceId);
+        if (gadget?.type !== "gadget" || gadget.look?.custom) return null;
+      }
       let platformIconModel = gatewayModels?.getFastQualityModelConfig();
       let modelConfig = platformIconModel ?? opts.modelConfig;
       userGateway = platformIconModel ? undefined : opts.userGateway;
@@ -12783,6 +12787,7 @@ class OverseerImpl implements AgentHooks {
         prompt: opts.prompt,
         maxTokens: Math.min(opts.maxTokens, model.model.maxTokens),
         signal: opts.signal,
+        ...(platformIconModel ? { headers: { "cf-aig-collect-log-payload": "false" } } : {}),
         onResult: (msg) => { result = msg; },
       });
       if (result?.stopReason !== "stop") {
