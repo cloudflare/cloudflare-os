@@ -54,7 +54,7 @@ export type SetUpConnectionDialogProps = {
   /** What else is asked of the user before the service's form, such as the name a file is saved under. */
   fields?: ReactNode
   /** Warning shown above the service's form, e.g. when editing a connection that has active hooks or adding a private resource to a shared workspace. */
-  notice?: string | { title: string; description?: string }
+  notice?: string | { title: string; description?: string; action?: { label: string; url: string } }
   /** Terminal message when the connection type is no longer available (e.g. disabled by an admin); hides account and form actions. */
   unavailable?: string
   /** The service's own form for which one it is, once there is an account to choose it with. */
@@ -171,6 +171,12 @@ export const SetUpConnectionDialog = ({
                 icon={typeof notice === 'string' ? undefined : <SecurityWarningIcon aria-hidden="true" className="size-5" />}
                 title={typeof notice === 'string' ? notice : notice.title}
                 description={typeof notice === 'string' ? undefined : notice.description}
+                action={typeof notice !== 'string' && notice.action
+                  ? {
+                      label: notice.action.label,
+                      onSelect: () => { window.open(notice.action!.url, '_blank', 'noopener,noreferrer') },
+                    }
+                  : undefined}
               />
             )}
             {usable && !onGrant && fields}
