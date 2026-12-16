@@ -1,6 +1,7 @@
 /* eslint-disable react/react-in-jsx-scope */
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
 import '@/styles.css'
 import type { SidebarChat } from './SidebarChatItem'
 import { WorkspaceNav, type SidebarPin } from './WorkspaceNav'
@@ -276,5 +277,53 @@ describe('WorkspaceNav', () => {
     nav().scrollTop = 0
     await new Promise((resolve) => setTimeout(resolve, 800))
     expect(nav().scrollTop).toBe(0)
+  })
+
+  it('starts at its top again once scrolled back there, whichever scrolled before', async () => {
+    const { nav, render, scrolls } = mount()
+    const list = () => nav().lastElementChild!
+    await vi.waitFor(() => expect(scrolls()).toBe(true))
+    nav().scrollTop = nav().scrollHeight - nav().clientHeight - 100
+
+    // Compact, the list is held where it was; then it is scrolled back to its top.
+    render(true)
+    await vi.waitFor(() => expect(scrolls()).toBe(false), { timeout: 3000 })
+    await vi.waitFor(() => expect(list().scrollTop).toBeGreaterThan(0))
+    list().scrollTop = 0
+
+    render(false)
+    await vi.waitFor(() => expect(scrolls()).toBe(true), { timeout: 3000 })
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    expect(nav().scrollTop).toBe(0)
+
+    // And the other way round.
+    nav().scrollTop = nav().scrollHeight - nav().clientHeight - 100
+    render(true)
+    await vi.waitFor(() => expect(scrolls()).toBe(false), { timeout: 3000 })
+    await vi.waitFor(() => expect(list().scrollTop).toBeGreaterThan(0))
+    render(false)
+    await vi.waitFor(() => expect(scrolls()).toBe(true), { timeout: 3000 })
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    nav().scrollTop = 0
+    render(true)
+    await vi.waitFor(() => expect(scrolls()).toBe(false), { timeout: 3000 })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(list().scrollTop).toBe(0)
+  })
+
+  it('holds the list where it was scrolled to, away from a row that was only clicked', async () => {
+    const { nav, render, scrolls, rows, top } = mount()
+    await vi.waitFor(() => expect(scrolls()).toBe(true))
+    // The first chat in sight, clicked, and then scrolled away from.
+    nav().scrollTop = rows()[0]!.offsetTop + 260
+    await userEvent.click(rows().find((each) => top(each) >= 0)!)
+    nav().scrollTop += 300
+    const row = rows().find((each) => top(each) >= 0)!
+    const was = top(row)
+
+    render(true)
+    await vi.waitFor(() => expect(scrolls()).toBe(false), { timeout: 3000 })
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    expect(Math.abs(top(row) - was)).toBeLessThanOrEqual(1)
   })
 })

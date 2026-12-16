@@ -302,8 +302,10 @@ const WorkspaceNavList = ({
       if (at === undefined) return true
       scroller.scrollTop += at - to
       if (pinsTall && growing.offsetHeight !== pins.offsetHeight) return false
-      // What has the focus comes before the list's place: a tile that is now scrolled away, too.
-      if (document.activeElement) intoSight(document.activeElement)
+      // What the keyboard gave the focus comes before the list's place: a tile that is now scrolled
+      // away, too. Not what was only clicked, which may have been scrolled away from since.
+      const active = document.activeElement
+      if (active?.matches(':focus-visible')) intoSight(active)
       return true
     }
     if (settle()) return undefined
@@ -342,6 +344,9 @@ const WorkspaceNavList = ({
   useLayoutEffect(() => {
     const to = keepPlace.current
     keepPlace.current = undefined
+    // With no place to keep, what scrolls now starts at its top, not where it was last left when it scrolled.
+    const scroller = pinsTall ? navRef.current : scrollRef.current
+    if (to === undefined && scroller) scroller.scrollTop = 0
     return hold(to)
   }, [pinsTall])
   // The tiles' area takes a moment to reach the height its new density gives it, and the room left
