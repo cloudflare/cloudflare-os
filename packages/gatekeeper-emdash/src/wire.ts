@@ -80,6 +80,8 @@ export function parseJson(text: string): unknown {
 // known refusals so apply can distinguish them from ambiguous outcomes.
 const mcpStatuses = new Map<string, number>([
   ["NOT_FOUND", 404],
+  ["TRANSFER_OPERATION_NOT_FOUND", 404],
+  ["TRANSFER_PLAN_BLOCKED", 409],
   ["INSUFFICIENT_SCOPE", 403],
   ["INSUFFICIENT_PERMISSIONS", 403],
   ["FORBIDDEN", 403],

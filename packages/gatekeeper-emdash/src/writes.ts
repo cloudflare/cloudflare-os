@@ -1279,7 +1279,7 @@ async function checkImportStart(api: Source, r: Ref, approved: Data, verifiedDig
       // digest and all stored blockers before consuming an approval.
       if (verifiedDigest && verifiedDigest === approved.planDigest) return;
       throw new ActionApplyError(
-        "Cannot verify the import size. Use transfer:analyze access or call execute() with the original canonical plan bytes for review.",
+        "Cannot verify the import size. Use transfer:analyze access or call execute() with the canonical plan bytes from canonicalPlan() on an authorized binding.",
       );
     }
     throw error;

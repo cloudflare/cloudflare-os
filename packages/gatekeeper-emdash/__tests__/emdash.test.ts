@@ -3688,6 +3688,7 @@ describe("MCP and REST adapters", () => {
     ["execute", 409, "TRANSFER_PLAN_DIGEST_MISMATCH", false],
     ["execute", 500, "TRANSFER_PLAN_DIGEST_MISMATCH", true],
     ["execute", 409, "CONFLICT", true],
+    ["execute", 409, "TRANSFER_PLAN_BLOCKED", false],
     ["advance", 409, "TRANSFER_PLAN_DIGEST_MISMATCH", true],
   ] as const)(
     "reports import %s %i %s according to its dispatch outcome",
@@ -3980,6 +3981,8 @@ describe("MCP and REST adapters", () => {
     ]) {
       get.mockResolvedValueOnce({ planDigest, plan: { ...plan, ...patch } });
       await expect(job.read("plan")).rejects.toThrow("Reread plan()");
+      get.mockResolvedValueOnce({ planDigest, plan: { ...plan, ...patch } });
+      await expect(job.read("canonicalPlan")).rejects.toThrow("Reread plan()");
     }
     expect(queue.authorizeObservation).not.toHaveBeenCalled();
     get.mockResolvedValueOnce({ planDigest, plan });
@@ -4016,6 +4019,50 @@ describe("MCP and REST adapters", () => {
       expect(queue.authorizeObservation).not.toHaveBeenCalled();
     },
   );
+  it.each([
+    [409, "TRANSFER_INVALID_STATE"],
+    [404, "TRANSFER_OPERATION_NOT_FOUND"],
+  ] as const)(
+    "settles an unavailable execution plan (%i %s) after retryable reads",
+    async (http, code) => {
+      const { session, actions, get, queue, send } = setup();
+      const job = await session({ kind: "Import", id: "staged" });
+      await job.write("execute", stagedDigests);
+      const id = queue.submitAction.mock.calls[0][0];
+      get
+        .mockRejectedValueOnce(new Error("network"))
+        .mockRejectedValueOnce(new ProviderError(503, code))
+        .mockRejectedValueOnce(new ProviderError(http, code));
+      expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+      expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+      const { failed } = await actions.applyResult(id);
+      expect(failed?.retryable).toBe(false);
+      expect(failed?.message).toContain("Check status()");
+      expect(failed?.message).toContain("fresh decision");
+      expect(send).not.toHaveBeenCalled();
+      expect(queue.authorizeObservation).not.toHaveBeenCalled();
+    },
+  );
+  it("retires an expired one-time request when the plan disappears before resume", async () => {
+    const { api, session, get, queue, actions, tool, store } = setup();
+    api.tools = async () => [{ name: "site_import_start" }];
+    const job = await session({ kind: "Import", id: "staged" });
+    tool.mockRejectedValueOnce(
+      new ProviderError(403, "TRANSFER_APPROVAL_REQUIRED", {
+        approvalId: "one",
+        expiresAt: "tomorrow",
+      }),
+    );
+    await job.write("execute", stagedDigests);
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    get.mockResolvedValueOnce({ operation: { id: "staged", state: "planned", ...stagedDigests } });
+    await job.write("resumeAfterReview");
+    get.mockRejectedValueOnce(new ProviderError(409, "TRANSFER_INVALID_STATE"));
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[1][0]);
+    expect(failed?.retryable).toBe(false);
+    expect(tool).toHaveBeenCalledTimes(1);
+    expect(store.has("review:Import:staged")).toBe(false);
+  });
   it("checks a caller-supplied plan locally for a one-time grant without plan read access", async () => {
     const { api, session, get, queue, actions, tool } = setup();
     const job = await session({ kind: "Import", id: "staged" });
@@ -4043,7 +4090,14 @@ describe("MCP and REST adapters", () => {
         canonicalPlan: new Uint8Array(8 * 1024 * 1024 + 1),
       }),
     ).rejects.toThrow("8 MiB");
-    const canonicalPlan = new TextEncoder().encode(JSON.stringify(stagedPlan));
+    const reader = setup();
+    const sourceJob = await reader.session({ kind: "Import", id: "staged" });
+    const canonicalPlan = await sourceJob.read<Uint8Array>("canonicalPlan");
+    expect(new TextDecoder().decode(canonicalPlan)).toBe(JSON.stringify(stagedPlan));
+    expect(reader.queue.authorizeObservation.mock.calls[0][0]).toMatchObject({
+      containsRestrictedData: true,
+      subresources: requirements(origin, [["restricted-Import", "staged"]]),
+    });
     await job.write("execute", { ...stagedDigests, canonicalPlan });
     expect(JSON.stringify(queue.submitAction.mock.calls[1][1])).not.toContain("canonicalPlan");
     await actions.apply(queue.submitAction.mock.calls[1][0]);
@@ -4053,6 +4107,9 @@ describe("MCP and REST adapters", () => {
       ["site_import_start", { operationId: "staged", ...stagedDigests }, true],
       ["site_import_start", { operationId: "staged", ...stagedDigests, approvalId: "one" }, true],
     ]);
+    await expect(job.read("canonicalPlan")).rejects.toThrow("INSUFFICIENT_SCOPE");
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
+    sourceJob.close();
   });
   it("keeps bounded package and target settings in the private import plan", async () => {
     const { session, queue, get } = setup();
@@ -7575,6 +7632,7 @@ describe("domain behavior and observer coverage", () => {
     const planDigest = "sha256:" + (await sha256Hex(JSON.stringify(plan)));
     get.mockResolvedValue({ plan, planDigest });
     const result = await job.read<Data>("plan");
+    await expect(job.read("canonicalPlan")).rejects.toThrow("8 MiB");
     expect(result.blockers).toEqual([
       existing,
       { code: "plan_too_large", message: expect.stringContaining("8 MiB") },

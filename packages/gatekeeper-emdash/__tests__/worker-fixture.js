@@ -874,12 +874,20 @@ export class Test extends DurableObject {
         const { settings, planDigest } = await plannedImport.plan();
         if (settings.title.package !== "New" || settings.title.target !== "Old")
           throw Error("import settings missing");
+        const canonical = await plannedImport.canonicalPlan();
+        if (
+          !(canonical instanceof Uint8Array) ||
+          new TextDecoder().decode(canonical) !==
+            '{"decisions":{"siteTitle":"target"},"settings":{"tagline":{},"title":{"package":"New","target":"Old"}}}'
+        )
+          throw Error("missing canonical import bytes");
         await plannedImport.analyze({ planDigest, choices: { siteTitle: "package" } });
         if (
           transferQueue.actions.length !== 2 ||
           !transferQueue.actions[0].autoApprovable ||
           transferQueue.actions[1].autoApprovable ||
-          transferQueue.observations.length !== 1
+          transferQueue.observations.length !== 2 ||
+          transferQueue.observations.some((observation) => !observation.containsRestrictedData)
         )
           throw Error("import reads and choice replacement require separate decisions");
         const expandTransfer = await transferUser.ensureResources(["export"]);

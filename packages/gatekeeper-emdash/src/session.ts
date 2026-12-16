@@ -1233,19 +1233,31 @@ export class Actions {
           "EmDash refused this approval and did not start the transfer. Check the decision in EmDash. Wait for approval if pending, or request a fresh review if denied or expired.",
         );
       if (
-        dispatched &&
         x.ref.kind === "Import" &&
         (x.method === "execute" || x.method === "resumeAfterReview") &&
         e instanceof ProviderError &&
-        e.status === 409 &&
-        (e.code === "TRANSFER_PACKAGE_DIGEST_MISMATCH" ||
-          e.code === "TRANSFER_PLAN_DIGEST_MISMATCH")
+        ((!dispatched &&
+          ((e.status === 409 && e.code === "TRANSFER_INVALID_STATE") ||
+            (e.status === 404 && e.code === "TRANSFER_OPERATION_NOT_FOUND"))) ||
+          (dispatched &&
+            e.status === 409 &&
+            (e.code === "TRANSFER_PACKAGE_DIGEST_MISMATCH" ||
+              e.code === "TRANSFER_PLAN_DIGEST_MISMATCH" ||
+              e.code === "TRANSFER_PLAN_BLOCKED")))
       ) {
         if (x.method === "resumeAfterReview") {
           const target = this.#ref(x.ref, x.epoch);
           if (x.review && this.#sameReview(target, x.review))
             this.storage.kv.delete(reviewKey(target));
         }
+        if (!dispatched)
+          throw new ActionApplyError(
+            "The reviewed import plan is no longer available. Check status(), analyze a new plan and submit a fresh decision.",
+          );
+        if (e.code === "TRANSFER_PLAN_BLOCKED")
+          throw new ActionApplyError(
+            "EmDash refused the import. Read plan() and resolve its blockers before requesting approval.",
+          );
         throw new ActionApplyError(
           "The import package or plan changed. Read plan() and review the current mappings and digests before executing again.",
         );

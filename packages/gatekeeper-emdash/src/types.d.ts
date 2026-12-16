@@ -1595,9 +1595,17 @@ export interface EmDashImport {
    * Workshop verifies the complete plan before returning its summary. Reread on a digest mismatch. */
   plan(): Promise<EmDashImportPlan>;
 
+  /**
+   * Reads the full private plan as verified canonical UTF-8 bytes, up to 8 MiB.
+   * Requires plan read access on this import, even after one-time execution approval.
+   * Call plan() to review the choices and digests. If a separate execution binding
+   * lacks plan access, pass these bytes unchanged as the third argument to execute().
+   */
+  canonicalPlan(): Promise<Uint8Array>;
+
   /** Starts the reviewed import. With only transfer:analyze, use MCP to request one-time approval
    * and check status() after Workshop approves. If the token cannot read the plan, supply
-   * the original canonical UTF-8 plan file, up to 8 MiB, so Workshop can verify its size
+   * the bytes from canonicalPlan() on a plan-authorized binding so Workshop can verify the size
    * and SHA-256 digest locally. EmDash suspends ordinary content writes during execution. */
   execute(packageDigest: string, planDigest: string, canonicalPlan?: Uint8Array): Promise<void>;
 

@@ -563,7 +563,7 @@ export async function verifiedImportPlan(api: Source, r: Ref) {
       message:
         "This plan exceeds EmDash’s 8 MiB execution limit. Reduce the package and analyze it again before executing.",
     });
-  return { plan, planDigest: d.planDigest, blockers };
+  return { plan, planDigest: d.planDigest, blockers, bytes };
 }
 
 function importSetting(value: unknown) {
@@ -2715,6 +2715,14 @@ export async function lookup(
       return page(await api.get(operation() + "/missing", query), (x) =>
         pick(x, "path bytes sha256"),
       );
+    case "Import.canonicalPlan": {
+      const { bytes } = await verifiedImportPlan(api, r);
+      if (bytes.byteLength > maxManifestBytes)
+        throw new Error(
+          "This plan exceeds the 8 MiB execution limit. Reduce the package and analyze it again.",
+        );
+      return result(bytes);
+    }
     case "Import.plan": {
       const { plan, planDigest, blockers } = await verifiedImportPlan(api, r);
       const settings = obj(plan.settings ?? {});
