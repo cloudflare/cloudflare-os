@@ -302,8 +302,9 @@ export class SharingManager {
    * deleted, as an owner has none.
    *
    * With `keep`, the previous owner becomes a "build" collaborator the new owner added. Without,
-   * they are left with no access, and the links they created are revoked, keeping everyone who
-   * joined by one, so that a link they still hold does not let them back in. Synchronous: the
+   * they are left with no access, the links they created are revoked, keeping everyone who
+   * joined by one, and every copy of anyone's link is dropped, so that no key they still hold
+   * lets them back in. Synchronous: the
    * caller runs it in the transaction that stores the new owner.
    */
   transferOwnership(from: AiChatAuthorInfo, to: string, keep: boolean): void {
@@ -351,6 +352,10 @@ export class SharingManager {
     for (let link of moved) {
       if (!link.revoked) this.#revokeLink({profileId: to, isOwner: true}, link, "everyone");
     }
+    // An owner may copy anyone's link (newShareLinkKey()), and a copy does not say who made it:
+    // every copy of every link goes, so that none the previous owner holds lets them back in.
+    // Each link's first key, which only its creator was shown, still works.
+    for (let link of Array.from(this.#listLinks())) this.storage.shareKeys.byAlias.delete(link.id);
   }
 
   /**

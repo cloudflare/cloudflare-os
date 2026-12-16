@@ -145,12 +145,16 @@ it("gives a workspace with nothing to verify to its new owner at once, keeping i
     workspaceId: id, workspaceOwner: from!.name, state: "approved", resolvedBy: ADMIN_USERNAME,
     transfer: { newOwner: to!.name, keepPreviousOwner: true, completed: true },
   });
+  // The session the previous owner still holds is no longer the owner's, restarted or not.
+  await expect(ws.deleteSelf()).rejects.toThrow();
   await waitForOwner(id, to!.name);
   await settleRestart();
   const previous = await reconnected(stack, from!);
-  // Each account lists it as the workspace now has it, before either has opened it again.
-  await waitFor("both accounts to take the change", async () =>
-    (await listed(to!, id)) === "owned" && (await listed(previous, id)) === "shared" || null);
+  // Each account lists it as the workspace now has it, before any has opened it again: the
+  // member's names its new owner too.
+  await waitFor("every account to take the change", async () =>
+    (await listed(to!, id)) === "owned" && (await listed(previous, id)) === "shared" &&
+    (await member!.api.listWorkspaces()).find(entry => entry.id === id)?.owner?.id === to!.name || null);
 
   // The new owner's session is the owner's: no owner is named to them, and they may delete it.
   using owned = await to!.api.openWorkspace(id);
