@@ -159,9 +159,12 @@ describe("extractCodeIntent", () => {
     expect(extractCodeIntent("// 'password': 'mockpassword123'\nreturn 1;")).toBeNull();
   });
 
-  it("handles pathological trailing dots in linear time", () => {
-    const longDots = `// Check status${".".repeat(20_000)}\nreturn 1;`;
+  it("handles pathological trailing dots and oversized single-line streamed buffers in bounded prefix time", () => {
+    const longDots = `// Check status${".".repeat(250)}\nreturn 1;`;
     expect(extractCodeIntent(longDots)).toBe("Check status");
+    expect(extractCodeIntent(`// Check status${".".repeat(20_000)}\nreturn 1;`)).toBeNull();
+    expect(extractCodeIntent(`export default "${"a".repeat(200_000)}"`, { streaming: true })).toBeNull();
+    expect(extractCodeIntent(`// Load PR list\nexport default "${"a".repeat(200_000)}"`, { streaming: true })).toBe("Load PR list");
   });
 });
 
