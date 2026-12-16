@@ -382,6 +382,23 @@ describe("observations", () => {
     get.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
     expect(await canRead(api, ids)).toEqual([false]);
   });
+  it("projects the ordered rows of the private missing-page summary", async () => {
+    const { session, get, queue } = setup();
+    const redirects = await session({ kind: "Redirects" });
+    const items = [
+      { path: "/removed", count: 8 },
+      { path: "/old", count: 1 },
+    ];
+    get.mockResolvedValueOnce({ items: items.map((row) => ({ ...row, ignored: "metadata" })) });
+    expect(await redirects.read("missingPageCounts", { limit: 2 })).toEqual(items);
+    expect(get).toHaveBeenCalledWith("redirects/404s/summary", { limit: 2 });
+    expect(queue.authorizeObservation.mock.calls[0][0]).toMatchObject({
+      containsRestrictedData: true,
+      subresources: requirements(origin, [["restricted-Redirects"]]),
+    });
+    get.mockResolvedValueOnce({ items: [] });
+    expect(await redirects.read("missingPageCounts")).toEqual([]);
+  });
   it("does not advance an export to read its status", async () => {
     const { api, get, send } = setup();
     get.mockResolvedValue({ operation: { id: "x", state: "running" } });
@@ -4219,6 +4236,38 @@ describe("domain behavior and observer coverage", () => {
       { title: "Fallback" },
       { title: "Other title" },
     ]);
+  });
+  it("previews the working title and keeps the saved slug when taking an entry offline", async () => {
+    const { session, get, queue } = setup();
+    const live = { ...story, status: "published" };
+    const working = { ...live, data: { headline: "Edited" }, draftRevisionId: "d1" };
+    let revision = "1";
+    get.mockImplementation(async (path, query) => {
+      if (path.endsWith("/trash")) return { items: [] };
+      if (path === "content/posts") return { items: query?.status === "draft" ? [] : [live] };
+      if (path === "content/posts/en1") return { item: working, _rev: revision };
+      if (path === "schema/collections/posts")
+        return { item: { ...model, titleField: "headline" } };
+      throw new Error("Unexpected read " + path);
+    });
+    const ref = { kind: "Collection", id: "posts" } as const;
+    const posts = await session(ref, "editing");
+    const other = await session(ref, "reading");
+    const draft = { options: { status: "draft" } };
+    await posts.child("Entry", story.id).write("unpublish", { revision });
+    expect(await posts.read("listEntries", draft)).toMatchObject([
+      { id: story.id, title: "Edited", slug: live.slug, status: "draft" },
+    ]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)?.[0].subresources).toEqual(
+      requirements(origin, [
+        ["editorial", "posts"],
+        ["draft", "posts", story.id],
+      ]),
+    );
+    expect(await other.read("listEntries", draft)).toEqual([]);
+    revision = "2";
+    expect(await posts.read("listEntries", draft)).toEqual([]);
+    expect(await posts.read("listEntries")).toMatchObject([{ title: "News", status: "published" }]);
   });
   it("previews the matching working title and slug only in a republishing branch", async () => {
     const { session, get, queue, actions } = setup();

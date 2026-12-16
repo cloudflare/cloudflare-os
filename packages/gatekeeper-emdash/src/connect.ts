@@ -32,6 +32,30 @@ export class EmDashAccount extends McpAccountBase<Env> {
   protected log() {
     return logger;
   }
+  /**
+   * EmDash 1.7 omits revocation_endpoint and reads a JSON body. Use this
+   * convention only for EmDash's own issuer and token endpoint.
+   */
+  protected override async revokeOAuthToken(
+    ...args: Parameters<McpAccountBase<Env>["revokeOAuthToken"]>
+  ) {
+    const [discovery, , token, , request] = args;
+    const metadata = discovery.authorizationServerMetadata;
+    const tokenEndpoint = metadata?.token_endpoint;
+    if (tokenEndpoint && !("revocation_endpoint" in metadata && metadata.revocation_endpoint)) {
+      const issuer = new URL(tokenEndpoint).origin + "/_emdash";
+      if (metadata.issuer === issuer && tokenEndpoint === issuer + "/api/oauth/token") {
+        const response = await request(tokenEndpoint + "/revoke", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token }),
+        });
+        if (!response.ok) throw new Error("EmDash revocation failed with HTTP " + response.status);
+        return;
+      }
+    }
+    await super.revokeOAuthToken(...args);
+  }
   protected mintAccount(): Fetcher<GatekeeperUser> {
     return this.ctx.exports.GatekeeperUserImpl({
       props: { accountObjectId: this.ctx.id.toString() },

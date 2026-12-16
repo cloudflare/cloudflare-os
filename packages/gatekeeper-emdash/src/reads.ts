@@ -667,9 +667,9 @@ export async function lookup(
         )
       )
         titleField = configuredTitle(await entryModel(api, r));
-      // EmDash lists live columns even with a newer working copy. Only
-      // substitute the draft that matches the publication under review.
-      const publishing = new Map<string, ReturnType<typeof summary>>();
+      // EmDash lists live columns even with a newer working copy. Taking an
+      // entry offline retains the working fields, but only publication promotes its slug.
+      const workingSummaries = new Map<string, ReturnType<typeof summary>>();
       const prepareTransitions = async (items: Data[]) => {
         if (method !== "listEntries" || !pending.length) return;
         for (const row of items) {
@@ -687,11 +687,13 @@ export async function lookup(
               staleActions.add(change.key);
               continue;
             }
-            if (change.method === "publish")
-              publishing.set(
-                str(row.id),
-                summary(await publication(change.ref, working.item), titleField),
-              );
+            if (change.method === "publish" || change.method === "unpublish") {
+              const preview =
+                change.method === "publish"
+                  ? await publication(change.ref, working.item)
+                  : working.item;
+              workingSummaries.set(str(row.id), summary(preview, titleField));
+            }
             if (change.method === "update") {
               const data = obj(row.data ?? {});
               titleSources.set(str(row.id), {
@@ -706,7 +708,7 @@ export async function lookup(
       await prepareTransitions(rows(main.items));
       const project = (x: Data) => {
         if (!draft && x.status !== "published") throw new Error("Draft access is required.");
-        const working = publishing.get(str(x.id));
+        const working = workingSummaries.get(str(x.id));
         const publicSummary = publishedOnly && x.status === "published";
         // EmDash uses the collection's draft permission for the whole Trash
         // list. A restore must not invalidate this historical observation.
@@ -1296,10 +1298,10 @@ export async function lookup(
       return page(await api.get("redirects/404s", { ...query, search: a.search }), (x) =>
         pick(x, "path createdAt referrer userAgent ip"),
       );
-    case "Redirects.missingPageCounts":
-      return page(await api.get("redirects/404s/summary", { limit: a.limit }), (x) =>
-        pick(x, "path count"),
-      );
+    case "Redirects.missingPageCounts": {
+      const { items } = await api.get("redirects/404s/summary", { limit: a.limit });
+      return result(rows(items).map((row) => pick(row, "path count")));
+    }
     case "Users.list":
       return page(
         await api.get("admin/users", {

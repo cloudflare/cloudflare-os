@@ -5,15 +5,16 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
   let writerSlug = "one";
   const titles = { site: "A", writer: "Own draft" };
   const drafts = [];
+  const revoked = [];
   vi.stubGlobal("fetch", async (url, init) => {
     const req = new Request(url, init);
     const owner = new URL(req.url).host === "login.example.org" ? "writer" : "site";
     let title = titles[owner];
     const path = new URL(req.url).pathname.split("/_emdash/api/")[1];
     if (new URL(req.url).host === "login.example.org") {
-      const issuer = "https://login.example.org";
+      const issuer = "https://login.example.org/_emdash";
       const pathname = new URL(req.url).pathname;
-      const resource = issuer + "/_emdash/api/mcp";
+      const resource = issuer + "/api/mcp";
       if (pathname.startsWith("/.well-known/oauth-protected-resource"))
         return Response.json({
           resource,
@@ -23,14 +24,14 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       if (pathname.startsWith("/.well-known/oauth-authorization-server"))
         return Response.json({
           issuer,
-          token_endpoint: issuer + "/token",
-          authorization_endpoint: issuer + "/authorize",
-          registration_endpoint: issuer + "/register",
+          token_endpoint: issuer + "/api/oauth/token",
+          authorization_endpoint: issuer + "/oauth/authorize",
+          registration_endpoint: issuer + "/api/oauth/register",
           response_types_supported: ["code"],
           code_challenge_methods_supported: ["S256"],
           token_endpoint_auth_methods_supported: ["none"],
         });
-      if (pathname === "/register")
+      if (path === "oauth/register")
         return Response.json(
           {
             ...(await req.json()),
@@ -39,7 +40,17 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           },
           { status: 201 },
         );
-      if (pathname === "/token") {
+      if (
+        path === "oauth/token/revoke" &&
+        req.method === "POST" &&
+        req.headers.get("Content-Type") === "application/json"
+      ) {
+        revoked.push(await req.json());
+        // A failure on the access token must still allow the refresh grant to be revoked.
+        if (mode === "REST" && revoked.length === 1) return new Response(null, { status: 503 });
+        return Response.json({ success: true, data: { revoked: true } });
+      }
+      if (path === "oauth/token") {
         const form = new URLSearchParams(await req.text());
         const granted = new Map([
           ["asset-only", "media:read media:write"],
@@ -53,6 +64,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           access_token:
             form.get("code") === "subscriber" ? "subscriber-token" : "fake-access-token",
           token_type: "Bearer",
+          refresh_token: "fake-refresh-token",
           scope: granted,
           expires_in: 3600,
         });
@@ -394,6 +406,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
     denied: true,
     verified: true,
   });
+  assert.deepEqual(revoked, [{ token: "fake-access-token" }, { token: "fake-refresh-token" }]);
   assert.equal(titles.site, "B");
   assert.equal(titles.writer, "New title");
   assert.equal(writerSlug, "edited");

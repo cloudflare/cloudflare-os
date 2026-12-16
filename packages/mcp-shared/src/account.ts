@@ -767,19 +767,24 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     if (tokens && discovery && client) await this.revokeTokens(tokens, discovery, client);
   }
 
-  // Best effort: a server that does not implement RFC 7009 must not block a disconnect.
+  /** Connectors with a provider-specific revocation API can use the same guarded OAuth fetch. */
+  protected async revokeOAuthToken(...args: Parameters<typeof revokeToken>): Promise<void> {
+    await revokeToken(...args);
+  }
+
+  // Best effort: failure to revoke either token must not block the other or a disconnect.
   private async revokeTokens(
     tokens: OAuthTokens, discovery: OAuthDiscoveryState, client: StoredOAuthClientInformation,
   ): Promise<void> {
-    try {
-      const fetchFn = sdkFetch(this.fetchOptions());
-      await revokeToken(discovery, client, tokens.access_token, "access_token", fetchFn);
-      if (tokens.refresh_token) {
-        await revokeToken(discovery, client, tokens.refresh_token, "refresh_token", fetchFn);
+    for (const hint of ["access_token", "refresh_token"] as const) {
+      const token = tokens[hint];
+      if (!token) continue;
+      try {
+        await this.revokeOAuthToken(discovery, client, token, hint, sdkFetch(this.fetchOptions()));
+      } catch (err) {
+        this.log().warn("failed to revoke MCP tokens",
+          { event: "oauth.token.revoke.failed", error: err });
       }
-    } catch (err) {
-      this.log().warn("failed to revoke MCP tokens",
-        { event: "oauth.token.revoke.failed", error: err });
     }
   }
 

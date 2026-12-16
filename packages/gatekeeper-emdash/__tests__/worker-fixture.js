@@ -773,6 +773,7 @@ export class Test extends DurableObject {
     const form = await worker.fetch(new Request(again.url), this.env, this.ctx);
     if (!(await form.text()).includes('value="settings:read" checked'))
       throw Error("OAuth reconnect lost selected scopes");
+    await oauthUser.revoke();
     return {
       reconnected: true,
       oauth: true,
