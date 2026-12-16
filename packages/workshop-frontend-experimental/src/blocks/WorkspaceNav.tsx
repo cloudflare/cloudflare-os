@@ -70,16 +70,34 @@ type MenuTarget = { kind: 'chat'; chat: SidebarChat } | { kind: 'workspace'; wor
  * `useWorkspaceUnderlay`), the rows being its children that match `rows`. They slide to a new
  * place, the highlight with them, and new ones fade in (`useRowSlide`).
  */
-/** Whether the tiles' area is taller than half the nav, when it scrolls with the list. */
-const pinsAreTall = (area: HTMLElement, nav: HTMLElement) => area.offsetHeight > nav.clientHeight / 2
+/**
+ * Whether the tiles' area is taller than half the nav, when it scrolls with the list. The nav is
+ * measured without the room it has around it only while it scrolls, so that being tall does not
+ * depend on having been.
+ */
+const pinsAreTall = (area: HTMLElement, nav: HTMLElement) => {
+  const { paddingTop, paddingBottom } = getComputedStyle(nav)
+  return area.offsetHeight > (nav.clientHeight - Number.parseFloat(paddingTop) - Number.parseFloat(paddingBottom)) / 2
+}
 
-const OWN_SCROLL = ['wheel', 'touchmove', 'pointerdown', 'keydown'] as const
+// The keys that scroll, or move the focus along the list, which scrolls to it.
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ', 'Tab'])
 
-/** Hears of the user scrolling `scroller` themselves, or about to, by a wheel, a finger, its scrollbar or a key. */
+/**
+ * Hears of the user scrolling `scroller` themselves, by a wheel, a finger or a key that scrolls.
+ * No other key: a shortcut pressed meanwhile scrolls nothing. It has no scrollbar to press.
+ */
 const onOwnScroll = (scroller: HTMLElement, heard: () => void) => {
-  for (const event of OWN_SCROLL) scroller.addEventListener(event, heard, { passive: true })
+  const onKey = (event: KeyboardEvent) => {
+    if (SCROLL_KEYS.has(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) heard()
+  }
+  scroller.addEventListener('wheel', heard, { passive: true })
+  scroller.addEventListener('touchmove', heard, { passive: true })
+  scroller.addEventListener('keydown', onKey)
   return () => {
-    for (const event of OWN_SCROLL) scroller.removeEventListener(event, heard)
+    scroller.removeEventListener('wheel', heard)
+    scroller.removeEventListener('touchmove', heard)
+    scroller.removeEventListener('keydown', onKey)
   }
 }
 

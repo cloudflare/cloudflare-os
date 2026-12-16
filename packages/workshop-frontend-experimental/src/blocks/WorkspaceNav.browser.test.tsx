@@ -35,11 +35,11 @@ const focus = (row: HTMLElement) => {
   return link
 }
 
-const mount = (compact = false, pins = 9) => {
+const mount = (compact = false, pins = 9, height = 400) => {
   const container = document.createElement('div')
   host = container
   // As wide as the sidebar's list at the width it starts with, and as a column, which the nav fills.
-  container.style.cssText = 'display: flex; flex-direction: column; width: 256px; height: 400px;'
+  container.style.cssText = `display: flex; flex-direction: column; width: 256px; height: ${height}px;`
   document.body.appendChild(container)
   root = createRoot(container)
   const render = (compactPins: boolean, chats = CHATS) => root!.render(
@@ -228,5 +228,38 @@ describe('WorkspaceNav', () => {
     const taken = nav().scrollTop
     await new Promise((resolve) => setTimeout(resolve, 800))
     expect(nav().scrollTop).toBe(taken)
+  })
+
+  it('goes on holding the list through a key that scrolls nothing', async () => {
+    const { nav, render, scrolls, rows, top } = mount(true, 30)
+    await vi.waitFor(() => expect(scrolls()).toBe(true))
+    nav().style.overflowAnchor = 'none'
+    nav().scrollTop = rows()[2]!.offsetTop
+    const row = rows().find((each) => top(each) >= 0)!
+    const link = focus(row)
+    const was = top(row)
+
+    render(false)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    link.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    expect(Math.abs(top(row) - was)).toBeLessThanOrEqual(1)
+  })
+
+  it('goes on scrolling the tiles with the list where they are only just tall, and holds it', async () => {
+    // Three lines of compact tiles, 124px, in a nav of 244px: over half of it, though not of the
+    // nav with the room it has around it while it scrolls.
+    const { nav, render, scrolls, rows, top } = mount(false, 18, 244)
+    await vi.waitFor(() => expect(scrolls()).toBe(true))
+    nav().style.overflowAnchor = 'none'
+    // Past the tiles, into the chats.
+    nav().scrollTop = nav().scrollHeight - nav().clientHeight - 200
+    const row = rows().find((each) => top(each) >= 0)!
+    const was = top(row)
+
+    render(true)
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    expect(scrolls()).toBe(true)
+    expect(Math.abs(top(row) - was)).toBeLessThanOrEqual(1)
   })
 })
