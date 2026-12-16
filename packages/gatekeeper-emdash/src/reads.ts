@@ -1650,7 +1650,7 @@ export async function lookup(
       if (r.pin) assertId(x, r.pin);
       checkLayoutTarget(x);
       if (section) add("section", str(x.slug), str(x.id));
-      else add("area", r.id, x.id);
+      else add("widget-areas");
       return result(
         pick(
           x,

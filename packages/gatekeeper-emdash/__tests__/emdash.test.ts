@@ -3361,6 +3361,69 @@ describe("domain behavior and observer coverage", () => {
     expect(get).toHaveBeenCalledTimes(1);
     expect(get).toHaveBeenCalledWith("taxonomies/topics/terms", { locale: undefined });
   });
+  it("does not detach a child for an empty parent ID, including older pending updates", async () => {
+    const { session, api, get, queue, actions, send } = setup();
+    const ref: Ref = { kind: "Taxonomy", id: "topics" };
+    const family = await session(ref);
+    const terms = [
+      { id: "root", slug: "root", locale: "en" },
+      { id: "child", slug: "child", locale: "en", parentId: "root" },
+    ];
+    get.mockResolvedValue({ terms });
+    const args = { id: "child", patch: { label: "Edited", parentId: "" } };
+    const legacy: Change = {
+      ref,
+      method: "updateTerm",
+      args,
+      key: "old",
+      epoch: "first",
+      auto: true,
+      createdAt: "",
+    };
+    const expected = [terms[0], { ...terms[1], label: "Edited" }];
+    expect(
+      (await lookup(api, grant, ref, "listTerms", {}, undefined, undefined, [legacy])).value,
+    ).toMatchObject(expected);
+    await family.write("updateTerm", args);
+    expect(await family.read("listTerms")).toMatchObject(expected);
+    await expect(family.write("deleteTerm", { id: "root" })).rejects.toThrow("child terms");
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(send).toHaveBeenLastCalledWith(
+      "PUT",
+      "taxonomies/topics/terms/child",
+      { label: "Edited" },
+      { locale: "en" },
+    );
+    await family.write("updateTerm", { id: "child", patch: { parentId: null } });
+    expect(await family.read("listTerms")).toMatchObject([
+      terms[0],
+      { id: "child", parentId: null },
+    ]);
+  });
+  it("creates a taxonomy through REST and resolves follow-up edits to the saved name", async () => {
+    const { session, queue, actions, send, tool } = setup();
+    const directory = await session({ kind: "Taxonomies" });
+    const input = {
+      name: "topics",
+      label: "Topics",
+      locale: "en",
+      hierarchical: true,
+      collections: ["posts"],
+    };
+    tool.mockRejectedValue(new Error("MCP disabled"));
+    const key = await directory.write("create", { input });
+    const family = directory.child("Taxonomy", key);
+    await family.write("createTerm", { input: { label: "News" } });
+    send
+      .mockResolvedValueOnce({ taxonomy: { ...input, id: "definition-id" } })
+      .mockResolvedValueOnce({ term: { id: "term-id" } });
+    for (const [id] of queue.submitAction.mock.calls) await actions.apply(id);
+    expect(send.mock.calls).toEqual([
+      ["POST", "taxonomies", input, undefined],
+      ["POST", "taxonomies/topics/terms", { label: "News" }, undefined],
+    ]);
+    expect(tool).not.toHaveBeenCalled();
+  });
   it("checks parent deletion across locales and the editing chat's earlier moves", async () => {
     const { session, get, queue, actions, send } = setup();
     const taxonomy: Ref = { kind: "Taxonomy", id: "topics" };
@@ -4963,6 +5026,23 @@ describe("domain behavior and observer coverage", () => {
     await section.write("delete");
     await actions.apply(queue.submitAction.mock.calls[1][0]);
     expect(send).toHaveBeenCalledWith("DELETE", "sections/hero", undefined, undefined);
+  });
+  it("keeps widget-area history readable after deletion while rechecking the live pin", async () => {
+    const { api, session, get, queue } = setup();
+    const area = await session({ kind: "WidgetArea", id: "footer", pin: "one" });
+    get.mockResolvedValueOnce({ name: "footer", id: "one", widgets: [{ id: "widget" }] });
+    await area.read("read");
+    const [inventory, legacy] = requirements(origin, [["widget-areas"], ["area", "footer", "one"]]);
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual([inventory]);
+    get.mockResolvedValueOnce({ name: "footer", id: "two", widgets: [] });
+    await expect(area.read("read")).rejects.toThrow("different resource");
+    get.mockImplementation(async (path) => {
+      if (path !== "widget-areas") throw new ProviderError(404, "NOT_FOUND");
+      return { items: [] };
+    });
+    expect(await canRead(api, [inventory, legacy])).toEqual([true, true]);
+    get.mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, [inventory, legacy])).toEqual([false, false]);
   });
   it("requires a complete widget order and discards a stale preview before applying", async () => {
     const { session, get, queue, actions, send } = setup();

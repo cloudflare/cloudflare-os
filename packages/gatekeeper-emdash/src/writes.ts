@@ -248,6 +248,8 @@ export function projectChange(ref: Ref, method: string, args: Data) {
   if (!shape || args[shape[0]] === undefined) return args;
   const [param, keys] = shape;
   const value = only(args[param], keys);
+  if ((op === "Taxonomy.updateTerm" || op === "Taxonomy.createTerm") && value.parentId === "")
+    delete value.parentId;
   if (op === "Bylines.create" || op === "Byline.update") {
     if (
       (op === "Bylines.create" || value.slug !== undefined) &&
@@ -834,7 +836,7 @@ export async function sendChange(
     case "Bylines.delete":
       return tool("byline_delete", { id: str(a.id) });
     case "Taxonomies.create":
-      return tool("taxonomy_create", input);
+      return post("taxonomies", input);
     case "Taxonomy.update": {
       const { locale: targetLocale, ...body } = patch;
       return put(taxonomy(), body, { locale: targetLocale });

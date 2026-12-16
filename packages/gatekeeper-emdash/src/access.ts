@@ -326,9 +326,11 @@ async function probe(
       }
       return sections(b);
     case "area":
+      // Earlier reads recorded a name and ID. The inventory returns every
+      // area's complete widgets under the same site-wide permission.
+      return ids.length === 2 && read("widget-areas");
     case "taxonomy": {
-      const path = kind === "area" ? "widget-areas" : "taxonomies";
-      const d = await api.get(path + "/" + seg(a), { locale: c });
+      const d = await api.get("taxonomies/" + seg(a), { locale: c });
       return obj(d.taxonomy ?? d.item ?? d).id === b;
     }
     case "term-list":

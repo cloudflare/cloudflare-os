@@ -427,8 +427,10 @@ export function previewTermUpdates(
     const source = creating && patch.translationOf ? str(patch.translationOf) : undefined;
     if (source && deleted.has(source)) continue;
     const group = creating && !source ? id : groups.get(source ?? id);
-    const parent =
-      patch.parentId === undefined || patch.parentId === null ? null : str(patch.parentId);
+    // Older queued changes can still contain the empty-string sentinel.
+    // Only an explicit null detaches a saved term.
+    const parentId = patch.parentId === "" ? undefined : patch.parentId;
+    const parent = parentId === undefined || parentId === null ? null : str(parentId);
     if (parent && (!groups.has(parent) || deleted.has(parent))) continue;
     const parentGroup = parent ? groups.get(parent)! : null;
     if (parentGroup && group) {
@@ -487,7 +489,7 @@ export function previewTermUpdates(
       }
       local.set(id, { ...local.get(id), ...pick(patch, "label slug description") });
     }
-    if (!group || patch.parentId === undefined) continue;
+    if (!group || parentId === undefined) continue;
     const previous = parentOf(group);
     // EmDash appends the entire translation group on an actual move. An
     // explicit assignment to the current parent leaves that position intact.
