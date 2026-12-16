@@ -126,6 +126,23 @@ function importPlanKey(r: Ref) {
 function retryKey(r: Ref, epoch: string) {
   return "transferRetry:" + JSON.stringify([epoch, r.kind, r.id]);
 }
+// An operation can disappear between reading the plan and starting the
+// import. Either endpoint can confirm that the reviewed plan is unusable.
+function staleImportReason(error: ProviderError, dispatched: boolean) {
+  if (
+    (error.status === 409 && error.code === "TRANSFER_INVALID_STATE") ||
+    (error.status === 404 && error.code === "TRANSFER_OPERATION_NOT_FOUND")
+  )
+    return "The reviewed import is no longer available to start. Check status(), analyze a new plan and submit a fresh decision after reading plan().";
+  if (!dispatched || error.status !== 409) return;
+  if (error.code === "TRANSFER_PLAN_BLOCKED")
+    return "EmDash refused the import. Read plan() and resolve its blockers before requesting approval.";
+  if (
+    error.code === "TRANSFER_PACKAGE_DIGEST_MISMATCH" ||
+    error.code === "TRANSFER_PLAN_DIGEST_MISMATCH"
+  )
+    return "The import package or plan changed. Read plan() and review the current mappings and digests before executing again.";
+}
 function reviewKey(r: Ref) {
   return "review:" + r.kind + ":" + str(r.id);
 }
@@ -1235,32 +1252,25 @@ export class Actions {
       if (
         x.ref.kind === "Import" &&
         (x.method === "execute" || x.method === "resumeAfterReview") &&
-        e instanceof ProviderError &&
-        ((!dispatched &&
-          ((e.status === 409 && e.code === "TRANSFER_INVALID_STATE") ||
-            (e.status === 404 && e.code === "TRANSFER_OPERATION_NOT_FOUND"))) ||
-          (dispatched &&
-            e.status === 409 &&
-            (e.code === "TRANSFER_PACKAGE_DIGEST_MISMATCH" ||
-              e.code === "TRANSFER_PLAN_DIGEST_MISMATCH" ||
-              e.code === "TRANSFER_PLAN_BLOCKED")))
+        e instanceof ProviderError
       ) {
-        if (x.method === "resumeAfterReview") {
-          const target = this.#ref(x.ref, x.epoch);
-          if (x.review && this.#sameReview(target, x.review))
-            this.storage.kv.delete(reviewKey(target));
+        const reason = staleImportReason(e, dispatched);
+        if (reason) {
+          if (x.method === "resumeAfterReview" && x.review) {
+            const target = this.#ref(x.ref, x.epoch);
+            if (this.#sameReview(target, x.review)) this.storage.kv.delete(reviewKey(target));
+          }
+          throw new ActionApplyError(reason);
         }
-        if (!dispatched)
+        // A busy operation refused the start without invalidating the plan.
+        if (dispatched && e.status === 409 && e.code === "TRANSFER_LEASE_ACTIVE")
           throw new ActionApplyError(
-            "The reviewed import plan is no longer available. Check status(), analyze a new plan and submit a fresh decision.",
+            "The import is busy. Check status() and wait for the current step before requesting another start.",
           );
-        if (e.code === "TRANSFER_PLAN_BLOCKED")
+        if (dispatched && e.status === 403 && e.code === "INSUFFICIENT_SCOPE")
           throw new ActionApplyError(
-            "EmDash refused the import. Read plan() and resolve its blockers before requesting approval.",
+            "EmDash refused to start the import. Use transfer:execute or request one-time approval through MCP.",
           );
-        throw new ActionApplyError(
-          "The import package or plan changed. Read plan() and review the current mappings and digests before executing again.",
-        );
       }
       if (
         dispatched &&

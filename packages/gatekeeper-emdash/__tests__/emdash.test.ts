@@ -3689,6 +3689,10 @@ describe("MCP and REST adapters", () => {
     ["execute", 500, "TRANSFER_PLAN_DIGEST_MISMATCH", true],
     ["execute", 409, "CONFLICT", true],
     ["execute", 409, "TRANSFER_PLAN_BLOCKED", false],
+    ["execute", 409, "TRANSFER_INVALID_STATE", false],
+    ["execute", 404, "TRANSFER_OPERATION_NOT_FOUND", false],
+    ["execute", 500, "TRANSFER_INVALID_STATE", true],
+    ["execute", 409, "TRANSFER_OPERATION_NOT_FOUND", true],
     ["advance", 409, "TRANSFER_PLAN_DIGEST_MISMATCH", true],
   ] as const)(
     "reports import %s %i %s according to its dispatch outcome",
@@ -4041,6 +4045,52 @@ describe("MCP and REST adapters", () => {
       expect(failed?.message).toContain("fresh decision");
       expect(send).not.toHaveBeenCalled();
       expect(queue.authorizeObservation).not.toHaveBeenCalled();
+    },
+  );
+  it.each([
+    [409, "TRANSFER_INVALID_STATE", "retire"],
+    [404, "TRANSFER_OPERATION_NOT_FOUND", "retire"],
+    [409, "TRANSFER_INVALID_STATE", "replaced"],
+    [409, "TRANSFER_LEASE_ACTIVE", "keep"],
+    [403, "INSUFFICIENT_SCOPE", "keep"],
+    [500, "TRANSFER_INVALID_STATE", "unknown"],
+    [409, "TRANSFER_OPERATION_NOT_FOUND", "unknown"],
+  ] as const)(
+    "handles start refusal %i %s after verifying the plan (%s)",
+    async (http, code, decision) => {
+      const { api, session, get, queue, actions, tool, store } = setup();
+      api.tools = async () => [{ name: "site_import_start" }];
+      const job = await session({ kind: "Import", id: "staged" });
+      const review = {
+        epoch: "first",
+        state: "awaitingReview",
+        params: {
+          operationId: "staged",
+          approvalId: "original",
+          ...stagedDigests,
+        },
+      };
+      const key = "review:Import:staged";
+      store.set(key, review);
+      get.mockResolvedValueOnce({
+        operation: { id: "staged", state: "planned", ...stagedDigests },
+      });
+      await job.write("resumeAfterReview");
+      const replacement = { ...review, params: { ...review.params, approvalId: "newer" } };
+      tool.mockImplementationOnce(async () => {
+        if (decision === "replaced") store.set(key, replacement);
+        throw new ProviderError(http, code);
+      });
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+      expect(get).toHaveBeenLastCalledWith("admin/transfer/imports/staged/plan");
+      expect(tool).toHaveBeenCalledExactlyOnceWith("site_import_start", review.params, true);
+      expect(failed).toBeDefined();
+      expect(!!failed?.outcomeUnknown).toBe(decision === "unknown");
+      if (decision === "retire") {
+        expect(failed?.retryable).toBe(false);
+        expect(failed?.message).toContain("Check status()");
+        expect(store.has(key)).toBe(false);
+      } else expect(store.get(key)).toEqual(decision === "replaced" ? replacement : review);
     },
   );
   it("retires an expired one-time request when the plan disappears before resume", async () => {
