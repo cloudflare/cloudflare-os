@@ -1273,8 +1273,8 @@ export default function GatekeeperModal({
                 <div role="alert" className="mb-4 flex items-start gap-2.5 rounded-2xl bg-kumo-warning-tint px-3 py-2.5 text-[12px] leading-[18px] text-kumo-default">
                   <ShieldWarning size={18} weight="duotone" className="mt-0.5 shrink-0 text-kumo-warning" />
                   <div className="min-w-0">
-                    <p className="font-medium">{ownerOnlyNotice.title}</p>
-                    {ownerOnlyNotice.description && <p>{ownerOnlyNotice.description}</p>}
+                    <p className="font-medium wrap-anywhere">{ownerOnlyNotice.title}</p>
+                    {ownerOnlyNotice.description && <p className="wrap-anywhere">{ownerOnlyNotice.description}</p>}
                   </div>
                 </div>
               )}

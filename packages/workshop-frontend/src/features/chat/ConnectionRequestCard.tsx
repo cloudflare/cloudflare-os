@@ -85,8 +85,8 @@ export const ConnectionRequestCard = ({ request, processing, warning, onSetUp, o
           <div role="alert" className="mt-3 flex items-start gap-2.5 rounded-2xl bg-kumo-warning-tint px-3 py-2.5 text-[12px] leading-[18px] tracking-[-0.15px] text-kumo-default">
             <ShieldWarning size={18} weight="duotone" className="mt-0.5 shrink-0 text-kumo-warning" />
             <div className="min-w-0">
-              <p className="font-medium">{warning.title}</p>
-              {warning.description && <p>{warning.description}</p>}
+              <p className="font-medium wrap-anywhere">{warning.title}</p>
+              {warning.description && <p className="wrap-anywhere">{warning.description}</p>}
             </div>
           </div>
         )}

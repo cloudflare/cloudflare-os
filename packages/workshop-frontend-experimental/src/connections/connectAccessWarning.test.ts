@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import type { AiChatAuthorInfo, CollaboratorInfo } from '@gadgets/workshop-shared/api'
+import { describe, expect, it, vi } from 'vitest'
+import type { AiChatAuthorInfo, CollaboratorInfo, GatekeeperVendorInfo } from '@gadgets/workshop-shared/api'
 import { connectNotice, preflightConnect } from '@gadgets/workshop-shared/connect-preflight'
 
 const person = (id: string, name: string, access: CollaboratorInfo['access']): CollaboratorInfo => ({
@@ -69,5 +69,39 @@ describe('connectAccessWarning', () => {
     expect((await preflightConnect(open, mailCandidate, undefined, { ownerOnly: true })).blocked).toEqual([])
     expect((await preflightConnect(open, mailCandidate, { gadgetId: 7 }, { ownerOnly: true })).blocked.map((p) => p.name)).toEqual(['Ryan'])
     expect((await preflightConnect(open, mailCandidate, { gadgetId: 9 }, { ownerOnly: true })).blocked).toEqual([])
+  })
+
+  it('resolves ownerOnly via listVendors when not pre-supplied, skipping listCollaborators for shareable resources', async () => {
+    const vendors: GatekeeperVendorInfo[] = [{
+      id: 'google',
+      description: { displayName: 'Google', url: 'https://google.com' },
+      supportedResources: [
+        { id: 'gmail', urlPattern: 'https://mail.google.com/*', title: 'Gmail', description: '', ownerOnly: true },
+        { id: 'docs', urlPattern: 'https://docs.google.com/document/d/*', title: 'Google Docs', description: '' },
+      ],
+    }]
+    const listVendors = vi.fn<() => Promise<GatekeeperVendorInfo[]>>(async () => vendors)
+    const listCollaborators = vi.fn<() => Promise<CollaboratorInfo[]>>(async () => [person('bob', 'Bob', { role: 'build' })])
+    const open = () => ({ listCollaborators }) as unknown as ReturnType<Parameters<typeof preflightConnect>[0]>
+
+    const gmail = await preflightConnect(
+      open,
+      { vendorId: 'google', urlPattern: 'https://mail.google.com/*' },
+      undefined,
+      { listVendors },
+    )
+    expect(gmail.ownerOnly).toBe(true)
+    expect(gmail.blocked.map((p) => p.name)).toEqual(['Bob'])
+    expect(listCollaborators).toHaveBeenCalledTimes(1)
+
+    listCollaborators.mockClear()
+    const docs = await preflightConnect(
+      open,
+      { vendorId: 'google', urlPattern: 'https://docs.google.com/document/d/*' },
+      undefined,
+      { listVendors },
+    )
+    expect(docs).toEqual({ ownerOnly: false, blocked: [], unknown: [] })
+    expect(listCollaborators).not.toHaveBeenCalled()
   })
 })

@@ -59,6 +59,7 @@ export const useWorkspaceConnectWarning = ({ workspaceId, candidate, ownerOnly, 
     let current = true
     let opened: (RpcStub<Overseer> & Disposable) | undefined
     const openOverseer = () => {
+      if (!current) throw new Error('Advisory connect check cancelled.')
       opened ??= api.openWorkspace(workspaceId, undefined, new NonInteractiveObserverConfig())
       return opened
     }
@@ -112,9 +113,13 @@ export const usePendingConnectWarnings = (
     let current = true
     let opened: (RpcStub<Overseer> & Disposable) | undefined
     let vendorsPromise: Promise<GatekeeperVendorInfo[]> | undefined
+    let collaboratorsPromise: ReturnType<RpcStub<Overseer>['listCollaborators']> | undefined
     const openOverseer = () => {
+      if (!current) throw new Error('Advisory connect check cancelled.')
       opened ??= api.openWorkspace(workspaceId, undefined, new NonInteractiveObserverConfig())
-      return opened
+      return {
+        listCollaborators: () => (collaboratorsPromise ??= opened!.listCollaborators()),
+      }
     }
     const listVendors = () => (vendorsPromise ??= api.listGatekeeperVendors())
 

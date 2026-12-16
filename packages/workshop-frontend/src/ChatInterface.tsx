@@ -4828,14 +4828,19 @@ function ChatInterface({
     },
     [vendors],
   );
-  const hasPendingOwnerOnlyRequest = currentMessages.some(
-    (msg) => msg.type === "connectionRequest" && msg.state === "pending" && isOwnerOnlyConnectionRequest(msg),
+  const pendingOwnerOnlyRequest = currentMessages.find(
+    (msg): msg is AiChatMessage & { type: "connectionRequest" } =>
+      msg.type === "connectionRequest" && msg.state === "pending" && isOwnerOnlyConnectionRequest(msg),
   );
   const ownerOnlyConnectionWarning = useOverseerConnectWarning({
     overseer,
     viewerId: isCurrentUserConfirmed ? currentUser?.id : undefined,
-    candidate: hasPendingOwnerOnlyRequest ? { vendorId: 'pending' } : undefined,
-    ownerOnly: hasPendingOwnerOnlyRequest,
+    candidate: pendingOwnerOnlyRequest && {
+      vendorId: pendingOwnerOnlyRequest.vendorId,
+      resourceTypeId: pendingOwnerOnlyRequest.resourceTypeId,
+      urlPattern: pendingOwnerOnlyRequest.resourceUrlPattern,
+    },
+    ownerOnly: pendingOwnerOnlyRequest !== undefined,
   });
   const createdResourceKinds = useMemo(() => {
     const kinds = new Map<WorkpieceId, CreatedResourceKind>();

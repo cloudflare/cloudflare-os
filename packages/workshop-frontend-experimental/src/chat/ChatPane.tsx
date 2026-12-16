@@ -2,7 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { actedThrough } from '@/aside/asideItems'
 import { usePendingConnectWarnings } from '@/connections/connectAccessWarning'
 import { useConnectionPreviews } from '@/connections/useConnectionPreviews'
-import type { ChatMode } from '@gadgets/workshop-shared/api'
+import {
+  AGENT_SPAWNER_CONNECTION_ID,
+  AI_MODEL_CONNECTION_ID,
+  type ChatMode,
+} from '@gadgets/workshop-shared/api'
 import { AssistantPresence } from '@/blocks/AssistantPresence'
 import { appPinSource } from '@/blocks/pinDrag'
 import { ChatHeader } from '@/blocks/ChatHeader'
@@ -170,7 +174,10 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const pendingConnectionRequests = useMemo(() =>
     chat.status === 'ready'
       ? [...chat.items, ...chat.pinned].flatMap((item) =>
-          item.kind === 'connection' && item.state === 'pending'
+          item.kind === 'connection'
+            && item.state === 'pending'
+            && item.vendorId !== AI_MODEL_CONNECTION_ID
+            && item.vendorId !== AGENT_SPAWNER_CONNECTION_ID
             ? [{ id: item.id, candidate: { vendorId: item.vendorId, urlPattern: item.resourceUrlPattern } }]
             : [])
       : [],
