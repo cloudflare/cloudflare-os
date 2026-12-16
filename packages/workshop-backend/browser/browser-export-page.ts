@@ -93,11 +93,52 @@ export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Pr
   const { promise, resolve } = Promise.withResolvers<void>();
   let quietTimer: ReturnType<typeof setTimeout>;
   let maxTimer: ReturnType<typeof setTimeout>;
+  const observedRoots = new WeakSet<Node>([document.documentElement]);
+  const observeOpts = { subtree: true, childList: true, attributes: true, characterData: true };
+  // Functions in this file cannot declare or assign nested functions (build-browser-runtime.ts
+  // forbids keep_names wrappers). Keep the media-first + open shadow-root check inline and
+  // observe newly discovered shadow roots so shadow DOM updates reset the quiet timer.
   const observer = new MutationObserver(() => {
     clearTimeout(quietTimer);
     quietTimer = setTimeout(() => {
       const b = document.body;
       let ready = Boolean(b && (b.innerText ?? "").trim().length > 0);
+      if (b) {
+        const scanStack: Element[] = Array.from(b.children);
+        let newShadowObserved = false;
+        let seen = 0;
+        while (scanStack.length > 0 && seen < 200) {
+          const el = scanStack.pop()!;
+          seen++;
+          if (el.shadowRoot) {
+            if (!observedRoots.has(el.shadowRoot)) {
+              observedRoots.add(el.shadowRoot);
+              observer.observe(el.shadowRoot, observeOpts);
+              newShadowObserved = true;
+            }
+            for (const child of el.shadowRoot.children) scanStack.push(child);
+          }
+          for (const child of el.children) scanStack.push(child);
+        }
+        if (newShadowObserved) {
+          quietTimer = setTimeout(() => {
+            clearTimeout(maxTimer);
+            observer.disconnect();
+            resolve();
+          }, quietMs);
+          return;
+        }
+      }
+      if (!ready && b) {
+        for (const el of b.querySelectorAll("svg, canvas, img")) {
+          const r = el.getBoundingClientRect();
+          const s = getComputedStyle(el);
+          if (r.width > 1 && r.height > 1 && s.visibility !== "hidden" && s.opacity !== "0") {
+            ready = true;
+            break;
+          }
+        }
+      }
       if (!ready && b) {
         const stack: Element[] = Array.from(b.children);
         let n = 0;
@@ -106,18 +147,14 @@ export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Pr
           n++;
           const r = el.getBoundingClientRect();
           const s = getComputedStyle(el);
-          const vis = r.width > 1 && r.height > 1 && s.visibility !== "hidden" && s.opacity !== "0";
-          if (vis) {
+          if (r.width > 1 && r.height > 1 && s.visibility !== "hidden" && s.opacity !== "0") {
             const tag = el.tagName.toLowerCase();
-            if (tag === "svg" || tag === "canvas" || tag === "img") { ready = true; break; }
-            if ((s.backgroundColor !== "rgba(0, 0, 0, 0)" && s.backgroundColor !== "transparent") ||
+            if (tag === "svg" || tag === "canvas" || tag === "img" ||
+                (s.backgroundColor !== "rgba(0, 0, 0, 0)" && s.backgroundColor !== "transparent") ||
                 s.backgroundImage !== "none" ||
                 (Number.parseFloat(s.borderTopWidth) > 0 && s.borderTopStyle !== "none") ||
-                (Number.parseFloat(s.borderLeftWidth) > 0 && s.borderLeftStyle !== "none")) {
-              ready = true;
-              break;
-            }
-            if (el.childElementCount === 0 && !el.shadowRoot && (el.textContent ?? "").trim().length > 0) {
+                (Number.parseFloat(s.borderLeftWidth) > 0 && s.borderLeftStyle !== "none") ||
+                (el.childElementCount === 0 && !el.shadowRoot && (el.textContent ?? "").trim().length > 0)) {
               ready = true;
               break;
             }
@@ -127,6 +164,7 @@ export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Pr
           }
           for (const child of el.children) stack.push(child);
         }
+        if (!ready && stack.length > 0) ready = true;
       }
       if (!ready) return;
       clearTimeout(maxTimer);
@@ -134,15 +172,46 @@ export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Pr
       resolve();
     }, quietMs);
   });
-  observer.observe(document.documentElement, {
-    subtree: true,
-    childList: true,
-    attributes: true,
-    characterData: true,
-  });
+  observer.observe(document.documentElement, observeOpts);
   quietTimer = setTimeout(() => {
     const b = document.body;
     let ready = Boolean(b && (b.innerText ?? "").trim().length > 0);
+    if (b) {
+      const scanStack: Element[] = Array.from(b.children);
+      let newShadowObserved = false;
+      let seen = 0;
+      while (scanStack.length > 0 && seen < 200) {
+        const el = scanStack.pop()!;
+        seen++;
+        if (el.shadowRoot) {
+          if (!observedRoots.has(el.shadowRoot)) {
+            observedRoots.add(el.shadowRoot);
+            observer.observe(el.shadowRoot, observeOpts);
+            newShadowObserved = true;
+          }
+          for (const child of el.shadowRoot.children) scanStack.push(child);
+        }
+        for (const child of el.children) scanStack.push(child);
+      }
+      if (newShadowObserved) {
+        quietTimer = setTimeout(() => {
+          clearTimeout(maxTimer);
+          observer.disconnect();
+          resolve();
+        }, quietMs);
+        return;
+      }
+    }
+    if (!ready && b) {
+      for (const el of b.querySelectorAll("svg, canvas, img")) {
+        const r = el.getBoundingClientRect();
+        const s = getComputedStyle(el);
+        if (r.width > 1 && r.height > 1 && s.visibility !== "hidden" && s.opacity !== "0") {
+          ready = true;
+          break;
+        }
+      }
+    }
     if (!ready && b) {
       const stack: Element[] = Array.from(b.children);
       let n = 0;
@@ -151,18 +220,14 @@ export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Pr
         n++;
         const r = el.getBoundingClientRect();
         const s = getComputedStyle(el);
-        const vis = r.width > 1 && r.height > 1 && s.visibility !== "hidden" && s.opacity !== "0";
-        if (vis) {
+        if (r.width > 1 && r.height > 1 && s.visibility !== "hidden" && s.opacity !== "0") {
           const tag = el.tagName.toLowerCase();
-          if (tag === "svg" || tag === "canvas" || tag === "img") { ready = true; break; }
-          if ((s.backgroundColor !== "rgba(0, 0, 0, 0)" && s.backgroundColor !== "transparent") ||
+          if (tag === "svg" || tag === "canvas" || tag === "img" ||
+              (s.backgroundColor !== "rgba(0, 0, 0, 0)" && s.backgroundColor !== "transparent") ||
               s.backgroundImage !== "none" ||
               (Number.parseFloat(s.borderTopWidth) > 0 && s.borderTopStyle !== "none") ||
-              (Number.parseFloat(s.borderLeftWidth) > 0 && s.borderLeftStyle !== "none")) {
-            ready = true;
-            break;
-          }
-          if (el.childElementCount === 0 && !el.shadowRoot && (el.textContent ?? "").trim().length > 0) {
+              (Number.parseFloat(s.borderLeftWidth) > 0 && s.borderLeftStyle !== "none") ||
+              (el.childElementCount === 0 && !el.shadowRoot && (el.textContent ?? "").trim().length > 0)) {
             ready = true;
             break;
           }
@@ -172,6 +237,7 @@ export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Pr
         }
         for (const child of el.children) stack.push(child);
       }
+      if (!ready && stack.length > 0) ready = true;
     }
     if (!ready) return;
     clearTimeout(maxTimer);
@@ -209,6 +275,15 @@ export async function prepareThumbnailCapture(): Promise<boolean> {
   const body = document.body;
   if (!body) return false;
   if ((body.innerText ?? "").trim().length > 0) return true;
+  // Prioritize visible media elements before the bounded generic DOM walk so large subtrees never
+  // truncate media detection.
+  for (const el of body.querySelectorAll("svg, canvas, img")) {
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    if (rect.width > 1 && rect.height > 1 && style.visibility !== "hidden" && style.opacity !== "0") {
+      return true;
+    }
+  }
   const stack: Element[] = Array.from(body.children);
   let checked = 0;
   while (stack.length > 0 && checked < 200) {
@@ -216,8 +291,7 @@ export async function prepareThumbnailCapture(): Promise<boolean> {
     checked++;
     const rect = el.getBoundingClientRect();
     const style = getComputedStyle(el);
-    const visible = rect.width > 1 && rect.height > 1 && style.visibility !== "hidden" && style.opacity !== "0";
-    if (visible) {
+    if (rect.width > 1 && rect.height > 1 && style.visibility !== "hidden" && style.opacity !== "0") {
       const tag = el.tagName.toLowerCase();
       if (tag === "svg" || tag === "canvas" || tag === "img") return true;
       const hasBg = style.backgroundColor !== "rgba(0, 0, 0, 0)" && style.backgroundColor !== "transparent";
@@ -235,7 +309,8 @@ export async function prepareThumbnailCapture(): Promise<boolean> {
     }
     for (const child of el.children) stack.push(child);
   }
-  return false;
+  // Treat a truncated walk (over 200 elements) as inconclusive rather than falsely blank.
+  return stack.length > 0;
 }
 
 /** Waits two animation frames for style recalculation and paint after theme emulation changes. */
