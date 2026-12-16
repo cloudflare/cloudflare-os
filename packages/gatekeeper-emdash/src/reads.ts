@@ -15,6 +15,7 @@ import {
   termInventory,
   modelPath,
   sizedPage,
+  bylinePage,
   taxonomyGroup,
   privateNeed,
   type Need,
@@ -729,7 +730,7 @@ async function filterPendingLocales(api: Source, items: Data[], locale: unknown,
     if (!canonical.size || deferred.has(lower)) return;
     deferred.add(lower);
     try {
-      const page = await api.tool("byline_list", { locale: code, limit: 40 });
+      const page = await bylinePage(api, { locale: code }, 40);
       for (const row of rows(page.items)) {
         if (typeof row.locale !== "string") continue;
         const known = canonical.get(row.locale.toLowerCase());
@@ -781,6 +782,49 @@ export async function pendingByline(api: Source, pending: Change[], id: string):
   const [credit] = rows(result.value);
   if (!credit) throw new Error("This byline or its translation source was deleted.");
   return { ...result, value: credit };
+}
+
+// Resolve a local variant through its chain of sources. A newly created
+// family can consist entirely of provisional IDs, with no provider anchor.
+async function bylineTranslations(api: Source, id: string, pending: Change[]): Promise<Result> {
+  const sources = new Map<string, string | undefined>();
+  for (const change of pending) {
+    if (change.ref.kind !== "Bylines" || change.method !== "create") continue;
+    const source = obj(change.args.input).translationOf;
+    sources.set(change.key, typeof source === "string" ? source : undefined);
+  }
+  let anchor = id;
+  const visited = new Set<string>();
+  while (temporary(anchor)) {
+    if (!sources.has(anchor) || visited.has(anchor))
+      throw new Error("Reopen the byline in this chat before listing translations.");
+    visited.add(anchor);
+    const parent = sources.get(anchor);
+    if (!parent) break;
+    anchor = parent;
+  }
+  const saved = temporary(anchor)
+    ? []
+    : rows((await api.tool("byline_translations", { id: anchor })).items).map((row) =>
+        pick(row, bylineKeys),
+      );
+  const family = new Set(saved.map((row) => str(row.id)));
+  if (temporary(anchor)) family.add(anchor);
+  for (const [key, source] of sources) {
+    if (source && family.has(source)) family.add(key);
+  }
+  const result: Result = { value: saved, needs: [["bylines"]] };
+  // This list is the complete saved family. A missing source must not
+  // be recovered through a different family or an unrelated pending edit.
+  const changes = pending.filter((change) => !sources.has(change.key) || family.has(change.key));
+  await previewBylinePage(api, result, {}, changes, true);
+  const items = rows(result.value);
+  if (!items.some((row) => row.id === id))
+    throw new Error("This byline or its translation source was deleted.");
+  result.value = items.toSorted((a, b) =>
+    String(a.locale ?? "").localeCompare(String(b.locale ?? "")),
+  );
+  return result;
 }
 
 // Fold changes against the working slug. Restore saved filter fields only
@@ -1874,20 +1918,19 @@ export async function lookup(
       add("file", r.id);
       return result((await api.binary(deliveryUrl(api, x))).body);
     }
-    case "Bylines.list":
-    case "Bylines.translations": {
+    case "Bylines.translations":
+      return bylineTranslations(api, str(a.id), pending);
+    case "Bylines.list": {
       add("bylines");
       const directory = page(
-        await api.tool(
-          method === "list" ? "byline_list" : "byline_translations",
-          method === "list"
-            ? { ...pick(options, "search locale isGuest userId"), ...query }
-            : { id: a.id },
+        await bylinePage(
+          api,
+          { ...pick(options, "search locale isGuest userId"), cursor: query.cursor },
+          query.limit,
         ),
         (x) => pick(x, bylineKeys),
       );
-      if (method === "list" && pending.length)
-        await previewBylinePage(api, directory, options, pending, !cursor);
+      if (pending.length) await previewBylinePage(api, directory, options, pending, !cursor);
       return directory;
     }
     case "Byline.read":

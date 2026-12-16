@@ -7282,6 +7282,86 @@ describe("domain behavior and observer coverage", () => {
       directory.child("Byline", newId).write("update", { patch: { slug: "draft" } }),
     ).rejects.toThrow("Wait for the byline");
   });
+  it("resolves saved and pending byline families without sending provisional IDs", async () => {
+    const { session, tool, queue } = setup();
+    const directory = await session({ kind: "Bylines" }, "editing");
+    const other = await session({ kind: "Bylines" }, "other");
+    const en = { id: "one", locale: "en", slug: "one", userId: "linked" };
+    const de = { id: "second", locale: "de", slug: "zwei", userId: "linked" };
+    const family = [de, en];
+    tool.mockImplementation(async (name, args) => {
+      expect(name).toBe("byline_translations");
+      expect(args.id).toBe(en.id);
+      return { items: family };
+    });
+    const create = (locale: string, translationOf?: string) =>
+      directory.write("create", {
+        input: { displayName: "Author", slug: "credit-" + locale, locale, translationOf },
+      });
+    const fr = await create("fr", en.id);
+    const itId = await create("it", fr);
+    const es = await create("es", de.id);
+    const unrelated = await create("fr", "unrelated");
+    const translations = (id: string) => directory.read("translations", { id });
+    const expected = [
+      de,
+      en,
+      { id: es, userId: "linked" },
+      { id: fr, userId: "linked" },
+      { id: itId, userId: "linked" },
+    ];
+    for (const id of [en.id, fr, itId]) expect(await translations(id)).toMatchObject(expected);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["bylines"]]),
+    );
+    expect(await other.read("translations", { id: en.id })).toEqual(family);
+    await expect(other.read("translations", { id: fr })).rejects.toThrow("this chat");
+    family.shift();
+    expect(await translations(en.id)).toMatchObject([en, { id: fr }, { id: itId }]);
+    const local = await create("de");
+    const variant = await create("fr", local);
+    const before = tool.mock.calls.length;
+    expect(await translations(variant)).toMatchObject([{ id: local }, { id: variant }]);
+    expect(await translations(local)).toMatchObject([{ id: local }, { id: variant }]);
+    expect(tool.mock.calls).toHaveLength(before);
+    expect(unrelated).not.toEqual(variant);
+  });
+  it("shrinks oversized MCP byline pages on the same cursor and preserves all filters", async () => {
+    const api = new EmDashApi(origin, {
+      epoch: async () => "first",
+      getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+      hasPluginScope: async () => true,
+      assertConnectionCurrent: vi.fn(),
+      setMcpSessionId: vi.fn(),
+      noteCredentialsExpired: vi.fn(),
+    });
+    const requests: Data[] = [];
+    const options = { locale: "fr", search: "alice", isGuest: false, userId: "u" };
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const { id, params } = (await new Request(url, init).json()) as Data;
+      const args = obj(obj(params).arguments);
+      requests.push(args);
+      const items = Array.from({ length: Number(args.limit) }, (_, i) => ({
+        id: "author-" + i,
+        bio: "x".repeat(55000),
+      }));
+      return Response.json({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          content: [{ type: "text", text: JSON.stringify({ items, nextCursor: "more" }) }],
+        },
+      });
+    });
+    try {
+      const page = await lookup(api, grant, { kind: "Bylines" }, "list", { options }, "start");
+      expect(requests).toEqual([40, 20].map((limit) => ({ ...options, cursor: "start", limit })));
+      expect(page.value).toHaveLength(20);
+      expect(page.cursor).toBe("more");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it("preserves byline inventory and approval history when the author is later removed", async () => {
     const { api, session, queue, actions, tool } = setup();
     const directory = await session({ kind: "Bylines" });

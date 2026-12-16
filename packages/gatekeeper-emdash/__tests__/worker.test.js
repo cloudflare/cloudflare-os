@@ -179,9 +179,17 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           return result({ id: "one", displayName: "Alex", slug: "alex" });
         if (msg.params.name === "byline_list") {
           const { search, cursor, limit } = msg.params.arguments;
-          if (limit !== 50) return result({ items: [] });
-          if (search) assert.equal(search, "alex");
           const late = cursor === "more-credits";
+          if (late && limit === 50)
+            return result({
+              items: Array.from({ length: 50 }, (_, i) => ({
+                id: "large-" + i,
+                bio: "x".repeat(55000),
+              })),
+            });
+          if (limit !== (late ? 25 : 50)) return result({ items: [] });
+          if (search) assert.equal(search, "alex");
+          if (late) assert.equal(search, "alex");
           return result({
             items: [
               { id: late ? "late" : "one", displayName: "Alex", slug: late ? "alex-b" : "alex-a" },

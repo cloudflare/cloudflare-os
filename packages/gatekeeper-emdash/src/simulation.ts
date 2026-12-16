@@ -740,15 +740,9 @@ function simulateList(
         else if (x.method === "update") editTaxonomy(item, obj(a.patch));
       }
     }
-    if (
-      (op === "Bylines.translations" &&
-        (x.ref.kind === "Byline" || (owned && x.method === "delete"))) ||
-      (owned && ["Redirects.list", "Users.list"].includes(op))
-    ) {
-      const i = items.findIndex((y) => y.id === (x.ref.kind === "Byline" ? x.ref.id : a.id));
+    if (owned && ["Redirects.list", "Users.list"].includes(op)) {
+      const i = items.findIndex((y) => y.id === a.id);
       if (i < 0) continue;
-      if (x.ref.kind === "Byline" && x.method === "update" && !bylineUrlMatches(x, items[i]))
-        continue;
       if (x.method === "delete") items.splice(i, 1);
       else if (op === "Redirects.list" && x.method === "update")
         updateRedirect(items[i], obj(a.patch));

@@ -145,12 +145,20 @@ async function menuAccess(api: Source, collection: string, target: string) {
   );
 }
 
-/** Full content records and section trees can exceed the response cap together.
- * On overflow, retry the same cursor with fewer rows, down to one. */
-export async function sizedPage(api: Source, path: string, params: Data, limit: number) {
+/** Retry large content records and section trees at the same cursor with fewer rows. */
+export function sizedPage(api: Source, path: string, params: Data, limit: number) {
+  return retryPage(limit, (size) => api.get(path, { ...params, limit: size }));
+}
+
+/** MCP returns hydrated credits including biographies and custom fields. */
+export function bylinePage(api: Source, params: Data, limit: number) {
+  return retryPage(limit, (size) => api.tool("byline_list", { ...params, limit: size }));
+}
+
+async function retryPage(limit: number, load: (size: number) => Promise<Data>) {
   for (;;) {
     try {
-      return await api.get(path, { ...params, limit });
+      return await load(limit);
     } catch (error) {
       if (!(error instanceof ResponseTooLargeError) || limit <= 1) throw error;
       limit = Math.floor(limit / 2);

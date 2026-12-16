@@ -6,7 +6,15 @@ import { RpcTarget } from "cloudflare:workers";
 import { ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import { validateRpc } from "capnweb-validate";
 import { type Grant, parseGrant, resources } from "./resources";
-import { entry, sizedPage, modelPath, taxonomyGroup, asset, collectionPath } from "./access";
+import {
+  entry,
+  bylinePage,
+  sizedPage,
+  modelPath,
+  taxonomyGroup,
+  asset,
+  collectionPath,
+} from "./access";
 import { lookup, record, transfer } from "./reads";
 import { entryTitle } from "./simulation";
 import { type Source, ProviderError, supports, str, rows, segment, obj, type Data } from "./wire";
@@ -200,11 +208,14 @@ export class Picker extends RpcTarget implements PickerApi {
         throw new Error("This connection needs the EmDash MCP byline tools.");
       const directory = members.find((member) => member.kind === "Bylines");
       const base = this.#api.origin + "/_emdash/admin/bylines";
-      const data = await this.#api.tool("byline_list", {
-        search: query.trim() || undefined,
-        cursor: cursor ?? undefined,
-        limit: 50,
-      });
+      const data = await bylinePage(
+        this.#api,
+        {
+          search: query.trim() || undefined,
+          cursor: cursor ?? undefined,
+        },
+        50,
+      );
       const nextCursor = data.nextCursor ? str(data.nextCursor) : null;
       if (nextCursor && nextCursor === cursor) throw new Error("EmDash repeated a byline page.");
       const items = rows(data.items).map((row) => ({

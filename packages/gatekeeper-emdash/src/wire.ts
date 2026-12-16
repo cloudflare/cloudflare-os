@@ -7,7 +7,7 @@ import {
   type McpTool,
 } from "@gadgets/mcp-shared/client";
 import { withClient, type ConnectionAccount } from "@gadgets/mcp-shared/connection";
-import { readTextCapped } from "@gadgets/gatekeeper-kit/response-body";
+import { readTextCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import { guardedFetch, MAX_RESPONSE_BYTES, isAllowedUrl } from "@gadgets/mcp-shared/fetch";
 
 export type Data = Record<string, unknown>;
@@ -456,6 +456,13 @@ export class EmDashApi implements Source {
       // withClient checks the live generation inside tools/call. A typed
       // refusal guarantees this call never ran. Preserve earlier dispatches.
       if (attempted && !(error instanceof McpCallNotDispatchedError)) this.onDispatch?.();
+      if (
+        !write &&
+        name === "byline_list" &&
+        error instanceof McpResponseLimitError &&
+        error.method === "tools/call"
+      )
+        throw new ResponseTooLargeError("This byline page exceeds the 2 MiB MCP response limit.");
       return mcpFailure(error);
     });
     if (write) this.onDispatch?.();
