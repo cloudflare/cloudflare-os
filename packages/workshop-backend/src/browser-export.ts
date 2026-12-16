@@ -508,6 +508,7 @@ export async function captureGadgetThumbnailInBrowser(
   let page: Page | undefined;
   let sessionCloser: RpcStub<any> | undefined;
   let moduleError = false;
+  let validatedLightResult: GadgetThumbnailCaptureResult | undefined;
   let outcome: GadgetThumbnailCaptureResult | undefined;
   let thrownError: unknown;
   let hasThrown = false;
@@ -565,43 +566,65 @@ export async function captureGadgetThumbnailInBrowser(
       if (lightBlank) return { kind: "blank_frame" };
 
       const lightHash = await sha256Hex(light);
+      validatedLightResult = {
+        kind: "captured",
+        light,
+        digest: lightHash,
+        width: lightDims.width,
+        height: lightDims.height,
+        connectMs,
+        renderMs: Date.now() - renderStartedAt,
+      };
       let darkCandidate: Uint8Array = light;
       let darkHash = lightHash;
       let hasDark = false;
+      let darkOptedOut = false;
       try {
         await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
         const darkBudgetEnd = Date.now() + 800;
         await isolatedRealm.evaluate(settleThumbnailFrame, "", DOM_SETTLE_MS, 800);
-        let lastDarkShotAt = Date.now();
-        darkCandidate = await page.screenshot({ type: "webp", quality: 80 });
-        darkHash = await sha256Hex(darkCandidate);
-        hasDark = darkHash !== lightHash;
-        let darkBlank = hasDark
-          ? await isolatedRealm.evaluate(isWebpUniformBlank, Buffer.from(darkCandidate).toString("base64"))
-          : false;
-        while ((darkBlank || !hasDark) && lastDarkShotAt < darkBudgetEnd) {
-          const waitMs = Math.min(300, Math.max(0, darkBudgetEnd - Date.now()));
-          if (waitMs > 0) await new Promise<void>(resolve => setTimeout(resolve, waitMs));
-          const settleBudget = darkBudgetEnd - Date.now();
-          if (settleBudget > DOM_SETTLE_MS) {
-            await isolatedRealm.evaluate(settleThumbnailFrame, "", DOM_SETTLE_MS, settleBudget);
-          }
-          lastDarkShotAt = Date.now();
+        if (moduleError || await page.evaluate(isThumbnailUnavailable)) {
+          darkOptedOut = true;
+        } else {
+          let lastDarkShotAt = Date.now();
           darkCandidate = await page.screenshot({ type: "webp", quality: 80 });
           darkHash = await sha256Hex(darkCandidate);
           hasDark = darkHash !== lightHash;
-          darkBlank = hasDark
+          let darkBlank = hasDark
             ? await isolatedRealm.evaluate(isWebpUniformBlank, Buffer.from(darkCandidate).toString("base64"))
             : false;
-        }
-        if (hasDark) {
-          const darkDims = parseWebpDimensions(darkCandidate);
-          if (!darkDims || lightDims.width !== darkDims.width || lightDims.height !== darkDims.height || darkBlank) {
-            hasDark = false;
+          while ((darkBlank || !hasDark) && lastDarkShotAt < darkBudgetEnd) {
+            const waitMs = Math.min(300, Math.max(0, darkBudgetEnd - Date.now()));
+            if (waitMs > 0) await new Promise<void>(resolve => setTimeout(resolve, waitMs));
+            const settleBudget = darkBudgetEnd - Date.now();
+            if (settleBudget > DOM_SETTLE_MS) {
+              await isolatedRealm.evaluate(settleThumbnailFrame, "", DOM_SETTLE_MS, settleBudget);
+            }
+            if (moduleError || await page.evaluate(isThumbnailUnavailable)) {
+              darkOptedOut = true;
+              break;
+            }
+            lastDarkShotAt = Date.now();
+            darkCandidate = await page.screenshot({ type: "webp", quality: 80 });
+            darkHash = await sha256Hex(darkCandidate);
+            hasDark = darkHash !== lightHash;
+            darkBlank = hasDark
+              ? await isolatedRealm.evaluate(isWebpUniformBlank, Buffer.from(darkCandidate).toString("base64"))
+              : false;
+          }
+          if (!darkOptedOut && hasDark) {
+            const darkDims = parseWebpDimensions(darkCandidate);
+            if (!darkDims || lightDims.width !== darkDims.width || lightDims.height !== darkDims.height || darkBlank) {
+              hasDark = false;
+            }
           }
         }
       } catch {
         hasDark = false;
+      }
+      if (darkOptedOut) {
+        validatedLightResult = undefined;
+        return { kind: "non_capturable" };
       }
       const digest = hasDark ? await sha256Hex(light, darkCandidate) : lightHash;
 
@@ -617,8 +640,12 @@ export async function captureGadgetThumbnailInBrowser(
       };
     })());
   } catch (error) {
-    thrownError = error;
-    hasThrown = true;
+    if (validatedLightResult) {
+      outcome = validatedLightResult;
+    } else {
+      thrownError = error;
+      hasThrown = true;
+    }
   } finally {
     deadline.clear();
     if (sessionCloser) {
