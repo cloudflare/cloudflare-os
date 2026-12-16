@@ -1,5 +1,6 @@
 import {
   bylineUrlMatches,
+  fieldMigrationNeeded,
   canDeleteSection,
   orderedWidgets,
   termUrlMatches,
@@ -453,7 +454,14 @@ async function fieldTarget(api: Source, r: Ref, slug: unknown) {
   const field = data && record(data);
   if (!field || field.slug !== slug || !field.id)
     throw new ActionApplyError("The field is missing. Read the collection fields again.");
-  return { path, id: str(field.id) };
+  return { path, id: str(field.id), field };
+}
+
+function fieldEditNeedsReview(field: Data, patch: Data) {
+  if (fieldMigrationNeeded(field, patch))
+    throw new ActionApplyError("This change requires a manual content migration in EmDash.");
+  // Rule 1. Removing the last searchable field disables the collection's public search index.
+  return patch.searchable === false && field.searchable === true;
 }
 
 function targetsTaxonomy(r: Ref, method: string) {
@@ -835,12 +843,15 @@ export async function sendChange(
       return post(fields(), obj(a.field));
     case "CollectionModel.updateField":
     case "CollectionModel.deleteField": {
-      const field = await fieldTarget(api, r, a.slug);
-      if (field.id !== change.targetId)
+      const { path: fieldPath, id: fieldId, field } = await fieldTarget(api, r, a.slug);
+      if (fieldId !== change.targetId)
         throw new ActionApplyError(
           "The field changed. Review the current field and submit a new change.",
         );
-      return method === "deleteField" ? del(field.path) : put(field.path, patch);
+      if (method === "deleteField") return del(fieldPath);
+      if (fieldEditNeedsReview(field, patch) && change.auto)
+        throw new ActionApplyError("Removing a field from search requires manual review.");
+      return put(fieldPath, patch);
     }
     case "CollectionModel.reorderFields":
       return post(fields() + "/reorder", { fieldSlugs: a.slugs });
@@ -1251,8 +1262,11 @@ export async function checkEdit(
     preview &&
     r.kind === "CollectionModel" &&
     (method === "updateField" || method === "deleteField")
-  )
-    preview.targetId = (await fieldTarget(api, r, a.slug)).id;
+  ) {
+    const target = await fieldTarget(api, r, a.slug);
+    preview.targetId = target.id;
+    if (method === "updateField") return fieldEditNeedsReview(target.field, obj(a.patch));
+  }
   if (preview && targetsTaxonomy(r, method))
     preview.targetId = taxonomyGroup(record(await api.get("taxonomies/" + seg(r.id))));
   if (preview && layoutChild(r)) preview.targetId = str((await layoutRow(api, r, method)).id);

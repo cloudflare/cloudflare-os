@@ -275,6 +275,13 @@ export class Test extends DurableObject {
         if ((await section.read()).title !== "Footer") throw Error("wrong layout section");
         await section.update({ title: "Replacement" });
         await facet.rejectAction(queue.actions[1].id);
+        let fallback = false;
+        try {
+          await session.listWidgetAreas();
+        } catch (error) {
+          fallback = error.message.includes("getWidgetArea(name)");
+        }
+        if (!fallback) throw Error("missing widget area fallback");
         using area = await session.getWidgetArea("one");
         if ((await area.read()).name !== "one") throw Error("wrong widget area");
         await area.delete();
@@ -429,6 +436,18 @@ export class Test extends DurableObject {
       )
         throw Error("could not select an author credit on the second page");
     }
+    const widgetCard = await user.startResourceConfigurator("widget-area");
+    using widgetPicker = widgetCard.ui;
+    const overflow = await widgetPicker.browse(root);
+    const widgetRoot = new URL(resourceUrl).origin + "/_emdash/admin/widget-areas/";
+    if (
+      overflow.items.length ||
+      !overflow.notice?.includes(widgetRoot) ||
+      !overflow.notice.includes("Use a link")
+    )
+      throw Error("missing widget area link instructions");
+    if ((await widgetPicker.selected(widgetRoot + "one")) !== widgetRoot + "one")
+      throw Error("could not select a known widget area by link");
     const sectionCard = await user.startResourceConfigurator("section");
     using sectionPicker = sectionCard.ui;
     const filter = { ...root, query: "Footer" };

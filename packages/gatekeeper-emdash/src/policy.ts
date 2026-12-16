@@ -289,6 +289,12 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
       "Create a menu for this locale. It may immediately replace fallback navigation, even if empty.";
   if (x.ref.kind === "Menu" && x.method === "deleteItem")
     summary = "Remove this menu item and every link nested under it.";
+  if (x.method === "updateField" && obj(x.args.patch).searchable === false && !x.auto)
+    summary =
+      "Remove this field from public search. Removing the last searchable field takes the entire collection out of search results.";
+  if (x.method === "deleteField")
+    summary =
+      "Delete this field and all its stored values. This can clear the title or date setting and disable public search for the collection.";
   if (x.method === "deleteCollection")
     summary =
       "Permanently delete this collection, all its relations and the reference fields bound to them, including fields in other collections.";

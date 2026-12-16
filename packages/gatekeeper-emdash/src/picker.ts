@@ -3,6 +3,7 @@ import type {
   ConfiguratorUIHierarchyRequest,
 } from "@gadgets/configurator-ui";
 import { RpcTarget } from "cloudflare:workers";
+import { ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import { validateRpc } from "capnweb-validate";
 import { type Grant, parseGrant, resources } from "./resources";
 import { entry, sizedPage, modelPath, taxonomyGroup, asset, collectionPath } from "./access";
@@ -258,8 +259,21 @@ export class Picker extends RpcTarget implements PickerApi {
       };
     }
     if (this.#choice.card !== "Collection") {
+      let choices;
+      try {
+        choices = await this.#choices(query, members);
+      } catch (error) {
+        if (card !== "WidgetArea" || !(error instanceof ResponseTooLargeError)) throw error;
+        return {
+          items: [],
+          notice:
+            "The widget area list is too large. Select “Use a link” and paste " +
+            this.#api.origin +
+            "/_emdash/admin/widget-areas/NAME with NAME replaced by the exact area name.",
+        };
+      }
       return {
-        items: (await this.#choices(query, members)).map(({ value, title, subtitle }) => ({
+        items: choices.map(({ value, title, subtitle }) => ({
           id: value,
           title,
           subtitle,

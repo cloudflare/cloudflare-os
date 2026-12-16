@@ -1380,6 +1380,93 @@ describe("queued changes", () => {
       );
     },
   );
+  it("keeps removal from public search manual and rechecks it before dispatch", async () => {
+    const { session, queue, get, actions, send } = setup();
+    const schema = await session({ kind: "CollectionModel", id: "posts" });
+    const field = { id: "title-id", slug: "headline", type: "string", searchable: false };
+    get.mockResolvedValue({ item: field });
+    const remove = () =>
+      schema.write("updateField", { slug: field.slug, patch: { searchable: false } });
+    await remove();
+    expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(true);
+    field.searchable = true;
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "manual review",
+    );
+    expect(send).not.toHaveBeenCalled();
+    await remove();
+    const [id, approval] = queue.submitAction.mock.calls[1];
+    expect(approval.autoApprovable).toBe(false);
+    expect(JSON.stringify(approval)).toContain("entire collection out of search results");
+    await actions.apply(id);
+    expect(send).toHaveBeenCalledWith(
+      "PUT",
+      "schema/collections/posts/fields/headline",
+      { searchable: false },
+      undefined,
+    );
+  });
+  it("rejects migrations before staging and ignores later incompatible edits", async () => {
+    const { session, queue, get, actions, send } = setup();
+    const schema = await session({ kind: "CollectionModel", id: "posts" });
+    const field = {
+      id: "a",
+      slug: "headline",
+      type: "string",
+      required: false,
+      unique: true,
+      translatable: true,
+    };
+    get.mockResolvedValue({ item: field });
+    const update = (patch: Data) => schema.write("updateField", { slug: field.slug, patch });
+    for (const patch of [
+      { required: true },
+      { unique: false },
+      { translatable: false },
+      { type: "number" },
+      { type: "reference" },
+    ])
+      await expect(update(patch)).rejects.toThrow("content migration");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    await update({ required: false, unique: true, translatable: true, type: "text" });
+    const detail = () => schema.read("getField", { slug: field.slug });
+    expect(await detail()).toMatchObject({ type: "text" });
+    field.required = true;
+    expect(await detail()).toMatchObject(field);
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "content migration",
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
+  it.each(["titleField", "dateField"])(
+    "clears %s only for a matching pending deletion",
+    async (key) => {
+      const { session, get } = setup();
+      const schema = await session({ kind: "CollectionModel", id: "posts" });
+      const title = { id: "a", slug: "headline", type: "string" };
+      const date = { id: "b", slug: "created", type: "datetime" };
+      const fields = [title, date];
+      const field = key === "titleField" ? title : date;
+      const settings = { titleField: title.slug, dateField: date.slug };
+      get.mockImplementation(async (path) =>
+        path.endsWith("/" + field.slug)
+          ? { item: field }
+          : { item: { ...model, ...settings, fields } },
+      );
+      // An earlier settings action must not restore a reference to the deleted field.
+      await schema.write("update", { settings });
+      await schema.write("deleteField", { slug: field.slug });
+      const preview = await schema.read<Data>("read");
+      expect(preview[key]).toBeUndefined();
+      expect(preview).toMatchObject(
+        key === "titleField"
+          ? { dateField: date.slug, fields: [date] }
+          : { titleField: title.slug, fields: [title] },
+      );
+      field.id = "replacement";
+      expect(await schema.read("read")).toMatchObject({ ...settings, fields });
+    },
+  );
   it("allows editorial settings and refuses undeclared properties before submission", async () => {
     const { session, queue } = setup();
     const schema = await session({ kind: "CollectionModel", id: "posts" });

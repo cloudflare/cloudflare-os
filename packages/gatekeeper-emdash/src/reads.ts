@@ -1739,7 +1739,13 @@ export async function lookup(
             { ...pick(options, "search source"), cursor: query.cursor },
             query.limit,
           )
-        : await all(path);
+        : await all(path).catch((error: unknown) => {
+            if (error instanceof ResponseTooLargeError)
+              throw new Error(
+                "The widget area list is too large. Open a known area by name with getWidgetArea(name).",
+              );
+            throw error;
+          });
       const kind = sections ? "Section" : "WidgetArea";
       const visible = rows(data.items).filter(
         (row) => !pending.some((x) => matchesLayoutDeletion(x, kind, row)),

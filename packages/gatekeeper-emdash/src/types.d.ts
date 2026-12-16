@@ -631,7 +631,9 @@ export interface EmDashCollectionModel {
   /** Adds a field to this collection. */
   addField(field: EmDashFieldDefinition): Promise<void>;
 
-  /** Changes the supplied properties of an existing field. */
+  /** Changes field settings. Changing required or unique, disabling translation, or changing
+   * type outside the string, text and slug aliases requires a manual content migration.
+   * Removing a field from search requires approval and can disable collection search. */
   updateField(slug: string, patch: Partial<Omit<EmDashFieldDefinition, "slug">>): Promise<void>;
 
   /** Deletes the selected field and its stored values. A replacement under the same slug requires a new decision. */
@@ -1016,7 +1018,7 @@ export interface EmDashLayout {
   /** Creates a reusable section from Portable Text or block data. */
   createSection(input: EmDashSectionInput): Promise<EmDashLayoutSection>;
 
-  /** Lists widget areas in the site layout. */
+  /** Lists widget areas. If the site's full inventory is too large, open a known area by name with getWidgetArea(name). */
   listWidgetAreas(): Promise<{ name: string; label: string }[]>;
 
   /** Opens one widget area. */

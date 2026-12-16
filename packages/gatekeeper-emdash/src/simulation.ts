@@ -590,6 +590,20 @@ function simulateDiscussion(items: Data[], r: Ref, args: Data, changes: Change[]
     for (let i = items.length - 1; i >= 0; i--) if (items[i].status !== status) items.splice(i, 1);
 }
 
+/** EmDash permits type changes only between its three text aliases.
+ * Existing localized content cannot be combined by a schema update. */
+export function fieldMigrationNeeded(field: Data, patch: Data) {
+  const text = ["string", "text", "slug"];
+  return (
+    (patch.type !== undefined &&
+      patch.type !== field.type &&
+      !(text.includes(str(field.type)) && text.includes(str(patch.type)))) ||
+    (patch.required !== undefined && patch.required !== !!field.required) ||
+    (patch.unique !== undefined && patch.unique !== !!field.unique) ||
+    (patch.translatable === false && !!field.translatable)
+  );
+}
+
 /** Only overlay values supplied by the caller. Search rankings, computed defaults,
  * translation fallbacks and other provider-only values wait for the real response. */
 function simulateList(
@@ -661,7 +675,8 @@ function simulateList(
     if (op === "CollectionModel.listFields" && owned && x.targetId) {
       const i = items.findIndex((y) => y.slug === a.slug && y.id === x.targetId);
       if (i >= 0 && x.method === "deleteField") items.splice(i, 1);
-      if (i >= 0 && x.method === "updateField") Object.assign(items[i], obj(a.patch));
+      if (i >= 0 && x.method === "updateField" && !fieldMigrationNeeded(items[i], obj(a.patch)))
+        Object.assign(items[i], obj(a.patch));
     }
     if (
       (["Bylines.list", "Bylines.translations"].includes(op) &&
@@ -705,13 +720,6 @@ export function overlay(
   const stale = base.staleActions;
   if (stale) changes = changes.filter((change) => !stale.has(change.key));
   const result = structuredClone(base);
-  if (r.kind === "CollectionModel" && (method === "read" || method === "getField")) {
-    const value = obj(result.value);
-    const fields = method === "read" ? rows(value.fields) : [value];
-    simulateList(fields, r, "listFields", {}, changes, method === "read");
-    if (method === "read") value.fields = fields;
-    else if (!fields.length) throw new Error("This field is pending deletion.");
-  }
   if (r.kind === "Collection" && method === "listTrash") {
     const leaving = new Set(
       changes
@@ -945,6 +953,21 @@ export function overlay(
           value[key] = list.filter((item) => x.method !== "deleteWidget" || item.id !== x.args.id);
       }
     }
+  }
+  if (r.kind === "CollectionModel" && (method === "read" || method === "getField")) {
+    const value = obj(result.value);
+    const fields = method === "read" ? rows(value.fields) : [value];
+    simulateList(fields, r, "listFields", {}, changes, method === "read");
+    if (method === "read") {
+      // EmDash drops these pointers in the same transaction as the field.
+      // Compare IDs so a stale deletion never clears the replacement's setting.
+      const saved = rows(value.fields);
+      for (const key of ["titleField", "dateField"]) {
+        const target = saved.find((field) => field.slug === value[key]);
+        if (target && !fields.some((field) => field.id === target.id)) delete value[key];
+      }
+      value.fields = fields;
+    } else if (!fields.length) throw new Error("This field is pending deletion.");
   }
   return result;
 }
