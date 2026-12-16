@@ -9629,6 +9629,12 @@ class OverseerImpl implements AgentHooks {
    * call forges callbacks targeting multiple gadgets.
    */
   enterWorkspaceThumbnailsHold(): () => void {
+    // Skip workspace-wide gadget enumeration when no thumbnail records exist and eager capture is
+    // inactive/disabled so routine automations pay O(1) cost.
+    let hasAnyThumbnail = [...this.storage.gadgetThumbnails.list({ limit: 1 })].length > 0;
+    if (!hasAnyThumbnail && (!this.#hasThumbnailBrowser() || Date.now() > this.storage.thumbnailDemandUntil.get())) {
+      return () => {};
+    }
     let releases: Array<() => void> = [];
     for (let gadget of this.storage.gadgets.list()) {
       if (gadget.type === "gadget" && !gadget.pending) {

@@ -33,9 +33,6 @@ export const KITESURF_SHOTS_PER_PASS = 3;
 /** Claim expiry lease for per-workspace Kitesurf captures (recovers crashed DO alarms). */
 export const KITESURF_CLAIM_LEASE_MS = 60_000;
 
-const CACHE_ORIGIN = "https://thumbnails.cfos.internal";
-const CONTENT_TYPE_WEBP = "image/webp";
-const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 
 type ThumbnailLogFields = {
   event?: string;
@@ -68,39 +65,21 @@ export function outputThumbnailR2Key(
 }
 
 /**
- * Reads an immutable WebP thumbnail through `caches.default` -> `BLUEPRINT_CONTENT`.
- * Callers MUST authorize the requesting user before invoking this helper.
+ * Reads a private WebP thumbnail directly from `BLUEPRINT_CONTENT` R2 (never retaining private
+ * screenshots in unpurgeable per-PoP `caches.default` after deletion). Callers MUST authorize
+ * the requesting user before invoking this helper.
  */
-export async function readCachedOutputThumbnail(
+export async function readOutputThumbnail(
   env: Pick<Cloudflare.Env, "BLUEPRINT_CONTENT">,
-  ctx: Pick<ExecutionContext, "waitUntil">,
   workspaceId: string,
   workpieceId: WorkpieceId,
   captureId: string,
   dark?: boolean,
 ): Promise<Uint8Array | null> {
   const key = outputThumbnailR2Key(workspaceId, workpieceId, captureId, dark);
-  const cacheUrl = `${CACHE_ORIGIN}/${key}`;
-  const cache = typeof caches !== "undefined" ? caches.default : undefined;
-  if (cache) {
-    const cached = await cache.match(cacheUrl);
-    if (cached) {
-      return new Uint8Array(await cached.arrayBuffer());
-    }
-  }
   const object = await env.BLUEPRINT_CONTENT.get(key);
   if (!object) return null;
-  const bytes = new Uint8Array(await object.arrayBuffer());
-  if (cache) {
-    const response = new Response(bytes, {
-      headers: {
-        "Content-Type": CONTENT_TYPE_WEBP,
-        "Cache-Control": IMMUTABLE_CACHE_CONTROL,
-      },
-    });
-    ctx.waitUntil(cache.put(cacheUrl, response).catch(() => {}));
-  }
-  return bytes;
+  return new Uint8Array(await object.arrayBuffer());
 }
 
 /** Next UTC midnight (epoch ms), when Workers Free Browser Run daily limits reset. */

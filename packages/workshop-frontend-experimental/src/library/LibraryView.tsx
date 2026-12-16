@@ -68,11 +68,15 @@ export type LibraryViewProps = {
   observeCard?: (output: OutputSummary) => (element: HTMLElement | null) => void
 }
 
-/** Owns the mounted Blob object URL for one Library card so LRU eviction never revokes an active image. */
-const VisualLibraryCard = ({ bytes, ...props }: Omit<LibraryCardProps, 'thumbnailUrl'> & { bytes?: Uint8Array }) => {
+/** Mounted only while bytes are present so LRU eviction unmounts `useObjectUrl` and frees the Uint8Array. */
+const ResolvedLibraryCard = ({ bytes, ...props }: Omit<LibraryCardProps, 'thumbnailUrl'> & { bytes: Uint8Array }) => {
   const thumbnailUrl = useObjectUrl(bytes, 'image/webp')
   return <LibraryCard {...props} thumbnailUrl={thumbnailUrl} />
 }
+
+const VisualLibraryCard = ({ bytes, ...props }: Omit<LibraryCardProps, 'thumbnailUrl'> & { bytes?: Uint8Array }) => (
+  bytes ? <ResolvedLibraryCard {...props} bytes={bytes} /> : <LibraryCard {...props} />
+)
 
 /**
  * The Library page: everything the user's workspaces have made, a tab each for all of it and for

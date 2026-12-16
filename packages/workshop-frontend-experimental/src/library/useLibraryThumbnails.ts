@@ -93,11 +93,14 @@ export const useLibraryThumbnails = ({
   const fetchQueueRef = useRef<Array<{
     outputKey: string
     cacheKey: string
+    inFlightKey: string
     workspaceId: string
     workpieceId: number
     digest: string
     wantDark: boolean
     scope: number
+    /** Present on shared cards so late completions from a prior visibility period are discarded. */
+    visibilityEpoch?: number
   }>>([])
   const activeFetchesRef = useRef(0)
   const outputsByKeyRef = useRef(new Map<string, OutputSummary>())
@@ -194,17 +197,20 @@ export const useLibraryThumbnails = ({
   const drainFetchQueue = useCallback(() => {
     while (activeFetchesRef.current < MAX_CONCURRENT_FETCHES && fetchQueueRef.current.length > 0) {
       const next = fetchQueueRef.current.shift()!
+      const staleEpoch = next.visibilityEpoch !== undefined &&
+        (visibilityEpochRef.current.get(next.outputKey) ?? 0) !== next.visibilityEpoch
       if (
         !enabledRef.current ||
         next.scope !== sessionScopeRef.current ||
         reconnectingRef.current ||
-        !visibleKeysRef.current.has(next.outputKey)
+        !visibleKeysRef.current.has(next.outputKey) ||
+        staleEpoch
       ) {
-        inFlightKeysRef.current.delete(next.cacheKey)
+        inFlightKeysRef.current.delete(next.inFlightKey)
         continue
       }
       if (getCachedOutputThumbnail(next.cacheKey)) {
-        inFlightKeysRef.current.delete(next.cacheKey)
+        inFlightKeysRef.current.delete(next.inFlightKey)
         continue
       }
       activeFetchesRef.current += 1
@@ -217,6 +223,12 @@ export const useLibraryThumbnails = ({
             next.wantDark,
           )
           if (next.scope !== sessionScopeRef.current) return
+          if (
+            next.visibilityEpoch !== undefined &&
+            (visibilityEpochRef.current.get(next.outputKey) ?? 0) !== next.visibilityEpoch
+          ) {
+            return
+          }
           if (bytes && bytes.byteLength > 0) {
             fetchRetryCountsRef.current.delete(next.cacheKey)
             putCachedOutputThumbnail(next.cacheKey, bytes)
@@ -224,11 +236,14 @@ export const useLibraryThumbnails = ({
           }
         } catch {
           // Retry transient byte-read failures for visible cards with bounded exponential backoff.
+          const stillSameEpoch = next.visibilityEpoch === undefined ||
+            (visibilityEpochRef.current.get(next.outputKey) ?? 0) === next.visibilityEpoch
           if (
             next.scope === sessionScopeRef.current &&
             enabledRef.current &&
             !reconnectingRef.current &&
-            visibleKeysRef.current.has(next.outputKey)
+            visibleKeysRef.current.has(next.outputKey) &&
+            stillSameEpoch
           ) {
             const attempt = (fetchRetryCountsRef.current.get(next.cacheKey) ?? 0) + 1
             if (attempt <= MAX_FETCH_RETRIES) {
@@ -241,14 +256,16 @@ export const useLibraryThumbnails = ({
                   next.scope !== sessionScopeRef.current ||
                   !enabledRef.current ||
                   reconnectingRef.current ||
-                  !visibleKeysRef.current.has(next.outputKey)
+                  !visibleKeysRef.current.has(next.outputKey) ||
+                  (next.visibilityEpoch !== undefined &&
+                    (visibilityEpochRef.current.get(next.outputKey) ?? 0) !== next.visibilityEpoch)
                 ) return
                 const currentOutput = outputsByKeyRef.current.get(next.outputKey)
                 if (!currentOutput) return
                 const currentMeta = metaFor(currentOutput)
                 if (!currentMeta || currentMeta.digest !== next.digest) return
-                if (getCachedOutputThumbnail(next.cacheKey) || inFlightKeysRef.current.has(next.cacheKey)) return
-                inFlightKeysRef.current.add(next.cacheKey)
+                if (getCachedOutputThumbnail(next.cacheKey) || inFlightKeysRef.current.has(next.inFlightKey)) return
+                inFlightKeysRef.current.add(next.inFlightKey)
                 fetchQueueRef.current.push(next)
                 drainFetchQueue()
               }, delay)
@@ -256,7 +273,7 @@ export const useLibraryThumbnails = ({
             }
           }
         } finally {
-          inFlightKeysRef.current.delete(next.cacheKey)
+          inFlightKeysRef.current.delete(next.inFlightKey)
           activeFetchesRef.current -= 1
           drainFetchQueue()
         }
@@ -266,6 +283,7 @@ export const useLibraryThumbnails = ({
 
   const enqueueFetch = useCallback((output: OutputSummary, meta: OutputThumbnail) => {
     if (!enabledRef.current || reconnectingRef.current) return
+    const key = outputKey(output)
     const wantDark = darkRef.current && Boolean(meta.hasDark)
     const cacheKey = outputThumbnailCacheKey(
       userIdRef.current,
@@ -274,16 +292,20 @@ export const useLibraryThumbnails = ({
       meta.digest,
       wantDark,
     )
-    if (getCachedOutputThumbnail(cacheKey) || inFlightKeysRef.current.has(cacheKey)) return
-    inFlightKeysRef.current.add(cacheKey)
+    const visibilityEpoch = output.owner ? (visibilityEpochRef.current.get(key) ?? 0) : undefined
+    const inFlightKey = visibilityEpoch !== undefined ? `${cacheKey}:e${visibilityEpoch}` : cacheKey
+    if (getCachedOutputThumbnail(cacheKey) || inFlightKeysRef.current.has(inFlightKey)) return
+    inFlightKeysRef.current.add(inFlightKey)
     fetchQueueRef.current.push({
-      outputKey: outputKey(output),
+      outputKey: key,
       cacheKey,
+      inFlightKey,
       workspaceId: output.workspaceId,
       workpieceId: output.workpieceId,
       digest: meta.digest,
       wantDark,
       scope: sessionScopeRef.current,
+      visibilityEpoch,
     })
     drainFetchQueue()
   }, [drainFetchQueue])
