@@ -5,7 +5,7 @@ import { focusLabel, type FocusName } from './composerDraft'
 // Its card: the whole of what it names, and what its gadget's page said is at the spot, which is
 // what the agent was told is there, once it has read the message: until then it was only in view.
 const aboutOf = (focus: FocusName, unread: boolean | undefined): ChipAbout =>
-  ({ icon: <span className="mt-0.5 grid shrink-0"><GadgetIcon {...focus.look} inline /></span>, title: focusLabel(focus), description: focus.spot?.context?.trim() || undefined, facts: [unread ? 'Was in view' : 'Agent saw'] })
+  ({ icon: <GadgetIcon {...focus.look} />, title: focusLabel(focus), description: focus.spot?.context?.trim() || undefined, facts: [unread ? 'Was in view' : 'Agent saw'] })
 
 /**
  * What a sent message told the agent the sender was looking at, as the composer's line said it
@@ -17,8 +17,8 @@ const aboutOf = (focus: FocusName, unread: boolean | undefined): ChipAbout =>
 export const SentFocus = ({ focus, unread, onOpen }: { focus: FocusName; unread?: boolean; onOpen?: () => void }) => {
   const face = (
     <>
-      {/* The line is in the message's bubble, which is of the first colour. */}
-      <GadgetIcon {...focus.look} inline onContrast />
+      {/* In the words' colour: one chosen for a light tile is faint on the message's bubble. */}
+      <GadgetIcon icon={focus.look?.icon} className="size-3.5 shrink-0" />
       <span className="min-w-0 truncate">{focus.spot?.label ?? focus.title}</span>
     </>
   )

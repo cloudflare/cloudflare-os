@@ -2194,9 +2194,14 @@ what the others do. The letters are on its lightest layer and what is behind tha
 both themes and in every colour. `workspace-icons/` has each as an SVG, beside the folder's
 `workspace.svg`.
 
-A gadget has an icon of its own in the same manner (`GadgetIcon`, drawn as a workspace's is by
-`IconLayers`): one of fifty pictures (`GADGET_ICONS`, drawn in `components/gadgetShapes.ts`) in
-one of the same colours, with no letters, which is what tells it from a workspace beside it. The
+A gadget has an icon of its own, of another kind, so that the two are told apart where they are
+pinned side by side: a workspace's is a solid shape with letters on it, a gadget's is a glyph in
+line (`GadgetIcon`), on a tile of its own where it is pinned (`AppPinIcon`). It is one of fifty
+pictures (`GADGET_ICONS`), each of them one of the Hugeicons the rest of the app is drawn with
+(`components/GadgetIcon.tsx` says which, and draws the two the set has none good enough for, in
+its manner), in the colour of the text it is in or, once one is chosen, in one of a workspace's
+colours as a line (`--color-gadget-*`, each deeper than the fill on light and lighter on dark, as
+a thin line of the fill's own colour is faint on a tile). The
 look is the gadget's (`GadgetSummary.look`), the same for everyone who sees it: the agent that
 creates a gadget says which picture, and no colour (`createGadget`'s `icon`), whoever may rename
 it may change either (`GadgetClient.setLook()`), and one with none is drawn as its format, or as
@@ -2205,9 +2210,9 @@ its look from `useGadgetLooks`, which has it as the library does now: a pinned t
 chat, search, the tab beside a page. It is changed where a workspace's is, on the icon at the top
 of the gadget's settings (`GadgetIconPicker`), which Change icon
 goes to with the picker already open (`pickingIcon` in the route's state), from a pinned
-gadget's menu and from an output's more menu in the Library. A new picture is drawn as one mass as heavy as the others,
-its layers rounded and lighter towards the front, with as few marks as tell it apart at the size
-of a button; check it beside the rest in the gallery (Workspace icons).
+gadget's menu and from an output's more menu in the Library. A new picture is a glyph of that set
+that is still itself at the size of the rail's tile (14px) and weighs what the others do, and a
+format's own glyph where it pictures one; check it beside the rest in the gallery (Workspace icons).
 
 Pages other than a chat (`PageLayout`) float their header over the content, unfilled, with the
 content fading under it as a conversation's does (`.chat-fade`).

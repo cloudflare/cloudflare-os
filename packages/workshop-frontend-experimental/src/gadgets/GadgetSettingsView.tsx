@@ -16,7 +16,7 @@ import { ModelBindingDialog, type ModelChoice } from '@/blocks/ModelBindingDialo
 import { PaneNotice } from '@/blocks/PaneNotice'
 import { PaneStatus, type PaneStatusProps } from '@/blocks/PaneStatus'
 import { WorkspaceCrumb } from '@/blocks/WorkspaceCrumb'
-import { GadgetIconPicker } from '@/blocks/GadgetIconPicker'
+import { GADGET_TILE, GadgetIconPicker } from '@/blocks/GadgetIconPicker'
 import type { FormatIconName } from '@/components/FormatIcon'
 import { GadgetIcon } from '@/components/GadgetIcon'
 import { gadgetLookOf } from '@/components/gadgetLook'
@@ -259,7 +259,7 @@ export const GadgetSettingsView = ({
           <span className="mb-2 flex">
             {onLookChange
               ? <GadgetIconPicker key={pickingIcon} look={gadgetLookOf(look, icon)} onLookChange={onLookChange} startsOpen={pickingIcon !== undefined} />
-              : <GadgetIcon {...gadgetLookOf(look, icon)} large />}
+              : <span className={GADGET_TILE}><GadgetIcon {...gadgetLookOf(look, icon)} className="size-5.5" /></span>}
           </span>
           {/* Its own heading, which can be renamed once the gadget is there to rename. */}
           <h1 className="flex max-w-full justify-center text-xl font-medium text-kumo-default">

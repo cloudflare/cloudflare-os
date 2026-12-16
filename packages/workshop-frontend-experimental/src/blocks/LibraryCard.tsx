@@ -74,7 +74,7 @@ export const LibraryCard = ({ title, kind, icon, look, workspace, owner, time, s
         {/* After the workspace's, which is over it, outside the link. */}
         <Tooltip delay={TOOLTIP_DELAY} content={kind}>
           <span role="img" aria-label={kind} data-pin-icon className="absolute bottom-2 left-[2.625rem] grid size-7 place-items-center rounded-lg bg-kumo-base text-kumo-subtle ring-1 ring-kumo-line">
-            <GadgetIcon {...gadgetLookOf(look, icon)} small />
+            <GadgetIcon {...gadgetLookOf(look, icon)} className="size-4" />
           </span>
         </Tooltip>
       </span>

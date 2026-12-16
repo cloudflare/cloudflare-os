@@ -16,6 +16,7 @@ import { ChatStart } from '@/blocks/ChatStart'
 import type { ComposerAttachment } from '@/blocks/useComposerAttachments'
 import { Avatar, Banner, Button, ConfirmMenu, DropdownMenu, type DropdownMenuProps, MemberListItem, Switch, Tabs as PageTabs, Tag } from '@gadgets/ui'
 import { OUTPUT_ICONS } from '@gadgets/workshop-shared/api'
+import { AppPinIcon } from '@/blocks/AppPinIcon'
 import { GadgetIconPicker } from '@/blocks/GadgetIconPicker'
 import { WorkspaceIconPicker } from '@/blocks/WorkspaceIconPicker'
 import { GadgetIcon } from '@/components/GadgetIcon'
@@ -383,21 +384,27 @@ const WorkspaceIconsPage = () => (
     <Section title="WorkspaceIconPicker (a workspace’s icon on its page: click it to choose its shape and its colour, which it takes on as each is chosen)">
       <WorkspaceIconPickerPreview />
     </Section>
-    <Section title="GadgetIcon (every picture, in each colour in turn; as a tile and small; as each format is pictured)">
+    <Section title="GadgetIcon (every picture as a pinned tile, beside a workspace’s; in each colour in turn; small, as on the rail; bare, as in a line; as each format is pictured)">
       <div className="flex w-full flex-col gap-4">
         <div className="grid grid-cols-10 justify-items-center gap-4 self-start">
-          {GADGET_ICONS.map((icon, index) => (
-            <span key={icon} title={GADGET_ICON_NAMES[icon]} className="flex"><GadgetIcon icon={icon} color={ICON_COLORS[1 + ((index * 3 + Math.floor(index / 10)) % 7)]} large /></span>
+          <WorkspaceIcon label="Ws" large />
+          {GADGET_ICONS.map((icon) => (
+            <span key={icon} title={GADGET_ICON_NAMES[icon]} className="flex"><AppPinIcon look={{ icon }} /></span>
           ))}
         </div>
-        <div className="flex flex-wrap items-center gap-4">
-          {GADGET_ICONS.map((icon) => <GadgetIcon key={icon} icon={icon} />)}
+        <div className="grid grid-cols-10 justify-items-center gap-4 self-start">
+          {GADGET_ICONS.map((icon, index) => (
+            <span key={icon} title={GADGET_ICON_NAMES[icon]} className="flex"><AppPinIcon look={{ icon, color: ICON_COLORS[1 + ((index * 3 + Math.floor(index / 10)) % 7)] }} /></span>
+          ))}
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          {GADGET_ICONS.map((icon) => <GadgetIcon key={icon} icon={icon} small />)}
+          {GADGET_ICONS.map((icon) => <AppPinIcon key={icon} look={{ icon }} small />)}
+        </div>
+        <div className="flex flex-wrap items-center gap-3 text-kumo-subtle">
+          {GADGET_ICONS.map((icon) => <GadgetIcon key={icon} icon={icon} className="size-4" />)}
         </div>
         <div className="flex flex-wrap items-center gap-4">
-          {OUTPUT_ICONS.map((format) => <GadgetIcon key={format} {...gadgetLookOf(undefined, format)} />)}
+          {OUTPUT_ICONS.map((format) => <AppPinIcon key={format} icon={format} />)}
         </div>
       </div>
     </Section>
