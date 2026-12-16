@@ -223,6 +223,10 @@ it("preflightConnect scopes collaborators (including transitive gadgets) and eva
     expect(await impl.preflightConnect({ gadgetId: 7, resource: { accountId: 1, resourceUrl: file } }, clientUser))
       .toEqual({ ownerOnly: false, blocked: [bobProfile], unknown: [localProfile], shareUrl: file });
 
+    // Concrete ownerOnly URL returns ownerOnly: true even when passed as a resource candidate.
+    expect(await impl.preflightConnect({ gadgetId: 7, resource: { accountId: 1, resourceUrl: "https://mail.example/inbox" } }, clientUser))
+      .toEqual({ ownerOnly: true, blocked: [aliceProfile, bobProfile, localProfile], unknown: [] });
+
     // Provider failure fails open as unknown rather than blocking.
     describeResourceAccessFor.mockRejectedValueOnce(new Error("provider down"));
     expect(await impl.preflightConnect({ resource: { accountId: 1, resourceUrl: file } }, clientUser))
@@ -241,7 +245,7 @@ it("UserDurableObject.describeResourceAccessFor resolves concrete URLs, checks a
     const mailResource: SupportedResource = {
       id: "mail", urlPattern: "https://mail.example/*", title: "Mail", description: "", ownerOnly: true,
     };
-    const describeResourceAccess = vi.fn(async () => ({ resource: docResource, access: doc }));
+    const describeResourceAccess = vi.fn(async () => doc);
     const accountStub = {
       getSupportedResources: async () => [catchAll, docResource, mailResource],
       describeResourceAccess,

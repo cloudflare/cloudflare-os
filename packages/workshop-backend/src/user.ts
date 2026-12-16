@@ -3591,7 +3591,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     let acct = account.account as unknown as
         Fetcher<GatekeeperUser & Required<Pick<GatekeeperUser, "describeResourceAccess">>>;
     try {
-      return await acct.describeResourceAccess(url);
+      let access = await acct.describeResourceAccess(url);
+      return access ? { resource, access } : { resource };
     } catch (error) {
       // A vendor may advertise `hasAccessDescription` for `Gatekeeper.describeAccess()` without
       // implementing `GatekeeperUser.describeResourceAccess()`; fall back to static metadata.

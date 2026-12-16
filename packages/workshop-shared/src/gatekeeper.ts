@@ -1015,13 +1015,10 @@ export interface GatekeeperUser extends WorkerEntrypoint {
   /**
    * Advisory audience of a candidate resource URL before it is bound to a workspace, used by
    * Overseer.preflightConnect() to warn before connecting a resource collaborators cannot read.
-   * Same fail-open contract as Gatekeeper.describeAccess(): omit `access` (or return `{}`) if
+   * Same fail-open contract as Gatekeeper.describeAccess(): return `undefined` (or `{}`) if
    * unknown, and avoid provider calls for `ownerOnly` resources.
    */
-  describeResourceAccess?(url: string): Promise<{
-    resource: SupportedResource;
-    access?: AccessDescription;
-  }>;
+  describeResourceAccess?(url: string): Promise<AccessDescription | undefined>;
 
   /**
    * Get the UI used to choose a specific resource.

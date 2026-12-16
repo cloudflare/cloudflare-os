@@ -25,7 +25,7 @@ import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeC
   MAX_CODE_CHANGE_SIZE, transformCodeChange, validateCodeChangeContent, validateCodeChangeSchema,
   isGitlinkRef, requireTextFiles, submoduleMessage, type BytesRef, type FileContent,
   type CodeContent, type CodeChange } from "@gadgets/workshop-shared/code-change";
-import { type AccessDescription, type AgentCatalog, type ApplyActionsResult, type BranchId, type BranchView, findResourceType, Gatekeeper, GatekeeperUserVerifier, HookInitiator, ResourceDescription, ApprovalQueue, ActionDescription, ObservationAuthorizer, ObservationDescription, VendorDescription, SupportedResource, resolveRequestedResource, matchesResourceUrlPattern, HookController, HookDescription, ActionKind, GitCache, GitPullHints, type GitPullTransfer, type GitShallowInfo, getResourceTypeId, MAX_BUFFERED_BLOB_SIZE } from "@gadgets/workshop-shared/gatekeeper";
+import { type AgentCatalog, type ApplyActionsResult, type BranchId, type BranchView, findResourceType, Gatekeeper, GatekeeperUserVerifier, HookInitiator, ResourceDescription, ApprovalQueue, ActionDescription, ObservationAuthorizer, ObservationDescription, VendorDescription, SupportedResource, resolveRequestedResource, matchesResourceUrlPattern, HookController, HookDescription, ActionKind, GitCache, GitPullHints, type GitPullTransfer, type GitShallowInfo, getResourceTypeId, MAX_BUFFERED_BLOB_SIZE } from "@gadgets/workshop-shared/gatekeeper";
 import {
   DurableObject, WorkerEntrypoint, RpcStub as NativeRpcStub,
   RpcTarget as NativeRpcTarget, restore,
@@ -14434,17 +14434,13 @@ class OverseerImpl implements AgentHooks {
     }
 
     let hasEmailCandidate = affected.some(({ profile }) => isPreflightEmail(profile.id.trim().toLowerCase()));
-    let deadline = Date.now() + 5_000;
-    let bounded = <T>(request: Promise<T>) =>
-      withTimeout(request, Math.max(1, deadline - Date.now()), "Connect preflight timed out.");
-    let resource: SupportedResource | undefined;
-    let access: AccessDescription | undefined;
+    let described: Awaited<ReturnType<typeof clientUser.describeResourceAccessFor>>;
     try {
-      let described = await bounded(
+      described = await withTimeout(
         clientUser.describeResourceAccessFor(opts.resource.accountId, opts.resource.resourceUrl, { skipLiveAccess: !hasEmailCandidate }),
+        5_000,
+        "Connect preflight timed out.",
       );
-      resource = described.resource;
-      access = described.access;
     } catch (error) {
       this.logger.warn("Could not describe candidate resource access", {
         event: "sharing.preflight_connect.failed",
@@ -14453,15 +14449,15 @@ class OverseerImpl implements AgentHooks {
       return { ownerOnly: false, blocked: [], unknown: affected.map(c => c.profile) };
     }
 
-    if (resource?.ownerOnly) {
+    if (described.resource?.ownerOnly) {
       return { ownerOnly: true, blocked: affected.map(c => c.profile), unknown: [] };
     }
     if (!affected.length) return { ownerOnly: false, blocked: [], unknown: [] };
-    if (!access) {
+    if (!described.access) {
       return { ownerOnly: false, blocked: [], unknown: affected.map(c => c.profile) };
     }
 
-    let evaluate = preflightMatcher(access, []);
+    let evaluate = preflightMatcher(described.access, []);
     let blocked: AiChatAuthorInfo[] = [];
     let unknown: AiChatAuthorInfo[] = [];
     let shareUrl: string | undefined;

@@ -18,7 +18,7 @@ function matcher(access: ResourceAccess): (email: string, domain: string) => Pre
       : unresolved ? "unknown" : "denied";
 }
 
-const PREFLIGHT_EMAIL_RE = /^[^@\s,;:]+@[^@.\s,;:][^@\s,;:]*\.[^@\s,;:]+$/;
+const PREFLIGHT_EMAIL_RE = /^[^@\s,;:]+@[^@.\s,;:]+\.[^@\s,;:]+$/;
 
 /** Whether a Workers RPC call failed because the receiver does not implement `name`. */
 export function isMissingMethod(error: unknown, name: string): boolean {
