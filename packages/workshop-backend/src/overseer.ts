@@ -9654,7 +9654,9 @@ class OverseerImpl implements AgentHooks {
         }
         for (let id of this.#deferredThumbnailDemand) toEnqueue.add(id);
         for (let id of toEnqueue) {
-          let forceDemand = this.#deferredThumbnailDemand.delete(id);
+          // Keep deferred demand intact if a gadget session/agent hold still overlaps this hook.
+          let forceDemand = !this.#hasActiveMutableThumbnailHold(id) &&
+              this.#deferredThumbnailDemand.delete(id);
           this.#scheduleEagerThumbnailEnqueue(id, forceDemand);
         }
       }
