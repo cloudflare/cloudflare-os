@@ -1,4 +1,5 @@
-import type { PreflightConnectResult } from './api.js'
+import type { RpcStub } from 'capnweb'
+import type { Overseer, PreflightConnectOptions, PreflightConnectResult } from './api.js'
 
 export type { PreflightConnectResult }
 
@@ -24,7 +25,8 @@ export type ConnectNoticeContext = {
 
 const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
-const formatNames = (names: readonly string[]) => {
+/** Names as a line has room for: "Bob", "Bob and Ryan", "Bob, Ryan and 2 others". */
+export const formatNames = (names: readonly string[]) => {
   if (names.length === 1) return names[0]!
   if (names.length === 2) return `${names[0]} and ${names[1]}`
   const rest = names.length - 2
@@ -80,3 +82,17 @@ export const connectNotice = (
       : {}),
   }
 }
+
+/**
+ * The warning to show before connecting a resource, the same wherever it is connected from: runs
+ * `Overseer.preflightConnect()` and formats its result with `connectNotice()`. Undefined when
+ * nothing would be locked down: neither a statically private resource nor anyone the provider
+ * decisively denies.
+ */
+export const preflightConnectNotice = async (
+  overseer: Pick<RpcStub<Overseer>, 'preflightConnect'>,
+  options: PreflightConnectOptions,
+  viewerId: string,
+  context: Omit<ConnectNoticeContext, 'gadget'> = {},
+): Promise<ConnectNotice | undefined> =>
+  connectNotice(await overseer.preflightConnect(options), viewerId, { ...context, gadget: options.gadgetId !== undefined })

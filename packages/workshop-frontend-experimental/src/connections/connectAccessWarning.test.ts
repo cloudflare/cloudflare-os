@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import type { AiChatAuthorInfo } from '@gadgets/workshop-shared/api'
-import { connectNotice } from '@gadgets/workshop-shared/connect-preflight'
+import { describe, expect, it, vi } from 'vitest'
+import type { AiChatAuthorInfo, PreflightConnectResult } from '@gadgets/workshop-shared/api'
+import { connectNotice, preflightConnectNotice } from '@gadgets/workshop-shared/connect-preflight'
 
 const profile = (id: string, name: string): AiChatAuthorInfo => ({ type: 'user', id, name })
 
@@ -47,5 +47,35 @@ describe('connectAccessWarning', () => {
       description: 'They won’t be able to open this workspace until it’s shared.',
       action: { label: 'Share in Google', url: shareUrl },
     })
+  })
+})
+
+const overseerAnswering = (result: PreflightConnectResult) => {
+  const preflightConnect = vi.fn<() => Promise<PreflightConnectResult>>(async () => result)
+  return { overseer: { preflightConnect } as unknown as Parameters<typeof preflightConnectNotice>[0], preflightConnect }
+}
+
+describe('preflightConnectNotice', () => {
+  const resource = { accountId: 7, resourceUrl: 'https://docs.google.com/document/d/1' }
+
+  it('asks about the resource and warns when someone is decisively blocked, for a gadget when one is given', async () => {
+    const { overseer, preflightConnect } = overseerAnswering({
+      ownerOnly: false, blocked: [profile('bob', 'Bob')], unknown: [], shareUrl: 'https://docs.google.com/document/d/1/share',
+    })
+
+    const notice = await preflightConnectNotice(overseer, { gadgetId: 3, resource }, 'ada', { serviceName: 'Google', resourceKind: 'Google Doc' })
+
+    expect(preflightConnect).toHaveBeenCalledWith({ gadgetId: 3, resource })
+    expect(notice).toEqual({
+      title: 'Bob can’t open this doc',
+      description: 'Bob won’t be able to use this gadget live until it’s shared.',
+      action: { label: 'Share in Google', url: 'https://docs.google.com/document/d/1/share' },
+    })
+  })
+
+  it('says nothing when no one is decisively blocked, even if some could not be verified', async () => {
+    const { overseer } = overseerAnswering({ ownerOnly: false, blocked: [], unknown: [profile('bob', 'Bob')] })
+
+    expect(await preflightConnectNotice(overseer, { resource }, 'ada')).toBeUndefined()
   })
 })

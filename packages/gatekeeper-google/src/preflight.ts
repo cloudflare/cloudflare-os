@@ -4,7 +4,10 @@ import { UNCREATED_FILE_ID } from "./creation";
 import { DriveApi } from "./drive-api";
 import { parseFileSubresource, type FileSubresource } from "./file-subresources";
 import { DEFAULT_CONCURRENCY, mapWithConcurrency } from "./observers";
+import { obsContext } from "./observability";
 import { driveResourceUrl, nativeFileUrl, type parseResourceUrl } from "./resources";
+
+const logger = obsContext.createLogger({ component: "gatekeeper.google.preflight", vendorId: "google" });
 
 const MAX_FILES = 20;
 const MAX_PAGES = 5;
@@ -19,7 +22,14 @@ async function readAudience(drive: DriveApi, fileId: string)
   let pageToken: string | undefined;
   for (let page = 0; page < MAX_PAGES; page++) {
     // A failed continuation leaves pageToken set: keep earlier grants as an incomplete list.
-    let result = await drive.listPermissions(fileId, { pageToken }).catch(() => undefined);
+    let result = await drive.listPermissions(fileId, { pageToken }).catch((error: unknown) => {
+      // Read as unknown, which warns of nothing: logged so that a check that never ran can be seen.
+      // Debug, as an account that may not read a file's sharing is ordinary.
+      logger.debug("could not read Drive permissions for an access check", {
+        event: "preflight.permissions.failed", page, error,
+      });
+      return undefined;
+    });
     if (!result) break;
     if (result.hasMetadataView) hasMetadataView = true;
     for (let grant of result.permissions) {

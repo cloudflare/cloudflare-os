@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { Badge } from '@cloudflare/kumo'
-import { AiMagicIcon, ConnectIcon, RoboticIcon, SecurityWarningIcon } from '@/components/icons'
+import { AiMagicIcon, ConnectIcon, RoboticIcon, SecurityWarningIcon, Share08Icon } from '@/components/icons'
 import { Banner, Button } from '@gadgets/ui'
+import type { ConnectNotice } from '@gadgets/workshop-shared/connect-preflight'
 import { Card } from '@/components/Card'
 import { usePending, type ActionResult } from './usePending'
 
@@ -18,8 +19,11 @@ export type ConnectionRequestCardProps = {
   scope?: string
   /** Why the agent wants it, in its own words. */
   reason: string
-  /** Warning shown on pending requests when connecting this resource would block collaborators. */
-  warning?: { title: string; description?: string }
+  /**
+   * Warning shown on pending requests when connecting this resource would block collaborators,
+   * with the way to share it at its service where there is one.
+   */
+  warning?: ConnectNotice
 } & (
   | { state: 'pending'; onSetUp: () => ActionResult; onDeny: () => ActionResult }
   | { state: 'connected' | 'denied' }
@@ -65,7 +69,13 @@ export const ConnectionRequestCard = ({ vendorName, own, logoUrl, scope, reason,
         />
       )}
       {props.state === 'pending' && (
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
+          {/* What clears the warning: sharing it at its service. */}
+          {warning?.action && (
+            <Button variant="ghost" icon={Share08Icon} onClick={() => { window.open(warning.action!.url, '_blank', 'noopener,noreferrer') }} className="me-auto">
+              {warning.action.label}
+            </Button>
+          )}
           <Button disabled={pending} onClick={() => run(props.onDeny)}>Deny</Button>
           <Button variant="primary" disabled={pending} onClick={() => run(props.onSetUp)}>Set up</Button>
         </div>

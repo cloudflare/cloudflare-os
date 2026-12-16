@@ -4,6 +4,7 @@ import type { ConnectFlowStart, GatekeeperClient } from '@gadgets/workshop-share
 import type { ComposerHandle, ComposerLinks } from '@/blocks/Composer'
 import type { ComposerConnection } from '@/blocks/ComposerConnectionLines'
 import type { AddedConnection } from '@/connections/AddConnection'
+import { checkWorkspaceConnect, type ConnectNotice } from '@/connections/connectAccessWarning'
 import { openConnectWindow } from '@/connections/connectHandoff'
 import { accountLabel, newAccountOf, type Connection } from '@/connections/connectionList'
 import { linkAccountOf, linkStanding, type LinkAccount, type LinkStanding } from '@/connections/linkStanding'
@@ -26,6 +27,13 @@ type Link = {
   problem?: string
   /** It is being made through that account; or was, and is called `title`; or why it could not be. */
   made?: { accountId: number; title?: string; problem?: string }
+  /**
+   * What connecting it would lock down, as the connect dialog warns of it (`checkWorkspaceConnect`):
+   * it waits on the user, who may share it at its service, which checks it again once they are
+   * back, or send the draft, which adds it anyway and is not asked again (`confirmed`).
+   */
+  warned?: ConnectNotice
+  confirmed?: boolean
 }
 
 /** A link with a service that knows it, and the account it goes through, once that is settled. */
@@ -69,7 +77,7 @@ export const useLinkConnections = (
   added: RefObject<Map<string, AddedConnection>>,
   ensureWorkspace?: () => Promise<void>,
 ): LinkConnections | undefined => {
-  const { api } = useApi()
+  const { api, user } = useApi()
   const notice = useConnectionNotice()
   const { state } = useConnections()
   const connections = state.status === 'ready' ? state.connections : NONE
@@ -91,7 +99,7 @@ export const useLinkConnections = (
     return [{ link, standing, account: linkAccountOf(standing, link.accountId ?? arrived?.id) }]
   }), [links, connections])
   // Those with nothing in the way, not yet tried.
-  const wanted = stood.filter(({ link, account }) => !link.made && account && !account.needs)
+  const wanted = stood.filter(({ link, account }) => !link.made && !link.warned && account && !account.needs)
 
   // Makes `resourceUrl` a connection in `workspace` through the account, as much of it as is shown.
   const connect = async (workspace: string, standing: LinkStanding, accountId: number, resourceUrl: string): Promise<AddedConnection> => {
@@ -122,11 +130,22 @@ export const useLinkConnections = (
     if (!composer.current?.addConnection(pill, url) && chosen) composer.current?.addConnection(pill)
   }
 
-  const make = async (workspace: string, { link: { url }, standing }: Stood, accountId: number) => {
+  const make = async (workspace: string, { link: { url, confirmed }, standing }: Stood, accountId: number) => {
     const mine = {}
     making.current.set(url, mine)
     change(url, { made: { accountId } })
     try {
+      // Checked as the connect dialog checks it, unless already added anyway. A check that fails
+      // says nothing, as it does there: it is advice, and the connection is checked when opened.
+      const warned = confirmed || !user ? undefined : await checkWorkspaceConnect(
+        api, workspace, { resource: { accountId, resourceUrl: url } }, user.id,
+        { serviceName: standing.vendor.displayName, resourceKind: standing.resource.title },
+      ).catch(() => undefined)
+      if (warned) {
+        if (making.current.get(url) === mine) change(url, { made: undefined, warned })
+        return
+      }
+      if (making.current.get(url) !== mine) return
       const connection = await connect(workspace, standing, accountId, url)
       if (making.current.get(url) === mine) settle(url, connection, accountId)
     } catch (error) {
@@ -191,6 +210,21 @@ export const useLinkConnections = (
     }
   })
 
+  // Shares it at its service, in a window of its own: back from there, it is checked again, and
+  // made at once if nothing is in the way now, as a link waiting on a service's window carries on.
+  const share = (url: string, shareUrl: string) => {
+    window.open(shareUrl, '_blank', 'noopener,noreferrer')
+    change(url, { waiting: true })
+  }
+  const sharing = links.some(({ warned, waiting }) => warned && waiting)
+  useEffect(() => {
+    if (!sharing) return
+    const back = () => setLinks((current) => current.map((link) =>
+      link.warned && link.waiting ? { ...link, warned: undefined, waiting: false } : link))
+    window.addEventListener('focus', back)
+    return () => window.removeEventListener('focus', back)
+  }, [sharing])
+
   const lines = useMemo(() => stood.map(({ link, standing, account }): ComposerConnection => {
     const { url, made } = link
     const name = standing.vendor.displayName
@@ -202,6 +236,16 @@ export const useLinkConnections = (
     if (made?.title !== undefined) return { ...line, title: made.title }
     if (made?.problem !== undefined) return { ...line, problem: `Couldn’t connect it: ${made.problem}`, ask: ask(workspaceId === undefined ? 'Try again' : 'Choose…') }
     if (made) return { ...line, pending: true }
+    if (link.warned) {
+      const { action } = link.warned
+      return {
+        ...line,
+        ...waits(link.warned.title),
+        caution: !link.waiting,
+        ...(action ? { ask: { label: action.label, onAct: () => share(url, action.url) } } : {}),
+        addOnSend: () => change(url, { warned: undefined, confirmed: true }),
+      }
+    }
     if (standing.accounts.length === 0) return { ...line, ...waits(`Connect ${name} to add it`), ask: ask('Connect') }
     if (!account) {
       return {
@@ -241,12 +285,18 @@ export const useLinkConnections = (
     added.current.delete(key)
     setLinks((current) => current.filter((each) => each !== link))
   })
+  // A link deleted from the draft is not wanted: its line goes. Not one being made or made, whose
+  // connection is in the workspace already, nor one whose window is open, which is still wanted.
+  const onPresent = useHandler((urls: string[]) => {
+    const gone = links.filter((link) => !link.made && !link.waiting && !urls.includes(link.url))
+    if (gone.length > 0) setLinks((current) => current.filter((link) => !gone.includes(link)))
+  })
   // The message went with those that were made; the rest went as the links they are.
   const onSent = useHandler(() => {
     making.current.clear()
     setLinks([])
   })
-  const draft = useMemo(() => ({ lines, onFound, onRemove, onSent }), [lines, onFound, onRemove, onSent])
+  const draft = useMemo(() => ({ lines, onFound, onRemove, onPresent, onSent }), [lines, onFound, onRemove, onPresent, onSent])
 
   if (workspaceId === undefined && !ensureWorkspace) return undefined
   const choosing = form && stood.find(({ link }) => link.url === form.url)

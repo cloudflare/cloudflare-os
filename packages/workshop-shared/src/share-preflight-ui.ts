@@ -8,6 +8,12 @@ export type PreflightWarningItem<T> = T & {
   status: PreflightResourceStatus
   /** Best-effort HTTPS link to share the resource at the provider when `status === 'denied'`. */
   shareUrl?: string
+  /**
+   * The checked recipients the resource locks out, and those whose access could not be verified,
+   * normalized as `PreflightConnectionReport.recipients` names them. Absent for a `private`
+   * resource, which locks everyone out.
+   */
+  recipients?: { denied: string[]; unknown: string[] }
 }
 
 /** One deduplicated protected resource passed into `summarizeSharePreflight()`. */
@@ -23,6 +29,11 @@ export type PreflightEntry<T> = {
 export type PreflightSummary<T> = {
   /** Warning rows ordered: `private`, then `denied`, then `unknown`. */
   warnings: PreflightWarningItem<T>[]
+  /**
+   * How many of `warnings` are known to lock the recipient out (`private` or `denied`). The rest
+   * are only unverified, which the UI shows as a quiet note rather than a block.
+   */
+  blockingCount: number
   /** True when a live preflight report ran and every in-scope connection returned `allowed`. */
   allAllowed: boolean
   /** True when at least one warning can be re-verified after sharing at the provider. */
@@ -58,28 +69,32 @@ export function summarizeSharePreflight<T>(
     }
     if (!report) continue
 
-    let denied = false
-    let unknown = false
+    // A recipient is locked out of the resource if any connection reading it denies them, and
+    // unverified if none does but one could not tell.
+    const deniedFor = new Set<string>()
+    const unknownFor = new Set<string>()
     let shareUrl: string | undefined
 
     for (const gkId of entry.gatekeeperIds) {
       const conn = byGatekeeper.get(gkId)
       if (!conn) continue
       if (!entry.ambient) evaluatedAny = true
-      for (const { result } of conn.recipients) {
+      for (const { recipient, result } of conn.recipients) {
         if (result.status === 'denied') {
-          denied = true
+          deniedFor.add(recipient)
           shareUrl ??= result.resources?.[0]?.url
-        } else if (result.status === 'unknown') {
-          unknown = true
+        } else if (result.status === 'unknown' && !entry.ambient) {
+          unknownFor.add(recipient)
         }
       }
     }
+    for (const recipient of deniedFor) unknownFor.delete(recipient)
+    const recipients = { denied: [...deniedFor], unknown: [...unknownFor] }
 
-    if (denied) {
-      warnings.push({ ...entry.item, status: 'denied', ...(shareUrl ? { shareUrl } : {}) })
-    } else if (unknown && !entry.ambient) {
-      warnings.push({ ...entry.item, status: 'unknown' })
+    if (deniedFor.size > 0) {
+      warnings.push({ ...entry.item, status: 'denied', recipients, ...(shareUrl ? { shareUrl } : {}) })
+    } else if (unknownFor.size > 0) {
+      warnings.push({ ...entry.item, status: 'unknown', recipients })
     }
   }
 
@@ -87,6 +102,7 @@ export function summarizeSharePreflight<T>(
 
   return {
     warnings,
+    blockingCount: warnings.filter((w) => w.status !== 'unknown').length,
     allAllowed: report !== undefined && evaluatedAny && warnings.length === 0,
     canRecheck: warnings.some((w) => w.status !== 'private'),
     checkedCount,
@@ -109,3 +125,41 @@ export function shareWarningSubtitle(status: PreflightResourceStatus, opened: bo
   if (status === 'denied') return opened ? 'Doesn’t have access · Opened in new tab' : 'Doesn’t have access'
   return 'Couldn’t verify access'
 }
+
+/**
+ * What a failed `Overseer.preflightShare()` says: nothing was verified, so each of `entries`'
+ * connections is unknown for every recipient, which never stops a share but is said after it.
+ */
+export function failedPreflightReport(
+  entries: readonly PreflightEntry<unknown>[],
+  recipients: readonly string[],
+): PreflightShareResult {
+  const unknown = recipients.map((recipient) => ({ recipient: recipient.trim().toLowerCase(), result: { status: 'unknown' as const } }))
+  return {
+    connections: [...new Set(entries.flatMap((entry) => entry.gatekeeperIds))]
+      .map((gatekeeperId) => ({ gatekeeperId, recipients: unknown })),
+  }
+}
+
+/**
+ * The heading and line of each group of protected resources a check sorts out, the same in every
+ * list of them; `gadget` when they are a gadget's, used live, rather than a workspace's.
+ */
+export function preflightSectionCopy(gadget: boolean): Record<PreflightResourceStatus, { title: string; description: string }> {
+  const live = gadget ? 'use this gadget live' : 'open this workspace'
+  return {
+    private: {
+      title: 'Private',
+      description: `These resources prevent other people from ${gadget ? 'using this gadget live' : 'opening this workspace'}.`,
+    },
+    denied: {
+      title: 'Can’t open',
+      description: `Not shared with everyone who needs them, so they won’t be able to ${live} until they are.`,
+    },
+    unknown: {
+      title: 'Couldn’t verify',
+      description: 'Access to these couldn’t be checked for everyone. They’ll be asked to verify it when they open it.',
+    },
+  }
+}
+
