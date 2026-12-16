@@ -4018,10 +4018,12 @@ function ChatInterface({
   useEffect(() => {
     if (selectedChatId === null) return;
 
-    // If we don't have messages for this chat yet, load them
-    if (!cacheRef.current.messages.has(selectedChatId)) {
+    // Fetch the checkpoint history page if we don't have messages yet OR if messages were only
+    // populated by live subscription events (so persisted activityTitles & history readiness load).
+    const hasMessages = cacheRef.current.messages.has(selectedChatId);
+    if (!hasMessages || !cacheRef.current.loadedHistoryChats.has(selectedChatId)) {
       let cancelled = false;
-      setIsLoading(true);
+      if (!hasMessages) setIsLoading(true);
       (async () => {
         try {
           const page = await overseer.getChatHistory(selectedChatId);
@@ -4029,12 +4031,12 @@ function ChatInterface({
           applyLoadedHistory(selectedChatId, page);
         } catch (err) {
           console.error("Failed to load chat history:", err);
-          // If loading fails (e.g., invalid chat ID), navigate back to chat list
-          if (!cancelled) {
+          // If loading fails (e.g., invalid chat ID) and we have no live messages, return to list.
+          if (!cancelled && !hasMessages) {
             onNavigateToChatRef.current(null, { replace: true });
           }
         } finally {
-          if (!cancelled) {
+          if (!cancelled && !hasMessages) {
             setIsLoading(false);
           }
         }

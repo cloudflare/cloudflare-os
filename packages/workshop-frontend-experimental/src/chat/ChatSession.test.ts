@@ -2264,5 +2264,62 @@ describe('ChatSession', () => {
       const reply = snap.items.find((item) => item.kind === 'assistant')
       expect(reply?.traceTitle).toBe('Checked webhook handlers')
     })
+
+    it('drains queued visible spans beyond the 16-span batch cap once idle', async () => {
+      vi.useFakeTimers()
+      const messages: AiChatMessage[] = []
+      for (let i = 0; i < 18; i++) {
+        messages.push(userMessage(i * 3, `Ask ${i}`), workMessage(i * 3 + 1), agentMessage(i * 3 + 2, `Reply ${i}`))
+      }
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1, agentAuthor)]), { 0: page(...messages) })
+      fake.nameChatActivity.mockImplementation(async (_chatId, spans) => {
+        const out: Record<string, string> = {}
+        for (const s of spans) out[`p:${s.firstSequence}:${s.lastSequence}`] = `Named ${s.firstSequence}`
+        return out
+      })
+      const session = await started(fake)
+      for (let i = 0; i < 18; i++) {
+        session.markActivityVisible({ kind: 'phase', firstSequence: i * 3 + 1, lastSequence: i * 3 + 1 })
+      }
+      fake.server().metadata(chat(0, 'Chat', 2))
+      await vi.advanceTimersByTimeAsync(120)
+      expect(fake.nameChatActivity).toHaveBeenCalledTimes(2)
+      expect(fake.nameChatActivity.mock.calls[0][1]).toHaveLength(16)
+      expect(fake.nameChatActivity.mock.calls[1][1]).toHaveLength(2)
+    })
+
+    it('keeps titles for retained earlier history across reconnect refresh', async () => {
+      const initialTail: AiChatHistoryPage = {
+        messages: [userMessage(10, 'Later'), workMessage(11), agentMessage(12, 'Later done.')],
+        nextBeforeSequence: 10,
+        activityTitles: { 'p:11:11': 'Later work' },
+      }
+      const earlierPage: AiChatHistoryPage = {
+        messages: [userMessage(0, 'Earlier'), workMessage(1), agentMessage(2, 'Earlier done.')],
+        activityTitles: { 'p:1:1': 'Earlier work' },
+      }
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]), { 0: initialTail })
+      fake.getChatHistory
+        .mockResolvedValueOnce(initialTail)
+        .mockResolvedValueOnce(earlierPage)
+        .mockResolvedValueOnce(initialTail)
+      const session = await started(fake)
+      await session.loadEarlier()
+
+      const beforeSnap = session.getSnapshot()
+      expect(beforeSnap.status).toBe('ready')
+      if (beforeSnap.status !== 'ready') return
+      expect(beforeSnap.items.filter((i) => i.kind === 'assistant').map((i) => i.traceTitle)).toEqual(['Earlier work', 'Later work'])
+
+      // Reconnect refreshes only the tail while keeping earlier cached messages and their titles.
+      session.reconnect()
+      await vi.waitFor(() => {
+        expect(fake.getChatHistory).toHaveBeenCalledTimes(3)
+        const afterSnap = session.getSnapshot()
+        expect(afterSnap.status).toBe('ready')
+        if (afterSnap.status !== 'ready') return
+        expect(afterSnap.items.filter((i) => i.kind === 'assistant').map((i) => i.traceTitle)).toEqual(['Earlier work', 'Later work'])
+      })
+    })
   })
 })

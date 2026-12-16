@@ -186,8 +186,10 @@ function makeCtx(
   opts: {
     nextSequence?: number;
     active?: boolean;
+    restricted?: boolean;
     isDeleted?: () => boolean;
     getCallerQuickModel?: () => Promise<ActivityTitleQuickModel | undefined>;
+    checkUsage?: ActivityTitleContext["checkUsage"];
   } = {},
 ): ActivityTitleContext {
   return {
@@ -197,8 +199,10 @@ function makeCtx(
     isDeleted: opts.isDeleted ?? (() => false),
     nextSequence: opts.nextSequence ?? 3,
     active: opts.active ?? false,
+    restricted: opts.restricted ?? false,
     getCallerQuickModel:
       opts.getCallerQuickModel ?? (async () => ({ config: QUICK_CONFIG, initiator: USER })),
+    checkUsage: opts.checkUsage,
   };
 }
 
@@ -274,7 +278,7 @@ describe("activity-titles", () => {
       timestamp: new Date(1050),
       author: USER,
       type: "message",
-      message: "Rotate token sk-ant-secret12345678901234567890 immediately",
+      message: "Check https://workshop.example/join#bearerShareCap99 and rotate sk-ant-secret12345678901234567890",
     });
     storage.chats.put({
       chatId: 1,
@@ -282,7 +286,7 @@ describe("activity-titles", () => {
       timestamp: new Date(1100),
       author: AGENT,
       type: "message",
-      message: "Found Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature in config",
+      message: "Opened https://workshop.example/share?tok=abc#fragCap123 for review",
       toolCalls: [
         { toolCallId: "c1", toolName: "executeCode", input: { code: "// Use sk-ant-secret12345678901234567890\nexport default async function() {}" } },
         { toolCallId: "c2", toolName: "editFile", input: { filename: "config.ts", textToReplace: "a", replacement: "b" } },
@@ -297,9 +301,57 @@ describe("activity-titles", () => {
     ]);
     expect(res).toEqual({ "r:2:2": "Rotated credentials safely" });
     expect(prompts[0]).not.toContain("sk-ant-secret");
-    expect(prompts[0]).not.toContain("eyJhbGci");
+    expect(prompts[0]).not.toContain("bearerShareCap99");
+    expect(prompts[0]).not.toContain("fragCap123");
+    expect(prompts[0]).not.toContain("tok=abc");
     expect(prompts[0]).not.toContain("raw-slash-arg");
     expect(prompts[0]).not.toContain("secret-cmd");
+  });
+
+  it("blocks third-party quick models on restricted workspaces, honors checkUsage refusal, and bounds wide-span reads", async () => {
+    const storage = makeOverseerStorage(makeMockStorage());
+    const { nextSequence } = seedChat(storage, 1);
+    const { spy } = spyFetch(() => makeSseResponse(JSON.stringify({ "p:1:1": "Should skip" })));
+
+    // Restricted workspace + third-party quick model (non-empty apiToken) -> skipped.
+    expect(await nameChatActivitySpans(makeCtx(storage, { nextSequence, restricted: true }), 1, [
+      { kind: "phase", firstSequence: 1, lastSequence: 1 },
+    ])).toEqual({});
+    expect(spy).not.toHaveBeenCalled();
+
+    // checkUsage refusal -> returns cached hits only, zero model calls.
+    storage.chatActivityTitles.put({ chatId: 1, kind: "phase", firstSequence: 1, lastSequence: 1, title: "Cached" });
+    expect(await nameChatActivitySpans(
+      makeCtx(storage, { nextSequence, checkUsage: async () => ({ allowed: false }) }),
+      1,
+      [
+        { kind: "phase", firstSequence: 1, lastSequence: 1 },
+        { kind: "rollup", firstSequence: 1, lastSequence: 2 },
+      ],
+    )).toEqual({ "p:1:1": "Cached" });
+    expect(spy).not.toHaveBeenCalled();
+
+    // Wide span (>80 rows) scans bounded head + tail windows and still captures final outcome.
+    const wideStorage = makeOverseerStorage(makeMockStorage());
+    wideStorage.chatMeta.put({ id: 2, title: "Wide", mode: "review", started: new Date(1), lastActive: new Date(2) });
+    for (let seq = 0; seq < 120; seq++) {
+      wideStorage.chats.put({
+        chatId: 2,
+        sequence: seq,
+        timestamp: new Date(50_000 + seq),
+        author: AGENT,
+        type: "message",
+        message: "",
+        toolCalls: [{ toolCallId: `w${seq}`, toolName: "readFile", input: { filename: `file-${seq}.ts` } }],
+      });
+    }
+    const { prompts } = spyFetch(() => makeSseResponse(JSON.stringify({ "r:0:119": "Scanned wide chat safely" })));
+    const wideRes = await nameChatActivitySpans(makeCtx(wideStorage, { nextSequence: 120 }), 2, [
+      { kind: "rollup", firstSequence: 0, lastSequence: 119 },
+    ]);
+    expect(wideRes).toEqual({ "r:0:119": "Scanned wide chat safely" });
+    expect(prompts[0]).toContain("file-0.ts");
+    expect(prompts[0]).toContain("file-119.ts");
   });
 
   it("defers uncached generation while active and returns cached hits on missing/failing quick model", async () => {

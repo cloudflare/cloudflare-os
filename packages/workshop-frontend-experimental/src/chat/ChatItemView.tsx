@@ -188,7 +188,7 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
                         label: item.traceTitle ?? `Worked through ${item.trace.length} steps`,
                         stepCount: item.traceTitle ? item.trace.length : undefined,
                         animated: Boolean(item.traceTitle),
-                        open: open.has(summaryKey) !== stepsOpen,
+                        open: open.has(summaryKey) !== (stepsOpen || tracedWhileShown === true),
                         onToggle: () => disclosure.toggle(summaryKey),
                         seenKey: activityTitleKey(item.traceSpan),
                         onSeen: !item.traceTitle && handlers.onActivityVisible

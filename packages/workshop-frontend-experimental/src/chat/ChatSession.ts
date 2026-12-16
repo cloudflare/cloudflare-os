@@ -695,7 +695,11 @@ export class ChatSession {
           if (run !== this.#run) return
           for (const key of keys) this.#askedSpans.delete(key)
         },
-      )
+      ).finally(() => {
+        if (run === this.#run && !this.#deleted && batch.length === 16) {
+          this.#scheduleActivityTitles()
+        }
+      })
     }, 50)
   }
 
@@ -1372,6 +1376,7 @@ export class ChatSession {
       let nextBeforeSequence = history.nextBeforeSequence
       const pageTitles: Record<string, string>[] = []
       if (history.activityTitles) pageTitles.push(history.activityTitles)
+      let retainedTitles: Map<string, string> | undefined
       if (refreshing) {
         const shownFrom = this.#nextBeforeSequence
         const cached = [...this.#messages.values()]
@@ -1392,7 +1397,10 @@ export class ChatSession {
         }
         const pageStart = nextBeforeSequence
         earlier = !reached || pageStart === undefined ? [] : cached.filter(({ sequence }) => sequence < pageStart)
-        if (earlier.length) nextBeforeSequence = shownFrom
+        if (earlier.length) {
+          nextBeforeSequence = shownFrom
+          retainedTitles = new Map(this.#activityTitles)
+        }
         // What this run has received so far goes on top of the history.
         const early = this.#early
         const generation = this.#generation
@@ -1402,8 +1410,10 @@ export class ChatSession {
       }
       this.#messages = new Map([...earlier, ...messages].map((message) => [message.sequence, message]))
       this.#nextBeforeSequence = nextBeforeSequence
+      if (retainedTitles) {
+        for (const [key, title] of retainedTitles) this.#activityTitles.set(key, title)
+      }
       for (const titles of pageTitles) this.#mergeActivityTitles(titles)
-      this.#rebuildFeed()
       this.#loaded = true
       this.#retryDelay = 0
       this.#holdView()

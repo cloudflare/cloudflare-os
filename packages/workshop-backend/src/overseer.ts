@@ -17223,12 +17223,21 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         isDeleted: () => !this.impl.ownerId || this.impl.storage.deleting.get(),
         nextSequence: this.impl.nextChatSequencePeek(chatId),
         active: meta.activeAgent !== undefined,
+        restricted: this.impl.storage.containsRestrictedData.get(),
         getCallerQuickModel: async () => {
           let userMeta = await retryOnDoReset(
               () => this.#clientUser.getChatContext(null), this.impl.logger);
           return userMeta.quickModel
               ? { config: userMeta.quickModel, initiator: userMeta.profile } : undefined;
         },
+        checkUsage: this.impl.ownerId ? async () => {
+          let ownerStub = this.impl.users.get(this.impl.users.idFromString(this.impl.ownerId!));
+          let usage = await checkUsageAndBalance(this.impl.env, ownerStub);
+          return {
+            allowed: usage.allowed,
+            userGateway: usage.shouldUseByok ? usage.byokRouting : undefined,
+          };
+        } : undefined,
       },
       chatId,
       spans,

@@ -10,12 +10,13 @@ import {
   extractCodeIntent,
 } from "@gadgets/workshop-shared/chat-activity";
 import { completeText } from "./ai-invoke.js";
-import { getModel } from "./ai-models.js";
+import { getModel, type UserGatewayRouting } from "./ai-models.js";
 import { createWorkshopLogger } from "./observability.js";
 import {
   chatKey,
   chatKeyPrefix,
   type OverseerStorage,
+  type StoredChatMessage,
 } from "./storage-schema/overseer-storage.js";
 
 const logger = createWorkshopLogger("workshop.activity-titles");
@@ -25,8 +26,12 @@ const MAX_TITLE_CHARS = 80;
 const MAX_ASK_CHARS = 200;
 const MAX_SPAN_DIGEST_CHARS = 400;
 const MAX_ASK_LOOKBACK = 40;
+const MAX_SCAN_WINDOW_ROWS = 40;
 const QUICK_MODEL_TIMEOUT_MS = 15_000;
 
+// Strip credentials, paths, queries, and fragments from URLs (including share-link bearer
+// fragments) while keeping the host for context.
+const URL_RE = /\b(?:https?|wss?):\/\/(?:[^\s/@"'`<>)\]]+@)?([^\s/?#"'`<>)\]]+)[^\s"'`<>)\]]*/gi;
 const KNOWN_OTHER_TOOLS = new Set<string>([
   "describeBinding",
   "setBindingHook",
@@ -63,9 +68,10 @@ export type ActivityTitleContext = {
   isDeleted: () => boolean;
   nextSequence: number;
   active: boolean;
+  restricted: boolean;
   getCallerQuickModel: () => Promise<ActivityTitleQuickModel | undefined>;
+  checkUsage?: () => Promise<{ allowed: boolean; userGateway?: UserGatewayRouting }>;
 };
-
 /**
  * Reads persisted quick-model activity titles whose first message sits in `messages` (assumed
  * ascending by `sequence`). Returns `undefined` when empty so callers omit `activityTitles`.
@@ -98,9 +104,11 @@ export function readPageActivityTitles(
 function clipClean(raw: string, maxChars: number): string | undefined {
   const collapsed = raw.replace(/\s+/g, " ").trim();
   if (!collapsed || containsCredentialPattern(collapsed)) return undefined;
-  return collapsed.length <= maxChars
-    ? collapsed
-    : `${collapsed.slice(0, maxChars - 3).trimEnd()}...`;
+  const sanitized = collapsed.replace(URL_RE, "$1");
+  if (!sanitized || containsCredentialPattern(sanitized)) return undefined;
+  return sanitized.length <= maxChars
+    ? sanitized
+    : `${sanitized.slice(0, maxChars - 3).trimEnd()}...`;
 }
 
 function basenameOf(path: unknown): string | undefined {
@@ -171,11 +179,7 @@ function buildSpanDigest(storage: OverseerStorage, chatId: number, span: ChatAct
     }
   };
 
-  for (const msg of storage.chats.list({
-    prefix: chatKeyPrefix(chatId),
-    start: chatKey(chatId, span.firstSequence),
-    end: chatKey(chatId, span.lastSequence + 1),
-  })) {
+  const visit = (msg: StoredChatMessage) => {
     if (msg.type === "message" && msg.author.type === "agent") {
       if (span.kind === "rollup" && msg.message.trim().length > 0) {
         const note = clipClean(msg.message, 120);
@@ -195,6 +199,32 @@ function buildSpanDigest(storage: OverseerStorage, chatId: number, span: ChatAct
     } else if (msg.type === "useGadget") {
       hasWork = true;
       record("Used workspace gadget");
+    }
+  };
+
+  // Bound storage I/O on arbitrarily wide spans by reading at most MAX_SCAN_WINDOW_ROWS from the
+  // start and end of the span rather than scanning the entire chat history.
+  const prefix = chatKeyPrefix(chatId);
+  const start = chatKey(chatId, span.firstSequence);
+  const end = chatKey(chatId, span.lastSequence + 1);
+  const width = span.lastSequence - span.firstSequence + 1;
+  if (width <= MAX_SCAN_WINDOW_ROWS * 2) {
+    for (const msg of storage.chats.list({ prefix, start, end, limit: MAX_SCAN_WINDOW_ROWS * 2 })) {
+      visit(msg);
+    }
+  } else {
+    let lastHeadSeq = -1;
+    for (const msg of storage.chats.list({ prefix, start, end, limit: MAX_SCAN_WINDOW_ROWS })) {
+      lastHeadSeq = msg.sequence;
+      visit(msg);
+    }
+    const tailMsgs: StoredChatMessage[] = [];
+    for (const msg of storage.chats.list({ prefix, start, end, reverse: true, limit: MAX_SCAN_WINDOW_ROWS })) {
+      if (msg.sequence <= lastHeadSeq) break;
+      tailMsgs.push(msg);
+    }
+    for (let i = tailMsgs.length - 1; i >= 0; i--) {
+      visit(tailMsgs[i]);
     }
   }
   if (!hasWork || total === 0) return undefined;
@@ -328,6 +358,27 @@ export async function nameChatActivitySpans(
     return resolved;
   }
   if (!quick || ctx.isDeleted()) return resolved;
+  // On restricted-data workspaces, never send chat excerpts passively to a viewer-configured
+  // third-party quick model (only the deployment's own AI Gateway quick model has apiToken === "").
+  if (ctx.restricted && quick.config.apiToken !== "") return resolved;
+
+  let userGateway: UserGatewayRouting | undefined;
+  if (ctx.checkUsage) {
+    try {
+      const usage = await ctx.checkUsage();
+      if (!usage.allowed) return resolved;
+      userGateway = usage.userGateway;
+    } catch (err) {
+      logger.warn("Failed to check usage for chat activity titles", {
+        event: "chat.activity_titles.usage.failed",
+        chatId,
+        statusCode: extractStatusCode(err),
+      });
+      return resolved;
+    }
+  }
+
+  if (ctx.isDeleted()) return resolved;
   const preMeta = ctx.storage.chatMeta.get(chatId);
   if (!preMeta || preMeta.activeAgent !== undefined) return resolved;
 
@@ -335,6 +386,7 @@ export async function nameChatActivitySpans(
   try {
     text = await completeText(
       getModel(ctx.env, quick.config, quick.initiator, {
+        userGateway,
         metadata: { source: "activity-titles", gadgetId: ctx.gadgetId, chatId },
       }),
       {
