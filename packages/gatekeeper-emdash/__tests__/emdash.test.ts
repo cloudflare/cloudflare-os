@@ -3719,6 +3719,8 @@ describe("MCP and REST adapters", () => {
     },
   );
   it.each([
+    ["advance", 500, "INSUFFICIENT_SCOPE", true],
+    ["advance", 403, "OTHER", true],
     ["execute", 503, "STORAGE_NOT_CONFIGURED", false],
     ["advance", 503, "STORAGE_NOT_CONFIGURED", false],
     ["advance", 503, "TRANSFER_STORAGE_ERROR", true],
@@ -3749,6 +3751,52 @@ describe("MCP and REST adapters", () => {
         expect(failed?.message).toContain(
           code === "STORAGE_NOT_CONFIGURED" ? "destination storage" : "plan()",
         );
+    },
+  );
+  it.each([
+    ["Import", "advance", "site_import_resume", "transfer:execute"],
+    ["Import", "analyze", "site_import_analyze", "transfer:analyze"],
+    ["Import", "execute", "site_import_start", "transfer:execute"],
+    ["Export", "advance", "site_export_status", "transfer:export"],
+    ["Transfers", "startExport", "site_export_start", "transfer:export"],
+  ] as const)(
+    "explains refused %s.%s access on REST and MCP",
+    async (kind, method, name, scope) => {
+      for (const mcp of [false, true]) {
+        const { session, actions, queue, send, get, api, tool } = setup();
+        const job = await session(kind === "Transfers" ? { kind } : { kind, id: "staged" });
+        if (mcp) api.tools = async () => [{ name }];
+        if (method === "advance" || method === "analyze")
+          get.mockResolvedValue({
+            operation: {
+              id: "staged",
+              state: method === "analyze" ? "uploading" : "running",
+              ...stagedDigests,
+            },
+          });
+        const dispatch = mcp ? tool : send;
+        dispatch.mockRejectedValueOnce(new ProviderError(403, "INSUFFICIENT_SCOPE"));
+        await job.write(method, kind === "Import" && method !== "analyze" ? stagedDigests : {});
+        const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+        expect(failed?.message).toContain(scope);
+        if (method === "advance") expect(failed?.message).toContain("connection that started");
+        expect(failed?.outcomeUnknown).toBeFalsy();
+        expect(failed?.retryable).toBe(false);
+        expect(dispatch).toHaveBeenCalledTimes(1);
+        expect(mcp ? send : tool).not.toHaveBeenCalled();
+      }
+    },
+  );
+  it.each(["FORBIDDEN", "INSUFFICIENT_PERMISSIONS"])(
+    "reports a transfer role refusal (%s) independently of the token scopes",
+    async (code) => {
+      const { session, actions, queue, send } = setup();
+      const job = await session({ kind: "Import", id: "staged" });
+      await job.write("cancel");
+      send.mockRejectedValueOnce(new ProviderError(403, code));
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+      expect(failed?.message).toContain("administrator");
+      expect(failed?.outcomeUnknown).toBeFalsy();
     },
   );
   it.each([

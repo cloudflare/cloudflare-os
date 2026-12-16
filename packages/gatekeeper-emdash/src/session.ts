@@ -126,6 +126,29 @@ function importPlanKey(r: Ref) {
 function retryKey(r: Ref, epoch: string) {
   return "transferRetry:" + JSON.stringify([epoch, r.kind, r.id]);
 }
+// EmDash checks the role and token before dispatching any built-in
+// transfer handler. A readable operation is not proof of permission to
+// advance it, since a one-time approval belongs to the original token.
+function transferAccessRefusal(kind: Kind, method: string, error: ProviderError) {
+  if (error.status !== 403 || (kind !== "Transfers" && kind !== "Import" && kind !== "Export"))
+    return;
+  if (error.code === "FORBIDDEN" || error.code === "INSUFFICIENT_PERMISSIONS")
+    return "EmDash refused this transfer step. Use an EmDash account with administrator permission.";
+  if (error.code !== "INSUFFICIENT_SCOPE") return;
+  if (needsImportAnalysis(kind, method))
+    return "EmDash refused this import step. Use a connection with transfer:analyze access.";
+  if (kind === "Export" || method === "startExport")
+    return method === "advance"
+      ? "EmDash did not advance the export. Use a connection with transfer:export access or the MCP connection that started the export."
+      : "EmDash refused to start the export. Use transfer:export or request one-time approval through MCP.";
+  if (kind === "Import") {
+    if (method === "advance")
+      return "EmDash did not advance the import. Use a connection with transfer:execute access or the MCP connection that started the import.";
+    if (method === "execute" || method === "resumeAfterReview")
+      return "EmDash refused to start the import. Use transfer:execute or request one-time approval through MCP.";
+    return "EmDash refused this import step. Use a connection with transfer:execute access.";
+  }
+}
 // An operation can disappear between reading the plan and starting the
 // import. Either endpoint can confirm that the reviewed plan is unusable.
 function staleImportReason(error: ProviderError, dispatched: boolean) {
@@ -1236,6 +1259,10 @@ export class Actions {
         });
         return;
       }
+      if (dispatched && e instanceof ProviderError) {
+        const refusal = transferAccessRefusal(x.ref.kind, x.method, e);
+        if (refusal) throw new ActionApplyError(refusal);
+      }
       // These REST routes and built-in MCP tools check for configured
       // storage before touching the operation. A later storage error is
       // ambiguous. The plan read before execute can fail this check too.
@@ -1283,10 +1310,6 @@ export class Actions {
           throw new ActionApplyError(
             "The manifest exceeds the destination’s size limit. Check capabilities() before importing.",
           );
-        if (e.status === 403 && e.code === "INSUFFICIENT_SCOPE")
-          throw new ActionApplyError(
-            "EmDash refused to create the import. Reconnect with transfer:analyze access.",
-          );
       }
       // A pending decision and an expired approval have the same code.
       // EmDash did not start the transfer. Preserve the request for a later decision.
@@ -1318,10 +1341,6 @@ export class Actions {
         if (dispatched && e.status === 409 && e.code === "TRANSFER_LEASE_ACTIVE")
           throw new ActionApplyError(
             "The import is busy. Check status() and wait for the current step before requesting another start.",
-          );
-        if (dispatched && e.status === 403 && e.code === "INSUFFICIENT_SCOPE")
-          throw new ActionApplyError(
-            "EmDash refused to start the import. Use transfer:execute or request one-time approval through MCP.",
           );
       }
       if (
