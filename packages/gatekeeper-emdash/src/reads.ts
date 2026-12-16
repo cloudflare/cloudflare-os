@@ -80,6 +80,8 @@ export type Result = {
         /** Queued edits already considered for each redirect in this search. */
         redirectEdits?: Map<string, string>;
         redirectScan?: RedirectScan;
+        /** Keep outstanding IDs across approval or rejection of their actions. */
+        deferredRedirects?: Set<string>;
       });
   /** Rows fetched outside the provider's filtered page, before the preview is filtered. */
   supplementalIds?: Set<string>;
@@ -2603,8 +2605,11 @@ export async function lookup(
       const data: Data =
         previous && !previous.main
           ? { items: [] }
-          : await api.get("redirects", { ...filters, ...query });
-      if (!edits.length || (!options.search && !equality.size)) return page(data, redirect);
+          : await sizedPage(api, "redirects", { ...filters, cursor: query.cursor }, query.limit);
+      const scan = previous?.redirectScan;
+      const pendingIds = previous?.deferredRedirects;
+      if (!scan && !pendingIds?.size && (!edits.length || (!options.search && !equality.size)))
+        return page(data, redirect);
       const paths = options.search ? editedRedirectPaths(edits) : new Set<string>();
       const items = rows(data.items);
       const supplementalIds = new Set<string>();
@@ -2616,23 +2621,33 @@ export async function lookup(
       }
       const revisit = new Set<string>();
       const missed = new Set<string>();
-      const scan = previous?.redirectScan;
-      for (const [target, keys] of redirectEdits) {
+      const candidates = new Set([
+        ...redirectEdits.keys(),
+        ...(pendingIds ?? []),
+        ...(scan?.remaining ?? []),
+      ]);
+      for (const target of candidates) {
         if (
           previous?.preview?.shown.has(target) ||
           previous?.preview?.previewIds.includes(target) ||
           items.some((row) => row.id === target)
         )
           continue;
-        const changed = previous?.redirectEdits?.get(target) !== keys;
+        const changed = previous?.redirectEdits?.get(target) !== redirectEdits.get(target);
+        const deferred = pendingIds?.has(target);
+        // An approval or rejection can remove a deferred path edit. Let the
+        // provider decide whether its now-saved paths match the search.
         if (
-          cursor &&
           options.search &&
-          equality.has(target) &&
-          (changed || scan?.remaining.has(target))
+          (scan?.remaining.has(target) ||
+            (cursor && equality.has(target) && changed) ||
+            (deferred && !paths.has(target)))
         )
           missed.add(target);
-        if (changed && (paths.has(target) || (cursor && !options.search && equality.has(target))))
+        if (
+          (changed || deferred) &&
+          (paths.has(target) || (cursor && !options.search && (equality.has(target) || deferred)))
+        )
           revisit.add(target);
       }
       // A newly enabled or regrouped match can precede the main cursor.
@@ -2641,15 +2656,35 @@ export async function lookup(
       let redirectScan: RedirectScan | undefined;
       if (missed.size) {
         const resume =
-          scan && [...missed].every((target) => scan.remaining.has(target)) ? scan : undefined;
+          scan &&
+          [...missed].every(
+            (target) =>
+              scan.remaining.has(target) &&
+              previous?.redirectEdits?.get(target) === redirectEdits.get(target),
+          )
+            ? scan
+            : undefined;
         let next = resume?.next;
         const seen = new Set(resume?.seen);
         for (let pageIndex = 0; pageIndex < 2; pageIndex++) {
-          const batch = await api.get("redirects", {
-            ...pick(options, "search auto"),
-            cursor: next,
-            limit: 100,
-          });
+          let batch: Data;
+          try {
+            batch = await sizedPage(
+              api,
+              "redirects",
+              {
+                ...pick(options, "search auto"),
+                cursor: next,
+              },
+              100,
+            );
+          } catch (error) {
+            // Even a single row exceeds the cap. Keep the main page and
+            // leave unresolved previews for a fresh search.
+            if (!(error instanceof ResponseTooLargeError)) throw error;
+            next = undefined;
+            break;
+          }
           for (const rule of rows(batch.items)) {
             const target = str(rule.id);
             if (!missed.delete(target)) continue;
@@ -2667,12 +2702,11 @@ export async function lookup(
       }
       // Check a bounded number of individually edited paths on each page.
       // Unvisited changes stay eligible even if the main cursor has ended.
-      let deferred = false;
+      const deferredRedirects = new Set<string>();
       let budget = 8;
       for (const redirectId of revisit) {
         if (!budget) {
-          redirectEdits.delete(redirectId);
-          deferred = true;
+          deferredRedirects.add(redirectId);
           continue;
         }
         budget--;
@@ -2686,6 +2720,7 @@ export async function lookup(
             if (options.search) supplementalIds.add(redirectId);
           }
         } catch (error) {
+          if (error instanceof ResponseTooLargeError) continue;
           if (!(
             error instanceof ProviderError &&
             error.status === 404 &&
@@ -2696,7 +2731,8 @@ export async function lookup(
       }
       const matches = result(items.map(redirect), data);
       const main = typeof matches.cursor === "string" ? matches.cursor : undefined;
-      if (main || redirectScan || deferred) matches.cursor = { main, redirectEdits, redirectScan };
+      if (main || redirectScan || deferredRedirects.size)
+        matches.cursor = { main, redirectEdits, redirectScan, deferredRedirects };
       return { ...matches, supplementalIds };
     }
     case "Redirects.get":

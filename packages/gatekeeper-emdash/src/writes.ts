@@ -781,7 +781,7 @@ export async function sendChange(
     checkMembers(members, [a.parentId, a.id]);
     if (method === "reorder" && !validMenuOrder(members, rows(a.items)))
       throw new ActionApplyError(
-        "A menu item or parent is missing. Read the menu and submit a new order.",
+        "A menu item or parent is missing, or the order creates a cycle. Read the menu and submit a new order.",
       );
     if (method === "replaceItems")
       rows(a.items).forEach((x, i) => {

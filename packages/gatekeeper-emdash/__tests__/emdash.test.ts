@@ -1399,6 +1399,94 @@ describe("queued changes", () => {
     expect(await pages.next()).toBeNull();
     pages.close();
   });
+  it.each([true, false])(
+    "shrinks supplemental searches at the same cursor (fits %s)",
+    async (fits) => {
+      const { session, get } = setup();
+      const routes = await session({ kind: "Redirects" });
+      const late = { id: "late", source: "/summer", destination: "/new", enabled: false };
+      const last = { ...late, id: "last", enabled: true };
+      const sizes: number[] = [];
+      get.mockImplementation(async (path, query) => {
+        if (path === "redirects/late") return late;
+        if (query?.cursor === "last") return { items: [last] };
+        if (query?.enabled === true) return { items: [], nextCursor: "last" };
+        if (!query?.cursor) return { items: [], nextCursor: "scan" };
+        expect(query.cursor).toBe("scan");
+        sizes.push(Number(query.limit));
+        if (!fits || Number(query.limit) > 25) throw new ResponseTooLargeError();
+        return { items: [late] };
+      });
+      const pages = routes.pages("list", { options: { enabled: true, search: "summer" } });
+      expect(await pages.next()).toEqual([]);
+      await routes.write("update", { id: late.id, patch: { enabled: true } });
+      expect(await pages.next()).toEqual(fits ? [last, { ...late, enabled: true }] : [last]);
+      expect(sizes).toEqual(fits ? [100, 50, 25] : [100, 50, 25, 12, 6, 3, 1]);
+      expect(await pages.next()).toBeNull();
+      pages.close();
+    },
+  );
+  it.each(["approve", "reject"])(
+    "rechecks saved search membership for deferred edits after %s",
+    async (decision) => {
+      const { session, get, actions, queue } = setup();
+      const routes = await session({ kind: "Redirects" });
+      const saved = Array.from({ length: 10 }, (_, i) => ({
+        id: String(i),
+        source: "/winter" + i,
+        destination: "/home",
+      }));
+      get.mockImplementation(async (path, query) => {
+        if (path !== "redirects") return saved[Number(path.split("/").at(-1))];
+        expect(query?.search).toBe("summer");
+        return { items: saved.filter((item) => item.destination === "/summer") };
+      });
+      for (const { id } of saved)
+        await routes.write("update", { id, patch: { destination: "/summer" } });
+      const pages = routes.pages("list", { options: { search: "summer" } });
+      expect(await pages.next()).toHaveLength(8);
+      for (const i of [8, 9]) {
+        const [key] = queue.submitAction.mock.calls[i];
+        if (decision === "approve") {
+          await actions.apply(key);
+          saved[i].destination = "/summer";
+        } else await actions.reject(key);
+      }
+      get.mockClear();
+      expect(await pages.next()).toEqual(decision === "approve" ? saved.slice(8) : []);
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(await pages.next()).toBeNull();
+      pages.close();
+    },
+  );
+  it("rescans an earlier search page when a deferred path and enabled flag save together", async () => {
+    const { session, get, actions, queue } = setup();
+    const routes = await session({ kind: "Redirects" });
+    const saved = Array.from({ length: 9 }, (_, i) => ({
+      id: String(i),
+      source: "/winter" + i,
+      destination: "/home",
+      enabled: false,
+    }));
+    get.mockImplementation(async (path, query) => {
+      if (path !== "redirects") return saved[Number(path.split("/").at(-1))];
+      if (query?.enabled) return { items: [], nextCursor: "last" };
+      if (query?.cursor === "last") return { items: [] };
+      if (query?.cursor === "one") return { items: [], nextCursor: "two" };
+      if (query?.cursor) return { items: [] };
+      return { items: saved.filter((rule) => rule.destination === "/summer"), nextCursor: "one" };
+    });
+    const pages = routes.pages("list", { options: { search: "summer", enabled: true } });
+    expect(await pages.next()).toEqual([]);
+    const patch = { destination: "/summer", enabled: true };
+    for (const { id } of saved) await routes.write("update", { id, patch });
+    expect(await pages.next()).toHaveLength(8);
+    await actions.apply(queue.submitAction.mock.calls[8][0]);
+    Object.assign(saved[8], patch);
+    expect(await pages.next()).toEqual([saved[8]]);
+    expect(await pages.next()).toBeNull();
+    pages.close();
+  });
   it("bounds individual redirect lookups without dropping the tail after the last saved page", async () => {
     const { session, get } = setup();
     const routes = await session({ kind: "Redirects" });
@@ -6688,6 +6776,47 @@ describe("domain behavior and observer coverage", () => {
         expect(failed).toMatchObject({
           retryable: false,
           message: expect.stringContaining("missing"),
+        });
+        expect(send).not.toHaveBeenCalled();
+      }
+    },
+  );
+  it.each(["self", "ancestor", "rotation"])(
+    "checks the final menu parent graph for %s moves",
+    async (kind) => {
+      const { session, get, queue, send, actions } = setup();
+      const menu = await session({ kind: "Menu", id: "main", locale: "en" });
+      const root = { id: "root", type: "custom", parentId: null, sortOrder: 0 };
+      const middle = { ...root, id: "middle", parentId: root.id };
+      const leaf = { ...root, id: "leaf", parentId: middle.id };
+      const other = { ...root, id: "other", sortOrder: 1 };
+      const saved = [root, middle, leaf, other];
+      get.mockResolvedValue({ id: "nav", name: "main", locale: "en", items: saved });
+      const items = [
+        { id: "other", parentId: null, sortOrder: 3 },
+        { id: root.id, parentId: kind === "self" ? root.id : leaf.id, sortOrder: 2 },
+      ];
+      if (kind === "rotation")
+        await menu.write("reorder", {
+          items: [...items, { id: leaf.id, parentId: null, sortOrder: 1 }],
+        });
+      else await menu.write("reorder", { items });
+      const result = await menu.read<{ items: Data[] }>("read");
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+      if (kind === "rotation") {
+        expect(result.items).toMatchObject([
+          middle,
+          { ...leaf, parentId: null, sortOrder: 1 },
+          items[1],
+          items[0],
+        ]);
+        expect(failed).toBeUndefined();
+        expect(send).toHaveBeenCalledTimes(1);
+      } else {
+        expect(result.items).toMatchObject(saved);
+        expect(failed).toMatchObject({
+          retryable: false,
+          message: expect.stringContaining("cycle"),
         });
         expect(send).not.toHaveBeenCalled();
       }

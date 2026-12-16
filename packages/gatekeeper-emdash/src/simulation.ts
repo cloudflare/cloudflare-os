@@ -373,8 +373,27 @@ export function matchesLayoutDeletion(change: Change, kind: Ref["kind"], row: Da
 
 /** Partial menu reorders are one batch, including any parent moves. */
 export function validMenuOrder(items: Data[], order: Data[]) {
-  const ids = new Set(items.map((item) => item.id));
-  return order.every(({ id, parentId }) => ids.has(id) && (parentId == null || ids.has(parentId)));
+  const original = new Map(items.map((item) => [item.id, item.parentId ?? null]));
+  const parents = new Map(original);
+  for (const { id, parentId } of order) {
+    if (!parents.has(id) || (parentId != null && !parents.has(parentId))) return false;
+    parents.set(id, parentId ?? null);
+  }
+  // A rotation can have a temporary cycle. Only walk the final graph, and
+  // leave unrelated legacy links alone, just as EmDash does.
+  const verified = new Set<unknown>();
+  for (const { id } of order) {
+    if (parents.get(id) === original.get(id)) continue;
+    const chain = new Set<unknown>();
+    let current = id;
+    while (current != null && !verified.has(current)) {
+      if (chain.has(current)) return false;
+      chain.add(current);
+      current = parents.get(current);
+    }
+    for (const ancestor of chain) verified.add(ancestor);
+  }
+  return true;
 }
 
 /** EmDash accepts partial orders, but leaves the omitted positions occupied. */
@@ -921,7 +940,9 @@ export function overlay(
     r.kind === "Moderation" ||
     // A sorted cursor can still be scanning all statuses after its
     // final pending action settles. Filter rows and their needs together.
-    (!changes.length && !(r.kind === "Collection" && method === "listEntries")) ||
+    (!changes.length &&
+      !(r.kind === "Collection" && method === "listEntries") &&
+      !(r.kind === "Redirects" && method === "list" && base.supplementalIds)) ||
     base.value instanceof ReadableStream ||
     base.value instanceof Uint8Array
   )
