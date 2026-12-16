@@ -27,36 +27,25 @@ export type GadgetChatMenuProps = {
    * Its title is left out while it is not known.
    */
   back?: { title?: string; onBack: () => void }
-  /** The button is its icon alone, as on a phone. */
-  compact?: boolean
 }
 
-const TRIGGER = 'px-3'
-
 /**
- * The way from an item's own page to a chat with it open beside it: a Chat button, the header's
- * one primary action, at its end, which opens a menu of the chat the page was opened from, as the
- * way back, then a new chat in its workspace and the chats there to carry on in, those that last
- * had it open first. With no chats there to choose between, the button starts a new one.
+ * The way from an item's own page to a chat with it open beside it: a chat button, its icon alone
+ * and the header's one primary action, at its end, which opens a menu of the chat the page was opened from, as
+ * the way back, then a new chat in its workspace and the chats there to carry on in, those that
+ * last had it open first. With no chats there to choose between, the button starts a new one.
  */
-export const GadgetChatMenu = ({ title, chats, onOpenChat, onNewChat, back, compact = false }: GadgetChatMenuProps) => {
-  const label = compact ? undefined : 'Chat'
+export const GadgetChatMenu = ({ title, chats, onOpenChat, onNewChat, back }: GadgetChatMenuProps) => {
   if (chats?.length === 0 && !back) {
-    return (
-      <Button variant="primary" icon={MessageCircleIcon} aria-label={`New chat with ${title} beside it`} title="New chat" onClick={onNewChat} className={compact ? undefined : TRIGGER}>
-        {label}
-      </Button>
-    )
+    return <Button variant="primary" icon={MessageCircleIcon} aria-label={`New chat with ${title} beside it`} title="New chat" onClick={onNewChat} />
   }
   return (
     <DropdownMenu
       icon={MessageCircleIcon}
-      label={label}
       aria-label={`Chat with ${title} beside it`}
       triggerVariant="primary"
       align="end"
       inPlace
-      triggerClassName={compact ? undefined : TRIGGER}
     >
       {back && (
         <>

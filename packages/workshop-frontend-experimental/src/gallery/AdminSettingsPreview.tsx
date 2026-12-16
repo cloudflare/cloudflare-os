@@ -37,6 +37,7 @@ const fakeAdmin = (shown: Shown) => {
     getSettings: () => shown === 'loading' ? never() : shown === 'failed' ? Promise.reject(new Error('The server couldn’t be reached.')) : previewDelay().then(() => view),
     setSignupsEnabled: (signupsEnabled) => set({ signupsEnabled })(),
     setUserSearchEnabled: (userSearchEnabled) => set({ userSearchEnabled })(),
+    setSnapshotSharingEnabled: (snapshotSharingEnabled) => set({ snapshotSharingEnabled })(),
     setSiteName: (siteName) => set({ siteName })(),
     setSiteLogo: async (data) => {
       await set({})()
@@ -64,7 +65,7 @@ export const AdminSettingsPreview = () => {
   const [shown, setShown] = useState<Shown>('ready')
   const Part = PARTS[part]
   return (
-    <Section title="Admin settings: General (a site name kept on Enter, a logo uploaded or restored from its tile’s menu, an accent from swatches or any color, the banner and the top-bar notice saved or discarded once written, with their length, agent instructions, and trusted hosts added and removed), Services (a service with its kinds, one that is off with its kinds hidden, and one made for everyone, Off, Optional or On), Access (two switches); each as it loads, when it couldn’t be read, and with every change refused">
+    <Section title="Admin settings: General (a site name kept on Enter, a logo uploaded or restored from its tile’s menu, an accent from swatches or any color, the banner and the top-bar notice saved or discarded once written, with their length, agent instructions, and trusted hosts added and removed), Services (a service with its kinds, one that is off with its kinds hidden, and one made for everyone, Off, Optional or On), Access (sign-ups, finding people and view-only gadget sharing, a switch each); each as it loads, when it couldn’t be read, and with every change refused">
       <div className="flex w-full max-w-3xl flex-col gap-6">
         <div className="flex flex-wrap gap-4">
           <Select aria-label="Part" value={part} onValueChange={setPart} options={[{ id: 'general', label: 'General' }, { id: 'services', label: 'Services' }, { id: 'access', label: 'Access' }]} />

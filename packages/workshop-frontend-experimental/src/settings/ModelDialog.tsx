@@ -5,7 +5,7 @@ import { Banner, Button, Dialog, Select, TextField } from '@gadgets/ui'
 import { Disclosure } from '@/components/Disclosure'
 import { SecretField } from '@/components/SecretField'
 import {
-  PROVIDER_NAMES, defaultNameOf, fieldsOf, formOf, headerIsSaved, keyIsSaved, knownModels, newHeaderRow, noProblems,
+  PROVIDER_NAMES, decides, defaultNameOf, fieldsOf, formOf, headerIsSaved, keyIsSaved, knownModels, newHeaderRow, noProblems,
   problemsOf, renameHeader, saveOf, savedSecretsUsable, withProvider,
   type HeaderRow, type ModelDialogMode, type ModelForm, type ModelFormProblems, type ModelSave,
 } from './modelForm'
@@ -66,16 +66,21 @@ const Field = ({ hint, problem, children }: { hint?: string; problem?: string; c
   )
 }
 
-/** A choice on one line: what it is at the start, what it is set by at the end, as on a settings card. */
-const ChoiceRow = ({ title, problem, children }: { title: string; problem?: string; children: ReactNode }) => (
+/** A choice on one line: what it is at the start, what it is set by at the end, as on a settings card, and under it what was chosen means. */
+const ChoiceRow = ({ title, hint, problem, children }: { title: string; hint?: string; problem?: string; children: ReactNode }) => (
   <div className="flex flex-col gap-1.5">
     <div className="flex items-center justify-between gap-4">
       <span className="text-sm font-medium text-kumo-default">{title}</span>
       {children}
     </div>
-    {problem && <p role="alert" className="text-sm text-pretty text-kumo-danger">{problem}</p>}
+    {problem
+      ? <p role="alert" className="text-sm text-pretty text-kumo-danger">{problem}</p>
+      : hint && <p className="text-sm text-pretty text-kumo-subtle">{hint}</p>}
   </div>
 )
+
+// Said of a model that only decides, as nothing else in the form tells it from one that chats.
+const DECIDES_HINT = 'A decision model judges rather than chats. A gadget can be given it, but it can’t answer a chat.'
 
 /** The extra headers, a row each: its name, its value, which may be a saved one, and the way to take it out. */
 const HeaderRows = ({ rows, usable, problems, disabled, onChange }: {
@@ -138,6 +143,7 @@ const ModelFormContent = ({ mode, providers, gateway, onSave, onDone }: Omit<Mod
   const usable = savedSecretsUsable(form, mode)
   const editing = mode.kind === 'edit'
   const source = mode.kind === 'add' ? undefined : mode.source
+  const decision = decides(provider, form.model)
   const set = (patch: Partial<ModelForm>) => setForm((current) => ({ ...current, ...patch }))
 
   const submit = async () => {
@@ -156,14 +162,15 @@ const ModelFormContent = ({ mode, providers, gateway, onSave, onDone }: Omit<Mod
   }
 
   const modelField = !provider ? null : editing ? (
-    <ChoiceRow title="Model"><span className="min-w-0 truncate text-kumo-subtle">{form.model}</span></ChoiceRow>
+    <ChoiceRow title="Model" hint={decision ? DECIDES_HINT : undefined}><span className="min-w-0 truncate text-kumo-subtle">{form.model}</span></ChoiceRow>
   ) : known.length > 0 ? (
-    <ChoiceRow title="Model" problem={shown.model}>
+    <ChoiceRow title="Model" hint={decision ? DECIDES_HINT : undefined} problem={shown.model}>
       <Select
         aria-label="Model"
         value={other ? OTHER : known.some(({ id }) => id === form.model) ? form.model : ''}
         placeholder="Choose…"
-        options={[...known.map(({ id, name }) => ({ id, label: name })), { id: OTHER, label: 'Another model' }]}
+        // A decision model says so, as where one is chosen for a gadget: its name alone could be either.
+        options={[...known.map(({ id, name, decides: only }) => ({ id, label: only ? `${name} · decides` : name })), { id: OTHER, label: 'Another model' }]}
         searchable={known.length > 8}
         onValueChange={(id) => {
           setOther(id === OTHER)
@@ -173,7 +180,7 @@ const ModelFormContent = ({ mode, providers, gateway, onSave, onDone }: Omit<Mod
       />
     </ChoiceRow>
   ) : (
-    <Field hint={`As ${PROVIDER_NAMES[provider]} names it.`} problem={shown.model}>
+    <Field hint={decision ? DECIDES_HINT : `As ${PROVIDER_NAMES[provider]} names it.`} problem={shown.model}>
       {(describedBy) => <TextField label="Model" placeholder={exampleModel(provider, gateway)} autoComplete="off" spellCheck={false} disabled={pending} invalid={shown.model !== undefined} aria-describedby={describedBy} value={form.model} onValueChange={(model) => set({ model })} />}
     </Field>
   )
@@ -186,7 +193,7 @@ const ModelFormContent = ({ mode, providers, gateway, onSave, onDone }: Omit<Mod
           <Dialog.Description className="text-sm text-pretty text-kumo-subtle">
             {mode.kind === 'add'
               ? gateway ? 'Add a model from a provider your organization uses that isn’t offered here yet.' : 'Add a model from a provider you have an API key for.'
-              : mode.kind === 'edit' ? `Changes to ${source!.profile.name} apply to new messages.` : `A new model with the same provider${gateway ? '' : ' and key'} as ${source!.profile.name}.`}
+              : mode.kind === 'edit' ? `Changes to ${source!.profile.name} apply ${decision ? 'the next time it is asked' : 'to new messages'}.` : `A new model with the same provider${gateway ? '' : ' and key'} as ${source!.profile.name}.`}
           </Dialog.Description>
         </div>
         <Dialog.Close render={(props) => <Button {...props} variant="ghost" icon={<Cancel01Icon weight="bold" />} aria-label="Close" disabled={pending} className="text-kumo-subtle hover:text-kumo-default focus-visible:text-kumo-default" />} />

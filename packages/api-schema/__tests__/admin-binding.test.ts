@@ -37,16 +37,26 @@ function holds(shape: ApiShape, matches: (shape: ApiShape) => boolean, seen = ne
 
 const isCapability = (shape: ApiShape) => shape.kind === "stub" || shape.kind === "function";
 
+/** The calls the binding queues as actions instead of making them. */
+const QUEUED = [
+  "addFeedbackReportEntry", "claimFeedbackReport", "releaseFeedbackReport", "setFeedbackReportStatus",
+  "writeWorkspace",
+];
+
 describe("AdminBinding", () => {
-  test("is the Admin API's seven reads, reaching the two views and nothing else", () => {
+  test("is the Admin API's thirteen reads, five queued calls and a watcher, reaching the two views and nothing else", () => {
     const methods = (service: string) => schema.services[service]!.methods.map((method) => method.name);
     expect(schema.entry).toBe("AdminBinding");
     expect(Object.keys(schema.services).toSorted())
-      .toEqual(["AdminBinding", "AdminUserView", "AdminWorkspaceView"]);
+      .toEqual(["AdminBinding", "AdminUserView", "AdminWorkspaceView", "FeedbackReportWatcher"]);
     expect(methods("AdminBinding")).toEqual([
-      "getAdminAuditStats", "getSettings", "inspectUser", "inspectWorkspace", "listAdminAudit",
-      "listUsers", "listWorkspaces",
+      "addFeedbackReportEntry", "claimFeedbackReport", "getAdminAuditStats", "getContentAccessRequest",
+      "getFeedbackReport", "getSettings", "inspectUser", "inspectWorkspace", "listAdminAudit",
+      "listContentAccessRequests", "listFeedbackReports", "listUsers", "listWorkspaces",
+      "readFeedbackReportImage", "releaseFeedbackReport", "setFeedbackReportStatus", "watchFeedbackReports",
+      "whoami", "writeWorkspace",
     ]);
+    expect(methods("FeedbackReportWatcher")).toEqual(["feedbackReportEvent"]);
     expect(methods("AdminWorkspaceView")).toEqual([
       "describe", "getChat", "getChatState", "getCommitLog", "getDiagnostics", "listActions",
       "listAutoApprovals", "listBlueprints", "listChangedPaths", "listChatAttachments", "listChats",
@@ -60,18 +70,33 @@ describe("AdminBinding", () => {
     ]);
   });
 
-  test("keeps each method's signature and doc as AdminApi declares it", () => {
+  test("keeps each read's signature and doc as AdminApi declares it", () => {
     const api = extractSchema(API_SOURCE).services.AdminApi!;
     for (const method of schema.services.AdminBinding!.methods) {
+      if (QUEUED.includes(method.name) || method.name === "watchFeedbackReports") continue;
       expect(method, method.name).toEqual(api.methods.find((candidate) => candidate.name === method.name));
     }
   });
 
-  test("takes no capability, and only the two inspections return one, a view", () => {
+  test("takes each queued call's parameters as AdminApi does, and returns nothing", () => {
+    const api = extractSchema(API_SOURCE).services.AdminApi!;
+    for (const name of QUEUED) {
+      const method = schema.services.AdminBinding!.methods.find((candidate) => candidate.name === name)!;
+      const declared = api.methods.find((candidate) => candidate.name === name)!;
+      // A claim through the connection takes no report over, so it takes no options.
+      expect(method.params, name).toEqual(
+          name === "claimFeedbackReport" ? declared.params.slice(0, 1) : declared.params);
+      expect(method.returns, name).toEqual({ kind: "void" });
+      expect(method.doc, name).not.toEqual(declared.doc);
+    }
+  });
+
+  test("takes one capability, the watcher, and only the two inspections return one, a view", () => {
     for (const [service, { methods }] of Object.entries(schema.services)) {
       for (const method of methods) {
         for (const param of method.params) {
-          expect(holds(param.type, isCapability), `${service}.${method.name}(${param.name})`).toBe(false);
+          const watcher = service === "AdminBinding" && method.name === "watchFeedbackReports";
+          expect(holds(param.type, isCapability), `${service}.${method.name}(${param.name})`).toBe(watcher);
         }
         const opens = service === "AdminBinding" && method.name.startsWith("inspect");
         expect(holds(method.returns, isCapability), `${service}.${method.name}`).toBe(opens);
@@ -101,7 +126,8 @@ describe("AdminBinding", () => {
     expect(written).toMatch(/^\/\*\*\n \* This deployment's Admin API as the admin connection serves it/);
     expect(written).toMatch(/^export interface AdminBinding \{$/m);
     expect(written).not.toMatch(/^export interface AdminApi \{$/m);
-    expect(written).not.toMatch(/^\s+(setSiteName|writeWorkspace)\(/m);
+    expect(written).not.toMatch(/^\s+(setSiteName|approveContentAccess)\(/m);
+    expect(written).toMatch(/^\s+writeWorkspace\(/m);
     expect(renderApiSchema(extractSchema(API_SOURCE)).map((file) => file.path)).not.toContain(ADMIN_BINDING_PATH);
   });
 });

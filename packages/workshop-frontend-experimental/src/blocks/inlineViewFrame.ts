@@ -4,6 +4,7 @@
 // has the gadget UI's sandbox and only what `InlineViewHost` offers.
 import { RpcTarget } from 'capnweb'
 import { CAPNWEB_MODULE_URL, SANDBOX_HEAD } from '@/components/sandboxPage'
+import { startsAsSvg } from '@/files/svgImage'
 
 /** The app's theme, as a view's frame applies it. */
 export type InlineViewTheme = {
@@ -11,6 +12,15 @@ export type InlineViewTheme = {
   /** Theme values by custom property name, e.g. `--color-kumo-base` or `--font-sans`. */
   tokens: Record<string, string>
 }
+
+/**
+ * A file as its reply pinned it: the blob it was then, and its bytes as they come. A path is only
+ * ever resolved as the reply is written, never here.
+ */
+export type InlineViewFile = { oid: string; stream: ReadableStream<Uint8Array> }
+
+/** Reads a file a view's reply pinned, by the `worktree://` URL it was pinned under; refuses any other. */
+export type InlineViewFileReader = (source: string) => Promise<InlineViewFile>
 
 /** What a view's frame may call on the app, through the session its handshake opens. */
 export interface InlineViewHost {
@@ -23,6 +33,14 @@ export interface InlineViewHost {
   resize(height: number): void
   /** Reports an uncaught error in the view's code. */
   reportError(message: string): void
+  /** Reports that one of the view's images could not be read, or, with null, that none is failing any more. */
+  reportImageError(message: string | null): void
+  /**
+   * Reads a file the view's reply pinned in its message (`embeds`), at the `worktree://` URL it
+   * was pinned under. The view's images and its data files (`embeds.json`, `embeds.text`) both
+   * read here.
+   */
+  readFile(source: string): Promise<InlineViewFile>
 }
 
 /** What the app may call on a view's frame. */
@@ -34,6 +52,8 @@ export interface InlineViewFrame {
    * call starts the page, so it takes `inlineViewPageStart`.
    */
   write(html: string): void
+  /** Reads again the images whose reads failed or were cut short, as once the workspace is reached again. */
+  retryImages(): void
   /** Ends the page once the block has closed, which runs its module scripts. */
   close(): void
 }
@@ -75,6 +95,9 @@ export type InlineViewHostOptions = {
   onMessageRequest: (message: string) => void
   onResize: (height: number) => void
   onError: (message: string) => void
+  onImageError?: (message: string | null) => void
+  /** Left out, the view can read no file. */
+  readFile?: InlineViewFileReader
 }
 
 /**
@@ -101,13 +124,29 @@ export class InlineViewHostImpl extends RpcTarget implements InlineViewHost {
   reportError(message: string): void {
     this.#options.onError(String(message))
   }
+
+  reportImageError(message: string | null): void {
+    this.#options.onImageError?.(message === null ? null : String(message))
+  }
+
+  async readFile(source: string): Promise<InlineViewFile> {
+    if (!this.#options.readFile) throw new Error('Files are unavailable in this view.')
+    if (typeof source !== 'string') throw new TypeError('A file is read by its worktree:// URL.')
+    return this.#options.readFile(source)
+  }
 }
 
 // Runs in the frame's shell before any of the view's code, which arrives later by `write`. The
 // first write opens a new page, which keeps this window, its globals, the port and the CSP, and
 // drops the shell's nodes and every listener on the document and the window.
+//
+// What the view's own code is given is `agent` and `embeds`, as the agent's instructions name
+// them (workshop-backend's agent.ts): keep both, and the `<img src="worktree://…">` they
+// promise, as workshop-frontend's `uiBlockFrame` has them, as a view is written once for both.
 const BOOTSTRAP_URL = `data:text/javascript;charset=utf-8,${encodeURIComponent(String.raw`//# sourceURL=inline-view-bootstrap.js
 import { RpcTarget, newMessagePortRpcSession } from "${CAPNWEB_MODULE_URL}";
+
+const isSvgImage = ${startsAsSvg.toString()};
 
 const applyTheme = ({ scheme, tokens }) => {
   const root = document.documentElement.style;
@@ -127,15 +166,108 @@ const reportError = message => {
 const reportHeight = () => host.resize(Math.ceil(document.body.getBoundingClientRect().height)).catch(() => {});
 
 let started = false;
+
+// The view's images of files its reply pinned (an <img> whose src is a worktree:// URL): each is
+// read through the host and shown from an object URL made here, at the frame's own opaque origin,
+// which is let go of once the image changes or leaves the page.
+const images = new Map();
+// What a detached image was showing, without holding on to it or to the object URL it let go of.
+const detachedImages = new WeakMap();
+const reportImageErrors = () =>
+  host.reportImageError([...images.values()].find(state => state.error)?.error ?? null).catch(() => {});
+const loadImage = async (image, state) => {
+  try {
+    const result = await host.readFile(state.source);
+    if (images.get(image) !== state || !image.isConnected) {
+      await result.stream?.cancel();
+      return;
+    }
+    let blob = await new Response(result.stream.pipeThrough(new TransformStream(), {
+      signal: state.controller.signal,
+    })).blob();
+    // The browser tells a raster format from its bytes. An SVG is only drawn if it is typed as one.
+    if (isSvgImage(new Uint8Array(await blob.slice(0, 1024).arrayBuffer()))) {
+      blob = blob.slice(0, blob.size, "image/svg+xml");
+    }
+    if (images.get(image) !== state || !image.isConnected) return;
+    const url = URL.createObjectURL(blob);
+    if (state.url) URL.revokeObjectURL(state.url);
+    image.dataset.blobOid = result.oid;
+    state.url = url;
+    state.loaded = true;
+    image.src = url;
+    if (state.error) { delete state.error; reportImageErrors(); }
+  } catch (error) {
+    if (images.get(image) !== state) return;
+    if (state.url) URL.revokeObjectURL(state.url);
+    state.url = "data:,";
+    image.src = state.url;
+    state.error = "Could not load " + state.source + ": " + (error?.message ?? error);
+    reportImageErrors();
+  }
+};
+const scanImages = () => {
+  for (const [image, state] of images) {
+    const source = image.getAttribute("src");
+    if (image.isConnected && source === state.source) {
+      if (state.url) image.src = state.url;
+    } else if (!image.isConnected || source !== state.url) {
+      if (!image.isConnected && source === state.url) {
+        detachedImages.set(image, { source: state.source, url: state.url });
+      }
+      if (state.url) URL.revokeObjectURL(state.url);
+      images.delete(image);
+      delete image.dataset.blobOid;
+      state.controller.abort();
+      if (state.error) reportImageErrors();
+    }
+  }
+  for (const image of document.querySelectorAll("img[src]")) {
+    let source = image.getAttribute("src");
+    const detached = detachedImages.get(image);
+    if (detached) {
+      detachedImages.delete(image);
+      if (source === detached.url) image.src = source = detached.source;
+    }
+    const previous = images.get(image);
+    if (!previous && source.startsWith("worktree://")) {
+      const state = { source, controller: new AbortController() };
+      images.set(image, state);
+      loadImage(image, state);
+    }
+  }
+};
+
 class Frame extends RpcTarget {
   setTheme(theme) { applyTheme(theme); }
+  retryImages() {
+    for (const [image, previous] of images) {
+      if (previous.loaded || !image.isConnected) continue;
+      const state = { source: previous.source, controller: new AbortController(), error: previous.error };
+      images.set(image, state);
+      previous.controller.abort();
+      if (previous.url) URL.revokeObjectURL(previous.url);
+      image.src = state.source;
+      loadImage(image, state);
+    }
+  }
   write(html) {
     const first = !started;
     if (first) {
       started = true;
       document.open();
+      // An image's bytes come later, through the host. Only the browser's own error for the
+      // address it cannot load is kept from the view, with the src left as written, so that a
+      // view clearing it still stops the read.
+      window.addEventListener("error", event => {
+        const state = images.get(event.target);
+        if (state && event.target.getAttribute("src") === state.source) event.stopImmediatePropagation();
+      }, true);
       window.addEventListener("error", event => reportError(event.error?.message ?? event.message));
       window.addEventListener("unhandledrejection", event => reportError(event.reason?.message ?? event.reason));
+      new MutationObserver(() => scanImages()).observe(document, {
+        childList: true, subtree: true, attributes: true, attributeFilter: ["src"],
+      });
     }
     document.write(html);
     if (first) new ResizeObserver(reportHeight).observe(document.body);
@@ -154,16 +286,31 @@ const host = newMessagePortRpcSession(port1, new Frame());
 globalThis.agent = Object.freeze({
   send: async message => { await host.requestMessage(message); },
 });
+
+// A view's data files, read whole through the same reader as its images. A refused read rejects.
+globalThis.embeds = Object.freeze({
+  json: async source => await new Response((await host.readFile(source)).stream).json(),
+  text: async source => await new Response((await host.readFile(source)).stream).text(),
+});
 `)}`
 
 const themeStyle = ({ scheme, tokens }: InlineViewTheme) =>
   `:root { color-scheme: ${scheme}; ${Object.entries(tokens).map(([name, value]) => `${name}: ${value};`).join(' ')} }`
 
+// The sandbox's head, with images also let in from where the bootstrap shows a pinned file's: an
+// object URL of the frame's own, and the worktree:// address the view wrote, which the browser
+// then gives up on by itself (see the bootstrap) rather than reporting the policy broken.
+const SANDBOX_IMAGES = 'img-src data:;'
+// Said at once, rather than every pinned image going unshown, should the sandbox's policy be reworded.
+if (!SANDBOX_HEAD.includes(SANDBOX_IMAGES)) throw new Error('inlineViewFrame: the sandbox page no longer has the image policy a view’s frame widens.')
+const FRAME_SANDBOX_HEAD = SANDBOX_HEAD.replace(SANDBOX_IMAGES, 'img-src data: blob: worktree:;')
+
 // The head of both the shell and the view's page: the sandbox, the theme, and what fits the view
 // into the answer. The body's padding keeps a child's margin inside the measured height and focus
 // rings inside the frame, which the block widens to match; its own formatting context keeps
-// floats in. The text is the app's.
-const frameHead = (theme: InlineViewTheme) => `${SANDBOX_HEAD}
+// floats in. The text is the app's. A pinned file's image is no wider than the view, and as tall
+// as that makes it, unless the view says otherwise.
+const frameHead = (theme: InlineViewTheme) => `${FRAME_SANDBOX_HEAD}
   <style>
     ${themeStyle(theme)}
     html, body { margin: 0; height: auto; background: transparent; }
@@ -173,6 +320,8 @@ const frameHead = (theme: InlineViewTheme) => `${SANDBOX_HEAD}
     }
     button, input, select, textarea { font: inherit; }
     code, kbd, pre, samp { font-family: var(--font-mono); }
+    :where(img[data-blob-oid]) { max-width: 100%; }
+    :where(img[data-blob-oid]:not([height])) { height: auto; }
   </style>`
 
 /**

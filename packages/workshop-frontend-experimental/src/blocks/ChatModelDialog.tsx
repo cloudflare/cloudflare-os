@@ -78,9 +78,8 @@ const ChatModelContent = ({ reason, models: all, only, unread = false, stale = f
             // Opening it again reads them again.
             : unread
             ? <span role="status" className="text-sm text-kumo-subtle">Couldn’t read your models. Close this and open it again to retry.</span>
-            // Settings here add only language models, so they are no help with a decision model.
             : models.length === 0
-            ? <span className="text-sm text-kumo-subtle">{only === 'decision' ? 'You have no decision models.' : only === 'language' ? 'You have no language models. Add one in your settings.' : 'No models yet. Add one in your settings.'}</span>
+            ? <span className="text-sm text-kumo-subtle">{only === 'decision' ? 'You have no decision models. Add one in your settings.' : only === 'language' ? 'You have no language models. Add one in your settings.' : 'No models yet. Add one in your settings.'}</span>
             : (
                 <Select
                   aria-label="Model"

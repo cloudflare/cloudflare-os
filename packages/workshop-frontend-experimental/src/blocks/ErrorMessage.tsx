@@ -5,8 +5,12 @@ import { usePending, type ActionResult } from './usePending'
 
 export type ErrorMessageProps = {
   children: string
-  /** `usageLimit` is not a failure to retry: the account ran out of credits. */
-  variant?: 'error' | 'usageLimit'
+  /**
+   * `usageLimit` is not a failure to retry: the account ran out of credits. Nor is `storageFull`,
+   * a turn refused because the workspace's storage is full, which running it again cannot change:
+   * what there is to do instead is said under it.
+   */
+  variant?: 'error' | 'usageLimit' | 'storageFull'
   /** Run the turn again. Offered on an error. */
   onRetry?: () => ActionResult
   /** Get more credits and carry on. Offered when the limit was reached. */
@@ -30,9 +34,12 @@ export const ErrorMessage = ({ children, variant = 'error', onRetry, onContinue 
         <StateIcon aria-hidden="true" className={cn('size-5 shrink-0', limit && 'text-kumo-warning')} />
         <span className="min-w-0">{children}</span>
       </div>
-      {limit
-        ? onContinue && <Button variant="primary" icon={FlashIcon} disabled={pending} onClick={() => run(onContinue)}>Continue</Button>
-        : onRetry && <Button icon={RedoIcon} disabled={pending} onClick={() => run(onRetry)}>Retry</Button>}
+      {variant === 'storageFull'
+        // Nothing frees a workspace's storage yet, so the way on is another workspace.
+        ? <p className="max-w-[min(70%,65ch)] px-2 text-sm text-kumo-subtle">Trying again won’t help: nothing frees a workspace’s storage yet. To keep working, start a chat in another workspace.</p>
+        : limit
+          ? onContinue && <Button variant="primary" icon={FlashIcon} disabled={pending} onClick={() => run(onContinue)}>Continue</Button>
+          : onRetry && <Button icon={RedoIcon} disabled={pending} onClick={() => run(onRetry)}>Retry</Button>}
     </div>
   )
 }

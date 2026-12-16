@@ -460,7 +460,8 @@ async function beginTimed(fetch: (signal: AbortSignal) => Promise<Response>): Pr
 /** A 206's `Content-Range`: where its bytes start and end, and the whole file's size unless `*`. */
 const CONTENT_RANGE = /^bytes (\d+)-(\d+)\/(\d+|\*)$/;
 
-function googleErrorReasonFromText(text: string): string | undefined {
+/** The `reason` constant of Google's error body, never its prose, which can quote request data. */
+export function googleErrorReasonFromText(text: string): string | undefined {
   try {
     return googleErrorReason(JSON.parse(text));
   } catch {

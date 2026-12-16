@@ -217,7 +217,6 @@ export type SharingStage = (typeof SHARING_STAGES)[number];
 
 /** Why an `open` was refused. The observability README describes each. */
 export const SHARING_REASONS = [
-  "not_found",
   "share_links_disabled",
   "key_unknown",
   "link_revoked",

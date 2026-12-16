@@ -29,7 +29,7 @@ export type DropdownMenuProps = TriggerContent & {
   surfaceClassName?: string
   /** The trigger Button's variant. A ghost trigger has no surface, so the menu's fades in as it grows. */
   triggerVariant?: ButtonProps['variant']
-  /** A chevron after the label, for a trigger that would otherwise read as a button that acts at once. */
+  /** A chevron after the label, or after the icon where there is none, for a trigger that would otherwise read as a button that acts at once. */
   caret?: boolean
   /** Positions the popup against this element instead of the trigger. */
   anchorRef?: RefObject<HTMLElement | null>
@@ -101,7 +101,7 @@ const DropdownMenuRoot = ({
   const time = { '--menu-time': duration / BASE_DURATION } as CSSProperties
   const iconNode = renderIcon(icon)
   // In a span, so that it keeps a chevron's size rather than taking the Button's size for an icon.
-  const labelNode = caret && label !== undefined
+  const labelNode = caret
     ? <>{label}<span className="-me-1 flex"><ArrowDown01Icon aria-hidden="true" weight="bold" className="size-3" /></span></>
     : label
   // Only at full motion does the surface morph out of the trigger. Otherwise the trigger stays
@@ -268,11 +268,25 @@ const DropdownMenuRadioGroup = <Value extends string>({ value, onValueChange, 'a
   <Menu.RadioGroup value={value} onValueChange={(next: Value) => onValueChange(next)} aria-label={label}>{children}</Menu.RadioGroup>
 )
 
+type DropdownMenuRadioItemProps = {
+  value: string
+  children: ReactNode
+  /** What choosing it means, in a line or two under it, as an item's `description`. */
+  description?: ReactNode
+  disabled?: boolean
+}
+
 /** One choice of a `DropdownMenu.RadioGroup`, ticked while it is the one chosen. Choosing closes the menu. */
-const DropdownMenuRadioItem = ({ value, children }: { value: string; children: ReactNode }) => (
-  <Menu.RadioItem value={value} closeOnClick className={ITEM_CLASS}>
-    {children}
-    <span className={TICK_SLOT}><Menu.RadioItemIndicator>{tick}</Menu.RadioItemIndicator></span>
+const DropdownMenuRadioItem = ({ value, children, description, disabled }: DropdownMenuRadioItemProps) => (
+  <Menu.RadioItem value={value} closeOnClick disabled={disabled} className={cn(ITEM_CLASS, description && 'items-start', 'data-disabled:opacity-50')}>
+    {description ? (
+      <span className="flex max-w-60 min-w-0 flex-col">
+        <span>{children}</span>
+        <span className="text-(length:--menu-detail-text) leading-(--menu-detail-line) text-pretty text-kumo-subtle">{description}</span>
+      </span>
+    ) : children}
+    {/* Level with the first line, not the middle of the item. */}
+    <span className={cn(TICK_SLOT, description && 'mt-[calc((var(--menu-line)-var(--menu-icon))/2)]')}><Menu.RadioItemIndicator>{tick}</Menu.RadioItemIndicator></span>
   </Menu.RadioItem>
 )
 

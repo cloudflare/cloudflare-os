@@ -1,4 +1,5 @@
-import { createRouter as createTanStackRouter, stringifySearchWith } from '@tanstack/react-router'
+import { createRouter as createTanStackRouter } from '@tanstack/react-router'
+import { stringifyRoutedSearch } from './routedSearch'
 import { routeTree } from './routeTree.gen'
 
 export const createRouter = () =>
@@ -6,10 +7,7 @@ export const createRouter = () =>
     routeTree,
     scrollRestoration: true,
     defaultPreload: 'intent',
-    // Values are read back as JSON where they look like it (`?chat=4` is a number), but a string
-    // that does is written as it is, not quoted to keep it a string: `?open=12`, not `?open=%2212%22`.
-    // Each route's `validateSearch` takes either.
-    stringifySearch: stringifySearchWith(JSON.stringify),
+    stringifySearch: stringifyRoutedSearch,
   })
 
 declare module '@tanstack/react-router' {
@@ -37,10 +35,19 @@ declare module '@tanstack/react-router' {
      */
     settingsOpenedHere?: boolean
     /**
+     * How many steps further into the settings this is, each pushed (a report opened, the Audit
+     * log narrowed to a workspace), so the settings' way out goes back past them all.
+     */
+    settingsSteps?: number
+    /**
      * This step went into a part of the settings from the list of them, on a narrow screen, so
      * the way back to the list goes back.
      */
     settingsPartOpenedHere?: boolean
+    /** How many steps were taken in that part since, so the way back to the list goes past them. */
+    settingsPartSteps?: number
+    /** This step opened a feedback report from its list, so the way back to the list goes back. */
+    reportOpenedHere?: boolean
     /** This gadget's settings were opened from the gadget, so the way back to it goes back. */
     fromItem?: boolean
     /**

@@ -21,6 +21,8 @@ export const createMockApi = (scenario: Scenario): { session: ApiSession; public
     created: new Date(0),
     lastActive: new Date(),
     containsRestrictedData: scenario.restricted,
+    // A real listing does not keep it: the open workspace says it (`useLiveWorkspace`), which nothing here stands in for.
+    storageBytes: scenario.storageBytes,
     owner: scenario.owner,
   }
   // Removed from the viewer's list, as one shared with them can be; they keep their access.
@@ -37,7 +39,12 @@ export const createMockApi = (scenario: Scenario): { session: ApiSession; public
     markWorkspaceRead: () => overseer.markWorkspaceRead(),
     getUnreadThreads: async () => overseer.unreadThreads(MOCK_WORKSPACE_ID),
     listModels: async () => [AGENT],
+    // Not one of the deployment's admins: nothing of the deployment's is offered.
+    amIAdmin: async () => false,
     getPreferredModel: async () => null,
+    // What the composer's model menu reads besides: no quick model chosen, and no gateway.
+    getQuickModel: async () => null,
+    getAiConfig: async () => ({ enabled: false }),
     // Until it has deleted itself or been removed from the list.
     subscribeToWorkspaces: async (subscriber: WorkspacesSubscriber) => {
       listeners.add(subscriber)

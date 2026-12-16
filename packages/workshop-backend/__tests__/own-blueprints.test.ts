@@ -293,17 +293,30 @@ it("names an agent spawner's binding by its target's lowest exported alias, what
   expect(spawnerEnv).toEqual({DOCS: {type: "binding", name: "ALPHA"}});
 }));
 
-it("counts bindings that cannot be collected as no binding changes, and still flags the code",
-    () => withPublisher(async ({user, client, inWorkspace}) => {
-  const {id} = await (await client.getGadget(1)).createBlueprint("Starter", "A starter");
-  await inWorkspace(async impl => {
-    // A spawner whose agents reach a resource that no longer exists, which blueprints refuse.
-    impl.storage.gatekeepers.put({id: 7, resourceTitle: "Spawner", class: {} as never,
+it("publishes a gadget whose agent spawner reaches what a blueprint cannot carry, leaving that out",
+    () => withPublisher(async ({client, inWorkspace}) => {
+  await inWorkspace(impl => {
+    bind(impl, {DOCS: {target: 100}});
+    impl.storage.gatekeepers.put({id: 8, resourceTitle: "Context Library", class: {} as never,
+      creationSpec: {type: "ambient", vendorId: "context", accountId: 1}});
+    impl.storage.gadgets.put(
+        {type: "gadget", id: 2, title: "Other", created: new Date(0), bindingName: "OTHER", bindings: {}});
+    impl.storage.gatekeepers.put({id: 9, resourceTitle: "Reviewer", class: {} as never,
+      creationSpec: {type: "agentSpawner", config: {displayName: "Reviewer", modelId: null}}, bindings: {}});
+    // Its agents get everything the gadget binds, as the spawner dialog offers by default, and a
+    // connection since removed.
+    impl.storage.gatekeepers.put({id: 7, resourceTitle: "Helper", class: {} as never,
       creationSpec: {type: "agentSpawner", config: {displayName: "Helper", modelId: null}},
-      bindings: {GONE: {target: 999}}});
-    setBindings(impl, {HELPER: {target: 7}});
-    await commit(impl, {"client.js": "two\n"});
+      bindings: {APP: {target: 1}, DOCS: {target: 100}, CONTEXT: {target: 8}, OTHER: {target: 2},
+        REVIEWER: {target: 9}, GONE: {target: 999}}});
+    setBindings(impl, {...(impl.storage.gadgets.get(1) as GadgetRecord).bindings,
+      CONTEXT: {target: 8}, OTHER: {target: 2}, REVIEWER: {target: 9}, HELPER: {target: 7}});
   });
-  await vi.waitFor(async () => expect(await changes(user, id)).toEqual({code: true}));
-  expect((await client.listBlueprints())[0]?.unpublishedChanges).toEqual({code: true});
+
+  const {id} = await (await client.getGadget(1)).createBlueprint("Starter", "A starter");
+  // The blueprint leaves out of the spawner's bindings what it leaves out of the gadget's, and
+  // another spawner, which installing it could not give the spawner.
+  const {bindings} = JSON.parse(kv.get(id)!).metadata;
+  expect(Object.keys(bindings).toSorted()).toEqual(["DOCS", "HELPER", "REVIEWER"]);
+  expect(bindings.HELPER.env).toEqual({APP: {type: "gadget"}, DOCS: {type: "binding", name: "DOCS"}});
 }));

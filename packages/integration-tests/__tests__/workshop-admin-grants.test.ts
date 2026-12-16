@@ -23,7 +23,8 @@ import {
   waitForIdleChat, WorkpieceRecorder,
 } from "../src/rpc-client.js";
 
-// A second deployment admin, whom the redeploy that ends this file removes from ADMINS.
+// A second deployment admin, the one super admin (SUPER_ADMINS), whom the redeploy that ends this
+// file removes from ADMINS.
 const SECOND_ADMIN = "grace";
 const REASON = "The owner cannot be reached and their gadget is failing";
 const END_REASON = "The investigation is over";
@@ -43,7 +44,7 @@ const OBSERVATION_DESCRIPTION =
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA" +
     "60e6kgAAAABJRU5ErkJggg==", "base64");
 const { contentNotRequested, contentOff, grantRequired } = ADMIN_ACCESS_ERROR_CODES;
-const { requestNotPending, requestPending, secondAdminRequired } = ADMIN_GRANT_ERROR_CODES;
+const { requestNotPending, requestPending, superAdminRequired } = ADMIN_GRANT_ERROR_CODES;
 
 // The level, the grants' audit records and the requests are deployment-wide and the last case
 // redeploys, so this file owns its harness, runs serially, and its cases run in order.
@@ -70,7 +71,9 @@ beforeAll(async () => {
     // The test connection, whose observation's description is content a mixed method withholds.
     gatekeepers: [{ binding: TEST_GATEKEEPER_BINDING, dir: TEST_GATEKEEPER_DIR }],
     patchWorkshop: config => {
-      config.vars = { ...config.vars, ...VARS, ADMINS: [ADMIN_USERNAME, SECOND_ADMIN] };
+      config.vars = {
+        ...config.vars, ...VARS, ADMINS: [ADMIN_USERNAME, SECOND_ADMIN], SUPER_ADMINS: [SECOND_ADMIN],
+      };
     },
   });
   admin = await adminApiOf(ADMIN_USERNAME);
@@ -350,8 +353,8 @@ class NotificationRecorder extends RpcTarget implements NotificationSubscriber {
   }
 }
 
-it("lets only a workspace's owner give, renew, read and end its grant, none of it in the audit log",
-    async () => {
+it("lets a workspace's owner, and a collaborator who can edit it, give, renew, read and end its " +
+    "grant, none of it in the audit log", async () => {
   using stack = new DisposableStack();
   const { ws, id, ownerName } = await newWorkspace(stack, "grantowner");
   const member = await newUser(stack, "grantmember");
@@ -384,13 +387,16 @@ it("lets only a workspace's owner give, renew, read and end its grant, none of i
     }
     expect(await ws.getAdminGrant()).toEqual(latest);
 
-    // A collaborator does everything else in the workspace, and none of this.
-    const refused = "Only the workspace owner can give admins access to it.";
-    await expect(shared.grantAdminAccess()).rejects.toThrow(refused);
-    await expect(shared.revokeAdminAccess()).rejects.toThrow(refused);
-    await expect(shared.getAdminGrant()).rejects.toThrow(refused);
-    expect(await ws.getAdminGrant()).toEqual(latest);
-    return latest;
+    // A collaborator who can edit the workspace reads the same grant, and a renewal names them.
+    expect(await shared.getAdminGrant()).toEqual(latest);
+    await sleep(2);
+    const theirs = await shared.grantAdminAccess();
+    expect(theirs).toEqual({
+      ...latest, grantedBy: { id: member.name, name: member.name }, expiresAt: expect.any(Date),
+    });
+    expect(theirs.expiresAt.getTime()).toBeGreaterThan(latest.expiresAt.getTime());
+    expect(await ws.getAdminGrant()).toEqual(theirs);
+    return theirs;
   });
   // Where an admin learns of it: among the live grants of the workspace they inspect.
   expect(await listed()).toEqual([renewed]);
@@ -771,7 +777,7 @@ it("gives an admin a chat page with no inline image, and the image's bytes as a 
   });
 });
 
-it("gives a grant by a second admin's approval, which only an admin ends", async () => {
+it("gives a grant by a super admin's approval, which only an admin ends", async () => {
   using stack = new DisposableStack();
   const { ws, id, title, ownerName } = await newWorkspace(stack, "grantapproved");
   const chatId = await ws.newChat("hello", null, "auto");
@@ -797,13 +803,10 @@ it("gives a grant by a second admin's approval, which only an admin ends", async
   expect(await pendingRecords()).toEqual([expect.objectContaining(
       { kind: "grant", method: "requestContentAccess", requestId: request.id })]);
 
-  // The approver is not the requester: their own approval is refused, recorded nowhere, and
-  // leaves the request pending. The harness signs in password accounts only, whose names are
-  // stored lowercased, so two accounts that differ by the case of their letters alone cannot
-  // exist here: that one admin under two casings is the requester is covered in
-  // workshop-backend's admin-content-requests.test.ts.
+  // Only a super admin approves: the requester, who is not one, is refused, recorded nowhere,
+  // and the request stays pending.
   await unrecorded(async () =>
-    expect(await codeOf(admin.approveContentAccess(request.id))).toBe(secondAdminRequired));
+    expect(await codeOf(admin.approveContentAccess(request.id))).toBe(superAdminRequired));
   expect((await admin.getContentAccessRequest(request.id)).state).toBe("pending");
   expect(await codeOf(read())).toBe(grantRequired);
 
@@ -824,7 +827,7 @@ it("gives a grant by a second admin's approval, which only an admin ends", async
   expect(grant!.expiresAt.getTime() - grant!.grantedAt.getTime())
       .toBe(ADMIN_GRANT_LIFETIME_SECONDS * 1000);
   // A request is approved once, and is no longer listed as pending.
-  expect(await codeOf(admin.approveContentAccess(request.id))).toBe(requestNotPending);
+  expect(await codeOf(second.approveContentAccess(request.id))).toBe(requestNotPending);
   expect(await pendingRecords()).toEqual([]);
 
   expect((await read()).messages).toContainEqual(expect.objectContaining({ message: "hello" }));
@@ -978,23 +981,26 @@ it("shows a workspace's owner nothing of an approval's grant", async () => {
 
 it("keeps the grants approvals gave when an admin is removed, and approves nothing with one left",
     async () => {
-  // Before the redeploy, the second admin approves a request of the first's, and the first one
-  // of the second's.
+  // Before the redeploy, the super admin approves a request of the first admin's, and their own
+  // request approves itself.
   using approvals = new DisposableStack();
   const approvedOn = async (prefix: string, requester: RpcStub<AdminApi>,
-                            approver: RpcStub<AdminApi>) => {
+                            approver?: RpcStub<AdminApi>) => {
     const { ws, id } = await newWorkspace(approvals, prefix);
     const chatId = await ws.newChat("hello", null, "auto");
     const request = await requester.requestContentAccess(id, REASON);
-    const { grantId } = await approver.approveContentAccess(request.id);
+    const { grantId } = approver ? await approver.approveContentAccess(request.id) : request;
     if (grantId === undefined) throw new Error("The approval gave no grant");
     return { id, chatId, grantId };
   };
   const approvedBySecond = await approvedOn("grantkeptapprover", admin, second);
-  const requestedBySecond = await approvedOn("grantkeptrequester", second, admin);
+  const requestedBySecond = await approvedOn("grantkeptrequester", second);
 
+  // SUPER_ADMINS still names the second admin, who is no longer in ADMINS, so names no one.
   await harness.redeployWorkshop(config => {
-    config.vars = { ...config.vars, ...VARS, ADMINS: [ADMIN_USERNAME] };
+    config.vars = {
+      ...config.vars, ...VARS, ADMINS: [ADMIN_USERNAME], SUPER_ADMINS: [SECOND_ADMIN],
+    };
   });
 
   // The redeploy restarts every Worker, ending every session open at the time.
@@ -1025,10 +1031,11 @@ it("keeps the grants approvals gave when an admin is removed, and approves nothi
 
   const { ws, id } = await newWorkspace(stack, "grantlone", undefined, lone);
   const chatId = await ws.newChat("hello", null, "auto");
-  // A request can be made, and nobody can approve it: the one admin is its requester.
+  // A request can be made, and nobody can approve it: there is no super admin left.
+  expect((await lone.getSettings()).superAdmin).toBe(false);
   const request = await lone.requestContentAccess(id, REASON);
   expect(request.state).toBe("pending");
-  expect(await codeOf(lone.approveContentAccess(request.id))).toBe(secondAdminRequired);
+  expect(await codeOf(lone.approveContentAccess(request.id))).toBe(superAdminRequired);
   expect((await lone.getContentAccessRequest(request.id)).state).toBe("pending");
   expect((await grantRecords(id, request.id, lone)).map(step => step.method))
       .toEqual(["requestContentAccess"]);

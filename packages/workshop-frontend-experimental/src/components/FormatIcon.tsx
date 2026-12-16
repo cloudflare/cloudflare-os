@@ -19,6 +19,9 @@ const ICONS = {
 /** The glyphs an output format (a Document, a Spreadsheet, …) can be drawn with. */
 export type FormatIconName = keyof typeof ICONS
 
+/** Whether `name` is one of those glyphs, for a name that comes from outside the app, such as one kept on this device. */
+export const isFormatIconName = (name: unknown): name is FormatIconName => typeof name === 'string' && Object.hasOwn(ICONS, name)
+
 /**
  * The glyph for an output format. A name this build does not know draws the generic app window: a
  * deployment can serve a format newer than the browser's cached bundle.

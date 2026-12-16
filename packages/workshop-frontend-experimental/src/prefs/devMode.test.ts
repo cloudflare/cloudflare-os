@@ -7,7 +7,7 @@ const load = async (kept: Record<string, string> = {}) => {
     setItem: (key: string, value: string) => void store.set(key, value),
   })
   vi.resetModules()
-  const [dev, live] = await Promise.all([import('./devMode'), import('./liveWork')])
+  const [dev, live] = await Promise.all([import('./devMode'), import('./thinkingDisplay')])
   return { dev, live, store }
 }
 
@@ -37,21 +37,33 @@ describe('developer mode', () => {
 
   it('opens what the agent is doing when it is turned on, and not again once that was put away', async () => {
     const { dev, live } = await load()
-    expect(live.readLiveWorkOpen()).toBe(false)
+    expect(live.readThinkingDisplay()).toBe('collapsed')
     dev.writeDevMode(true)
-    expect(live.readLiveWorkOpen()).toBe(true)
-    live.writeLiveWorkOpen(false)
+    expect(live.readThinkingDisplay()).toBe('expanded')
+    live.writeThinkingDisplay('collapsed')
     dev.writeDevMode(true)
-    expect(live.readLiveWorkOpen()).toBe(false)
+    expect(live.readThinkingDisplay()).toBe('collapsed')
   })
 
   it('opens it again when turned off and on', async () => {
     const { dev, live } = await load()
     dev.writeDevMode(true)
-    live.writeLiveWorkOpen(false)
+    live.writeThinkingDisplay('collapsed')
     dev.writeDevMode(false)
-    expect(live.readLiveWorkOpen()).toBe(false)
+    expect(live.readThinkingDisplay()).toBe('collapsed')
     dev.writeDevMode(true)
-    expect(live.readLiveWorkOpen()).toBe(true)
+    expect(live.readThinkingDisplay()).toBe('expanded')
+  })
+})
+
+describe('thinking display', () => {
+  beforeEach(() => vi.unstubAllGlobals())
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('reads what was on or off before as open all along or clicked open', async () => {
+    expect((await load({ 'workshop-app:live-work-open': 'true' })).live.readThinkingDisplay()).toBe('expanded')
+    expect((await load({ 'workshop-app:live-work-open': 'false' })).live.readThinkingDisplay()).toBe('collapsed')
+    expect((await load({ 'workshop-app:live-work-open': '"hidden"' })).live.readThinkingDisplay()).toBe('hidden')
+    expect((await load({ 'workshop-app:live-work-open': '"sideways"' })).live.readThinkingDisplay()).toBe('collapsed')
   })
 })

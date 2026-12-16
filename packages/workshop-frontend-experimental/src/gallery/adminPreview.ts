@@ -2,11 +2,13 @@ import type { AdminApi, AdminSettingsView } from '@gadgets/workshop-shared/api'
 import type { AdminCapability } from '@/settings/admin/AdminContext'
 
 const previewAdminSettings = {
+  superAdmin: true,
   signupsEnabled: true,
   userSearchEnabled: false,
   snapshotSharingEnabled: true,
   adminWorkspaceAccess: { effective: 'metadata', chosen: 'metadata', max: 'metadata' } as const,
   adminAuditRetentionDays: { effective: 365, chosen: 365, min: 90 },
+  feedbackReportRetentionDays: { effective: 90, chosen: 90, min: 90 },
   siteName: '',
   instanceInstructions: 'ACME Corp is a logistics company. Prefer metric units.',
   announcement: '',

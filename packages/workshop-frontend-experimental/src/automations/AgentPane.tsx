@@ -11,6 +11,7 @@ import { useNow } from '@/hooks/useNow'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
+import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
 import { activityWords, agentsOf, attentionWords, foldRuns, gadgetsOf, gadgetTitles, runFilterCounts, runsMatching, runsWords, STATUS_WORDS, type Agent, type AgentRun, type RunEntry, type RunFilter } from './agents'
 import { useAgentRunList } from './useAgentRunList'
 import { useWorkspaceAgents } from './useWorkspaceAgents'
@@ -77,12 +78,19 @@ const AgentPage = ({ spawnerId, listed, pending, now, ...props }: AgentPageProps
           : { status: 'gone' }
   return (
     <AgentFrame {...props} agent={agent}>
-      <AgentView state={view} now={now} {...props} />
+      <AgentView state={view} now={now} notice={<AgentStorage workspaceId={props.workspaceId} />} {...props} />
     </AgentFrame>
   )
 }
 
 /** The page around an agent: its workspace's crumb and, once it is known, its own. */
+// How full the agent's workspace is, once it says.
+const AgentStorage = ({ workspaceId }: { workspaceId: string }) => {
+  const workspaces = useWorkspaces()
+  const workspace = workspaces.status === 'ready' ? workspaces.workspaces.find(({ id }) => id === workspaceId) : undefined
+  return <WorkspaceStorageNotice storageBytes={workspace?.storageBytes} className="mt-1 max-w-full" />
+}
+
 const AgentFrame = ({ workspaceId, onOpenWorkspace, agent, children }: Pick<AgentPaneProps, 'workspaceId' | 'onOpenWorkspace'> & { agent?: Agent; children: ReactNode }) => {
   const workspaces = useWorkspaces()
   const workspace = workspaces.status === 'ready' ? workspaces.workspaces.find(({ id }) => id === workspaceId) : undefined
@@ -115,6 +123,8 @@ export type AgentViewProps = {
     | { status: 'ready'; agent: Agent; all: boolean; more?: MoreRuns }
   /** The clock it is shown by, which moves on while it is shown. */
   now: number
+  /** Something to say under what it is, such as how full its workspace is, which keeps its runs from starting once it is full. */
+  notice?: ReactNode
   onOpenRun: (run: AgentRun) => void
   runHref?: (chatId: number) => string
   onOpenGadget: (gadgetId: number) => void
@@ -148,7 +158,7 @@ const FILTERS: { value: RunFilter; label: string }[] = [
  * as the one after it, with the same title, is folded under that one, said once with how often,
  * there to open out. Under All, what wants the user is on top, apart from the rest.
  */
-export const AgentView = ({ state, now, onOpenRun, runHref, onOpenGadget, gadgetHref }: AgentViewProps) => {
+export const AgentView = ({ state, now, notice, onOpenRun, runHref, onOpenGadget, gadgetHref }: AgentViewProps) => {
   if (state.status === 'loading') return <p role="status" className="appears-late px-4 pt-16 text-center text-base text-kumo-subtle">Loading the agent…</p>
   if (state.status === 'failed') {
     return (
@@ -174,6 +184,7 @@ export const AgentView = ({ state, now, onOpenRun, runHref, onOpenGadget, gadget
         <p className="max-w-md text-base text-pretty text-kumo-subtle">
           {gadgets.length > 0 ? `${gadgetTitles(gadgets)} ${gadgets.length === 1 ? 'starts' : 'start'} it with a task.` : 'A gadget starts it with a task.'} Each run is a conversation of its own, there to open to see what it did.
         </p>
+        {notice}
       </div>
       {attention && wanting && (
         <Banner

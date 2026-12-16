@@ -1,23 +1,29 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type Ref } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import {
-  ArrowLeft01Icon, ArrowRight01Icon, Building06Icon, Cancel01Icon, LinkSquare02Icon, SquareLock01Icon,
+  Alert02Icon, ArrowLeft01Icon, ArrowRight01Icon, Building06Icon, Cancel01Icon, SquareLock01Icon,
   UserGroupIcon, ViewIcon,
 } from '@/components/icons'
 import type { CollaboratorInfo } from '@gadgets/workshop-shared/api'
 import { resolveSiteName } from '@gadgets/workshop-shared/api'
-import { AccessMenu, Banner, Button, Dialog, ListGroup, MemberListItem, ShareNote, webUrl } from '@gadgets/ui'
+import { AccessMenu, Avatar, Banner, Button, Dialog, ListGroup, MemberListItem, ShareNote } from '@gadgets/ui'
 import { CopyLinkButton } from '@/blocks/CopyLinkButton'
 import { InviteField } from '@/blocks/InviteField'
+import { ProtectedResourceList } from '@/blocks/ProtectedResourceList'
 import { RemovalDialog } from '@/blocks/RemovalDialog'
+import { RemoveResourceDialog } from '@/blocks/RemoveResourceDialog'
 import { SnapshotPreview } from '@/blocks/SnapshotPreview'
 import { formatAsideRef } from '@/aside/asideItems'
 import { describeModelProblem, useDefaultModel } from '@/chat/useDefaultModel'
-import { ServiceLogo } from '@/components/ServiceLogo'
+import { ShareWarning } from './ShareWarning'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useServerConfig } from '@/rpc/serverConfig'
-import { ACCESS_LABELS, canChange, covers, holdsOnlyView, inviteRefusal, protectedResources, sharedPage, shareStanding, snapshotFixPrompt, type GadgetAccess, type ProtectedResource, type ShareTarget } from './sharingRules'
+import {
+  ACCESS_LABELS, canChange, covers, holdsOnlyView, inviteRefusal, protectedResources, resourceTree,
+  sharedPage, shareStanding, snapshotFixPrompt, type GadgetAccess, type ProtectedResource,
+  type ShareTarget,
+} from './sharingRules'
 import { useInvite } from './useInvite'
 import { useRemoval } from './useRemoval'
 import { useSharing } from './useSharing'
@@ -43,6 +49,8 @@ export type ShareWorkspaceDialogProps = {
 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+const nonAmbientIds = (resource?: ProtectedResource) =>
+  resource?.needs.filter((need) => !need.ambient).map((need) => need.gatekeeperId) ?? []
 
 type ContentProps = Omit<ShareWorkspaceDialogProps, 'open' | 'onOpenChange' | 'gadget'> & {
   target: ShareTarget
@@ -76,6 +84,10 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   // forbade them is kept, and sends nothing until use is chosen, so that a change of policy never
   // makes a view a live share.
   const [inviteAccess, setInviteAccess] = useState<GadgetAccess>('use')
+  const [confirmation, setConfirmation] = useState<
+    | { kind: 'invite'; userId: string }
+    | { kind: 'upgrade'; userId: string }
+  >()
   // Whose access to the gadget is being changed, and what came of the last change.
   const [changing, setChanging] = useState<string>()
   const [changed, setChanged] = useState<{ tone: 'success' | 'info' | 'error'; message: string }>()
@@ -97,16 +109,20 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   const viewForbidden = gadget !== undefined && inviteAccess === 'view' && !viewsAllowed
   const heldOf = (person: CollaboratorInfo): GadgetAccess => (gadget && holdsOnlyView(person.access, gadget.gadgetId) ? 'view' : 'use')
 
+  const refusal = (userId: string, access = inviteAccess) => standing && inviteRefusal(userId, target, standing.owner, collaborators, access)
   const invite = useInvite({
     session,
     access: gadget ? inviteAccess : undefined,
-    refusal: (userId) => standing && inviteRefusal(userId, target, standing.owner, collaborators, inviteAccess),
-    admitted: (person) => !gadget
-      ? `${person.profile.name} is now a member of ${title}.`
-      // Given a view while holding its use, which a share never narrows.
-      : inviteAccess === 'view' && !holdsOnlyView(person.access, gadget.gadgetId)
-        ? `${person.profile.name} can still use this gadget through someone else’s share.`
-        : `${person.profile.name} ${ACCESS_LABELS[inviteAccess].toLowerCase()} this gadget.`,
+    refusal,
+    admitted: (person, access) => {
+      const granted = access ?? inviteAccess
+      return !gadget
+        ? `${person.profile.name} is now a member of ${title}.`
+        // Given a view while holding its use, which a share never narrows.
+        : granted === 'view' && !holdsOnlyView(person.access, gadget.gadgetId)
+          ? `${person.profile.name} can still use this gadget through someone else’s share.`
+          : `${person.profile.name} ${ACCESS_LABELS[granted].toLowerCase()} this gadget.`
+    },
   })
   const search = useUserSearch(invite.value, config?.userSearchEnabled === true, [
     ...(standing ? [standing.owner.id] : []),
@@ -115,6 +131,13 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     ...collaborators.filter(({ access }) => covers(access, target) && !(gadget && inviteAccess === 'use' && holdsOnlyView(access, gadget.gadgetId))).map(({ profile }) => profile.id),
   ])
   const removal = useRemoval({ session, people: [user, ...(standing ? [standing.owner] : []), ...collaborators] })
+  const [removingResource, setRemovingResource] = useState<ProtectedResource>()
+  const resourcesBackRef = useRef<HTMLButtonElement>(null)
+  const mainCloseRef = useRef<HTMLButtonElement>(null)
+  const loadRemovingChats = useCallback(
+    () => session.chatsUsingResource(nonAmbientIds(removingResource)),
+    [session, removingResource],
+  )
 
   const setLink = (access: GadgetAccess | 'off') => {
     if (linkPending || connection?.blocked()) return
@@ -123,8 +146,18 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     session.setLink(access).catch((error: unknown) => setProblem(messageOf(error))).finally(() => setLinkPending(false))
   }
 
-  const changeAccess = ({ profile }: CollaboratorInfo, access: GadgetAccess) => {
+  const changeAccess = (person: CollaboratorInfo, access: GadgetAccess, confirmed = false) => {
     if (changing !== undefined || connection?.blocked()) return
+    const { profile } = person
+    if (heldOf(person) === 'view' && access === 'use') {
+      if (!checkReady) return
+      if (!confirmed && privateResources.length) {
+        setChanged(undefined)
+        setConfirmation({ kind: 'upgrade', userId: profile.id })
+        return
+      }
+    }
+    setConfirmation(undefined)
     setChanging(profile.id)
     setChanged(undefined)
     session.changeAccess(profile.id, access).then(
@@ -141,6 +174,29 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   const feedbackId = `share-${workspaceId}-feedback`
   const removable = (person: CollaboratorInfo) => standing !== undefined && person.profile.id !== user.id && canChange(person, standing, user.id)
   const resources = ready?.requirements && protectedResources(ready.requirements, ready.vendors)
+  const privateResources = resources?.filter(resource => resource.ownerOnly) ?? []
+  const checkReady = Boolean(ready?.requirementsSettled && (ready.requirements?.length === 0 || ready.vendors !== undefined || ready.vendorsFailed))
+  const warning = privateResources.length === 1 ? 'Can’t open it without access to this'
+    : privateResources.length > 1 ? 'Can’t open it without access to these' : undefined
+  const confirmingInvite = confirmation?.kind === 'invite' && warning !== undefined
+
+  const handleInviteSubmit = (userId: string) => {
+    if (inviteAccess === 'use' && !checkReady) return
+    if (inviteAccess === 'use' && warning && !refusal(userId)) {
+      invite.setValue(userId)
+      setConfirmation({ kind: 'invite', userId })
+      return
+    }
+    invite.invite(userId)
+  }
+
+  const confirmInvite = (access: GadgetAccess) => {
+    if (confirmation?.kind !== 'invite' || connection?.blocked() || (access === 'use' && !checkReady)) return
+    setConfirmation(undefined)
+    setInviteAccess(access)
+    invite.invite(confirmation.userId, gadget ? access : undefined)
+  }
+
   const linkGives = gadget ? ACCESS_LABELS[linkAccess ?? 'use'] : 'Can join'
   // As people are given it, so that the link reads as one more of them. A view link made before
   // views were forbidden still says what it is.
@@ -173,12 +229,20 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   }
 
   const what = gadget?.title ?? title
-  const resourcesShown = subpage === 'resources' && resources !== undefined
+  const resourcesShown = subpage === 'resources' && resources !== undefined && resources.length > 0
   const snapshotShown = subpage === 'snapshot' && snapshotOffered && gadget !== undefined
 
   return (
     <>
-      {resourcesShown && <ProtectedResources gadget={gadget !== undefined} resources={resources} onBack={() => setSubpage(undefined)} />}
+      {resourcesShown && (
+        <ProtectedResources
+          gadget={gadget !== undefined}
+          resources={resources}
+          backRef={resourcesBackRef}
+          onBack={() => setSubpage(undefined)}
+          onRemove={!gadget && standing?.canShare ? (resource) => { if (!connection?.blocked()) setRemovingResource(resource) } : undefined}
+        />
+      )}
       {snapshotShown && standing && (
         <Snapshot
           workspaceId={workspaceId}
@@ -209,7 +273,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                   : 'People you add can create chats, edit gadgets, and invite other users.'}
             </Dialog.Description>
           </div>
-          <CloseButton />
+          <CloseButton buttonRef={mainCloseRef} />
         </header>
 
         {/* Room at its top for the field's focus ring, which its scrolling would otherwise cut off. */}
@@ -227,23 +291,55 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                 <div className="flex flex-col gap-2">
                   <InviteField
                     value={invite.value}
-                    onValueChange={invite.setValue}
-                    onInvite={(userId) => invite.invite(userId)}
+                    onValueChange={(next) => {
+                      if (confirmation?.kind === 'invite') setConfirmation(undefined)
+                      invite.setValue(next)
+                    }}
+                    onInvite={handleInviteSubmit}
                     pending={invite.pending}
                     suggestions={search}
                     invalid={invite.feedback?.tone === 'error'}
                     describedBy={invite.feedback ? feedbackId : undefined}
-                    disabled={viewForbidden}
+                    disabled={viewForbidden || confirmingInvite || (inviteAccess === 'use' && !checkReady)}
                     access={gadget && (viewsAllowed || inviteAccess === 'view') && (
                       <AccessMenu
                         label={ACCESS_LABELS[inviteAccess]}
                         of="whoever you invite"
                         disabled={invite.pending}
-                        choices={{ options: offered, value: inviteAccess, onChange: setInviteAccess }}
+                        choices={{
+                          options: offered,
+                          value: inviteAccess,
+                          onChange: (next) => {
+                            if (confirmation?.kind === 'invite') setConfirmation(undefined)
+                            setInviteAccess(next)
+                          },
+                        }}
                       />
                     )}
                   />
                   {viewForbidden && <Banner title="View-only sharing is turned off on this deployment. Choose Can use to give live access." />}
+                  {confirmingInvite && (
+                    <section aria-label="Access check" role="alert" className="appears flex flex-col gap-3 rounded-3xl bg-kumo-tint p-3">
+                      <div className="flex items-center gap-3 px-1">
+                        <Avatar name={confirmation.userId} className="bg-kumo-base" />
+                        <div className="flex min-w-0 flex-1 flex-col leading-snug">
+                          <span className="truncate text-sm font-medium text-kumo-default">{confirmation.userId}</span>
+                          <span className="flex items-center gap-1.5 text-sm text-kumo-default">
+                            <Alert02Icon aria-hidden="true" className="size-4 shrink-0 text-kumo-warning" />
+                            <span className="break-words">
+                              {warning}
+                            </span>
+                          </span>
+                        </div>
+                      </div>
+                      <ShareWarning resources={privateResources} onReview={() => setSubpage('resources')}>
+                        {gadget && viewsAllowed && (
+                          <Button variant="primary" onClick={() => confirmInvite('view')}>Share view only</Button>
+                        )}
+                        <Button variant={gadget && viewsAllowed ? 'secondary' : 'primary'} disabled={!checkReady} onClick={() => confirmInvite('use')}>{gadget ? 'Share anyway' : 'Invite anyway'}</Button>
+                      </ShareWarning>
+                    </section>
+                  )}
                   {invite.feedback && (invite.feedback.tone === 'error'
                     ? <div id={feedbackId}><Banner title={invite.feedback.message} /></div>
                     : <ShareNote id={feedbackId} tone={invite.feedback.tone}>{invite.feedback.message}</ShareNote>)}
@@ -285,29 +381,43 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                     const label = changing === id ? 'Changing…' : gadget ? ACCESS_LABELS[held] : 'Member'
                     const mine = removable(person)
                     // Anyone who can share can give its use; narrowing takes their grant away first.
-                    const changeable = gadget !== undefined && standing.canShare && id !== user.id && (held === 'view' || (mine && viewsAllowed))
+                    const changeable = gadget !== undefined && standing.canShare && id !== user.id && (held === 'view' ? checkReady : mine && viewsAllowed)
+                    const upgradeBlocked = changeable && held === 'view' && confirmation?.kind === 'upgrade' && confirmation.userId === id && warning !== undefined
                     return (
-                      <MemberListItem
-                        key={id}
-                        name={name}
-                        role={label}
-                        you={id === user.id}
-                        landed={invite.landed === id}
-                        access={mine || changeable
-                          ? (
-                              <AccessMenu
-                                label={label}
-                                of={name}
-                                disabled={changing !== undefined}
-                                choices={changeable
-                                  // Down to a view only by whoever could take it away.
-                                  ? { options: mine ? offered : offered.filter(({ value }) => value === 'use'), value: held, onChange: (access) => changeAccess(person, access) }
-                                  : undefined}
-                                remove={mine ? { label: gadget ? `Remove from ${gadget.title}` : 'Remove from workspace', onRemove: () => removal.ask({ id, name }) } : undefined}
-                              />
-                            )
-                          : undefined}
-                      />
+                      <div key={id} className="flex flex-col">
+                        <MemberListItem
+                          name={name}
+                          role={label}
+                          you={id === user.id}
+                          landed={invite.landed === id}
+                          detail={upgradeBlocked ? warning : undefined}
+                          access={mine || changeable
+                            ? (
+                                <AccessMenu
+                                  label={label}
+                                  of={name}
+                                  disabled={changing !== undefined}
+                                  choices={changeable
+                                    // Down to a view only by whoever could take it away.
+                                    ? { options: mine ? offered : offered.filter(({ value }) => value === 'use'), value: held, onChange: (access) => changeAccess(person, access) }
+                                    : undefined}
+                                  remove={mine ? { label: gadget ? `Remove from ${gadget.title}` : 'Remove from workspace', onRemove: () => {
+                                    if (upgradeBlocked) setConfirmation(undefined)
+                                    removal.ask({ id, name })
+                                  } } : undefined}
+                                />
+                              )
+                            : undefined}
+                        />
+                        {upgradeBlocked && (
+                          <div className="appears px-1.5 pt-1 pb-2">
+                            <ShareWarning resources={privateResources} onReview={() => setSubpage('resources')}>
+                              <Button variant="primary" onClick={() => setConfirmation(undefined)}>Keep view only</Button>
+                              <Button variant="secondary" onClick={() => changeAccess(person, 'use', true)}>Upgrade anyway</Button>
+                            </ShareWarning>
+                          </div>
+                        )}
+                      </div>
                     )
                   })}
                   {link && (
@@ -361,13 +471,29 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
       </div>
       {/* Within it, so that it is the one Escape and a click outside put away. */}
       {removal.dialog && <RemovalDialog {...removal.dialog} gadget={gadget?.title} />}
+      <RemoveResourceDialog
+        open={removingResource !== undefined}
+        onOpenChange={(open) => { if (!open) setRemovingResource(undefined) }}
+        title={removingResource?.title ?? ''}
+        loadChats={loadRemovingChats}
+        onConfirm={async (chatIds) => {
+          if (connection?.blocked()) throw new Error('Not connected. Try again once it’s back.')
+          await session.removeResource(nonAmbientIds(removingResource), chatIds)
+          const next = session.getSnapshot()
+          const empty = next.status === 'ready' && protectedResources(next.requirements ?? [], next.vendors)?.length === 0
+          setRemovingResource(undefined)
+          if (empty) setSubpage(undefined)
+          // The trigger row was unmounted by the refresh; keep focus inside the sharing dialog.
+          requestAnimationFrame(() => (empty ? mainCloseRef.current : resourcesBackRef.current)?.focus({ preventScroll: true }))
+        }}
+      />
     </>
   )
 }
 
 // The dialog's own close, at the end of each page's header.
-const CloseButton = () => (
-  <Dialog.Close render={(props) => <Button {...props} variant="ghost" icon={<Cancel01Icon weight="bold" />} aria-label="Close" className="text-kumo-subtle hover:text-kumo-default focus-visible:text-kumo-default" />} />
+const CloseButton = ({ buttonRef }: { buttonRef?: Ref<HTMLButtonElement> }) => (
+  <Dialog.Close render={(props) => <Button {...props} ref={buttonRef} variant="ghost" icon={<Cancel01Icon weight="bold" />} aria-label="Close" className="text-kumo-subtle hover:text-kumo-default focus-visible:text-kumo-default" />} />
 )
 
 // How long the dialog takes to glide to a page's height (`SurfaceGlide`), and a little.
@@ -452,46 +578,62 @@ const Snapshot = ({ workspaceId, gadget, workspaceTitle, owner, expanded, onExpa
 
 /**
  * What a workspace reads that someone it is shared with must be able to see with their own
- * account, in the share dialog's place: each by its name, under its service's logo, linked where it
- * has an address, which is what to give them access to first.
+ * account, sorted with statically private (`ownerOnly`) resources first, followed by everything
+ * else (each preserving the gadget's `resourceTree` paths).
  */
-const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; resources: ProtectedResource[]; onBack: () => void }) => (
-  <>
-    <header className="flex items-center gap-2 p-6 pb-2">
-      <Button variant="ghost" icon={<ArrowLeft01Icon weight="bold" />} aria-label="Back to sharing" onClick={onBack} className="-ms-2 text-kumo-subtle hover:text-kumo-default" />
-      {/* A heading rather than the dialog's title, which stays the sharing's, kept under it. */}
-      <h2 className="min-w-0 flex-1 truncate text-lg font-medium text-kumo-default">Protected resources</h2>
-      <CloseButton />
-    </header>
-    <div className="appears flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pb-6">
-      <p className="text-base text-pretty text-kumo-subtle">
-        People you add must verify access to these resources before they can use this {gadget ? 'gadget' : 'workspace'}.
-      </p>
-      <ListGroup label="Protected resources">
-        {resources.map(({ key, title, url, service, detail }) => {
-          const href = webUrl(url)
-          const row = (
-            <>
-              <ServiceLogo name={service.name} src={service.logoUrl} color={service.color} small />
-              <span className="flex min-w-0 flex-1 flex-col leading-snug">
-                <span className="truncate font-medium text-kumo-default">{title}</span>
-                <span className="truncate text-kumo-subtle">{detail ?? service.name}</span>
-              </span>
-            </>
-          )
-          return href ? (
-            <a key={key} href={href} target="_blank" rel="noreferrer noopener" className="group flex items-center gap-3 rounded-2xl p-3 text-base hover:bg-kumo-contrast/5">
-              {row}
-              <LinkSquare02Icon aria-label="Opens in a new tab" className="size-4 shrink-0 text-kumo-subtle opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 pointer-coarse:opacity-100" />
-            </a>
-          ) : (
-            <div key={key} className="flex items-center gap-3 rounded-2xl p-3 text-base">{row}</div>
-          )
-        })}
-      </ListGroup>
-    </div>
-  </>
-)
+const ProtectedResources = ({ gadget, resources, backRef, onBack, onRemove }: {
+  gadget: boolean
+  resources: ProtectedResource[]
+  backRef?: Ref<HTMLButtonElement>
+  onBack: () => void
+  onRemove?: (resource: ProtectedResource) => void
+}) => {
+  const privateResources = resources.filter((resource) => resource.ownerOnly)
+  const other = resources.filter((resource) => !resource.ownerOnly)
+  const handleRemove = onRemove
+    ? (key: string) => {
+        const resource = resources.find((candidate) => candidate.key === key)
+        if (resource) onRemove(resource)
+      }
+    : undefined
+  return (
+    <>
+      <header className="flex items-center gap-2 p-6 pb-2">
+        <Button ref={backRef} variant="ghost" icon={<ArrowLeft01Icon weight="bold" />} aria-label="Back to sharing" onClick={onBack} className="-ms-2 text-kumo-subtle hover:text-kumo-default" />
+        {/* A heading rather than the dialog's title, which stays the sharing's, kept under it. */}
+        <h2 className="min-w-0 flex-1 truncate text-lg font-medium text-kumo-default">Protected resources</h2>
+        <CloseButton />
+      </header>
+      <div className="appears flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-6 pb-6">
+        <p className="text-base text-pretty text-kumo-subtle">
+          People you add must verify access to these resources before they can use this {gadget ? 'gadget' : 'workspace'}.
+        </p>
+        {privateResources.length > 0 && (
+          <ProtectedResourceList
+            heading={{
+              title: 'Private',
+              count: privateResources.length,
+              description: gadget
+                ? 'These resources prevent other people from using this gadget live.'
+                : 'These resources prevent other people from opening this workspace.',
+            }}
+            entries={resourceTree(privateResources)}
+            onRemove={handleRemove}
+          />
+        )}
+        {other.length > 0 && (
+          <ProtectedResourceList
+            heading={privateResources.length > 0
+              ? { title: 'Other protected resources', count: other.length }
+              : undefined}
+            entries={resourceTree(other)}
+            onRemove={handleRemove}
+          />
+        )}
+      </div>
+    </>
+  )
+}
 
 /**
  * Who a workspace, or one of its gadgets, is shared with, and the way to share it with more, over

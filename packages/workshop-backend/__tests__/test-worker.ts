@@ -59,6 +59,8 @@ export { FetchLoopback } from "../src/server.js";
 export { GatekeeperHookLoopback } from "../src/server.js";
 /** The verifier a built-in connection's observers are checked with, likewise. */
 export { KernelObserverVerifier } from "../src/server.js";
+/** What enables, disables and delivers to a watcher of the admin connection, likewise. */
+export { AdminReportHookController } from "../src/server.js";
 /**
  * The Workshop's connect callback, reachable through `ctx.exports`: the pool derives those from this
  * module's own declarations, so an entrypoint a test reaches that way has to be named here rather

@@ -16,7 +16,7 @@ declare module "cloudflare:workers" {
 /** A deployment admin of the harness's default environment. */
 export const ADMIN = "admin@example.test";
 
-/** The other deployment admin of the harness's default environment. */
+/** The other deployment admin of the harness's default environment, and its one super admin. */
 export const OTHER_ADMIN = "other-admin@example.test";
 
 /**
@@ -53,6 +53,7 @@ export function adminSettingsHarness(vars: object = {}): {
     inDo: (run, more = {}) => runInDurableObject(stub, async (_host, state) => {
       const settingsEnv = {
         ADMINS: [ADMIN, OTHER_ADMIN],
+        SUPER_ADMINS: [OTHER_ADMIN],
         ADMIN_WORKSPACE_ACCESS_MAX: "content",
         ...vars, ...more, BLUEPRINTS,
       };

@@ -96,8 +96,8 @@ In the Context Library (`gatekeeper-context`), not the kernel:
 Checked and needing no kernel change: developer mode's model picker (`listModels()`,
 `setPreferredModel()`, and the model sent with a message); paging a chat's history (the
 scaffold's `limit`); unread, marking a chat unread from a message, and notifications; costs, which
-are the server's `totalCost`; retrying a template's failed publish (`retryBlueprintPublish()`
-exists, the app doesn't use it yet); the connections list, which each page subscribes to for
+are the server's `totalCost`; retrying a template's failed publish (`retryBlueprintPublish()`,
+which the app offers as Try again where the workspace lists the template as `dirty`); the connections list, which each page subscribes to for
 itself but could share in the app; the home composer offering the user's own skills when a
 workspace is chosen, where `Overseer.listSlashCommands()` would give that workspace's; and
 gatekeeper apps' workspace titles (`resolveWorkspaceTitles`), which read the whole workspace list
@@ -115,7 +115,7 @@ where the app's `WorkspacesProvider` already has it.
 | **Chats and the sidebar** | | |
 | Keeping a chat's changes at the end of its turn on the server, as a policy of the workspace, under the chat lock and safe over a restart | left for later; meanwhile the browser that has the chat open keeps them when its agent goes idle, or when it opens on changes left idle, and the workspace has no collaborators, updating from mainline and retrying once on a stale head (scaffold; main always asks), so nothing is kept by itself while no tab has it open and two tabs can both try | a turn-end keep policy in the Overseer that says why it leaves changes to be kept by hand |
 | The sidebar lists workspaces, not each chat in them as the prototype did | not ported yet | none (`getUnreadThreads()` for unread chats; `listChats({kind: "chats", limit})` for all, paged) |
-| Right-click menus on library rows and cards and templates, opening what the item's ⋯ has; templates have no ⋯ yet | a design addition for Balint to agree | none |
+| Right-click menus on library rows and cards and templates, opening what the item's ⋯ has; a listed template has no ⋯ yet (its page has one, for Download and featuring) | a design addition for Balint to agree | none |
 | A Share button in a chat's header | `ChatHeader` has no place for it (`ChatLayout`'s `headerEnd` could take one) | none |
 | **Agents and automations** | | |
 | Setting up an agent to report back to the chat that made it | the chat isn't a field of the spawner | `reportsToChatId` on `newAgentSpawnerGatekeeper`, and a way for a run's report to reach that chat |
@@ -136,14 +136,14 @@ where the app's `WorkspacesProvider` already has it.
 | Keeping a gadget's code without a chat | deferred: View code's Save keeps through the chat beside it, or an "Edits to …" chat made for it on a gadget's page (agent off), reading the head first and taking the change back out if the keep is stale; that makes chats nobody wrote in, refuses while the chat beside it is busy, and can leave a submitted change behind if the tab dies between submitting and keeping. Nothing is overwritten: `mergeChanges` refuses a stale head | `GadgetClient.commitCode`, checked against the commit it was edited from in one step: a second writer of a gadget's head beside `mergeChanges`, publishing what a merge does |
 | Allow everything for a gadget's permissions | not on `GadgetClient`; asking again for a workspace's rule already works (`listAutoApprovedActionKinds()`, `listPreApprovableActions()`) | `setAutoApprove` per gadget, with per-gadget rules, for actions that can be auto-approved |
 | Editing a gadget's description, kind or icon | no setters; the description and icon are its template's | a description setter, `setKind`, and an icon of its own |
-| Adding a service or model to a gadget from its settings, or managing a binding's account there | not built; a binding names a gatekeeper, not an account | none to add one (`newGatekeeper()`, `bind()`); seeing and changing the account behind a binding needs it on the binding |
+| ~~Adding a service, model or agent to a gadget from its settings~~; managing a binding's account there | adding is done: the Connections and Agents tabs add through the chat's flow and bind at once (`bindWithSuggestedName()`), what the workspace already has first; a binding names a gatekeeper, not an account | seeing and changing the account behind a binding needs it on the binding |
 | Knowing which chat made a gadget, to offer it first | not recorded (`GadgetSummary.chatId` is only while it is provisional) | an origin chat on the gadget |
 | Editing files that aren't text, links and executables; seeing a chat's changes not yet kept in View code; linking to a file's lines; previewing a draft before it is saved | the app sets whole text files; the old app's OT client isn't ported; the address has no place for lines | for links, modes and binary files, a code change that keeps a file's mode and sets bytes outside a worktree; none for the rest (`getUiBundle(chatId)` previews what a chat submitted, not a draft) |
 | Removing an item from the Library without deleting it | the library lists what workspaces made, with no hide | none: a hide kept in the app's preferences, as stars are |
 | A creation's card drawn as the file it will make, and a gadget colour on output cards | needs the previews; prototype styling | none for the kind of file (row 31) or a colour drawn from it; a preview of what will be made needs a previews API |
 | **Templates, settings and skills** | | |
 | Making a template in an existing workspace; it is always a new one | no call from the app (the agent's `createGadget` takes a blueprint) | `createGadgetFromBlueprint` on the Overseer, with the bindings chosen |
-| A screenshot when publishing, and service logos on template cards | scope | none (`createBlueprint()` and `updateBlueprint()` take a screenshot; the logos are on each vendor) |
+| ~~A screenshot when publishing~~, and service logos on template cards | the screenshot is done: Create template and a template's Edit details take a picture (`TemplateScreenshotField`); the logos are scope | none (the logos are on each vendor) |
 | One key per AI provider rather than per model | a key is a field of each model (`addModel(copySecretsFrom)` copies it); scope | a per-user provider credential |
-| The user's own decision models | the model form turns them away; scope | none (`addModel()` and `listModels("decision")` take them) |
+| ~~The user's own decision models~~ | — | done: the model form takes one, chosen or typed in, and Settings › Models lists, edits, duplicates and removes them after the ones that chat (`listModels("decision")`) |
 | A skill's Auto-use and exact casing kept past the visit, in the Context Library's app | the Context Library doesn't store them; Auto-use does nothing yet | none in the kernel; `gatekeeper-context` keeps a title apart from the skill's name, and Auto-use, used when skills are found |

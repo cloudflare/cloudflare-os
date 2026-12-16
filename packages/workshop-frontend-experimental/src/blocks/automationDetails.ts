@@ -24,7 +24,7 @@ export type AutomationDetails = {
 
 /** What deleting one does, as both ways of asking say it. */
 export const deletionWords = ({ gadget }: Pick<AutomationDetails, 'gadget'>) =>
-  `It won’t run again, and this can’t be undone. ${gadget ? `“${gadget.title}”` : 'The app it runs'} stays as it is. To stop it for a while instead, turn it off.`
+  `It won’t run again, and this can’t be undone. ${gadget ? `“${gadget.title}”` : 'The gadget it runs'} stays as it is. To stop it for a while instead, turn it off.`
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 

@@ -325,6 +325,8 @@ async function recordedOpen(name: string, seed: (impl: ObserverImpl) => void,
   return await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
     let impl = instance["impl"];
     seedOwner(impl);
+    // A workspace that exists: SharingOpen records nothing for one with no owner.
+    impl.ownerId = "owner-user";
     seed(impl);
     impl.storage.observers.put(
         { profileId: "alice", observerId: "obs-1", accountChoices: { 1: 10, 2: 20 } });

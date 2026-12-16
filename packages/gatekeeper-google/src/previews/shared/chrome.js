@@ -1,30 +1,38 @@
 // What every preview of this gatekeeper shares: its colors, and the parts around the resource it
 // draws. Those are the page the resource is drawn on, the status, the note on changes that no
-// longer fit, the change navigator and the part navigator, the way out to the file itself, the
-// outline sheet and the dot it puts on what holds a change, and the loading and error states. A
+// longer fit, the part navigator, the outline sheet and the dot it puts on what holds a change,
+// and the loading and error states. A
 // preview imports this as ./ui/chrome.js and draws its resource into `page`.
 //
 // Importing it builds those parts into the frame's document, which holds one preview.
 
 const styleSheet = document.createElement('style');
 styleSheet.textContent = `
-  :root { color-scheme: light dark; --page: #fff; --desk: #f1f3f4; --ink: #1f1f1f; --dim: #5f6368;
-    --line: #dadce0; --mark: #e6f4ea; --mark-ink: #137333; --gone: #fce8e6; --gone-ink: #a50e0e;
-    --edit: #f3e8fd; --edit-ink: #8430ce; --link: #1a73e8; --chip: #f1f3f4; --shine: #e8eaed; --width: 816px;
-    --paper: 0 1px 2px rgb(60 64 67 / .2), 0 4px 14px rgb(60 64 67 / .1);
-    --float: 0 1px 3px rgb(60 64 67 / .24), 0 6px 20px rgb(60 64 67 / .14); }
+  /* The page is drawn as Google draws it; what is around it is the Workshop's: its neutral greys,
+     its type, and controls that sit on one quiet island, edged by a hairline rather than a shadow. */
+  :root { color-scheme: light dark; --page: #fff; --desk: oklch(96.5% 0 0); --ink: oklch(20% 0 0);
+    --dim: oklch(52% 0 0); --line: oklch(91% 0 0); --hair: rgb(0 0 0 / .08); --press: oklch(95% 0 0);
+    --mark: #e6f4ea; --mark-ink: #137333; --gone: #fce8e6; --gone-ink: #a50e0e;
+    --edit: #f3e8fd; --edit-ink: #8430ce; --link: #1a73e8; --chip: oklch(95% 0 0); --shine: oklch(92% 0 0);
+    --width: 816px; --ui: 'Inter Variable', Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+    --paper: 0 0 0 1px rgb(0 0 0 / .05), 0 1px 3px rgb(0 0 0 / .06);
+    --float: 0 0 0 1px var(--hair), 0 1px 2px rgb(0 0 0 / .04), 0 6px 20px rgb(0 0 0 / .06); }
   @media (prefers-color-scheme: dark) {
-    :root { --page: #1f1f1f; --desk: #131314; --ink: #e3e3e3; --dim: #9aa0a6; --line: #3c4043;
+    :root { --page: #1f1f1f; --desk: oklch(15% 0 0); --ink: oklch(94% 0 0); --dim: oklch(68% 0 0);
+      --line: oklch(28% 0 0); --hair: rgb(255 255 255 / .09); --press: oklch(27% 0 0);
       --mark: #1e3a2a; --mark-ink: #81c995; --gone: #3b1f1d; --gone-ink: #f28b82;
-      --edit: #2f2440; --edit-ink: #c58af9; --link: #8ab4f8; --chip: #2d2f31; --shine: #3c4043;
-      --paper: 0 0 0 1px var(--line);
-      --float: 0 0 0 1px var(--line), 0 8px 24px rgb(0 0 0 / .5); }
+      --edit: #2f2440; --edit-ink: #c58af9; --link: #8ab4f8; --chip: oklch(25% 0 0); --shine: oklch(30% 0 0);
+      --paper: 0 0 0 1px var(--hair);
+      --float: 0 0 0 1px var(--hair), 0 8px 24px rgb(0 0 0 / .5); }
   }
   html, body { margin: 0; height: 100%; background: var(--desk); color: var(--ink);
     font: 11pt/1.5 Arial, Helvetica, sans-serif; }
+  /* What floats over the page, and what is said in place of it, is in the Workshop's type. */
+  :is(#bar, #pager, #missed, #outline, #error) { font-family: var(--ui); -webkit-font-smoothing: antialiased;
+    font-feature-settings: 'cv11', 'ss01'; letter-spacing: -.003em; }
   button { font: inherit; color: inherit; cursor: pointer; }
-  :is(button, #original):focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
-  :is(.nav button, #outline-toggle, #original, .fold):active { transform: scale(.9); }
+  button:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
+  :is(.nav button, #outline-toggle, .fold, .views button, .switch > i):active { transform: scale(.94); }
   [hidden] { display: none !important; }
 
   /* What has just arrived, what is being pointed out, and what is still being read. */
@@ -43,87 +51,113 @@ styleSheet.textContent = `
   .ghost { height: 12px; margin: 14px 0 !important; min-height: 0 !important; border-radius: 6px; }
   @keyframes shimmer { to { background-position: -200% 0; } }
 
-  /* In a pane too narrow for them in one row, they take another. */
-  #bar { position: fixed; z-index: 1; top: 10px; right: 14px; max-width: calc(100% - 28px); display: flex;
-    flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; font-size: 12px; color: var(--dim); }
-  /* Held back a moment, so a refresh that is quick does not blink. */
-  #bar > span:not(:empty) { display: flex; align-items: center; gap: 7px; padding: 5px 12px 5px 10px;
-    border-radius: 999px; background: var(--page); box-shadow: var(--float);
-    animation: arrive .2s ease-out .15s backwards; }
-  #bar > span:not(:empty)::before { content: ''; box-sizing: border-box; width: 12px; height: 12px;
-    border: 1.5px solid var(--line); border-top-color: var(--link); border-radius: 50%;
+  /* The controls over the page's corner are one island: what is being done, what could not be
+     shown and the copy shown, side by side, parted by a hairline. The way out to the file itself is
+     the Workshop's to offer, beside the frame, not the frame's. In a pane too
+     narrow for it the island keeps to its corner and its labels shorten. */
+  #bar { position: fixed; z-index: 1; top: 8px; right: 10px; max-width: calc(100% - 64px); display: flex;
+    align-items: center; gap: 2px; padding: 3px; border-radius: 999px; background: var(--page);
+    box-shadow: var(--float); font-size: 12.5px; line-height: 1; color: var(--dim);
+    animation: arrive .2s ease-out; }
+  #bar:not(:has(> :not([hidden], span:empty))) { display: none; }
+  /* Out of the flow, so it is no part of what it stands before. */
+  #bar > :not([hidden], span:empty) ~ :not([hidden], span:empty) { position: relative; margin-left: 9px; }
+  #bar > :not([hidden], span:empty) ~ :not([hidden], span:empty)::before { content: ''; position: absolute;
+    top: calc(50% - 8px); left: -6px; width: 1px; height: 16px; background: var(--hair); pointer-events: none; }
+  /* Held back a moment, so a refresh that is quick does not blink: a turning ring, and the word. */
+  #bar > span:not(:empty) { display: flex; align-items: center; gap: 7px; height: 26px; padding: 0 8px;
+    white-space: nowrap; animation: arrive .2s ease-out .15s backwards; }
+  #bar > span:not(:empty)::after { content: ''; order: -1; box-sizing: border-box; width: 12px; height: 12px;
+    border: 1.5px solid var(--line); border-top-color: var(--ink); border-radius: 50%;
     animation: spin .7s linear infinite; }
   @keyframes spin { to { transform: rotate(1turn); } }
-  /* Beside the navigator, which steps through the changes that are shown: these are the ones that are not. */
-  #stale { display: flex; align-items: center; gap: 6px; padding: 5px 12px 5px 9px; border-radius: 999px;
-    background: var(--gone); color: var(--gone-ink); box-shadow: var(--float); white-space: nowrap;
-    cursor: help; animation: arrive .2s ease-out; }
-  .nav { display: flex; align-items: center; gap: 2px; padding: 2px 3px 2px 12px;
-    border-radius: 999px; background: var(--page); box-shadow: var(--float); color: var(--ink);
-    font-size: 12px; white-space: nowrap; animation: arrive .2s ease-out; }
+  /* The changes that are not shown, said quietly: a sign in the color of what is wrong, and words. */
+  #stale { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px 0 4px; color: var(--ink);
+    white-space: nowrap; cursor: help; }
+  #stale > svg { flex: none; color: var(--gone-ink); }
+  /* In a narrow pane it says so in fewer words, and the rest to whoever points at it or hears it. */
+  @media (max-width: 520px) { #stale > span > span { display: none; }
+    #bar > span:not(:empty) { gap: 0; padding: 0 7px; font-size: 0; } }
+  .nav { display: flex; align-items: center; gap: 2px; height: 32px; box-sizing: border-box;
+    padding: 3px 3px 3px 12px; border-radius: 999px; background: var(--page); box-shadow: var(--float);
+    color: var(--ink); font-size: 12.5px; white-space: nowrap; animation: arrive .2s ease-out; }
   .nav span { margin-right: 4px; color: var(--dim); }
   /* The word that says something holds a change, or is one: green where it adds, red where it
      removes, and purple where it edits or does both. */
   [data-touched]::after, .said { content: attr(data-says); flex: none; margin-left: 6px; padding: 0 6px;
-    border-radius: 999px; background: var(--mark); color: var(--mark-ink); font-size: 10px;
-    font-weight: 400; line-height: 16px; white-space: nowrap; }
+    border-radius: 999px; background: var(--mark); color: var(--mark-ink); font-size: 10.5px;
+    font-weight: 500; line-height: 17px; white-space: nowrap; }
   [data-touched="removed"]::after { background: var(--gone); color: var(--gone-ink); }
   [data-touched="changed"]::after, .said { background: var(--edit); color: var(--edit-ink); }
-  /* Which copy is shown: one control of equal parts, and a thumb that slides to the one pressed. */
+  /* Without the changes marked nothing says what holds one. */
+  .clean [data-touched]::after { content: none; }
+  /* Which copy is shown: one control of equal parts on a recessed track, and a raised thumb that
+     slides to the one pressed. */
   .views { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; flex: none;
-    padding: 2px; border-radius: 999px; background: var(--chip); }
+    padding: 2px; border-radius: 999px; background: var(--chip); font-family: var(--ui); }
   .views > i { position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc((100% - 4px) / var(--parts));
-    border-radius: 999px; background: var(--page); box-shadow: 0 1px 2px rgb(0 0 0 / .22);
-    transform: translateX(calc(var(--on, 0) * 100%)); transition: transform .2s ease-out; }
-  .views button { position: relative; padding: 2px 10px; border: 0; border-radius: 999px; background: none;
-    color: var(--dim); font-size: 11px; line-height: 1.6; white-space: nowrap; transition: color .15s; }
+    border-radius: 999px; background: var(--page); box-shadow: 0 0 0 1px var(--hair), 0 1px 2px rgb(0 0 0 / .06);
+    transform: translateX(calc(var(--on, 0) * 100%)); transition: transform .22s cubic-bezier(.2, 0, 0, 1); }
+  .views button { position: relative; padding: 0 10px; border: 0; border-radius: 999px; background: none;
+    color: var(--dim); font-size: 11.5px; font-weight: 500; line-height: 22px; white-space: nowrap;
+    transition: color .15s; }
   .views button:hover, .views button[aria-pressed="true"] { color: var(--ink); }
-  /* Among the buttons that float over the desk it is a sheet as they are, and its thumb a tint on it. */
-  #bar .views { background: var(--page); box-shadow: var(--float); animation: arrive .2s ease-out; }
-  #bar .views > i { background: color-mix(in srgb, var(--link) 16%, transparent); box-shadow: none; }
-  #bar .views button { padding: 3px 11px; font-size: 12px; line-height: 1.5; }
-  .nav button { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0;
+  /* On the island the track is the island itself, and the thumb a pressed grey on it. */
+  #bar .views { padding: 0; background: none; }
+  #bar .views > i { top: 0; bottom: 0; left: 0; width: calc(100% / var(--parts)); background: var(--press); box-shadow: none; }
+  #bar .views button { padding: 0 11px; font-size: 12.5px; line-height: 26px; }
+  @media (max-width: 440px) { #bar, #bar .views button { font-size: 12px; } #bar .views button { padding: 0 8px; } }
+  /* A switch for whether something is shown: its word, and a track the knob slides along. */
+  .switch { display: flex; align-items: center; gap: 9px; height: 26px; padding: 0 5px 0 10px; border: 0;
+    border-radius: 999px; background: none; color: var(--ink); font-family: var(--ui); font-size: 12.5px;
+    font-weight: 500; white-space: nowrap; transition: background .12s; }
+  .switch:hover { background: var(--press); }
+  .switch:focus-visible { outline-offset: -2px; }
+  .switch > i { position: relative; flex: none; width: 28px; height: 16px; border-radius: 999px;
+    background: var(--shine); transition: background .2s; }
+  .switch > i::after { content: ''; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px;
+    border-radius: 50%; background: var(--page); box-shadow: 0 1px 2px rgb(0 0 0 / .18);
+    transition: transform .2s cubic-bezier(.2, 0, 0, 1); }
+  .switch[aria-checked="true"] > i { background: var(--ink); }
+  .switch[aria-checked="true"] > i::after { transform: translateX(12px); }
+  .nav button { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0;
     border-radius: 50%; background: none; color: var(--dim); transition: background .12s, color .12s, opacity .12s; }
-  .nav button:hover { background: var(--chip); color: var(--ink); }
-  .nav button:disabled { opacity: .35; pointer-events: none; }
-  /* The way out to the file itself: a round button as the outline's is, in the corner across from it. */
-  #original { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 50%;
-    background: var(--page); box-shadow: var(--float); color: var(--dim); transition: color .15s;
-    animation: arrive .2s ease-out; }
-  #original:hover { color: var(--ink); }
-  /* In a narrow frame the Workshop's card for a change waiting lies across the foot, and what
-     stands there stands above it. */
-  @media (max-width: 900px) { .waiting { --foot: 120px; } }
-  /* The part navigator, at the foot of the frame as the change navigator is at its head. */
-  #pager { position: fixed; z-index: 1; right: 14px; bottom: calc(14px + var(--foot, 0px)); }
+  .nav button:hover { background: var(--press); color: var(--ink); }
+  .nav button:disabled { opacity: .3; pointer-events: none; }
+  /* In a narrow frame a Workshop may lay its card for a change waiting across the foot, and what
+     stands there stands above it: as far as the Workshop says it covers, or 120px where it says
+     nothing (lift(), coverOfFoot()). */
+  @media (max-width: 900px) { .waiting { --foot: var(--covered, 120px); } }
+  /* The part navigator, at the foot of the frame. */
+  #pager { position: fixed; z-index: 1; right: 12px; bottom: calc(12px + var(--foot, 0px)); }
   #pager .count { color: var(--ink); font-variant-numeric: tabular-nums; }
   /* A read that failed with the page drawn, said at its foot without taking it away: beside the
      part navigator, and above it where the frame has not the room for both. */
-  #missed { position: fixed; z-index: 9; inset: auto 16px calc(14px + var(--foot, 0px)); width: fit-content;
-    margin: 0 auto; display: flex; align-items: center; gap: 7px; padding: 2px 3px 2px 10px; border-radius: 14px;
-    background: var(--page); box-shadow: var(--float); color: var(--ink); font-size: 12px; line-height: 16px;
+  #missed { position: fixed; z-index: 9; inset: auto 16px calc(12px + var(--foot, 0px)); width: fit-content;
+    margin: 0 auto; display: flex; align-items: center; gap: 7px; padding: 3px 3px 3px 11px; border-radius: 999px;
+    background: var(--page); box-shadow: var(--float); color: var(--ink); font-size: 12.5px; line-height: 16px;
     animation: arrive .2s ease-out; }
   #missed[hidden] { display: none; }
   #missed svg { flex: none; color: var(--gone-ink); }
-  #missed button { flex: none; margin-left: 3px; padding: 4px 10px; border: 0; border-radius: 999px; background: none;
-    color: var(--link); font: inherit; font-weight: 500; transition: background .12s; }
-  #missed button:hover { background: color-mix(in srgb, var(--link) 12%, transparent); }
+  #missed button { flex: none; margin-left: 3px; padding: 5px 11px; border: 0; border-radius: 999px;
+    background: var(--ink); color: var(--page); font: inherit; font-weight: 500; transition: opacity .12s; }
+  #missed button:hover { opacity: .85; }
   @media (max-width: 660px) { body:has(#pager:not([hidden])) #missed { bottom: calc(56px + var(--foot, 0px)); } }
 
   /* The outline stands beside the page where there is room, and over it where there is not. Its
      button keeps its place: closed it floats as the other buttons do, and open it is the corner
      of the sheet, which unfolds from it and folds back into it. */
   :root { --outline: 240px; --top: 16px; --swift: .2s cubic-bezier(.2, 0, 0, 1);
-    --folded: inset(6px calc(100% - 38px) calc(100% - 34px) 10px round 14px); }
-  #outline-toggle { position: fixed; z-index: 3; top: 6px; left: 10px; display: grid;
-    place-items: center; width: 28px; height: 28px; border: 0; border-radius: 50%; background: var(--page);
+    --folded: inset(8px calc(100% - 42px) calc(100% - 40px) 10px round 16px); }
+  #outline-toggle { position: fixed; z-index: 3; top: 8px; left: 10px; display: grid;
+    place-items: center; width: 32px; height: 32px; border: 0; border-radius: 50%; background: var(--page);
     box-shadow: var(--float); color: var(--dim);
     transition: background var(--swift), box-shadow var(--swift), color .15s; }
   #outline-toggle:hover { color: var(--ink); }
   #outline-toggle[aria-expanded="true"] { background: none; box-shadow: none; }
-  #outline-toggle[aria-expanded="true"]:hover { background: var(--chip); }
+  #outline-toggle[aria-expanded="true"]:hover { background: var(--press); }
   #outline { position: fixed; z-index: 2; inset: 0 auto 0 0; display: flex; flex-direction: column;
-    width: 240px; font-size: 12px; --round: 0 12px 12px 0;
+    width: 240px; font-size: 12.5px; --round: 0 14px 14px 0;
     --cast: var(--float), 8px 0 32px rgb(0 0 0 / .18); }
   /* Hidden, it is still laid out, so that it folds away before it goes. */
   #outline[hidden] { display: flex !important; visibility: hidden; transition: visibility 0s .2s; }
@@ -136,9 +170,8 @@ styleSheet.textContent = `
   #outline[hidden] > div { animation: fold var(--swift) forwards; }
   @keyframes unfold { from { clip-path: var(--folded); } to { clip-path: inset(0 round var(--round)); } }
   @keyframes fold { from { clip-path: inset(0 round var(--round)); } to { clip-path: var(--folded); } }
-  #outline h2 { flex: none; margin: 0; padding: 0 0 0 48px; border-bottom: 1px solid transparent;
-    font-size: 11px; font-weight: 700; line-height: 39px; letter-spacing: .08em;
-    text-transform: uppercase; color: var(--dim); transition: border-color .15s; }
+  #outline h2 { flex: none; margin: 0; padding: 0 0 0 50px; border-bottom: 1px solid transparent;
+    font-size: 13px; font-weight: 600; line-height: 48px; color: var(--ink); transition: border-color .15s; }
   #outline.scrolled h2 { border-color: var(--line); }
   /* What is listed scrolls under its title, and its scrollbar stops short of the sheet's round corners. */
   #outline h2 + div { flex: 1 1 auto; min-height: 0; margin: 0 2px 8px 0; padding: 5px 8px 4px 14px;
@@ -147,13 +180,12 @@ styleSheet.textContent = `
   #outline .tab { display: flex; align-items: center; margin: 2px 0; padding: 0 6px 0 4px;
     border-radius: 999px; color: var(--dim); transition: background .12s, color .12s;
     scroll-margin: 8px 0; }
-  #outline .tab:hover { background: var(--chip); color: var(--ink); }
-  #outline .tab.on { background: color-mix(in srgb, var(--link) 14%, transparent); color: var(--ink); }
+  #outline .tab:hover { background: var(--press); color: var(--ink); }
+  #outline .tab.on { background: var(--press); color: var(--ink); }
   .tab .name { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; padding: 7px 4px;
     border: 0; border-radius: 999px; background: none; color: inherit; text-align: left; }
   .name:focus-visible { outline-offset: -2px; }
-  .tab.on .name { font-weight: 700; }
-  .tab.on .name > svg { color: var(--link); }
+  .tab.on .name { font-weight: 600; }
   .name > svg { flex: none; }
   .name > span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* The arrow that folds away what is under a name. Only it folds: the name beside it still goes
@@ -173,20 +205,20 @@ styleSheet.textContent = `
        as the outline unfolds, so the two are never over one another. */
     .outlined { padding-left: clamp(0px, 2 * (var(--outline) + 28px) - (100% - var(--width)), var(--outline) + 20px); }
     #outline { inset: var(--top) auto auto 8px; width: var(--outline);
-      max-height: calc(100% - var(--top) - 16px); --round: 8px; --cast: var(--paper); }
-    #outline-toggle { top: calc(var(--top) + 6px); left: 18px; }
+      max-height: calc(100% - var(--top) - 16px); --round: 14px; --cast: var(--paper); }
+    #outline-toggle { top: calc(var(--top) + 8px); left: 18px; }
   }
 
   #error { display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: 420px;
-    margin: 96px auto; padding: 0 24px; text-align: center; font-size: 13px; color: var(--dim);
+    margin: 96px auto; padding: 0 24px; text-align: center; font-size: 13px; line-height: 1.45; color: var(--dim);
     overflow-wrap: anywhere; animation: arrive .25s ease-out; }
   #error > svg { margin-bottom: 6px; color: var(--gone-ink); }
-  #error strong { font-size: 15px; color: var(--ink); }
+  #error strong { font-size: 15px; font-weight: 600; color: var(--ink); }
   #error p { margin: 0; }
   #error p:empty { display: none; }
-  #error button { margin-top: 14px; padding: 6px 16px; border: 1px solid var(--line);
-    border-radius: 999px; background: var(--page); color: var(--ink); transition: background .12s; }
-  #error button:hover { background: var(--chip); }
+  #error button { margin-top: 14px; padding: 8px 16px; border: 0; border-radius: 999px;
+    background: var(--ink); color: var(--page); font-weight: 500; transition: opacity .12s; }
+  #error button:hover { opacity: .85; }
   @media (prefers-reduced-motion: reduce) {
     *, ::before, ::after { animation: none !important; transition: none !important; }
   }
@@ -428,6 +460,21 @@ export function segmented(label, options, pick) {
   return group;
 }
 
+/**
+ * A switch for whether something is shown: `label` beside a track whose knob slides over when it
+ * is on. `flip(on)` is called with what a click turns it to; setSwitch() says what it is.
+ */
+export function switchControl(label, flip) {
+  const button = make('button', 'switch');
+  button.setAttribute('role', 'switch');
+  button.append(make('span', '', label), make('i'));
+  button.addEventListener('click', () => flip(button.getAttribute('aria-checked') !== 'true'));
+  return button;
+}
+
+/** Turns a switchControl() on or off. */
+export const setSwitch = (button, on) => button.setAttribute('aria-checked', String(on));
+
 /** Presses the part of a segmented() control that `name` names. */
 export function press(group, name) {
   [...group.querySelectorAll('button')].forEach((button, at) => {
@@ -438,8 +485,8 @@ export function press(group, name) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The status and the change navigator, which steps through the places the changes touch, and the
-// part navigator, which steps through the parts the resource is read in
+// The status and the part navigator, which steps through the
+// parts the resource is read in
 
 // The controls that float over the page's corner.
 const bar = document.body.appendChild(make('div'));
@@ -470,52 +517,38 @@ export function stepper(label, names, step) {
   return group;
 }
 
-const nav = bar.appendChild(stepper('Changes', ['Previous change', 'Next change'], step => showChange(step)));
-nav.id = 'nav';
-nav.hidden = true;
-/** Puts a control of a preview's own among those that float over the page, before the navigator. */
-export const addControl = control => bar.insertBefore(control, nav);
-
 /** The only addresses a preview follows: a file can hold any, a script's included. */
 export const WEB = /^https?:\/\//i;
 /** Has `link`, an `<a>`, lead to `href` in a browser tab of its own, which is not told where it was opened from. */
 export const linkOut = (link, href) => Object.assign(link, { href, target: '_blank', rel: 'noopener noreferrer' });
 
-// The way out to the file itself, last among the controls. A link, which a click opens in a tab
-// of its own: the frame may open no window.
-const original = bar.appendChild(Object.assign(make('a'), { id: 'original', hidden: true }));
-original.append(lineIcon('M12 4h4v4M16 4l-7 7M9 5H5.5A1.5 1.5 0 004 6.5v8A1.5 1.5 0 005.5 16h8a1.5 1.5 0 001.5-1.5V11', 16));
-// What Google calls the editor of each kind of file, by the kind as its address has it.
-const EDITORS = { document: 'Google Docs', spreadsheets: 'Google Sheets', presentation: 'Google Slides' };
+/** Puts a control of a preview's own last among those that float over the page. */
+export const addControl = control => bar.appendChild(control);
+
+// Whether the changes are marked, which every preview asks the same way, with the same switch in
+// the same place: on until the reader turns it off, and as they left it for every file and every
+// refresh after. Off, the body is `clean`, and each preview's styles draw the file as it will be,
+// with nothing marked on it.
+let marking = true;
+let onMarking = () => {};
+const markSwitch = addControl(switchControl('Show changes', on => {
+  marking = on;
+  setSwitch(markSwitch, on);
+  document.body.classList.toggle('clean', !on);
+  onMarking(on);
+}));
+markSwitch.title = 'Mark each change, or show the file as it will be';
+markSwitch.hidden = true;
+setSwitch(markSwitch, true);
 
 /**
- * Offers the file itself in Google's editor of its `kind`, by the `id` its session gives it. One
- * still to be created has none, and nothing is offered.
+ * The switch for whether changes are marked. `flip(on)` hears the reader turn it, after the body's
+ * `clean` has changed; offer(any) shows it while there are changes to mark, and on() says whether
+ * they are.
  */
-export function linkOriginal(kind, id) {
-  original.hidden = !id;
-  linkOut(original, `https://docs.google.com/${kind}/d/${encodeURIComponent(id)}/edit`);
-  original.title = `Open in ${EDITORS[kind]}`;
-  original.setAttribute('aria-label', original.title);
-}
-// Each place a change touches, as the elements drawn there, the one the navigator is on, and
-// what a preview does on being taken to one.
-let stops = [];
-let stop = -1;
-let reached;
-
-function showChange(step) {
-  for (const element of stops[stop] ?? []) element.classList.remove('here');
-  // From before the first, a step back is to the last.
-  stop = stop < 0 && step < 0 ? stops.length - 1 : (stop + step + stops.length) % stops.length;
-  // The change stepped to is the spot, over any text selected, which would name the one it is in.
-  getSelection().removeAllRanges();
-  reached?.(stops[stop][0]);
-  stops[stop][0].scrollIntoView({ block: 'center', behavior: motion() });
-  for (const element of stops[stop]) {
-    element.classList.add('here');
-    flash(element);
-  }
+export function markChanges(flip) {
+  onMarking = flip;
+  return { offer: any => { markSwitch.hidden = !any; }, on: () => marking };
 }
 
 // The part navigator, where a preview has one.
@@ -574,13 +607,24 @@ export function partNavigator(noun, onStep, leads = false) {
 /** Stands what is at the foot of the frame above the Workshop's card for a change `waiting`. */
 export const lift = waiting => document.body.classList.toggle('waiting', waiting);
 
+// How much of the frame's foot the Workshop covers, asked of it once: one that answers covers what
+// it says, as a number of pixels, and one that does not answer the card it lays there.
+const MOST_COVERED = 400;
+addEventListener('message', event => {
+  const { type, covers } = event.source === parent && event.data || {};
+  if (type !== 'foot' || !Number.isFinite(covers)) return;
+  document.documentElement.style.setProperty('--covered', `${Math.min(Math.max(covers, 0), MOST_COVERED)}px`);
+});
+parent.postMessage({ type: 'foot' }, '*');
+
 /**
  * Says how many changes the resource no longer fits: they are in neither copy, so not drawn. Said
- * with its reason beside the navigator, and in full to whoever points at it or hears it read.
+ * on the island at the head of the frame, and in full to whoever points at it or hears it read.
  */
 export function showStale(count, resource) {
   staleNote.hidden = count === 0;
-  staleLabel.textContent = count === 1 ? '1 change no longer applies' : `${count} changes no longer apply`;
+  // The words between are the ones a narrow pane leaves out: "2 out of date".
+  staleLabel.replaceChildren(String(count), make('span', '', count === 1 ? ' change is' : ' changes are'), ' out of date');
   staleNote.title = count === 1
     ? `1 change no longer fits this ${resource} and is not shown.`
     : `${count} changes no longer fit this ${resource} and are not shown.`;
@@ -590,25 +634,6 @@ export function showStale(count, resource) {
 /** What the status says is going on, or nothing. */
 export const status = text => { statusLine.textContent = text; };
 
-/**
- * Gives the navigator the places to step through: for each, the elements drawn there. `onStep`
- * is called with the first of a place's elements before a step scrolls to it. With `keep`, the
- * place last stepped to stays the one steps go on from, marked in what now stands for it, or the
- * first of the places it now holds.
- */
-export function setStops(places, onStep, keep = false) {
-  // Without `keep` the place stepped to is marked no longer: what stood for it may still be drawn.
-  const held = stops[stop] ?? [];
-  const was = keep ? held[0] : undefined;
-  stops = places;
-  reached = onStep;
-  stop = was?.isConnected ? places.findIndex(([first]) => was.contains(first)) : -1;
-  for (const element of held) element.classList.remove('here');
-  for (const element of stops[stop] ?? []) element.classList.add('here');
-  nav.hidden = stops.length === 0;
-  // Places, not requests: changes side by side are one place, and the Workshop counts the requests.
-  nav.setAttribute('aria-label', stops.length === 1 ? '1 changed place' : `${stops.length} changed places`);
-}
 
 // ---------------------------------------------------------------------------------------------
 // Loading, failing and refreshing
@@ -659,8 +684,8 @@ export function showPage() {
 /** Says the `resource` could not be loaded, in place of the page, and offers to `retry`. */
 export function showError(error, resource, retry) {
   page.hidden = true;
-  nav.hidden = true;
   if (pager) pager.hidden = true;
+  markSwitch.hidden = true;
   document.getElementById('error')?.remove();
   const box = document.body.appendChild(make('div'));
   box.id = 'error';

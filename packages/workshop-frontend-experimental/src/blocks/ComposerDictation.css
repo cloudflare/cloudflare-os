@@ -1,0 +1,23 @@
+/* The microphone while it listens: a ring that goes out from it, as sound does. With motion off
+   nothing goes out; the microphone is filled, in the colour of something under way, either way. */
+.composer-mic[data-listening]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 1rem;
+  height: 1rem;
+  margin: auto;
+  border: 1px solid currentColor;
+  border-radius: 9999px;
+  opacity: 0.45;
+  pointer-events: none;
+  animation: composer-mic-ring 1.2s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+@keyframes composer-mic-ring {
+  75%, 100% { transform: scale(2); opacity: 0; }
+}
+
+:root[data-motion='off'] .composer-mic[data-listening]::after {
+  display: none;
+}

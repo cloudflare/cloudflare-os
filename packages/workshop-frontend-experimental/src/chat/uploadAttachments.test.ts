@@ -23,6 +23,19 @@ describe('uploadAttachments', () => {
     expect(received[0].bytes).toHaveLength(6 * MB)
   })
 
+  it('gives a file that was uploaded already as it is, and uploads the rest', async () => {
+    const uploadBlob = vi.fn<Overseer['uploadBlob']>(async () => 'oid-new')
+    const uploaded = { oid: 'oid-before', mimeType: 'image/png', name: 'chart.png' }
+
+    expect(await uploadAttachments({ uploadBlob }, [uploaded, new File(['notes'], 'notes.txt', { type: 'text/plain' })])).toEqual([
+      uploaded,
+      { oid: 'oid-new', mimeType: 'text/plain', name: 'notes.txt' },
+    ])
+    expect(uploadBlob).toHaveBeenCalledOnce()
+    // As many as a message carries, however they got there.
+    expect(() => assertAttachable(Array.from({ length: 6 }, () => uploaded))).toThrow('A message can carry up to 5 files.')
+  })
+
   it('takes what the workspace takes: no total across the files, up to 100 MB each', () => {
     expect(() => assertAttachable([sized('report.pdf', 6 * MB)])).not.toThrow()
     expect(() => assertAttachable([sized('a.txt', 3 * MB), sized('b.txt', 3 * MB)])).not.toThrow()

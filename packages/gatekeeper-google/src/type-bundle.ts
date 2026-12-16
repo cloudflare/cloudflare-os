@@ -52,6 +52,17 @@ export const SHEETS_RENDERING_TYPES_MODULE_PREFIX =
   'import type { SheetCellFormat, SpreadsheetSheetInfo } from "./sheets-read-types";\n' +
   'import type { SheetCellInput } from "./sheets-types";\n\n';
 
+/** Module-only prefix of the single Google Task List declaration (for the flat vendor bundle). */
+export const TASK_LIST_TYPES_MODULE_PREFIX = 'import type { RpcTarget } from "cloudflare:workers";\n\n';
+
+/** Module-only prefix of the account-wide Google Tasks declaration. */
+export const TASKS_TYPES_MODULE_PREFIX =
+  'import type { RpcTarget } from "cloudflare:workers";\n' +
+  "import type {\n" +
+  "  Cursor, GoogleTask, GoogleTaskList, GoogleTaskListInfo, GoogleTaskPosition,\n" +
+  '} from "./task-list-types";\n' +
+  'export type * from "./task-list-types";\n\n';
+
 /** Remove a declaration's expected module prefix before adding it to the flat agent type bundle. */
 export function stripTypeModulePrefix(source: string, prefix: string): string {
   if (!source.startsWith(prefix)) {

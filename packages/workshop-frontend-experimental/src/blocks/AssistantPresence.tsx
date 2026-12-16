@@ -133,7 +133,7 @@ export const AssistantPresence = ({ working, status, writing, details }: Assista
           the same way. Above the steps, which are positioned, and so would be over it. A little smaller
           in the steps, to sit among their marks. */}
       <div ref={flier} data-expanded={expanded || undefined} className="presence-mascot absolute start-0 top-0 z-10 w-8">
-        <Mascot emotion={settled?.writing ? 'writing' : 'thinking'} shown={working} interactive onClick={toggleDetails} disclosure={disclosure} hdr={false} className="w-8" />
+        <Mascot emotion={settled?.writing ? 'writing' : 'thinking'} shown={working} continues="assistant" interactive onClick={toggleDetails} disclosure={disclosure} hdr={false} className="w-8" />
       </div>
       {details
         ? (

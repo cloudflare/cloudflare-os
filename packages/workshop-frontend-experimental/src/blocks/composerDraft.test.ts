@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest'
 import type { ComposerCommand } from './composerCommand'
 import type { ComposerConnection } from './ComposerConnectionLines'
 import {
-  appendedText, draftAfterSent, draftAllowed, draftCommand, draftConnections, draftFormat, draftOf, draftPills, draftWords, menuOpenerAt, withoutPill,
-  withLinkForWords, withoutWordsAt, withPill, withPillForWords, wordsAround, type DraftDocument, type DraftFormat, type DraftLinkPill, type DraftPill,
+  appendedText, draftAfterSent, draftAllowed, draftCommand, draftConnections, draftFormat, draftFromKept, draftOf, draftPills, draftWords, focusLabel, focusSpoken, keptDraftOf, spotParts, menuOpenerAt,
+  withoutPill,
+  withLinkForWords, withoutWordsAt, withPill, withPillForWords, wordsAround, type DraftDocument, type DraftFocus, type DraftFormat, type DraftLinkPill, type DraftPill,
 } from './composerDraft'
 
 const brief: ComposerCommand = { key: 'brief', name: 'meeting-brief', title: 'Meeting Brief', description: 'Before a meeting.', kind: 'skill' }
@@ -257,5 +258,103 @@ describe('links among the words', () => {
   it('stay where they are written when one is made a connection, which joins the pills at the start', () => {
     const draft: DraftDocument = ['see ', site, ' and ', doc, ' today']
     expect(withPillForWords(draft, connection(plan), doc.data.url)?.draft).toEqual([connection(plan), ...draft])
+  })
+})
+
+// Names each pill as the editor would, apart from what the draft that was kept called them.
+const ids = () => {
+  let made = 0
+  return () => `kept-${(made += 1)}`
+}
+// A draft as it comes back from where it is kept.
+const stored = (draft: DraftDocument) => JSON.parse(JSON.stringify(keptDraftOf(draft))) as unknown
+
+describe('a draft kept between visits', () => {
+  const site = linkPill('https://www.google.com')
+
+  it('is had back with its words, its links where they were written, its skill and its format', () => {
+    const draft: DraftDocument = [format(document), command(brief), 'compare ', site, ' with this']
+    expect(draftFromKept(stored(draft), ids())).toEqual([
+      format(document, 'kept-1'), command(brief, 'kept-2'), 'compare ', linkPill(site.data.url, 'kept-3'), ' with this',
+    ])
+    expect(draftFromKept(stored(['  a line\n\nand another ']), ids())).toEqual(['  a line\n\nand another '])
+  })
+
+  it('is had back without its connections, which were made for the page that had it', () => {
+    const draft: DraftDocument = [connection(plan), command(brief), connection(repo), 'read ', site]
+    const back = draftFromKept(stored(draft), ids())!
+    expect(draftConnections(back)).toEqual([])
+    expect(draftCommand(back)?.data).toEqual(brief)
+    // The link one was made from is still written where it was.
+    expect(draftWords(back)).toBe('read https://www.google.com')
+    expect(draftAllowed(back)).toBe(true)
+  })
+
+  it('keeps nothing of a draft with nothing in it that is kept', () => {
+    expect(keptDraftOf([])).toBeUndefined()
+    expect(keptDraftOf(['  \n '])).toBeUndefined()
+    expect(keptDraftOf([connection(plan)])).toBeUndefined()
+    expect(keptDraftOf([connection(plan), ' '])).toBeUndefined()
+    // A skill or a format alone is something to send.
+    expect(keptDraftOf([command(brief)])).toEqual([{ type: 'command', data: brief }])
+    expect(keptDraftOf([format(document)])).toEqual([{ type: 'format', data: document }])
+  })
+
+  it('starts with what whoever has the composer says it does, in place of the format it was kept with', () => {
+    const slides: DraftFormat = { noun: 'Slides', icon: 'presentation' }
+    expect(draftFromKept(stored([format(document), 'for Tuesday']), ids(), slides)).toEqual([format(slides, 'kept-1'), 'for Tuesday'])
+    expect(draftFromKept(stored(['for Tuesday']), ids(), slides)).toEqual([format(slides, 'kept-1'), 'for Tuesday'])
+  })
+
+  it('is read as anything may be there: what is not a draft is none, and what a draft cannot hold is left out', () => {
+    expect(draftFromKept(undefined, ids())).toBeUndefined()
+    expect(draftFromKept('hello', ids())).toBeUndefined()
+    expect(draftFromKept({ text: 'hello' }, ids())).toBeUndefined()
+    expect(draftFromKept([], ids())).toBeUndefined()
+    expect(draftFromKept(['', '  '], ids())).toBeUndefined()
+    expect(draftFromKept([
+      { type: 'command', data: { ...brief, kind: 'macro' } },
+      { type: 'command', data: null },
+      { type: 'format', data: { noun: 'Document', icon: 'not-an-icon' } },
+      { type: 'format', data: { noun: '', icon: 'fileText' } },
+      { type: 'connection', data: plan },
+      { type: 'link', data: { url: 'javascript:alert(1)' } },
+      { type: 'link' },
+      7,
+      null,
+      'only this',
+    ], ids())).toEqual(['only this'])
+  })
+
+  it('has one skill and one format, ahead of the words, however it was kept', () => {
+    const other: ComposerCommand = { ...brief, key: 'other', name: 'other', title: 'Other' }
+    const back = draftFromKept(['first ', { type: 'command', data: brief }, { type: 'format', data: document }, { type: 'command', data: other }, 'then'], ids())!
+    expect(draftAllowed(back)).toBe(true)
+    expect(draftCommand(back)?.data).toEqual(brief)
+    expect(draftFormat(back)?.data).toEqual(document)
+    expect(draftWords(back)).toBe('first then')
+  })
+})
+
+describe('what the viewer is looking at', () => {
+  const budget: DraftFocus = { offer: 1, gadgetId: 7, title: 'Budget' }
+  const cell: DraftFocus = { offer: 2, gadgetId: 7, title: 'Budget', spot: { anchor: 'cell/B7', label: 'Q3 › cell B7', context: 'Net revenue: 1,204,331' } }
+
+  it('is called by its gadget, and by the spot in it where its page said one', () => {
+    expect(focusLabel(budget)).toBe('Budget')
+    expect(focusLabel(cell)).toBe('Budget › Q3 › cell B7')
+    expect(focusSpoken(budget)).toBe('Budget')
+    expect(focusSpoken(cell)).toBe('Q3 › cell B7, in Budget')
+  })
+
+  it('splits a spot into where it is and what is there, for what is there to be cut short', () => {
+    expect(spotParts('Slide 2 › “Q3 Revenue Up 12%”')).toEqual({ where: 'Slide 2', what: '“Q3 Revenue Up 12%”' })
+    expect(spotParts('Q3 › cell B7')).toEqual({ where: 'Q3', what: 'cell B7' })
+    expect(spotParts('Sheet1 › B2 › C3')).toEqual({ where: 'Sheet1', what: 'B2 › C3' })
+    expect(spotParts('Sheet1')).toEqual({ where: 'Sheet1' })
+  })
+
+  it('is not read from a kept draft, whatever was kept: the page that shows the gadget again offers it afresh', () => {
+    expect(draftFromKept([{ type: 'focus', data: cell }, 'why is this so low?'], () => 'id')).toEqual(['why is this so low?'])
   })
 })

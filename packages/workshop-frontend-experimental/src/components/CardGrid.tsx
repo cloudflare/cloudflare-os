@@ -53,6 +53,8 @@ const Group = ({ label, labelHidden, cards, onReorder, wide, large }: Omit<CardG
           <div
             key={key}
             data-card={key}
+            // Its drags are the grid's, which a drag to pin it (`PinTrigger`) leaves alone.
+            data-reorderable={onReorder ? true : undefined}
             className={cn(
               'flex min-w-0 flex-col rounded-3xl *:flex-1 data-lifted:ring-1 data-lifted:ring-kumo-line',
               onReorder && 'select-none [-webkit-touch-callout:none]',

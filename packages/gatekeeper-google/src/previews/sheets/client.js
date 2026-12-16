@@ -11,13 +11,15 @@
 // followed only by a click, in a new browser tab, from a cell Google Sheets has saved.
 
 import {
-  flash, fontReader, fontStack, leaveOutline, lift, lineIcon, linkOriginal, linkOut, loadOnRefresh, make, miss, outlineList, page,
-  reportSpot, setOutline, setStops, showError, showLoading, showPage, showStale, status, touch, ITSELF, WEB,
+  flash, fontReader, fontStack, leaveOutline, lift, lineIcon, linkOut, loadOnRefresh, make, markChanges, miss, outlineList, page,
+  reportSpot, setOutline, showError, showLoading, showPage, showStale, status, touch, ITSELF, WEB,
 } from './ui/chrome.js';
 import { MAX_CELLS, inView, laidOut, learnt, lines, readOn, smaller, starts, windowOf } from './window.js';
 
 // The session main() is handed, which every read below goes through.
 let gadget;
+// The switch for whether the changes are marked, once main() has taken it.
+let marking;
 // Tells the host where the reader is, once main() has one to tell.
 let saySpot = () => {};
 // What is drawn of a pending change's own, on the sheet: a value it enters, in its cell.
@@ -46,7 +48,11 @@ styleSheet.textContent = `
   #strip { flex: none; display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 180px 0 48px;
     border-bottom: 1px solid var(--line); font-size: 12px; color: var(--dim); white-space: nowrap;
     transition: padding-left var(--swift); }
-  #strip b { color: var(--ink); font-size: 13px; overflow: hidden; text-overflow: ellipsis; }
+  #strip b { color: var(--ink); font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+  #strip { font-family: var(--ui); -webkit-font-smoothing: antialiased; }
+  /* The island at the corner stands in the middle of the strip, which it lies over. */
+  #bar { top: 20px; right: 14px; }
+  @media (max-width: 700px) { #bar { top: 4px; right: 6px; } }
   /* A title the pending changes give the sheet is marked as what they write is. */
   #strip b.new { padding: 1px 6px; border-radius: 4px; background: var(--mark); color: var(--mark-ink); }
   #strip .at { flex: none; min-width: 34px; padding: 2px 8px; border-radius: 4px; background: var(--chip);
@@ -55,7 +61,7 @@ styleSheet.textContent = `
     font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; }
   #strip .fx:empty, #strip .at:empty { display: none; }
   /* In a narrow pane the buttons leave room for the name alone, then for the cell picked. */
-  @media (max-width: 560px) { #strip .size, #strip .at:not(:empty) ~ .fx { display: none; } #strip { padding-right: 150px; } }
+  @media (max-width: 560px) { #strip .size, #strip .at:not(:empty) ~ .fx { display: none; } #strip { padding-right: 190px; } }
   /* The outline's button is not over the strip when there is none, or it stands beside the page. */
   body:has(#outline-toggle[hidden]) #strip { padding-left: 16px; }
   @media (min-width: 1000px) { .outlined #strip { padding-left: 16px; } }
@@ -99,21 +105,21 @@ styleSheet.textContent = `
   .h.col { top: 0; z-index: 10; } .h.row { left: 0; } .h.row.fr { z-index: 10; } .h.col.fc { z-index: 11; }
   .h.corner { top: 0; left: 0; z-index: 12; border-right: 3px solid var(--freeze); border-bottom: 3px solid var(--freeze); }
   /* The rows and columns a pending change touches, lit as those of a selection are. */
-  .h.hit { background: var(--mark); color: var(--mark-ink); }
-  .h.hit.col { box-shadow: inset 0 -2px 0 var(--mark-ink); }
-  .h.hit.row { box-shadow: inset -2px 0 0 var(--mark-ink); }
+  body:not(.clean) .h.hit { background: var(--mark); color: var(--mark-ink); }
+  body:not(.clean) .h.hit.col { box-shadow: inset 0 -2px 0 var(--mark-ink); }
+  body:not(.clean) .h.hit.row { box-shadow: inset -2px 0 0 var(--mark-ink); }
   /* The lines a pending freeze takes into those kept in view, or lets go of, are striped, and
      the line that parts the frozen from the rest is drawn in the change's color. */
-  .h.refrozen { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--mark-ink) 28%, transparent) 0 3px,
+  body:not(.clean) .h.refrozen { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--mark-ink) 28%, transparent) 0 3px,
     transparent 3px 7px), var(--mark); color: var(--mark-ink); }
-  .refrozen-rows :is(.fr-edge, .h.corner) { border-bottom-color: var(--mark-ink) !important; }
-  .refrozen-columns :is(.fc-edge, .h.corner) { border-right-color: var(--mark-ink) !important; }
+  body:not(.clean) .refrozen-rows :is(.fr-edge, .h.corner) { border-bottom-color: var(--mark-ink) !important; }
+  body:not(.clean) .refrozen-columns :is(.fc-edge, .h.corner) { border-right-color: var(--mark-ink) !important; }
   /* Rows or columns a pending change resizes end on a dashed line, here and across the sheet. */
-  .h.row.sized, .ring.sized.across { border-bottom: 2px dashed var(--mark-ink); }
-  .h.col.sized, .ring.sized.down { border-right: 2px dashed var(--mark-ink); }
+  body:not(.clean) :is(.h.row.sized, .ring.sized.across) { border-bottom: 2px dashed var(--mark-ink); }
+  body:not(.clean) :is(.h.col.sized, .ring.sized.down) { border-right: 2px dashed var(--mark-ink); }
   /* And stay dashed where they are the last a sheet keeps in view. */
-  .h.row.sized.fr-edge { border-bottom-style: dashed !important; }
-  .h.col.sized.fc-edge { border-right-style: dashed !important; }
+  body:not(.clean) .h.row.sized.fr-edge { border-bottom-style: dashed !important; }
+  body:not(.clean) .h.col.sized.fc-edge { border-right-style: dashed !important; }
   .h.on { background: var(--pick-tint); color: var(--pick); font-weight: 700; }
   /* Rows or columns hidden just before this one. */
   .h.col.jump { box-shadow: inset 3px 0 0 var(--freeze); }
@@ -147,27 +153,34 @@ styleSheet.textContent = `
   .ranging { user-select: none; }
   .ranged:not(.picked) { box-shadow: inset 0 0 0 100vmax color-mix(in srgb, var(--pick) 16%, transparent), var(--edge, 0 0 transparent); }
 
-  /* What a pending change did. A changed cell is tinted and keeps its change at hand. */
+  /* What a pending change did, where the changes are marked. A changed cell is tinted and keeps
+     its change at hand. */
   .c { --corner: linear-gradient(135deg, var(--mark-ink) 5px, transparent 5px); }
-  .c.new:not(.styled) { background: var(--corner), var(--mark) !important; color: var(--mark-ink) !important; }
-  .c.cut { --corner: linear-gradient(135deg, var(--gone-ink) 5px, transparent 5px);
+  body:not(.clean) .c.new:not(.styled) { background: var(--corner), var(--mark) !important; color: var(--mark-ink) !important; }
+  body:not(.clean) .c.cut { --corner: linear-gradient(135deg, var(--gone-ink) 5px, transparent 5px);
     background: var(--corner), var(--gone) !important; color: var(--gone-ink) !important;
     text-decoration: line-through color-mix(in srgb, currentColor 55%, transparent); }
   /* Only Google Sheets can say what a formula comes to, so it shows as its text. */
   .c.new.formula { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 9pt; font-style: normal; }
-  .c.new.formula:not(.styled) { background: var(--corner), repeating-linear-gradient(135deg,
+  body:not(.clean) .c.new.formula:not(.styled) { background: var(--corner), repeating-linear-gradient(135deg,
     color-mix(in srgb, var(--mark-ink) 9%, transparent) 0 4px, transparent 4px 8px), var(--mark) !important; }
   /* One the changes may alter and do not write shows what is saved, and the corner's edge alone.
      The mark of a note it holds stays, as under the corner of the next. */
-  .may { background-image: linear-gradient(135deg, transparent 3px, var(--mark-ink) 3px 5px, transparent 5px), var(--note, none) !important; }
+  body:not(.clean) .may { background-image: linear-gradient(135deg, transparent 3px, var(--mark-ink) 3px 5px, transparent 5px), var(--note, none) !important; }
   /* A cell a change formats keeps its own look, and the corner, also where it is written: the
      tint would hide the fill and the color it is given. So does one merged or unmerged and not written. */
-  .styled { background-image: var(--corner), var(--note, none) !important; }
+  body:not(.clean) .styled { background-image: var(--corner), var(--note, none) !important; }
   /* One it writes, too, is underlined: what it holds is as pending as its look. */
-  .c.new.styled { background-image: var(--corner), linear-gradient(0deg, var(--mark-ink) 2px, transparent 2px), var(--note, none) !important; }
+  body:not(.clean) .c.new.styled { background-image: var(--corner), linear-gradient(0deg, var(--mark-ink) 2px, transparent 2px), var(--note, none) !important; }
   .c:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
-  .band { background-color: color-mix(in srgb, var(--mark) 55%, var(--page)) !important; }
-  .h.band { color: var(--mark-ink); font-weight: 700; }
+  body:not(.clean) .band { background-color: color-mix(in srgb, var(--mark) 55%, var(--page)) !important; }
+  body:not(.clean) .h.band { color: var(--mark-ink); font-weight: 700; }
+  /* Without the changes marked the sheet is as it will be: nothing tinted, cornered, ringed or
+     lit, and a cell a change clears empty. */
+  .clean #marks :is(.ring, .tag) { display: none; }
+  .clean .c.cut { color: transparent !important; text-decoration: none; }
+  .clean #peek { display: none; }
+  .clean #strip b.new { padding: 0; background: none; color: var(--ink); }
   /* What is laid over the sheet, in four layers: one that scrolls with it, and one for each way
      frozen lines stay in view, on which a ring wholly among them stays over its cells. */
   #marks { position: absolute; inset: 0; display: grid; pointer-events: none; }
@@ -176,16 +189,14 @@ styleSheet.textContent = `
   .held.rows { top: 0; height: 0; }
   .held.columns { left: 0; width: 0; }
   .held.rows.columns { z-index: 8; }
-  /* Where each change shows, ringed as a selection is, in the color of what it does; the
-     navigator steps through these. */
+  /* Where each change shows, ringed as a selection is, in the color of what it does. */
   .ring { --glow: var(--mark-ink); position: absolute; z-index: 2; box-sizing: border-box; border: 2px solid var(--glow);
     border-radius: 3px; pointer-events: none; scroll-margin: 60px;
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--glow) 16%, transparent); transition: box-shadow .2s ease-out; }
   .ring:is(.cleared, .gone) { --glow: var(--gone-ink); }
   .ring.gone { border-width: 2px 0 0 2px; border-radius: 0;
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--glow) 16%, transparent); }
-  /* A resize is its dashed line alone, and a freeze shows in the headers: its ring is where the
-     navigator stops. */
+  /* A resize is its dashed line alone, and a freeze shows in the headers: its ring only holds its place. */
   .ring:is(.sized, .frozen) { border-width: 0; border-radius: 0; box-shadow: none; }
   /* How many went, said in the headers on the line, where it stays in view: small enough to
      stand between two rows' numbers. */
@@ -199,7 +210,6 @@ styleSheet.textContent = `
     background: var(--gone-ink); color: var(--page); font-size: 8px; font-weight: 700; line-height: 11px;
     white-space: nowrap; transform: translateY(-50%); pointer-events: auto; }
   .tag.down > span { transform: translateX(-50%); }
-  .ring.here { box-shadow: 0 0 0 5px color-mix(in srgb, var(--glow) 30%, transparent); }
   /* What the sheet holds that is not drawn, where it is: the cells under it are still pointed at. */
   .chart { position: absolute; z-index: 2; box-sizing: border-box; display: grid; place-content: center;
     pointer-events: none;
@@ -208,17 +218,18 @@ styleSheet.textContent = `
     text-align: center; overflow: hidden; }
 
   /* The card that says what a pending change did to the cell under the pointer. */
-  #peek { position: fixed; z-index: 13; max-width: 300px; padding: 10px 12px; border-radius: 10px;
-    background: var(--page); box-shadow: var(--float); font-size: 12px; line-height: 1.45;
+  #peek { position: fixed; z-index: 13; max-width: 300px; padding: 10px 12px; border-radius: 12px;
+    background: var(--page); box-shadow: var(--float); font-family: var(--ui); font-size: 12.5px; line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
     animation: arrive .12s ease-out; }
   /* The pointer crosses from the cell to its card without leaving either. */
   #peek::before { content: ''; position: absolute; inset: -8px 0; z-index: -1; }
-  #peek h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 11px; font-weight: 700;
-    letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
+  #peek h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 12px; font-weight: 500;
+    color: var(--dim); }
   #peek h3::before { content: ''; flex: none; width: 6px; height: 6px; margin: 0 1px 0 3px; border-radius: 50%;
     background: var(--mark-ink); box-shadow: 0 0 0 3px var(--mark); }
-  #peek h3 i { margin-left: auto; padding: 0 6px; border-radius: 4px; background: var(--chip); color: var(--ink);
-    font-style: normal; letter-spacing: 0; }
+  #peek h3 i { margin-left: auto; padding: 0 7px; border-radius: 999px; background: var(--chip); color: var(--ink);
+    font-style: normal; }
   /* What the cell held, and what it will hold. */
   #peek .swap { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px; }
   #peek .swap > span { max-width: 100%; max-height: 5.8em; overflow: auto; overflow-wrap: anywhere;
@@ -681,8 +692,7 @@ function overflow(drawn, columns) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Where the pending changes show: a ring around each area, which the navigator steps through,
-// and a line where rows or columns were deleted. They lie over the whole sheet, so a change
+// Where the pending changes show: a ring around each area, and a line where rows or columns were deleted. They lie over the whole sheet, so a change
 // outside the window drawn still has a place to go to.
 
 let rings = [];
@@ -905,6 +915,13 @@ function peekFocused() {
   else document.activeElement.blur();
 }
 
+// What a cell holds as the strip over the grid says it: what a change enters as entered, and what
+// one clears as the spreadsheet still has it.
+const holds = cell => cell?.change !== undefined && cell.entered !== null ? String(cell.entered) : showing(cell).text;
+// Whether a cell is one a change clears, in the view with nothing marked, which draws it as it
+// will be: empty, in the strip and where it is copied as in the grid.
+const clears = cell => !marking.on() && showing(cell).look === 'cut';
+
 // Rings the cells named as Google Sheets rings them, and says them in the strip above the grid.
 // Of a range that is its first cell, and the rest are tinted.
 function showPick(name) {
@@ -921,7 +938,7 @@ function showPick(name) {
     const { row, column, cell } = node.at;
     shown.head.row[trackOf(shown.rows, row)]?.classList.add('on');
     shown.head.column[trackOf(shown.columns, column)]?.classList.add('on');
-    stripText.textContent = cell?.change !== undefined && cell.entered !== null ? String(cell.entered) : showing(cell).text;
+    stripText.textContent = clears(cell) ? '' : holds(cell);
   }
 }
 
@@ -963,7 +980,7 @@ function pickedLines(write) {
 // drawn, as a merge is that starts in a hidden row or column.
 function pickedText(pending) {
   if (!picked || !shown) return undefined;
-  if (!picked.includes(':')) return shown.nodes.has(picked) ? stripText.textContent : undefined;
+  if (!picked.includes(':')) return shown.nodes.has(picked) ? holds(shown.nodes.get(picked).at.cell) : undefined;
   const { text, whole } = pickedLines(({ text, look }) => pending && look === 'cut' ? '' : text.replace(/[\t\r\n]+/g, ' '));
   return whole ? text : undefined;
 }
@@ -977,8 +994,9 @@ function pickedCopy() {
   if (!picked || !shown) return undefined;
   const write = held => /[\t\r\n]|^"/.test(held) ? `"${held.replaceAll('"', '""')}"` : held;
   const alone = shown.nodes.get(picked);
-  if (alone) return write(showing(alone.at.cell).text);
-  const { text, any } = pickedLines(held => write(held.text));
+  const drawn = ({ text, look }) => look === 'cut' && !marking.on() ? '' : text;
+  if (alone) return write(drawn(showing(alone.at.cell)));
+  const { text, any } = pickedLines(held => write(drawn(held)));
   return any ? text : undefined;
 }
 
@@ -1105,7 +1123,12 @@ function tabsOf({ saved, pending }) {
 
 // Lists `sheets`, as saved and as the pending changes leave them, with `opened` the one shown.
 function renderOutline(sheets = info.sheets, opened = sheet) {
-  const tabs = tabsOf(sheets);
+  const all = tabsOf(sheets);
+  const changed = all.filter(tab => tab.added || tab.renamed || tab.moved || tab.deleted || tab.sheet.touched);
+  // With the changes not shown, the sheets are listed as the changes leave them: none deleted, and
+  // none marked.
+  const marked = marking.on();
+  const tabs = marked ? all : all.filter(tab => !tab.deleted).map(tab => ({ sheet: tab.sheet }));
   // The sheet whose name holds the keyboard: the name drawn in its place is to hold it again.
   const held = document.activeElement?.dataset.sheet;
   const listing = ({ sheet: listed, added, renamed, moved, deleted }) => {
@@ -1118,7 +1141,7 @@ function renderOutline(sheets = info.sheets, opened = sheet) {
     name.append(lineIcon(SHEET_ICON), make('span', '', listed.title),
       make('span', 'dims', drawn ? `${listed.rowCount} × ${listed.columnCount}` : 'Chart'));
     // A sheet added or deleted is that whatever else is done to it; any other a change touches is edited.
-    const kind = added ? 'added' : deleted ? 'removed' : listed.touched && 'changed';
+    const kind = marked && (added ? 'added' : deleted ? 'removed' : listed.touched && 'changed');
     const dot = touch(name, kind ? [kind] : [], ITSELF);
     const says = [
       added && 'new, not yet added', renamed && `renamed from “${renamed}”`, moved && 'moved',
@@ -1139,10 +1162,10 @@ function renderOutline(sheets = info.sheets, opened = sheet) {
     }
     return row;
   };
-  const changed = tabs.filter(tab => tab.added || tab.renamed || tab.moved || tab.deleted || tab.sheet.touched);
   const others = tabs.filter(tab => !changed.includes(tab));
   lift(changed.length > 0);
-  outlineList.replaceChildren(...tabs.length > GROUPED && changed.length && others.length
+  marking.offer(changed.length > 0);
+  outlineList.replaceChildren(...marked && tabs.length > GROUPED && changed.length && others.length
     ? [make('h3', '', `${changed.length} changed`), ...changed.map(listing), make('h3', '', 'Unchanged'), ...others.map(listing)]
     : tabs.map(listing));
   setOutline('Sheets', tabs.length > 1);
@@ -1391,8 +1414,7 @@ async function readChanges(of) {
   let title = of?.title;
   let asked;
   if (title === undefined) {
-    const { id, sheets } = await gadget.getSpreadsheet();
-    linkOriginal('spreadsheets', id);
+    const { sheets } = await gadget.getSpreadsheet();
     asked = sheets.find(listed => String(listed.id) === sent && listed.rowCount);
     title = (asked ?? firstOf(sheets)).title;
   }
@@ -1469,13 +1491,11 @@ async function load() {
     told = undefined;
     if (!same || JSON.stringify([read.changes, read.areas]) !== JSON.stringify([info.changes, info.areas])) picked = undefined;
     // What was read takes the place of what is drawn only now that its window is read: a read
-    // that fails leaves the sheet drawn, with its own changes, rings and places to stop at.
+    // that fails leaves the sheet drawn, with its own changes and rings.
     [info, sheet, axes, rings, ringed] = [read, found, known, made, keys];
     sent = undefined;
     if (!same) shown = undefined;
     if (!loaded) scroller.scrollTo(0, 0);
-    // A step to a change is to that change, in place of the cells picked.
-    setStops(rings.map(ring => [ring]), () => pick());
     const was = saved.find(listed => listed.id === sheet.id);
     stripTitle.textContent = sheet.title;
     stripTitle.title = !was ? 'Added by a pending change'
@@ -1628,6 +1648,14 @@ export default {
   async main(session, host) {
     gadget = session;
     build();
+    // Marked or not, the sheet is drawn the same: its styles leave the marks off.
+    marking = markChanges(() => {
+      // The strip says the cell picked as the view now draws it.
+      showPick(picked);
+      saySpot();
+      // And the sheets are listed as it does, once there is one drawn.
+      if (loaded) renderOutline();
+    });
     saySpot = reportSpot(host, here, UNSAVED, '#grid', '.picked, .ranged');
     loadOnRefresh(load);
     // The host sends this to the sheet the reader left, if there is one, before anything is read:

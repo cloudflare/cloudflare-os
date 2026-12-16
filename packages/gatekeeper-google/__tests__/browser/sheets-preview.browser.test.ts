@@ -358,16 +358,6 @@ it('ends the read of a font whose bytes stop coming, so that no more of it arriv
   await expect.poll(() => ended).toHaveLength(1)
 })
 
-it('offers the spreadsheet itself in Google Sheets, in a tab of its own', async () => {
-  const { doc } = await draw({ sheets: [SALES] })
-  const original = doc.getElementById('original')!
-
-  expect(original.hidden).toBe(false)
-  expect(['href', 'target', 'rel', 'title', 'aria-label'].map(name => original.getAttribute(name))).toEqual([
-    'https://docs.google.com/spreadsheets/d/book/edit', '_blank', 'noopener noreferrer', 'Open in Google Sheets', 'Open in Google Sheets',
-  ])
-})
-
 it('stops text that runs on at a cell that holds something and shows nothing, as a formula can', async () => {
   const label = 'A long label that runs on over the empty cell beside it'
   const { cell } = await draw({ sheets: [{
@@ -522,7 +512,7 @@ it('marks what the pending changes do: cells written, cleared and formatted, row
   expect(doc.querySelector('.tag')!.textContent).toBe('−2 rows')
 })
 
-it('counts deletes that meet on one line together, and steps through each', async () => {
+it('counts deletes that meet on one line together, and rings each', async () => {
   const book: Book = structuredClone(CHANGED)
   book.pending!.Sales.areas = [
     { change: 6, op: 'deleteRows', range: 'A8:F8', count: 2 }, { change: 7, op: 'deleteRows', range: 'A8:F8', count: 1 },
@@ -531,7 +521,40 @@ it('counts deletes that meet on one line together, and steps through each', asyn
 
   expect([...doc.querySelectorAll('.tag')].map(tag => tag.textContent)).toEqual(['−3 rows'])
   expect(doc.querySelectorAll('.ring.gone')).toHaveLength(2)
-  expect(doc.getElementById('nav')!.getAttribute('aria-label')).toBe('2 changed places')
+})
+
+it('offers to show its changes, on at first, and draws the sheet clean as it will be with them off', async () => {
+  const { doc, cell, look } = await draw(structuredClone(CHANGED))
+  const toggle = doc.querySelector<HTMLElement>('.switch')!
+  expect([toggle.hidden, toggle.getAttribute('role'), toggle.textContent, toggle.getAttribute('aria-checked')])
+    .toEqual([false, 'switch', 'Show changes', 'true'])
+  expect(look(doc.getElementById('marks')!).display).not.toBe('none')
+  const tint = look(cell('A2')).backgroundColor
+
+  toggle.click()
+  expect(toggle.getAttribute('aria-checked')).toBe('false')
+  expect(doc.body.classList.contains('clean')).toBe(true)
+  // No rings, no card, and the cell a change empties shows nothing. The layer the rings are on
+  // stays, as it also holds what the sheet has that is not a change: a chart's place.
+  const rings = [...doc.querySelectorAll('#marks :is(.ring, .tag)')]
+  expect([rings.length > 0, rings.every(ring => look(ring).display === 'none')]).toEqual([true, true])
+  expect([look(doc.getElementById('marks')!).display, look(doc.getElementById('peek')!).display]).toEqual(['grid', 'none'])
+  expect(look(cell('A3')).color).toBe('rgba(0, 0, 0, 0)')
+  expect(look(cell('A2')).backgroundColor).not.toBe(tint)
+  expect(cell('A2').textContent).toBe('West')
+  // What the changes clear is empty in the strip and where it is copied too, as it is in the grid.
+  cell('A3').click()
+  expect([doc.querySelector('#strip .fx')?.textContent, copied(doc)]).toEqual(['', [true, '']])
+
+  toggle.click()
+  expect([doc.body.classList.contains('clean'), look(doc.getElementById('marks')!).display === 'none']).toEqual([false, false])
+  // Marked again, it is what the spreadsheet still holds, struck through.
+  expect([doc.querySelector('#strip .fx')?.textContent, copied(doc)]).toEqual(['APAC', [true, 'APAC']])
+})
+
+it('offers no switch for a spreadsheet with no changes', async () => {
+  const { doc } = await draw({ sheets: [SALES] })
+  expect(doc.querySelector<HTMLElement>('.switch')?.hidden ?? true).toBe(true)
 })
 
 // As the gatekeeper's own test of getPendingChanges() has it answer for one batch that merges and
@@ -573,10 +596,9 @@ it('marks cells merged and unmerged, rows and columns resized, and the lines a f
   const [, across, , , down, frozen] = rings
   const ink = look(rings[0]).borderTopColor
 
-  // Each area is a place the navigator stops at, and a change that shows nowhere is none. Merged
-  // and unmerged cells are ringed as cells written are. The rings lie with the frozen lines they
-  // are among: those among its rows, then those among its columns.
-  expect(doc.getElementById('nav')!.getAttribute('aria-label')).toBe('6 changed places')
+  // Each area is ringed, and a change that shows nowhere is not. Merged and unmerged cells are
+  // ringed as cells written are. The rings lie with the frozen lines they are among: those among
+  // its rows, then those among its columns.
   expect(rings.map(ring => [ring.parentElement!.className, ring.className])).toEqual([
     ['held rows', 'ring'], ['held rows', 'ring sized across'], ['held rows', 'ring frozen'],
     ['held columns', 'ring'], ['held columns', 'ring sized down'], ['held columns', 'ring frozen'],
@@ -659,39 +681,11 @@ function edgeOf(doc: Document, look: (element: Element) => CSSStyleDeclaration, 
   return ring.checkVisibility({ visibilityProperty: true }) && over.length < cells.length && over.every(scrollsUnder)
 }
 
-it('shows each place the navigator stops at, among the lines a sheet keeps in view and however it is scrolled', async () => {
-  // In a frame smaller than the sheet, which then scrolls both ways under its frozen lines, and
-  // large enough to keep those in view.
-  const { doc, cell, look } = await draw(LAID_OUT, 600, 400)
-  const scroll = doc.getElementById('scroll')!
-  const next = doc.querySelector<HTMLElement>('#nav button[aria-label="Next change"]')!
-  const shows = (ring: HTMLElement) => edgeOf(doc, look, ring)
-  // The headers are over every cell and every ring, which scroll under them.
+it('keeps its headers over every cell and every ring, which scroll under them', async () => {
+  // In a frame smaller than the sheet, which then scrolls both ways under its frozen lines.
+  const { doc, look } = await draw(LAID_OUT, 600, 400)
   const depths = (selector: string) => [...doc.querySelectorAll(selector)].map(element => Number(look(element).zIndex) || 0)
   expect(Math.min(...depths('#grid .h'))).toBeGreaterThan(Math.max(...depths('#grid .c, #marks > div')))
-  scroll.scrollTo(120, 90)
-
-  // The first cell of each area, which its ring starts on wherever the sheet is scrolled to: but
-  // the way an area runs the sheet's whole length, where the sheet stays as its reader left it.
-  const stops: [first: string, kept?: 'scrollLeft' | 'scrollTop'][] =
-    [['C2'], ['A5'], ['A3', 'scrollLeft'], ['B1', 'scrollTop'], ['A2', 'scrollLeft'], ['A1', 'scrollTop']]
-  for (const [first, kept] of stops) {
-    const place = kept && scroll[kept]
-    next.click()
-    const ring = doc.querySelector<HTMLElement>('.ring.here')!
-    await expect.poll(() => shows(ring), { message: `the ring that starts on ${first}` }).toBe(true)
-    // Once the grid has settled from arriving, and the sheet from scrolling.
-    await expect.poll(() => {
-      const [at, on] = [ring.getBoundingClientRect(), cell(first).getBoundingClientRect()]
-      return [first, kept === 'scrollLeft' || Math.round(at.left - on.left), kept === 'scrollTop' || Math.round(at.top - on.top)]
-    }).toEqual([first, kept === 'scrollLeft' || -1, kept === 'scrollTop' || -1])
-    expect([first, kept && scroll[kept]]).toEqual([first, place])
-  }
-  // Stepping to a ring among frozen rows scrolls the sheet across only, and among frozen columns down only.
-  scroll.scrollTo({ left: 120, top: 90, behavior: 'instant' })
-  next.click()
-  await expect.poll(() => scroll.scrollLeft).toBe(0)
-  expect(scroll.scrollTop).toBe(90)
 })
 
 it('rings a cell written in a row the sheet keeps in view, and keeps the ring on it as the rest scrolls', async () => {
@@ -755,10 +749,10 @@ it('keeps the count of columns deleted among those kept in view over their heade
   expect(doc.elementsFromPoint(pill.left + pill.width / 2 + 3, pill.top + 2).slice(0, 2).map(node => node.className)).toEqual(['', 'h col fc'])
 })
 
-it('keeps the sheet drawn, with its own changes and places to stop at, when a refresh cannot read its window', async () => {
+it('keeps the sheet drawn, with its own changes and rings, when a refresh cannot read its window', async () => {
   const book: Book = structuredClone(CHANGED)
   const { doc, cell, refresh } = await draw(book)
-  const nav = doc.getElementById('nav')!
+  const rings = () => doc.querySelectorAll('.ring').length
   const peek = doc.getElementById('peek')!
 
   // Another change is queued, and the read of the sheet with it fails.
@@ -768,17 +762,16 @@ it('keeps the sheet drawn, with its own changes and places to stop at, when a re
   refresh()
   await expect.poll(() => doc.getElementById('missed')!.hidden).toBe(false)
 
-  // The navigator still steps through the rings drawn, and a cell's card counts the changes drawn.
-  expect(nav.getAttribute('aria-label')).toBe('5 changed places')
-  nav.querySelector<HTMLElement>('button:last-child')!.click()
-  const here = doc.querySelector<HTMLElement>('.ring.here')!
-  expect([here.isConnected, Math.round(here.getBoundingClientRect().left - cell('A2').getBoundingClientRect().left)]).toEqual([true, -1])
+  // The rings drawn are still there, and a cell's card counts the changes drawn.
+  expect(rings()).toBe(5)
+  const first = doc.querySelector<HTMLElement>('.ring')!
+  expect([first.isConnected, Math.round(first.getBoundingClientRect().left - cell('A2').getBoundingClientRect().left)]).toEqual([true, -1])
   cell('A2').dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
   expect(peek.querySelector('h3')!.textContent).toBe('Pending change 1 of 2A2')
 
   book.failDrawing = undefined
   doc.querySelector<HTMLElement>('#missed button')!.click()
-  await expect.poll(() => nav.getAttribute('aria-label')).toBe('6 changed places')
+  await expect.poll(rings).toBe(6)
   cell('A2').dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
   expect(peek.querySelector('h3')!.textContent).toBe('Pending change 2 of 3A2')
 })
@@ -892,7 +885,7 @@ it('lets the keyboard reach a value too long for its card, which stays while the
   await userEvent.keyboard('{Escape}')
   expect([doc.activeElement, peek.hidden]).toEqual([cell('A1'), true])
   // Shift+Tab goes back to the cell, and Tab from the last value on as from the cell: to the link
-  // after it, or out of the grid and past the card where there is none.
+  // after it, or out of the grid and past the card where there is none, as after the last cell.
   cell('A1').blur()
   cell('A1').focus()
   await userEvent.keyboard('{Tab}{Shift>}{Tab}{/Shift}')
@@ -901,7 +894,7 @@ it('lets the keyboard reach a value too long for its card, which stays while the
   expect([doc.activeElement?.localName, peek.hidden]).toEqual(['a', true])
   cell('A2').focus()
   await userEvent.keyboard('{Tab}{Tab}')
-  expect([doc.activeElement?.id, peek.hidden]).toEqual(['original', true])
+  expect([peek.contains(doc.activeElement), doc.activeElement?.closest('#grid'), peek.hidden]).toEqual([false, null, true])
 })
 
 it('lets go of a card the focus is in once the change it tells of is gone', async () => {
@@ -934,13 +927,9 @@ it('lets go of a card the focus is in once the change it tells of is gone', asyn
   expect(doc.activeElement).toBe(doc.body)
 })
 
-it('steps through the changes, and says what one did to the cell pointed at or picked', async () => {
+it('says what a change did to the cell pointed at or picked', async () => {
   const { doc, cell } = await draw(CHANGED)
-  const nav = doc.getElementById('nav')!
-  expect(nav.getAttribute('aria-label')).toBe('5 changed places')
-
-  nav.querySelector<HTMLElement>('button:last-child')!.click()
-  expect(doc.querySelector('.ring.here')).toBe(doc.querySelector('.ring'))
+  expect(doc.querySelectorAll('.ring')).toHaveLength(5)
 
   const peek = doc.getElementById('peek')!
   expect(peek.hidden).toBe(true)
@@ -1141,6 +1130,17 @@ it('lists the sheets as tabs, marking the ones added, renamed, moved and deleted
   await expect.poll(() => cell('A1')?.textContent).toBe('Plan A1')
   expect(reads).toEqual(["'Spend'!A1:C4", "'Plan'!A1:C4"])
   expect(tabs().map(tab => tab.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'false', 'false', 'true'])
+
+  // With the changes not shown, they are listed as the changes leave them: none deleted, and
+  // none marked. Shown again, they are marked as they were.
+  const toggle = doc.querySelector<HTMLElement>('.switch')!
+  toggle.click()
+  expect(tabs().map(tab => tab.title)).toEqual(['Notes', 'Sales', 'Spend', 'Plan'])
+  expect(tabs().map(tab => tab.dataset.touched)).toEqual([undefined, undefined, undefined, undefined])
+  expect(doc.querySelectorAll('#outline .said')).toHaveLength(0)
+  expect(tabs().map(tab => tab.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'false', 'true'])
+  toggle.click()
+  expect(tabs().map(tab => tab.dataset.touched)).toEqual([undefined, undefined, 'changed', 'removed', 'added'])
 })
 
 it('lists the sheets the changes touch first, under a heading of their own, when there are many', async () => {
@@ -1542,65 +1542,6 @@ it('reads where the sheet was scrolled to while its windows were read, however m
   expect(doc.getElementById('more')!.textContent).toBe('')
 })
 
-// Steps to the change after the one the sheet opened on, and says where its ring comes to rest:
-// how far it is from its cell, and whether it is in view.
-async function stepTo(book: Book, name: string) {
-  const { doc, reads, cell } = await draw(book)
-  const scroll = doc.getElementById('scroll')!
-  await expect.poll(() => cell('B200')?.textContent).toBe('first')
-  // The step is a smooth one, as it is where motion is not reduced.
-  expect(frame!.contentWindow!.matchMedia('(prefers-reduced-motion: reduce)').matches).toBe(false)
-  const next = doc.querySelector<HTMLElement>('#nav button[aria-label="Next change"]')!
-  next.click()
-  next.click()
-  await expect.poll(() => cell(name)?.textContent, { timeout: 10_000 }).toBe('new')
-  const ring = doc.querySelector<HTMLElement>('.ring.here')!
-  await expect.poll(() => {
-    const [at, on, view] = [ring, cell(name), scroll].map(element => element.getBoundingClientRect())
-    return [Math.round(at.left - on.left), Math.round(at.top - on.top), at.top > view.top + 24 && at.bottom < view.bottom]
-  }, { timeout: 10_000 }).toEqual([-1, -1, true])
-  return reads
-}
-
-/** The big sheet with changes at B200, where it opens, at `to` and at B3000. */
-const stepping = (to: string) => {
-  const book = bigBook({ cells: { B200: { text: 'first', change: 2, entered: 'first' }, [to]: { text: 'new', change: 2, entered: 'new' } } })
-  const ranges = [...new Set(['B200', to, 'B3000'])]
-  book.pending!.Big = {
-    changes: [{ id: 2, type: 'updateSpreadsheet', changes: ranges.map(range => ({ op: 'writeCells', range: `Big!${range}`, values: [[range === 'B200' ? 'first' : 'new']] })) }],
-    areas: ranges.map(range => ({ change: 2, op: 'writeCells', range })),
-  }
-  return book
-}
-
-it('steps smoothly to a change at the edge of what is drawn, through the window read on its way', async () => {
-  // Rows 128 to 297 are drawn around the first change: the view reaches their end before the step does.
-  const reads = await stepTo(stepping('B296'), 'B296')
-  expect(reads.map(range => windowOf(range).r1)).toEqual([297, expect.any(Number)])
-})
-
-it('keeps the row it is at as it steps to a change that runs the whole length of the sheet', async () => {
-  // A column inserted between the changes at B200, where the sheet opens, and at B3000.
-  const book = stepping('B200')
-  book.sheets[0].columns = { 4: { inserted: true } }
-  const { changes, areas } = book.pending!.Big as { changes: { changes: object[] }[], areas: object[] }
-  changes[0].changes.splice(1, 0, { op: 'insertColumns', sheet: 'Big', at: 4 })
-  areas.splice(1, 0, { change: 2, op: 'insertColumns', range: 'D1:D5000' })
-  const { doc, reads, cell } = await draw(book)
-  const scroll = doc.getElementById('scroll')!
-  await expect.poll(() => cell('B200')?.textContent).toBe('new')
-  await pause(300)
-  const before = [scroll.scrollTop, scroll.scrollLeft, reads.length]
-
-  const next = doc.querySelector<HTMLElement>('#nav button[aria-label="Next change"]')!
-  next.click()
-  next.click()
-  // The column is in view where the reader is: nothing scrolls, and no window is read.
-  await expect.poll(() => doc.querySelector('.ring.here')!.getBoundingClientRect().height).toBeGreaterThan(scroll.clientHeight)
-  await pause(600)
-  expect([scroll.scrollTop, scroll.scrollLeft, reads.length]).toEqual(before)
-})
-
 it('stays on its sheet, under the title it has now, when a window read by its title turns out to be of another sheet', async () => {
   const book: Book = { sheets: ['Big', 'Costs'].map((title, n) =>
     small(n + 1, title, n, { rowCount: 5000, columnCount: 60, cells: { A2000: { text: `of ${title}` } } })) }
@@ -1616,15 +1557,6 @@ it('stays on its sheet, under the title it has now, when a window read by its ti
   // The window of the other sheet was not drawn: the sheet's own is, read by its new title.
   await expect.poll(() => cell('A2000')?.textContent).toBe('of Big')
   expect(reads.map(range => range.split('!')[0])).toEqual(["'Big'", "'Big'", "'Old'"])
-})
-
-it('steps at once to a change far from what is drawn, and ends on it whatever sizes the rows there turn out', async () => {
-  // The rows around it are three times the height they are taken for until they are read.
-  const book = stepping('B3000')
-  book.sheets[0].rows = Object.fromEntries(Array.from({ length: 200 }, (_row, n) => [n + 2900, { size: 63 }]))
-  const reads = await stepTo(book, 'B3000')
-  // No window was read on the way.
-  expect(reads.every((range, n) => n === 0 || windowOf(range).r1 > 2990)).toBe(true)
 })
 
 it('draws a merge, and a chart, that start outside the window drawn', async () => {
@@ -1804,7 +1736,7 @@ it('draws again on a refresh, and says how many changes no longer fit', async ()
   refresh()
 
   await expect.poll(() => cell('A1').textContent).toBe('Area')
-  expect(doc.getElementById('nav')!.getAttribute('aria-label')).toBe('6 changed places')
+  expect(doc.querySelectorAll('.ring')).toHaveLength(6)
   expect(doc.getElementById('stale')!.title).toBe('1 change no longer fits this spreadsheet and is not shown.')
 })
 
@@ -2021,14 +1953,14 @@ it.each([
 it('keeps the grid under the outline and clear of the buttons in a narrow pane', async () => {
   const { doc, look } = await draw({ ...CHANGED, sheets: [...CHANGED.sheets, { id: 2, title: 'Other', index: 1, rowCount: 3, columnCount: 3 }] }, 380)
   const strip = doc.getElementById('strip')!
-  const nav = doc.getElementById('nav')!
+  const bar = doc.getElementById('bar')!
 
-  // The sheet's name ends before the navigator starts.
-  expect(strip.querySelector('b')!.getBoundingClientRect().right).toBeLessThanOrEqual(nav.getBoundingClientRect().left)
+  // The sheet's name ends before the buttons over the strip start.
+  expect(strip.querySelector('b')!.getBoundingClientRect().right).toBeLessThanOrEqual(bar.getBoundingClientRect().left)
   expect(look(strip.querySelector('.size')!).display).toBe('none')
   // The last rows scroll clear of the Workshop's card for a change waiting, which lies across the foot.
   expect(doc.defaultView!.getComputedStyle(doc.getElementById('scroll')!, '::after').height).toBe('120px')
-  expect(look(doc.getElementById('missed')!).bottom).toBe('134px')
+  expect(look(doc.getElementById('missed')!).bottom).toBe('132px')
   // Nothing of the grid shows through the outline laid over it.
   doc.getElementById('outline-toggle')!.click()
   const outline = doc.getElementById('outline')!
@@ -2337,14 +2269,6 @@ it('copies and tells a merged cell that starts in a hidden row or column from wh
   const columns = await draw({ sheets: [across, small(2, 'Costs', 1)] }, 1100, 600, '1')
   columns.cell('A1').click()
   expect([columns.said.at(-1), copied(columns.doc)]).toEqual([both, [true, 'Both']])
-})
-
-it('lets go of the cells picked at a step to a change, which is then what the reader is at', async () => {
-  const { doc, said, cell } = await draw(CHANGED)
-  cell('A1').click()
-  expect([said.at(-1)?.anchor, doc.querySelectorAll('.picked').length]).toEqual(['1!A1', 1])
-  doc.querySelector<HTMLElement>('#nav button[aria-label="Next change"]')!.click()
-  expect([said.at(-1), doc.querySelector('.picked')]).toEqual([null, null])
 })
 
 it('tells no text selected off the sheet, and text selected in the cells picked as not yet approved where they are', async () => {

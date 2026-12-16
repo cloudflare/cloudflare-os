@@ -3,6 +3,7 @@ import { Badge, Button, Table } from '@cloudflare/kumo'
 import { CaretRight } from '@phosphor-icons/react'
 import type {
   AdminAccessRecord,
+  AdminAgentOrigin,
   AdminAuditRecord,
   AdminGrantRecord,
   AdminSettingChange,
@@ -115,6 +116,14 @@ const WorkspaceDetail = ({ record, onFilterBy }: {
   </Detail>
 )
 
+// The workspace whose admin connection a write came through, left out for one an admin made
+// themselves. Not a filter: the log's workspace filter is the workspace a call went into.
+const AgentDetail = ({ agent }: { agent?: AdminAgentOrigin }) => agent === undefined ? null : (
+  <Detail term="Source workspace">
+    <span className="font-mono text-xs break-all">{agent.workspaceId}</span>
+  </Detail>
+)
+
 // A record's arguments by name, left out when it has none.
 const ArgumentsDetail = ({ args }: { args: AdminAccessRecord['args'] }) => {
   const entries = Object.entries(args)
@@ -165,6 +174,7 @@ const WriteDetails = ({ record, onFilterBy }: {
     <Detail term="Reason">{record.reason}</Detail>
     <ArgumentsDetail args={record.args} />
     <Detail term="Via">{VIA_NAMES[record.via]}</Detail>
+    <AgentDetail agent={record.agent} />
   </dl>
 )
 
@@ -203,7 +213,9 @@ const GrantDetails = ({ record, decision, onFilterBy }: {
  * workspace's view was opened for when that is content and the grant the call ran under when it
  * had one, a write record's workspace, reason and arguments, or a grant record's workspace,
  * request, reason and what its step adds: who requested it, the grant, the reason an admin gave
- * for ending it. A workspace access record's kind is followed by a badge for what the call
+ * for ending it. A write record that came from an agent, through the admin connection, has an
+ * Admin connection badge beside its kind and names the agent's workspace. A workspace access
+ * record's kind is followed by a badge for what the call
  * exposed, when the record says, and an access record's by its refusal. An access, a write or a
  * grant record's target user is the user the call reached: its workspace's owner, or the user
  * whose account a call was made into. The admin's name and the target user, and in a workspace,
@@ -270,6 +282,11 @@ export const AuditLogRow = ({ record, shaded, decision, onFilterBy }: {
             <KindBadge kind={record.kind} />
             {record.kind === 'workspace' && <ExposureBadge exposed={record.exposed} />}
             {pending && <Badge variant="info">Pending</Badge>}
+            {record.kind === 'write' && record.agent && (
+              <span title={`Through the admin connection of workspace ${record.agent.workspaceId}`}>
+                <Badge variant="outline">Admin connection</Badge>
+              </span>
+            )}
             {(record.kind === 'workspace' || record.kind === 'user') && record.refused && (
               <span title={REFUSAL_NAMES[record.refused]}><Badge variant="warning">Refused</Badge></span>
             )}

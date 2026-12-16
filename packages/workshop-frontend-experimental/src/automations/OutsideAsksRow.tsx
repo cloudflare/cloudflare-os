@@ -1,4 +1,4 @@
-import { DashboardCircleIcon, SecurityCheckIcon } from '@/components/icons'
+import { LibrariesIcon, SecurityCheckIcon } from '@/components/icons'
 import { StatusPill } from '@/blocks/StatusPill'
 import { formatActivity, LinkButton } from '@gadgets/ui'
 import type { ActionEntry } from '@/workspaces/activity/activityEntries'
@@ -25,7 +25,7 @@ export const OutsideAsksRow = ({ asks, onOpen, href }: OutsideAsksRowProps) => {
   return (
     <LinkButton href={href} onClick={onOpen} className="flex items-start gap-3 rounded-2xl p-3 text-left text-base hover:bg-kumo-contrast/5">
       <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-kumo-fill text-kumo-default">
-        <DashboardCircleIcon aria-hidden="true" className="size-5" />
+        <LibrariesIcon aria-hidden="true" className="size-5" />
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5 leading-snug">
         <span className="truncate font-medium text-kumo-default">{first.description.title}{more}</span>

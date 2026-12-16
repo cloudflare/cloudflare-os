@@ -1,6 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { KvTtlCache, type AuthoritySource, type CacheKv } from "../src/cache";
-import { CredentialsExpiredError, CredentialSource } from "../src/credentials";
+import {
+  CacheAuthorityChangedError,
+  KvTtlCache,
+  type AuthoritySource,
+  type CacheKv,
+  type FencedCache,
+} from "../src/cache";
+import {
+  CredentialCoordinator,
+  CredentialsExpiredError,
+  CredentialSource,
+  scopeAuthority,
+} from "../src/credentials";
 import { fakeKv } from "./fake-kv";
 
 function makeKv(): CacheKv {
@@ -584,5 +595,191 @@ describe("KvTtlCache.partitionedBy", () => {
 
     expect(loaded).toBe("from a");
     expect(kv.keys()).toEqual([]);
+  });
+});
+
+describe("strict authority fencing (onAuthorityChange: throw and fenced())", () => {
+  it("throws without running load when authority is undefined", async () => {
+    const cache = new KvTtlCache(makeKv(), () => undefined, { name: "access", onAuthorityChange: "throw" });
+    const load = vi.fn(async () => true);
+
+    await expect(cache.cached("obj:1", 60_000, load)).rejects.toThrow(CacheAuthorityChangedError);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("throws and caches nothing when authority moves during a load, rejecting coalesced waiters too", async () => {
+    const kv = fakeKv();
+    let authority = "gen-a";
+    const cache = new KvTtlCache(kv, () => authority, { name: "access", onAuthorityChange: "throw" });
+    const gate = Promise.withResolvers<boolean>();
+
+    const first = cache.cached("obj:1", 60_000, () => gate.promise);
+    const second = cache.cached("obj:1", 60_000, async () => false);
+    authority = "gen-b";
+    gate.resolve(true);
+
+    await expect(first).rejects.toThrow(CacheAuthorityChangedError);
+    await expect(second).rejects.toThrow(CacheAuthorityChangedError);
+    expect(kv.keys()).toEqual([]);
+  });
+
+  it("rethrows an authority-read error after load instead of returning stale values", async () => {
+    const kv = fakeKv();
+    let dead = false;
+    const cache = new KvTtlCache(kv, () => {
+      if (dead) throw new CredentialsExpiredError("Disconnected.");
+      return "gen-a";
+    }, { name: "access", onAuthorityChange: "throw" });
+
+    await expect(cache.cached("obj:1", 60_000, async () => {
+      dead = true;
+      return true;
+    })).rejects.toThrow(CredentialsExpiredError);
+    expect(kv.keys()).toEqual([]);
+  });
+
+  it("fenced() rejects when authority moves between two cache hits", async () => {
+    const kv = fakeKv();
+    let authority = "gen-a";
+    const cache = new KvTtlCache(kv, () => authority, { name: "access", onAuthorityChange: "throw" });
+
+    await cache.cached("a", 60_000, async () => true);
+    authority = "gen-b";
+    await cache.cached("b", 60_000, async () => true);
+
+    // Re-enter under gen-a, hit "a", reconnect to gen-b mid-check, hit "b": must fail closed.
+    authority = "gen-a";
+    await expect(cache.fenced(async () => {
+      const first = await cache.cached("a", 60_000, async () => false);
+      authority = "gen-b";
+      const second = await cache.cached("b", 60_000, async () => false);
+      return [first, second];
+    })).rejects.toThrow(CacheAuthorityChangedError);
+  });
+
+  it("keeps an answer derived under one partition from poisoning the partition after it", async () => {
+    let authority = "A";
+    const cache = new KvTtlCache(fakeKv(), () => authority, { name: "access", onAuthorityChange: "throw" });
+
+    // Step 2's loader answers from what step 1 learned under A, after the account moved to B.
+    await expect(cache.fenced(async access => {
+      const summary = await access.cached("summary", 60_000, async () => true);
+      authority = "B";
+      return await access.cached("derived", 60_000, async () => summary);
+    })).rejects.toThrow(CacheAuthorityChangedError);
+
+    // B's own check runs its loader rather than hitting A's answer stored under B.
+    const denying = vi.fn(async () => false);
+    expect(await cache.fenced(access => access.cached("derived", 60_000, denying))).toBe(false);
+    expect(denying).toHaveBeenCalledOnce();
+  });
+
+  it("refuses fenced() on a permissive cache", async () => {
+    const permissive = new KvTtlCache(fakeKv(), () => "A", { name: "shared" });
+    await expect(permissive.fenced(async () => true)).rejects.toThrow(/onAuthorityChange/);
+  });
+
+  it("refuses a fenced handle used after its check settled, without loading", async () => {
+    const cache = new KvTtlCache(fakeKv(), () => "A", { name: "access", onAuthorityChange: "throw" });
+    const load = vi.fn(async () => true);
+    let leaked!: FencedCache;
+
+    await cache.fenced(async access => { leaked = access; });
+    await expect(leaked.cached("k", 60_000, load)).rejects.toThrow(CacheAuthorityChangedError);
+
+    await expect(cache.fenced(async access => {
+      leaked = access;
+      throw new Error("check failed");
+    })).rejects.toThrow("check failed");
+    await expect(leaked.cachedMany(["k"], 60_000, async keys => keys.map(() => true)))
+      .rejects.toThrow(CacheAuthorityChangedError);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("refuses a fenced lookup after the cache was invalidated during the check, without loading", async () => {
+    const cache = new KvTtlCache(fakeKv(), () => "A", { name: "access", onAuthorityChange: "throw" });
+    const load = vi.fn(async () => true);
+
+    await expect(cache.fenced(async access => {
+      cache.invalidateAll();
+      return await access.cached("k", 60_000, load);
+    })).rejects.toThrow(CacheAuthorityChangedError);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("reads the authority once on entry and once on exit, however many hits a fenced check makes", async () => {
+    const authority = vi.fn(() => "A");
+    const cache = new KvTtlCache(fakeKv(), authority, { name: "access", onAuthorityChange: "throw" });
+    await cache.cachedMany(["a", "b", "c"], 60_000, async keys => keys.map(() => true));
+    authority.mockClear();
+
+    expect(await cache.fenced(async access => [
+      await access.cached("a", 60_000, async () => false),
+      ...await access.cachedMany(["b", "c"], 60_000, async keys => keys.map(() => false)),
+    ])).toEqual([true, true, true]);
+    expect(authority).toHaveBeenCalledTimes(2);
+  });
+
+  it("discovers narrowed scopes and grant death on an all-cache-hit check when backed by snapshot()", async () => {
+    type Scoped = { token: string; expiresAt: number; scopes: string[] };
+    const kv = fakeKv();
+    const creds = new CredentialCoordinator<Scoped>(kv, {
+      expiresAt: c => c.expiresAt,
+      authority: c => scopeAuthority(c.scopes),
+    });
+    let nextRefresh: (current: Scoped) => Promise<Scoped> = async current => current;
+    const cache = new KvTtlCache(kv,
+      async () => (await creds.snapshot(current => nextRefresh(current))).generation,
+      { name: "access", onAuthorityChange: "throw" });
+
+    creds.connect({ token: "t1", expiresAt: Date.now() + 60 * 60 * 1000, scopes: ["read", "admin"] });
+    const probe = vi.fn(async () => true);
+    expect(await cache.fenced(access => access.cached("obj:1", 60_000, probe))).toBe(true);
+    expect(probe).toHaveBeenCalledOnce();
+
+    // Force token past expiry while the cached allow is still within TTL; refresh narrows scopes.
+    const raw = kv.get<Scoped>("credentials")!;
+    kv.put<Scoped>("credentials", { ...raw, expiresAt: Date.now() - 1000 });
+    nextRefresh = async current => ({
+      ...current,
+      token: "t2",
+      expiresAt: Date.now() + 60 * 60 * 1000,
+      scopes: ["read"],
+    });
+    const narrowedProbe = vi.fn(async () => false);
+    expect(await cache.fenced(access => access.cached("obj:1", 60_000, narrowedProbe))).toBe(false);
+    expect(narrowedProbe).toHaveBeenCalledOnce();
+
+    // Expire again; refresh now proves the grant dead -> all-cache-hit check throws CredentialsExpiredError.
+    const raw2 = kv.get<Scoped>("credentials")!;
+    kv.put<Scoped>("credentials", { ...raw2, expiresAt: Date.now() - 1000 });
+    nextRefresh = async () => { throw new CredentialsExpiredError("Revoked."); };
+    await expect(cache.fenced(access => access.cached("obj:1", 60_000, async () => true)))
+      .rejects.toThrow(CredentialsExpiredError);
+  });
+
+  it("starts no further batch once a strict batch's fence moves", async () => {
+    let authority = "gen-a";
+    const cache = new KvTtlCache(fakeKv(), () => authority, { name: "access", onAuthorityChange: "throw" });
+    const load = vi.fn(async (keys: string[]) => {
+      authority = "gen-b";
+      return keys;
+    });
+
+    await expect(cache.cachedMany(["a", "b", "c"], 60_000, load, { batchSize: 1 }))
+      .rejects.toThrow(CacheAuthorityChangedError);
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it("keeps loading a permissive caller's batches after a fence moves", async () => {
+    let authority = "gen-a";
+    const cache = new KvTtlCache(fakeKv(), () => authority, { name: "shared" });
+    const load = vi.fn(async (keys: string[]) => {
+      authority = "gen-b";
+      return keys.map(key => `v-${key}`);
+    });
+
+    expect(await cache.cachedMany(["a", "b"], 60_000, load, { batchSize: 1 })).toEqual(["v-a", "v-b"]);
+    expect(load).toHaveBeenCalledTimes(2);
   });
 });

@@ -7,9 +7,11 @@ const TRANSITION = { duration: 0.18, ease: [0.25, 0.1, 0.25, 1] } as const
 const CARD_HIDDEN = { opacity: 0, scale: 0.9 }
 const CARD_SHOWN = { opacity: 1, scale: 1 }
 
-export const ComposerAttachmentTray = ({ attachments, onRemove }: {
+export const ComposerAttachmentTray = ({ attachments, onRemove, onRetry }: {
   attachments: readonly ComposerAttachment[]
   onRemove: (id: string) => void
+  /** Try uploading a file that did not get there again, where the draft's files are uploaded as they are added. */
+  onRetry?: (file: File) => void
 }) => {
   const open = attachments.length > 0
   const reducedMotion = useReducedMotion()
@@ -37,7 +39,7 @@ export const ComposerAttachmentTray = ({ attachments, onRemove }: {
                 exit={CARD_HIDDEN}
                 className="shrink-0"
               >
-                <ComposerAttachmentCard attachment={attachment} onRemove={() => onRemove(attachment.id)} />
+                <ComposerAttachmentCard attachment={attachment} onRemove={() => onRemove(attachment.id)} onRetry={onRetry && (() => onRetry(attachment.file))} />
               </motion.li>
             ))}
           </AnimatePresence>

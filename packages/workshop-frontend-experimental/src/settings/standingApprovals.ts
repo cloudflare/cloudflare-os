@@ -50,6 +50,30 @@ export const standingApprovals = (catalog: readonly PreApprovableAction[], rules
   )
 }
 
+/** The kinds one connection offers that its workspace does not approve yet, to choose one of. */
+export type ApprovalOffers = {
+  gatekeeperId: number
+  /** What the connection is called. */
+  connection: string
+  kinds: StandingApproval[]
+}
+
+/**
+ * What a workspace could approve without asking and does not, under the connection each is on,
+ * in the order `standingApprovals` lists them. A rule nothing offers any more is not among them:
+ * it can only be taken back.
+ */
+export const approvalOffers = (approvals: readonly StandingApproval[]): ApprovalOffers[] => {
+  const byConnection = new Map<number, ApprovalOffers>()
+  for (const approval of approvals) {
+    if (approval.enabled || approval.orphaned) continue
+    const offers = byConnection.get(approval.gatekeeperId)
+    if (offers) offers.kinds.push(approval)
+    else byConnection.set(approval.gatekeeperId, { gatekeeperId: approval.gatekeeperId, connection: approval.connection, kinds: [approval] })
+  }
+  return [...byConnection.values()]
+}
+
 /** `approvals` with the one `key` names switched to `enabled`. */
 export const withApproval = (approvals: readonly StandingApproval[], key: string, enabled: boolean): StandingApproval[] =>
   approvals.map((approval) => (approval.key === key ? { ...approval, enabled } : approval))

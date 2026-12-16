@@ -71,7 +71,7 @@ const PdfPage = memo(({ document, number, width, aspect }: PdfPageProps) => {
     const element = pageRef.current
     if (!element) return
     // A screen's height either side, so a page is drawn before it is scrolled to.
-    const observer = new IntersectionObserver(([entry]) => setNear(entry?.isIntersecting ?? false), { root: scrollRoot(element), rootMargin: '100% 0px' })
+    const observer = new IntersectionObserver((entries) => setNear(entries.at(-1)?.isIntersecting ?? false), { root: scrollRoot(element), rootMargin: '100% 0px' })
     observer.observe(element)
     return () => observer.disconnect()
   }, [])

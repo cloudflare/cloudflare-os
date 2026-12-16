@@ -417,8 +417,12 @@ export function paginate(root, drawing, items, draw, endless) {
       else queue.push({ ...item, element: cut(element, mark.nextSibling, 0), before: made });
     }
     if (before && endless) column.appendChild(make('div', `pagebreak${before.change}`, before.kind === 'page' ? 'Page break' : 'Column break'));
-    else if (before?.kind === 'page' && !sheet.empty) newSheet();
-    else if (before && !sheet.empty) nextColumn();
+    // On its pages a break shows only as where a page or a column ends. One that a change brings
+    // or takes away is said there, where the changes are marked, in a line that takes no room.
+    else if (before?.change && !sheet.empty && root.classList.contains('redline')) column.appendChild(make('div', `pagebreak paged${before.change}`, before.kind === 'page' ? 'Page break' : 'Column break'));
+    if (endless || !before || sheet.empty) { /* Nothing ends here. */ }
+    else if (before.kind === 'page') newSheet();
+    else nextColumn();
     column.append(element);
     if (!item.gap) join(placed.findLast(other => !other.gap)?.element, element);
     settle(element);

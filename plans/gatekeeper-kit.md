@@ -111,7 +111,7 @@ ironclad's generation counter in the internal repo), which is how sequencing bug
 | Shared-base precedent (symbol hooks, undecorated bases) | `packages/mcp-shared/src/user.ts:30-38`, `src/facet.ts`, `src/account.ts`, `src/http.ts` |
 | Facet instantiation via `ctx.facets`, props-complete classes | `packages/workshop-backend/src/overseer.ts` (`addGatekeeper`), `user.ts:1666-1691` (policy chokepoint) |
 | Build-time RPC validation | `capnweb-validate` (`wrangler.jsonc` build command in every gatekeeper; vite plugin in workerd test configs) |
-| workerd test harness + facet access from tests | `packages/gatekeeper-cloudflare/vitest.worker.config.ts`, its `__tests__/` `TestHooks` DO |
+| workerd test harness + facet access from tests | `packages/gatekeeper-cloudflare/vitest.worker.config.ts`, its `__tests__/` `TestHooks` DO; since shipped as `./testing` (`GatekeeperTestHost`, `seedCredentials`) |
 | `ctx.exports` typing | generated `worker-configuration.d.ts` `Cloudflare.GlobalProps` (e.g. `packages/gatekeeper-supabase/worker-configuration.d.ts:6-12`, `packages/gatekeeper-mcp/src/env.d.ts`) |
 | Cursor implementations to generalize | `packages/gatekeeper-github/src/github.ts:809-929` |
 | Existing simulation shapes (design inputs) | `packages/gatekeeper-homeassistant/src/simulation.ts`, `packages/gatekeeper-confluence/src/confluence-actions.ts`, `packages/gatekeeper-notion/src/notion-actions.ts` |
@@ -551,7 +551,9 @@ construction (homeassistant, http, gtmdata), two resolve once per MCP operation,
 connected-account credential path. So every operation reads the account's current
 `{ creds, identity, generation }`, and the only
 sharing is coalescing the concurrent reads one operation makes onto a single in-flight round trip.
-The `generation` riding along is `connectionGeneration()`. The source records the last-seen value
+The `generation` riding along is `connectionGeneration()`, with the coordinator's `authority`
+projection appended when it has one, so that a refresh changing the grant's scopes repartitions
+without a reconnect. The source records the last-seen value
 and surfaces it synchronously as `lastSeenGeneration()`, which is a diagnostic and never a
 partition: it names the previous connection until the next fetch, so a cache keyed on it serves the
 previous principal for a whole TTL after an in-place reconnect. `KvTtlCache.partitionedBy(kv,
@@ -3085,6 +3087,9 @@ the port. Each token-auth port PR restates this in its description rather than l
 assertion.
 
 ### 5.5 `./http`
+
+The `./http` subpath has since shipped as the typed provider client (`createOpenAPIClient`), so
+this proposal needs another name before it ships.
 
 ```ts
 export function handleGatekeeperHttp<E extends KitEnv, Creds, Public>(req: Request, opts: {

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { AsideItem } from '@/aside/asideItems'
+import { asideItemIcon } from '@/aside/asideItemIcon'
 import { AsidePane } from '@/aside/AsidePane'
 import { createMockApi, MOCK_WORKSPACE_ID } from '@/chat/mock/mockApi'
 import { SCENARIOS } from '@/chat/mock/scenarios'
@@ -52,7 +53,7 @@ export const ShellPreview = () => {
   }
 
   return (
-    <Section title="AppShell, SplitLayout, SidePane, ResizeHandle (beside the page the pane shows one of what the chat has to show. The header has who else is there, more (its own page, and reload), a link, full screen, which fills the window until exited or Escape, and Hide. Dragging the gap far to the right also hides the pane, which dims first, and so do the arrow keys on the handle past the pane's narrowest. As it goes, a handle stays out at the page's far edge for a moment, and comes out again when the pointer reaches the edge, to be clicked or pulled. Dragged far to the left, or a step past its widest, the pane grows over the room and the page goes, without what is in it starting over, and Hide is then Side by side, which puts the page back first. Opened as a page, from its more or from elsewhere such as the library, it is simply there in the page's place, and leaving it puts the page back at once. A gadget runs in it, on a tinted surface whose bar pushes the header up out of the way or pulls it back down. Dragging the sidebar's gap well past its narrowest collapses it to a rail of icons. Near either gap a pill follows the pointer: drag it to resize, past a limit it resists and springs back; double-click to reset, or tab to it and use the arrow keys)">
+    <Section title="AppShell, SplitLayout, SidePane, ResizeHandle (beside the page the pane shows one of what the chat has to show. The header starts with the library's button, its icon and how many there are, which opens to them all under a field to find one by, then the name of the one shown, and has who else is there, more (its own page, and reload), a link, and last a menu of its sizes, each with an icon of how it lays the window out and the one it has ticked: Side by side, Expanded, Full screen, which fills the window until another is chosen or Escape, and Hide. Dragging the gap far to the right also hides the pane, which dims first, and so do the arrow keys on the handle past the pane's narrowest. With it away, everything there is to show is a pill each along the page's far edge, in room the page makes, out as icons for a moment as it goes and again when the pointer is near the edge: the pills grow towards the pointer, over the page, to as much of their titles as they have room for, and clicking one shows it. Dragged far to the left, or a step past its widest, the pane grows over the room and the page goes, without what is in it starting over, as Expanded in the size menu also has it, and Side by side puts the page back, as does the arrow button that then starts the header. Opened as a page, from its more or from elsewhere such as the library, it is simply there in the page's place, and leaving it puts the page back at once. A gadget runs in it, on a tinted surface whose bar pushes the header up out of the way or pulls it back down. Dragging the sidebar's gap well past its narrowest collapses it to a rail of icons. Near either gap a pill follows the pointer: drag it to resize, past a limit it resists and springs back; double-click to reset, or tab to it and use the arrow keys)">
       {/* Wider than the gallery's column, so that there is room to drag in. */}
       <div className="relative left-1/2 h-[32rem] w-[min(72rem,100vw-4rem)] shrink-0 -translate-x-1/2 rounded-3xl bg-kumo-canvas ring-1 ring-kumo-line">
         <ApiContext value={session}>
@@ -90,8 +91,11 @@ export const ShellPreview = () => {
                       item={shown}
                       link="https://example.com/output"
                       onHide={() => show(undefined)}
+                      choices={{ items: ITEMS, onSelect: (key) => show(ITEMS.find((item) => item.key === key)) }}
                       expanded={expanded}
                       onShrink={() => setExpanded(false)}
+                      onExpand={() => setExpanded(true)}
+                      besideChat
                       onOpenPage={shown.kind === 'output' ? () => {
                         setExpanded(false)
                         setFullScreen(false)
@@ -106,7 +110,7 @@ export const ShellPreview = () => {
             )}
             asideAlone={Boolean(shown) && (asPage || expanded)}
             asideFullScreen={Boolean(shown) && fullScreen}
-            onOpenAside={shown ? undefined : () => show(ITEMS[0])}
+            asideChoices={{ items: ITEMS.map((item) => ({ key: item.key, title: item.title, icon: asideItemIcon(item) })), onSelect: (key) => show(ITEMS.find((item) => item.key === key)) }}
             onCloseAside={() => show(undefined)}
             onExpandAside={shown && !asPage ? () => setExpanded(true) : undefined}
           >

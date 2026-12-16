@@ -5,7 +5,7 @@ import type {
   AdminUserAccessRecord,
 } from '@gadgets/workshop-shared/api'
 import {
-  AUDIT_METHOD_GROUPS, filterKey, isFiltered, targetUserOf, withContentReads, withoutUnmatchedPending,
+  AUDIT_METHOD_GROUPS, auditFilterOf, filterKey, isFiltered, targetUserOf, withContentReads, withoutUnmatchedPending,
   withPendingRequests,
 } from './auditFilter'
 
@@ -73,6 +73,30 @@ describe('targetUserOf', () => {
   it('is no one for a workspace whose owner is unknown, and for a setting change', () => {
     expect(targetUserOf(workspaceRecord({ workspaceOwner: '' }))).toBeUndefined()
     expect(targetUserOf(settingRecord)).toBeUndefined()
+  })
+})
+
+describe('auditFilterOf', () => {
+  it('reads each filter an address names', () => {
+    expect(auditFilterOf({
+      section: 'admin-audit', admin: 'ada', method: 'describe', kind: 'workspace', workspace: 'ws-1', owner: 'grace', exposed: 'content', pending: true,
+    })).toEqual({ admin: 'ada', method: 'describe', kind: 'workspace', workspace: 'ws-1', owner: 'grace', exposed: 'content', pending: true })
+  })
+
+  it('is no filter for an address that names none', () => {
+    expect(auditFilterOf({})).toEqual({})
+    expect(auditFilterOf({ section: 'admin-audit' })).toEqual({})
+  })
+
+  it('leaves out what is malformed, and keeps the rest', () => {
+    expect(auditFilterOf({ admin: '', method: 'toString', kind: 'everything', workspace: ['ws-1'], exposed: 'nothing', pending: 'true', owner: 'grace' }))
+      .toEqual({ owner: 'grace' })
+    expect(auditFilterOf({ pending: false })).toEqual({})
+  })
+
+  // The router reads `?admin=42` as a number, and writes a string that looks like one unquoted.
+  it('takes a name the address reads as a number or a boolean as the name it was written as', () => {
+    expect(auditFilterOf({ admin: 42, owner: true, workspace: 7 })).toEqual({ admin: '42', owner: 'true', workspace: '7' })
   })
 })
 

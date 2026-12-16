@@ -263,13 +263,14 @@ test("the backend's per-preview resources carry no ids, so wrangler provisions t
   const previews = previewsOf(configs, "workshop-backend");
 
   assert.deepEqual(previews.kv_namespaces, [{ binding: "BLUEPRINTS" }, { binding: "AVATARS" }]);
-  assert.deepEqual(previews.r2_buckets, [{ binding: "BLUEPRINT_CONTENT" }]);
+  assert.deepEqual(previews.r2_buckets,
+      [{ binding: "BLUEPRINT_CONTENT" }, { binding: "FEEDBACK_IMAGES" }]);
   assert.deepEqual(previews.worker_loaders, [{ binding: "LOADER" }]);
   assert.deepEqual(previews.ai, { binding: "WORKERS_AI" });
   assert.deepEqual(previews.browser, { binding: "BROWSER" });
 
   // An id or bucket name here would point the preview at the shared baseline resource, so every
-  // preview would read and write one another's blueprints.
+  // preview would read and write one another's blueprints and feedback report images.
   for (const resource of [...(previews.kv_namespaces ?? []), ...(previews.r2_buckets ?? [])]) {
     assert.deepEqual(Object.keys(resource), ["binding"], JSON.stringify(resource));
   }
@@ -294,10 +295,11 @@ test("the backend is told the router's origin and its admin bounds, and no more"
   // These are the only values the backend needs that are safe to write into a config Wrangler
   // will print; its admins and Access pair are uploaded as secrets instead (below).
   assert.deepEqual(Object.keys(vars),
-      ["PUBLIC_BASE_URL", "ADMIN_WORKSPACE_WRITES", "ADMIN_WORKSPACE_ACCESS_MAX"]);
+      ["PUBLIC_BASE_URL", "ADMIN_WORKSPACE_WRITES", "ADMIN_WORKSPACE_ACCESS_MAX", "FEEDBACK_REPORTS"]);
   assert.equal(vars.PUBLIC_BASE_URL, BASE_URL);
   assert.equal(vars.ADMIN_WORKSPACE_WRITES, "on");
   assert.equal(vars.ADMIN_WORKSPACE_ACCESS_MAX, "content");
+  assert.equal(vars.FEEDBACK_REPORTS, "on");
   // The baseline every preview branches from is deployed from the top-level vars: writes and
   // content stay off there, so they end with the preview.
   const baseline = configs.get("workshop-backend")!.vars;

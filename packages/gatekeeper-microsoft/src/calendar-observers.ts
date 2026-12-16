@@ -18,6 +18,7 @@
 // (`calendarObservers`), spelled `calendar:<ownerId>:<calendarId>:<level>`, `calendars:<ownerId>`
 // and `availability:<address>`, which admission still checks.
 
+import { CacheAuthorityChangedError } from "@gadgets/gatekeeper-kit/cache";
 import { trackedCollectionObservers, type ObserverKv, type ObserverStrategy } from "@gadgets/gatekeeper-kit/observers";
 import { OBSERVED_UNIT_PREFIX } from "./binding";
 import { isGraphAuthError, type GraphApi } from "./graph-api";
@@ -96,6 +97,19 @@ export async function seesCalendar(
   return ownerId === owner.objectId.toLowerCase() && roleSees(await acl.roleOf(unit.calendarId, observer), unit.level);
 }
 
+/**
+ * Throws `CacheAuthorityChangedError` unless `after`, read once a check for `before` settled, proves
+ * the same user and address under the same authority partition: a verdict reached for a connection
+ * disconnected, reconnected or rescoped meanwhile must not stand. A read without a partition, from
+ * an account on an earlier release, can't vouch for that.
+ */
+export function assertSameVerifiedObserver(before: VerifiedIdentity, after: VerifiedIdentity | null): void {
+  if (!before.generation || after === null || after.generation !== before.generation || after.tenantId !== before.tenantId
+    || after.objectId !== before.objectId || after.email !== before.email) {
+    throw new CacheAuthorityChangedError("The collaborator's Microsoft 365 connection changed while their access was being checked.");
+  }
+}
+
 /** The most distinct calendar units one binding tracks while staying shareable. */
 const MAX_TRACKED_CALENDAR_UNITS = 2000;
 
@@ -123,7 +137,9 @@ export function calendarObservers(kv: ObserverKv, owner: () => Promise<StoredIde
     hasCollectionAccess: async (verifier, ids) => {
       const [observer, me] = await Promise.all([verifier.getIdentity(), owner()]);
       if (observer === null || observer.tenantId !== me.tenantId) return ids.map(() => false);
-      return await decide(ids, observer, me, acl, availability => verifier.canAccess(availability));
+      const verdicts = await decide(ids, observer, me, acl, availability => verifier.canAccess(availability));
+      assertSameVerifiedObserver(observer, await verifier.getIdentity());
+      return verdicts;
     },
     denyMessage: () => "This workspace has read calendar details this collaborator can't see in Outlook, so they can't observe it.",
     vendorId: VENDOR_ID,

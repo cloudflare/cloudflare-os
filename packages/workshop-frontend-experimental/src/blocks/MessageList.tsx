@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, type ReactNode, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from 'react'
 import { ArrowDown02Icon } from '@/components/icons'
 import { Button, isMotionOff, readMotionLevel, useScrollFadeFallback } from '@gadgets/ui'
 import { MessageScrollContext } from './messageScroll'
@@ -45,7 +45,7 @@ const arrival = (): KeyframeAnimationOptions => ({
  * that takes. Done on the element rather than through React: it is a one-off for that element,
  * which a row mounted again later (the pages are virtual) must not repeat.
  */
-const markArriving = (row: Element) => {
+const markArriving = (row: Element, under?: Element | null) => {
   // Measured before the row is marked: what is in it may start out placed differently as it
   // animates in (a message draws up to the one it joins), and the row has to open to the height it
   // will end at, or it would jump to it when the animation was over.
@@ -57,6 +57,13 @@ const markArriving = (row: Element) => {
   if (!isMotionOff()) {
     // A row of no height would still be given the list's `gap-2`, so it starts by taking that back.
     row.animate([{ height: `${already}px`, marginTop: '-0.5rem' }, { height: `${height}px`, marginTop: '0px' }], arrival())
+    // A card under the conversation was above those steps and is below them now: it moves down
+    // past them on the same clock, rather than by their height in one step.
+    if (already > 0) {
+      for (const live of under?.querySelectorAll('[data-live-row]:not([hidden])') ?? []) {
+        live.animate([{ transform: `translateY(-${already}px)` }, { transform: 'none' }], arrival())
+      }
+    }
   }
   const arrivals = row.getAnimations({ subtree: true }).map(({ finished }) => finished)
   void Promise.allSettled(arrivals).then(() => row.removeAttribute('data-arriving'))
@@ -64,7 +71,7 @@ const markArriving = (row: Element) => {
 
 /** A chat-specific, page-windowed list. Fetching and durable message state belong to the caller. */
 export const MessageList = ({ messages, children, history, streaming, ref }: MessageListProps) => {
-  const { scrollRef, contentRef, atBottom, scrollToBottom, reconcile, followNow, keepPlace } = useMessageScroll()
+  const { scrollRef, contentRef, atBottom, scrollToBottom, reconcile, followNow, rejoin, keepPlace } = useMessageScroll()
   useImperativeHandle(ref, () => ({ scrollToLatest: scrollToBottom }), [scrollToBottom])
   const scroll = useMemo(() => ({ keepPlace }), [keepPlace])
   const startRef = useRef<HTMLDivElement>(null)
@@ -83,6 +90,7 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
   // Rows that join the end of the conversation while it is open are marked as arriving, for the
   // blocks in them that animate in. Before paint, so a row is never seen at rest first.
   const shown = useRef<{ ids: Set<string | number>; last: number }>(undefined)
+  const liveRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const before = shown.current
     shown.current = { ids: new Set(messages.map(({ id }) => id)), last: messages.at(-1)?.sequence ?? -Infinity }
@@ -91,12 +99,18 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
     for (const { id, sequence } of messages) {
       // Earlier history paged in, or a row that took its place among older ones, has not just arrived.
       if (before.ids.has(id) || sequence < before.last) continue
+      // What was under the conversation until now (an approval, once decided) has only changed
+      // places: its row there, which would otherwise close as this one opened, goes at once.
+      const was = liveRef.current?.querySelector<HTMLElement>(`[data-live-row="${CSS.escape(String(id))}"]`)
+      if (was) {
+        was.hidden = true
+        continue
+      }
       const row = contentRef.current?.querySelector(`[data-message-anchor="${CSS.escape(String(id))}"]`)
-      if (row) markArriving(row)
+      if (row) markArriving(row, liveRef.current)
     }
   }, [messages, contentRef])
   // Likewise what joins the live output after it was first shown, such as a card an answer produced.
-  const liveRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const observer = new MutationObserver((changes) => {
       for (const { addedNodes } of changes) {
@@ -111,15 +125,25 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
   // held to the end in step with it, in the same frame, rather than by the library's eased catching-up,
   // which would trail it and have the end of the conversation sway.
   useEffect(() => {
-    const observer = new ResizeObserver(followNow)
+    let height: number | undefined
+    const observer = new ResizeObserver(([entry]) => {
+      const next = entry!.contentRect.height
+      followNow(next - (height ?? next))
+      height = next
+    })
     observer.observe(liveRef.current!)
     return () => observer.disconnect()
   }, [followNow])
+  // Opening something in the live output from within a little of the end is being at the end: the view
+  // takes the end up again, so what opened keeps its room above the composer.
+  const onLivePress = (event: ReactMouseEvent) => {
+    if (event.target instanceof Element && event.target.closest('[aria-expanded]')) rejoin()
+  }
   const { hasMore, loading, error, onLoadEarlier } = history ?? {}
   useEffect(() => {
     if (!hasMore || loading || error || !onLoadEarlier) return
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) onLoadEarlier()
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.at(-1)!.isIntersecting) onLoadEarlier()
     }, { root: scrollRef.current, rootMargin: '600px 0px 0px 0px' })
     observer.observe(startRef.current!)
     return () => observer.disconnect()
@@ -160,7 +184,7 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
           <MessageScrollContext value={scroll}>
             {pages.map((page) => <MessagePage key={page.id} page={page} scrollRef={scrollRef} onLayout={reconcile} />)}
           </MessageScrollContext>
-          <div ref={liveRef} data-message-anchor="live" className="flex flex-col gap-2">{children}</div>
+          <div ref={liveRef} data-message-anchor="live" className="flex flex-col gap-2" onClickCapture={onLivePress}>{children}</div>
         </div>
       </div>
       {!atBottom && (

@@ -218,6 +218,27 @@ box; 140 × 40 × `scale` without `w`/`h`). A `logo` block with `text: ""` and
 no image is an empty "Add your logo" slot that draws nothing outside the
 editor.
 
+## Focus (`<user-focus>`)
+
+When the user asks about "this slide" or "this", `<user-focus>` says where
+they are in the editor. Its anchor is one of:
+
+- `<slideId>`: a slide (the deck as a whole has no focus when it has only one
+  slide and nothing is picked);
+- `<slideId>#<blockId>`: one block, picked by clicking it while viewing, or
+  selected while editing;
+- `<slideId>#<id1>,<id2>`: several blocks selected while editing.
+
+These are the exact `slideId` and `blockId` arguments `getSlide`,
+`updateBlock`, `updateBlocks`, `removeBlock` and `reorderBlock` take, with
+`%`, `#`, `,` and whitespace in an id written as `%XX` (and a lone surrogate
+as `%uXXXX`); other characters appear as they are. The label reads like
+`Slide 3 › “Revenue by quarter”`; the context is the
+block's text (or text the user selected on the slide), and for images,
+graphics and shapes a short description such as `Image (320×180)`, never
+their data. Re-read the slide with `getSlide` before editing: the focus may
+be a moment old.
+
 ## Export formats
 
 - **PowerPoint (.pptx)**, built on the server: text, cards, boxes, pills,

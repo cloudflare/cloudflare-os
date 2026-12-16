@@ -1,14 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import {
   ADMIN_ACCESS_ERROR_CODES, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES,
   ADMIN_LIST_MAX_LIMIT, DEFAULT_ADMIN_VIEW_LIFETIME_SECONDS, MAX_ADMIN_AUDIT_ARG_LENGTH,
-  UNRESOLVED_GATEKEEPER_TARGET, createAdminAccessError, createAdminGrantError,
-  getAdminAccessErrorCode, getAdminGrantErrorCode, type AdminAccessRecord, type AdminContentRequest,
+  FEEDBACK_REPORT_ERROR_CODES, UNRESOLVED_GATEKEEPER_TARGET, createAdminAccessError,
+  createAdminGrantError, getAdminAccessErrorCode, getAdminGrantErrorCode, getFeedbackReportErrorCode, type AdminAccessRecord, type AdminContentRequest,
   type AdminUserAccessRecord, type AdminVia,
 } from "@gadgets/workshop-shared/api";
 import type { AdminWorkspaceViewTerms } from "../src/admin-access.js";
 import { AdminApiImpl } from "../src/admin-settings.js";
+import type { FeedbackReportsDurableObject } from "../src/feedback-reports.js";
 import type { OverseerDurableObject } from "../src/overseer.js";
 import {
   DEFAULT_ADMIN_CONFIG, type AdminConfig,
@@ -27,7 +29,8 @@ type Call = { target: string; method: string; args: unknown[] };
 type Handler = (...args: any[]) => unknown;
 
 /**
- * An AdminApiImpl over fake namespaces, with ADMINS listing ADMIN and `vars` beside it. `calls`
+ * An AdminApiImpl over fake namespaces, with ADMINS and SUPER_ADMINS listing ADMIN, feedback reports on (FEEDBACK_REPORTS)
+ * and `vars` over them. `calls`
  * lists every namespace and stub call made after the capability was minted, in order; a stub
  * method answers from `handlers[target][method]`, else with undefined. The AdminSettings stub
  * answers committedAdminConfig() with `config` over the defaults. `waitUntil` is the execution
@@ -64,6 +67,7 @@ function deployment(options: {
     UserDirectoryDurableObject: namespace("directory"),
     AdminAuditDurableObject: namespace("audit"),
     UserDurableObject: namespace("user"),
+    FeedbackReportsDurableObject: namespace("report"),
     OverseerDurableObject: {
       idFromString: (id: string) => {
         calls.push({ target: "overseers", method: "idFromString", args: [id] });
@@ -75,9 +79,12 @@ function deployment(options: {
       },
     },
   } } as unknown as ExecutionContext;
-  const deploymentEnv = { ADMINS: [ADMIN], ...options.vars } as unknown as Cloudflare.Env;
+  const deploymentEnv = {
+    ADMINS: [ADMIN], SUPER_ADMINS: [ADMIN], FEEDBACK_REPORTS: "on", ...options.vars,
+  } as unknown as Cloudflare.Env;
   const mint = (adminUserId = ADMIN, via: AdminVia = "cli") => {
-    const api = new AdminApiImpl(ctx, deploymentEnv, adminUserId, via);
+    const api = new AdminApiImpl(ctx, deploymentEnv, adminUserId,
+        via === "gatekeeper" ? { via, workspaceId: AGENT_WORKSPACE } : { via });
     calls.length = 0;
     return api;
   };
@@ -97,10 +104,30 @@ async function rejection(call: Promise<unknown>): Promise<unknown> {
 
 const workspaceId = () => env.TEST_OVERSEER.newUniqueId().toString();
 
+/** The workspace whose admin connection a "gatekeeper" capability's calls come through. */
+const AGENT_WORKSPACE = "agent-workspace";
+
 /** `calls` as "target.method", in order. */
 const named = (calls: Call[]) => calls.map(call => `${call.target}.${call.method}`);
 
 describe("AdminApiImpl.inspectWorkspace", () => {
+  it("refuses a view for a feedback report while FEEDBACK_REPORTS is off, before touching anything",
+      async () => {
+    const { mint, calls } = deployment({ vars: { FEEDBACK_REPORTS: "off" } });
+    const refusal = await rejection(
+        mint().inspectWorkspace(workspaceId(), REASON, { forFeedbackReport: "r-1" }));
+    expect(getFeedbackReportErrorCode(refusal)).toBe(FEEDBACK_REPORT_ERROR_CODES.off);
+    expect(calls).toEqual([]);
+  });
+
+  it("passes a view's report on to the workspace, which decides what it may read", async () => {
+    const view = { describe: async () => "the minted view" };
+    const { mint, callsTo } = deployment({ handlers: { overseer: { openForAdmin: () => view } } });
+    await mint(ADMIN, "api").inspectWorkspace(workspaceId(), REASON, { forFeedbackReport: "r-1" });
+    const [opened] = callsTo("overseer", "openForAdmin");
+    expect((opened!.args[3] as AdminWorkspaceViewTerms).forFeedbackReport).toBe("r-1");
+  });
+
   it("rejects a bad reason or lifetime before touching anything", async () => {
     const { mint, calls } = deployment();
     const api = mint();
@@ -740,6 +767,15 @@ describe("AdminApiImpl.writeWorkspace", () => {
     expect(later.sessionId).not.toBe(first.sessionId);
   });
 
+  it("names the agent of a write made through the admin connection", async () => {
+    const { mint, callsTo } = deployment({ vars: ON });
+    await mint(ADMIN, "gatekeeper").writeWorkspace(workspaceId(), "restartWorkspace", {}, REASON);
+    expect(callsTo("overseer", "applyAdminWrite")[0].args).toStrictEqual([{
+      action: "restartWorkspace", args: {}, reason: REASON, admin: ADMIN,
+      sessionId: expect.any(String), via: "gatekeeper", agent: { workspaceId: AGENT_WORKSPACE },
+    }]);
+  });
+
   it.each<[string, () => unknown, boolean]>([
     ["drops a workspace found missing from the directory",
       () => createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound), true],
@@ -779,6 +815,17 @@ describe("AdminApiImpl.writeWorkspace", () => {
     expect(warned.mock.calls.map(([entry]) => (entry as { event?: string }).event))
         .toEqual(["admin.directory.heal.failed", "admin.write.failed"]);
     vi.restoreAllMocks();
+  });
+});
+
+describe("AdminApiImpl.getSettings", () => {
+  it("says whether the caller is a super admin, by its own environment", async () => {
+    const { mint } = deployment({
+      vars: { ADMINS: [ADMIN, "grace@example.test"], SUPER_ADMINS: ["Admin@Example.test"] },
+      handlers: { admin: { getSettings: () => ({ signupsEnabled: true }) } },
+    });
+    expect(await mint().getSettings()).toStrictEqual({ signupsEnabled: true, superAdmin: true });
+    expect((await mint("grace@example.test").getSettings()).superAdmin).toBe(false);
   });
 });
 
@@ -884,7 +931,7 @@ describe("AdminApiImpl content access requests", () => {
     const longTitle = "t".repeat(MAX_ADMIN_AUDIT_ARG_LENGTH + 40);
     const longOwner = `${"o".repeat(MAX_ADMIN_AUDIT_ARG_LENGTH)}@example.test`;
     const { mint, calls, callsTo } = deployment({
-      ...CONTENT,
+      ...CONTENT, vars: { ...CONTENT.vars, SUPER_ADMINS: [] },
       handlers: { directory: { workspaceListing: () => ({ title: longTitle, ownerId: longOwner }) } },
     });
     const id = workspaceId();
@@ -916,11 +963,133 @@ describe("AdminApiImpl content access requests", () => {
 
   it("is not a write: it asks nothing of ADMIN_WORKSPACE_WRITES", async () => {
     const { mint, callsTo } = deployment({
-      ...CONTENT, vars: { ...CONTENT.vars, ADMIN_WORKSPACE_WRITES: "off" },
+      ...CONTENT, vars: { ...CONTENT.vars, ADMIN_WORKSPACE_WRITES: "off", SUPER_ADMINS: [] },
       handlers: { directory: { workspaceListing: () => LISTING } },
     });
     await mint().requestContentAccess(workspaceId(), REASON);
     expect(callsTo("admin", "requestContentAccess")).toHaveLength(1);
+  });
+
+  it("approves a super admin's own request at once, through the path an approval takes",
+      async () => {
+    let made!: AdminContentRequest;
+    const { mint, calls, callsTo } = deployment({
+      ...CONTENT, vars: { ...CONTENT.vars, SUPER_ADMINS: [ADMIN] },
+      handlers: {
+        directory: { workspaceListing: () => LISTING },
+        admin: {
+          committedAdminConfig: () => ({ ...DEFAULT_ADMIN_CONFIG, ...CONTENT.config }),
+          requestContentAccess: (request: AdminContentRequest) => { made = request; },
+          claimContentAccess: () => ({ ...made, state: "approved", resolvedBy: ADMIN }),
+          settleContentAccess: (_id: string, result: { grantId: string }) =>
+            ({ ...made, state: "approved", resolvedBy: ADMIN, grantId: result.grantId }),
+        },
+        overseer: { grantAdminContent: () => ({ grantId: GRANT_ID }) },
+      },
+    });
+    const settled = await mint(ADMIN, "api").requestContentAccess(workspaceId(), REASON);
+
+    expect(named(calls)).toEqual([
+      "overseers.idFromString", "admin.committedAdminConfig",
+      "directorys.getByName", "directory.workspaceListing", "admin.requestContentAccess",
+      "admin.claimContentAccess", "overseers.idFromString", "overseers.get",
+      "overseer.grantAdminContent", "admins.getByName", "admin.settleContentAccess",
+    ]);
+    expect(callsTo("admin", "claimContentAccess")[0].args[0]).toBe(made.id);
+    expect(callsTo("overseer", "grantAdminContent")[0].args)
+        .toMatchObject([{ requestId: made.id, requestedBy: ADMIN, admin: ADMIN }]);
+    expect(settled).toMatchObject({ id: made.id, state: "approved", grantId: GRANT_ID });
+  });
+
+  it.each<[string, Error, AdminContentRequest["state"]]>([
+    ["the level fell", createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff), "pending"],
+    ["another admin denied it", createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending), "denied"],
+  ])("returns a super admin's request as stored when its approval is refused because %s",
+      async (_case, refusal, state) => {
+    let made!: AdminContentRequest;
+    const { mint, callsTo } = deployment({
+      ...CONTENT, vars: { ...CONTENT.vars, SUPER_ADMINS: [ADMIN] },
+      handlers: {
+        directory: { workspaceListing: () => LISTING },
+        admin: {
+          committedAdminConfig: () => ({ ...DEFAULT_ADMIN_CONFIG, ...CONTENT.config }),
+          requestContentAccess: (request: AdminContentRequest) => { made = request; },
+          claimContentAccess: () => { throw refusal; },
+          getContentAccessRequest: () => ({ ...made, state }),
+        },
+      },
+    });
+    const request = await mint().requestContentAccess(workspaceId(), REASON);
+    expect(request).toStrictEqual({ ...made, state });
+    expect(callsTo("admin", "getContentAccessRequest")[0].args).toEqual([made.id]);
+    expect(callsTo("overseer", "grantAdminContent")).toEqual([]);
+  });
+
+  it("passes on a notAdmin refusal of a super admin's own approval, returning no request", async () => {
+    const { mint, callsTo } = deployment({
+      ...CONTENT, vars: { ...CONTENT.vars, SUPER_ADMINS: [ADMIN] },
+      handlers: {
+        directory: { workspaceListing: () => LISTING },
+        admin: {
+          committedAdminConfig: () => ({ ...DEFAULT_ADMIN_CONFIG, ...CONTENT.config }),
+          // The caller left ADMINS after the request was stored, as AdminSettings sees it.
+          claimContentAccess: () => { throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin); },
+        },
+      },
+    });
+    expect(getAdminAccessErrorCode(await rejection(mint().requestContentAccess(workspaceId(), REASON))))
+        .toBe(ADMIN_ACCESS_ERROR_CODES.notAdmin);
+    expect(callsTo("admin", "getContentAccessRequest")).toEqual([]);
+  });
+
+  it("keeps a super admin's request and its approval under waitUntil from the start, so a client " +
+      "that hangs up once it is stored still has it approved", async () => {
+    let made!: AdminContentRequest;
+    let store!: () => void;
+    const { mint, callsTo, waitUntil } = deployment({
+      ...CONTENT, vars: { ...CONTENT.vars, SUPER_ADMINS: [ADMIN] },
+      handlers: {
+        directory: { workspaceListing: () => LISTING },
+        admin: {
+          committedAdminConfig: () => ({ ...DEFAULT_ADMIN_CONFIG, ...CONTENT.config }),
+          requestContentAccess: (request: AdminContentRequest) => {
+            made = request;
+            return new Promise<void>(resolve => { store = resolve; });
+          },
+          claimContentAccess: () => ({ ...made, state: "approved", resolvedBy: ADMIN }),
+          settleContentAccess: (_id: string, result: { grantId: string }) =>
+            ({ ...made, state: "approved", resolvedBy: ADMIN, grantId: result.grantId }),
+        },
+        overseer: { grantAdminContent: () => ({ grantId: GRANT_ID }) },
+      },
+    });
+    const requested = mint().requestContentAccess(workspaceId(), REASON);
+    await vi.waitFor(() => expect(callsTo("admin", "requestContentAccess")).toHaveLength(1));
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+
+    store();
+    // What waitUntil() holds runs on to the approval whether or not the caller awaits it.
+    await waitUntil.mock.calls[0][0];
+    expect(callsTo("admin", "settleContentAccess")).toHaveLength(1);
+    expect(await requested).toMatchObject({ state: "approved", grantId: GRANT_ID });
+  });
+
+  it("refuses an approval by an admin who is not a super admin before touching anything",
+      async () => {
+    const { mint, calls } = deployment({ ...CONTENT, vars: { ...CONTENT.vars, SUPER_ADMINS: [] } });
+    expect(getAdminGrantErrorCode(await rejection(mint().approveContentAccess(REQUEST_ID))))
+        .toBe(ADMIN_GRANT_ERROR_CODES.superAdminRequired);
+    expect(calls).toEqual([]);
+  });
+
+  it("leaves the request of an admin who is not a super admin pending", async () => {
+    const { mint, callsTo } = deployment({
+      ...CONTENT, vars: { ...CONTENT.vars, SUPER_ADMINS: [] },
+      handlers: { directory: { workspaceListing: () => LISTING } },
+    });
+    expect(await mint().requestContentAccess(workspaceId(), REASON))
+        .toMatchObject({ state: "pending" });
+    expect(callsTo("admin", "claimContentAccess")).toEqual([]);
   });
 
   it("claims, has the workspace give the grant and settles it, in that order", async () => {
@@ -1017,7 +1186,7 @@ describe("AdminApiImpl content access requests", () => {
   });
 
   it.each([
-    ADMIN_GRANT_ERROR_CODES.secondAdminRequired, ADMIN_GRANT_ERROR_CODES.requestNotPending,
+    ADMIN_GRANT_ERROR_CODES.superAdminRequired, ADMIN_GRANT_ERROR_CODES.requestNotPending,
     ADMIN_GRANT_ERROR_CODES.requestNotFound,
   ])("never reaches the workspace when the claim is refused %s", async code => {
     const { mint, calls, waitUntil } = approvalDeployment(claimed(), {
@@ -1110,5 +1279,226 @@ describe("AdminApiImpl.endWorkspaceGrant", () => {
     if (!dropped) {
       expect(getAdminGrantErrorCode(refusal)).toBe(ADMIN_GRANT_ERROR_CODES.notFound);
     }
+  });
+});
+
+describe("AdminApiImpl feedback reports", () => {
+  const PROFILE = { type: "user", id: ADMIN, name: "Ada Admin", commitEmail: "ada@example.test" };
+  const IMAGE = new ReadableStream<Uint8Array>();
+
+  // What the feedback report store answers each method with.
+  const answers = {
+    list: { reports: [{ id: "report" }], nextCursor: "next" },
+    get: { id: "report", entries: [] },
+    addEntry: { id: "entry" },
+    setStatus: undefined,
+    claim: undefined,
+    release: undefined,
+    setLinks: undefined,
+    setPriority: undefined,
+    readImage: IMAGE,
+  };
+  const reportDeployment = (whoamiIfExists: () => unknown = () => PROFILE, vars = {}) => deployment({
+    vars,
+    handlers: {
+      user: { whoamiIfExists },
+      report: Object.fromEntries(
+          Object.entries(answers).map(([method, answer]) => [method, () => answer])),
+    },
+  });
+
+  // Each AdminApi method, the store method it reaches, and what it hands it.
+  const methods: [string, (api: AdminApiImpl) => Promise<unknown>, keyof typeof answers,
+      unknown[]][] = [
+    ["listFeedbackReports", api => api.listFeedbackReports({ status: "new", limit: 3 }), "list",
+      [{ status: "new", priority: undefined, unprioritized: undefined, reporter: undefined,
+         workspace: undefined, assignee: undefined, unassigned: undefined, cursor: undefined,
+         limit: 3 }]],
+    ["getFeedbackReport", api => api.getFeedbackReport("report"), "get", ["report"]],
+    ["addFeedbackReportEntry", api => api.addFeedbackReportEntry("report", "Which chart?", "public"),
+      "addEntry", [PROFILE, "cli", "report", "Which chart?", "public"]],
+    ["setFeedbackReportStatus", api => api.setFeedbackReportStatus("report", "closed"), "setStatus",
+      [PROFILE, "cli", "report", "closed"]],
+    ["claimFeedbackReport", api => api.claimFeedbackReport("report"), "claim",
+      [PROFILE, "cli", "report", undefined]],
+    ["releaseFeedbackReport", api => api.releaseFeedbackReport("report"), "release",
+      [PROFILE, "cli", "report"]],
+    ["setFeedbackReportLinks", api => api.setFeedbackReportLinks("report", ["https://example.com/1"]),
+      "setLinks", ["report", ["https://example.com/1"]]],
+    ["setFeedbackReportPriority", api => api.setFeedbackReportPriority("report", "high"),
+      "setPriority", ["report", "high"]],
+    ["readFeedbackReportImage", api => api.readFeedbackReportImage("report", "image"), "readImage",
+      ["report", "image"]],
+  ];
+
+  it("forwards each method to the store, and appends nothing to the audit log", async () => {
+    const { mint, calls, callsTo } = reportDeployment();
+    const api = mint();
+    for (let [name, invoke, method, args] of methods) {
+      calls.length = 0;
+      expect(await invoke(api), name).toBe(answers[method]);
+      expect(callsTo("report", method), name).toStrictEqual([{ target: "report", method, args }]);
+      // The deployment-wide store, and nothing but the caller's own profile beside it.
+      expect(callsTo("reports", "getByName"), name)
+          .toStrictEqual([{ target: "reports", method: "getByName", args: [""] }]);
+      expect(calls.filter(call => !["report", "reports", "user", "users"].includes(call.target)),
+          name).toStrictEqual([]);
+    }
+  });
+
+  it("writes in a thread as the caller's own account names them, with how they reached it",
+      async () => {
+    const { mint, callsTo } = reportDeployment(() => null);
+    const api = mint(ADMIN, "api");
+    await api.addFeedbackReportEntry("report", "A note", "admins");
+    await api.setFeedbackReportStatus("report", "investigating");
+    await api.claimFeedbackReport("report", { takeOverFrom: "grace@example.test" });
+    await api.claimFeedbackReport("report", {});
+    await api.claimFeedbackReport("report");
+    await api.releaseFeedbackReport("report");
+    // An admin whose account has no profile keeps their id, under a name that is not it: a
+    // reporter reads the name.
+    const byId = { type: "user", id: ADMIN, name: "Deployment admin" };
+    expect(callsTo("users", "getByName").map(call => call.args))
+        .toStrictEqual(Array.from({ length: 6 }, () => [ADMIN]));
+    expect(callsTo("report", "addEntry")[0].args)
+        .toStrictEqual([byId, "api", "report", "A note", "admins"]);
+    expect(callsTo("report", "setStatus")[0].args)
+        .toStrictEqual([byId, "api", "report", "investigating"]);
+    // The holder a take-over names is the caller's own word, passed as it was given.
+    expect(callsTo("report", "claim").map(call => call.args)).toStrictEqual([
+      [byId, "api", "report", "grace@example.test"],
+      [byId, "api", "report", undefined], [byId, "api", "report", undefined],
+    ]);
+    expect(callsTo("report", "release")[0].args).toStrictEqual([byId, "api", "report"]);
+  });
+
+  it("labels a write made through the admin connection with the workspace that holds it",
+      async () => {
+    const { mint, callsTo } = reportDeployment(() => null);
+    const api = mint(ADMIN, "gatekeeper");
+    await api.addFeedbackReportEntry("report", "A note", "admins");
+    await api.setFeedbackReportStatus("report", "investigating");
+    await api.claimFeedbackReport("report");
+    await api.releaseFeedbackReport("report");
+    const byId = { type: "user", id: ADMIN, name: "Deployment admin" };
+    // `via` where a person's goes, and the workspace last, where a person's call has nothing.
+    expect(callsTo("report", "addEntry")[0].args)
+        .toStrictEqual([byId, "gatekeeper", "report", "A note", "admins", { workspaceId: AGENT_WORKSPACE }]);
+    expect(callsTo("report", "setStatus")[0].args)
+        .toStrictEqual([byId, "gatekeeper", "report", "investigating", { workspaceId: AGENT_WORKSPACE }]);
+    expect(callsTo("report", "claim")[0].args)
+        .toStrictEqual([byId, "gatekeeper", "report", undefined, { workspaceId: AGENT_WORKSPACE }]);
+    expect(callsTo("report", "release")[0].args)
+        .toStrictEqual([byId, "gatekeeper", "report", { workspaceId: AGENT_WORKSPACE }]);
+  });
+
+  it("lists with the default page size, the query passed field by field",
+      async () => {
+    const { mint, callsTo } = reportDeployment();
+    const api = mint();
+    await api.listFeedbackReports();
+    await api.listFeedbackReports({
+      status: "closed", priority: "low", unprioritized: true, reporter: "ada", workspace: "w1",
+      assignee: "grace", unassigned: true, cursor: "c",
+    });
+    expect(callsTo("report", "list").map(call => call.args[0])).toStrictEqual([
+      { status: undefined, priority: undefined, unprioritized: undefined, reporter: undefined,
+        workspace: undefined, assignee: undefined, unassigned: undefined, cursor: undefined,
+        limit: 50 },
+      { status: "closed", priority: "low", unprioritized: true, reporter: "ada", workspace: "w1",
+        assignee: "grace", unassigned: true, cursor: "c", limit: 50 },
+    ]);
+    for (let limit of [0, 1.5, 201]) {
+      expect(await rejection(api.listFeedbackReports({ limit }))).toBeInstanceOf(TypeError);
+    }
+    expect(callsTo("report", "list")).toHaveLength(2);
+  });
+
+  it.each([["unset", undefined], ["off", "off"], ["invalid", "true"]])(
+      "refuses each method but whoami() while FEEDBACK_REPORTS is %s, before reading anything",
+      async (_name, value) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { mint, calls } = reportDeployment(() => PROFILE, { FEEDBACK_REPORTS: value });
+    const api = mint();
+    for (let [name, invoke] of methods) {
+      expect(getFeedbackReportErrorCode(await rejection(invoke(api))), name)
+          .toBe(FEEDBACK_REPORT_ERROR_CODES.off);
+    }
+    expect(calls).toStrictEqual([]);
+    // Who the caller is reads no report.
+    expect(await api.whoami()).toStrictEqual({ id: ADMIN, name: "Ada Admin" });
+    vi.restoreAllMocks();
+  });
+
+  it("refuses each method to a caller who is no longer a deployment admin", async () => {
+    const { mint, calls } = reportDeployment();
+    const api = mint("former-admin@example.test");
+    for (let [name, invoke] of methods) {
+      expect(getAdminAccessErrorCode(await rejection(invoke(api))), name)
+          .toBe(ADMIN_ACCESS_ERROR_CODES.notAdmin);
+    }
+    expect(calls).toStrictEqual([]);
+  });
+
+  it("names the calling admin as a thread names them", async () => {
+    // The store is the real one, so the ids compared are the ones an admin reads.
+    const reports = env.TEST_FEEDBACK_REPORTS.getByName(crypto.randomUUID());
+    const onStore = <T>(call: (store: FeedbackReportsDurableObject) => T | Promise<T>) =>
+        runInDurableObject(reports, call);
+    const report = await onStore(store => store.submit(
+        { id: "ada", name: "Ada" }, { text: "The export fails." }, false));
+    type Store = FeedbackReportsDurableObject;
+    // An account whose id is longer than a record keeps: what whoami() returns is the id as the
+    // store cut it, never the account's own.
+    const long = `${"a".repeat(MAX_ADMIN_AUDIT_ARG_LENGTH)}@example.test`;
+    const of = (adminUserId: string, name: string) => deployment({
+      vars: { ADMINS: [ADMIN, long] },
+      handlers: {
+        user: { whoamiIfExists: () => ({ ...PROFILE, id: adminUserId, name }) },
+        report: {
+          addEntry: (...args: Parameters<Store["addEntry"]>) =>
+              onStore(store => store.addEntry(...args)),
+          claim: (...args: Parameters<Store["claim"]>) => onStore(store => store.claim(...args)),
+          get: (id: string) => onStore(store => store.get(id)),
+        },
+      },
+    });
+
+    // Who holds the report, by the id a take-over names: the id whoami() gave its holder.
+    let holder: string | undefined;
+    for (let [adminUserId, name] of [[ADMIN, "Ada Admin"], [long, "Lo Ng"]]) {
+      const { mint, calls } = of(adminUserId, name);
+      const api = mint(adminUserId);
+      const me = await api.whoami();
+      // A NamedUser and nothing else of the profile, read from the caller's own account alone.
+      expect(Object.keys(me).toSorted()).toStrictEqual(["id", "name"]);
+      expect(me.name).toBe(name);
+      expect(named(calls)).toStrictEqual(["users.getByName", "user.whoamiIfExists"]);
+
+      const entry = await api.addFeedbackReportEntry(report.id, "Mine.", "admins");
+      await api.claimFeedbackReport(report.id, { takeOverFrom: holder });
+      const read = await api.getFeedbackReport(report.id);
+      expect(entry.author).toStrictEqual(me);
+      expect(read.assignee).toMatchObject(me);
+      expect(read.entries.at(-1)).toMatchObject({ author: me, assignment: expect.any(String) });
+      holder = me.id;
+    }
+    expect((await of(long, "Lo Ng").mint(long).whoami()).id).not.toBe(long);
+    expect((await of(ADMIN, "Ada Admin").mint().whoami()).id).toBe(ADMIN);
+
+    // An admin whose account has no profile keeps their id under a neutral name, as their
+    // entries do.
+    const bare = deployment({ handlers: { user: { whoamiIfExists: () => null } } });
+    expect(await bare.mint().whoami()).toStrictEqual({ id: ADMIN, name: "Deployment admin" });
+    // So does one whose profile's name is still their id, as a password account's starts.
+    const byLogin = deployment({ handlers: { user: { whoamiIfExists: () => ({ ...PROFILE, id: ADMIN, name: ADMIN }) } } });
+    expect(await byLogin.mint().whoami()).toStrictEqual({ id: ADMIN, name: "Deployment admin" });
+
+    const former = reportDeployment();
+    expect(getAdminAccessErrorCode(
+        await rejection(former.mint("former-admin@example.test").whoami())))
+        .toBe(ADMIN_ACCESS_ERROR_CODES.notAdmin);
+    expect(former.calls).toStrictEqual([]);
   });
 });

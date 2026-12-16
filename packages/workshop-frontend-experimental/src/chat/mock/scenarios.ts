@@ -1,6 +1,6 @@
 import type { ActionLogEntry, BlueprintOutput } from '@gadgets/workshop-shared/api'
 import { EXAMPLE_AGENT_SPAWNERS, EXAMPLE_GADGETS } from '@/automations/exampleAgents'
-import { PLANS_ANSWER } from './liveViews'
+import { PLANS_ANSWER, SPENDING_ANSWER, SPENDING_FILE, SPENDING_JSON, SPENDING_OID } from './liveViews'
 import { agentRuns, team } from './teamScenario'
 import { BUDGET_XLSX, Q2_REVIEW_PDF, Q3_PLAN_DOCX, ROADMAP_PPTX } from './officeFiles'
 import {
@@ -73,6 +73,31 @@ const liveView: Scenario = {
   script: [
     ...turn(say(agent({ reasoning: 'Three plans. Show them side by side so the choice is one click.', text: PLANS_ANSWER }))),
     ...when('onSend', turn(say(agent({ text: 'Done. The workspace is on **Team** now, with room for 25 people.' })))),
+  ],
+}
+
+const spendingRun = call(
+  'executeCode',
+  { code: 'const months = await env.EXPENSES.rpc.monthlyTotals()\nconst total = months.reduce((sum, [, amount]) => sum + amount, 0)\nawait env.OUTPUTS.writeBytes("spending.json", new TextEncoder().encode(JSON.stringify({ total, months })))\n' },
+  { output: '' },
+)
+
+const dataView: Scenario = {
+  id: 'data-view',
+  title: 'Spending this year',
+  description:
+    'An answer whose live view reads a data file. The agent works the figures out with code and writes them to a ' +
+    'file; its reply pins the file, and the view in it reads it (embeds.json) rather than having the figures ' +
+    'written into it. The reply also links the file, to download. Choose a month in the view, then Send.',
+  blobs: { [SPENDING_OID]: SPENDING_JSON },
+  history: history([user('How has our spending changed this year?')]),
+  script: [
+    ...turn(
+      streamTool(spendingRun),
+      { message: agent({ reasoning: 'Six months of totals: write them to a file and draw them from it.', toolCalls: [spendingRun] }), delay: 300 },
+      say(agent({ text: SPENDING_ANSWER, embeds: { [SPENDING_FILE]: SPENDING_OID } })),
+    ),
+    ...when('onSend', turn(say(agent({ text: 'Most of June went on the new region: $9,400 of compute and $3,100 of egress.' })))),
   ],
 }
 
@@ -174,8 +199,8 @@ const approval: Scenario = {
   title: 'File a ticket',
   description:
     'Approve the ticket and the agent continues. Choose “Always approve” on the label and the next one is approved by ' +
-    'your rule. The Slack post does not hold the agent up: its card waits under the answer while the agent keeps ' +
-    'writing. Deny it when you like.',
+    'your rule. The Slack post does not hold the agent up: its card stays where it was made while the agent keeps ' +
+    'writing, and the question under the answer asks about it.',
   history: history([user('File a ticket for the chart bug and tell the team.')]),
   script: [
     ...turn(
@@ -240,7 +265,7 @@ const approval: Scenario = {
       say(agent({
         reasoning: 'The post is queued. Summarise what was done while it waits, so the answer is complete either way.',
         text:
-          'The post is waiting for you below. In the meantime, here is where things stand:\n\n' +
+          'The post is waiting for your approval. In the meantime, here is where things stand:\n\n' +
           '1. **PLAT-212** is filed in the Platform project as a bug, with the expected twelve-week window in its description.\n' +
           '2. It carries the `dashboard` and `bug` labels, so it shows up on the board’s dashboard swimlane and in the weekly bug triage.\n' +
           '3. Nobody is assigned yet. The board assigns from triage on Mondays, which is usually soon enough for a chart fix.\n\n' +
@@ -395,7 +420,9 @@ const output: Scenario = {
     'The agent creates a document and keeps writing. The card stays under the answer, as a draft until the ' +
     'changes are kept, which the end of the conversation asks once the turn is over. The request has files ' +
     'attached: they and the document open beside the chat. The document follows a template with a newer ' +
-    'version, which its More menu offers to update it to, proposed in this chat.',
+    'version, which its More menu offers to update it to, proposed in this chat. The document says which of ' +
+    'its tasks the viewer is at, by a click on its words: the composer offers that to the next message as a ' +
+    'pill, and a message sent with it goes back there.',
   history: history([user('Write up the Q3 platform review as a doc.', { attachments: REVIEW_FILES })]),
   files: { 'q2-review': Q2_REVIEW_PDF, 'q3-notes': Q3_NOTES, 'q3-plan': Q3_PLAN_DOCX, roadmap: ROADMAP_PPTX, budget: BUDGET_XLSX },
   templateUpdate: true,
@@ -555,6 +582,24 @@ const outOfCredits: Scenario = {
   script: when('onSend', turn({ message: error('You’ve used all of today’s free requests.', { code: 'usage_limit' }), delay: 600 })),
 }
 
+const storageFull: Scenario = {
+  id: 'storage-full',
+  title: 'Design archive',
+  description:
+    'A workspace whose storage is full. Over the composer is how full it is, which opens to what no longer ' +
+    'works there. Send a message: the turn is refused, with no Retry, and what to do instead under it. Send ' +
+    'one with a file over 1 MB: it is not uploaded, and why is said over the composer.',
+  storageBytes: 9_640_000_000,
+  history: history([
+    user('How many of the scans in the archive are duplicates?'),
+    agent({ text: 'Of the 4,812 scans, 1,306 are exact duplicates of another. They take up 2.1 GB between them.' }),
+  ]),
+  script: when('onSend', turn({
+    message: error('This workspace’s storage is full (9.6 of 10 GB used), so the agent can’t run.', { code: 'storage_full' }),
+    delay: 600,
+  })),
+}
+
 const sendRefused: Scenario = {
   id: 'send-refused',
   title: 'Incident summary',
@@ -691,7 +736,16 @@ const steerSlash: Scenario = {
   title: 'Release notes',
   description:
     'A slash command, a switch of model, a message sent while the agent works (dimmed until it is read), and a ' +
-    'compaction. Send a message while it streams to queue one yourself.',
+    'compaction, whose divider opens to the summary the agent is left with. Send a message while it streams to ' +
+    'queue one yourself.',
+  compactionSummary:
+    '## What was asked\n\n' +
+    'Release notes for the dashboard, from the changes merged since Monday, grouped by area and written for customers.\n\n' +
+    '## Where it stands\n\n' +
+    '- Three changes merged: the tickets chart now covers **twelve weeks**, and CSV exports of large boards no longer time out.\n' +
+    '- The first draft was grouped under **Charts** and **Exports**.\n\n' +
+    '## Still to do\n\n' +
+    'Keep the notes under 100 words.',
   history: history([
     slashCommand({ name: 'release-notes', args: 'for the dashboard, since Monday', commandPosition: 0, expandsTo: 'Draft release notes from the merged changes since Monday.' }),
     agent({ author: FAST_AGENT, text: 'Three changes merged since Monday. Do you want them grouped by area?' }),
@@ -773,19 +827,94 @@ const agents: Scenario = {
 }
 
 /** Every scripted chat, in the order the picker lists them. */
+// The decisions doc the workspace is connected to, which its connection draws beside the chat.
+const DECISIONS_DOC = { gatekeeperId: 61, title: 'Platform decisions', paragraphs: [
+  'Decisions the platform team made this quarter, newest last.',
+  'Move the dashboard to the new chart library before Q4 planning.',
+  'Keep the on-call rotation at one week; revisit after the incident review.',
+] }
+const appendDecision = call('executeCode', { code: 'await env.DECISIONS.appendText("Retire the old metrics endpoint by November.")\n' }, { output: 'Queued for approval.\n' })
+
+const docEdit: Scenario = {
+  id: 'doc-edit',
+  title: 'Decisions doc',
+  description:
+    'The agent adds a line to a Google Doc the workspace is connected to. The doc opens beside the chat as its ' +
+    'service draws it, with the line waiting to be kept marked in it; the action card’s resource opens it again. ' +
+    'Keep it, and the doc reads again with the line in it. Or send something first: the agent goes on with ' +
+    'the line still waiting where it was made.',
+  history: history([user('Add that we’re retiring the old metrics endpoint by November to the decisions doc.')]),
+  doc: DECISIONS_DOC,
+  script: [...turn(
+    say(agent({ text: 'I’ll add it at the end of the decisions doc.' })),
+    streamTool(appendDecision),
+    { message: agent({ toolCalls: [appendDecision] }), delay: 300 },
+    {
+      message: action({
+        title: 'Append to Platform decisions',
+        description: 'Adds one paragraph at the end of **Platform decisions**.',
+        gatekeeperId: DECISIONS_DOC.gatekeeperId,
+        resource: { title: 'Platform decisions', url: 'https://docs.google.com/document/d/platform-decisions' },
+        fields: [{ label: 'Text', kind: 'text', value: 'Retire the old metrics endpoint by November.' }],
+      }),
+      delay: 200,
+    },
+    say(agent({ text: 'It’s waiting at the end of the doc. Keep it and it goes in.' })),
+  ), ...when('onSend', turn(
+    { message: agent({ reasoning: 'They went on without keeping it. Answer, and leave the line as it is.' }), delay: 1500 },
+    say(agent({ text: 'Noted. The line is still waiting to be kept.' })),
+  ))],
+}
+
+const DECISIONS = ['Retire the old metrics endpoint by November.', 'Move alerts to the new pager in Q1.', 'Freeze the v1 API in March.']
+const appendDecisions = call('executeCode', { code: DECISIONS.map((line) => `await env.DECISIONS.appendText(${JSON.stringify(line)})`).join('\n') + '\n' }, { output: 'Queued.\n' })
+
+const autoEdits: Scenario = {
+  id: 'auto-edits',
+  title: 'Decisions doc, in Auto',
+  description:
+    'A chat in Auto adds three lines to a Google Doc. Nothing is asked: each action is in the conversation ' +
+    'where it was made, says Auto, and is applied as the turn ends, without moving.',
+  mode: 'auto',
+  history: history([user('Add this quarter’s three decisions to the decisions doc.')]),
+  doc: DECISIONS_DOC,
+  script: turn(
+    say(agent({ text: 'I’ll add all three at the end of the decisions doc.' })),
+    streamTool(appendDecisions),
+    { message: agent({ toolCalls: [appendDecisions] }), delay: 300 },
+    ...DECISIONS.map((line) => ({
+      message: action({
+        title: 'Append to Platform decisions',
+        description: 'Adds one paragraph at the end of **Platform decisions**.',
+        kind: { tag: 'docs.append', label: 'Append to a document' },
+        gatekeeperId: DECISIONS_DOC.gatekeeperId,
+        resource: { title: 'Platform decisions', url: 'https://docs.google.com/document/d/platform-decisions' },
+        fields: [{ label: 'Text', kind: 'text' as const, value: line }],
+      }),
+      // Together, as the server posts what a call queued once the call returns.
+      delay: 20,
+    })),
+    say(agent({ text: 'All three are in the doc now, at the end.' })),
+  ),
+}
+
 export const SCENARIOS: Scenario[] = [
   plain,
   liveView,
+  dataView,
   toolRun,
   approval,
   restrictedApproval,
   observationHook,
   connection,
   output,
+  docEdit,
+  autoEdits,
   gadgetAsks,
   worktree,
   errors,
   outOfCredits,
+  storageFull,
   sendRefused,
   workspaceRestart,
   connectionLost,

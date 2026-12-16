@@ -3,8 +3,11 @@ import { RpcTarget } from 'capnweb'
 import type { OutputIcon, WorkpieceSummary, WorkpiecesSubscriber } from '@gadgets/workshop-shared/api'
 import { useApi } from '@/rpc/ApiContext'
 
-/** A gadget as the workspace has it: its title, and the icon of its format where it was built as one. */
-export type GadgetTitle = { title: string; icon?: OutputIcon }
+/**
+ * A gadget as the workspace has it: its title, the icon of its format where it was built as one,
+ * and whether it is a worktree.
+ */
+export type GadgetTitle = { title: string; icon?: OutputIcon; worktree?: boolean }
 
 // Hears the workspace's workpieces once over, for the titles of some of them.
 class TitleReader extends RpcTarget implements WorkpiecesSubscriber {
@@ -15,7 +18,7 @@ class TitleReader extends RpcTarget implements WorkpiecesSubscriber {
 
   entry(summary: WorkpieceSummary) {
     if (this.wanted.has(summary.id) && summary.title) {
-      this.#found.set(summary.id, { title: summary.title, icon: summary.type === 'gadget' ? summary.output?.icon : undefined })
+      this.#found.set(summary.id, { title: summary.title, icon: summary.type === 'gadget' ? summary.output?.icon : undefined, worktree: summary.type === 'worktree' || undefined })
     }
   }
 

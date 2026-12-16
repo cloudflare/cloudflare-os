@@ -8,7 +8,7 @@ import { usePreferenceSettings } from './usePreferenceSettings'
  * to forget all of it, as it is all kept in this browser.
  */
 export const PreferenceSettings = () => {
-  const { theme, motion, autoOpenOutputs, alwaysShowThinking, developerMode } = usePreferenceSettings()
+  const { theme, motion, autoOpenOutputs, thinking, developerMode } = usePreferenceSettings()
   return (
     <>
       <SettingsGroup title="Appearance">
@@ -16,7 +16,7 @@ export const PreferenceSettings = () => {
         <SettingDefinitionRow setting={motion} />
       </SettingsGroup>
       <SettingsGroup title="Chat">
-        <SettingDefinitionRow setting={alwaysShowThinking} />
+        <SettingDefinitionRow setting={thinking} />
       </SettingsGroup>
       <SettingsGroup title="Side pane">
         <SettingDefinitionRow setting={autoOpenOutputs} />

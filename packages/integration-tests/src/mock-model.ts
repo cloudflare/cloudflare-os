@@ -52,7 +52,7 @@ export function systemPromptOf(request: unknown): string {
   return system.content;
 }
 
-export const SCRIPTED_MODEL_ID = "@cf/zai-org/glm-5.2";
+export const SCRIPTED_MODEL_ID = "@cf/zai-org/glm-5.3";
 export const SCRIPTED_MODEL_PROFILE: AiChatAuthorInfo = {
   type: "agent",
   id: SCRIPTED_MODEL_ID,

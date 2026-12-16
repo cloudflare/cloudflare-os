@@ -119,7 +119,7 @@ export const ModelSettings = () => {
     )
   }
 
-  const { models, preferred, quick, builtIn, ownAllowed, gateway, providers } = state
+  const { models, decisionModels, preferred, quick, builtIn, ownAllowed, gateway, providers } = state
   const dialogProps: OwnModelDialogProps = {
     open: dialogOpen,
     onOpenChange: setDialogOpen,
@@ -146,7 +146,7 @@ export const ModelSettings = () => {
       </SettingsGroup>
       <SettingsGroup title="Available models" plain>
         <SettingsCard>
-          {models.length === 0
+          {models.length + decisionModels.length === 0
             ? (
                 <EmptyState
                   size="section"
@@ -167,6 +167,19 @@ export const ModelSettings = () => {
                       name={name}
                       builtIn={builtIn.has(id)}
                       roles={[...(id === answering?.id ? ['default' as const] : []), ...(id === quick ? ['quick' as const] : [])]}
+                      onEdit={builtIn.has(id) || !ownAllowed ? undefined : () => openDialog({ kind: 'edit', id })}
+                      onDuplicate={builtIn.has(id) || !ownAllowed ? undefined : () => openDialog({ kind: 'duplicate', id })}
+                      onRemove={builtIn.has(id) ? undefined : () => void attempt(`remove ${name}`, () => remove(id))}
+                    />
+                  ))}
+                  {/* After those that chat: a decision model is given to a gadget, and is never a default. */}
+                  {decisionModels.map(({ id, name }) => (
+                    <ModelListItem
+                      key={id}
+                      id={id}
+                      name={name}
+                      decides
+                      builtIn={builtIn.has(id)}
                       onEdit={builtIn.has(id) || !ownAllowed ? undefined : () => openDialog({ kind: 'edit', id })}
                       onDuplicate={builtIn.has(id) || !ownAllowed ? undefined : () => openDialog({ kind: 'duplicate', id })}
                       onRemove={builtIn.has(id) ? undefined : () => void attempt(`remove ${name}`, () => remove(id))}

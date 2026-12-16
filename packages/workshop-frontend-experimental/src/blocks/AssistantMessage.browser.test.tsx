@@ -26,7 +26,8 @@ const TEXT = 'The [report](worktree://out/q3%20report.csv) and ![a chart](worktr
 it('downloads a file the reply links to, shows one it draws, and names one it could not pin', async () => {
   const onDownload = vi.fn<MessageFiles['onDownload']>(async () => {})
   const loadImage = vi.fn<MessageFiles['loadImage']>(async () => ({ content: SVG, type: 'image/svg+xml' }))
-  const files: MessageFiles = { has: (source) => source !== 'worktree://out/gone.csv', onDownload, loadImage }
+  const read = vi.fn<MessageFiles['read']>(async () => ({ oid: 'a'.repeat(40), stream: new ReadableStream() }))
+  const files: MessageFiles = { has: (source) => source !== 'worktree://out/gone.csv', onDownload, loadImage, read }
   root.render(<AssistantMessage text={TEXT} files={files} />)
 
   const link = await vi.waitUntil(() => [...container.querySelectorAll('button')].find((button) => button.textContent === 'report'))

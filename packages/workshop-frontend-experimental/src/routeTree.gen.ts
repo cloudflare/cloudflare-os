@@ -15,6 +15,7 @@ import { Route as SignupRouteImport } from './routes/signup'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppAutomationsRouteImport } from './routes/_app/automations'
 import { Route as AppConnectionsRouteImport } from './routes/_app/connections'
+import { Route as AppFeedbackRouteImport } from './routes/_app/feedback'
 import { Route as AppSettingsRouteImport } from './routes/_app/settings'
 import { Route as AppWorkspacesRouteImport } from './routes/_app/workspaces'
 import { Route as BlueprintTemplateIdRouteImport } from './routes/blueprint.$templateId'
@@ -63,6 +64,11 @@ const AppAutomationsRoute = AppAutomationsRouteImport.update({
 const AppConnectionsRoute = AppConnectionsRouteImport.update({
   id: '/connections',
   path: '/connections',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppFeedbackRoute = AppFeedbackRouteImport.update({
+  id: '/feedback',
+  path: '/feedback',
   getParentRoute: () => AppRoute,
 } as any)
 const AppSettingsRoute = AppSettingsRouteImport.update({
@@ -179,6 +185,7 @@ export interface FileRoutesByFullPath {
   '/signup': typeof SignupRoute
   '/automations': typeof AppAutomationsRoute
   '/connections': typeof AppConnectionsRoute
+  '/feedback': typeof AppFeedbackRoute
   '/settings': typeof AppSettingsRoute
   '/workspaces': typeof AppWorkspacesRoute
   '/blueprint/$templateId': typeof BlueprintTemplateIdRoute
@@ -205,6 +212,7 @@ export interface FileRoutesByTo {
   '/signup': typeof SignupRoute
   '/automations': typeof AppAutomationsRoute
   '/connections': typeof AppConnectionsRoute
+  '/feedback': typeof AppFeedbackRoute
   '/settings': typeof AppSettingsRoute
   '/workspaces': typeof AppWorkspacesRoute
   '/blueprint/$templateId': typeof BlueprintTemplateIdRoute
@@ -234,6 +242,7 @@ export interface FileRoutesById {
   '/signup': typeof SignupRoute
   '/_app/automations': typeof AppAutomationsRoute
   '/_app/connections': typeof AppConnectionsRoute
+  '/_app/feedback': typeof AppFeedbackRoute
   '/_app/settings': typeof AppSettingsRoute
   '/_app/workspaces': typeof AppWorkspacesRoute
   '/blueprint/$templateId': typeof BlueprintTemplateIdRoute
@@ -264,6 +273,7 @@ export interface FileRouteTypes {
     | '/signup'
     | '/automations'
     | '/connections'
+    | '/feedback'
     | '/settings'
     | '/workspaces'
     | '/blueprint/$templateId'
@@ -290,6 +300,7 @@ export interface FileRouteTypes {
     | '/signup'
     | '/automations'
     | '/connections'
+    | '/feedback'
     | '/settings'
     | '/workspaces'
     | '/blueprint/$templateId'
@@ -318,6 +329,7 @@ export interface FileRouteTypes {
     | '/signup'
     | '/_app/automations'
     | '/_app/connections'
+    | '/_app/feedback'
     | '/_app/settings'
     | '/_app/workspaces'
     | '/blueprint/$templateId'
@@ -394,6 +406,13 @@ declare module '@tanstack/react-router' {
       path: '/connections'
       fullPath: '/connections'
       preLoaderRoute: typeof AppConnectionsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/feedback': {
+      id: '/_app/feedback'
+      path: '/feedback'
+      fullPath: '/feedback'
+      preLoaderRoute: typeof AppFeedbackRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/settings': {
@@ -554,6 +573,7 @@ const AppAppsAppIdRouteWithChildren = AppAppsAppIdRoute._addFileChildren(
 interface AppRouteChildren {
   AppAutomationsRoute: typeof AppAutomationsRoute
   AppConnectionsRoute: typeof AppConnectionsRoute
+  AppFeedbackRoute: typeof AppFeedbackRoute
   AppSettingsRoute: typeof AppSettingsRoute
   AppWorkspacesRoute: typeof AppWorkspacesRoute
   AppIndexRoute: typeof AppIndexRoute
@@ -574,6 +594,7 @@ interface AppRouteChildren {
 const AppRouteChildren: AppRouteChildren = {
   AppAutomationsRoute: AppAutomationsRoute,
   AppConnectionsRoute: AppConnectionsRoute,
+  AppFeedbackRoute: AppFeedbackRoute,
   AppSettingsRoute: AppSettingsRoute,
   AppWorkspacesRoute: AppWorkspacesRoute,
   AppIndexRoute: AppIndexRoute,

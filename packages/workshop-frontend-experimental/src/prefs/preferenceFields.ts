@@ -1,4 +1,4 @@
-import type { UserPreferences as StoredPreferences } from '@gadgets/workshop-shared/api'
+import { isOutputIcon, type OutputIcon, type UserPreferences as StoredPreferences } from '@gadgets/workshop-shared/api'
 import { isRecord } from './stored'
 
 /** The most commands `AppPreferences.recentCommands` holds. */
@@ -13,11 +13,23 @@ export const MAX_SAVED_EXPORTS = 100
 /** The most outputs `AppPreferences.starredOutputs` holds. */
 export const MAX_STARRED_OUTPUTS = 200
 
-/** The most outputs `AppPreferences.openedOutputs` holds. */
-export const MAX_OPENED_OUTPUTS = 50
+/** The most workspaces `AppPreferences.workspaceStars` holds. */
+export const MAX_WORKSPACE_STARS = 200
 
-/** The most workspaces `AppPreferences.starredWorkspaces` holds. */
-export const MAX_STARRED_WORKSPACES = 200
+/** The most chats `AppPreferences.pinnedChats` holds. */
+export const MAX_PINNED_CHATS = 20
+
+/** The longest title `AppPreferences.pinnedChats` keeps for a chat. */
+export const MAX_PINNED_CHAT_TITLE = 200
+
+/** The most apps `AppPreferences.pinnedApps` holds. */
+export const MAX_PINNED_APPS = 20
+
+/** The most tiles `AppPreferences.pinOrder` holds: the first 200 workspaces, and every app. */
+export const MAX_PIN_ORDER = 200 + MAX_PINNED_APPS
+
+/** The longest title `AppPreferences.pinnedApps` keeps for an app. */
+export const MAX_PINNED_APP_TITLE = 200
 
 /** The most workspaces `AppPreferences.workspaceLooks` holds. */
 export const MAX_WORKSPACE_LOOKS = 200
@@ -48,6 +60,19 @@ export type WorkspaceIconColor = typeof WORKSPACE_ICON_COLORS[number]
 
 /** How a workspace's icon is drawn: as what, and in which colour. What is left out is the first of each. */
 export type WorkspaceLook = { shape?: WorkspaceIconShape; color?: WorkspaceIconColor }
+
+/**
+ * A chat pinned to the sidebar: its key (`recentChatKey`), and its title as it was pinned, which
+ * draws its row when the account's recent chats do not have it, as for one long left.
+ */
+export type PinnedChat = { key: string; title: string }
+
+/**
+ * An app, or anything else the library has, pinned to the sidebar: which it is, and its title and
+ * icon as it was pinned, which draw its tile until the library has read it. Only what was made as
+ * a format (a Document, …) has an icon: an app has none.
+ */
+export type PinnedAppRef = OutputRef & { title: string; icon?: OutputIcon }
 
 /**
  * The file a save of a gadget's export last made in one of the user's accounts, which a later save
@@ -82,14 +107,23 @@ export type AppPreferences = {
    * is not listed is kept, as the library may only not have read it yet. At most MAX_STARRED_OUTPUTS.
    */
   starredOutputs: OutputRef[]
-  /** The outputs the user opened last, latest first, each once. At most MAX_OPENED_OUTPUTS. */
-  openedOutputs: OutputRef[]
   /**
-   * The order the user put their starred workspaces in, as the workspaces' ids. Whether one is
-   * starred is the account's (`pinned`): an id here that is not starred is passed over, and one
-   * starred that is not here comes first. At most MAX_STARRED_WORKSPACES.
+   * The workspaces the user starred on the Workspaces page, by their ids, in the order they put
+   * them, the latest starred first: apart from those pinned to the sidebar, which is the account's
+   * (`pinned`). One that is not listed is kept, as it may only not have been read yet. At most
+   * MAX_WORKSPACE_STARS.
    */
-  starredWorkspaces: string[]
+  workspaceStars: string[]
+  /** The chats the user pinned to the top of the sidebar's recent chats, the latest pinned first. At most MAX_PINNED_CHATS. */
+  pinnedChats: PinnedChat[]
+  /** The apps the user pinned to the sidebar, in the order they were pinned. At most MAX_PINNED_APPS. */
+  pinnedApps: PinnedAppRef[]
+  /**
+   * The order the user put what is pinned to the sidebar in, workspaces and apps among each other,
+   * each by its key (`prefs/pinKeys.ts`). What is pinned that is not here was pinned since, so it
+   * comes first; what is here that is not pinned is passed over. At most MAX_PIN_ORDER.
+   */
+  pinOrder: string[]
   /** How the user has each workspace's icon drawn, by the workspace's id. At most MAX_WORKSPACE_LOOKS. */
   workspaceLooks: Record<string, WorkspaceLook>
 }
@@ -99,16 +133,37 @@ export const EMPTY_PREFERENCES: AppPreferences = {
   asideShown: {},
   savedExports: {},
   starredOutputs: [],
-  openedOutputs: [],
-  starredWorkspaces: [],
+  workspaceStars: [],
+  pinnedChats: [],
+  pinnedApps: [],
+  pinOrder: [],
   workspaceLooks: {},
 }
 
 const isSavedExport = (value: unknown): value is SavedExport =>
   isRecord(value) && typeof value.accountId === 'number' && typeof value.url === 'string' && typeof value.name === 'string'
 
+// A bare key is a pin from before pins kept their title, which reads as one with none.
+const pinnedChatOf = (value: unknown): PinnedChat | undefined =>
+  typeof value === 'string'
+    ? { key: value, title: '' }
+    : isRecord(value) && typeof value.key === 'string' && typeof value.title === 'string' ? { key: value.key, title: value.title } : undefined
+
+// Each entry as `read` finds it, those it does not left out.
+const listOfFound = <Value>(value: unknown, read: (entry: unknown) => Value | undefined): Value[] =>
+  Array.isArray(value) ? value.flatMap((entry: unknown) => read(entry) ?? []) : []
+
 const isOutputRef = (value: unknown): value is OutputRef =>
   isRecord(value) && typeof value.workspaceId === 'string' && Number.isInteger(value.workpieceId)
+
+// An icon this version does not know is left out, which draws it as an app until the library has it.
+const pinnedAppOf = (value: unknown): PinnedAppRef | undefined => {
+  if (!isRecord(value)) return undefined
+  const { title, icon } = value
+  return typeof title === 'string' && isOutputRef(value)
+    ? { workspaceId: value.workspaceId, workpieceId: value.workpieceId, title, icon: isOutputIcon(icon) ? icon : undefined }
+    : undefined
+}
 
 const isOneOf = <Value extends string>(values: readonly Value[]) => (value: unknown): value is Value =>
   values.includes(value as Value)
@@ -147,8 +202,10 @@ export const decodePreferences = (stored: StoredPreferences): AppPreferences => 
   asideShown: entriesOf(parse(stored.asideShown), isString),
   savedExports: entriesOf(parse(stored.savedExports), isSavedExport),
   starredOutputs: listOf(parse(stored.starredOutputs), isOutputRef),
-  openedOutputs: listOf(parse(stored.openedOutputs), isOutputRef),
-  starredWorkspaces: listOf(parse(stored.starredWorkspaces), isString),
+  workspaceStars: listOf(parse(stored.workspaceStars), isString),
+  pinnedChats: listOfFound(parse(stored.pinnedChats), pinnedChatOf),
+  pinnedApps: listOfFound(parse(stored.pinnedApps), pinnedAppOf),
+  pinOrder: listOf(parse(stored.pinOrder), isString),
   workspaceLooks: Object.fromEntries(Object.entries(entriesOf(parse(stored.workspaceLooks), isRecord)).map(([id, look]) => [id, lookOf(look)])),
 })
 

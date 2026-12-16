@@ -174,7 +174,7 @@ within Analytics Engine's 250 points per invocation.
 
 | Event type | One point for |
 |---|---|
-| `open` | each attempt by someone other than its owner to open a workspace, and each "use" collaborator's attempt to open one of its gadgets, live or as a snapshot, admitted or refused, or check refused by `isViewOnly()`. Only attempts that reach the workspace count: an id that is not a workspace id of this deployment is refused as `WORKSPACE_NOT_FOUND` before then, and writes nothing |
+| `open` | each attempt by someone other than its owner to open a workspace, and each "use" collaborator's attempt to open one of its gadgets, live or as a snapshot, admitted or refused, or check refused by `isViewOnly()`. Only attempts on a workspace that exists count. Nothing is written for an id that is not a workspace id of this deployment, or for a workspace never set up, deleted or being deleted: its workspace opens are refused as `WORKSPACE_NOT_FOUND`, and gadget opens on sessions opened before its deletion began are not recorded either. (Points written by earlier versions of the Workshop may still hold the retired reason `not_found` for such attempts, owners reopening their deleted workspaces among them; the current version never writes it) |
 | `connection.failed` | each connection that failed a verification pass of an open, once, with the cause of its latest failure. A pass counts only if what it verified, and the account choices it verified with, were still current when it ended; one overtaken by a change is run again and its results dropped |
 
 | Column | Slot | Holds |
@@ -205,7 +205,6 @@ them. The reasons, by the stage they stop an open at:
 
 | Stage | Reason | Why |
 |---|---|---|
-| `lookup` | `not_found` | the workspace does not exist, is another user's that was never set up, or is deleted or being deleted. Once a deleted workspace's storage is gone, no owner is left to compare the opener with, so this then includes owners opening their own. An id that is not a workspace id of this deployment never gets this far (see `open`) |
 | `redeem` | `share_links_disabled` | the workspace takes only collaborators its owner adds |
 | `access` | `key_unknown`, `link_revoked`, `grant_gone` | the share key opened with matches no link, its link is revoked, or none of the gadgets its link grants can still be shared; and the opener has no other access. Revoking a link keeps its original key but deletes the copies made of it, so a revoked copy counts as `key_unknown`: `link_revoked` is not every opening of a revoked link |
 | `access` | `access_denied` | the opener has no access, and no share key explains why. A redeemed link grants nothing once its creator no longer has "build" access, and an opener with no other access is then counted here, with `source` `share_key` |

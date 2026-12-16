@@ -20,7 +20,7 @@ export const TemplateOffer = ({ onOpen }: TemplateOfferProps) => (
       <Copy01Icon className="size-5 text-kumo-default" />
     </span>
     <span className="flex min-w-0 flex-1 flex-col leading-snug">
-      <span className="truncate text-base font-medium text-kumo-default">There’s a template for this app</span>
+      <span className="truncate text-base font-medium text-kumo-default">There’s a blueprint for this gadget</span>
       <span className="truncate text-base text-kumo-subtle">Use it to make your own</span>
     </span>
     <ArrowRight01Icon aria-hidden="true" weight="bold" className="size-3 shrink-0 text-kumo-subtle" />

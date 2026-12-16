@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { PlusSignIcon, UserAdd01Icon } from '@/components/icons'
-import type { OutputSummary } from '@gadgets/workshop-shared/api'
+import type { BlueprintOutput, OutputSummary } from '@gadgets/workshop-shared/api'
 import type { AsideItem } from '@/aside/asideItems'
 import { runsWantingAttention, type Agent } from '@/automations/agents'
 import { AGENT_DRAFT, AUTOMATION_DRAFT } from '@/automations/startDrafts'
@@ -31,6 +31,7 @@ import { WorkspaceLibraryList } from './WorkspaceLibraryList'
 import { WorkspaceMemberList } from './WorkspaceMemberList'
 import { WorkspaceOptionsTab } from './WorkspaceOptionsTab'
 import { WorkspaceStandingApprovals } from './WorkspaceStandingApprovals'
+import { WorkspaceStorageNotice } from './WorkspaceStorageNotice'
 import { useRemoveWorkspace, useRenameWorkspace, useWorkspaces } from './WorkspacesContext'
 import { setWorkspaceLook, useWorkspaceLooks } from './useWorkspaceLooks'
 import { workspaceLabel } from './workspaceLabel'
@@ -39,6 +40,8 @@ import { attentionCount, attentionOf } from './activity/overview'
 import { useWorkspaceActivity } from './activity/useWorkspaceActivity'
 import { WorkspaceHistory } from './activity/WorkspaceHistory'
 import { removalOf } from './workspaceRemoval'
+import { useFeedbackReportsShown, useReportFeedback } from '@/feedbackReports/FeedbackReportsContext'
+import { reportAccessOf } from '@/feedbackReports/reportContext'
 import { useWorkspaceSummaries } from './WorkspaceSummariesContext'
 import { useWorkspaceChats } from './useWorkspaceChats'
 
@@ -79,6 +82,8 @@ export type WorkspacePaneProps = {
   onOpenLibrary: () => void
   /** Starts a chat in the workspace, with `draft` written in its composer where something is to be asked for, to be finished before it is sent. */
   onNewChat: (draft?: string) => void
+  /** Starts a chat in the workspace that makes one of `format`, as the Library's New does. Left out, its Library tab's New starts a chat. */
+  onMakeAs?: (format: BlueprintOutput) => void
   /** The workspace's address, which inviting people copies and its link lets anyone in to. Left out, nobody is invited from here. */
   link?: string
   /** Leaves the page once the workspace has been deleted, or removed from the viewer's list. */
@@ -107,7 +112,7 @@ export const WorkspacePane = ({ onOpenOutput, onOpenLibrary, ...props }: Workspa
   return <MemberWorkspacePane {...props} />
 }
 
-const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHref, onOpenAgent, agentHref, onOpenItem, itemHref, outputHref, onOpenSettings, onNewChat, link, onRemoved, inviteRequested = false, onInviteHandled }: Omit<WorkspacePaneProps, 'onOpenOutput' | 'onOpenLibrary'>) => {
+const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHref, onOpenAgent, agentHref, onOpenItem, itemHref, outputHref, onOpenSettings, onNewChat, onMakeAs, link, onRemoved, inviteRequested = false, onInviteHandled }: Omit<WorkspacePaneProps, 'onOpenOutput' | 'onOpenLibrary'>) => {
   const workspaces = useWorkspaces()
   const workspace = workspaces.status === 'ready' ? workspaces.workspaces.find(({ id }) => id === workspaceId) : undefined
   const title = workspace?.title
@@ -143,6 +148,8 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
   // Whether the viewer owns it, from its own metadata once read and the list's until then.
   const metadata = shared?.metadata ?? workspace
   const removal = metadata && removalOf(metadata)
+  const reportFeedback = useReportFeedback()
+  const feedbackShown = useFeedbackReportsShown()
   const removeWorkspace = useRemoveWorkspace()
 
   const agents = useWorkspaceAgents(workspaceId)
@@ -238,6 +245,8 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
               : <span className="px-2.5 py-1">{title || 'Workspace'}</span>}
           </h1>
           {headingProblem && <p role="alert" className="text-base text-kumo-subtle">{headingProblem}</p>}
+          {/* How full it is, once it is filling up. */}
+          <WorkspaceStorageNotice storageBytes={workspace?.storageBytes} className="mt-1 max-w-full" />
         </div>
         <Tabs value={tab} onValueChange={onTabChange} tabs={tabs} aria-label="Workspace" className="gap-6">
           <Tabs.Panel value="chats" className="flex flex-col gap-8">
@@ -265,7 +274,7 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
             />
           </Tabs.Panel>
           <Tabs.Panel value="library" className="flex flex-col gap-8">
-            <WorkspaceLibraryList workspaceId={workspaceId} onOpenItem={onOpenItem} itemHref={itemHref} outputHref={outputHref} onOpenSettings={onOpenSettings} onMake={() => onNewChat()} />
+            <WorkspaceLibraryList workspaceId={workspaceId} onOpenItem={onOpenItem} itemHref={itemHref} outputHref={outputHref} onOpenSettings={onOpenSettings} onMake={(format) => (format && onMakeAs ? onMakeAs(format) : onNewChat())} />
           </Tabs.Panel>
           <Tabs.Panel value="automations" className="flex flex-col gap-8">
             <AutomationsTab
@@ -287,6 +296,7 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
               title={title ?? ''}
               onMarkRead={markRead}
               ids={devMode ? [{ title: 'Workspace ID', value: workspaceId }] : undefined}
+              onReportFeedback={feedbackShown ? () => reportFeedback({ workspace: { id: workspaceId, access: reportAccessOf(metadata), title } }) : undefined}
               removal={removal && {
                 kind: removal,
                 others: standing ? everyone.length - 1 : undefined,
@@ -296,7 +306,7 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
                 },
               }}
             />
-            {builds && <WorkspaceStandingApprovals key={workspaceId} workspaceId={workspaceId} />}
+            {builds && <WorkspaceStandingApprovals key={workspaceId} workspaceId={workspaceId} restricted={workspace.containsRestrictedData} />}
             {/* To look something up in rather than to check, so here rather than a tab of its own. */}
             <section aria-labelledby="workspace-activity-log" className="flex flex-col gap-4">
               <WorkspaceHistory

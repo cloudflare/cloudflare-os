@@ -10,8 +10,8 @@ import { linkSite, type NewDraftPill } from './composerDraft'
 /**
  * What a pill is drawn with and what there is to say of it beyond its name, in the card over it
  * while it is pointed at: what a skill is for and where it is kept, what a format or a template
- * is for, and what a connection holds and is of. Only what is known of it: where that is nothing,
- * the pill has no card.
+ * is for, and what a connection holds and is of.
+ * Only what is known of it: where that is nothing, the pill has no card.
  */
 export const pillAbout = (pill: NewDraftPill): ChipAbout => {
   if (pill.itemType === 'command') {
@@ -21,7 +21,7 @@ export const pillAbout = (pill: NewDraftPill): ChipAbout => {
   if (pill.itemType === 'format') {
     const { noun, icon, template, description } = pill.data
     // That it is a format is no more than its pill says: only with what it is for.
-    return { icon: <FormatIcon name={icon} />, title: noun, description, facts: description ? [template ? 'Template' : 'Format'] : [] }
+    return { icon: <FormatIcon name={icon} />, title: noun, description, facts: description ? [template ? 'Blueprint' : 'Format'] : [] }
   }
   // By its site, the whole of it in its card.
   if (pill.itemType === 'link') return { icon: <Link04Icon aria-hidden="true" />, title: linkSite(pill.data.url), description: pill.data.url, href: pill.data.url }
@@ -36,7 +36,7 @@ export const pillAbout = (pill: NewDraftPill): ChipAbout => {
 
 /**
  * Something a draft holds besides its words, drawn at its start as the message it is sent as
- * draws it: the skill or command it goes with, the format or template it starts with, or a
+ * draws it: the skill or command it goes with, the format or template it starts with, a
  * connection it gives the chat, by its service's logo; or a link among its words, by its site.
  */
 export const ComposerPill = ({ pill }: { pill: NewDraftPill }) => {

@@ -7,6 +7,7 @@ import type {
   CollaboratorInfo,
   GatekeeperVendorInfo,
   ObserverBindingNeed,
+  ObserverBindingPathStep,
   PermissionEdge,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
@@ -24,6 +25,8 @@ import {
   shareKeyOf,
   shareStanding,
   protectedResources,
+  resourceTree,
+  type ResourceTreeEntry,
   withShareKey,
   workspaceOfPath,
 } from './sharingRules'
@@ -171,7 +174,7 @@ describe('removalOutcome', () => {
 
 const need = (gatekeeperId: number, vendorId: string): ObserverBindingNeed => ({ gatekeeperId, vendorId, resourceTitle: `Connection ${gatekeeperId}` })
 const vendor = (id: string, displayName: string, autoProvisionsAccount = false) =>
-  ({ id, description: { displayName, autoProvisionsAccount } }) as unknown as GatekeeperVendorInfo
+  ({ id, supportedResources: [], description: { displayName, autoProvisionsAccount } }) as unknown as GatekeeperVendorInfo
 
 describe('protectedResources', () => {
   const vendors = [vendor('google', 'Google'), vendor('scheduler', 'Scheduled Tasks', true)]
@@ -199,8 +202,83 @@ describe('protectedResources', () => {
     expect(protectedResources([need(5, 'google')], undefined)).toBeUndefined()
   })
 
+  it('keeps the owner-only hint and product icon when grouping bindings, falling back to vendor branding', () => {
+    const google = {
+      ...vendors[0],
+      description: { ...vendors[0].description, logo: { url: '/google.svg' }, color: '#4285f4' },
+      supportedResources: [
+        { id: 'gmail', urlPattern: 'https://mail.google.com/*', title: 'Mailbox', description: '', ownerOnly: true, icon: { url: '/gmail.svg' } },
+        { id: 'docs', urlPattern: 'https://docs.google.com/*', title: 'Doc', description: '' },
+      ],
+    }
+    const inbox = { ...need(1, 'Google'), resourceTitle: 'Inbox' }
+    const resources = protectedResources([inbox, { ...inbox, gatekeeperId: 2, resourceTypeId: 'gmail' }, doc], [google])
+    expect(resources?.filter(resource => resource.ownerOnly).map(resource => resource.title)).toEqual(['Inbox'])
+    expect(resources?.[0]?.service).toEqual({ name: 'Google', logoUrl: '/gmail.svg' })
+    expect(resources?.[1]?.service).toEqual({ name: 'Google', logoUrl: '/google.svg', color: '#4285f4' })
+  })
+
   it('lists names as a sentence does', () => {
     expect(listed(['Google'])).toBe('Google')
     expect(listed(['Google', 'Slack', 'GitHub'])).toBe('Google, Slack and GitHub')
+  })
+})
+
+// Something read at Google, and how it is reached from the gadget shared, where the server says.
+const read = (gatekeeperId: number, resourceTitle: string, paths?: ObserverBindingPathStep[][]): ObserverBindingNeed =>
+  ({ gatekeeperId, vendorId: 'google', resourceTitle, ...(paths ? { paths } : {}) })
+// A tree as its titles alone, a reason with what is under it.
+const shape = (entries: ResourceTreeEntry[]): unknown[] =>
+  entries.map((entry) => (entry.kind === 'resource' ? entry.resource.title : [entry.title, entry.detail, shape(entry.entries)]))
+
+describe('resourceTree', () => {
+  const vendors = [vendor('google', 'Google'), vendor('slack', 'Slack')]
+  const AGENT: ObserverBindingPathStep = { type: 'agentSpawner', id: 20, title: 'Weekly digest' }
+  const NOTES: ObserverBindingPathStep = { type: 'gadget', id: 21, title: 'Notes' }
+  const HOOK: ObserverBindingPathStep = { type: 'hook', id: 3, title: 'New mail' }
+  const PAST: ObserverBindingPathStep = { type: 'historicalRequirement' }
+  const tree = (needs: ObserverBindingNeed[]) => resourceTree(protectedResources(needs, vendors)!)
+
+  it('is the resources as they were listed where none says how it is reached, as a workspace’s', () => {
+    expect(shape(tree([read(1, 'Plan'), read(2, 'Budget'), read(3, 'Notes', [])]))).toEqual(['Plan', 'Budget', 'Notes'])
+  })
+
+  it('has what the gadget reads itself first, then what each gadget, agent and automation on the way puts in scope', () => {
+    expect(shape(tree([
+      read(1, 'Inbox', [[HOOK]]),
+      read(2, 'Old budget', [[PAST]]),
+      read(3, 'Hiring plan', [[AGENT]]),
+      read(4, 'Team directory', [[AGENT, NOTES]]),
+      read(5, 'Plan', [[]]),
+    ]))).toEqual([
+      'Plan',
+      ['Weekly digest', 'Agent that this gadget can start', [
+        'Hiring plan',
+        ['Notes', 'Gadget that Weekly digest uses', ['Team directory']],
+      ]],
+      ['New mail', 'Automation that runs this gadget', ['Inbox']],
+      ['Read in the past', 'What this gadget read from these may still be stored in it', ['Old budget']],
+    ])
+  })
+
+  it('has a resource reached more than one way under each, whichever of its connections is', () => {
+    const doc = { ...read(1, 'Plan', [[]]), resourceUrl: 'https://docs.google.com/d/1' }
+    const entries = tree([doc, { ...doc, gatekeeperId: 2, paths: [[AGENT], [AGENT, PAST]] }])
+    expect(shape(entries)).toEqual([
+      'Plan',
+      ['Weekly digest', 'Agent that this gadget can start', [
+        'Plan',
+        ['Read in the past', 'What Weekly digest read from these may still be stored in it', ['Plan']],
+      ]],
+    ])
+  })
+
+  it('tells two steps of one name apart, and names the gadget shared as it is given', () => {
+    const twin: ObserverBindingPathStep = { type: 'agentSpawner', id: 22, title: 'Weekly digest' }
+    const entries = resourceTree(protectedResources([read(1, 'Plan', [[AGENT]]), read(2, 'Budget', [[twin]])], vendors)!, 'Launch checklist')
+    expect(entries.map((entry) => (entry.kind === 'reason' ? [entry.key, entry.detail] : entry.kind))).toEqual([
+      ['agentSpawner:20', 'Agent that Launch checklist can start'],
+      ['agentSpawner:22', 'Agent that Launch checklist can start'],
+    ])
   })
 })

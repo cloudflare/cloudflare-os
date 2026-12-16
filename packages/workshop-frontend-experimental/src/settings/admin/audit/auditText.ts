@@ -2,7 +2,9 @@ import {
   ADMIN_ACCESS_ERROR_CODES,
   type AdminAccessExposure,
   type AdminAccessRecord,
+  type AdminAgentOrigin,
   type AdminAuditKind,
+  type AdminAuditRecord,
   type AdminSettingChange,
   type AdminVia,
   type AdminViewAccess,
@@ -58,6 +60,11 @@ export const openedForName = (requested: AdminViewAccess | undefined) =>
 
 /** How an admin's calls reached the deployment. */
 export const VIA_NAMES: Record<AdminVia, string> = { api: 'API', cli: 'CLI', gatekeeper: 'Admin gatekeeper' }
+
+/** The agent a write came from, through the admin connection: none for one an admin made
+ * themselves, and for every other kind of record. */
+export const agentOf = (record: AdminAuditRecord): AdminAgentOrigin | undefined =>
+  record.kind === 'write' ? record.agent : undefined
 
 // The settings kept as lists of entries with ids, whose change with no key is a change of order.
 const ORDERED_SETTING_NAMES = new Map([
@@ -130,7 +137,7 @@ export const accessHelp = ({ chosen, effective, max }: AuditSettings['adminWorks
       '(its names, avatar and what it grants) and the ids of the user’s blueprints. Off refuses ' +
       'inspection, and reaches views already open within about a minute.',
     'Content lets an admin also read what Metadata withholds of a workspace, but only under a live ' +
-      'grant: one the workspace’s owner gave, or one a second admin approved. Never without one. ' +
+      'grant: one its owner or someone who can edit it gave, or one given through an approved content access request. Never without one. ' +
       'Each such read is recorded here with the grant it ran under.',
   ]
   if (max === 'off') {

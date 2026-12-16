@@ -1,5 +1,7 @@
 import { RpcTarget } from 'capnweb'
 import {
+  GATEKEEPER_ERROR_CODES,
+  getGatekeeperErrorCode,
   getOpenWorkspaceErrorCode,
   modelKind,
   OPEN_WORKSPACE_ERROR_CODES,
@@ -16,6 +18,7 @@ import {
   type WorkpiecesSubscriber,
   validateBindingName,
 } from '@gadgets/workshop-shared/api'
+import type { BoundConnection, ConnectionService } from '@/connections/agentAccess'
 import type { AgentEnvRow } from '@/blocks/EditAgentDialog'
 
 export type { GadgetSummary }
@@ -69,7 +72,7 @@ export type GadgetSettingsSnapshot =
     }
 
 /** The part of a gadget the settings use, and the lease that must be disposed. */
-export type SettingsGadget = Pick<GadgetClient, 'setTitle' | 'remove' | 'listBindings' | 'unbind' | 'renameBinding' | 'rebind' | 'rebindToGatekeeper'> & Disposable
+export type SettingsGadget = Pick<GadgetClient, 'setTitle' | 'remove' | 'listBindings' | 'bindWithSuggestedName' | 'unbind' | 'renameBinding' | 'rebind' | 'rebindToGatekeeper'> & Disposable
 
 /** The part of a connection the settings use, to inspect its creation spec and creator account. */
 export type SettingsGatekeeper = {
@@ -98,6 +101,9 @@ export type GadgetSettingsOptions = {
   /** The app's connection, which may be `down`: what fails meanwhile is not said, as `restart()` follows. */
   connection?: { readonly down: boolean }
 }
+
+// A connection asked to be bound, and what whoever asked is told of it.
+type PendingBind = { target: number; resolve: () => void; reject: (error: unknown) => void }
 
 const LOADING: GadgetSettingsSnapshot = { status: 'loading' }
 // After the workspace was lost, how long until it is opened again.
@@ -180,6 +186,17 @@ export const groupBindings = (bindings: readonly GadgetBinding[]) => ({
   connections: bindings.filter(({ kind }) => kind !== 'agent'),
   agents: bindings.filter(({ kind }) => kind === 'agent'),
 })
+
+/**
+ * What it is bound to as adding to it uses it (`AddConnection`'s `gadget`): each by the id of the
+ * connection it reaches, the name its code has it by, and its service as it is drawn (`services`,
+ * by id). Less what still waits in a chat, which is that chat's until its changes are kept.
+ */
+export const boundConnections = (bindings: readonly GadgetBinding[], services: ReadonlyMap<string, ConnectionService>): BoundConnection[] =>
+  bindings.filter(({ chatId }) => chatId === undefined).map(({ name, target, resourceTitle, kind, vendorId }) => {
+    const service = vendorId === undefined ? undefined : services.get(vendorId)
+    return { id: target, name, title: resourceTitle || name, kind, ...(service ? { service } : {}) }
+  })
 
 /**
  * Merges a spawner's current env entries with the gadget itself and the gadget's own bindings
@@ -274,7 +291,13 @@ export class GadgetSettings {
   #bindingsRead = 0
   // Seen in this run: the gadget.
   #seen = false
+  // This run's workspace was lost, so what was on its way to it failed for that.
+  #lost = false
+  // Stopped, with nothing coming back to ask again of.
+  #stopped = false
   #retry: ReturnType<typeof setTimeout> | undefined
+  // The connections asked to be bound as the workspace restarted, bound once it is back.
+  #waiting: PendingBind[] = []
 
   constructor(
     private readonly open: () => SettingsOverseer,
@@ -292,6 +315,8 @@ export class GadgetSettings {
   start() {
     const run = ++this.#run
     this.#seen = false
+    this.#lost = false
+    this.#stopped = false
     let overseer: SettingsOverseer
     try {
       overseer = this.#overseer = this.open()
@@ -300,6 +325,8 @@ export class GadgetSettings {
       return
     }
     this.#gadget = overseer.getGadget(this.workpieceId)
+    // What waited for the workspace to be back, once: a second refusal is said.
+    for (const asked of this.#waiting.splice(0)) this.#bind(asked, true)
     this.#lease = overseer.subscribeToWorkpieces(new SummaryListener(this.workpieceId, (summary, ready) => {
       if (run !== this.#run) return
       if (summary) {
@@ -316,7 +343,9 @@ export class GadgetSettings {
     })
     // Last, as it can be called at once, for a workspace that cannot be reached.
     overseer.onRpcBroken(() => {
-      if (run !== this.#run || this.options.connection?.down) return
+      if (run !== this.#run) return
+      this.#lost = true
+      if (this.options.connection?.down) return
       clearTimeout(this.#retry)
       this.#retry = setTimeout(() => {
         if (run === this.#run) this.restart()
@@ -325,6 +354,18 @@ export class GadgetSettings {
   }
 
   stop() {
+    this.#release()
+    this.#stopped = true
+    for (const { reject } of this.#waiting.splice(0)) reject(new Error('The gadget’s settings were closed before it was added.'))
+  }
+
+  /** Starts over, as on a new connection, with what is shown left up until it is read again. */
+  restart() {
+    this.#release()
+    this.start()
+  }
+
+  #release() {
     this.#run++
     clearTimeout(this.#retry)
     void this.#lease?.then((lease) => lease[Symbol.dispose](), () => {})
@@ -333,16 +374,22 @@ export class GadgetSettings {
     this.#lease = this.#gadget = this.#overseer = undefined
   }
 
-  /** Starts over, as on a new connection, with what is shown left up until it is read again. */
-  restart() {
-    this.stop()
-    this.start()
-  }
-
   rename = (title: string) => this.#with((gadget) => gadget.setTitle(title))
 
   /** Deletes it, for everyone. */
   remove = () => this.#with((gadget) => gadget.remove())
+
+  /**
+   * Gives it one of its workspace's connections, by the connection's id, under the name the
+   * connection suggests (`bindWithSuggestedName`), which its code then reaches it by; nothing
+   * changes where it has it already. It is there at once, as what is taken away is gone at once.
+   *
+   * Making a service's connection restarts a workspace that someone it is shared with has open,
+   * and until it has, the connection is refused to everyone (`GATEKEEPER_PENDING_RESTART`), or
+   * the call is lost with the workspace. Either way it is bound once the workspace is back, as
+   * the old app did, and this resolves then.
+   */
+  bind = (target: number) => new Promise<void>((resolve, reject) => this.#bind({ target, resolve, reject }))
 
   /** Takes a binding away from it, leaving what it was bound to in the workspace. */
   unbind = async (name: string) => {
@@ -436,6 +483,24 @@ export class GadgetSettings {
     if (!this.#overseer) throw new Error('The gadget is still loading.')
     await this.#overseer.updateAgentSpawner(spawnerId, config)
     this.#readBindings(this.#run)
+  }
+
+  #bind(asked: PendingBind, again = false) {
+    const run = this.#run
+    this.#with((gadget) => gadget.bindWithSuggestedName(asked.target)).then(
+      () => {
+        asked.resolve()
+        this.#readBindings(this.#run)
+      },
+      (error: unknown) => {
+        const reopened = run !== this.#run
+        // Refused until the workspace restarts, or lost with it: asked again of the workspace once it is back.
+        const cured = !again && !this.#stopped && (reopened || this.#lost || getGatekeeperErrorCode(error) === GATEKEEPER_ERROR_CODES.pendingRestart)
+        if (!cured) asked.reject(error)
+        else if (reopened && this.#gadget) this.#bind(asked, true)
+        else this.#waiting.push(asked)
+      },
+    )
   }
 
   #listed() {

@@ -14,10 +14,9 @@
 //
 // This program declares no `types` at all, because a gadget module must not compile against Node
 // globals it will not have in the iframe (the tests are Node code and are checked by
-// `tsconfig.tests.json`).
-//
-// `files: []` alongside `include`: a blueprint set with no TypeScript is a valid state (every
-// blueprint may be plain JavaScript), and without it tsc reports "no inputs found" as an error.
+// `tsconfig.tests.json`). The one module the iframe does supply, `capnweb` from its import map, is
+// declared by `types/capnweb.d.ts`, listed in `files` -- which also keeps a blueprint set with no
+// TypeScript (every blueprint may be plain JavaScript) from failing as "no inputs found".
 {
   "extends": "../../tsconfig.json",
   "compilerOptions": {
@@ -34,6 +33,6 @@
     "types": [],
     "noEmit": true
   },
-  "files": [],
+  "files": ["types/capnweb.d.ts"],
   "include": ["blueprints/*/files/client.ts", "libraries/*/client.ts"]
 }

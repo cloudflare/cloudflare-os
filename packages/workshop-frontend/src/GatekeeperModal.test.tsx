@@ -566,6 +566,27 @@ describe('GatekeeperModal admin connection', () => {
     expect(offered()).toBe(false)
   })
 
+  it.each([
+    { feedbackReports: true, says: true },
+    { feedbackReports: undefined, says: false },
+  ])('says it reads feedback reports and asks to write to them only while the deployment takes them: $feedbackReports',
+    async ({ feedbackReports, says }) => {
+      testState.isAdmin = true
+      testState.authenticatedApi = authenticatedApi({})
+      container = document.createElement('div')
+      document.body.appendChild(container)
+      root = createRoot(container)
+      const config = { adminConnectionEnabled: true, ...(feedbackReports && { feedbackReports }) } as ServerConfig
+      await act(async () => root!.render(
+        <ServerConfigContext.Provider value={config}>
+          <GatekeeperModal open ownsWorkspace onClose={() => {}} onCreated={() => Promise.resolve()}
+            getOverseer={() => { throw new Error('not called') }} />
+        </ServerConfigContext.Provider>))
+      await vi.waitFor(() => expect(offered()).toBe(true))
+      expect(document.body.textContent?.includes('its feedback reports with their admins-only notes')).toBe(says)
+      expect(document.body.textContent?.includes('ask to reply to a report')).toBe(says)
+    })
+
   it('opens on the admin connection when asked and adds it through the overseer', async () => {
     testState.isAdmin = true
     const gatekeeper = { [Symbol.dispose]() {} }

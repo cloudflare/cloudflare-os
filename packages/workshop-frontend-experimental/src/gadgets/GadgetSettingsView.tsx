@@ -8,7 +8,10 @@ import type { MadeTemplate, TemplateChanges } from '@/blocks/CreateTemplateDialo
 import { EditAgentDialog, type AgentEditSetup } from '@/blocks/EditAgentDialog'
 import { ExportItems, type ExportItemsProps } from '@/blocks/ExportItems'
 import { Button, ConfirmMenu, DropdownMenu, EditableTitle, EmptyState, HeaderBubble, ListGroup, PageLayout, type SaveOutcome, SettingRow, SettingsCard, Tabs } from '@gadgets/ui'
+import type { TemplateEdits } from '@/blocks/EditTemplateDialog'
 import { MadeTemplateSettings } from '@/blocks/MadeTemplateSettings'
+import type { ReadConnections } from '@/blocks/TemplateConnectionFields'
+import type { PreparePicture } from '@/blocks/TemplateScreenshotField'
 import { ModelBindingDialog, type ModelChoice } from '@/blocks/ModelBindingDialog'
 import { PaneNotice } from '@/blocks/PaneNotice'
 import { PaneStatus, type PaneStatusProps } from '@/blocks/PaneStatus'
@@ -58,6 +61,12 @@ export type GadgetSettingsViewProps = {
    */
   templateUpdate?: { status?: 'available' | 'upToDate'; onUpdate: () => void }
   /**
+   * Updating it from another template, named by its link or ID: the way to switch one that
+   * `follows` a template to another, and to update one that follows none. Left out for one with
+   * no code of its own yet to merge into.
+   */
+  templateSwitch?: { follows: boolean; onSwitch: () => void }
+  /**
    * Templates: the way to the dialog that creates one from it, and those it has made, once they
    * are read, each of which can be released an update or deleted. Left out where it cannot be.
    */
@@ -66,10 +75,16 @@ export type GadgetSettingsViewProps = {
     onCreate: () => void
     /** Goes to a template's page. */
     onOpen: (id: string) => void
-    /** Keeps a new title and what it is for, rejecting with why it could not. */
-    onEdit: (id: string, fields: { title: string; description: string }) => Promise<void>
+    /** Keeps a new title and what it is for, and what was done to its picture, rejecting with why it could not. */
+    onEdit: (id: string, edits: TemplateEdits) => Promise<void>
+    /** Makes the picture an image chosen from the device is kept as, for editing a template's. */
+    prepareScreenshot?: PreparePicture
+    /** Reads the gadget's connections a template carries, for editing what one says of each. */
+    readConnections?: ReadConnections
     /** Releases what its gadget has changed since, as the template lists it. */
     onRelease: (id: string, changes: TemplateChanges) => void
+    /** Sends a template's last change again, where that stopped part-way. */
+    onRetry?: (id: string) => void
     onDelete: (id: string) => void
     /** The one being released to or deleted, and why the last of those did not go through. */
     busy?: string
@@ -95,6 +110,11 @@ export type GadgetSettingsViewProps = {
    * where it has none. Left out beside a chat, which is where to ask.
    */
   onConnect?: () => void
+  /**
+   * Adds something to it, from what its workspace has or newly made: a connection (a service, a
+   * model or an agent, chosen next), or an agent, from the tab that lists them.
+   */
+  onAdd?: (what: 'connection' | 'agent') => void
   /** Takes a binding away from it, by the name its code knows it by. */
   onUnbind: (name: string) => void
   /** Gives a binding another name in its code: how that went, and why where it did not. */
@@ -131,13 +151,14 @@ export type GadgetSettingsViewProps = {
 /**
  * A gadget's settings page, laid out as a skill's is: what it is drawn as, its title, renamed
  * where it is, and what its template says it is for, then a tab each (`?tab=`): what it is
- * connected to, where an AI model is added and changed, the agents its code can start, and its
- * settings, which are updating it from its template, creating a template from it, exporting it, and
+ * connected to, where a connection is added and a model changed, the agents its code can start,
+ * where one is added, and its settings, which are updating it from its template or from another,
+ * creating a template from it, exporting it, and
  * deleting it. Only whoever may build in its workspace
  * gets here: anyone it was shared with to use is told that its settings are not theirs.
  */
 export const GadgetSettingsView = ({
-  state, gadgetId, title, icon, description, templateUpdate, template, exports, status: exported, workspace, tab, onTabChange, onRename, problem, bindings, services, onConnect, onUnbind, onRenameBinding, models, onChangeModel, onEditService, onUpdateAgent, onDelete, onBack, onOpenWorkspace, onOpenAgent, agentHref, agentAttention, ids = [], showsCodeNames = false,
+  state, gadgetId, title, icon, description, templateUpdate, templateSwitch, template, exports, status: exported, workspace, tab, onTabChange, onRename, problem, bindings, services, onConnect, onAdd, onUnbind, onRenameBinding, models, onChangeModel, onEditService, onUpdateAgent, onDelete, onBack, onOpenWorkspace, onOpenAgent, agentHref, agentAttention, ids = [], showsCodeNames = false,
 }: GadgetSettingsViewProps) => {
   const made = template?.made ?? []
   const offersCreate = template !== undefined && made.length === 0
@@ -150,7 +171,7 @@ export const GadgetSettingsView = ({
     <nav aria-label="Breadcrumb" className="flex items-center gap-1.5">
       {workspace && onOpenWorkspace && <WorkspaceCrumb id={workspace.id} title={workspace.title} label={workspace.label} look={workspace.look} onOpen={onOpenWorkspace} />}
       <HeaderBubble>
-        <Button icon={ArrowLeft01Icon} onClick={onBack}>Back to app</Button>
+        <Button icon={ArrowLeft01Icon} onClick={onBack}>Back to gadget</Button>
       </HeaderBubble>
     </nav>
   )
@@ -176,7 +197,7 @@ export const GadgetSettingsView = ({
               icon={Share08Icon}
               title={`${title || 'This gadget'} was shared with you`}
               description="Its settings are for whoever builds in its workspace."
-              action={{ label: 'Back to app', onClick: onBack }}
+              action={{ label: 'Back to gadget', onClick: onBack }}
             />
           )}
         </div>
@@ -253,14 +274,27 @@ export const GadgetSettingsView = ({
                       tinted
                       icon={PlugSocketIcon}
                       title="No connections yet"
-                      description="The services and models it uses on your behalf show here. Ask the agent in a chat to connect it to something."
-                      actions={onConnect && [{ label: 'Add connection', icon: PlusSignIcon, variant: 'primary', onClick: onConnect }]}
+                      description={onAdd
+                        ? 'The services and models it uses on your behalf show here. Add one, or ask the agent in a chat to connect it to something.'
+                        : 'The services and models it uses on your behalf show here. Ask the agent in a chat to connect it to something.'}
+                      actions={onAdd
+                        ? [{ label: 'Add connection', icon: PlusSignIcon, variant: 'primary', onClick: () => onAdd('connection') }, ...(onConnect ? [{ label: 'Ask in a chat', onClick: onConnect }] : [])]
+                        : onConnect && [{ label: 'Add connection', icon: PlusSignIcon, variant: 'primary', onClick: onConnect }]}
                     />
                   )
                 : (
-                    <ListGroup label="Connections">
-                      <ul className="flex flex-col">{connections.map(row)}</ul>
-                    </ListGroup>
+                    <div className="flex flex-col gap-4">
+                      <ListGroup label="Connections">
+                        <ul className="flex flex-col">{connections.map(row)}</ul>
+                      </ListGroup>
+                      {onAdd && (
+                        <SettingsCard>
+                          <SettingRow title="Add a connection" description="A service, an AI model or an agent, for its code to use.">
+                            <Button icon={PlusSignIcon} onClick={() => onAdd('connection')}>Add connection</Button>
+                          </SettingRow>
+                        </SettingsCard>
+                      )}
+                    </div>
                   ))}
             </Tabs.Panel>
             <Tabs.Panel value="agents" className="flex flex-col gap-12">
@@ -274,13 +308,25 @@ export const GadgetSettingsView = ({
                       tinted
                       icon={RoboticIcon}
                       title="No agents yet"
-                      description="Agents its code can start, each with a conversation of its own, show here. Ask the agent in a chat to give it one."
+                      description={onAdd
+                        ? 'Agents its code can start, each with a conversation of its own, show here. Add one, or ask the agent in a chat to give it one.'
+                        : 'Agents its code can start, each with a conversation of its own, show here. Ask the agent in a chat to give it one.'}
+                      actions={onAdd && [{ label: 'Add agent', icon: PlusSignIcon, variant: 'primary', onClick: () => onAdd('agent') }]}
                     />
                   )
                 : (
-                    <ListGroup label="Agents">
-                      <ul className="flex flex-col">{agents.map(row)}</ul>
-                    </ListGroup>
+                    <div className="flex flex-col gap-4">
+                      <ListGroup label="Agents">
+                        <ul className="flex flex-col">{agents.map(row)}</ul>
+                      </ListGroup>
+                      {onAdd && (
+                        <SettingsCard>
+                          <SettingRow title="Add an agent" description="One its code can start, with what you let it use.">
+                            <Button icon={PlusSignIcon} onClick={() => onAdd('agent')}>Add agent</Button>
+                          </SettingRow>
+                        </SettingsCard>
+                      )}
+                    </div>
                   ))}
             </Tabs.Panel>
             <Tabs.Panel value="settings" className="flex flex-col gap-4">
@@ -289,22 +335,32 @@ export const GadgetSettingsView = ({
                   <SettingRow
                     title="Updates"
                     description={templateUpdate.status === 'available'
-                      ? 'There’s a newer version of its template. The update opens in a new chat, where you can try it before accepting it.'
+                      ? 'There’s a newer version of its blueprint. The update opens in a new chat, where you can try it before accepting it.'
                       : templateUpdate.status === 'upToDate'
-                        ? 'It has the latest version of its template.'
-                        : 'Its template may have a newer version. The update opens in a new chat, where you can try it before accepting it.'}
+                        ? 'It has the latest version of its blueprint.'
+                        : 'Its blueprint may have a newer version. The update opens in a new chat, where you can try it before accepting it.'}
                   >
                     {templateUpdate.status === 'upToDate'
                       ? <span className="shrink-0 text-kumo-subtle">Up to date</span>
                       : <Button variant={templateUpdate.status === 'available' ? 'primary' : 'secondary'} onClick={templateUpdate.onUpdate}>Update…</Button>}
                   </SettingRow>
                 )}
+                {templateSwitch && (
+                  <SettingRow
+                    title={templateSwitch.follows ? 'Switch blueprint' : 'Update from a blueprint'}
+                    description={templateSwitch.follows
+                      ? 'Update it from a different blueprint, given its link or ID. Once you accept the update, it follows that one.'
+                      : 'Merge a blueprint’s latest version into it, given the blueprint’s link or ID. Once you accept the update, it follows that blueprint.'}
+                  >
+                    <Button onClick={templateSwitch.onSwitch}>{templateSwitch.follows ? 'Switch…' : 'Update…'}</Button>
+                  </SettingRow>
+                )}
                 {template && offersCreate && (
                   <SettingRow
-                    title="Create template"
-                    description="Let others copy your app. They get their own separate copy to start from, connected to their own accounts."
+                    title="Create blueprint"
+                    description="Let others copy your gadget. They get their own separate copy to start from, connected to their own accounts."
                   >
-                    <Button onClick={template.onCreate}>Create template…</Button>
+                    <Button onClick={template.onCreate}>Create blueprint…</Button>
                   </SettingRow>
                 )}
                 {exports && (
@@ -333,11 +389,14 @@ export const GadgetSettingsView = ({
                     <MadeTemplateSettings
                       key={each.id}
                       template={each}
-                      title={made.length === 1 ? 'Template' : 'Templates'}
+                      title={made.length === 1 ? 'Blueprint' : 'Blueprints'}
                       busy={template.busy !== undefined}
                       onOpen={() => template.onOpen(each.id)}
-                      onEdit={(fields) => template.onEdit(each.id, fields)}
+                      onEdit={(edits) => template.onEdit(each.id, edits)}
+                      prepareScreenshot={template.prepareScreenshot}
+                      readConnections={template.readConnections}
                       onRelease={() => each.changes && template.onRelease(each.id, each.changes)}
+                      onRetry={template.onRetry && (() => template.onRetry?.(each.id))}
                       onDelete={() => template.onDelete(each.id)}
                     />
                   ))}

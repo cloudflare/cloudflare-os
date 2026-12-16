@@ -13,8 +13,9 @@ import type { AuditSettings } from './auditSettings'
 
 type AdminAuditPanelProps = {
   admin: RpcStub<AdminApi>
-  /** The signed-in admin, by canonical user id, once confirmed: until then the log offers no
-   * approval, since an admin may not approve their own request. */
+  /** The signed-in admin, by canonical user id, once confirmed: until then a pending request
+   * offers Deny rather than Withdraw, since whose it is is not yet known, and, from a backend
+   * older than super admins, no Approve. */
   userId: string | undefined
   /** What the server last reported. */
   settings: AuditSettings
@@ -289,7 +290,8 @@ export const AdminAuditPanel = ({ admin, userId, settings, onSettingsChanged, fi
               workspace or a user&rsquo;s account, every admin write to a workspace and every step of
               admins&rsquo; access to a workspace&rsquo;s content without its owner, kept for{' '}
               {NUMBER.format(retention.effective)} days. The log records what admins do: a grant a
-              workspace&rsquo;s owner gives is the owner&rsquo;s own record, not kept here.
+              workspace&rsquo;s owner gives is the owner&rsquo;s own record, not kept here,
+              and shown on the feedback report it came with.
             </p>
           </div>
           <Button
@@ -327,6 +329,7 @@ export const AdminAuditPanel = ({ admin, userId, settings, onSettingsChanged, fi
             onDecided={reload}
             // Below Content a request and an approval are refused.
             contentLevel={access.effective === 'content'}
+            superAdmin={settings.superAdmin}
             adminSuggestions={stats?.topAdmins.map(({ admin: name }) => name) ?? []}
             reloads={loads}
             restarts={changes}

@@ -9,6 +9,13 @@ export type GoogleCalendarCapabilities = {
    * account. Only busy time blocks are returned, never event details from other calendars.
    */
   availabilityMode: CalendarAvailabilityMode;
+  /**
+   * `read` on a connection the user kept to reading, a `GoogleCalendarReader` with no way to create
+   * or change events; code that may be given either kind of connection checks this before it calls
+   * a write method. `write` on a `GoogleCalendarSession`, whose changes still need the connected
+   * account's role to allow them (see `getCalendar().accessRole`).
+   */
+  access: "read" | "write";
 };
 
 /** Metadata about the Google Calendar this session is scoped to. */
@@ -158,8 +165,14 @@ export type CalendarEventPatch = {
   colorId?: string | null;
 };
 
-/** Session interface for one selected Google Calendar. */
-export interface GoogleCalendarSession {
+/**
+ * Reads one selected Google Calendar. A connection the user kept to reading provides this alone, so
+ * it can't create or change events; one that can is a `GoogleCalendarSession`. To change events,
+ * request a connection to the same calendar whose resource URL leaves out `access=read`:
+ * `https://calendar.google.com/calendar/<id>/?availability=<mode>`, with `id` URL-encoded from
+ * `getCalendar().id` and `mode` from `getCapabilities().availabilityMode`.
+ */
+export interface GoogleCalendarReader {
   /** Return the optional capabilities enabled for this connection. */
   getCapabilities(): Promise<GoogleCalendarCapabilities>;
 
@@ -193,9 +206,14 @@ export interface GoogleCalendarSession {
     timeMax: Date;
     timeZone?: string;
   }): Promise<PersonAvailability[]>;
+}
 
+/** Session interface for one selected Google Calendar, which can also create and change events. */
+export interface GoogleCalendarSession extends GoogleCalendarReader {
   /**
-   * Create a new event on the selected calendar.
+   * Create a new event on the selected calendar. Throws if the connected account can only read the
+   * calendar, which `getCalendar().accessRole` says beforehand (`writerWithoutPrivateAccess`,
+   * `writer` and `owner` can write).
    *
    * The event appears in subsequent `listEvents()` calls immediately with a temporary ID. Until it
    * has been committed to Google Calendar it has no real Google event ID, so it cannot yet be
@@ -204,7 +222,9 @@ export interface GoogleCalendarSession {
   createEvent(event: CalendarEventDraft, opts?: { sendUpdates?: CalendarSendUpdates }): Promise<void>;
 
   /**
-   * Update an existing event on the selected calendar.
+   * Update an existing event on the selected calendar. Throws if the connected account can only
+   * read the calendar, which `getCalendar().accessRole` says beforehand
+   * (`writerWithoutPrivateAccess`, `writer` and `owner` can write).
    *
    * Pass only the fields you want to change. To reschedule an event, set `start` and `end`. To
    * edit the agenda, set `description`. The change appears in subsequent `listEvents()` calls

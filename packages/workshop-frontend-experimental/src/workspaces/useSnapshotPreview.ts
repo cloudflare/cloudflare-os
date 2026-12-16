@@ -36,6 +36,8 @@ export const useSnapshotPreview = (workspaceId: string, gadgetId: number, title:
         getGadget: () => opened,
         getGadgetSnapshot: () => opened,
         isViewOnly: (id) => overseer.isViewOnly(id),
+        // Shown with no chat.
+        getChatMetadata: async () => undefined,
         subscribeToPresence: unfollowed,
         subscribeToChat: unfollowed,
         subscribeToWorkpieces: unfollowed,

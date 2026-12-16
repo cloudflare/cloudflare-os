@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { InlineViewHostImpl, inlineViewPageStart, inlineViewShell, type InlineViewTheme } from './inlineViewFrame'
+import { InlineViewHostImpl, inlineViewPageStart, inlineViewShell, type InlineViewFile, type InlineViewTheme } from './inlineViewFrame'
 
 const THEME: InlineViewTheme = { scheme: 'dark', tokens: { '--color-kumo-base': 'light-dark(#fff, #111)', '--font-sans': 'system-ui' } }
 
@@ -34,6 +34,30 @@ describe('InlineViewHostImpl', () => {
     view.reportError({ toString: () => 'boom' } as unknown as string)
     expect(options.onError).toHaveBeenCalledWith('boom')
   })
+
+  it('reads a file through the reader it was given, by the address the view names', async () => {
+    const file: InlineViewFile = { oid: 'a'.repeat(40), stream: new ReadableStream() }
+    const readFile = vi.fn<(source: string) => Promise<InlineViewFile>>(async () => file)
+    const view = new InlineViewHostImpl({ ...host().options, readFile })
+
+    expect(await view.readFile('worktree://OUTPUTS/spending.json')).toBe(file)
+    expect(readFile).toHaveBeenCalledExactlyOnceWith('worktree://OUTPUTS/spending.json')
+    // What the view's code passes is not taken at its word.
+    await expect(view.readFile({ startsWith: () => true } as unknown as string)).rejects.toThrow(TypeError)
+    expect(readFile).toHaveBeenCalledOnce()
+  })
+
+  it('reads no file where it was given no reader', async () => {
+    await expect(host().host.readFile('worktree://OUTPUTS/spending.json')).rejects.toThrow('Files are unavailable in this view.')
+  })
+
+  it('says which image cannot be read, and that none is failing any more', () => {
+    const onImageError = vi.fn<(message: string | null) => void>()
+    const view = new InlineViewHostImpl({ ...host().options, onImageError })
+    view.reportImageError('Could not load worktree://OUTPUTS/chart.png: File unavailable')
+    view.reportImageError(null)
+    expect(onImageError.mock.calls).toEqual([['Could not load worktree://OUTPUTS/chart.png: File unavailable'], [null]])
+  })
 })
 
 describe('the frame', () => {
@@ -51,5 +75,21 @@ describe('the frame', () => {
     expect(start).toContain("default-src 'none'")
     expect(start).not.toContain('<script')
     expect(start.trimEnd().endsWith('<body>')).toBe(true)
+  })
+
+  it('lets images in only from the page itself, and from where a pinned file’s is shown', () => {
+    for (const page of [inlineViewShell(THEME), inlineViewPageStart(THEME)]) {
+      expect(page).toContain('img-src data: blob: worktree:;')
+      expect(page).not.toContain('img-src data:;')
+    }
+  })
+
+  it('gives the view’s code the names the agent is told of', () => {
+    const bootstrap = decodeURIComponent(/src="data:text\/javascript;charset=utf-8,([^"]+)"/.exec(inlineViewShell(THEME))![1])
+    expect(bootstrap).toContain('globalThis.agent = Object.freeze({')
+    expect(bootstrap).toContain('send: async message =>')
+    expect(bootstrap).toContain('globalThis.embeds = Object.freeze({')
+    expect(bootstrap).toContain('json: async source =>')
+    expect(bootstrap).toContain('text: async source =>')
   })
 })

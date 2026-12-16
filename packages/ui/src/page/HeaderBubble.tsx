@@ -20,8 +20,16 @@ export type HeaderBubbleProps<State> = {
   origin?: 'start' | 'end'
 }
 
-// The named bubbles on screen, each with the state it is in, and once it has gone, where it was.
-const onScreen = new Map<string, { state: unknown; left?: number }>()
+// The named bubbles on screen, each with the state it is in and where it is: once it has gone, where
+// it was. One that is still there as another takes its place, such as in a pane on its way out, is
+// where it is then.
+type OnScreen = { state: unknown; element: HTMLElement; left?: number; top?: number }
+const onScreen = new Map<string, OnScreen>()
+
+const whereIs = ({ element, left, top }: OnScreen) => {
+  if (left !== undefined && top !== undefined) return { left, top }
+  return element.isConnected ? element.getBoundingClientRect() : undefined
+}
 
 // Sliding to its place from where the bubble it carries on from was, in step with what it carries
 // on doing there, such as the workspace crumb growing or drawing in its title (`duration-300 ease-out`).
@@ -63,24 +71,37 @@ export const HeaderBubble = <State,>({ name, state, children, className, origin 
   useLayoutEffect(() => {
     if (name === undefined) return
     const element = ref.current!
-    const entry: { state: unknown; left?: number } = { state }
+    const entry: OnScreen = { state, element }
     onScreen.set(name, entry)
     return () => {
-      entry.left = element.getBoundingClientRect().left
+      const box = element.getBoundingClientRect()
+      entry.left = box.left
+      entry.top = box.top
       if (onScreen.get(name) === entry) onScreen.delete(name)
     }
   }, [name, state])
-  // Carrying on from one that was elsewhere along the header, such as where the page before had a
-  // button ahead of it, it slides over rather than jumping. By `translate`, which leaves `scale`
-  // to the popping.
+  // Carrying on from one that was elsewhere, along the header, such as where the page before had a
+  // button ahead of it, or in another header, it slides over rather than jumping. By `translate`,
+  // which leaves `scale` to the popping.
   useLayoutEffect(() => {
-    const from = predecessor?.left
-    if (from === undefined || isMotionOff()) return
+    const from = predecessor && whereIs(predecessor)
+    if (!from) return
+    // One still there is on its way out with what it is in: only this one is seen.
+    const still = predecessor.element.isConnected ? predecessor.element : undefined
+    still?.style.setProperty('visibility', 'hidden')
+    const shown = () => still?.style.removeProperty('visibility')
+    if (isMotionOff()) return shown
+    const { left, top } = from
     const element = ref.current!
-    const offset = from - element.getBoundingClientRect().left
-    if (Math.abs(offset) < 1) return
-    const slide = element.animate([{ translate: `${offset}px 0` }, { translate: '0 0' }], SLIDE)
-    return () => slide.cancel()
+    const box = element.getBoundingClientRect()
+    const x = left - box.left
+    const y = top - box.top
+    if (Math.abs(x) < 1 && Math.abs(y) < 1) return shown
+    const slide = element.animate([{ translate: `${x}px ${y}px` }, { translate: '0 0' }], SLIDE)
+    return () => {
+      slide.cancel()
+      shown()
+    }
   }, [predecessor])
   useLayoutEffect(() => {
     const element = ref.current!

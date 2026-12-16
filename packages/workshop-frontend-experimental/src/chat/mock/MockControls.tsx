@@ -38,7 +38,7 @@ export const MockControls = ({ scenarios, scenario, player, onSelectScenario, on
   return (
     <aside
       aria-label="Mock scenario"
-      className="absolute top-3 right-3 z-20 flex items-center gap-2 rounded-full bg-kumo-base p-1 pe-4 text-sm text-kumo-subtle ring-1 ring-kumo-line"
+      className="absolute top-16 right-3 z-20 flex items-center gap-2 rounded-full bg-kumo-base p-1 pe-4 text-sm text-kumo-subtle ring-1 ring-kumo-line"
     >
       <DropdownMenu label={scenario.id} aria-label="Choose scenario" triggerVariant="ghost">
         {scenarios.map(({ id }) => (

@@ -737,6 +737,31 @@ describe("OAuth", () => {
     expect(calls[0].url.pathname).toBe("/oauth/revoke");
     expect(Object.fromEntries(new URLSearchParams(calls[0].body))).toEqual({ token: "t", client_id: "a", client_secret: "s" });
   });
+
+  it.each([
+    ["a refused revocation", () => json({ error: "SECRET_REVOCATION_BODY", error_description: "SECRET_REVOCATION_BODY" }, { status: 500 }), 500],
+    ["a redirected revocation", () => new Response(null, { status: 302, headers: { Location: "https://evil.example/?q=SECRET_REVOCATION_BODY" } }), 302],
+  ])("keeps only the status of %s, never GitLab's answer", async (_name, answer, status) => {
+    const calls = fakeFetch([answer()]);
+    const error = await revokeToken(INSTANCE, { token: "t", clientId: "a", clientSecret: "s" }).catch(e => e);
+    expect(calls[0].init.redirect).toBe("manual");
+    expect(error).toBeInstanceOf(GitLabApiError);
+    expect(error.status).toBe(status);
+    expect(error.details).toBeUndefined();
+    expect(error.movedTo).toBeUndefined();
+    expect(error.cause).toBeUndefined();
+    expect(`${error.message}\n${error.stack}`).not.toContain("SECRET_REVOCATION_BODY");
+  });
+
+  it("keeps only the kind of a failed revocation's transport error, never its message", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      throw new TypeError("SECRET_REVOCATION_BODY");
+    }));
+    const error = await revokeToken(INSTANCE, { token: "t", clientId: "a", clientSecret: "s" }).catch(e => e);
+    expect(error.name).toBe("TypeError");
+    expect(error.cause).toBeUndefined();
+    expect(`${error.message}\n${error.stack}`).not.toContain("SECRET_REVOCATION_BODY");
+  });
 });
 
 describe("lineCode", () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, type AgentSpawnerInfo, type GatekeeperCreationSpec, type WorkpiecesSubscriber } from '@gadgets/workshop-shared/api'
-import { agentEnvProblem, bindingNameProblem, buildAgentEnvRows, describeBinding, freeBindingName, GadgetSettings, groupBindings, InvalidBindingName, type GadgetSummary, type SettingsGadget, type SettingsOverseer } from './GadgetSettings'
+import { createGatekeeperError, createOpenWorkspaceError, GATEKEEPER_ERROR_CODES, OPEN_WORKSPACE_ERROR_CODES, type AgentSpawnerInfo, type GatekeeperCreationSpec, type WorkpiecesSubscriber } from '@gadgets/workshop-shared/api'
+import { agentEnvProblem, bindingNameProblem, boundConnections, buildAgentEnvRows, describeBinding, freeBindingName, GadgetSettings, groupBindings, InvalidBindingName, type GadgetSummary, type SettingsGadget, type SettingsOverseer } from './GadgetSettings'
 
 const summary = (title: string, id = 7): GadgetSummary => ({ id, type: 'gadget', title })
 
@@ -31,6 +31,7 @@ const fakeWorkspace = ({ subscribe }: { subscribe?: () => Promise<Disposable> } 
       { name: 'TRIAGE', target: 4, resourceTitle: 'Triage', kind: 'agentSpawner' },
       { name: 'LLM', target: 5, resourceTitle: 'Claude Haiku', kind: 'aiModel' },
     ]),
+    bindWithSuggestedName: vi.fn<SettingsGadget['bindWithSuggestedName']>(async () => 'CALENDAR'),
     rebind: vi.fn<SettingsGadget['rebind']>(async () => {}),
     rebindToGatekeeper: vi.fn<SettingsGadget['rebindToGatekeeper']>(async () => {}),
     unbind: vi.fn<SettingsGadget['unbind']>(async () => {}),
@@ -103,6 +104,28 @@ describe('groupBindings', () => {
     const agent = describeBinding({ name: 'B', target: 4, resourceTitle: 'B', kind: 'agentSpawner' }, { spawners: SPAWNERS })
     const model = describeBinding({ name: 'C', target: 3, resourceTitle: 'C', kind: 'aiModel' }, { spec: MODEL })
     expect(groupBindings([agent, service, model])).toEqual({ connections: [service, model], agents: [agent] })
+  })
+})
+
+describe('boundConnections', () => {
+  it('is each connection it reaches, by the name its code has it and its service as it is drawn', () => {
+    const github = { name: 'GitHub', logoUrl: '/github.svg' }
+    expect(boundConnections([
+      { name: 'REPO', target: 3, resourceTitle: 'cloudflare/gadgets', vendorId: 'github', kind: 'service' },
+      { name: 'CRM', target: 8, resourceTitle: '', vendorId: 'gone', kind: 'service' },
+      { name: 'LLM', target: 5, resourceTitle: 'Claude Haiku', kind: 'model', model: 'claude-haiku', modelId: 'haiku' },
+      { name: 'TRIAGE', target: 4, resourceTitle: 'Triage', kind: 'agent' },
+    ], new Map([['github', github]]))).toEqual([
+      { id: 3, name: 'REPO', title: 'cloudflare/gadgets', kind: 'service', service: github },
+      // One whose service is no longer offered, and that says nothing of what it reaches, is still listed.
+      { id: 8, name: 'CRM', title: 'CRM', kind: 'service' },
+      { id: 5, name: 'LLM', title: 'Claude Haiku', kind: 'model' },
+      { id: 4, name: 'TRIAGE', title: 'Triage', kind: 'agent' },
+    ])
+  })
+
+  it('leaves out what still waits in a chat', () => {
+    expect(boundConnections([{ name: 'CALENDAR', target: 9, resourceTitle: 'Team calendar', vendorId: 'google', kind: 'service', chatId: 12 }], new Map())).toEqual([])
   })
 })
 
@@ -265,6 +288,82 @@ describe('GadgetSettings', () => {
     expect(minted[2].remove).toHaveBeenCalledTimes(1)
     expect(minted[2].dispose).toHaveBeenCalledTimes(1)
     await expect(settings.changeModel('NOPE', 'opus')).rejects.toThrow('It no longer has env.NOPE.')
+  })
+
+  it('binds one of the workspace’s connections under the name it suggests, and reads what it is bound to again', async () => {
+    const { settings, gadget } = await readyWorkspace()
+    await settings.bind(9)
+    expect(gadget.bindWithSuggestedName).toHaveBeenCalledWith(9)
+    expect(gadget.listBindings).toHaveBeenCalledTimes(2)
+
+    // What the server refuses is said as it said it, and is not asked again.
+    gadget.bindWithSuggestedName.mockRejectedValueOnce(new Error('No such gatekeeper id: 12'))
+    await expect(settings.bind(12)).rejects.toThrow('No such gatekeeper id: 12')
+    expect(gadget.bindWithSuggestedName).toHaveBeenCalledTimes(2)
+  })
+
+  it('binds a connection refused until the workspace restarts once the workspace is back', async () => {
+    const first = fakeWorkspace()
+    const second = fakeWorkspace()
+    const open = vi.fn<() => SettingsOverseer>().mockReturnValueOnce(first.overseer).mockReturnValueOnce(second.overseer)
+    const settings = new GadgetSettings(open, 7)
+    settings.start()
+    first.gadget.bindWithSuggestedName.mockRejectedValueOnce(createGatekeeperError(GATEKEEPER_ERROR_CODES.pendingRestart))
+    let bound = false
+    const binding = settings.bind(9).then(() => { bound = true })
+    await vi.waitFor(() => expect(first.gadget.bindWithSuggestedName).toHaveBeenCalledWith(9))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(bound).toBe(false)
+
+    // A new connection opens the workspace again, which is asked then.
+    settings.restart()
+    await binding
+    expect(second.gadget.bindWithSuggestedName).toHaveBeenCalledWith(9)
+  })
+
+  it('binds a connection whose asking was lost with the workspace once it is back, and says a second refusal', async () => {
+    const first = fakeWorkspace()
+    const second = fakeWorkspace()
+    const open = vi.fn<() => SettingsOverseer>().mockReturnValueOnce(first.overseer).mockReturnValueOnce(second.overseer)
+    const settings = new GadgetSettings(open, 7, { connection: { down: true } })
+    settings.start()
+    // The workspace says it is lost before what was on its way to it fails, as a dropped connection does.
+    const asked = Promise.withResolvers<string>()
+    first.gadget.bindWithSuggestedName.mockImplementationOnce(() => asked.promise)
+    const binding = settings.bind(9)
+    first.breaks()
+    asked.reject(new Error('Peer closed WebSocket'))
+    second.gadget.bindWithSuggestedName.mockRejectedValueOnce(new Error('This account does not support it.'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    settings.restart()
+    await expect(binding).rejects.toThrow('This account does not support it.')
+    expect(second.gadget.bindWithSuggestedName).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks again at once of a workspace opened again while the asking was on its way', async () => {
+    const first = fakeWorkspace()
+    const second = fakeWorkspace()
+    const open = vi.fn<() => SettingsOverseer>().mockReturnValueOnce(first.overseer).mockReturnValueOnce(second.overseer)
+    const settings = new GadgetSettings(open, 7)
+    settings.start()
+    const asked = Promise.withResolvers<string>()
+    first.gadget.bindWithSuggestedName.mockImplementationOnce(() => asked.promise)
+    const binding = settings.bind(9)
+    settings.restart()
+    asked.reject(new Error('Peer closed WebSocket'))
+    await binding
+    expect(second.gadget.bindWithSuggestedName).toHaveBeenCalledWith(9)
+  })
+
+  it('says a connection was not added when its settings are closed while it waits', async () => {
+    const { overseer, gadget } = fakeWorkspace()
+    const settings = new GadgetSettings(() => overseer, 7)
+    settings.start()
+    gadget.bindWithSuggestedName.mockRejectedValueOnce(createGatekeeperError(GATEKEEPER_ERROR_CODES.pendingRestart))
+    const binding = settings.bind(9)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    settings.stop()
+    await expect(binding).rejects.toThrow('closed before it was added')
   })
 
   it('reads edit info and rebinds a service connection atomically, reporting hooks on the old target', async () => {

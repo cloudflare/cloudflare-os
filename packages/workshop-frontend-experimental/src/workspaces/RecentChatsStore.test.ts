@@ -8,7 +8,7 @@ const thread = (chatId: number, more: Partial<UnreadThread> = {}): UnreadThread 
   chatTitle: 'Chat', latestSequence: 0, latestMessagePreview: 'Hi', latestActivityAt: new Date(0), ...more,
 })
 
-const started = () => {
+const started = (onRemoved?: (key: string) => void) => {
   const store = new RecentChats()
   let listener: UnreadStateSubscriber | undefined
   const api = {
@@ -18,7 +18,7 @@ const started = () => {
       return { [Symbol.dispose]() {} }
     },
   } as unknown as RpcStub<AuthenticatedApi>
-  const stop = store.start(api)
+  const stop = store.start(api, onRemoved)
   return { store, stop, listener: () => listener! }
 }
 const summary = { unreadChatCount: 0, unreadMessageCount: 0, workspaces: [] }
@@ -45,6 +45,21 @@ describe('RecentChats', () => {
     expect(store.snapshot().threads.get('w:1')?.notificationsEnabledOverride).toBe(false)
     store.restoreChat('w', 1, was)
     expect(store.snapshot().threads.get('w:1')?.notificationsEnabledOverride).toBeUndefined()
+    stop()
+  })
+
+  it('reports any chat explicitly removed by the server, even outside the initial snapshot, without firing on the snapshot itself', async () => {
+    const removed: string[] = []
+    const { stop, listener } = started((key) => removed.push(key))
+    await Promise.resolve()
+    await listener().updated({ ...summary, chats: [thread(1), thread(2)] })
+    expect(removed).toEqual([])
+    // Live removal of a chat outside the initial bounded snapshot (e.g. deleted by a collaborator): reported.
+    await listener().chatUpdated('w', 99, null, update)
+    expect(removed).toEqual(['w:99'])
+    // Tracked chat deleted: reported.
+    await listener().chatUpdated('w', 2, null, update)
+    expect(removed).toEqual(['w:99', 'w:2'])
     stop()
   })
 })

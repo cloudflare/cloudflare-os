@@ -8,9 +8,9 @@ const appFolders = (...folders: string[]) =>
   folders.flatMap((folder) => [`@/${folder}/*`, `../${folder}/*`, `../../${folder}/*`, `../../../${folder}/*`])
 
 // workshop-frontend-experimental: the folders that talk to the backend. UI layers must not import them.
-const DATA_LAYERS = appFolders('rpc', 'chat', 'workspaces', 'aside', 'library', 'gadgets', 'connections', 'gatekeeperApps', 'settings', 'automations', 'notifications')
+const DATA_LAYERS = appFolders('rpc', 'chat', 'workspaces', 'aside', 'library', 'gadgets', 'connections', 'gatekeeperApps', 'settings', 'automations', 'notifications', 'feedbackReports')
 const DATA_LAYERS_MESSAGE =
-  'UI layers take plain props and callbacks. Data and RPC code lives in rpc/, chat/, workspaces/, aside/, library/, gadgets/, connections/, gatekeeperApps/, settings/, automations/ and notifications/, and routes connect it.'
+  'UI layers take plain props and callbacks. Data and RPC code lives in rpc/, chat/, workspaces/, aside/, library/, gadgets/, connections/, gatekeeperApps/, settings/, automations/, notifications/ and feedbackReports/, and routes connect it.'
 // workshop-frontend-experimental: the development-only gallery, which nothing that ships may import.
 const GALLERY = { group: appFolders('gallery'), message: 'The gallery is for development only.' }
 
@@ -191,7 +191,7 @@ export default defineConfig({
       },
       {
         // The data folders feed the UI through routes; they never import routes themselves.
-        files: ['packages/workshop-frontend-experimental/src/{rpc,chat,workspaces,aside,library,gadgets,connections,gatekeeperApps,settings,automations,notifications}/**/*.{ts,tsx}'],
+        files: ['packages/workshop-frontend-experimental/src/{rpc,chat,workspaces,aside,library,gadgets,connections,gatekeeperApps,settings,automations,notifications,feedbackReports}/**/*.{ts,tsx}'],
         rules: {
           'no-restricted-imports': [
             'error',
@@ -267,7 +267,7 @@ export default defineConfig({
         // declarations into the same agent bundle, so they do resolve for the agent. The
         // rendering declarations are sent to an agent that already holds that bundle.
         files: [
-          'packages/gatekeeper-google/src/{docs,drive,drive-read,sheets,slides}-types.d.ts',
+          'packages/gatekeeper-google/src/{docs,drive,drive-read,sheets,slides,tasks}-types.d.ts',
           'packages/gatekeeper-google/src/{sheets,slides}-rendering-types.d.ts',
         ],
         rules: {
@@ -277,6 +277,7 @@ export default defineConfig({
               allow: [
                 './comment-types', './docs-read-types', './docs-types', './drive-read-types',
                 './sheets-read-types', './sheets-types', './slides-read-types', './slides-types',
+                './task-list-types',
               ],
             },
           ],

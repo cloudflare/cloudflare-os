@@ -1,7 +1,9 @@
+import { useEffect } from 'react'
 import { OutOfCreditsDialog, type OutOfCreditsState } from '@/blocks/OutOfCreditsDialog'
 import { openConnectWindow } from '@/connections/connectHandoff'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
+import { holdBillingPrompt } from './billingPrompt'
 import { creditsUrl, outOfCreditsStep } from './credits'
 import { useUsage } from './useUsage'
 
@@ -12,12 +14,15 @@ export type OutOfCreditsProps = {
 /**
  * The way on once the free requests have run out (`OutOfCreditsDialog`), over what the account's
  * usage says. Mount it only while it is open: the usage is read as it opens, and again each time
- * the window is come back to, as connecting and adding credits are done in another.
+ * the window is come back to, as connecting and adding credits are done in another. Choosing the
+ * account to bill is a step of its own here, so the prompt that asks it wherever the user is
+ * (`BillingAccountPrompt`) waits while this is open.
  */
 export const OutOfCredits = ({ onClose }: OutOfCreditsProps) => {
   const { api } = useApi()
   const { state: usage, refresh } = useUsage()
   const connection = useConnectionNotice()
+  useEffect(() => holdBillingPrompt(), [])
 
   const state: OutOfCreditsState =
     usage.status === 'loading' ? usage

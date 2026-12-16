@@ -1,9 +1,12 @@
 import type {
   AffectedCollaborator,
+  AiChatMetadata,
   CollaboratorInfo,
+  GatekeeperClient,
   GatekeeperVendorInfo,
   ObserverBindingNeed,
   Overseer,
+  WorkpieceId,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
 import { grantOf, holdsOnlyView, removalOutcome, withShareKey, type GadgetAccess, type RemovalOutcome, type ShareTarget } from './sharingRules'
@@ -12,6 +15,7 @@ type Calls =
   | 'getMetadata'
   | 'listCollaborators'
   | 'listObserverRequirements'
+  | 'deleteChat'
   | 'addCollaborator'
   | 'previewRemoveCollaborator'
   | 'removeCollaborator'
@@ -22,8 +26,12 @@ type Calls =
   | 'previewRevokeShareLink'
   | 'changeDefaultShareLink'
 
+/** The part of a gatekeeper stub that sharing uses when removing a protected resource. */
+export type SharingGatekeeper = Pick<GatekeeperClient<unknown>, 'getId' | 'listChatsUsing' | 'remove'> & Disposable
+
 /** The part of a workspace's Overseer that sharing uses, and the lease that must be disposed. */
 export type SharingOverseer = Pick<Overseer, Calls> & Disposable & {
+  getGatekeeperById(id: WorkpieceId): SharingGatekeeper
   /** Calls `callback` once the workspace can no longer be reached through this, such as when it restarted. */
   onRpcBroken(callback: (error: unknown) => void): void
 }
@@ -53,8 +61,12 @@ export type SharingSnapshot =
       collaborators: CollaboratorInfo[]
       /** What someone it is shared with must have their own access to before they can open it, once read. */
       requirements?: ObserverBindingNeed[]
+      /** Cached requirements stay visible while a reopened workspace checks them again. */
+      requirementsSettled: boolean
       /** The services there are, to say which of those asks for a sign-in. Unknown until read. */
       vendors?: GatekeeperVendorInfo[]
+      /** True when reading vendors failed (distinguishes settled-failed from still-loading). */
+      vendorsFailed?: true
       /** Unknown to whoever cannot share it, and where it is not being shared. */
       link?: LinkState
     }
@@ -115,6 +127,7 @@ export class SharingSession {
   start() {
     this.stop()
     const run = this.#run
+    if (this.source.sharing) this.#update({ requirementsSettled: false })
     const overseer = this.source.open()
     this.#overseer = overseer
     overseer.onRpcBroken(() => {
@@ -140,7 +153,9 @@ export class SharingSession {
       // Someone who can only use it may not ask who else can.
       collaborators = metadata.role === 'use' ? [] : await overseer.listCollaborators()
     } catch (error) {
-      if (run === this.#run && this.#snapshot.status !== 'ready') this.#publish({ status: 'failed', message: messageOf(error) })
+      if (run !== this.#run) return
+      if (this.#snapshot.status === 'ready') this.#update({ requirementsSettled: true })
+      else this.#publish({ status: 'failed', message: messageOf(error) })
       return
     }
     if (run !== this.#run) return
@@ -152,16 +167,22 @@ export class SharingSession {
       metadata,
       collaborators,
       requirements: before?.requirements,
+      requirementsSettled: false,
       vendors: before?.vendors,
       link: shares ? before?.link ?? { status: 'loading' } : undefined,
     })
     if (!shares) return
     // None of these holds up the people, and none failing stops anyone being added.
     overseer.listObserverRequirements(grantOf(sharing.target)).then(
-      (requirements) => { if (run === this.#run) this.#update({ requirements }) },
-      () => {},
+      (requirements) => { if (run === this.#run) this.#update({ requirements, requirementsSettled: true }) },
+      () => { if (run === this.#run) this.#update({ requirementsSettled: true }) },
     )
-    if (!before?.vendors) sharing.vendors().then((vendors) => { if (run === this.#run) this.#update({ vendors }) }, () => {})
+    if (!before?.vendors) {
+      sharing.vendors().then(
+        (vendors) => { if (run === this.#run) this.#update({ vendors, vendorsFailed: undefined }) },
+        () => { if (run === this.#run) this.#update({ vendorsFailed: true }) },
+      )
+    }
     void this.#loadLink(run, overseer, sharing)
   }
 
@@ -266,6 +287,71 @@ export class SharingSession {
     const removed = await this.#require().removeCollaborator(profileId, keep, this.#gadgetId())
     await this.#reloadPeople()
     return removed
+  }
+
+  /**
+   * Lists the chats that read data through any of `gatekeeperIds`, deduplicated by chat id.
+   * Called before removing a protected resource so those chats are shown before they are deleted.
+   */
+  async chatsUsingResource(gatekeeperIds: readonly WorkpieceId[]): Promise<Pick<AiChatMetadata, 'id' | 'title'>[]> {
+    const overseer = this.#require()
+    const chats = new Map<number, Pick<AiChatMetadata, 'id' | 'title'>>()
+    for (const id of gatekeeperIds) {
+      // Disposed by hand: `using` is not lowered for every browser this runs in.
+      const gatekeeper = overseer.getGatekeeperById(id)
+      try {
+        for (const chat of await gatekeeper.listChatsUsing()) {
+          if (!chats.has(chat.id)) chats.set(chat.id, { id: chat.id, title: chat.title })
+        }
+      } finally {
+        gatekeeper[Symbol.dispose]()
+      }
+    }
+    return [...chats.values()]
+  }
+
+  /**
+   * Removes the connections in `gatekeeperIds` from the workspace, deleting `chatIds` first so no
+   * chat that read through them remains. Verifies each connection exists before deleting any chat;
+   * if any chat fails to delete, the connections are kept and the error is thrown. Refreshes the
+   * workspace's observer requirements and metadata afterward.
+   */
+  async removeResource(gatekeeperIds: readonly WorkpieceId[], chatIds: readonly number[]): Promise<void> {
+    const overseer = this.#require()
+    const run = this.#run
+    const stubs = gatekeeperIds.map((id) => overseer.getGatekeeperById(id))
+    let touched = false
+    try {
+      // Resolved first: a lookup that fails must leave every chat in place.
+      await Promise.all(stubs.map((stub) => stub.getId()))
+      const failed = (await Promise.allSettled(chatIds.map((id) => overseer.deleteChat(id))))
+        .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
+      if (failed.length > 0) {
+        throw new Error(failed.length === 1
+          ? 'Resource kept because one chat could not be deleted.'
+          : `Resource kept because ${failed.length} chats could not be deleted.`,
+        { cause: failed.map(({ reason }) => reason) })
+      }
+      for (const stub of stubs) {
+        await stub.remove()
+        touched = true
+      }
+    } finally {
+      for (const stub of stubs) stub[Symbol.dispose]()
+      if (touched && run === this.#run) {
+        const target = this.source.sharing?.target ?? { kind: 'workspace' }
+        await Promise.all([
+          overseer.listObserverRequirements(grantOf(target)).then(
+            (requirements) => { if (run === this.#run) this.#update({ requirements, requirementsSettled: true }) },
+            () => {},
+          ),
+          overseer.getMetadata().then(
+            (metadata) => { if (run === this.#run) this.#update({ metadata }) },
+            () => {},
+          ),
+        ])
+      }
+    }
   }
 
   /**

@@ -19,13 +19,18 @@ import { WorkspaceIconPicker } from '@/blocks/WorkspaceIconPicker'
 import { WorkspaceListItem } from '@/blocks/WorkspaceListItem'
 import type { WorkspacePickerProps } from '@/blocks/WorkspacePicker'
 import { MessageBubble } from '@/blocks/MessageBubble'
-import { Sidebar, type SidebarActions, type SidebarChat, type SidebarWorkspace } from '@/blocks/Sidebar'
+import { Sidebar, type SidebarActions, type SidebarChat, type SidebarPin, type SidebarWorkspace } from '@/blocks/Sidebar'
+import { LibraryRow } from '@/blocks/LibraryRow'
+import { appPinSource, PinDragProvider } from '@/blocks/pinDrag'
+import { appPinKey, workspacePinKey } from '@/prefs/pinKeys'
+import { withPinAt } from '@/workspaces/pinOrder'
 import { ShimmerText } from '@/components/ShimmerText'
 import { ConnectButton } from '@/components/ConnectButton'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import { AdminAuditPreview } from '@/gallery/AdminAuditPreview'
 import { AdminFormatsPreview } from '@/gallery/AdminFormatsPreview'
 import { AdminModelsPreview } from '@/gallery/AdminModelsPreview'
+import { AdminReportsPreview } from '@/gallery/AdminReportsPreview'
 import { AdminSettingsPreview } from '@/gallery/AdminSettingsPreview'
 import { AdminUpdatesPreview } from '@/gallery/AdminUpdatesPreview'
 import { AssistantPresencePreview } from '@/gallery/AssistantPresencePreview'
@@ -35,6 +40,7 @@ import { AutomationsPreview } from '@/gallery/AutomationsPreview'
 import { CardBlocksPreview } from '@/gallery/CardBlocksPreview'
 import { ChatMenuPreview } from '@/gallery/ChatMenuPreview'
 import { CodePreview } from '@/gallery/CodePreview'
+import { ComposerDraftPreview } from '@/gallery/ComposerDraftPreview'
 import { DeveloperPreview } from '@/gallery/DeveloperPreview'
 import { EmptyStatePreview } from '@/gallery/EmptyStatePreview'
 import { ExportPreview } from '@/gallery/ExportPreview'
@@ -43,6 +49,7 @@ import { GadgetPagePreview } from '@/gallery/GadgetPagePreview'
 import { GadgetSettingsPreview } from '@/gallery/GadgetSettingsPreview'
 import { ConnectionsPreview } from '@/gallery/ConnectionsPreview'
 import { HeaderPreview } from '@/gallery/HeaderPreview'
+import { MyFeedbackPreview, ReportFeedbackPreview } from '@/gallery/FeedbackReportsPreview'
 import { LibraryListPreview } from '@/gallery/LibraryListPreview'
 import { LibraryMenuPreview } from '@/gallery/LibraryMenuPreview'
 import { LibraryPagePreview } from '@/gallery/LibraryPagePreview'
@@ -98,13 +105,6 @@ const manyCommands: ComposerCommand[] = [
     }),
   ),
   { key: 'compact', name: 'compact', title: 'Compact', description: 'Sum up the chat so far, to make room for more', kind: 'builtin' },
-]
-
-// A made-up icon, a book's outline, as a gatekeeper's app may have one.
-const PREVIEW_APP_ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><path fill="none" stroke="black" stroke-width="16" d="M40 48h72a32 32 0 0 1 32 32v128a24 24 0 0 0-24-24H40ZM216 48h-72a32 32 0 0 0-32 32v128a24 24 0 0 1 24-24h80Z"/></svg>')}`
-const PREVIEW_APPS = [
-  { id: 'example-library', title: 'Example Library', iconUrl: PREVIEW_APP_ICON },
-  { id: 'example-tool', title: 'Example Tool' },
 ]
 
 const previewWorkspaces: SidebarWorkspace[] = [
@@ -419,6 +419,13 @@ const ListRowsPage = () => (
   </>
 )
 
+// Made up: what the preview workspaces made, which is pinned and dragged in to be.
+const previewLibraryApps = [
+  { workspaceId: 'dashboard', workpieceId: 1, title: 'Jira dashboard' },
+  { workspaceId: 'greeting', workpieceId: 2, title: 'Meeting notes', icon: 'fileText' as const },
+  { workspaceId: 'assistant', workpieceId: 3, title: 'Team roster', icon: 'table' as const },
+]
+
 // The app's sidebar, as it was and as it is, expanded and on the rail.
 const SidebarPage = () => {
   const [selectedWorkspace, setSelectedWorkspace] = useState<string | undefined>('greeting')
@@ -426,33 +433,45 @@ const SidebarPage = () => {
   const [sidebarPage, setSidebarPage] = useState<string>()
   const [chats, setChats] = useState(previewChats)
   const [hidden, setHidden] = useState<string[]>([])
-  const [pinned, setPinned] = useState(['greeting', 'dashboard'])
+  // Everything pinned, by its key, workspaces and apps among each other.
+  const [pinned, setPinned] = useState(['workspace:greeting', appPinKey(previewLibraryApps[0]), 'workspace:dashboard'])
+  // The chats pinned, the latest first, as the account keeps them.
+  const [pinnedChats, setPinnedChats] = useState(['dashboard:4'])
   const [said, setSaid] = useState('Right-click a row, or press and hold it on a touch screen, for its menu.')
   // Whether something was said in the unlisted chat since it was opened.
   const [unlistedSaid, setUnlistedSaid] = useState(false)
   const unlistedOpen = selectedChat === unlistedChat.id
+  const listedChats = chats.filter(({ id }) => !hidden.includes(id))
+  // Pinned, the unlisted chat is listed with the pinned rather than as a ghost, open or not.
   const shownChats = [
-    ...(unlistedOpen ? [{ ...unlistedChat, ghost: unlistedSaid ? 'active' as const : 'quiet' as const, ...(unlistedSaid ? { speaker: 'You', preview: 'Add a slide on pricing' } : {}) }] : []),
-    ...chats.filter(({ id }) => !hidden.includes(id)),
-  ].map((chat) => ({ ...chat, workspacePinned: pinned.includes(chat.workspaceId) }))
-  const byId = new Map(previewWorkspaces.map((workspace) => [workspace.id, workspace]))
-  const pinnedWorkspaces = pinned.flatMap((id) => (byId.has(id) ? [{ ...byId.get(id)!, pinned: true }] : []))
+    ...(unlistedOpen && !pinnedChats.includes(unlistedChat.id) ? [{ ...unlistedChat, ghost: unlistedSaid ? 'active' as const : 'quiet' as const, ...(unlistedSaid ? { speaker: 'You', preview: 'Add a slide on pricing' } : {}) }] : []),
+    ...pinnedChats.flatMap((id) => [...listedChats, unlistedChat].filter((chat) => chat.id === id)).map((chat) => ({ ...chat, pinned: true })),
+    ...listedChats.filter(({ id }) => !pinnedChats.includes(id)),
+  ].map((chat) => ({ ...chat, workspacePinned: pinned.includes(workspacePinKey(chat.workspaceId)) }))
+  const byId = new Map(previewWorkspaces.map((workspace) => [workspacePinKey(workspace.id), workspace]))
+  const pins = pinned.flatMap((key): SidebarPin[] => {
+    const workspace = byId.get(key)
+    if (workspace) return [{ kind: 'workspace', workspace: { ...workspace, pinned: true } }]
+    const app = previewLibraryApps.find((each) => appPinKey(each) === key)
+    return app ? [{ kind: 'app', app: { id: key, title: app.title, icon: app.icon } }] : []
+  })
   const change = (id: string, to: Partial<SidebarChat>) => setChats((current) => current.map((chat) => (chat.id === id ? { ...chat, ...to } : chat)))
   const actions: SidebarActions = {
     onOpenWorkspace: (id) => setSaid(`Go to the workspace ${id}.`),
-    onPinWorkspace: (id, on, at = 0) => setPinned((current) => {
-      const rest = current.filter((other) => other !== id)
-      if (on) rest.splice(at, 0, id)
-      return rest
-    }),
-    onMuteWorkspace: (id, muted) => {
-      setChats((current) => current.map((chat) => (chat.workspaceId === id ? { ...chat, workspaceMuted: muted } : chat)))
-      setSaid(muted ? `Muted ${id}.` : `Unmuted ${id}.`)
+    onPinWorkspace: (id, on, at) => setPinned((current) => withPinAt(current, workspacePinKey(id), on, at)),
+    onPinApp: (app, on, at) => setPinned((current) => withPinAt(current, app.id, on, at)),
+    onMuteWorkspace: (id, mute) => {
+      setChats((current) => current.map((chat) => (chat.workspaceId === id ? { ...chat, workspaceMuted: mute !== false } : chat)))
+      setSaid(mute === false ? `Unmuted ${id}.` : `Muted ${id} (${mute}).`)
     },
     onMarkWorkspaceRead: (id) => setChats((current) => current.map((chat) => (chat.workspaceId === id ? { ...chat, unread: false } : chat))),
     onNewChat: (id) => setSaid(`A new chat in ${id}.`),
+    onPinChat: (chat, on) => setPinnedChats((current) => (on ? [chat.id, ...current.filter((id) => id !== chat.id)] : current.filter((id) => id !== chat.id))),
     onMuteChat: (chat, muted) => change(chat.id, { muted }),
-    onHideChat: (chat) => setHidden((current) => [...current, chat.id]),
+    onHideChat: (chat) => {
+      setPinnedChats((current) => current.filter((id) => id !== chat.id))
+      setHidden((current) => [...current, chat.id])
+    },
   }
   // A message arrives in the last chat: it moves up once the sidebar is no longer pointed at.
   const arrive = () => setChats((current) => {
@@ -461,11 +480,13 @@ const SidebarPage = () => {
   })
   return (
     <>
-      <Section title="Sidebar, expanded and collapsed to a rail: the pinned workspaces as tiles, then the viewer’s recent chats, each under its workspace’s icon, the latest first. Drag a chat onto the tiles to pin its workspace (one already pinned only goes back), and drag the tiles to reorder them. Right-click a row (or press and hold it) for its menu; a chat hidden goes at once. A chat opened that is not listed is first, faintly, while it is open, and goes once another is. The chats keep their order while the list is pointed at: send a message to the last one and it slides up once the pointer leaves. On the rail, each workspace is its icon, the pinned first and apart, and pointing at one opens a card of its chats, and clicking it goes to it. As it was, with the pages as icons beside the logo, kept to compare, then as it is, with them as rows under the list">
+      <Section title="Sidebar, expanded and collapsed to a rail: the pinned workspaces as tiles, then the viewer’s recent chats, each its workspace’s name over its title, the pinned first, then the latest. Swipe a chat left, past where its pin darkens, to pin it or unpin it, as a notification is swiped on a phone. Drag a chat onto the tiles to pin its workspace (one already pinned only goes back), and drag the tiles to reorder them. Right-click a row (or press and hold it) for its menu; a chat hidden goes at once. A chat opened that is not listed is first, faintly, while it is open, and goes once another is, unless it is pinned, which lists it with the pinned instead. The chats keep their order while the list is pointed at: send a message to the last one and it slides up once the pointer leaves. On the rail, each workspace is its icon, the pinned first and apart, and pointing at one opens a card of its chats, and clicking it goes to it. As it was, with the pages as icons beside the logo, kept to compare, then as it is, with them as rows under the list">
         <div className="flex flex-col gap-3">
           <div className="flex items-center gap-3">
             <Button onClick={arrive}>A message arrives in the last chat</Button>
             <Button onClick={() => setHidden([])} disabled={hidden.length === 0}>Put back hidden chats</Button>
+            {/* Tiles taller than half the list, which then scroll with it. */}
+            <Button onClick={() => setPinned([...previewWorkspaces.map(({ id }) => workspacePinKey(id)), ...previewLibraryApps.map(appPinKey)])}>Pin everything</Button>
             <Button
               onClick={() => {
                 setSelectedChat(unlistedChat.id)
@@ -479,45 +500,62 @@ const SidebarPage = () => {
             <Button onClick={() => setUnlistedSaid(true)} disabled={!unlistedOpen || unlistedSaid}>Say something in it</Button>
             <p role="status" className="text-sm text-kumo-subtle">{said}</p>
           </div>
-          <div className="flex gap-4">
-            {(['icons', 'rows'] as const).flatMap((layout) => [false, true].map((collapsed) => (
-              <div key={`${layout}-${collapsed}`} className={`flex h-[40rem] shrink-0 flex-col rounded-3xl bg-kumo-canvas p-2 ring-1 ring-kumo-line ${collapsed ? 'w-14' : 'w-72'}`}>
-                <Sidebar
-                  user={{ name: 'Ada Lovelace' }}
-                  pinned={pinnedWorkspaces}
-                  onReorderPinned={setPinned}
-                  workspaces={[]}
-                  selectedWorkspaceId={sidebarPage || (selectedChat && !collapsed) ? undefined : selectedWorkspace}
-                  onSelectWorkspace={(id) => {
-                    setSelectedWorkspace(id)
-                    setSelectedChat(undefined)
-                    setSidebarPage(undefined)
-                  }}
-                  chats={shownChats}
-                  selectedChatId={sidebarPage ? undefined : selectedChat}
-                  onSelectChat={(chat) => {
-                    setSelectedChat(chat.id)
-                    setSelectedWorkspace(chat.workspaceId)
-                    setSidebarPage(undefined)
-                    change(chat.id, { unread: false })
-                  }}
-                  actions={actions}
-                  connections={[{ name: 'Google' }, { name: 'Linear' }, { name: 'Cloudflare' }]}
-                  library={{ current: sidebarPage === 'library', onOpen: () => setSidebarPage('library'), waiting: 3 }}
-                  workspacesPage={{ current: sidebarPage === 'workspaces', onOpen: () => setSidebarPage('workspaces') }}
-                  automationsPage={{ current: sidebarPage === 'automations', onOpen: () => setSidebarPage('automations') }}
-                  // Made up: one with an icon of its own, and one with none, which has a window's.
-                  apps={PREVIEW_APPS.map((app) => ({ ...app, current: sidebarPage === `app:${app.id}`, onOpen: () => setSidebarPage(`app:${app.id}`) }))}
-                  connectionsPage={{ current: sidebarPage === 'connections', onOpen: () => setSidebarPage('connections') }}
-                  // The user's own menu has the settings and signing out.
-                  settingsPage={{ current: sidebarPage === 'settings', onOpen: () => setSidebarPage('settings') }}
-                  onSignOut={() => {}}
-                  collapsed={collapsed}
-                  layout={layout}
-                />
+          <PinDragProvider>
+            <div className="flex gap-4">
+              {/* What is pinned from elsewhere in the app, as the Library lists it. */}
+              <div className="flex w-80 shrink-0 flex-col gap-1 self-start rounded-3xl bg-kumo-base p-2 ring-1 ring-kumo-line">
+                {previewLibraryApps.map((app) => (
+                  <LibraryRow
+                    key={appPinKey(app)}
+                    title={app.title}
+                    icon={app.icon}
+                    detail="Drag onto the tiles to pin"
+                    starred={false}
+                    onStarredChange={() => {}}
+                    onSelect={() => setSaid(`Open ${app.title}.`)}
+                    pin={appPinSource(app)}
+                  />
+                ))}
               </div>
-            )))}
-          </div>
+              {(['icons', 'rows'] as const).flatMap((layout) => [false, true].map((collapsed) => (
+                <div key={`${layout}-${collapsed}`} className={`flex h-[40rem] shrink-0 flex-col rounded-3xl bg-kumo-canvas p-2 ring-1 ring-kumo-line ${collapsed ? 'w-14' : 'w-72'}`}>
+                  <Sidebar
+                    user={{ name: 'Ada Lovelace' }}
+                    pinned={pins}
+                    onReorderPinned={setPinned}
+                    onSelectApp={(id) => setSaid(`Open ${pins.flatMap((pin) => (pin.kind === 'app' && pin.app.id === id ? [pin.app.title] : []))[0]}.`)}
+                    workspaces={[]}
+                    selectedWorkspaceId={sidebarPage || (selectedChat && !collapsed) ? undefined : selectedWorkspace}
+                    onSelectWorkspace={(id) => {
+                      setSelectedWorkspace(id)
+                      setSelectedChat(undefined)
+                      setSidebarPage(undefined)
+                    }}
+                    chats={shownChats}
+                    selectedChatId={sidebarPage ? undefined : selectedChat}
+                    onSelectChat={(chat) => {
+                      setSelectedChat(chat.id)
+                      setSelectedWorkspace(chat.workspaceId)
+                      setSidebarPage(undefined)
+                      change(chat.id, { unread: false })
+                    }}
+                    actions={actions}
+                    connections={[{ name: 'Google' }, { name: 'Linear' }, { name: 'Cloudflare' }]}
+                    library={{ current: sidebarPage === 'library', onOpen: () => setSidebarPage('library'), waiting: 3 }}
+                    workspacesPage={{ current: sidebarPage === 'workspaces', onOpen: () => setSidebarPage('workspaces') }}
+                    automationsPage={{ current: sidebarPage === 'automations', onOpen: () => setSidebarPage('automations') }}
+                    connectionsPage={{ current: sidebarPage === 'connections', onOpen: () => setSidebarPage('connections') }}
+                    // The user's own menu has the settings, reporting feedback and signing out.
+                    settingsPage={{ current: sidebarPage === 'settings', onOpen: () => setSidebarPage('settings') }}
+                    feedbackPage={{ current: sidebarPage === 'feedback', onOpen: () => setSidebarPage('feedback'), unseen: 2 }}
+                    onSignOut={() => {}}
+                    collapsed={collapsed}
+                    layout={layout}
+                  />
+                </div>
+              )))}
+            </div>
+          </PinDragProvider>
         </div>
       </Section>
     </>
@@ -673,6 +711,7 @@ const ComposerPage = () => {
       <Section title="Attachments (image, PDF, spreadsheet, code, and long filename)">
         <AttachmentPreview />
       </Section>
+      <ComposerDraftPreview />
       <Section title="Composer (in-place add menu)">
         <div className="flex w-full flex-col gap-3">
           <p className="text-sm text-kumo-subtle">
@@ -699,7 +738,7 @@ const MessageListPage = () => (
 const WholePagesPage = () => (
   <p className="text-base text-kumo-subtle">
     Whole pages, over a fake backend:{' '}
-    <Link to="/gallery/no-access" className="underline underline-offset-2">opening a link to an app without access</Link>
+    <Link to="/gallery/no-access" className="underline underline-offset-2">opening a link to a gadget without access</Link>
   </p>
 )
 
@@ -741,9 +780,9 @@ const PAGES: GalleryPage[] = [
   { id: 'templates', group: 'Library', name: 'Templates', Page: TemplateStorePreview },
   { id: 'export', group: 'Library', name: 'Export', Page: ExportPreview },
 
-  { id: 'gadget-page', group: 'Apps', name: 'App page', Page: GadgetPagePreview },
-  { id: 'gadget-settings', group: 'Apps', name: 'App settings', Page: GadgetSettingsPreview },
-  { id: 'gadget-asks', group: 'Apps', name: 'App asks', Page: GadgetAskPreview },
+  { id: 'gadget-page', group: 'Gadgets', name: 'Gadget page', Page: GadgetPagePreview },
+  { id: 'gadget-settings', group: 'Gadgets', name: 'Gadget settings', Page: GadgetSettingsPreview },
+  { id: 'gadget-asks', group: 'Gadgets', name: 'Gadget asks', Page: GadgetAskPreview },
 
   { id: 'connections', group: 'Connections', name: 'Connections', Page: ConnectionsPreview },
   { id: 'set-up-connection', group: 'Connections', name: 'Set up a connection', Page: SetUpConnectionPreview },
@@ -754,6 +793,7 @@ const PAGES: GalleryPage[] = [
   { id: 'admin-formats', group: 'Settings', name: 'Admin formats', Page: AdminFormatsPreview },
   { id: 'admin-models', group: 'Settings', name: 'Admin models', Page: AdminModelsPreview },
   { id: 'admin-audit', group: 'Settings', name: 'Admin audit', Page: AdminAuditPreview },
+  { id: 'admin-reports', group: 'Settings', name: 'Admin reports', Page: AdminReportsPreview },
   { id: 'admin-updates', group: 'Settings', name: 'Admin updates', Page: AdminUpdatesPreview },
 
   { id: 'shell', group: 'App', name: 'Shell', Page: ShellPreview },
@@ -761,6 +801,8 @@ const PAGES: GalleryPage[] = [
   { id: 'search', group: 'App', name: 'Search', Page: SearchPreview },
   { id: 'sign-in', group: 'App', name: 'Sign in', Page: SignInPreview },
   { id: 'onboarding', group: 'App', name: 'Onboarding', Page: OnboardingPreview },
+  { id: 'report-feedback', group: 'App', name: 'Report feedback', Page: ReportFeedbackPreview },
+  { id: 'my-feedback', group: 'App', name: 'Feedback', Page: MyFeedbackPreview },
   { id: 'whole-pages', group: 'App', name: 'Whole pages', Page: WholePagesPage },
 ]
 

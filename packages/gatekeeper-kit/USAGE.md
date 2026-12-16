@@ -18,7 +18,8 @@ sequencing that span more than one symbol.
 These sequences compose Layer-1 leaves; the kit ships no connect assembly. The conformance account
 in [`__tests__/workerd/conformance/gatekeeper.ts`](__tests__/workerd/conformance/gatekeeper.ts) is
 the executable reference. Production gatekeepers stage and commit reconnects; GitLab also fences
-each connect on its connection generation, as the variants below do, and GitHub does not yet.
+each connect and reconnect commit on its connection generation, as the variants below do, while
+GitHub fences its first connect and not yet its reconnect commit.
 `disposeMintIfSafe`, `revokeLiveGrantBestEffort`, and `toGrant`
 are gatekeeper-owned placeholders, not kit exports; `client` is an `OAuthClient` (see
 [OAuth token endpoint](#oauth-token-endpoint)).
@@ -32,11 +33,12 @@ so a disconnect or newer connect cannot be overwritten during the exchange:
 type ConnectAttempt = { codeVerifier: string; redirectUri: string; startedUnder: string };
 
 const pkce = await createPkce();
-const state = advanceToOAuth<ConnectAttempt>(kv, linkNonce, Date.now(), {
+// A factory, so a link that is no longer valid mints no generation in a wiped account.
+const state = advanceToOAuth<ConnectAttempt>(kv, linkNonce, Date.now(), () => ({
   codeVerifier: pkce.codeVerifier,
   redirectUri,
   startedUnder: this.#creds.connectionGeneration(),
-});
+}));
 if (state === null) throw new Error("This connect link has expired. Start again.");
 const authorize = client.authorizationUrl({
   redirectUri, state, scopes, codeChallenge: pkce.codeChallenge,
@@ -111,9 +113,8 @@ the form is shown and give the form a second one:
 
 ```ts
 // GET /<account>/<linkNonce>
-const formNonce = advanceToOAuth(kv, linkNonce, Date.now(), {
-  startedUnder: this.#creds.connectionGeneration(),
-});
+const formNonce = advanceToOAuth(kv, linkNonce, Date.now(),
+  () => ({ startedUnder: this.#creds.connectionGeneration() }));
 if (formNonce === null) throw new Error("This connect link has expired. Start again.");
 return formPageResponse(connectFormHtml({
   title: "Connect Vendor",
@@ -157,7 +158,10 @@ for Workshop to call `commitReconnect(stageId)`:
 ```ts
 type ReconnectStage = { grant: Grant; startedUnder: string };
 
-if (this.#creds.connectionGeneration() !== claim.startedUnder) {
+if (
+  !isCurrentConnectAttempt(this.ctx.storage.kv, oauthNonce)
+  || !this.#creds.isCurrentConnection(claim.startedUnder)
+) {
   await disposeMintIfSafe(grant);
   throw new Error("This account's connection changed while reconnecting. Start again.");
 }
@@ -570,6 +574,35 @@ const storage = {
 Persisted RPC stubs, `RpcTarget` behavior, and `crypto.subtle.timingSafeEqual` need workerd tests.
 Those suites live under [`__tests__/workerd/`](__tests__/workerd/) and load
 `@gadgets/scripts/assert-workerd`, so a failed Workers pool cannot pass silently in Node.
+
+### Test a gatekeeper through `./testing`
+
+A gatekeeper's own workerd suite starts from a connected account and reaches its gatekeeper as the
+overseer does. `./testing` holds what is the same in each (alongside `branchHarnessCases` and
+`runBranchHarness` for checking branch isolation):
+
+- `seedCredentials(kv, grant)` stores a grant as a finished connect flow does. The coordinator's
+  records are its own layout: a test that writes them by key breaks when the layout moves.
+- `GatekeeperTestHost` is the Durable Object a test worker subclasses, naming its gatekeeper's class.
+  It instantiates the gatekeeper as a facet and runs a scenario there, since neither a facet's stub
+  nor a session's can be handed to a test: `run()` for calls on a session (optionally on a
+  `BranchView`), `queueLog()` for what the session's `RecordingQueue` was asked,
+  `refuseObservations()` to have it refuse a read, as a user may, and `applyActions()`,
+  `stageActions()`, and `rejectAction()` to decide what it staged. Its facet stubs are minted
+  through the host's `ctx.restore()`, as the overseer's are, so the gatekeeper's own `ctx.restore()`
+  works under test, e.g. for a hook's delivery stub, and what it mints restores the facet after an
+  abort. The test worker needs the `allow_irrevocable_stub_storage` compatibility flag, without
+  which `ctx.restore` is undefined (see the kit's [`vitest.worker.config.ts`](vitest.worker.config.ts)).
+  A stored stub cannot be the first call into a new test Worker isolate: the host installs what
+  lets the pool reach `[restore]` when it is constructed, so make an ordinary host call first.
+  The host keeps each facet's first `props` in its storage, so they must be storable. A binding
+  such as a fake vendor's `Fetcher` fails there with `DataCloneError`; resolve it from `this.env`
+  in `gatekeeperClass()` instead.
+- `run()`, `applyActions()`, `stageActions()`, and `rejectAction()` return an `Outcome`, read with
+  `unwrap()` or `failure()`: a rejection that crosses RPC is reported as unhandled even where the
+  test expects it. `queueLog()` returns the log itself, and `refuseObservations()` nothing.
+
+No deployed Worker imports this module.
 
 ## Caching
 
@@ -1245,7 +1278,7 @@ provider IDs, not string interpolation.
 
 | Resource / disclosure | Strategy and requirements | Observer oracle / important boundary |
 | --- | --- | --- |
-| **Calendar metadata and events** ([#980](https://github.com/cloudflare/cloudflare-os/pull/980), `GoogleCalendarSessionImpl`) | B: `calendar/calendar/<calendarId>`, including empty event windows. Event IDs are unnecessary because the calendar determines visibility. | The observer's calendar-list role must include private-detail visibility (`owner` or `writer`); `writerWithoutPrivateAccess` or `reader` is not equivalent to the owner's full disclosure. |
+| **Calendar metadata and events** ([#980](https://github.com/cloudflare/cloudflare-os/pull/980), `GoogleCalendarSessionImpl`) | B: metadata reports `calendar/events/<calendarId>`, as every events listing shows readers the same name, description and time zone. Event reads report `calendar/events/<calendarId>` (a private event's time, as shown to a role without private access; such a busy block isn't checked again) plus `calendar/events/<calendarId>/event/<eventId>` for each event Google shows every reader (not private/confidential, guest list not hidden, not added by Gmail), untitled ones included; any other detail shown reports `calendar/calendar/<calendarId>`, and a Gmail-added event's details `calendar/owner/<calendarId>` (Google's "Only me" default hides them even from editors, and the API doesn't expose it). Pending actions' drafts and patches are caller input and add nothing; Google's events keep their requirements, moved out of the window or not. A listing whose IDs exceed the observation's 500,000 code units is refused, not coarsened, which would keep readers out. A calendar role alone is no oracle for an event's details, which Google hides again once the event is made private. | Per observer: `owner`/`writer` for `calendar`, `reader` or better for `events`, from their calendar list or, for a calendar not on it, its events listing; `owner` admits nobody, as a primary calendar's ID is an address Google can reassign once its account is deleted, so it can't stand for the original account. **Known limitation:** `calendar` and `events` still follow that address, since nothing more stable names a colleague's calendar (CalendarList repeats the ID, `dataOwner` is an address, ACL IDs name rules), so a reassigned address admits the new calendar's readers or writers to the old one's history. Per event, once for everyone, and skipped when every observer passes with each event counted as `calendar` or fails with each counted as `events`, when the same check already requires `calendar` or `owner` for its calendar, or once another event on that calendar isn't shared: the connected account must still see it shared with readers (not private/confidential, guest list not hidden; a cancelled one, and a cancelled occurrence's series, judged the same; a 404 passes as purged only while the account holds `writer`/`owner`, since it also means a calendar it lost or a private free event hidden from its role), else the observer needs `calendar`. `describe()` names the calendar unreported, so `addObserver()` asks live for a reader's role on the bound calendar (on bindings without `reportsSubresources`, a writer's from their calendar list alone, the legacy check unchanged). Google's Birthdays calendar (`…#contacts@group.v.calendar.google.com`) admits nobody: every account has that ID, filled with its own contacts. |
 | **Calendar availability** (same PR) | A separate information class: `calendar/freeBusy/<calendarId>` for each successful result, even one with no busy blocks. `allVisible` can span foreign calendars (C) without granting their event details. | Query free/busy with the observer's credentials, not the event-detail role. Failed per-calendar lookups contribute no successful availability requirement; assess their error information separately. Account-relative `primary` is refused. |
 | **BigQuery project/dataset/table grants** ([#983](https://github.com/cloudflare/cloudflare-os/pull/983), `BigQuerySessionImpl`) | C: `bigquery/project/<projectId>/dataset/<datasetId>` for every dataset in provider dry-run `referencedTables`, deduplicated across joins. The same dataset unit is used under narrower table grants; table listings keep it even when empty. | Scope validation and read-only SQL checks are separate from observer access. **Existing limitation:** `datasets.get` proves metadata access, not table-row or row/column-policy equivalence. Copy dependency derivation, not this probe as proof of query-result access. |
 | **Gmail mailbox, label, or search grants** ([#984](https://github.com/cloudflare/cloudflare-os/pull/984), `gmail.ts`) | A: every read, cursor page, nested message/attachment capability, and hook reports `gmail/user/<Google-sub>`. A label or search narrows authority, not the mailbox's sharing ACL. | Compare the observer's stable provider subject to the mailbox owner. This is a private-identity policy, not delegated-mailbox ACL verification or a probe of current Gmail content scopes. |

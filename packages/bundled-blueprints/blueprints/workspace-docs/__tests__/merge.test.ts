@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { mergeBlockHtml } from "../files/lib/merge.ts";
 
 const merge = (base: string, theirs: string, mine: string) => mergeBlockHtml(base, theirs, mine).html;
+// `word` 80,000 times (or `times`), each with a space after it.
+const repeatWord = (word: string, times = 80_000) => `${word} `.repeat(times);
 
 describe("mergeBlockHtml: text", () => {
   it("keeps either side when only one changed", () => {
@@ -225,6 +227,28 @@ describe("mergeBlockHtml: positions", () => {
   });
 });
 
+// More tokens than one call takes as arguments: 160,000 words and spaces.
+describe("mergeBlockHtml: a long block", () => {
+  const base = `<p>${repeatWord("w")}end</p>`;
+
+  it("takes the other side's rewrite of it beside a local edit", () => {
+    expect(merge(base, `<p>${repeatWord("x")}end</p>`, `<p>${repeatWord("w")}END</p>`)).toBe(`<p>${repeatWord("x")}END</p>`);
+  });
+
+  it("keeps the local side where both rewrote it", () => {
+    const mine = `<p>m ${repeatWord("w").slice(2)}end</p>`;
+    expect(merge(base, `<p>${repeatWord("x")}x</p>`, mine)).toBe(mine);
+  });
+
+  // Each side's insertion is searched for in the other's: long runs alike up to their ends.
+  it("keeps both of two long insertions in one place, unless one holds the other", () => {
+    const short = "<p>start end</p>", mine = `<p>start ${repeatWord("x", 40_000)}MINE end</p>`;
+    expect(merge(short, `<p>start ${repeatWord("x", 20_000)}THEIRS end</p>`, mine))
+      .toBe(`<p>start ${repeatWord("x", 40_000)}MINE ${repeatWord("x", 20_000)}THEIRS end</p>`);
+    expect(merge(short, `<p>start ${repeatWord("x", 20_000)}end</p>`, mine)).toBe(mine);
+  });
+});
+
 describe("mergeBlockHtml: properties", () => {
   // Random word edits on both sides of a base: every word one side inserted in a
   // stretch the other side left alone survives, exactly once, and the result is balanced.
@@ -289,5 +313,23 @@ describe("mergeBlockHtml: properties", () => {
       for (const w of mineAdded.filter((word) => html(mine).includes(word))) expect(count(w)).toBe(1);
       for (const w of theirAdded) expect(count(w)).toBeLessThanOrEqual(1);
     }
+  });
+
+  it("merges a remote edit into a large untouched list in linear time while preserving caret mapping", () => {
+    const items = Array.from({ length: 5000 }, (_, i) => `<li>item ${i}</li>`);
+    const base = `<ul>${items.join("")}</ul>`;
+    const edited = [...items];
+    edited[10] = "<li>updated item 10</li>";
+    const theirs = `<ul>${edited.join("")}</ul>`;
+    const res = mergeBlockHtml(base, theirs, base);
+    expect(res.html).toBe(theirs);
+    // Caret in item 20 shifts right by "updated ".length (8 units).
+    const before = items.slice(0, 20).reduce((n, li) => n + 1 + li.length - 9, 0);
+    expect(res.mapPosition(before + 5)).toBe(before + 5 + "updated ".length);
+    // Inline text after a nested sub-list still resumes onto its parent <li>.
+    const nestedBase = "<ul><li>head<ul><li>sub</li></ul>tail</li></ul>";
+    const nestedTheirs = "<ul><li>head<ul><li>sub edited</li></ul>tail</li></ul>";
+    const nestedMine = "<ul><li>head<ul><li>sub</li></ul>tail local</li></ul>";
+    expect(merge(nestedBase, nestedTheirs, nestedMine)).toBe("<ul><li>head<ul><li>sub edited</li></ul>tail local</li></ul>");
   });
 });

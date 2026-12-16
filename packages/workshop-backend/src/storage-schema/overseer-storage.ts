@@ -20,7 +20,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import { createTypedStorage, collection, singleton, keyString } from "@gadgets/typed-storage";
 import {
-  actionChangeTime, isAgentRun,
+  ADMIN_CONNECTION_ID, actionChangeTime, isAgentRun,
   type ActionState, type AdminAccessGrant, type AgentSpawnerConfig, type AiChatAuthorInfo,
   type AiChatMessage,
   type AlwaysAvailableResource,
@@ -118,6 +118,16 @@ export type GatekeeperRecord = {
 export function connectionVendorId(record: GatekeeperRecord | undefined): string | undefined {
   let spec = record?.creationSpec;
   return spec && "vendorId" in spec ? spec.vendorId : undefined;
+}
+
+/**
+ * The vendor a connection is known by where it needs one (an observer's need, a hook's firing):
+ * its vendor's id, or ADMIN_CONNECTION_ID for the built-in admin connection, which has no vendor
+ * of its own. Undefined for a connection that has neither (aiModel, agentSpawner).
+ */
+export function connectionOrAdminVendorId(record: GatekeeperRecord | undefined)
+    : string | undefined {
+  return record?.creationSpec.type === "admin" ? ADMIN_CONNECTION_ID : connectionVendorId(record);
 }
 
 /**
@@ -589,9 +599,11 @@ export type ActionRecord = {
    * gadget submitted while a "use" collaborator was using it, or had just been (see
    * OverseerImpl.submitAction), and, by the version 11 migration, each one pending from before
    * staging applied actions at once. Staging holds it, and what follows it on its connection,
-   * until a user decides it (see OverseerImpl.#stagedRun). Meaningless once it is decided.
+   * until a user decides it (see OverseerImpl.#stagedRun), or, with "unlessRule", which marks one
+   * a rule covered when it was submitted, only while no rule covers it. Meaningless once it is
+   * decided or accepted (ActionRecord.accepted).
    */
-  heldForReview?: true;
+  heldForReview?: true | "unlessRule";
 
   /**
    * Set when a user accepted the action on a connection whose resource was unsaved, its creation
@@ -1849,7 +1861,7 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
         primaryKey: (r) => `${r.gatekeeperId}:${r.actionKind.tag}`,
       }),
 
-      // The grants a second admin's approval gave deployment admins to read this workspace's
+      // The grants a super admin's approval gave deployment admins to read this workspace's
       // content (see AdminAccessGrant), live and ended, by id. The owner's own grant is
       // `ownerAdminGrant`. No member-facing path writes, deletes or returns a record here:
       // nothing a member can call may change because an approval gave a grant. The collection

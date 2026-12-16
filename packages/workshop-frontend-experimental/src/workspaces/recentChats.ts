@@ -1,4 +1,5 @@
 import type { ChatTimelineHead, UnreadThread, WaitingAsk } from '@gadgets/workshop-shared/api'
+import type { PinnedChat } from '@/prefs/preferenceFields'
 import { plainLine } from './activity/WorkspaceActivity'
 
 /** A chat as the sidebar lists it among the viewer's recent ones. */
@@ -14,6 +15,8 @@ export type RecentChat = {
   working: boolean
   /** It has messages the viewer has not read, and they hear of it. */
   unread: boolean
+  /** The viewer pinned it to the top of the list. */
+  pinned: boolean
   /** The viewer muted it. */
   muted: boolean
   /** What it last said or, while it waits, what it asks, with who said it where that is known. */
@@ -38,16 +41,23 @@ const askWords = (ask: WaitingAsk) =>
  * The viewer takes part in a chat they wrote in, have read some of, or asked to hear of. One the
  * viewer took out of the list (`hidden`, by key, at the time it was last active then) is left out
  * until it waits on a person again, after more has happened in it. A chat nothing was said in has
- * nothing to be listed by.
+ * nothing to be listed by. The chats the viewer pinned (`pinned`, the latest pinned first) come
+ * first, in that order, however long ago they were active, and the bound leaves them out; one the
+ * threads do not have, such as one long left, which the account's snapshot leaves out, is drawn
+ * from its pin, with its title as it was pinned and nothing of what happened in it.
  */
-export const recentChatsOf = (threads: Iterable<UnreadThread>, hidden: ReadonlyMap<string, number>, now: number): RecentChat[] => {
+export const recentChatsOf = (threads: Iterable<UnreadThread>, hidden: ReadonlyMap<string, number>, now: number, pinned: readonly PinnedChat[] = []): RecentChat[] => {
+  const pinPlace = new Map(pinned.map(({ key }, index) => [key, index]))
   const found: RecentChat[] = []
+  const seen = new Set<string>()
   for (const thread of threads) {
     const lastActive = thread.latestActivityAt
-    if (!lastActive) continue
-    const takesPart = thread.participated === true || thread.readThroughSequence >= 0 || thread.notificationsEnabledOverride === true
-    if (!thread.waiting && !(takesPart && lastActive.getTime() >= now - RECENT_FOR)) continue
     const key = recentChatKey(thread.workspaceId, thread.chatId)
+    const isPinned = pinPlace.has(key)
+    if (!lastActive) continue
+    seen.add(key)
+    const takesPart = thread.participated === true || thread.readThroughSequence >= 0 || thread.notificationsEnabledOverride === true
+    if (!isPinned && !thread.waiting && !(takesPart && lastActive.getTime() >= now - RECENT_FOR)) continue
     const hiddenAt = hidden.get(key)
     if (hiddenAt !== undefined && !(thread.waiting && lastActive.getTime() > hiddenAt)) continue
     const ask = thread.waiting?.ask
@@ -60,15 +70,26 @@ export const recentChatsOf = (threads: Iterable<UnreadThread>, hidden: ReadonlyM
       waiting: thread.waiting?.kind,
       working: thread.working === true,
       unread: thread.unreadMessageCount > 0 && thread.notificationsEnabled !== false,
+      pinned: isPinned,
       muted: thread.notificationsEnabledOverride === false,
       latest: ask
         ? { text: askWords(ask) }
         : thread.latestMessagePreview ? { text: plainLine(thread.latestMessagePreview), author: thread.latestAuthor } : undefined,
     })
   }
-  return found
+  for (const pin of pinned) {
+    if (seen.has(pin.key) || hidden.has(pin.key)) continue
+    const at = pin.key.lastIndexOf(':')
+    const chatId = Number(pin.key.slice(at + 1))
+    if (at <= 0 || !Number.isInteger(chatId)) continue
+    found.push({ workspaceId: pin.key.slice(0, at), chatId, key: pin.key, title: pin.title, lastActive: new Date(0), working: false, unread: false, pinned: true, muted: false })
+  }
+  const pinnedFirst = found.filter((chat) => chat.pinned).toSorted((a, b) => pinPlace.get(a.key)! - pinPlace.get(b.key)!)
+  const rest = found
+    .filter((chat) => !chat.pinned)
     .toSorted((a, b) => b.lastActive.getTime() - a.lastActive.getTime())
     .slice(0, MOST)
+  return [...pinnedFirst, ...rest]
 }
 
 /** How many of the viewer's tracked chats (`threads`) wait on someone, by workspace id. */

@@ -81,6 +81,6 @@
   text-overflow: ellipsis;
 }
 
-.chip:is(a) {
+.chip:is(a, button) {
   cursor: pointer;
 }

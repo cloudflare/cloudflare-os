@@ -61,6 +61,8 @@ export const GroupedList = ({ groups }: GroupedListProps) => {
           <div
             key={row.key}
             data-row={row.key}
+            // Its drags are the list's, which a drag to pin it (`PinTrigger`) leaves alone.
+            data-reorderable={group.onReorder ? true : undefined}
             className={cn(
               'relative',
               group.onReorder && 'rounded-2xl select-none [-webkit-touch-callout:none] data-lifted:bg-kumo-tint data-lifted:ring-1 data-lifted:ring-kumo-line',

@@ -22,7 +22,7 @@ const known = <Data,>(value: Data | undefined) => {
  * kept on the clipboard by what it is called (`find`), since what it stands for (a connection
  * made for this draft, a skill of this workspace) is the composer's to know, and anywhere else it
  * is pasted as its name. A format is whoever has the composer's to keep, so it is not had back
- * at all.
+ * at all, and nor is what the viewer is looking at, which is theirs to offer.
  */
 export const createDraftRegistry = (find: {
   command: (key: string) => ComposerCommand | undefined

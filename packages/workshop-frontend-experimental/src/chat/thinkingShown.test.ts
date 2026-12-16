@@ -6,7 +6,7 @@ const keys = thinkingKeys('reply')
 const shown = (store: DisclosureStore, byDefault: boolean) => isThinkingShown({ has: store.isOpen }, keys, byDefault)
 
 describe('thinkingShown', () => {
-  it('starts out as Always show thinking says', () => {
+  it('starts out as the Thinking setting says', () => {
     const store = new DisclosureStore()
     expect(shown(store, false)).toBe(false)
     expect(shown(store, true)).toBe(true)

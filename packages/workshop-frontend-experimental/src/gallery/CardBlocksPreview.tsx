@@ -107,7 +107,7 @@ const WorkspaceRowsPreview = () => {
 /** What an answer produces or asks for: the cards kept under it. */
 export const CardBlocksPreview = () => {
   const { of } = useOpen()
-  const keep = useOpen(['connection', 'two'])
+  const keep = useOpen(['connection', 'mixed', 'actions'])
   const { report, say, after, later } = useReport()
   const [hookEnabled, setHookEnabled] = useState(true)
   const [documentStarred, setDocumentStarred] = useState(true)
@@ -166,7 +166,7 @@ export const CardBlocksPreview = () => {
           <Surface><FileView kind="none" name="Q3 forecast.xlsx" details="application/vnd.ms-excel · 48KB" onDownload={() => say('download the spreadsheet')} /></Surface>
         </Column>
       </Section>
-      <Section title="ActionCard (the request opens from every card but the restricted one, which shows it in full: pending, with a standing approval, incomplete, restricted and incomplete, approved, denied)">
+      <Section title="ActionCard (the request opens from every card but the restricted one, which shows it in full: pending, with a standing approval, incomplete, restricted and incomplete, waiting for the keep, needing approval in Auto, tried and failed, failed for good, approved, denied)">
         <Column>
           <ActionCard {...request} state="pending" onApprove={after('approved')} onDeny={after('denied')} {...of('pending')} />
           <ActionCard
@@ -181,11 +181,15 @@ export const CardBlocksPreview = () => {
           />
           <ActionCard {...request} state="pending" incomplete onApprove={after('approved')} onDeny={after('denied')} {...of('incomplete')} />
           <ActionCard {...request} fields={fields} state="pending" restricted incomplete onApprove={after('approved')} onDeny={after('denied')} onAlwaysApprove={after('always approve')} {...of('restricted')} />
+          <ActionCard {...request} state="queued" {...of('queued')} />
+          <ActionCard {...request} state="queued" required {...of('required')} />
+          <ActionCard {...request} state="pending" failure="Couldn’t apply this: The request timed out. It may have gone through anyway, so check before you deny it or try again." onApprove={after('approved')} onDeny={after('denied')} {...of('failed')} />
+          <ActionCard {...request} state="pending" failure="Couldn’t apply this: The cells changed since it was written. It can only be denied." onDeny={after('denied')} {...of('final')} />
           <ActionCard {...request} state="approved" resolution="Approved by Ada Lovelace" {...of('approved')} />
           <ActionCard {...request} state="denied" resolution="Denied by Ada Lovelace" {...of('denied')} />
         </Column>
       </Section>
-      <Section title="KeepChangesCard (a chat's changes, waiting at the end of the conversation as nothing is kept until someone keeps it: a line that asks, with Discard, which asks again, and Keep, for everything at once, and opens to what to know first, where there is something, each app it changes with its icon and how many files, opened beside the chat, and what else they do; a gadget given a connection, a blueprint's update with conflicts, code alone with edits still on their way, which Keep waits for, and two apps' code; the first and last open)">
+      <Section title="KeepChangesCard (a chat's changes, waiting at the end of the conversation as nothing is kept until someone keeps it: a line that asks, with Discard, which asks again, and Keep, for everything at once, and opens to what to know first, where there is something, each app it changes with its icon and how many files, opened beside the chat, and what else they do; a gadget given a connection, a blueprint's update with conflicts, code alone with edits still on their way, which Keep waits for, two apps' code, an app made with an action, a worktree's actions alone (Deny and Approve), one of them a push, whose description never shows all it sends, which the card says, and, in Auto, an email the organization requires approval for, with a gadget kept with it; one that waits for an action that failed for good to be denied; and actions in a workspace that has read sensitive data, which it warns of beside its answers; the first open)">
         <Column>
           <KeepChangesCard
             changes={['Creates “Standup notes”', 'Connects “Standup notes” to “Jira · Platform board”']}
@@ -213,6 +217,71 @@ export const CardBlocksPreview = () => {
             onKeep={after('kept')}
             onDiscard={() => void after('discarded')()}
             {...keep.of('two')}
+          />
+          <KeepChangesCard
+            changes={[]}
+            apps={[{ gadgetId: 5, title: 'Hello World', files: 2, created: true }, { gadgetId: 7, title: 'White Screen', files: 2, created: true }]}
+            requests={[
+              { id: 1, title: 'Edit Google Doc', resource: { title: 'another test doc', url: 'https://docs.google.com/' }, service: { name: 'Google Docs' } },
+              { id: 2, title: 'Edit Google Doc', resource: { title: 'another test doc', url: 'https://docs.google.com/' }, service: { name: 'Google Docs' } },
+              { id: 3, title: 'Send email: Launch notes', resource: { title: 'Gmail Inbox' }, service: { name: 'Gmail' } },
+            ]}
+            onOpen={() => {}}
+            onKeep={after('kept')}
+            onDiscard={() => void after('discarded')()}
+            onKeepAlways={after('kept, and switched to Auto')}
+            onDenyRequest={(ids) => after(`denied ${ids.join(' and ')}`)()}
+            {...keep.of('mixed')}
+          />
+          <KeepChangesCard
+            changes={[]}
+            apps={[{ gadgetId: 6, title: 'Stratus (staging)', files: 3, worktree: true }]}
+            requests={[
+              { id: 4, title: 'Push e3a71e8f4d9b to remove-account-home-site-insights-banner', resource: { title: 'cloudflare/fe/stratus', url: 'https://gitlab.com/' }, incomplete: true },
+              { id: 5, title: 'Create merge request Remove Site Insights Sharing banner from Account Home', resource: { title: 'cloudflare/fe/stratus', url: 'https://gitlab.com/' } },
+            ]}
+            onOpen={() => {}}
+            onKeep={after('approved')}
+            onDiscard={() => void after('discarded')()}
+            onDenyRequests={after('denied')}
+            onDenyRequest={(ids) => after(`denied ${ids.join(' and ')}`)()}
+            onKeepAlways={after('approved, and switched to Auto')}
+            {...keep.of('actions')}
+          />
+          <KeepChangesCard
+            changes={[]}
+            apps={[{ gadgetId: 8, title: 'Blue Screen', files: 2, created: true }]}
+            requests={[{ title: 'Send email: blue', resource: { title: 'Gmail Inbox' }, service: { name: 'Gmail' }, required: true }]}
+            onOpen={() => {}}
+            onKeep={after('approved')}
+            onDiscard={() => void after('discarded')()}
+            onDenyRequests={after('denied')}
+            automatic
+            {...keep.of('auto')}
+          />
+          <KeepChangesCard
+            changes={[]}
+            apps={[{ gadgetId: 8, title: 'Blue Screen', files: 2 }]}
+            requests={[{ title: 'Rename the sheet', resource: { title: 'Budget' }, service: { name: 'Google Sheets' } }]}
+            onOpen={() => {}}
+            onKeep={after('kept')}
+            onDiscard={() => void after('discarded')()}
+            onDenyRequests={after('denied')}
+            stuck="Deny the action that failed first"
+            {...keep.of('stuck')}
+          />
+          <KeepChangesCard
+            changes={[]}
+            requests={[
+              { id: 4, title: 'Edit Google Doc', resource: { title: 'Launch plan' }, service: { name: 'Google Docs' } },
+              { id: 6, title: 'Send email: Launch notes', resource: { title: 'Gmail Inbox' }, service: { name: 'Gmail' } },
+            ]}
+            onKeep={after('approved')}
+            onDiscard={() => void after('discarded')()}
+            onDenyRequests={after('denied')}
+            onDenyRequest={(ids) => after(`denied ${ids.join(' and ')}`)()}
+            restricted
+            {...keep.of('restricted')}
           />
         </Column>
       </Section>

@@ -12,6 +12,8 @@ export type ListToolbarProps = ListControls & {
   noun: string
   /** The search is open all along, rather than once it is clicked: for a short bar with the room to spare. */
   searchExpanded?: boolean
+  /** The search has the focus once the bar is there (`SearchField`'s `autoFocus`). */
+  searchAutoFocus?: boolean
   /** What the list offers to do, such as making a new one: a button or a menu, at the end. */
   action?: ReactNode
   /**
@@ -111,7 +113,7 @@ const FilterMenu = ({ value, options, facetMenus = {}, choices = [], onChange, s
  * drawn only if given, so a list has the ones it has a use for. Over the list they are at its two
  * ends; under it (`at`), on a narrow screen, they are together in the middle.
  */
-export const ListToolbar = ({ noun, search, searchExpanded = false, view, order, filter, action, at = 'top', inline = false }: ListToolbarProps) => {
+export const ListToolbar = ({ noun, search, searchExpanded = false, searchAutoFocus = false, view, order, filter, action, at = 'top', inline = false }: ListToolbarProps) => {
   const lifted = at === 'bottom' ? LIFTED : undefined
   return (
     <div className={cn('flex items-center gap-2', at === 'bottom' && 'justify-center', inline && 'flex-1')}>
@@ -121,6 +123,7 @@ export const ListToolbar = ({ noun, search, searchExpanded = false, view, order,
           onValueChange={search.onChange}
           label={`Search ${noun}`}
           expanded={searchExpanded}
+          autoFocus={searchAutoFocus}
           // Inline, it is at the end until it opens, and then wide enough to type in, which the tabs make room for.
           className={cn(lifted, inline && 'ms-auto data-open:min-w-48')}
         />

@@ -84,8 +84,8 @@ describe('composerOffers', () => {
     const others = templates.filter(({ organization }) => !organization)
     const star = others.at(-1)!
     const offers = composerOffers({ ...NOTHING, templates, stars: [star.id] })
-    expect(offers.slice(0, own.length).every(({ detail }) => detail === 'Template')).toBe(true)
-    expect(offers[own.length]).toMatchObject({ key: `template:${star.id}`, detail: `Template · ${star.metadata.author.name}` })
+    expect(offers.slice(0, own.length).every(({ detail }) => detail === 'Blueprint')).toBe(true)
+    expect(offers[own.length]).toMatchObject({ key: `template:${star.id}`, detail: `Blueprint · ${star.metadata.author.name}` })
     // Found by typing, rather than among what the menu opens with.
     expect(suggested(offers)).toEqual([])
   })

@@ -2,6 +2,7 @@ import { Fragment, useRef } from 'react'
 import { ArrowLeft02Icon, Logout05Icon, type Icon } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
 import { Button, ConfirmMenu, LinkButton, Tooltip, useScrollFadeFallback } from '@gadgets/ui'
+import { SettingsItemIcon } from './SettingsItemIcon'
 import { RailDivider } from './Sidebar'
 import { useWorkspaceUnderlay } from './useWorkspaceUnderlay'
 
@@ -10,6 +11,8 @@ export type SettingsNavItem = {
   id: string
   label: string
   icon: Icon
+  /** A one-colour icon's address, drawn in its place, as a tool's app has (`icon` where it cannot be drawn). */
+  iconUrl?: string
   /** What is in it, in a few words, where there is room to say. */
   summary?: string
   /** Its address, so that it can be opened in another tab, where it is listed as a link. */
@@ -48,7 +51,7 @@ const PartGroup = ({ group, current, onSelect }: { group: SettingsNavGroup; curr
       <div ref={listRef} className="relative isolate flex flex-col">
         <div ref={underlayRef} aria-hidden="true" className={underlay} />
         <div ref={hoverUnderlayRef} aria-hidden="true" className={underlay} />
-        {group.items.map(({ id, label, icon: Glyph, href }) => (
+        {group.items.map(({ id, label, icon: Glyph, iconUrl, href }) => (
           <LinkButton
             key={id}
             href={href}
@@ -62,7 +65,7 @@ const PartGroup = ({ group, current, onSelect }: { group: SettingsNavGroup; curr
               'not-data-underlay:hover:bg-kumo-fill not-data-underlay:aria-[current=page]:bg-kumo-fill',
             )}
           >
-            <Glyph aria-hidden="true" className="size-[1.125em] shrink-0 text-kumo-subtle" />
+            <SettingsItemIcon icon={Glyph} iconUrl={iconUrl} className="size-[1.125em] shrink-0 text-kumo-subtle" />
             <span className="min-w-0 flex-1 truncate">{label}</span>
           </LinkButton>
         ))}
@@ -95,10 +98,10 @@ export const SettingsSidebar = ({ groups, current, onSelect, onClose, collapsed 
             <Fragment key={group.label ?? index}>
               {index > 0 && <RailDivider />}
               <div role={group.label ? 'group' : undefined} aria-label={group.label} className="flex shrink-0 flex-col gap-1.5">
-                {group.items.map(({ id, label, icon }) => (
+                {group.items.map(({ id, label, icon, iconUrl }) => (
                   <Tooltip key={id} content={label} side="right">
                     <Button
-                      icon={icon}
+                      icon={iconUrl ? <SettingsItemIcon icon={icon} iconUrl={iconUrl} /> : icon}
                       aria-label={label}
                       aria-current={id === current ? 'page' : undefined}
                       onClick={() => onSelect(id)}

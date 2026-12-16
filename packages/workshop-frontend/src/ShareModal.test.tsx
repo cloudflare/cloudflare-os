@@ -237,16 +237,19 @@ function connections(removeFailure?: Error, lookupFailure?: Error) {
 }
 
 type AuthenticatedApiOverrides = {
+  listGatekeeperVendors?: AuthenticatedApi['listGatekeeperVendors']
   searchUsers?: (query: string, excludeIds: string[]) => Promise<UserDirectoryRecord[]>
 }
 
 function fakeAuthenticatedApi({
+  listGatekeeperVendors = async () => [],
   searchUsers = async (query) => query ? [{
     id: `${query}@example.com`,
     name: query === 'ada' ? 'Ada' : query,
   }] : [],
 }: AuthenticatedApiOverrides = {}): RpcStub<AuthenticatedApi> {
   return {
+    listGatekeeperVendors,
     // Like the real stub, return a disposable RpcPromise.
     searchUsers: (query: string, excludeIds: string[]) => new RpcPromise(searchUsers(query, excludeIds)),
   } as unknown as RpcStub<AuthenticatedApi>
@@ -2015,6 +2018,212 @@ describe('ShareModal', () => {
     const VIEWER = collaborator('vi@example.com', 'Vi', { role: 'use', gadgetIds: [0], viewOnly: [0] }, [
       { type: 'user', sharer: CURRENT_USER.id, created: CREATED, role: 'use', gadgetId: 0, mode: 'view' },
     ])
+
+    const mailbox = { ...DOC_REQUIREMENT, resourceTitle: 'Inbox', resourceTypeId: 'gmail', resourceUrl: 'https://mail.google.com/' }
+    const google = {
+      id: 'google',
+      description: { displayName: 'Google', color: '#4285f4', url: 'https://google.com', tagline: '', description: '' },
+      supportedResources: [{ id: 'gmail', title: 'Mailbox', description: '', urlPattern: 'https://mail.google.com/*', ownerOnly: true }],
+    }
+
+    it('allows staging while requirements load but never sends the batch on settlement', async () => {
+      const requirements = deferred<ObserverBindingNeed[]>()
+      const addCollaborator = vi.fn<Overseer['addCollaborator']>(async (id, grant) => profileFor(id, grant, 'Ada'))
+      const rendered = await renderGadget(fakeOverseer({ addCollaborator, listObserverRequirements: () => requirements.promise }))
+      await typeDirectorySearch(rendered, 'ada')
+      await pressKey(peopleInput(rendered), 'Enter')
+      expect(button(rendered, 'Invite').disabled).toBe(true)
+      await pressKey(peopleInput(rendered), 'Enter')
+      await act(async () => requirements.resolve([]))
+      expect(addCollaborator).not.toHaveBeenCalled()
+      expect(button(rendered, 'Invite').disabled).toBe(false)
+    })
+
+    it('waits for refreshed requirements before sending a staged live invite', async () => {
+      const refresh = deferred<ObserverBindingNeed[]>()
+      const listObserverRequirements = vi.fn<Overseer['listObserverRequirements']>(() => refresh.promise).mockResolvedValueOnce([])
+      const addCollaborator = vi.fn<Overseer['addCollaborator']>()
+      const rendered = await renderGadget(fakeOverseer({ listObserverRequirements, addCollaborator }),
+        fakeAuthenticatedApi({ listGatekeeperVendors: async () => [google] }))
+      await typeDirectorySearch(rendered, 'ada')
+      await pressKey(peopleInput(rendered), 'Enter')
+      expect(button(rendered, 'Invite').disabled).toBe(false)
+      await act(async () => { window.dispatchEvent(new Event('focus')) })
+      expect(button(rendered, 'Invite').disabled).toBe(true)
+      await pressKey(peopleInput(rendered), 'Enter')
+      await act(async () => refresh.resolve([mailbox]))
+      expect(addCollaborator).not.toHaveBeenCalled()
+      expect(button(rendered, 'Share anyway').disabled).toBe(false)
+    })
+
+    it('waits for vendors and confirms only one live share at a time', async () => {
+      const vendors = deferred<typeof google[]>()
+      const addCollaborator = vi.fn<Overseer['addCollaborator']>(async (id, grant) => profileFor(id, grant, 'Ada'))
+      const rendered = await renderGadget(fakeOverseer({ collaborators: [VIEWER], requirements: [mailbox], addCollaborator }),
+        fakeAuthenticatedApi({ listGatekeeperVendors: () => vendors.promise }))
+      await typeDirectorySearch(rendered, 'ada')
+      await pressKey(peopleInput(rendered), 'Enter')
+      expect(button(rendered, 'Invite').disabled).toBe(true)
+      await chooseAccess(rendered, 'Vi: ', 'Can use')
+      await act(async () => vendors.resolve([google]))
+      expect(button(rendered, 'Share anyway')).toBeDefined()
+      await chooseAccess(rendered, 'Vi: ', 'Can use')
+      expect(rendered.textContent).not.toContain('Share anyway')
+      await click(button(rendered, 'Keep view only'))
+      expect(addCollaborator).not.toHaveBeenCalled()
+      await click(button(rendered, 'Share view only'))
+      expect(addCollaborator).toHaveBeenCalledExactlyOnceWith('ada@example.com', VIEW_GRANT, undefined)
+    })
+
+    it('skips the owner-only warning when inviting with Can view', async () => {
+      const addCollaborator = vi.fn<Overseer['addCollaborator']>(async (id, grant) => profileFor(id, grant, 'Ada'))
+      const rendered = await renderGadget(
+        fakeOverseer({ requirements: [mailbox], addCollaborator }),
+        fakeAuthenticatedApi({ listGatekeeperVendors: async () => [google] }),
+      )
+      await chooseAccess(rendered, 'Invite access: ', 'Can view')
+      await typeDirectorySearch(rendered, 'ada')
+      await pressKey(peopleInput(rendered), 'Enter')
+      expect(rendered.textContent).not.toContain('Share anyway')
+      expect(button(rendered, 'Invite').disabled).toBe(false)
+      await click(button(rendered, 'Invite'))
+      expect(addCollaborator).toHaveBeenCalledExactlyOnceWith('ada@example.com', VIEW_GRANT, undefined)
+    })
+
+    it('commits live access on Share anyway and Upgrade anyway', async () => {
+      const addCollaborator = vi.fn<Overseer['addCollaborator']>(async (id, grant) => profileFor(id, grant, id === 'vi@example.com' ? 'Vi' : 'Ada'))
+      const rendered = await renderGadget(
+        fakeOverseer({ collaborators: [VIEWER], requirements: [mailbox], addCollaborator }),
+        fakeAuthenticatedApi({ listGatekeeperVendors: async () => [google] }),
+      )
+      await typeDirectorySearch(rendered, 'ada')
+      await pressKey(peopleInput(rendered), 'Enter')
+      await click(button(rendered, 'Share anyway'))
+      expect(addCollaborator).toHaveBeenLastCalledWith('ada@example.com', { gadgetId: 0 }, undefined)
+
+      await chooseAccess(rendered, 'Vi: ', 'Can use')
+      await click(button(rendered, 'Upgrade anyway'))
+      expect(addCollaborator).toHaveBeenLastCalledWith('vi@example.com', { gadgetId: 0 }, undefined)
+    })
+
+    it('stages an unstaged recipient on Invite click instead of bypassing the owner-only warning', async () => {
+      const addCollaborator = vi.fn<Overseer['addCollaborator']>()
+      const rendered = await renderGadget(
+        fakeOverseer({ requirements: [mailbox], addCollaborator }),
+        fakeAuthenticatedApi({ listGatekeeperVendors: async () => [google] }),
+      )
+      await typeDirectorySearch(rendered, 'ada')
+      await click(button(rendered, 'Invite'))
+      expect(addCollaborator).not.toHaveBeenCalled()
+      expect(button(rendered, 'Share anyway')).toBeDefined()
+      expect(button(rendered, 'Invite').disabled).toBe(true)
+    })
+
+    it('uses Invite anyway without Share view only for workspace shares', async () => {
+      const addCollaborator = vi.fn<Overseer['addCollaborator']>(async (id, grant) => profileFor(id, grant, 'Ada'))
+      const rendered = await render(
+        fakeOverseer({ requirements: [mailbox], addCollaborator }),
+        fakeAuthenticatedApi({ listGatekeeperVendors: async () => [google] }),
+      )
+      await typeDirectorySearch(rendered, 'ada')
+      await pressKey(peopleInput(rendered), 'Enter')
+      expect(rendered.textContent).not.toContain('Share view only')
+      await click(button(rendered, 'Invite anyway'))
+      expect(addCollaborator).toHaveBeenCalledExactlyOnceWith('ada@example.com', 'workspace', undefined)
+    })
+
+    it('hides Share view only when snapshot sharing is disabled', async () => {
+      const rendered = await renderGadget(
+        fakeOverseer({ requirements: [mailbox] }),
+        fakeAuthenticatedApi({ listGatekeeperVendors: async () => [google] }),
+        { snapshotSharingEnabled: false },
+      )
+      await typeDirectorySearch(rendered, 'ada')
+      await pressKey(peopleInput(rendered), 'Enter')
+      expect(rendered.textContent).not.toContain('Share view only')
+      expect(button(rendered, 'Share anyway')).toBeDefined()
+    })
+
+    it('clears the owner-only warning after removing the private resource via Review resources', async () => {
+      const server = connections()
+      let reqs: ObserverBindingNeed[] = [mailbox]
+      const rendered = await render(
+        fakeOverseer({
+          listObserverRequirements: async () => [...reqs],
+          getGatekeeperById: ((id: number) => {
+            const gk = server.getGatekeeperById(id) as unknown as { remove: () => Promise<void> }
+            return { ...gk, remove: async () => { reqs = []; await gk.remove() } }
+          }) as unknown as Overseer['getGatekeeperById'],
+          deleteChat: server.deleteChat,
+        }),
+        fakeAuthenticatedApi({ listGatekeeperVendors: async () => [google] }),
+      )
+      await typeDirectorySearch(rendered, 'ada')
+      await pressKey(peopleInput(rendered), 'Enter')
+      expect(button(rendered, 'Invite anyway')).toBeDefined()
+      await click(button(rendered, 'Review'))
+      await click(button(rendered, 'Delete Inbox from workspace'))
+      await click(button(rendered, 'Delete'))
+      expect(rendered.textContent).not.toContain('Invite anyway')
+      expect(button(rendered, 'Invite').disabled).toBe(false)
+    })
+
+    it('sorts private connections first with deduplicated counts and keeps deletion focus in displayed order', async () => {
+      const server = connections()
+      const sharedDoc1: ObserverBindingNeed = {
+        gatekeeperId: 10, vendorId: 'google', resourceTypeId: 'docs',
+        resourceTitle: 'Q3 plan', resourceUrl: 'https://docs.google.com/d/q3',
+      }
+      const sharedDoc2: ObserverBindingNeed = {
+        gatekeeperId: 11, vendorId: 'google', resourceTypeId: 'docs',
+        resourceTitle: 'Q3 plan', resourceUrl: 'https://docs.google.com/d/q3',
+      }
+      const inbox1: ObserverBindingNeed = {
+        gatekeeperId: 12, vendorId: 'google', resourceTypeId: 'gmail',
+        resourceTitle: 'Primary inbox', resourceUrl: 'https://mail.google.com/mail/u/0/',
+      }
+      const inbox2: ObserverBindingNeed = {
+        gatekeeperId: 13, vendorId: 'google', resourceTypeId: 'gmail',
+        resourceTitle: 'Work inbox', resourceUrl: 'https://mail.google.com/mail/u/1/',
+      }
+      // Interleave private and non-private connections in original order.
+      let reqs: ObserverBindingNeed[] = [inbox1, sharedDoc1, inbox2, sharedDoc2]
+      const rendered = await render(
+        fakeOverseer({
+          listObserverRequirements: async () => [...reqs],
+          getGatekeeperById: ((id: number) => {
+            const gk = server.getGatekeeperById(id) as unknown as { remove: () => Promise<void> }
+            return { ...gk, remove: async () => { reqs = reqs.filter(r => r.gatekeeperId !== id); await gk.remove() } }
+          }) as unknown as Overseer['getGatekeeperById'],
+          deleteChat: server.deleteChat,
+        }),
+        fakeAuthenticatedApi({ listGatekeeperVendors: async () => [google] }),
+      )
+
+      // 2 distinct private mailboxes + 1 distinct shared doc (2 bindings to same URL) = 3 total.
+      expect(resourcesPill(rendered).textContent).toContain('(3)')
+      await click(resourcesPill(rendered))
+
+      const headings = [...rendered.querySelectorAll('h3:not(#people-heading)')].map(h => h.textContent?.trim())
+      expect(headings).toEqual(['Private (2)', 'Other protected resources (1)'])
+      const order = [...rendered.querySelectorAll('li[data-gatekeeper-id]')].map(li => Number(li.getAttribute('data-gatekeeper-id')))
+      expect(order).toEqual([12, 13, 10, 11])
+
+      // Deleting the first private row focuses the next displayed row (the second private row, 13), not original-order neighbor 10.
+      const firstDelete = button(rendered, 'Delete Primary inbox from workspace')
+      firstDelete.focus()
+      await click(firstDelete)
+      await click(button(rendered, 'Delete'))
+      expect(document.activeElement).toBe(button(rendered, 'Delete Work inbox from workspace'))
+
+      // Deleting the last private row removes the Private section without losing focus on the remaining row (10).
+      await click(button(rendered, 'Delete Work inbox from workspace'))
+      await click(button(rendered, 'Delete'))
+      expect([...rendered.querySelectorAll('h3:not(#people-heading)')]).toEqual([])
+      expect(document.activeElement).toBe(
+        rendered.querySelector('li[data-gatekeeper-id="10"] button[data-resource-control]'),
+      )
+    })
 
     it('invites people to view only the snapshot when the composer says Can view', async () => {
       const addCollaborator = vi.fn<Overseer['addCollaborator']>(async (userId, grant) => profileFor(userId, grant, 'Ada'))

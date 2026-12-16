@@ -12,6 +12,8 @@ type ToolName = AiToolCall['toolName']
 export const THINKING = 'Floating ideas'
 export const WRITING = 'Typing'
 export const COMPACTING = 'Tidying up'
+/** A chat in Auto, its reply written, applying what the turn queued before the turn ends. */
+export const SAVING = 'Saving changes'
 const WORKING = 'Working on it'
 
 const READING = 'Reading your project'
@@ -34,7 +36,7 @@ const TOOLS: Partial<Record<ToolName, string>> = {
   writeFile: CHANGING,
   editFile: CHANGING,
   createWorktree: CHANGING,
-  createGadget: 'Creating your app',
+  createGadget: 'Creating your gadget',
   setBindingHook: CONNECTING,
   setGadgetBinding: CONNECTING,
   saveCapsuleAsBinding: CONNECTING,
@@ -55,6 +57,7 @@ export const statusStates = (): { words: string; from: string[] }[] => {
     [THINKING, ['reasoning']],
     [WRITING, ['the reply being written']],
     [COMPACTING, ['compaction']],
+    [SAVING, ['a chat in Auto applying its actions, once its reply is written']],
   ])
   const add = (words: string, from: string) => states.set(words, [...(states.get(words) ?? []), from])
   for (const [tool, words] of Object.entries(TOOLS)) add(words, tool)

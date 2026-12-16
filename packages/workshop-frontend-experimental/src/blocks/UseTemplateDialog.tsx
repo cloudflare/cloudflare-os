@@ -153,7 +153,7 @@ const UseTemplateContent = ({ title, creator, needs, onUse, onDone }: Omit<UseTe
         {problem && <Banner title={`Couldn’t make it: ${problem}`} />}
         <div className="flex items-center justify-end gap-2">
           <Dialog.Close render={(props) => <Button {...props} disabled={pending}>Cancel</Button>} />
-          <Button variant="primary" disabled={!ready} onClick={() => void use()}>{pending ? 'Making it…' : 'Use template'}</Button>
+          <Button variant="primary" disabled={!ready} onClick={() => void use()}>{pending ? 'Making it…' : 'Use blueprint'}</Button>
         </div>
       </footer>
     </>

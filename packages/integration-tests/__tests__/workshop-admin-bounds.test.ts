@@ -77,6 +77,7 @@ it("holds the admins' choices within the deployment's defaults", async () => {
   expect(settings.adminWorkspaceAccess)
       .toEqual({ effective: "metadata", chosen: "metadata", max: "metadata" });
   expect(settings.adminAuditRetentionDays).toEqual({ effective: 90, chosen: 90, min: 90 });
+  expect(settings.feedbackReportRetentionDays).toEqual({ effective: 90, chosen: 90, min: 90 });
 
   const before = await newest(admin, "setting");
   // Not a level, so the setter refuses it as a value of the wrong type, whatever the bound.
@@ -86,7 +87,24 @@ it("holds the admins' choices within the deployment's defaults", async () => {
       .rejects.toThrow(/ADMIN_WORKSPACE_ACCESS_MAX/);
   await expect(admin.setAdminAuditRetentionDays(89))
       .rejects.toThrow(/ADMIN_AUDIT_RETENTION_MIN_DAYS/);
+  // Feedback reports have a floor of their own, of the same kind.
+  await expect(admin.setFeedbackReportRetentionDays(89))
+      .rejects.toThrow(/FEEDBACK_REPORT_RETENTION_MIN_DAYS/);
+  await expect(admin.setFeedbackReportRetentionDays(3651)).rejects.toThrow();
   expect(await newest(admin, "setting")).toEqual(before);
+
+  // Above the floor an admin chooses, and the choice is recorded as any setting is.
+  try {
+    await admin.setFeedbackReportRetentionDays(180);
+    expect((await admin.getSettings()).feedbackReportRetentionDays)
+        .toEqual({ effective: 180, chosen: 180, min: 90 });
+    expect(await newest(admin, "setting")).toMatchObject({
+      kind: "setting", admin: ADMIN_USERNAME, method: "setFeedbackReportRetentionDays",
+      changes: [{ setting: "feedbackReportRetentionDays", before: "90", after: "180" }],
+    });
+  } finally {
+    await admin.setFeedbackReportRetentionDays(90);
+  }
 
   try {
     await admin.setAdminWorkspaceAccess("off");
@@ -130,6 +148,7 @@ it("applies a redeploy's tighter bounds and demotion", async () => {
       ...config.vars,
       ADMINS: [ADMIN_USERNAME],
       ADMIN_AUDIT_RETENTION_MIN_DAYS: "120",
+      FEEDBACK_REPORT_RETENTION_MIN_DAYS: "150",
       // Not a level, so the cap must fail closed to "off".
       ADMIN_WORKSPACE_ACCESS_MAX: "full",
       // Not "on", so writes must fail closed to off.
@@ -153,6 +172,10 @@ it("applies a redeploy's tighter bounds and demotion", async () => {
   stack.use(fresh);
   const settings = await fresh.getSettings();
   expect(settings.adminAuditRetentionDays).toEqual({ effective: 120, chosen: 90, min: 120 });
+  // Each floor holds its own retention: the admins' choice stays stored, below what is enforced.
+  expect(settings.feedbackReportRetentionDays).toEqual({ effective: 150, chosen: 90, min: 150 });
+  await expect(fresh.setFeedbackReportRetentionDays(149))
+      .rejects.toThrow(/FEEDBACK_REPORT_RETENTION_MIN_DAYS/);
   expect(settings.adminWorkspaceAccess)
       .toEqual({ effective: "off", chosen: "metadata", max: "off" });
   await expect(fresh.setAdminWorkspaceAccess("metadata"))

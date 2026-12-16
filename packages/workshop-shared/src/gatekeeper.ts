@@ -367,6 +367,13 @@ export type SupportedResource = {
   icon?: AvatarImage;
 
   /**
+   * Advisory sharing hint: true when bindings of this resource type are statically owner-only and
+   * can never be shared with collaborators (e.g. personal Gmail, personal Google Chat, MCP
+   * servers). Never used for access control — runtime observer verification remains authoritative.
+   */
+  ownerOnly?: boolean;
+
+  /**
    * If true, this resource type is independently grantable. The user can enable or disable it at
    * account-connection time, and the Workshop will request only the underlying authorization (e.g.
    * OAuth scopes) needed for the resource types they enable.
@@ -572,6 +579,13 @@ export function resolveRequestedResource(
     reason: `${lead} Call listConnectableResources to see the patterns, then retry with a ` +
       `resourceUrl matching one of:\n${available}`,
   };
+}
+
+/** Resolves an existing binding against its vendor's full list, including legacy URL-only bindings. */
+export function resolveBindingResource(
+    supportedResources: SupportedResource[], binding: { resourceUrl?: string; resourceTypeId?: string }): SupportedResource | undefined {
+  const result = resolveRequestedResource(supportedResources, binding.resourceUrl, binding.resourceTypeId);
+  return result.ok ? result.resource : undefined;
 }
 
 /** RPC interface exposed by the resource selection/configuration iframe to Workshop. */

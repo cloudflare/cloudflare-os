@@ -1,4 +1,4 @@
-import { AI_MODEL_CONNECTION_ID, type ActionLogEntry, type AiChatAuthorInfo, type AiChatMessage, type AiToolCall, type ModelKind, type OutputIcon } from '@gadgets/workshop-shared/api'
+import { AI_MODEL_CONNECTION_ID, type ActionLogEntry, type AiChatAuthorInfo, type AiChatMessage, type AiToolCall, type GadgetFocus, type MessageFocus, type ModelKind, type OutputIcon } from '@gadgets/workshop-shared/api'
 import type { ActionField, ActionKind } from '@gadgets/workshop-shared/gatekeeper'
 import type { AnswerPart } from '@/blocks/AssistantMessage'
 import { webUrl } from '@gadgets/ui'
@@ -16,6 +16,16 @@ export type MessagePart =
 
 /** A file sent in a message; `oid` is the blob its bytes are read from, which one from before files had blobs has none of. */
 export type ChatAttachment = { id: string; oid?: string; name: string; mimeType: string; size: number; content?: Uint8Array }
+
+/**
+ * What the sender of a message was looking at as they sent it, which the agent was told
+ * (`MessageFocus`): a gadget, or a connection shown in a gadget's place, by the title it had then,
+ * and the spot in it where its page had said one.
+ */
+export type ItemFocus = { gadgetId: number; title: string; spot?: GadgetFocus }
+
+/** A focus as a row has it, from one as a message, or a steer that waits, carries it. */
+export const itemFocus = ({ gadgetId, gadgetTitle, spot }: MessageFocus & { gadgetTitle: string }): ItemFocus => ({ gadgetId, title: gadgetTitle, ...(spot && { spot }) })
 
 /** The external resource something acted on or read, linked when it has a web address. */
 export type ResourceLink = { title: string; url?: string }
@@ -68,6 +78,8 @@ export type UserItem = Row & {
   /** What was written, with what it mentions where it names them. */
   parts: MessagePart[]
   attachments: ChatAttachment[]
+  /** What they were looking at as they sent it, where the message says. */
+  focus?: ItemFocus
   /** Who sent it, when that is not the person looking: a collaborator, or a gadget that prompted the agent. */
   from?: string
   /** Sent while the agent was working, which has not read it yet. */
@@ -123,6 +135,56 @@ export type ActionItem = Row & {
    * service. Only while it is pending.
    */
   creation?: { gatekeeperId: number }
+  /**
+   * It waits for the chat's changes to be kept, which applies it (`mergeChanges`): pending, and
+   * neither waited on by the agent (`awaitDecision`), which is approved on its own, nor a creation,
+   * which approving asks where. The keep asks about it, not its row.
+   */
+  waitsForKeep: boolean
+  /**
+   * Kept already, while what it changes was still to be created (`ActionLogEntry.accepted`): it
+   * has left the chat's changes and applies once that is created, so it still waits, but no keep
+   * asks about it, and none denies it. Never the creation itself, which is accepted with them
+   * and still asks where it is to be saved.
+   */
+  kept: boolean
+  /**
+   * Why it could not be applied when last tried (`ActionLogEntry.applyError`), in words to show,
+   * with that it may have gone through all the same where nobody can tell, and whether trying
+   * again could work: only while pending. It is answered on its own card, as keeping the chat's
+   * changes would only fail on it again.
+   */
+  failure?: { message: string; retryable: boolean }
+  /**
+   * The item of its connection it changes, as the connection's own code names it
+   * (`ActionDescription.location`), which that code draws where it draws its resource.
+   */
+  location?: { anchor: string; label: string }
+  /**
+   * Whoever runs the service requires a person's approval for it (`autoApprovable` is not true),
+   * so even a chat in Auto asks: only while it is pending.
+   */
+  needsApproval: boolean
+  /** The connection it goes through (`ActionLogEntry.gatekeeperId`), where it says. */
+  gatekeeperId?: number
+  /**
+   * The chat applies it by itself, being in Auto (`FeedContext.automatic`) and at work
+   * (`agentActive`): as it is made, where the agent waits on it, else as the turn ends; one still
+   * waiting after that waits on a person. Pending, with nothing a person is required for
+   * (`needsApproval`, a creation), and not tried and failed. Nor one the agent waits on that Auto
+   * left to a person (`FeedContext.awaited`), as it does behind another on its connection that
+   * needs approval: its row asks, or nothing would. It asks nothing, and is in the conversation
+   * where it was made from the start, which is where it stays once applied.
+   */
+  goesAhead: boolean
+  /**
+   * It is in the conversation where it was made, rather than under its turn until it is decided:
+   * one that waits for the chat's changes to be kept, which the question about those lists, one a
+   * rule or Auto applied, and one that was ever to go ahead, whatever became of it since (tried
+   * and failed), so that nothing moves it, and no step of the turn has to pass it to reach the
+   * reply. Under the turn is what the agent waits on, and a creation, which ask there and then.
+   */
+  inline: boolean
 }
 export type HookItem = Row & {
   kind: 'hook'
@@ -173,18 +235,40 @@ export type NoticeItem = Row & {
  * did something to the chat's changes (saved edits, accepted them, discarded them). Which model
  * wrote a message is in its details, so another taking over is not marked.
  */
-export type DividerItem = Row & { kind: 'divider'; marks: 'compaction' | 'changes' | 'merge' | 'revert'; label: string }
+export type DividerItem = Row & {
+  kind: 'divider'
+  marks: 'compaction' | 'changes' | 'merge' | 'revert'
+  label: string
+  /**
+   * On a compaction, where it cut: the first sequence the agent still reads in full, which is
+   * what the summary it left the agent with is read by.
+   */
+  compactedTo?: number
+  /**
+   * On a compaction, how many of the messages the conversation shows are between where it cut and
+   * where it is announced, which the agent still has in full: none for one that ran on its own,
+   * announced at the cut; those before the command for one asked for with `/compact`, announced
+   * under it. Absent where the cut is further back than has been loaded.
+   */
+  kept?: number
+}
 export type ErrorItem = Row & {
   kind: 'error'
   text: string
   usageLimit: boolean
-  /** What the user can do about it. Only the chat's last error, with no agent running, has one. */
-  recovery?: 'retry' | 'continue'
+  /**
+   * What the user can do about it. Only the chat's last error, with no agent running, has one: run
+   * the turn again, get more credits and carry on, or, for a turn refused because the workspace's
+   * storage is full (`WORKSPACE_TURN_QUOTA_BYTES`), which running it again cannot change, carry on
+   * in another workspace.
+   */
+  recovery?: 'retry' | 'continue' | 'elsewhere'
 }
 
 /**
  * What an answer produced, or is waiting on the user for. These are shown under the answer, not
- * where they happened. An approval or a connection request is one only until it is decided.
+ * where they happened, but for an action that is in the conversation from the start
+ * (`ActionItem.inline`). An approval or a connection request is one only until it is decided.
  */
 export type ArtefactItem = OutputItem | HookItem | ActionItem | ConnectionItem | WebFetchItem
 
@@ -210,9 +294,10 @@ export const continuesRun = (before: ChatItem | undefined, item: ChatItem): bool
 
 /**
  * A message sent to the running agent that is not among the chat's messages: it waits to be read
- * (`unread`), or it has just been read and its message is on its way.
+ * (`unread`), or it has just been read and its message is on its way. With what its sender was
+ * looking at, where it says (`focus`).
  */
-export type PendingSteer = { text: string; from?: string; unread: boolean }
+export type PendingSteer = { text: string; from?: string; unread: boolean; focus?: ItemFocus }
 
 /** What the mapping cannot read from the messages themselves. */
 export type FeedContext = {
@@ -223,6 +308,10 @@ export type FeedContext = {
   steers?: readonly PendingSteer[]
   /** The first sequence the agent still reads in full (`AiChatMetadata.compactedTo`). */
   compactedTo?: number
+  /** The chat keeps its changes and applies its actions by itself (`AiChatMetadata.mode` is Auto). */
+  automatic?: boolean
+  /** The agent waits on a person's decision (`AiChatMetadata.awaitingDecision`), which Auto did not make for it. */
+  awaited?: boolean
   /** Formats seen while their `createGadget` call streamed, by tool call id. */
   outputFormats?: ReadonlyMap<string, OutputFormat>
   /**
@@ -240,10 +329,11 @@ export type FeedContext = {
 
 /**
  * A chat's messages as rows. A turn is everything from one prompt to the next; what a turn
- * produced (outputs, hooks) or still asks the user (pending approvals and connection requests) is
- * moved to the end of the turn, so it sits under the answer however much the agent wrote
- * afterwards. Once the user has decided, the request is history and stays where it was decided:
- * below what had been written by then, above what came after.
+ * produced (outputs, hooks) or still asks the user (connection requests, and the approvals that
+ * ask there and then: `ActionItem.inline` says which do not) is moved to the end of the turn, so
+ * it sits under the answer however much the agent wrote afterwards. Once the user has decided, the
+ * request is history and stays where it was decided: below what had been written by then, above
+ * what came after.
  *
  * What a person did to the chat's changes after the answer (saved edits, accepted, discarded) is
  * about what the answer produced, so it follows the artefacts. If the agent carried on afterwards
@@ -276,17 +366,18 @@ const STOPPED_ERROR = 'User requested to stop agent.'
 // unchanged, so what did not change is not rendered again.
 const DEPS = new WeakMap<object, readonly unknown[]>()
 
-type Emit<Base extends { key: string }> = <T extends Base>(key: string, deps: readonly unknown[], build: () => Omit<T, 'key'>) => T
+// `build` is given the one there was under the key, where what it is built from has changed.
+type Emit<Base extends { key: string }> = <T extends Base>(key: string, deps: readonly unknown[], build: (was: T | undefined) => Omit<T, 'key'>) => T
 
 const emitterFor = <Base extends { key: string }>(previous: readonly Base[]): Emit<Base> => {
   const known = new Map<string, Base>()
   for (const item of previous) known.set(item.key, item)
 
-  return <T extends Base>(key: string, deps: readonly unknown[], build: () => Omit<T, 'key'>) => {
+  return <T extends Base>(key: string, deps: readonly unknown[], build: (was: T | undefined) => Omit<T, 'key'>) => {
     const existing = known.get(key)
     const before = existing && DEPS.get(existing)
     if (before && before.length === deps.length && before.every((dep, index) => dep === deps[index])) return existing as T
-    const item = { ...build(), key } as T
+    const item = { ...build(existing as T | undefined), key } as T
     DEPS.set(item, deps)
     return item
   }
@@ -346,6 +437,7 @@ const userItem = (message: Message<'message'>, viewerId: string | undefined): Om
     size,
     content,
   })),
+  ...(message.focus && { focus: itemFocus(message.focus) }),
   from: senderOf(message.author, viewerId),
   sentAt: message.timestamp,
 })
@@ -385,16 +477,28 @@ const commandItem = (
 
 type ActionLog = ActionLogEntry & { type: 'action' }
 
+// One applied automatically says only that: its record does not tell a rule's doing from a
+// chat's being in Auto, so it names neither, and reads the same whatever the chat's mode is now.
 const resolutionOf = ({ state, autoApproved, resolvedBy }: ActionLog): string | undefined => {
   if (state === 'pending') return undefined
-  if (autoApproved) return `Auto-approved${resolvedBy ? ` (${resolvedBy.name}’s rule)` : ''}`
+  if (autoApproved) return 'Auto-approved'
   return `${state === 'approved' ? 'Approved' : 'Denied'}${resolvedBy ? ` by ${resolvedBy.name}` : ''}`
 }
 
-const actionItem = (id: number, log: ActionLog): Omit<ActionItem, 'key'> => {
+// As the old Workshop says it. Whether it went through is the provider's to say, so it is checked there.
+const failureOf = ({ message, retryable, outcomeUnknown }: NonNullable<ActionLog['applyError']>) => ({
+  message: `Couldn’t apply this: ${message}${/[.!?]$/.test(message) ? '' : '.'}${
+    outcomeUnknown ? ' It may have gone through anyway, so check before you deny it or try again.' : retryable ? '' : ' It can only be denied.'}`,
+  retryable,
+})
+
+const actionItem = (id: number, log: ActionLog, automatic = false, awaited = false): Omit<ActionItem, 'key'> => {
   const { description, gatekeeperId } = log
   const state = log.state === 'rejected' ? 'denied' : log.state
   const { actionKind } = description
+  // Not the creation itself, which keeping accepts with the rest while it still waits to be
+  // saved: its card goes on asking where, or nothing would.
+  const kept = state === 'pending' && log.accepted !== undefined && !log.creation
   return {
     kind: 'action',
     id,
@@ -412,6 +516,15 @@ const actionItem = (id: number, log: ActionLog): Omit<ActionItem, 'key'> => {
         ? { gatekeeperId, actionKind }
         : undefined,
     creation: state === 'pending' && log.creation && gatekeeperId !== undefined ? { gatekeeperId } : undefined,
+    waitsForKeep: state === 'pending' && description.awaitDecision !== true && !log.creation && !kept,
+    kept,
+    failure: state === 'pending' && log.applyError ? failureOf(log.applyError) : undefined,
+    needsApproval: state === 'pending' && description.autoApprovable !== true && !kept,
+    gatekeeperId,
+    goesAhead: automatic && state === 'pending' && description.autoApprovable === true && !log.creation && !log.applyError && !kept &&
+      !(awaited && description.awaitDecision === true),
+    inline: log.autoApproved === true || (description.awaitDecision !== true && !log.creation),
+    location: description.location && { anchor: description.location.anchor, label: description.location.label },
   }
 }
 
@@ -463,6 +576,19 @@ const observationEntry = (log: ActionLogEntry & { type: 'observation' }): Omit<O
 })
 
 type CreationState = 'pending' | 'merged' | 'reverted'
+
+// What people do to the changes, which is said after the turn's cards rather than among them, or,
+// for the record of an action they denied, not said at all: the turn does not go on from one.
+const isAct = (message: AiChatMessage) =>
+  message.type === 'merge' || message.type === 'revert' || message.type === 'actionDenied' ||
+  (message.type === 'changes' && message.author.type === 'user')
+
+// A prompt, which starts the next turn: anything but a steer from a person, a slash command, or the
+// first of the calls delivered to the agent at once (as `closeTurn` is called for below).
+const opensTurn = (message: AiChatMessage, previous: AiChatMessage | undefined) =>
+  message.type === 'slashCommand' ||
+  (message.type === 'message' && message.author.type !== 'agent' && !message.steered) ||
+  (message.type === 'agentCallback' && previous?.type !== 'agentCallback')
 
 /**
  * Whether each gadget a chat created is still a draft. A creation is recorded by a `changes`
@@ -529,7 +655,7 @@ const keptText = (message: Message<'merge'>, actor: string, titles: ReadonlyMap<
   const gadgets = [...new Set(message.commits.map(({ gadgetId }) => gadgetId))]
   const named = gadgets.flatMap((gadgetId) => titles.get(gadgetId) ?? [])
   if (gadgets.length === 0 || (gadgets.length === 1 && named.length === 0)) return `${actor} kept changes`
-  if (gadgets.length > 2 || named.length < gadgets.length) return `${actor} kept changes to ${gadgets.length} apps`
+  if (gadgets.length > 2 || named.length < gadgets.length) return `${actor} kept changes to ${gadgets.length} gadgets`
   return `${actor} kept changes to ${named.map((title) => `“${title}”`).join(' and ')}`
 }
 
@@ -552,12 +678,16 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   // On the last of several waiting, the others, so all can be approved at once.
   const othersWaiting = (requestId: string) =>
     waitingFetches.length > 1 && waitingFetches.at(-1) === requestId ? waitingFetches.slice(0, -1) : undefined
-  const { viewerId, compactedTo } = context
+  const { viewerId, compactedTo, awaited = false } = context
+  // In Auto the chat applies what it queues as its turn goes, and ends. What still waits once the
+  // turn is over was left for a person, as all of it is behind one action that needs approval.
+  const automatic = context.automatic === true && context.agentActive === true
   const actor = ({ id, name }: AiChatAuthorInfo) => (id === viewerId ? 'You' : name)
 
   const items: ChatItem[] = []
   let pinned: ArtefactItem[] = []
-  // Approvals someone has decided, until the turn reaches the moment they were decided at.
+  // Approvals someone has decided, until the turn reaches the moment they were decided at. Each waits
+  // among `pinned`, where it was as it waited, meanwhile.
   let decided: { item: ActionItem; at: number }[] = []
   // What people did to the changes since the turn's last row; shown after `pinned` unless more follows.
   let acts: DividerItem[] = []
@@ -569,13 +699,16 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   /**
    * Puts the approvals decided before `time` into the conversation. Each lands after everything
    * that was already there when it was decided, which is where it was on screen as it waited, and
-   * before whatever came next: it is never moved back up among the messages above it.
+   * before whatever came next: it is never moved back up among the messages above it. One that
+   * nothing has followed yet stays among `pinned`, in its place, rather than moving up out of it.
    */
-  const settle = (time = Infinity) => {
+  const settle = (time: number) => {
     // A message stamped at the very moment of a decision followed from it.
     if (decided.every(({ at }) => at > time)) return
-    items.push(...decided.filter(({ at }) => at <= time).map(({ item }) => item))
-    decided = decided.filter(({ at }) => at > time)
+    const due = new Set(decided.filter(({ at }) => at <= time).map(({ item }) => item))
+    items.push(...due)
+    pinned = pinned.filter((item) => !due.has(item as ActionItem))
+    decided = decided.filter(({ item }) => !due.has(item))
   }
   // A message that steers a turn is the same row before and after the agent reads it, so that
   // being read changes how it looks and nothing else. Its key can therefore not come from its
@@ -587,7 +720,8 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
 
   /** Ends the turn before the message, numbered `opener`, that starts the next. */
   const closeTurn = (opener: number) => {
-    settle()
+    // What was decided after the turn had nothing more to say goes with it, in its place.
+    decided = []
     items.push(...pinned, ...acts)
     pinned = []
     acts = []
@@ -610,8 +744,14 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   const compactRequest = compactedTo === undefined ? undefined : messages.find((message) =>
     message.sequence >= compactedTo && message.type === 'slashCommand' &&
     message.request.id.builtin === true && message.request.id.commandId === 'compact')?.sequence
-  const compacted = (id: number) => {
-    items.push(emit<DividerItem>(`divider:${compactedTo}`, [id], () => ({ kind: 'divider', id, marks: 'compaction', label: 'Context compacted' })))
+  // Announced under its request, a compaction left what was said between the cut and there in
+  // full: the messages shown from the cut on, less the command itself, where the cut is loaded.
+  const compacted = (id: number, underRequest = false) => {
+    const kept = !underRequest ? 0
+      : compactedTo !== undefined && messages[0].sequence <= compactedTo
+        ? items.filter((item) => (item.kind === 'user' || item.kind === 'assistant') && item.id >= compactedTo && item.id !== id).length
+        : undefined
+    items.push(emit<DividerItem>(`divider:${compactedTo}`, [id, kept], () => ({ kind: 'divider', id, marks: 'compaction', label: 'Context compacted', compactedTo, kept })))
   }
   const notice = (message: AiChatMessage, kind: NoticeItem['notice'], text: string, detail?: string) => {
     items.push(emit<NoticeItem>(`notice:${message.sequence}`, [message, text], () => ({
@@ -626,7 +766,9 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index]
     const id = message.sequence
-    settle(message.timestamp.getTime())
+    // Only what goes on with the turn follows a decision: not keeping or discarding the changes,
+    // said after the turn's cards (`acts`), nor the next turn, which takes them all with it.
+    if (!isAct(message) && !opensTurn(message, messages[index - 1])) settle(message.timestamp.getTime())
 
     // A compaction that ran on its own has nothing to be announced at but the cut, once the
     // messages before it are loaded.
@@ -635,9 +777,11 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
     }
 
     switch (message.type) {
-      // For the model alone; the full Workshop shows nothing for them either.
+      // For the model alone; the full Workshop shows nothing for them either. That an action was
+      // denied is told to the agent (`actionDenied`), and its own card says so to the reader.
       case 'catalogChange':
       case 'agentNudge':
+      case 'actionDenied':
         break
 
       case 'slashCommand': {
@@ -648,7 +792,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
         if (generated) index++
         const item = emit<UserItem>(`user:${id}`, [message, generated, viewerId], () => commandItem(message, generated, viewerId))
         if (item.parts.length) items.push(item)
-        if (id === compactRequest) compacted(id)
+        if (id === compactRequest) compacted(id, true)
         break
       }
 
@@ -731,13 +875,20 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
             enabled: log.enabled,
           })))
         } else {
-          const item = emit<ActionItem>(`action:${id}`, [message], () => actionItem(id, log))
-          // It waits under the answer; once decided it is history. One a standing rule approved
-          // was decided as it was made; one a person decided stays where it was decided (`settle`).
-          // A record from before decisions were timed counts as decided at once.
-          if (item.state === 'pending') pinned.push(item)
-          else if (log.autoApproved) items.push(item)
-          else decided.push({ item, at: log.appliedAt?.getTime() ?? 0 })
+          const item = emit<ActionItem>(`action:${id}`, [message, automatic, awaited], (was) => {
+            const made = actionItem(id, log, automatic, awaited)
+            return { ...made, inline: made.inline || made.goesAhead || was?.inline === true }
+          })
+          // One the agent waits on, and a creation, waits under the answer; once decided it is
+          // history, and stays where it was decided (`settle`). Any other is where it was made from
+          // the start, so that being kept or applied moves nothing (`inline`). A record from before
+          // decisions were timed counts as decided at once.
+          if (item.inline) items.push(item)
+          else if (item.state === 'pending') pinned.push(item)
+          else {
+            pinned.push(item)
+            decided.push({ item, at: log.appliedAt?.getTime() ?? 0 })
+          }
         }
         break
       }
@@ -814,7 +965,9 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
         if (message.code === 'stopped' || message.message === STOPPED_ERROR) break
         carryOn()
         const usageLimit = message.code === 'usage_limit'
-        const recovery = index === messages.length - 1 && !context.agentActive ? (usageLimit ? 'continue' : 'retry') : undefined
+        // Nothing frees a workspace's storage, so a turn it refused for being full would be refused again.
+        const way = usageLimit ? 'continue' : message.code === 'storage_full' ? 'elsewhere' : 'retry'
+        const recovery = index === messages.length - 1 && !context.agentActive ? way : undefined
         items.push(emit<ErrorItem>(`error:${id}`, [message, recovery], () => ({ kind: 'error', id, text: message.message, usageLimit, recovery })))
         break
       }
@@ -826,16 +979,17 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
     }
   }
 
-  settle()
   // Last in the conversation, where their messages will be once the agent has read them.
   const after = messages.at(-1)?.sequence ?? 0
-  for (const { text, from, unread } of context.steers ?? []) {
-    items.push(emit<UserItem>(steerKey(), [text, from, unread], () => ({
+  for (const { text, from, unread, focus } of context.steers ?? []) {
+    // By what the focus says, as the metadata that carries it is new each time it is said.
+    items.push(emit<UserItem>(steerKey(), [text, from, unread, focus?.gadgetId, focus?.title, focus?.spot?.anchor, focus?.spot?.label, focus?.spot?.context], () => ({
       kind: 'user',
       id: after,
       text,
       parts: [{ type: 'text', text }],
       attachments: [],
+      ...(focus && { focus }),
       from,
       unread: unread || undefined,
     })))
@@ -844,7 +998,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   // message is not known until it loads, so it is placed as the steers are: at the end.
   const earlier: ArtefactItem[] = []
   for (const log of context.waitingBefore ?? []) {
-    if (log.type === 'action') earlier.push(emit<ActionItem>(`waiting:action:${log.id}`, [log, after], () => actionItem(after, log)))
+    if (log.type === 'action') earlier.push(emit<ActionItem>(`waiting:action:${log.id}`, [log, after, automatic, awaited], () => actionItem(after, log, automatic, awaited)))
   }
   const tail = [...earlier, ...pinned, ...acts]
   return {

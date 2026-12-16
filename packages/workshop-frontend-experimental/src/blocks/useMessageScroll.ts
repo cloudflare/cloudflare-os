@@ -68,15 +68,34 @@ export const useMessageScroll = () => {
     capture()
   }, [contentRef, state, capture])
 
+  // The view is on its way back to the end, taken up again from a little short of it (`rejoin`).
+  const rejoining = useRef(false)
+
   /**
    * Puts the end of the conversation at the bottom of the view now, if it is being followed. For what changes
    * the conversation's height a little every frame, such as the thinking indicator's rows coming in and
    * its steps opening, where the library's eased catching-up would run a little behind, and the end of
    * the conversation would sway. Called from a resize observer, it is in the same frame as the change.
+   * `grew` is how much taller the conversation got: a view on its way back to the end goes that far and
+   * no further, so it keeps step with what opens without jumping the rest of the way.
    */
-  const followNow = useCallback(() => {
-    if (state.isAtBottom) state.scrollTop = state.targetScrollTop
+  const followNow = useCallback((grew: number) => {
+    if (!state.isAtBottom) return
+    state.scrollTop = rejoining.current && grew > 0 ? Math.min(state.scrollTop + grew, state.targetScrollTop) : state.targetScrollTop
   }, [state])
+
+  /**
+   * Takes up following again from within a little of the end, eased. The lightest scroll up lets go of
+   * the end, and a reader left a few pixels short of it is at the end as far as they can tell: what
+   * they open there would otherwise grow down under the composer.
+   */
+  const rejoin = useCallback(() => {
+    if (state.isAtBottom || !state.isNearBottom) return
+    rejoining.current = true
+    void Promise.resolve(scrollToBottom({ animation })).finally(() => {
+      rejoining.current = false
+    })
+  }, [state, scrollToBottom, animation])
 
   /** `MessageScroll.keepPlace`: what the reader sees stays where it is as something above it changes height. */
   const keepPlace = useCallback((change: number, at: Element) => {
@@ -137,5 +156,5 @@ export const useMessageScroll = () => {
   // Preserve React-driven replacements before paint; observers cover subsequent layout changes.
   useLayoutEffect(reconcile)
 
-  return { scrollRef, contentRef, atBottom: isAtBottom, scrollToBottom: jumpToLatest, reconcile, followNow, keepPlace }
+  return { scrollRef, contentRef, atBottom: isAtBottom, scrollToBottom: jumpToLatest, reconcile, followNow, rejoin, keepPlace }
 }

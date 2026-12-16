@@ -10,6 +10,7 @@ import {
   Robot,
   ShieldCheck,
   Sparkle,
+  ShieldWarning,
   Warning,
   X,
 } from '@phosphor-icons/react'
@@ -52,6 +53,7 @@ import { useDialogSelectPortalContainer } from './useDialogSelectPortalContainer
 import { openConnectWindow } from './connectHandoff'
 import { getStoredSelectedModel } from './modelSelection'
 import { AuthPopupCancelledError } from './features/native-app/authPopup'
+import { useOverseerConnectWarning } from './features/sharing/connectAccessWarning'
 
 /** Edit-mode payload for GatekeeperModal when editing an existing binding in place. */
 export type GatekeeperModalEditMode = {
@@ -169,6 +171,10 @@ export interface GatekeeperModalProps {
    * admin is offered the admin connection, which reads the Admin API as them.
    */
   ownsWorkspace?: boolean
+  /** Live overseer when connecting inside an existing workspace, used for `ownerOnly` collaborator warnings. */
+  overseer?: RpcStub<Overseer>
+  /** Gadget ID when binding directly to a gadget, so live gadget users are included in `ownerOnly` warnings. */
+  gadgetId?: number
 }
 
 type ConnectionTypeId =
@@ -221,20 +227,28 @@ type ConfiguratorFrameState = {
   resourceUrlPattern: string
 }
 
-// What the admin connection is, as the picker offers it.
-const ADMIN_CONNECTION: ConnectionType = {
+// What the admin connection is, as the picker offers it: with what it does to feedback reports while
+// the deployment takes them.
+const adminConnection = (feedbackReports: boolean): ConnectionType => ({
   id: ADMIN_CONNECTION_ID,
   groupKey: 'platform:deployment-admin',
   groupLabel: 'Deployment admin',
   title: 'Deployment admin',
   vendor: 'Admin API',
   description: "Let agents, and the code of any gadget it is bound to, read this deployment's " +
-    'settings, users, workspaces and admin audit log, as you. While the workspace holds it, only ' +
-    'deployment admins can open the workspace.',
+    'settings, users, workspaces and admin audit log' +
+    (feedbackReports ? ', and its feedback reports with their admins-only notes and images,' : '') +
+    ' as you. They can also ask, as you, for a write to a workspace, which waits for a person to ' +
+    'approve it.' +
+    (feedbackReports
+      ? ' They can ask to reply to a report, which waits for a person too, and to add a note, set ' +
+        'a status or claim one, which a rule or a chat in Auto mode can approve.'
+      : '') +
+    ' While the workspace holds it, only deployment admins can open the workspace.',
   icon: ShieldCheck,
-}
+})
 
-function platformConnectionTypes(siteName: string, offersAdmin: boolean): ConnectionType[] {
+function platformConnectionTypes(siteName: string, offersAdmin: boolean, feedbackReports: boolean): ConnectionType[] {
   return [
   {
     id: AI_MODEL_CONNECTION_ID,
@@ -258,7 +272,7 @@ function platformConnectionTypes(siteName: string, offersAdmin: boolean): Connec
     accent: '#f2f0ff',
     iconColor: '#7c3aed',
   },
-  ...(offersAdmin ? [ADMIN_CONNECTION] : []),
+  ...(offersAdmin ? [adminConnection(feedbackReports)] : []),
   ]
 }
 
@@ -324,7 +338,7 @@ function accountSupportsConnection(account: AccountOption, connection: Connectio
 export default function GatekeeperModal({
   open, onClose, getOverseer, onCreated, editMode, spawnerEnvCandidates,
   initialVendorId, initialResourceUrl, initialResourceTypeId, initialResourceUrlPattern, initialAccountId,
-  ownsWorkspace = false,
+  ownsWorkspace = false, overseer, gadgetId,
 }: GatekeeperModalProps) {
   const effectiveInitialVendorId = editMode
     ? (editMode.kind === 'gatekeeper'
@@ -436,21 +450,34 @@ export default function GatekeeperModal({
   // which is read again as the picker opens for a user it could be offered to, since an admin may
   // have changed it since the page loaded. A config not yet read, or from a backend without it,
   // offers none.
-  const adminConnectionEnabled = useServerConfig()?.adminConnectionEnabled === true
+  const serverConfig = useServerConfig()
+  const adminConnectionEnabled = serverConfig?.adminConnectionEnabled === true
+  // What the connection's description says it does to feedback reports, which the backend's own
+  // switch decides.
+  const feedbackReports = serverConfig?.feedbackReports === true
   const refreshServerConfig = useRefreshServerConfig()
   useEffect(() => {
     if (open && isAdmin && ownsWorkspace) refreshServerConfig()
   }, [open, isAdmin, ownsWorkspace, refreshServerConfig])
   const offersAdmin = isAdmin && ownsWorkspace && adminConnectionEnabled
   const allConnections = useMemo(() => [
-    ...platformConnectionTypes(siteName, offersAdmin),
+    ...platformConnectionTypes(siteName, offersAdmin, feedbackReports),
     ...vendors.flatMap(connectionsForVendor),
-  ], [siteName, offersAdmin, vendors])
+  ], [siteName, offersAdmin, feedbackReports, vendors])
 
   const selectedConnection = useMemo(
     () => allConnections.find(connection => connection.id === selectedConnectionId) ?? null,
     [allConnections, selectedConnectionId],
   )
+  const ownerOnlyNotice = useOverseerConnectWarning({
+    overseer,
+    viewerId: userId,
+    candidate: open && !editMode && selectedConnection?.vendorId
+      ? { vendorId: selectedConnection.vendorId, urlPattern: selectedConnection.resources?.[0]?.urlPattern }
+      : undefined,
+    ownerOnly: selectedConnection?.resources?.some(resource => resource.ownerOnly) === true,
+    gadgetId,
+  })
 
   // Pre-seed the selection for the agent requestConnection accept flow. Runs once per open after
   // vendors load and nothing is selected yet.
@@ -1239,6 +1266,16 @@ export default function GatekeeperModal({
                 <div className="mb-4 flex items-start gap-2 rounded-lg border border-l-2 border-l-kumo-brand border-y-kumo-line border-r-kumo-line bg-kumo-base px-3 py-2 text-[12px] leading-[18px] font-normal tracking-[-0.2px] text-kumo-default">
                   <Warning size={14} weight="fill" className="mt-0.5 shrink-0 text-kumo-brand" />
                   <span>{editMode.notice}</span>
+                </div>
+              )}
+
+              {ownerOnlyNotice && (
+                <div role="alert" className="mb-4 flex items-start gap-2.5 rounded-2xl bg-kumo-warning-tint px-3 py-2.5 text-[12px] leading-[18px] text-kumo-default">
+                  <ShieldWarning size={18} weight="duotone" className="mt-0.5 shrink-0 text-kumo-warning" />
+                  <div className="min-w-0">
+                    <p className="font-medium wrap-anywhere">{ownerOnlyNotice.title}</p>
+                    {ownerOnlyNotice.description && <p className="wrap-anywhere">{ownerOnlyNotice.description}</p>}
+                  </div>
                 </div>
               )}
 
