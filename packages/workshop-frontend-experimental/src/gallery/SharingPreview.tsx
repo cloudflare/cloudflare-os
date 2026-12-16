@@ -107,6 +107,7 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
     listCollaborators: () => later(() => structuredClone(people)),
     // A gadget's say how each is reached, as the server's do for one shared to use.
     listObserverRequirements: (grant: CollaboratorGrant) => later(() => (grant === 'workspace' ? requirements : requirements.map((need) => ({ ...need, paths: REACHED[need.gatekeeperId] ?? [[]] })))),
+    preflightShare: () => later(() => ({ connections: [] })),
     getGatekeeperById: (id: number) => ({
       getId: () => later(() => id),
       listChatsUsing: () => later(() => (id === 2 ? [{ id: 101, title: 'Weekly inbox triage', created: new Date(0), updated: new Date(0) }] : [])),

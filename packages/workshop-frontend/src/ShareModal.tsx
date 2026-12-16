@@ -16,9 +16,11 @@ import {
   CollaboratorGrant,
   ObserverBindingNeed,
   PermissionEdge,
+  PreflightShareResult,
   WorkpieceId,
 } from '@gadgets/workshop-shared/api'
 import { resolveBindingResource } from '@gadgets/workshop-shared/gatekeeper'
+import { summarizeSharePreflight } from '@gadgets/workshop-shared/share-preflight-ui'
 import { WorkshopButton, WorkshopIconButton } from './components/WorkshopControls'
 import { PersonAvatar } from './components/PersonAvatar'
 import { ComposerChip } from './components/ComposerChip'
@@ -762,38 +764,82 @@ export default function ShareModal({
 
   const { vendors, settled: vendorsSettled } = useGatekeeperVendorsStatus(open ? authenticatedApi : null)
   const checkReady = requirementsStatus !== 'loading' && (requirements?.length === 0 || vendorsSettled)
-  const { privateResources, privateKeys, total } = useMemo(() => {
+  const [preflight, setPreflight] = useState<{
+    status: 'idle' | 'checking' | 'done'
+    key: string
+    report?: PreflightShareResult
+  }>({ status: 'idle', key: '' })
+  const [preflightNonce, setPreflightNonce] = useState(0)
+
+  const preflightRecipients = useMemo(() => {
+    if (!open || !canInvite || (requirements?.length ?? 0) === 0) return []
+    if (confirmationTarget?.kind === 'upgrade') return [confirmationTarget.profileId]
+    if (inviteAccess === 'use' && staged.length > 0) return staged.map(r => r.id)
+    return []
+  }, [open, canInvite, requirements, confirmationTarget, inviteAccess, staged])
+  const preflightKey = preflightRecipients.join('\0')
+
+  useEffect(() => {
+    if (!overseer || preflightRecipients.length === 0) {
+      setPreflight({ status: 'idle', key: '' })
+      return
+    }
+    let cancelled = false
+    const grant = gadgetId !== undefined ? { gadgetId } : 'workspace' as const
+    setPreflight({ status: 'checking', key: preflightKey })
+    Promise.resolve().then(() => overseer.preflightShare(preflightRecipients, grant)).then(
+      (report) => { if (!cancelled) setPreflight({ status: 'done', key: preflightKey, report }) },
+      () => { if (!cancelled) setPreflight({ status: 'done', key: preflightKey }) },
+    )
+    return () => { cancelled = true }
+    // `preflightKey` captures `preflightRecipients`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [overseer, gadgetId, preflightKey, preflightNonce])
+
+  const { privateKeys, total, preflightSummary } = useMemo(() => {
     const byId = new Map(vendors.map(vendor => [vendor.id.toLowerCase(), vendor]))
-    const resources = new Map<string, WarningResource | undefined>()
-    for (const need of requirements ?? []) {
-      const key = protectedResourceIdentity(need)
-      if (resources.get(key)) continue
+    const buildResource = (need: ObserverBindingNeed): WarningResource => {
       const vendor = byId.get(need.vendorId.toLowerCase())
       const resource = vendor && resolveBindingResource(vendor.supportedResources, need)
-      resources.set(key, vendor && resource?.ownerOnly ? {
-        key,
-        title: need.resourceTitle || vendor.description.displayName,
-        serviceName: vendor.description.displayName,
-        logoUrl: resource.icon?.url ?? vendor.description.logo?.url,
-        color: resource.icon ? undefined : vendor.description.color,
-      } : undefined)
+      return {
+        key: protectedResourceIdentity(need),
+        title: need.resourceTitle || vendor?.description.displayName || need.vendorId,
+        serviceName: vendor?.description.displayName || need.vendorId,
+        logoUrl: resource?.icon?.url ?? vendor?.description.logo?.url,
+        color: resource?.icon ? undefined : vendor?.description.color,
+      }
     }
-    const privateList = [...resources.values()].filter(item => item !== undefined)
+    const isPrivate = (need: ObserverBindingNeed) => {
+      const vendor = byId.get(need.vendorId.toLowerCase())
+      return Boolean(vendor && resolveBindingResource(vendor.supportedResources, need)?.ownerOnly)
+    }
+    const activeReport = preflight.key === preflightKey ? preflight.report : undefined
+    const summary = summarizeSharePreflight({
+      requirements: requirements ?? [],
+      report: activeReport,
+      keyOf: protectedResourceIdentity,
+      isPrivate,
+      buildItem: buildResource,
+    })
+    const privateList = summary.warnings.filter(item => item.status === 'private')
     return {
-      privateResources: privateList,
       privateKeys: new Set(privateList.map(resource => resource.key)),
-      total: resources.size,
+      total: summary.checkedCount,
+      preflightSummary: summary,
     }
-  }, [requirements, vendors])
+  }, [requirements, vendors, preflight, preflightKey])
+
+  const preflightChecking = preflight.status === 'checking' && preflight.key === preflightKey
+  const hasWarnings = preflightSummary.warnings.length > 0
 
   // Staged chips already identify the invite; only an upgrade needs a separate target.
-  const confirmation = canInvite && privateResources.length > 0
+  const confirmation = canInvite && hasWarnings
     ? confirmationTarget?.kind === 'upgrade' ? confirmationTarget
       : staged.length > 0 && inviteAccess === 'use' ? { kind: 'invite' as const } : null
     : null
-  const inviteDisabled = !canSubmitInvite || adding || confirmation?.kind === 'invite' || (inviteAccess === 'use' && !checkReady)
+  const inviteDisabled = !canSubmitInvite || adding || confirmation?.kind === 'invite' || (inviteAccess === 'use' && (!checkReady || preflightChecking))
   const submitInvite = () => {
-    if (inviteAccess === 'use' && privateResources.length) {
+    if (inviteAccess === 'use' && hasWarnings) {
       if (typedRecipient) stageRecipient(typedRecipient)
       else setConfirmationTarget(null)
       return
@@ -1181,7 +1227,7 @@ export default function ShareModal({
                 onValueChange={(value: GadgetAccess) => {
                   if (value === held) return
                   if (value === 'use' && !checkReady) return
-                  if (value === 'use' && privateResources.length) {
+                  if (value === 'use' && (requirements?.length ?? 0) > 0) {
                     setConfirmationTarget({ kind: 'upgrade', profileId: profile.id })
                     return
                   }
@@ -1236,14 +1282,37 @@ export default function ShareModal({
             />
           </div>
         )}
-        {changeable && held === 'view' && confirmation?.kind === 'upgrade' && confirmation.profileId === profile.id && (
-          <ShareWarning resources={privateResources} onReview={() => openSubpage('resources')}>
-            <WorkshopButton tone="primary" size="sm" onClick={() => setConfirmationTarget(null)}>Keep view only</WorkshopButton>
-            <WorkshopButton tone="secondary" size="sm" disabled={confirmationBusy || !checkReady} onClick={() => {
-              setConfirmationTarget(null)
-              void handleChangeAccess(profile, 'use')
-            }}>Upgrade anyway</WorkshopButton>
-          </ShareWarning>
+        {changeable && held === 'view' && confirmationTarget?.kind === 'upgrade' && confirmationTarget.profileId === profile.id && (
+          preflightChecking && !hasWarnings ? (
+            <p role="status" className="mt-2 px-1 text-[12px] text-kumo-subtle">
+              Checking access to {preflightSummary.checkedCount} protected {preflightSummary.checkedCount === 1 ? 'resource' : 'resources'}…
+            </p>
+          ) : hasWarnings ? (
+            <ShareWarning
+              resources={preflightSummary.warnings}
+              checking={preflightChecking}
+              onRecheck={preflightSummary.canRecheck ? () => setPreflightNonce(n => n + 1) : undefined}
+              onReview={() => openSubpage('resources')}
+            >
+              <WorkshopButton tone="primary" size="sm" onClick={() => setConfirmationTarget(null)}>Keep view only</WorkshopButton>
+              <WorkshopButton tone="secondary" size="sm" disabled={confirmationBusy || !checkReady} onClick={() => {
+                setConfirmationTarget(null)
+                void handleChangeAccess(profile, 'use')
+              }}>Upgrade anyway</WorkshopButton>
+            </ShareWarning>
+          ) : (
+            <div className="mt-2 flex items-center gap-2 px-1 text-[12px]">
+              <Check size={14} weight="bold" className="shrink-0 text-kumo-success" />
+              <span className="text-kumo-success">
+                Can open all {preflightSummary.checkedCount} protected {preflightSummary.checkedCount === 1 ? 'resource' : 'resources'}
+              </span>
+              <WorkshopButton tone="primary" size="sm" disabled={confirmationBusy || !checkReady} onClick={() => {
+                setConfirmationTarget(null)
+                void handleChangeAccess(profile, 'use')
+              }}>Allow live use</WorkshopButton>
+              <WorkshopButton tone="secondary" size="sm" onClick={() => setConfirmationTarget(null)}>Cancel</WorkshopButton>
+            </div>
+          )
         )}
       </AccessRow>
     )
@@ -1572,8 +1641,25 @@ export default function ShareModal({
           </div>
           )}
 
+          {canInvite && staged.length > 0 && inviteAccess === 'use' && preflightChecking && !hasWarnings && (
+            <p role="status" className="mt-2 px-1 text-[12px] text-kumo-subtle">
+              Checking access to {preflightSummary.checkedCount} protected {preflightSummary.checkedCount === 1 ? 'resource' : 'resources'}…
+            </p>
+          )}
+          {canInvite && staged.length > 0 && inviteAccess === 'use' && !preflightChecking && preflightSummary.allAllowed && (
+            <p role="status" className="mt-2 flex items-center gap-1.5 px-1 text-[12px] text-kumo-success">
+              <Check size={14} weight="bold" className="shrink-0" />
+              <span>Can open all {preflightSummary.checkedCount} protected {preflightSummary.checkedCount === 1 ? 'resource' : 'resources'}</span>
+            </p>
+          )}
+
           {confirmation?.kind === 'invite' && (
-            <ShareWarning resources={privateResources} onReview={() => openSubpage('resources')}>
+            <ShareWarning
+              resources={preflightSummary.warnings}
+              checking={preflightChecking}
+              onRecheck={preflightSummary.canRecheck ? () => setPreflightNonce(n => n + 1) : undefined}
+              onReview={() => openSubpage('resources')}
+            >
               {gadgetId !== undefined && snapshotSharingEnabled && (
                 <WorkshopButton tone="primary" size="sm" disabled={!canSubmitInvite || adding} onMouseDown={keepHighlight} onClick={() => {
                   setInviteAccess('view')

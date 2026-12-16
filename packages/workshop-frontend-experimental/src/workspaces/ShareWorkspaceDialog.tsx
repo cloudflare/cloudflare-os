@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type Ref } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type Ref } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import {
-  Alert02Icon, ArrowLeft01Icon, ArrowRight01Icon, Building06Icon, Cancel01Icon, SquareLock01Icon,
-  UserGroupIcon, ViewIcon,
+  Alert02Icon, ArrowLeft01Icon, ArrowRight01Icon, Building06Icon, Cancel01Icon, CheckmarkCircle02Icon,
+  SquareLock01Icon, UserGroupIcon, ViewIcon,
 } from '@/components/icons'
-import type { CollaboratorInfo } from '@gadgets/workshop-shared/api'
+import type { CollaboratorInfo, PreflightShareResult } from '@gadgets/workshop-shared/api'
 import { resolveSiteName } from '@gadgets/workshop-shared/api'
+import { summarizeSharePreflight } from '@gadgets/workshop-shared/share-preflight-ui'
 import { AccessMenu, Avatar, Banner, Button, Dialog, ListGroup, MemberListItem, ShareNote } from '@gadgets/ui'
 import { CopyLinkButton } from '@/blocks/CopyLinkButton'
 import { InviteField } from '@/blocks/InviteField'
@@ -20,7 +21,7 @@ import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useServerConfig } from '@/rpc/serverConfig'
 import {
-  ACCESS_LABELS, canChange, covers, holdsOnlyView, inviteRefusal, protectedResources, resourceTree,
+  ACCESS_LABELS, canChange, covers, grantOf, holdsOnlyView, inviteRefusal, protectedResources, resourceTree,
   sharedPage, shareStanding, snapshotFixPrompt, type GadgetAccess, type ProtectedResource,
   type ShareTarget,
 } from './sharingRules'
@@ -88,6 +89,12 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     | { kind: 'invite'; userId: string }
     | { kind: 'upgrade'; userId: string }
   >()
+  const [preflight, setPreflight] = useState<{
+    status: 'idle' | 'checking' | 'done'
+    userId?: string
+    report?: PreflightShareResult
+  }>({ status: 'idle' })
+  const preflightSeq = useRef(0)
   // Whose access to the gadget is being changed, and what came of the last change.
   const [changing, setChanging] = useState<string>()
   const [changed, setChanged] = useState<{ tone: 'success' | 'info' | 'error'; message: string }>()
@@ -151,13 +158,22 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     const { profile } = person
     if (heldOf(person) === 'view' && access === 'use') {
       if (!checkReady) return
-      if (!confirmed && privateResources.length) {
+      if (!confirmed && (resources?.length ?? 0) > 0) {
         setChanged(undefined)
         setConfirmation({ kind: 'upgrade', userId: profile.id })
+        const seq = preflightSeq.current + 1
+        void runPreflight(profile.id).then((report) => {
+          if (seq !== preflightSeq.current) return
+          if (summarizePreflight(report).warnings.length === 0) {
+            changeAccess(person, 'use', true)
+          }
+        })
         return
       }
     }
+    preflightSeq.current++
     setConfirmation(undefined)
+    setPreflight({ status: 'idle' })
     setChanging(profile.id)
     setChanged(undefined)
     session.changeAccess(profile.id, access).then(
@@ -174,17 +190,62 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   const feedbackId = `share-${workspaceId}-feedback`
   const removable = (person: CollaboratorInfo) => standing !== undefined && person.profile.id !== user.id && canChange(person, standing, user.id)
   const resources = ready?.requirements && protectedResources(ready.requirements, ready.vendors)
-  const privateResources = resources?.filter(resource => resource.ownerOnly) ?? []
+  const resourceByGatekeeper = useMemo(() => {
+    const map = new Map<number, ProtectedResource>()
+    for (const resource of resources ?? []) {
+      for (const need of resource.needs) map.set(need.gatekeeperId, resource)
+    }
+    return map
+  }, [resources])
+  const summarizePreflight = (report?: PreflightShareResult) =>
+    summarizeSharePreflight({
+      requirements: (ready?.requirements ?? []).filter((need) => resourceByGatekeeper.has(need.gatekeeperId)),
+      report,
+      keyOf: (need) => resourceByGatekeeper.get(need.gatekeeperId)!.key,
+      isPrivate: (need) => resourceByGatekeeper.get(need.gatekeeperId)?.ownerOnly === true,
+      buildItem: (need) => resourceByGatekeeper.get(need.gatekeeperId)!,
+    })
+  const preflightReport = preflight.userId === confirmation?.userId ? preflight.report : undefined
+  const preflightSummary = useMemo(
+    () => summarizePreflight(preflightReport),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [ready?.requirements, resourceByGatekeeper, preflightReport],
+  )
+  const preflightChecking = preflight.status === 'checking' && preflight.userId === confirmation?.userId
   const checkReady = Boolean(ready?.requirementsSettled && (ready.requirements?.length === 0 || ready.vendors !== undefined || ready.vendorsFailed))
-  const warning = privateResources.length === 1 ? 'Can’t open it without access to this'
-    : privateResources.length > 1 ? 'Can’t open it without access to these' : undefined
-  const confirmingInvite = confirmation?.kind === 'invite' && warning !== undefined
+  const warning = preflightSummary.warnings.length === 1 ? 'Can’t open it without access to this'
+    : preflightSummary.warnings.length > 1 ? 'Can’t open it without access to these' : undefined
+  const confirmingInvite = confirmation?.kind === 'invite' && (preflightChecking || warning !== undefined || preflightSummary.allAllowed)
+
+  const runPreflight = async (userId: string): Promise<PreflightShareResult | undefined> => {
+    const seq = ++preflightSeq.current
+    setPreflight({ status: 'checking', userId })
+    try {
+      const report = await session.preflightShare([userId], grantOf(target, 'use'))
+      if (seq !== preflightSeq.current) return undefined
+      setPreflight({ status: 'done', userId, report })
+      return report
+    } catch {
+      if (seq !== preflightSeq.current) return undefined
+      setPreflight({ status: 'done', userId })
+      return undefined
+    }
+  }
 
   const handleInviteSubmit = (userId: string) => {
     if (inviteAccess === 'use' && !checkReady) return
-    if (inviteAccess === 'use' && warning && !refusal(userId)) {
+    if (inviteAccess === 'use' && !refusal(userId) && (resources?.length ?? 0) > 0) {
       invite.setValue(userId)
       setConfirmation({ kind: 'invite', userId })
+      const seq = preflightSeq.current + 1
+      void runPreflight(userId).then((report) => {
+        if (seq !== preflightSeq.current) return
+        const summary = summarizePreflight(report)
+        if (summary.warnings.length === 0) {
+          setConfirmation(undefined)
+          invite.invite(userId)
+        }
+      })
       return
     }
     invite.invite(userId)
@@ -192,7 +253,9 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
 
   const confirmInvite = (access: GadgetAccess) => {
     if (confirmation?.kind !== 'invite' || connection?.blocked() || (access === 'use' && !checkReady)) return
+    preflightSeq.current++
     setConfirmation(undefined)
+    setPreflight({ status: 'idle' })
     setInviteAccess(access)
     invite.invite(confirmation.userId, gadget ? access : undefined)
   }
@@ -325,19 +388,43 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                         <div className="flex min-w-0 flex-1 flex-col leading-snug">
                           <span className="truncate text-sm font-medium text-kumo-default">{confirmation.userId}</span>
                           <span className="flex items-center gap-1.5 text-sm text-kumo-default">
-                            <Alert02Icon aria-hidden="true" className="size-4 shrink-0 text-kumo-warning" />
-                            <span className="break-words">
-                              {warning}
-                            </span>
+                            {preflightChecking ? (
+                              <span className="text-kumo-subtle">
+                                Checking access to {preflightSummary.checkedCount} protected {preflightSummary.checkedCount === 1 ? 'resource' : 'resources'}…
+                              </span>
+                            ) : preflightSummary.allAllowed ? (
+                              <>
+                                <CheckmarkCircle02Icon aria-hidden="true" className="size-4 shrink-0 text-kumo-success" />
+                                <span className="break-words">
+                                  Can open all {preflightSummary.checkedCount} protected {preflightSummary.checkedCount === 1 ? 'resource' : 'resources'}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <Alert02Icon aria-hidden="true" className="size-4 shrink-0 text-kumo-warning" />
+                                <span className="break-words">{warning}</span>
+                              </>
+                            )}
                           </span>
                         </div>
                       </div>
-                      <ShareWarning resources={privateResources} onReview={() => setSubpage('resources')}>
-                        {gadget && viewsAllowed && (
-                          <Button variant="primary" onClick={() => confirmInvite('view')}>Share view only</Button>
-                        )}
-                        <Button variant={gadget && viewsAllowed ? 'secondary' : 'primary'} disabled={!checkReady} onClick={() => confirmInvite('use')}>{gadget ? 'Share anyway' : 'Invite anyway'}</Button>
-                      </ShareWarning>
+                      {preflightSummary.warnings.length > 0 ? (
+                        <ShareWarning
+                          resources={preflightSummary.warnings}
+                          checking={preflightChecking}
+                          onRecheck={preflightSummary.canRecheck ? () => void runPreflight(confirmation.userId) : undefined}
+                          onReview={() => setSubpage('resources')}
+                        >
+                          {gadget && viewsAllowed && (
+                            <Button variant="primary" onClick={() => confirmInvite('view')}>Share view only</Button>
+                          )}
+                          <Button variant={gadget && viewsAllowed ? 'secondary' : 'primary'} disabled={!checkReady} onClick={() => confirmInvite('use')}>{gadget ? 'Share anyway' : 'Invite anyway'}</Button>
+                        </ShareWarning>
+                      ) : preflightSummary.allAllowed ? (
+                        <div className="flex items-center gap-2 px-1 [&>button]:h-8 [&>button]:px-3 [&>button]:text-xs">
+                          <Button variant="primary" disabled={!checkReady} onClick={() => confirmInvite('use')}>{gadget ? 'Share' : 'Invite'}</Button>
+                        </div>
+                      ) : null}
                     </section>
                   )}
                   {invite.feedback && (invite.feedback.tone === 'error'
@@ -382,7 +469,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                     const mine = removable(person)
                     // Anyone who can share can give its use; narrowing takes their grant away first.
                     const changeable = gadget !== undefined && standing.canShare && id !== user.id && (held === 'view' ? checkReady : mine && viewsAllowed)
-                    const upgradeBlocked = changeable && held === 'view' && confirmation?.kind === 'upgrade' && confirmation.userId === id && warning !== undefined
+                    const upgradeBlocked = changeable && held === 'view' && confirmation?.kind === 'upgrade' && confirmation.userId === id && (preflightChecking || warning !== undefined || preflightSummary.allAllowed)
                     return (
                       <div key={id} className="flex flex-col">
                         <MemberListItem
@@ -390,7 +477,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                           role={label}
                           you={id === user.id}
                           landed={invite.landed === id}
-                          detail={upgradeBlocked ? warning : undefined}
+                          detail={upgradeBlocked ? (preflightChecking ? 'Checking access…' : preflightSummary.allAllowed ? 'Can open all protected resources' : warning) : undefined}
                           access={mine || changeable
                             ? (
                                 <AccessMenu
@@ -409,12 +496,23 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                               )
                             : undefined}
                         />
-                        {upgradeBlocked && (
+                        {upgradeBlocked && preflightSummary.warnings.length > 0 && (
                           <div className="appears px-1.5 pt-1 pb-2">
-                            <ShareWarning resources={privateResources} onReview={() => setSubpage('resources')}>
+                            <ShareWarning
+                              resources={preflightSummary.warnings}
+                              checking={preflightChecking}
+                              onRecheck={preflightSummary.canRecheck ? () => void runPreflight(id) : undefined}
+                              onReview={() => setSubpage('resources')}
+                            >
                               <Button variant="primary" onClick={() => setConfirmation(undefined)}>Keep view only</Button>
                               <Button variant="secondary" onClick={() => changeAccess(person, 'use', true)}>Upgrade anyway</Button>
                             </ShareWarning>
+                          </div>
+                        )}
+                        {upgradeBlocked && preflightSummary.allAllowed && (
+                          <div className="appears flex items-center gap-2 px-1.5 pt-1 pb-2 [&>button]:h-8 [&>button]:px-3 [&>button]:text-xs">
+                            <Button variant="primary" onClick={() => changeAccess(person, 'use', true)}>Allow live use</Button>
+                            <Button variant="ghost" onClick={() => setConfirmation(undefined)}>Cancel</Button>
                           </div>
                         )}
                       </div>
