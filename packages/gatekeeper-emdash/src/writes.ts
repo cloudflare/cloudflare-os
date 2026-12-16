@@ -22,6 +22,7 @@ import {
   sizedPage,
   inTrash,
   termInventory,
+  taxonomyGroup,
   type TrashPage,
 } from "./access";
 import {
@@ -58,7 +59,7 @@ export interface ChangePreview {
   restoreBaseline?: string;
   restoreScheduledAt?: string;
   cancelScheduledAt?: string;
-  layoutId?: string;
+  targetId?: string;
   previousBylineSlug?: string;
   previousTerm?: { slug: string; locale: string };
   restoreState?: string;
@@ -429,6 +430,22 @@ export async function checkTermDeletion(api: Source, r: Ref, id: unknown, pendin
   return terms.get(str(id));
 }
 
+function definitionWrite(r: Ref, method: string) {
+  return r.kind === "Taxonomy" && (method === "delete" || method === "update");
+}
+
+/** Resolve an approved name immediately before dispatch. A missing target
+ * cannot be retried safely after another editor reuses its name. */
+async function currentRow(request: Promise<Data>) {
+  try {
+    return await request;
+  } catch (error) {
+    if (error instanceof ProviderError && error.status === 404 && error.code === "NOT_FOUND")
+      return undefined;
+    throw error;
+  }
+}
+
 function layoutChild(r: Ref) {
   return r.kind === "Menu" || r.kind === "Section" || r.kind === "WidgetArea";
 }
@@ -595,13 +612,16 @@ export async function sendChange(
   await checkTermParent(api, r, method, a);
   let layout: Data | undefined;
   if (layoutChild(r)) {
-    layout = await layoutRow(api, r, method).catch((error) => {
-      if (error instanceof ProviderError && error.status === 404 && error.code === "NOT_FOUND")
-        return undefined;
-      throw error;
-    });
-    if (!change.layoutId || layout?.id !== change.layoutId)
+    layout = await currentRow(layoutRow(api, r, method));
+    if (!change.targetId || layout?.id !== change.targetId)
       throw new ActionApplyError("The layout resource changed. Select it again before editing it.");
+  }
+  if (definitionWrite(r, method)) {
+    const current = await currentRow(api.get(taxonomy()));
+    if (!current || taxonomyGroup(record(current)) !== change.targetId)
+      throw new ActionApplyError(
+        "The taxonomy family changed. Select it again and submit a new change.",
+      );
   }
   if (r.kind === "Asset") await asset(api, r);
   if (layout && r.kind === "Menu" && !["rename", "delete"].includes(method)) {
@@ -884,9 +904,15 @@ export async function sendChange(
           "Changing the term slug or clearing its description requires manual review.",
         );
       const resource = taxonomy() + "/terms/" + seg(term.slug);
-      return method === "updateTerm"
-        ? put(resource, patch, { locale: term.locale })
-        : del(resource, { locale: term.locale });
+      const query = { locale: str(term.locale) };
+      // Locale aliases can match several rows. The slug route, unlike
+      // the family inventory, tells us which one EmDash will mutate.
+      const target = await currentRow(api.get(resource, query));
+      if (!target || obj(target.term).id !== a.id)
+        throw new ActionApplyError(
+          "This URL no longer selects the requested term. Reopen the term before editing it.",
+        );
+      return method === "updateTerm" ? put(resource, patch, query) : del(resource, query);
     }
     case "Taxonomy.reorderTerms":
       return post(
@@ -1207,7 +1233,9 @@ export async function checkEdit(
       "Custom fields may affect other translations. Open this credit through Bylines.",
     );
   await ensureParent(api, r);
-  if (preview && layoutChild(r)) preview.layoutId = str((await layoutRow(api, r, method)).id);
+  if (preview && definitionWrite(r, method))
+    preview.targetId = taxonomyGroup(record(await api.get("taxonomies/" + seg(r.id))));
+  if (preview && layoutChild(r)) preview.targetId = str((await layoutRow(api, r, method)).id);
   if (r.kind === "Taxonomy" && method === "updateTerm") {
     const patch = obj(a.patch);
     if (!termEditNeedsReview(patch)) return false;

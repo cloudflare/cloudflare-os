@@ -293,8 +293,8 @@ export function matchesLayoutDeletion(change: Change, kind: Ref["kind"], row: Da
   if (
     change.method !== "delete" ||
     change.ref.kind !== kind ||
-    !change.layoutId ||
-    change.layoutId !== row.id
+    !change.targetId ||
+    change.targetId !== row.id
   )
     return false;
   if (kind === "Section") return row.slug === change.ref.id && canDeleteSection(row);
@@ -639,8 +639,12 @@ function simulateList(
       x.ref.kind === "Taxonomy" &&
       (op === "Taxonomies.list" || (op === "Taxonomy.translations" && owned))
     ) {
-      for (const item of items)
-        if (item.name === x.ref.id && x.method === "update") editTaxonomy(item, obj(a.patch));
+      for (let index = items.length - 1; index >= 0; index--) {
+        const item = items[index];
+        if (item.name !== x.ref.id) continue;
+        if (x.method === "delete") items.splice(index, 1);
+        else if (x.method === "update") editTaxonomy(item, obj(a.patch));
+      }
     }
     if (op === "CollectionModel.listFields" && owned) {
       const i = items.findIndex((y) => y.slug === a.slug);

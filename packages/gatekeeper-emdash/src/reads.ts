@@ -622,6 +622,7 @@ export async function effectiveTermChanges(
 ) {
   const family = pending.filter((x) => x.ref.kind === "Taxonomy" && x.ref.id === r.id);
   let hierarchical = false;
+  let definitionId: string | undefined;
   if (checkParent || family.some((x) => setsTermParent(x.method, x.args))) {
     if (temporary(r.id)) {
       const create = pending.find(
@@ -631,12 +632,17 @@ export async function effectiveTermChanges(
     } else {
       const definition = record(await api.get("taxonomies/" + seg(r.id)));
       hierarchical = definition.hierarchical === true;
+      if (family.some((x) => x.method === "update")) definitionId = taxonomyGroup(definition);
     }
   }
   const changes: Change[] = [];
   for (const change of family) {
     const { method, args } = change;
-    if (method === "update" && obj(args.patch).hierarchical !== undefined)
+    if (
+      method === "update" &&
+      change.targetId === definitionId &&
+      obj(args.patch).hierarchical !== undefined
+    )
       hierarchical = obj(args.patch).hierarchical === true;
     if (!["updateTerm", "createTerm", "reorderTerms", "deleteTerm"].includes(method)) continue;
     if (method === "createTerm" && termInputIssue(obj(args.input))) continue;
@@ -786,12 +792,23 @@ export async function lookup(
     needs.push([kind, ...ids.filter((x) => x !== undefined && x !== null).map(str)]);
   const protect = () => needs.push(privateNeed(r));
   const staleActions = new Set<string>();
+  function checkDefinitionTarget(row: Data) {
+    for (const change of pending) {
+      if (
+        change.ref.kind !== "Taxonomy" ||
+        (change.method !== "update" && change.method !== "delete")
+      )
+        continue;
+      if (change.ref.id === (row.name ?? r.id) && change.targetId !== taxonomyGroup(row))
+        staleActions.add(change.key);
+    }
+  }
   function checkLayoutTarget(row: Data) {
     for (const change of pending) {
       if (!sameResource(r, change)) continue;
       if (
-        !change.layoutId ||
-        change.layoutId !== row.id ||
+        !change.targetId ||
+        change.targetId !== row.id ||
         (change.method === "delete" && !matchesLayoutDeletion(change, r.kind, row))
       )
         staleActions.add(change.key);
@@ -1475,6 +1492,7 @@ export async function lookup(
             : record(await api.get("taxonomies/" + seg(x.name), { locale: x.locale }));
         if (r.pin && taxonomyGroup(value) !== r.pin)
           throw new Error("The taxonomy changed. Select it again.");
+        checkDefinitionTarget(value);
         items.push(pick(assertId(value, x.id), taxonomyKeys));
       }
       return result(items);
@@ -1483,6 +1501,7 @@ export async function lookup(
       const x = record(await api.get("taxonomies/" + id(), { locale }));
       if (r.pin && taxonomyGroup(x) !== r.pin)
         throw new Error("The taxonomy changed. Select it again.");
+      checkDefinitionTarget(x);
       add("taxonomy", r.id, x.id, x.locale);
       return result(pick(x, taxonomyKeys));
     }

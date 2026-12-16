@@ -17,7 +17,7 @@ import {
 } from "@gadgets/gatekeeper-kit/actions";
 import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import { optionalWritePermission, type Grant, type Kind, type Ref } from "./resources";
-import { ensureParent, privateNeed, requirements, type TrashPage } from "./access";
+import { ensureParent, privateNeed, requirements, taxonomyGroup, type TrashPage } from "./access";
 import {
   prepareEntryRead,
   entryModel,
@@ -71,7 +71,7 @@ type Answer = {
   epoch: string;
   id?: string;
   menuLocale?: string;
-  layoutId?: string;
+  targetId?: string;
   revision?: string | null;
   result?: Data;
 };
@@ -269,11 +269,11 @@ export class Actions {
         );
     }
   }
-  #layoutId(change: Change, epoch: string) {
-    if (change.layoutId || !temporary(change.ref.id)) return change.layoutId;
+  #targetId(change: Change, epoch: string) {
+    if (change.targetId || !temporary(change.ref.id)) return change.targetId;
     // The creation result supplies the saved identity for edits queued
     // against a provisional handle, before it has a permanent name.
-    return this.#answer(change.ref.id, epoch)?.layoutId;
+    return this.#answer(change.ref.id, epoch)?.targetId;
   }
   #pending(view: View, epoch: string) {
     return view.handle
@@ -283,7 +283,7 @@ export class Actions {
       .map((x) => ({
         ...x,
         ref: this.#ref(x.ref, epoch),
-        layoutId: this.#layoutId(x, epoch),
+        targetId: this.#targetId(x, epoch),
         args: x.method === "call" ? x.args : this.#arguments(x.args, epoch, false),
       }));
   }
@@ -712,7 +712,7 @@ export class Actions {
       const d = await sendChange(
         api,
         this.grant,
-        { ...x, ref, args, layoutId: this.#layoutId(x, x.epoch) },
+        { ...x, ref, args, targetId: this.#targetId(x, x.epoch) },
         bytes,
         check,
       );
@@ -723,8 +723,10 @@ export class Actions {
         answer.id = resume && ref.kind === "Export" ? str(record(d).id) : keyFor(x.method, d, args);
         if (["createMenu", "createSection", "createWidgetArea"].includes(x.method)) {
           const id = record(d).id;
-          if (typeof id === "string" && id) answer.layoutId = id;
+          if (typeof id === "string" && id) answer.targetId = id;
         }
+        if (x.ref.kind === "Taxonomies" && x.method === "create")
+          answer.targetId = taxonomyGroup(record(d));
         if (x.method === "createMenu") {
           const locale = record(d).locale;
           if (typeof locale === "string" && locale) answer.menuLocale = locale;

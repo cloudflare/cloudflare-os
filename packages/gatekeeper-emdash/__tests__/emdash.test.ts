@@ -2862,7 +2862,9 @@ describe("domain behavior and observer coverage", () => {
     const term = { id: "term1", slug: "archive", locale: "en" };
     const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
     const rename = (slug: string) => taxonomy.write("updateTerm", { id: term.id, patch: { slug } });
-    get.mockResolvedValue({ terms: [term] });
+    get.mockImplementation(async (path) =>
+      path.endsWith("/" + term.slug) ? { term } : { terms: [term] },
+    );
     await rename("archive");
     const [id, same] = queue.submitAction.mock.calls[0];
     expect(same.autoApprovable).toBe(true);
@@ -2891,7 +2893,9 @@ describe("domain behavior and observer coverage", () => {
       const { session, actions, queue, get, send } = setup();
       const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
       const term = { id: "one", slug: "news", locale: "en" };
-      get.mockResolvedValue({ terms: [term] });
+      get.mockImplementation(async (path) =>
+        path.endsWith("/" + term.slug) ? { term } : { terms: [term] },
+      );
       await taxonomy.write("updateTerm", { id: term.id, patch: { slug: "updates" } });
       expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
         requirements(origin, [["term-list", "topics"]]),
@@ -2914,7 +2918,9 @@ describe("domain behavior and observer coverage", () => {
   it("checks for saved term copy before approving or applying a description clear", async () => {
     const { session, get, queue, actions, send } = setup();
     const term = { id: "term1", slug: "tag", locale: "en", description: "" };
-    get.mockResolvedValue({ terms: [term] });
+    get.mockImplementation(async (path) =>
+      path.endsWith("/" + term.slug) ? { term } : { terms: [term] },
+    );
     const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
     await taxonomy.write("updateTerm", { id: term.id, patch: { description: "" } });
     const [id, before] = queue.submitAction.mock.calls[0];
@@ -2928,12 +2934,34 @@ describe("domain behavior and observer coverage", () => {
     await actions.apply(reviewId);
     expect(send).toHaveBeenCalledTimes(1);
   });
+  it.each(["deleteTerm", "updateTerm"])(
+    "refuses %s if the exact route resolves a canonical sibling instead",
+    async (method) => {
+      const { session, actions, get, send, queue } = setup();
+      const legacy = { id: "old", slug: "news", locale: "fr-FR" };
+      const canonical = { id: "current", slug: "news", locale: "fr" };
+      get.mockImplementation(async (path) =>
+        path.endsWith("/news") ? { term: canonical } : { terms: [legacy, canonical] },
+      );
+      const family = await session({ kind: "Taxonomy", id: "topics" });
+      await family.write(method, {
+        id: "old",
+        ...(method === "updateTerm" && { patch: { label: "New" } }),
+      });
+      await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+        "requested term",
+      );
+      expect(get).toHaveBeenLastCalledWith("taxonomies/topics/terms/news", { locale: "fr-FR" });
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
   it("keeps term identity across renames and fallback locales and checks a taxonomy only once", async () => {
     const { session, api, get, tool, queue, actions, send } = setup();
     const parent = { id: "one", slug: "parent", locale: "en" };
     const child = { id: "two", slug: "before", locale: "fr" };
     const terms = [{ ...parent, children: [child] }];
     get.mockImplementation(async (path) => {
+      if (path === "taxonomies/topics/terms/after") return { term: child };
       if (path !== "taxonomies/topics/terms") throw new Error("unexpected taxonomy request");
       return { terms };
     });
@@ -3189,7 +3217,9 @@ describe("domain behavior and observer coverage", () => {
     get.mockImplementation(async (path, params) =>
       path === "manifest"
         ? { i18n: { defaultLocale: "en", locales: ["en", "fr"] } }
-        : { terms: terms.filter((row) => !params?.locale || row.locale === params.locale) },
+        : path.endsWith("/child")
+          ? { term: terms[1] }
+          : { terms: terms.filter((row) => !params?.locale || row.locale === params.locale) },
     );
     await family.write("updateTerm", {
       id: "child",
@@ -3378,7 +3408,9 @@ describe("domain behavior and observer coverage", () => {
       { id: "root", slug: "root", locale: "en" },
       { id: "child", slug: "child", locale: "en", parentId: "root" },
     ];
-    get.mockResolvedValue({ terms });
+    get.mockImplementation(async (path) =>
+      path.endsWith("/child") ? { term: terms[1] } : { terms },
+    );
     const args = { id: "child", patch: { label: "Edited", parentId: "" } };
     const legacy: Change = {
       ref,
@@ -3444,7 +3476,11 @@ describe("domain behavior and observer coverage", () => {
       { id: "child", locale: "en", slug: "child", label: "Saved", parentId: "old" },
     ];
     get.mockImplementation(async (path) =>
-      path === "taxonomies/topics" ? { taxonomy: definition } : { terms },
+      path === "taxonomies/topics"
+        ? { taxonomy: definition }
+        : path.endsWith("/child")
+          ? { term: terms[2] }
+          : { terms },
     );
     const move = () =>
       family.write("updateTerm", { id: "child", patch: { label: "Moved", parentId: "new" } });
@@ -3530,7 +3566,9 @@ describe("domain behavior and observer coverage", () => {
     await remove("parent");
     expect(await family.read("listTerms")).toEqual([]);
     const deletion = queue.submitAction.mock.calls.at(-1)![0];
-    get.mockResolvedValue({ terms: [parent] });
+    get.mockImplementation(async (path) =>
+      path.endsWith("/parent") ? { term: parent } : { terms: [parent] },
+    );
     await actions.apply(deletion);
     expect(send).toHaveBeenCalledWith("DELETE", "taxonomies/topics/terms/parent", undefined, {
       locale: "en",
@@ -6434,7 +6472,7 @@ describe("domain behavior and observer coverage", () => {
     const { api, get, send } = setup();
     const change = {
       method: "updateItem",
-      layoutId: "layout",
+      targetId: "layout",
       args: { id: "foreign", patch: { label: "oops" } },
       key: "key",
       createdAt: "",
@@ -6496,8 +6534,42 @@ describe("domain behavior and observer coverage", () => {
     get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
     expect(await canRead(api, observed)).toEqual([false]);
   });
+  it.each(["update", "delete"])("pins a taxonomy %s to its translation group", async (method) => {
+    const { session, queue, actions, get, send } = setup();
+    const directory = await session({ kind: "Taxonomies" });
+    const family = directory.child("Taxonomy", "topics");
+    const row = {
+      name: "topics",
+      id: "en",
+      locale: "en",
+      label: "Topics",
+      translationGroup: "one",
+    };
+    get.mockImplementation(async (path) =>
+      path === "taxonomies" ? { taxonomies: [row] } : { taxonomy: row },
+    );
+    await family.write(
+      method,
+      method === "delete" ? {} : { patch: { locale: "en", label: "Edited" } },
+    );
+    if (method === "delete") expect(await directory.read("list")).toEqual([]);
+    else expect(await family.read("read")).toMatchObject({ label: "Edited" });
+    row.translationGroup = "two";
+    expect(await directory.read("list")).toMatchObject([{ label: "Topics" }]);
+    expect(await family.read("read")).toMatchObject({ label: "Topics" });
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "taxonomy family changed",
+    );
+    expect(send).not.toHaveBeenCalled();
+    await family.write("delete");
+    row.id = "fr";
+    row.locale = "fr";
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    expect(send).toHaveBeenCalledWith("DELETE", "taxonomies/topics", undefined, undefined);
+  });
   it("sends the definition locale only in the query when editing a taxonomy", async () => {
-    const { session, queue, actions, send } = setup();
+    const { session, queue, actions, send, get } = setup();
+    get.mockResolvedValue({ taxonomy: { id: "def", translationGroup: "family" } });
     const taxonomy = (await session({ kind: "Taxonomies" })).child("Taxonomy", "topics");
     await taxonomy.write("update", { patch: { locale: "fr", label: "Sujets" } });
     expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(true);
@@ -6528,9 +6600,10 @@ describe("domain behavior and observer coverage", () => {
       labelSingular: "Topic",
     };
     get.mockImplementation(async (path, params) => {
-      if (path === "taxonomies") return { taxonomies: [de, en] };
+      if (path === "taxonomies")
+        return { taxonomies: [de, en].map((x) => ({ ...x, translationGroup: "group" })) };
       if (path.endsWith("/translations")) return { translations: [de, en] };
-      return { taxonomy: params?.locale === "de" ? de : en };
+      return { taxonomy: { ...(params?.locale === "de" ? de : en), translationGroup: "group" } };
     });
     await expect(family.write("update", { patch: { label: "News" } })).rejects.toThrow("locale");
     await expect(family.write("update", { patch: { label: "News", locale: "" } })).rejects.toThrow(
@@ -6550,7 +6623,7 @@ describe("domain behavior and observer coverage", () => {
       { ...de, ...shared },
       { ...en, ...local, ...shared },
     ];
-    expect(await family.read("read")).toMatchObject(all[1]);
+    expect(await family.read("read")).toMatchObject({ ...en, ...local, ...shared });
     expect(await family.read("read", { locale: "de" })).toMatchObject(all[0]);
     expect(await family.read("translations")).toMatchObject(all);
     expect(await directory.read("list")).toMatchObject(all);
