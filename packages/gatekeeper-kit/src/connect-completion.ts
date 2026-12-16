@@ -11,7 +11,7 @@
 import type { ConnectHandoff, GatekeeperUser } from "@gadgets/workshop-shared/gatekeeper";
 import { claimOAuth, isCurrentConnectAttempt } from "./connect-handshake";
 import { commitStagedCredentials, stageCredentials } from "./credential-stage";
-import { isConnectionSuperseded, type CredentialCoordinator } from "./credentials";
+import { ConnectionSupersededError, isConnectionSuperseded, type CredentialCoordinator } from "./credentials";
 import type { KvMutable } from "./kv";
 
 /** Why an authorized grant could not be kept and is handed back to provider disposal. */
@@ -193,6 +193,10 @@ export async function completeOAuthAttempt<
 
   const firstConnect = Boolean(attempt.firstConnect);
   const { startedUnder } = attempt;
+  // `connect()` skips its fence without a generation, so a record missing one is refused, not trusted.
+  if (typeof startedUnder !== "string") {
+    throw new Error("This connect attempt is out of date. Please start again.");
+  }
 
   const outcome = await exchange(attempt, { firstConnect, startedUnder });
   if (outcome.kind === "refused") return { kind: "refused", refusal: outcome.refusal };
@@ -264,6 +268,8 @@ export async function commitOAuthReconnect<Grant, Stage>(
 
   const { grant, startedUnder, writeMetadata } = extract(staged);
   try {
+    // A stage missing its generation cannot be fenced, so it is refused as overtaken.
+    if (typeof startedUnder !== "string") throw new ConnectionSupersededError();
     creds.connect(grant, { ifGeneration: startedUnder });
   } catch (error) {
     if (!isConnectionSuperseded(error)) throw error;

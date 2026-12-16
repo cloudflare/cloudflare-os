@@ -60,7 +60,7 @@ function makeHarness() {
 function armOAuth(
   kv: KvMutable,
   creds: CredentialCoordinator<Grant>,
-  options: { firstConnect?: boolean; now?: number } = {},
+  options: { firstConnect?: boolean; now?: number; omitStartedUnder?: boolean } = {},
 ): string {
   const now = options.now ?? 1_000;
   putInitiation<Pick<Attempt, "firstConnect">>(
@@ -68,8 +68,9 @@ function armOAuth(
   );
   const oauthNonce = advanceToOAuth<Attempt>(kv, "init-nonce", now + 1, () => ({
     codeVerifier: "verifier-1",
-    startedUnder: creds.connectionGeneration(),
-  }));
+    // An incomplete record, as one written without the generation would be.
+    ...(options.omitStartedUnder ? {} : { startedUnder: creds.connectionGeneration() }),
+  }) as Attempt);
   if (!oauthNonce) throw new Error("failed to advance to oauth");
   return oauthNonce;
 }
@@ -328,6 +329,29 @@ describe("completeOAuthAttempt", () => {
     expect(creds.stored()).toEqual(next);
     expect(kv.get("identity")).toBe("alice-new");
     expect(dispose).not.toHaveBeenCalled();
+  });
+
+  it("refuses an attempt or stage missing startedUnder instead of installing it unfenced", async () => {
+    const { kv, creds, storage, createUser, dispose } = makeHarness();
+    const live: Grant = { accessToken: "live-1", refreshToken: "ref-live", expiresAt: 100_000 };
+    creds.connect(live);
+    const exchange = vi.fn();
+
+    const oauthNonce = armOAuth(kv, creds, { firstConnect: false, omitStartedUnder: true });
+    await expect(completeOAuthAttempt<Attempt, Grant, Stage, never, string>({
+      kv, storage, creds, oauthNonce, now: 1_005, exchange, createUser, dispose, messages: MESSAGES,
+    })).rejects.toThrow("out of date");
+    expect(exchange).not.toHaveBeenCalled();
+
+    const stale: Grant = { accessToken: "stale", refreshToken: "ref-s", expiresAt: 200_000 };
+    const stageId = stageCredentials(kv, { grant: stale }, 1_005);
+    await expect(commitOAuthReconnect<Grant, Stage>({
+      kv, creds, stageId, now: 1_010,
+      extract: staged => ({ grant: staged.grant, startedUnder: staged.startedUnder }),
+      dispose, messages: MESSAGES,
+    })).rejects.toThrow(MESSAGES.superseded);
+    expect(dispose).toHaveBeenCalledWith(stale, "superseded");
+    expect(creds.stored()).toEqual(live);
   });
 
   it("discards an overtaken reconnect before staging when a newer reconnect starts during exchange", async () => {
