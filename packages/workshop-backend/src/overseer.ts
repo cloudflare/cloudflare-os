@@ -17322,9 +17322,11 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         this.impl.storage.chatCompactions.list({prefix: chatKeyPrefix(chatId)}))) {
       this.impl.storage.chatCompactions.deleteRecord(checkpoint);
     }
-    for (let title of this.impl.storage.chatActivityTitles.list({prefix: chatKeyPrefix(chatId)})) {
+    for (let title of Array.from(
+        this.impl.storage.chatActivityTitles.list({prefix: chatKeyPrefix(chatId)}))) {
       this.impl.storage.chatActivityTitles.deleteRecord(title);
     }
+    this.impl.storage.chatActivityNamingBudget.delete(chatId);
 
     // The chat's change stream: rows (retired included), the straggler-bridge boundary, and the
     // per-client dedupe records (which live exactly as long as the chat -- see submitCodeChange).

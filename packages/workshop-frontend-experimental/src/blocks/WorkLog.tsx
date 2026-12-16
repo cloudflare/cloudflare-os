@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef } from 'react'
+import { Badge } from '@cloudflare/kumo'
 import { Disclosure } from '@/components/Disclosure'
 import { MascotSlot, usePresenceSlot } from './presenceSlot'
 import { ToolStep, type ToolStepEntry } from './ToolStep'
@@ -83,6 +84,8 @@ export const WorkLog = ({ steps, toggledSteps, onToggleStep, startOpen = false, 
     <Step key={step.key} step={step} open={toggledSteps.has(step.key) !== startOpen} onToggleStep={onToggleStep} fresh={!first.current.has(step.key)} />
   ))
 
+  const errorCount = steps.filter((step) => step.type === 'call' && step.error).length
+
   if (grouped) {
     return (
       <div ref={summaryRef} className="flex min-w-0 flex-col">
@@ -91,10 +94,13 @@ export const WorkLog = ({ steps, toggledSteps, onToggleStep, startOpen = false, 
           onToggle={summary.onToggle}
           triggerClassName="min-h-9 gap-2 px-1.5 py-1.5 text-[13px]/5 font-normal"
           summary={
-            <span className="flex min-w-0 items-baseline gap-1.5">
+            <span className="flex min-w-0 items-center gap-1.5">
               <span key={summary.animated ? summary.label : undefined} className={summary.animated ? 'work-summary-fade truncate' : 'truncate'}>
                 {summary.label}
               </span>
+              {errorCount > 0 && (
+                <Badge variant="error">{errorCount === 1 ? '1 error' : `${errorCount} errors`}</Badge>
+              )}
               {summary.stepCount !== undefined && (
                 <span className="shrink-0 text-xs text-kumo-inactive">{summary.stepCount} steps</span>
               )}

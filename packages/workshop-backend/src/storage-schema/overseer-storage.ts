@@ -1934,6 +1934,12 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
             chatKey(r.chatId, r.firstSequence, r.kind === "rollup" ? 1 : 0),
       }),
 
+      // Per-chat passive activity-naming call counter used on usage-limited deployments so
+      // passive viewing has its own atomic allowance instead of spending daily agent turns.
+      chatActivityNamingBudget: collection<{ chatId: number; used: number }>()({
+        primaryKey: (r: { chatId: number; used: number }) => r.chatId,
+      }),
+
       // READ-ONLY LEGACY: pre-git-storage live drafts. Retained only as migration input (the
       // conversion change folds them in and deletes them); nothing else reads or writes it, apart
       // from deleteChat's defensive sweep.

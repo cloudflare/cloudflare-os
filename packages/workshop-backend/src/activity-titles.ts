@@ -28,7 +28,7 @@ const MAX_ASK_CHARS = 200;
 const MAX_SPAN_DIGEST_CHARS = 400;
 const MAX_ASK_LOOKBACK = 40;
 const MAX_SCAN_WINDOW_ROWS = 40;
-const MAX_TITLES_PER_LIMITED_CHAT = 64;
+const MAX_LIMITED_NAMING_CALLS_PER_CHAT = 16;
 const QUICK_MODEL_TIMEOUT_MS = 15_000;
 
 // Strip credentials, paths, queries, and fragments from URLs (including share-link bearer
@@ -327,16 +327,22 @@ export async function nameChatActivitySpans(
   const missing: { key: string; span: ChatActivitySpan }[] = [];
   const seen = new Set<string>();
 
-  for (const span of rawSpans) {
+  for (const raw of rawSpans.slice(0, MAX_SPANS_PER_CALL)) {
     if (
-      !Number.isSafeInteger(span.firstSequence) ||
-      !Number.isSafeInteger(span.lastSequence) ||
-      span.firstSequence < 0 ||
-      span.firstSequence > span.lastSequence ||
-      span.lastSequence >= ctx.nextSequence
+      !Number.isSafeInteger(raw.firstSequence) ||
+      !Number.isSafeInteger(raw.lastSequence) ||
+      raw.firstSequence < 0 ||
+      raw.firstSequence > raw.lastSequence ||
+      raw.lastSequence >= ctx.nextSequence
     ) {
       continue;
     }
+    // Copy only declared span fields so extra unvalidated RPC properties cannot reach storage.
+    const span: ChatActivitySpan = {
+      kind: raw.kind,
+      firstSequence: raw.firstSequence,
+      lastSequence: raw.lastSequence,
+    };
     const key = activityTitleKey(span);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -346,23 +352,13 @@ export async function nameChatActivitySpans(
     );
     if (existing && existing.lastSequence === span.lastSequence) {
       resolved[key] = existing.title;
-    } else if (missing.length < MAX_SPANS_PER_CALL) {
+    } else {
       missing.push({ key, span });
     }
   }
 
   // Only generate titles while the chat is idle so live phases never freeze prematurely.
   if (missing.length === 0 || ctx.active) return resolved;
-
-  // On usage-limited deployments, bound passive title spend per chat with a read-only count
-  // rather than consuming the owner's daily agent-turn allowance.
-  if (isCloudflareLimitsEnabled(ctx.env)) {
-    let existingCount = 0;
-    for (const _ of ctx.storage.chatActivityTitles.list({ prefix: chatKeyPrefix(chatId) })) {
-      existingCount++;
-      if (existingCount >= MAX_TITLES_PER_LIMITED_CHAT) return resolved;
-    }
-  }
   const sections: string[] = [];
   const eligible = new Map<string, ChatActivitySpan>();
   for (const { key, span } of missing) {
@@ -401,6 +397,13 @@ export async function nameChatActivitySpans(
   const preMeta = ctx.storage.chatMeta.get(chatId);
   if (!preMeta || preMeta.activeAgent !== undefined) return resolved;
 
+  // Reserve one call atomically before inference on usage-limited deployments so concurrent
+  // viewers and failed/empty replies still stay within the chat's passive naming allowance.
+  if (isCloudflareLimitsEnabled(ctx.env)) {
+    const used = ctx.storage.chatActivityNamingBudget.get(chatId)?.used ?? 0;
+    if (used >= MAX_LIMITED_NAMING_CALLS_PER_CHAT) return resolved;
+    ctx.storage.chatActivityNamingBudget.put({ chatId, used: used + 1 });
+  }
   let text: string;
   try {
     text = await completeText(
@@ -439,7 +442,8 @@ export async function nameChatActivitySpans(
   for (const [key, title] of parsed) {
     const span = eligible.get(key);
     if (!span) continue;
-    ctx.storage.chatActivityTitles.put({ chatId, ...span, title });
+    const { kind, firstSequence, lastSequence } = span;
+    ctx.storage.chatActivityTitles.put({ chatId, kind, firstSequence, lastSequence, title });
     resolved[key] = title;
   }
   return resolved;

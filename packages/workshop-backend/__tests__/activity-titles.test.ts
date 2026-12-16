@@ -330,11 +330,21 @@ describe("activity-titles", () => {
     }
     expect(spy).not.toHaveBeenCalled();
 
-    // Usage-limited deployment caps uncached generation per chat while still serving cached hits.
-    for (let i = 0; i < 64; i++) {
-      storage.chatActivityTitles.put({ chatId: 1, kind: "phase", firstSequence: i, lastSequence: i, title: `Cached ${i}` });
-    }
+    // Usage-limited deployment atomically reserves passive naming calls before dispatch (including
+    // failed/empty calls) and stops once capped while still serving cached hits.
+    storage.chatActivityTitles.put({ chatId: 1, kind: "phase", firstSequence: 1, lastSequence: 1, title: "Cached 1" });
+    storage.chatActivityNamingBudget.put({ chatId: 1, used: 15 });
     const limitedEnv = { ...env, ENABLE_CLOUDFLARE_LIMITS: "true" } as Cloudflare.Env;
+    const { spy: limitedSpy } = spyFetch(() => makeSseResponse("not json"));
+    // 16th call reserves the final slot even though the reply is unparseable.
+    expect(await nameChatActivitySpans(
+      makeCtx(storage, { env: limitedEnv, nextSequence }),
+      1,
+      [{ kind: "rollup", firstSequence: 1, lastSequence: 2 }],
+    )).toEqual({});
+    expect(limitedSpy).toHaveBeenCalledTimes(1);
+    expect(storage.chatActivityNamingBudget.get(1)?.used).toBe(16);
+    // Subsequent uncached calls are blocked; cached hits still return.
     expect(await nameChatActivitySpans(
       makeCtx(storage, { env: limitedEnv, nextSequence }),
       1,
@@ -343,7 +353,37 @@ describe("activity-titles", () => {
         { kind: "rollup", firstSequence: 1, lastSequence: 2 },
       ],
     )).toEqual({ "p:1:1": "Cached 1" });
-    expect(spy).not.toHaveBeenCalled();
+    expect(limitedSpy).toHaveBeenCalledTimes(1);
+
+    // Extra unvalidated RPC properties cannot overwrite chatId or persist junk, and inputs >16 are bounded.
+    const { spy: scopeSpy } = spyFetch(() => makeSseResponse(JSON.stringify({ "r:1:2": "Scoped title" })));
+    scopeSpy.mockClear();
+    const forgedSpan = Object.assign(
+      { kind: "rollup" as const, firstSequence: 1, lastSequence: 2 },
+      { chatId: 999, injected: "evil" },
+    );
+    expect(await nameChatActivitySpans(makeCtx(storage, { nextSequence }), 1, [forgedSpan])).toEqual({
+      "r:1:2": "Scoped title",
+    });
+    expect(scopeSpy).toHaveBeenCalledTimes(1);
+    const savedRows = [...storage.chatActivityTitles.list()];
+    expect(savedRows).toContainEqual({
+      chatId: 1,
+      kind: "rollup",
+      firstSequence: 1,
+      lastSequence: 2,
+      title: "Scoped title",
+    });
+    expect(savedRows.some((row) => row.chatId === 999)).toBe(false);
+
+    // Oversized input past MAX_SPANS_PER_CALL (16) does not inspect trailing spans.
+    const extraSpans = Array.from({ length: 20 }, (_, i) => ({
+      kind: "phase" as const,
+      firstSequence: 100 + i,
+      lastSequence: 100 + i,
+    }));
+    extraSpans.push({ kind: "phase", firstSequence: 1, lastSequence: 1 });
+    expect(await nameChatActivitySpans(makeCtx(storage, { nextSequence }), 1, extraSpans)).toEqual({});
 
     // Wide span (>80 rows) with intervening changes records stops early and keeps head + tail.
     const wideStorage = makeOverseerStorage(makeMockStorage());
