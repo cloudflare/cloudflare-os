@@ -169,9 +169,10 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   // Warn directly on pending connection requests that would block existing collaborators.
   const pendingConnectionRequests = useMemo(() =>
     chat.status === 'ready'
-      ? [...chat.items, ...chat.pinned]
-          .filter((item) => item.kind === 'connection' && item.state === 'pending')
-          .map((item) => ({ id: item.id, candidate: { vendorId: item.vendorId, urlPattern: item.resourceUrlPattern } }))
+      ? [...chat.items, ...chat.pinned].flatMap((item) =>
+          item.kind === 'connection' && item.state === 'pending'
+            ? [{ id: item.id, candidate: { vendorId: item.vendorId, urlPattern: item.resourceUrlPattern } }]
+            : [])
       : [],
     [chat],
   )

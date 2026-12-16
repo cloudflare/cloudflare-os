@@ -81,7 +81,7 @@ export const useWorkspaceConnectWarning = ({ workspaceId, candidate, ownerOnly, 
 }
 
 export type PendingConnectRequest = {
-  id: string
+  id: string | number
   candidate: PreflightConnectCandidate
 }
 
@@ -92,10 +92,10 @@ export type PendingConnectRequest = {
 export const usePendingConnectWarnings = (
   workspaceId: string | undefined,
   requests: readonly PendingConnectRequest[],
-): ((id: string) => ConnectNotice | undefined) => {
+): ((id: string | number) => ConnectNotice | undefined) => {
   const { api, user, reconnecting } = useApi()
   const viewerId = user?.id
-  const [notices, setNotices] = useState<ReadonlyMap<string, ConnectNotice>>(() => new Map())
+  const [notices, setNotices] = useState<ReadonlyMap<string | number, ConnectNotice>>(() => new Map())
 
   const key = requests
     .map(({ id, candidate }) =>
@@ -126,7 +126,7 @@ export const usePendingConnectWarnings = (
     ).then(
       (entries) => {
         if (!current) return
-        const next = new Map<string, ConnectNotice>()
+        const next = new Map<string | number, ConnectNotice>()
         for (const [id, notice] of entries) {
           if (notice) next.set(id, notice)
         }
@@ -139,5 +139,5 @@ export const usePendingConnectWarnings = (
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, viewerId, reconnecting, workspaceId, key])
 
-  return useCallback((id: string) => notices.get(id), [notices])
+  return useCallback((id: string | number) => notices.get(id), [notices])
 }

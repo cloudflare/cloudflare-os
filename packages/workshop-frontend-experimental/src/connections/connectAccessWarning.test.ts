@@ -3,11 +3,12 @@ import type { AiChatAuthorInfo, CollaboratorInfo } from '@gadgets/workshop-share
 import { connectNotice, preflightConnect } from '@gadgets/workshop-shared/connect-preflight'
 
 const person = (id: string, name: string, access: CollaboratorInfo['access']): CollaboratorInfo => ({
-  profile: { id, name },
+  profile: { type: 'user', id, name },
   access,
+  addedBy: [],
 })
 
-const profile = (id: string, name: string): AiChatAuthorInfo => ({ id, name })
+const profile = (id: string, name: string): AiChatAuthorInfo => ({ type: 'user', id, name })
 
 const fakeOverseer = (collaborators: CollaboratorInfo[]) => () => ({
   listCollaborators: async () => collaborators,
