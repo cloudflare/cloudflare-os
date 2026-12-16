@@ -16,6 +16,7 @@ import {
 } from "./access";
 import {
   record,
+  mediaFolderName,
   memberTerm,
   bylineConflict,
   entryModel,
@@ -177,10 +178,19 @@ function checkContentKeys(ref: Ref, method: string, args: Data) {
       throw new ActionApplyError("Reserved EmDash keys cannot be used as entry field names.");
 }
 
+function requireFolderName(value: unknown) {
+  const name = mediaFolderName(value);
+  if (!name)
+    throw new ActionApplyError("Folder names must contain 1 to 200 characters after trimming.");
+  return name;
+}
+
 export function projectChange(ref: Ref, method: string, args: Data) {
   requireWriteAccess(ref, method, args);
   checkContentKeys(ref, method, args);
   const op = ref.kind + "." + method;
+  if (op === "MediaLibrary.createFolder" || op === "MediaFolder.rename")
+    return { name: requireFolderName(args.name) };
   if (ref.kind === "Moderation") {
     const ids = method === "bulk" && Array.isArray(args.ids) ? args.ids : [args.id];
     if (!ids.length || ids.length > 100)
@@ -701,9 +711,9 @@ export async function sendChange(
     case "MediaLibrary.move":
       return put("media/" + argId(), { folderId: a.folderId });
     case "MediaLibrary.createFolder":
-      return post("media/folders", { name: a.name });
+      return post("media/folders", { name: requireFolderName(a.name) });
     case "MediaFolder.rename":
-      return put("media/folders/" + id(), { name: a.name });
+      return put("media/folders/" + id(), { name: requireFolderName(a.name) });
     case "MediaFolder.delete":
       return del("media/folders/" + id());
     case "Asset.update":

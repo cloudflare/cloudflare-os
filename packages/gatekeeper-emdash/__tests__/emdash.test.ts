@@ -5668,6 +5668,63 @@ describe("domain behavior and observer coverage", () => {
     get.mockResolvedValue({ taxonomy: { ...current, translationGroup: "other" } });
     await expect(taxonomy.read("read")).rejects.toThrow("taxonomy changed");
   });
+  it("uses the durable inventory permission even after a listed folder is deleted", async () => {
+    const { session, get, queue, api } = setup();
+    const library = await session({ kind: "MediaLibrary" });
+    const news = { id: "news", name: "News" };
+    get.mockResolvedValueOnce({ items: [news] });
+    expect(await library.read("listFolders")).toEqual([news]);
+    const observed = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    expect(observed).toEqual(requirements(origin, [["folders"]]));
+    get.mockResolvedValueOnce({ items: [] });
+    expect(await canRead(api, observed)).toEqual([true]);
+    get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, observed)).toEqual([false]);
+  });
+  it("validates trimmed folder names before queuing, including renames of pending folders", async () => {
+    const { session, queue } = setup();
+    const library = await session({ kind: "MediaLibrary" });
+    const folder = library.child("MediaFolder", "one");
+    for (const name of ["", "  ", "x".repeat(201)]) {
+      await expect(library.write("createFolder", { name })).rejects.toThrow("1 to 200");
+      await expect(folder.write("rename", { name })).rejects.toThrow("1 to 200");
+    }
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    const name = "x".repeat(200);
+    const id = await library.write("createFolder", { name: " " + name + " " });
+    const created = library.child("MediaFolder", id);
+    await expect(created.write("rename", { name: "\t" })).rejects.toThrow("1 to 200");
+    expect(await created.read("read")).toEqual({ id, name });
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+  });
+  it("resolves folder previews between pages without emitting a saved ID twice", async () => {
+    const { session, get, send, queue, actions } = setup();
+    const library = await session({ kind: "MediaLibrary" });
+    const renamed = { id: "news", name: "Archive Z" };
+    const created = { id: "saved", name: "Archive Y" };
+    const first = { id: "first", name: "Archive A" };
+    const next = { id: "next", name: "Archive B" };
+    get.mockImplementation(async (path, params) => {
+      if (path === "media/folders/news") return { item: { id: "news", name: "News" } };
+      if (path !== "media/folders") throw Error(path);
+      return params?.cursor
+        ? { items: [next, created, renamed] }
+        : { items: [first], nextCursor: "next" };
+    });
+    send.mockResolvedValueOnce({ item: renamed }).mockResolvedValueOnce({ item: created });
+    await library.child("MediaFolder", renamed.id).write("rename", { name: " Archive Z " });
+    const id = await library.write("createFolder", { name: " Archive Y " });
+    const pages = library.pages("listFolders", { query: "archive" });
+    expect(await pages.next()).toEqual([{ id, name: created.name }, renamed, first]);
+    for (const [action] of queue.submitAction.mock.calls) await actions.apply(action);
+    expect(send.mock.calls.map((call) => call[2])).toEqual([
+      { name: renamed.name },
+      { name: created.name },
+    ]);
+    expect(await pages.next()).toEqual([next]);
+    expect(await pages.next()).toBeNull();
+    pages.close();
+  });
   it("matches the final folder names without pulling a later provider match onto page one", async () => {
     const { session, get, queue } = setup();
     const news = { id: "news", name: "News" };
@@ -5699,7 +5756,7 @@ describe("domain behavior and observer coverage", () => {
       other,
     ]);
     expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
-      requirements(origin, [["folders"], ["folder", news.id], ["folder", other.id]]),
+      requirements(origin, [["folders"]]),
     );
     expect(await pages.next()).toEqual([{ id: old.id, name: "Archive 2021" }]);
     expect(get).toHaveBeenLastCalledWith("media/folders", {

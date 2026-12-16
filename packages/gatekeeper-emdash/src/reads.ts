@@ -47,7 +47,7 @@ import {
 // one status filter to a query with a different filter.
 type TransitionCursor = { main?: string; scan: string; remaining: string[] };
 type OrderedEntryCursor = { main: string; allStatuses: true };
-type RedirectCursor = { main: string; firstPageIds: string[] };
+type PreviewCursor = { main: string; previewIds: string[] };
 type InboxCursor = {
   main?: string;
   sources: Record<string, string>;
@@ -57,7 +57,7 @@ type InboxCursor = {
 export type Result = {
   value: unknown;
   needs: Need[];
-  cursor?: string | TransitionCursor | OrderedEntryCursor | RedirectCursor | InboxCursor;
+  cursor?: string | TransitionCursor | OrderedEntryCursor | PreviewCursor | InboxCursor;
   staleActions?: Set<string>;
   titleField?: string;
   /** Keep fallback values for pending edits separate from the RPC summary. */
@@ -162,6 +162,11 @@ export async function entryModel(api: Source, r: Ref, withFields = false) {
 function listSearch(value: unknown) {
   const q = String(value ?? "").trim();
   return q ? { q } : {};
+}
+
+export function mediaFolderName(value: unknown) {
+  const name = typeof value === "string" ? value.trim() : "";
+  return name && name.length <= 200 ? name : undefined;
 }
 
 function folderNameKey(value: string) {
@@ -1183,15 +1188,18 @@ export async function lookup(
       });
     }
     case "MediaLibrary.listFolders": {
+      // The inventory and all names share media:read, which outlives an individual folder.
       add("folders");
       const data = await api.get("media/folders", { ...query, ...listSearch(a.query) });
       const items = rows(data.items);
       const names = new Map<string, string | null>();
       for (const change of pending) {
-        if (change.method === "createFolder") names.set(change.key, str(change.args.name).trim());
+        // Ignore invalid names still queued by an older Worker.
+        const name = mediaFolderName(change.args.name);
+        if (change.method === "createFolder" && name) names.set(change.key, name);
         if (change.ref.kind !== "MediaFolder") continue;
         if (change.method === "delete") names.set(str(change.ref.id), null);
-        if (change.method === "rename") names.set(str(change.ref.id), str(change.args.name).trim());
+        if (change.method === "rename" && name) names.set(str(change.ref.id), name);
       }
       const term = folderNameKey(String(a.query ?? ""));
       const matches = (name: string) => folderNameKey(name).includes(term);
@@ -1226,7 +1234,6 @@ export async function lookup(
           const folderId = str(item.id);
           const name = names.has(folderId) ? names.get(folderId) : str(item.name);
           if (!name || !matches(name)) return [];
-          if (!temporary(folderId)) add("folder", folderId);
           return [{ id: folderId, name }];
         }),
         data,

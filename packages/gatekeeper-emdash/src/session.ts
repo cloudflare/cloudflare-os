@@ -385,19 +385,28 @@ export class Actions {
       await filterDraftLocales(this.api, result, str(r.id), obj(args.options ?? {}).locale);
     if ((await this.api.epoch()) !== epoch)
       throw new Error("Your EmDash account changed during this read.");
-    if (r.kind === "Redirects" && method === "list") {
-      // Only page one adds rules outside the provider's order. Remember the
-      // IDs actually shown after filtering. Pending edits can change between
-      // pages, and a provisional creation may now have a provider ID.
-      const firstPageIds =
-        typeof cursor === "object" && "firstPageIds" in cursor
-          ? cursor.firstPageIds
-          : rows(result.value).map((item) => str(item.id));
-      if (cursor) {
-        const shown = new Set(firstPageIds.map((id) => this.#resolve(id, epoch, false)));
-        result.value = rows(result.value).filter((row) => !shown.has(row.id));
+    const folders = r.kind === "MediaLibrary" && method === "listFolders";
+    if (folders || (r.kind === "Redirects" && method === "list")) {
+      // A preview may land later in provider order on approval, possibly
+      // under a new ID. Resolve prior previews each time the cursor resumes.
+      const previous =
+        typeof cursor === "object" && "previewIds" in cursor ? cursor.previewIds : [];
+      const shown = new Set(previous.map((id) => this.#resolve(id, epoch, false)));
+      const items = rows(result.value).filter((row) => !shown.has(row.id));
+      result.value = items;
+      if (typeof result.cursor === "string") {
+        // Only page one inserts extra rows. A folder on a later page can
+        // also move if its pending rename changes the saved sort key.
+        const moved = new Set(
+          folders
+            ? relevant
+                .filter((x) => x.ref.kind === "MediaFolder" && x.method === "rename")
+                .map((x) => x.ref.id)
+            : [],
+        );
+        const added = items.map((item) => str(item.id)).filter((id) => !cursor || moved.has(id));
+        result.cursor = { main: result.cursor, previewIds: previous.concat(added) };
       }
-      if (typeof result.cursor === "string") result.cursor = { main: result.cursor, firstPageIds };
     }
     if (r.kind === "Collection" && method === "listTrash") {
       const locale = obj(args.options ?? {}).locale;

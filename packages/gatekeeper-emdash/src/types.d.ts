@@ -757,7 +757,7 @@ export interface EmDashMediaLibrary {
   /** Opens one folder. */
   getFolder(id: string): Promise<EmDashMediaFolder>;
 
-  /** Creates a named folder. */
+  /** Creates a folder. The trimmed name must have 1 to 200 characters. */
   createFolder(name: string): Promise<EmDashMediaFolder>;
 
   /** Moves an asset to a folder, or back to the main library with null. */
@@ -778,7 +778,7 @@ export interface EmDashMediaFolder {
   /** Uploads a file directly into this folder. */
   upload(file: EmDashFile, options?: EmDashUploadOptions): Promise<EmDashFolderAsset>;
 
-  /** Renames the folder. */
+  /** Renames the folder. The trimmed name must have 1 to 200 characters. */
   rename(name: string): Promise<void>;
 
   /** Removes the folder and returns its assets to the main library. */
