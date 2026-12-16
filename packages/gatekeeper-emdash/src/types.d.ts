@@ -1408,7 +1408,7 @@ export interface EmDashMaintenance {
     },
   ): Promise<void>;
 
-  /** Rebuilds search for a collection. */
+  /** Requires approval. Rebuilding drops the collection’s search index. Public results may be missing until it succeeds. */
   rebuildSearch(collection: string): Promise<void>;
 
   /** Repairs the media index across the site or within one collection. */

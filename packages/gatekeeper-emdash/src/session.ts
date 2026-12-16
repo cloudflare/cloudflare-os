@@ -35,7 +35,6 @@ import {
   includeIncomingMedia,
   filterDraftLocales,
   lookup,
-  maxManifestBytes,
   maxQueuedFileBytes,
   record,
   type Result,
@@ -59,6 +58,7 @@ import {
 } from "./writes";
 import {
   digest,
+  maxManifestBytes,
   obj,
   pick,
   PluginDefinitionError,

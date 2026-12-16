@@ -40,6 +40,7 @@ import {
 } from "./simulation";
 import {
   filePath,
+  maxManifestBytes,
   obj,
   pick,
   ProviderError,
@@ -85,8 +86,6 @@ export type Result = {
   titleSources?: Map<string, Data>;
 };
 export const roles = ["", "subscriber", "contributor", "author", "editor", "admin"];
-/** EmDash transfer packages permit at most 8 MiB for manifest.json. */
-export const maxManifestBytes = 8 * 1024 * 1024;
 /** Workshop's per-action upload limit applies equally to buffers and streams. */
 export const maxQueuedFileBytes = 16 * 1024 * 1024;
 export const transfer = "admin/transfer/";

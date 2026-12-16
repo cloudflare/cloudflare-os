@@ -12,6 +12,7 @@ import {
 import {
   obj,
   parseJson,
+  sha256Hex,
   EmDashApi,
   ProviderError,
   type Data,
@@ -3540,6 +3541,26 @@ describe("MCP and REST adapters", () => {
       if (!unknown) expect(failed?.message).toContain("Read the job state again");
     },
   );
+  it("requires a decision before dropping the live search index", async () => {
+    const { session, queue, send, actions } = setup();
+    for (const kind of ["Maintenance", "Administration"] as const)
+      expect(allowedKinds({ ...grant, ref: { kind } }).map((k) => k.tag)).not.toContain(
+        "emdash-maintenance-rebuildsearch",
+      );
+    const maintenance = await session({ kind: "Maintenance" });
+    await maintenance.write("rebuildSearch", { collection: "posts" });
+    const [id, approval] = queue.submitAction.mock.calls[0];
+    expect(approval.autoApprovable).toBe(false);
+    expect(JSON.stringify(approval)).toContain("drops the live search index");
+    expect(JSON.stringify(approval)).toContain("public search");
+    expect(send).not.toHaveBeenCalled();
+    await actions.apply(id);
+    expect(send.mock.calls[0].slice(0, 3)).toEqual([
+      "POST",
+      "search/rebuild",
+      { collection: "posts" },
+    ]);
+  });
   it("always reviews the collection deletion risk of media maintenance", async () => {
     const { session, queue, send, actions } = setup();
     const maintenance = await session({ kind: "Maintenance" });
@@ -7382,6 +7403,51 @@ describe("domain behavior and observer coverage", () => {
     expect(allowedKinds({ ...grant, ref: article }).map((x) => x.tag)).not.toContain(
       "emdash-thread-reply",
     );
+  });
+  it("accepts an 8 MiB plan in both REST responses without widening other routes", async () => {
+    const real = new EmDashApi(origin, {
+      epoch: async () => "first",
+      getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+      hasPluginScope: async () => true,
+      assertConnectionCurrent: vi.fn(),
+      setMcpSessionId: vi.fn(),
+      noteCredentialsExpired: vi.fn(),
+    });
+    const { session, actions, queue, send, get } = setup();
+    send.mockImplementation(real.send.bind(real));
+    get.mockImplementation(real.get.bind(real));
+    const job = await session({ kind: "Import", id: "job" });
+    const plan = { packageDigest: "package", target: { siteId: "" } };
+    plan.target.siteId = "x".repeat(8 * 1024 * 1024 - JSON.stringify(plan).length);
+    const planDigest = "sha256:" + (await sha256Hex(JSON.stringify(plan)));
+    const operation = { id: "job", state: "planned", planDigest };
+    const response = () => Response.json({ success: true, data: { operation, plan, planDigest } });
+    const fetcher = vi.fn<typeof fetch>(async () => response());
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      await job.write("analyze");
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      expect(send.mock.calls[0].slice(0, 2)).toEqual([
+        "POST",
+        "admin/transfer/imports/job/analyze",
+      ]);
+      expect(await job.read("plan")).toMatchObject({ planDigest, packageDigest: "package" });
+      expect(queue.authorizeObservation).toHaveBeenCalledTimes(1);
+      plan.target.siteId = plan.target.siteId.slice(1);
+      await expect(job.read("plan")).rejects.toThrow("Reread plan()");
+      expect(queue.authorizeObservation).toHaveBeenCalledTimes(1);
+      await expect(real.get("admin/transfer/imports/job")).rejects.toThrow(ResponseTooLargeError);
+      await expect(real.get("admin/transfer/imports/job/analyze")).rejects.toThrow(
+        ResponseTooLargeError,
+      );
+      plan.target.siteId += "x".repeat(64 * 1024);
+      await expect(job.read("plan")).rejects.toThrow(ResponseTooLargeError);
+      await expect(real.send("POST", "admin/transfer/imports/job/analyze", {})).rejects.toThrow(
+        ResponseTooLargeError,
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
   it("preserves a full 8 MiB export manifest and cancels overflow before authorizing reads", async () => {
     const { api, session, queue } = setup();

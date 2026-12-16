@@ -30,7 +30,7 @@ const eligible: Partial<Record<Kind, string>> = {
   Administration: "invalidateCache",
   Users: "update",
   Redirects: "create",
-  Maintenance: "rebuildSearch repairMediaUsage retryMediaWork",
+  Maintenance: "repairMediaUsage retryMediaWork",
   Transfers: "startExport createImport",
   Export: "advance resumeAfterReview",
   Import: "uploadFile analyze",
@@ -65,8 +65,10 @@ const reviewOnly: Partial<Record<Kind, string>> = {
   BlockType: "activate",
   Moderation: "setStatus bulk delete",
   Administration: "updateSettings",
-  // Rule 1. The media maintenance step can drop a pending collection's table.
-  Maintenance: "configureSearch advanceMediaActivation advanceMediaIndex retryCollectionDeletion",
+  // Rule 1. A rebuild drops the live search index. Media maintenance can
+  // also drop a pending collection's table.
+  Maintenance:
+    "configureSearch rebuildSearch advanceMediaActivation advanceMediaIndex retryCollectionDeletion",
   Import: "execute advance cancel abandon resumeAfterReview",
   // Rule 7 covers membership and sign-in policy.
   Users: "setEnabled addDomain updateDomain deleteDomain",
@@ -304,6 +306,9 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
           " If the replacement media is unavailable the section will have no preview image.";
     }
   }
+  if (x.method === "rebuildSearch")
+    summary =
+      "Rebuild search for this collection. EmDash drops the live search index before recreating it. The collection can disappear from public search during the rebuild and stay missing if it fails.";
   if (x.method === "advanceMediaIndex")
     summary =
       "Run one site-wide maintenance step. EmDash can advance pending collection deletions and permanently drop their content tables before indexing media.";

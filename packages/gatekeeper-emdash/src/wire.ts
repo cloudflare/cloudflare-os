@@ -10,6 +10,10 @@ import { withClient, type ConnectionAccount } from "@gadgets/mcp-shared/connecti
 import { readTextCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import { guardedFetch, MAX_RESPONSE_BYTES, isAllowedUrl } from "@gadgets/mcp-shared/fetch";
 
+/** EmDash applies its 8 MiB manifest limit to stored import plans as well. */
+export const maxManifestBytes = 8 * 1024 * 1024;
+const maxPlanResponseBytes = maxManifestBytes + 64 * 1024;
+
 export type Data = Record<string, unknown>;
 export function obj(value: unknown): Data {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -424,7 +428,16 @@ export class EmDashApi implements Source {
   async send(method: string, path: string, data?: Data | FormData | Uint8Array, params?: Data) {
     const response = await this.#request(method, path, data, params);
     if (response.status === 204) return {};
-    const payload = obj(parseJson(await readTextCapped(response, MAX_RESPONSE_BYTES)));
+    // Final analysis returns the complete plan after saving it. Use the same
+    // allowance as a subsequent plan read, including the operation envelope.
+    const planResponse =
+      (method === "GET" && /^admin\/transfer\/imports\/[^/]+\/plan$/.test(path)) ||
+      (method === "POST" && /^admin\/transfer\/imports\/[^/]+\/analyze$/.test(path));
+    const payload = obj(
+      parseJson(
+        await readTextCapped(response, planResponse ? maxPlanResponseBytes : MAX_RESPONSE_BYTES),
+      ),
+    );
     if (payload.success !== true) throw new ProviderError(response.status, "INVALID_RESPONSE");
     if (Array.isArray(payload.data)) return { items: payload.data };
     return obj(payload.data ?? {});
