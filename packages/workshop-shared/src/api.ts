@@ -6617,7 +6617,8 @@ export interface Overseer extends RpcTarget {
   /**
    * Renders a gatekeeper-authored static HTML approval card for pending action `id`, or `null`
    * when the action is not pending, is a resource creation, belongs to a restricted workspace,
-   * has no gatekeeper card, or its connection has been removed or is unusable.
+   * has no gatekeeper card, or its connection has been removed. Throws when the connection is
+   * temporarily blocked pending restart or when rendering fails, so callers can retry later.
    *
    * Rendered on demand through `Gatekeeper.renderActionCard()` rather than stored in the action
    * log. Requires workspace build access.

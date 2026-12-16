@@ -2710,8 +2710,9 @@ function renderLinearActionCard(action: StoredAction, description: ActionDescrip
       if (action.synthetic.assignee) {
         attrs.push({ label: "Assignee", value: action.synthetic.assignee.displayName ?? action.synthetic.assignee.name });
       }
-      if (action.synthetic.labels.nodes.length) {
-        attrs.push({ label: "Labels", value: { kind: "tags", items: action.synthetic.labels.nodes.map(l => l.name) } });
+      const labelNodes = action.synthetic.labels?.nodes ?? [];
+      if (labelNodes.length) {
+        attrs.push({ label: "Labels", value: { kind: "tags", items: labelNodes.map(l => l.name) } });
       }
       if (action.input.priority !== undefined) {
         const p = numToPriority(action.input.priority);

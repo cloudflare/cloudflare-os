@@ -1,9 +1,12 @@
 import type {
   AffectedCollaborator,
+  AiChatMetadata,
   CollaboratorInfo,
+  GatekeeperClient,
   GatekeeperVendorInfo,
   ObserverBindingNeed,
   Overseer,
+  WorkpieceId,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
 import { grantOf, holdsOnlyView, removalOutcome, withShareKey, type GadgetAccess, type RemovalOutcome, type ShareTarget } from './sharingRules'
@@ -12,6 +15,7 @@ type Calls =
   | 'getMetadata'
   | 'listCollaborators'
   | 'listObserverRequirements'
+  | 'deleteChat'
   | 'addCollaborator'
   | 'previewRemoveCollaborator'
   | 'removeCollaborator'
@@ -22,8 +26,12 @@ type Calls =
   | 'previewRevokeShareLink'
   | 'changeDefaultShareLink'
 
+/** The part of a gatekeeper stub that sharing uses when removing a protected resource. */
+export type SharingGatekeeper = Pick<GatekeeperClient<unknown>, 'getId' | 'listChatsUsing' | 'remove'> & Disposable
+
 /** The part of a workspace's Overseer that sharing uses, and the lease that must be disposed. */
 export type SharingOverseer = Pick<Overseer, Calls> & Disposable & {
+  getGatekeeperById(id: WorkpieceId): SharingGatekeeper
   /** Calls `callback` once the workspace can no longer be reached through this, such as when it restarted. */
   onRpcBroken(callback: (error: unknown) => void): void
 }
@@ -279,6 +287,71 @@ export class SharingSession {
     const removed = await this.#require().removeCollaborator(profileId, keep, this.#gadgetId())
     await this.#reloadPeople()
     return removed
+  }
+
+  /**
+   * Lists the chats that read data through any of `gatekeeperIds`, deduplicated by chat id.
+   * Called before removing a protected resource so those chats are shown before they are deleted.
+   */
+  async chatsUsingResource(gatekeeperIds: readonly WorkpieceId[]): Promise<Pick<AiChatMetadata, 'id' | 'title'>[]> {
+    const overseer = this.#require()
+    const chats = new Map<number, Pick<AiChatMetadata, 'id' | 'title'>>()
+    for (const id of gatekeeperIds) {
+      // Disposed by hand: `using` is not lowered for every browser this runs in.
+      const gatekeeper = overseer.getGatekeeperById(id)
+      try {
+        for (const chat of await gatekeeper.listChatsUsing()) {
+          if (!chats.has(chat.id)) chats.set(chat.id, { id: chat.id, title: chat.title })
+        }
+      } finally {
+        gatekeeper[Symbol.dispose]()
+      }
+    }
+    return [...chats.values()]
+  }
+
+  /**
+   * Removes the connections in `gatekeeperIds` from the workspace, deleting `chatIds` first so no
+   * chat that read through them remains. Verifies each connection exists before deleting any chat;
+   * if any chat fails to delete, the connections are kept and the error is thrown. Refreshes the
+   * workspace's observer requirements and metadata afterward.
+   */
+  async removeResource(gatekeeperIds: readonly WorkpieceId[], chatIds: readonly number[]): Promise<void> {
+    const overseer = this.#require()
+    const run = this.#run
+    const stubs = gatekeeperIds.map((id) => overseer.getGatekeeperById(id))
+    let touched = false
+    try {
+      // Resolved first: a lookup that fails must leave every chat in place.
+      await Promise.all(stubs.map((stub) => stub.getId()))
+      const failed = (await Promise.allSettled(chatIds.map((id) => overseer.deleteChat(id))))
+        .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
+      if (failed.length > 0) {
+        throw new Error(failed.length === 1
+          ? 'Resource kept because one chat could not be deleted.'
+          : `Resource kept because ${failed.length} chats could not be deleted.`,
+        { cause: failed.map(({ reason }) => reason) })
+      }
+      for (const stub of stubs) {
+        await stub.remove()
+        touched = true
+      }
+    } finally {
+      for (const stub of stubs) stub[Symbol.dispose]()
+      if (touched && run === this.#run) {
+        const target = this.source.sharing?.target ?? { kind: 'workspace' }
+        await Promise.all([
+          overseer.listObserverRequirements(grantOf(target)).then(
+            (requirements) => { if (run === this.#run) this.#update({ requirements, requirementsSettled: true }) },
+            () => {},
+          ),
+          overseer.getMetadata().then(
+            (metadata) => { if (run === this.#run) this.#update({ metadata }) },
+            () => {},
+          ),
+        ])
+      }
+    }
   }
 
   /**

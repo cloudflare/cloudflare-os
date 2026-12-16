@@ -1007,7 +1007,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   // message is not known until it loads, so it is placed as the steers are: at the end.
   const earlier: ArtefactItem[] = []
   for (const log of context.waitingBefore ?? []) {
-    if (log.type === 'action') earlier.push(emit<ActionItem>(`waiting:action:${log.id}`, [log, after, automatic, awaited], () => actionItem(after, log, automatic, awaited, false)))
+    if (log.type === 'action') earlier.push(emit<ActionItem>(`waiting:action:${log.id}`, [log, after, automatic, awaited], () => actionItem(after, log, automatic, awaited, 'start')))
   }
   const tail = [...earlier, ...pinned, ...acts]
   return {

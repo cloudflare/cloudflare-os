@@ -17,7 +17,7 @@ import type {
 } from "../../src/types";
 import type {
   CreatePullRequestActionData, GatekeeperProps, MergePullRequestActionData, Outcome,
-  PushActionData,
+  PostReviewActionData, PushActionData,
 } from "./worker";
 
 const OWNER = "acme";
@@ -428,6 +428,10 @@ async function repoGatekeeper() {
     submitMerge: (queue: TestApprovalQueue, action: MergePullRequestActionData) =>
       unwrap(hooks.submitMerge(scenario, props, stubOf(queue), action, {
         title: "merge", description: "test merge", implementsRevert: false,
+      })),
+    submitReview: (queue: TestApprovalQueue, action: PostReviewActionData) =>
+      unwrap(hooks.submitReview(scenario, props, stubOf(queue), action, {
+        title: "review", description: "test review", implementsRevert: false,
       })),
     applyAction: (actionId: number, cache: TestGitCache) =>
       unwrap(hooks.applyAction(scenario, props, actionId, stubOf(cache))),
@@ -1089,5 +1093,30 @@ describe("pending commit walk", () => {
 
     await gk.rejectAction(mergeAction.approvalId);
     expect(await gk.renderActionCard(mergeAction.approvalId, merged)).toBeNull();
+
+    // A diff-comments-only review shows a bounded excerpt beside each file/line coordinate.
+    const reviewAction: PostReviewActionData = {
+      type: "postReview",
+      approvalId: 99,
+      submittedAt: Date.now(),
+      owner: OWNER,
+      repo: REPO,
+      pullId: "7",
+      provisionalReviewId: "~r1",
+      review: {
+        decision: "comment",
+        revision: { baseSha: BASE, headSha: HEAD1 },
+        diffComments: [{
+          provisionalCommentId: "~c1",
+          target: { subjectType: "line", path: "src/app.ts", line: 42, side: "new" },
+          bodyMarkdown: "Check null <guard> before dereferencing.",
+        }],
+      },
+    };
+    const reviewQueue = new TestApprovalQueue();
+    await gk.submitReview(reviewQueue, reviewAction);
+    const reviewCard = await gk.renderActionCard(reviewAction.approvalId, reviewQueue.submitted[0].description);
+    expect(reviewCard).toContain("src/app.ts:42 (new)");
+    expect(reviewCard).toContain("Check null &lt;guard&gt; before dereferencing.");
   });
 });

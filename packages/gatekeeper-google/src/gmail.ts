@@ -1520,7 +1520,6 @@ function renderGmailCardFromDescription(description: ActionDescription): SafeHtm
     return [];
   };
   const from = headerText("From");
-  const connectedMailbox = headerText("Connected mailbox");
   const to = headerList("To");
   const cc = headerList("Cc");
   const bcc = headerList("Bcc");
@@ -1554,11 +1553,9 @@ function renderGmailCardFromDescription(description: ActionDescription): SafeHtm
   if (from === undefined && subject === undefined && to.length === 0 && plainText === "" && attachments.length === 0) {
     return null;
   }
-  const fromAddr = from ? senderAddress(from) : undefined;
-  const showFrom = from !== undefined && (
-    connectedMailbox !== undefined
-    || (fromAddr !== undefined && to.length === 0 && cc.length === 0 && bcc.length === 0)
-  );
+  // Always show `From` when present so reviewers with multiple Gmail connections (e.g. personal
+  // and work) see which mailbox sends the message without opening Exact request.
+  const showFrom = from !== undefined;
   const excerpt = cardExcerpt(plainText, 420);
   const hasHeaders = showFrom || to.length > 0 || cc.length > 0 || bcc.length > 0 || replyTo.length > 0;
 

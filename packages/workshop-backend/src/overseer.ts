@@ -9865,42 +9865,44 @@ class OverseerImpl implements AgentHooks {
   /**
    * Renders a gatekeeper-authored static HTML approval preview for pending action `actionId` on
    * demand, without storing card markup in SQLite. Returns `null` when the workspace is restricted,
-   * the action is not pending (or is a resource creation), its connection is gone or blocked
-   * pending restart, or the gatekeeper provides no card for that action.
+   * the action is not pending (or is a resource creation), its connection has been removed, or the
+   * gatekeeper provides no card for that action. Throws on temporary unavailability (connection
+   * blocked pending restart or renderer RPC error) so clients can retry without caching `none`.
    */
   async renderActionCard(actionId: number): Promise<string | null> {
     if (this.storage.containsRestrictedData.get()) return null;
     let record = this.storage.actions.get(actionId);
     if (!record || record.type !== "action" || record.state !== "pending") return null;
     if (typeof record.action !== "number") return null;
-    if (!this.storage.gatekeepers.get(record.gatekeeperId) || !this.gatekeeperUsable(record.gatekeeperId)) {
-      return null;
-    }
+    if (!this.storage.gatekeepers.get(record.gatekeeperId)) return null;
+    this.assertGatekeeperUsable(record.gatekeeperId);
     let description: ActionDescription = {
       ...record.description,
       autoApprovable: record.description.autoApprovable === true,
     };
     let facet = await this.getGatekeeperFacet(record.gatekeeperId);
+    this.assertGatekeeperUsable(record.gatekeeperId);
     let rendered: string | null;
-    if (!this.gatekeeperUsable(record.gatekeeperId)) return null;
     try {
       rendered = await (facet as Fetcher<Gatekeeper<unknown> &
         Required<Pick<Gatekeeper<unknown>, "renderActionCard">>>).renderActionCard(
           record.action, description);
     } catch (error) {
-      this.logger.warn("renderActionCard failed; falling back to Request card", {
+      this.logger.warn("renderActionCard failed", {
         event: "action.card.render_failed",
         gatekeeperId: record.gatekeeperId,
         actionId,
         error,
       });
-      return null;
+      throw error;
     }
-    // Recheck restriction and pending state after awaiting the gatekeeper so a card never slips
-    // past a concurrent sensitive read or approval/denial.
+    // Recheck restriction, pending state, and connection usability after awaiting the gatekeeper
+    // so a card never slips past a concurrent sensitive read, approval/denial, or scope-widening restart.
     if (this.storage.containsRestrictedData.get()) return null;
     let latest = this.storage.actions.get(actionId);
     if (!latest || latest.type !== "action" || latest.state !== "pending") return null;
+    if (!this.storage.gatekeepers.get(record.gatekeeperId)) return null;
+    this.assertGatekeeperUsable(record.gatekeeperId);
     if (typeof rendered !== "string") return null;
     let trimmed = rendered.trim();
     return trimmed === "" ? null : trimmed;

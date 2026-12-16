@@ -8690,10 +8690,12 @@ describe("Gmail Send mail as addresses", () => {
     const {submissions} = await queue.read!();
     const sent = submissions[0]!;
     const draft = submissions[1]!;
-    expect("cardHtml" in sent.description).toBe(false);
-    expect("cardHtml" in draft.description).toBe(false);
+    const sentDesc = sent.description as ActionDescription;
+    const draftDesc = draft.description as ActionDescription;
+    expect("cardHtml" in sentDesc).toBe(false);
+    expect("cardHtml" in draftDesc).toBe(false);
 
-    const sentCard = await gatekeeper.renderActionCard(sent.actionId, sent.description as ActionDescription);
+    const sentCard = await gatekeeper.renderActionCard(sent.actionId, sentDesc);
     expect(sentCard).toContain("team@example.com");
     expect(sentCard).toContain("alice@example.com");
     expect(sentCard).toContain("bob@example.com");
@@ -8702,12 +8704,13 @@ describe("Gmail Send mail as addresses", () => {
     expect(sentCard).toContain("HTML body included");
     expect(sentCard).not.toContain("<b>HTML</b>");
 
-    const draftCard = await gatekeeper.renderActionCard(draft.actionId, draft.description as ActionDescription);
+    const draftCard = await gatekeeper.renderActionCard(draft.actionId, draftDesc);
+    expect(draftCard).toContain(PRIMARY.sendAsEmail);
     expect(draftCard).toContain("carol@example.com");
     expect(draftCard).toContain("brief.pdf");
     expect(draftCard).toContain("2 KB (uploaded)");
 
     await gatekeeper.rejectAction(draft.actionId);
-    expect(await gatekeeper.renderActionCard(draft.actionId, draft.description as ActionDescription)).toBeNull();
+    expect(await gatekeeper.renderActionCard(draft.actionId, draftDesc)).toBeNull();
   });
 });

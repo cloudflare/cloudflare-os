@@ -870,7 +870,10 @@ export class MockOverseer {
   /** Mirrors `Overseer.renderActionCard`: on-demand HTML for pending actions, `null` when restricted or decided. */
   async renderActionCard(id: number): Promise<string | null> {
     if (this.#restricted) return null
-    const entry = this.#messages.find((msg) => msg.type === 'action' && msg.actionLog?.id === id)?.actionLog
+    const message = this.#messages.find(
+      (msg): msg is ActionMessage => msg.type === 'action' && msg.actionLog?.id === id,
+    )
+    const entry = message?.actionLog
     if (!entry || entry.type !== 'action' || entry.state !== 'pending') return null
     return Object.hasOwn(this.#actionCards, entry.description.title) ? this.#actionCards[entry.description.title]! : null
   }

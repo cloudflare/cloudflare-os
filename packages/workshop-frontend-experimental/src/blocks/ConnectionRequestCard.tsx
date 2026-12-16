@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Badge } from '@cloudflare/kumo'
-import { AiMagicIcon, ConnectIcon, RoboticIcon } from '@/components/icons'
-import { Button } from '@gadgets/ui'
+import { AiMagicIcon, ConnectIcon, RoboticIcon, SecurityWarningIcon } from '@/components/icons'
+import { Banner, Button } from '@gadgets/ui'
 import { Card } from '@/components/Card'
 import { usePending, type ActionResult } from './usePending'
 
@@ -18,6 +18,8 @@ export type ConnectionRequestCardProps = {
   scope?: string
   /** Why the agent wants it, in its own words. */
   reason: string
+  /** Warning shown on pending requests when connecting this resource would block collaborators. */
+  warning?: { title: string; description?: string }
 } & (
   | { state: 'pending'; onSetUp: () => ActionResult; onDeny: () => ActionResult }
   | { state: 'connected' | 'denied' }
@@ -31,7 +33,7 @@ const DONE = { agent: 'Set up', model: 'Added' }
  * The agent asking for access to something the user has not connected. It stays a card once
  * answered, saying how, so the answer stands out in the conversation.
  */
-export const ConnectionRequestCard = ({ vendorName, own, logoUrl, scope, reason, ...props }: ConnectionRequestCardProps) => {
+export const ConnectionRequestCard = ({ vendorName, own, logoUrl, scope, reason, warning, ...props }: ConnectionRequestCardProps) => {
   const [pending, run] = usePending()
   const [logoFailed, setLogoFailed] = useState(false)
 
@@ -54,6 +56,14 @@ export const ConnectionRequestCard = ({ vendorName, own, logoUrl, scope, reason,
           {reason && <p className="text-sm text-kumo-subtle">{reason}</p>}
         </div>
       </div>
+      {props.state === 'pending' && warning && (
+        <Banner
+          tone="warning"
+          icon={<SecurityWarningIcon aria-hidden="true" className="size-5" />}
+          title={warning.title}
+          description={warning.description}
+        />
+      )}
       {props.state === 'pending' && (
         <div className="flex justify-end gap-2">
           <Button disabled={pending} onClick={() => run(props.onDeny)}>Deny</Button>

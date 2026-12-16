@@ -11,7 +11,7 @@
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint, restore } from "cloudflare:workers";
 import type {
   AccountDescription, ActionDescription, ActionKind, ConnectHandoff, GatekeeperUser, GitCache,
-  HookController, HookDescription, GitPullHints, GitPullTransfer,
+  HookController, HookDescription, GitPullHints, GitPullTransfer, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import type { ActionPresentation } from "@gadgets/gatekeeper-kit/actions";
 import { GitHubGatekeeperImpl, GitHubHookDriver as GitHubHookDriverImpl, type GitHubVerifierApi } from "../../src/github.js";
@@ -183,6 +183,8 @@ type GatekeeperFacet = Pick<GitHubGatekeeperImpl, "gitPull"> & {
     : Promise<MergePullRequestActionData>;
   submitActionForApproval(queue: unknown, action: GitHubActionData, description: ActionPresentation): Promise<void>;
   getAutoApprovableActions(): Promise<ActionKind[]>;
+  describe(): Promise<ResourceDescription>;
+  renderActionCard(actionId: number, description: ActionDescription): Promise<string | null>;
   applyAction(actionId: number, cache: RpcStub<GitCache>): Promise<void>;
   rejectAction(actionId: number): Promise<undefined | { restart?: boolean }>;
   revertAction(actionId: number): Promise<undefined | { message?: string; canRetry?: boolean }>;

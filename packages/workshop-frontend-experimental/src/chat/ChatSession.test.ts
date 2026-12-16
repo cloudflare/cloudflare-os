@@ -2221,5 +2221,26 @@ describe('ChatSession', () => {
       fake.renderActionCard.mockResolvedValueOnce('<div>Ready</div>')
       expect(await session.renderActionCard(7)).toBe('<div>Ready</div>')
     })
+
+    it('clears cached cards and advances actionCardEpoch on reconnect so callers retry', async () => {
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]), { 0: page(userMessage(1, 'hi')) })
+      const session = await started(fake)
+      const before = session.getSnapshot()
+      const epochBefore = before.status === 'ready' ? before.actionCardEpoch : undefined
+
+      fake.renderActionCard.mockResolvedValueOnce(null)
+      expect(await session.renderActionCard(9)).toBeNull()
+      expect(fake.renderActionCard).toHaveBeenCalledTimes(1)
+
+      session.reconnect()
+      await vi.waitUntil(() => {
+        const snap = session.getSnapshot()
+        return snap.status === 'ready' && snap.actionCardEpoch !== epochBefore
+      })
+
+      fake.renderActionCard.mockResolvedValueOnce('<div>Recovered</div>')
+      expect(await session.renderActionCard(9)).toBe('<div>Recovered</div>')
+      expect(fake.renderActionCard).toHaveBeenCalledTimes(2)
+    })
   })
 })

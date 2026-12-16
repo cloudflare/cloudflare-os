@@ -107,6 +107,8 @@ export type ChatSnapshot =
       hasEarlier: boolean
       loadingEarlier: boolean
       historyError: string | undefined
+      /** Increments each time the session opens a fresh `#overseer`, so callers clear stale card caches on reconnect. */
+      actionCardEpoch?: number
     }
   | { status: 'failed'; message: string }
   /** The chat was deleted while it was open, by the viewer or by anyone else in the workspace. */
@@ -548,6 +550,7 @@ export class ChatSession {
 
   #release() {
     this.#releaseView()
+    this.#actionCards.clear()
     for (const lease of this.#leases.splice(0)) {
       void lease.then(
         (held) => held[Symbol.dispose](),
@@ -950,6 +953,7 @@ export class ChatSession {
   // Rendered approval card HTML by Overseer action id, cached for the life of this connection and
   // cleared on reconnect/reset; rejections are evicted so transient failures retry on re-open.
   #actionCards = new Map<number, Promise<string | null>>()
+  #actionCardEpoch = 0
 
   /**
    * Renders a gatekeeper-authored static HTML approval card for pending action `actionId` over
@@ -1245,6 +1249,7 @@ export class ChatSession {
       hasEarlier: this.#nextBeforeSequence !== undefined,
       loadingEarlier: this.#loadingEarlier,
       historyError: this.#historyError,
+      actionCardEpoch: this.#actionCardEpoch,
     })
   }
 
@@ -1252,6 +1257,7 @@ export class ChatSession {
   async #load(run: number, refreshing: boolean) {
     const overseer = this.open()
     this.#overseer = overseer
+    this.#actionCardEpoch++
     try {
       // Subscribe before reading anything, so nothing that happens meanwhile is missed.
       const leases = [

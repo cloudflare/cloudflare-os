@@ -14,17 +14,28 @@
  * Cloudflare.Env & { ... }`), not in the generated file.
  *
  * `--check` is non-mutating: writes a sibling temp file, compares, deletes it.
+ *
+ * Names given on the command line limit the run to those packages, by their directory under
+ * packages/: `pnpm types:generate gatekeeper-github`.
  */
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 import { resolveBinEntry } from "./bin-entry.ts";
+import { generateWorkerConfigs } from "./generate-worker-configs.ts";
 import { pnpmCommand } from "./pnpm-command.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const packagesDir = join(root, "packages");
-const checkOnly = process.argv.includes("--check");
+const { values: { check: checkOnly }, positionals } = parseArgs({
+  // pnpm forwards the `--` in `pnpm types:generate -- --check`.
+  args: process.argv[2] === "--" ? process.argv.slice(3) : process.argv.slice(2),
+  options: { check: { type: "boolean", default: false } },
+  allowPositionals: true,
+});
 const CHECK_BASENAME = "worker-configuration.check.d.ts";
 const runtimeOnlyConfigs = new Map([
   [join(packagesDir, "mcp-shared"), join(packagesDir, "gatekeeper-mcp", "wrangler.jsonc")],
@@ -39,19 +50,16 @@ const RESTORE_PATCH = `
 
 async function packageDirs(): Promise<string[]> {
   const names = await readdir(packagesDir, { withFileTypes: true });
-  const out: string[] = [];
+  const out = new Set<string>();
   for (const ent of names) {
     if (!ent.isDirectory()) continue;
     const dir = join(packagesDir, ent.name);
-    try {
-      await readFile(join(dir, "wrangler.jsonc"));
-      out.push(dir);
-    } catch {
-      // no wrangler.jsonc
+    if (existsSync(join(dir, "cloudflare.config.ts")) || existsSync(join(dir, "wrangler.jsonc"))) {
+      out.add(dir);
     }
   }
-  out.push(...runtimeOnlyConfigs.keys());
-  return out.toSorted();
+  for (const dir of runtimeOnlyConfigs.keys()) out.add(dir);
+  return [...out].toSorted();
 }
 
 async function ownsGlobalProps(pkgDir: string): Promise<boolean> {
@@ -172,9 +180,28 @@ async function generateOne(pkgDir: string): Promise<void> {
   }
 }
 
-const dirs = await packageDirs();
-if (dirs.length === 0) {
-  console.error("no packages with wrangler.jsonc found");
+const all = await packageDirs();
+if (all.length === 0) {
+  console.error("no packages with worker configs found");
+  process.exit(1);
+}
+const named = [...new Set(positionals.map((name) => resolve(packagesDir, name)))];
+const unknown = named.filter((dir) => !all.includes(dir));
+if (unknown.length > 0) {
+  console.error(`no worker config in ${unknown.map((dir) => relative(root, dir)).join(", ")}`);
+  process.exit(1);
+}
+const dirs = named.length > 0 ? named : all;
+const configDirs = named.length > 0
+  ? [...new Set(dirs.map((dir) => {
+    const runtimeOnly = runtimeOnlyConfigs.get(dir);
+    return runtimeOnly ? dirname(runtimeOnly) : dir;
+  }))]
+  : undefined;
+
+const staleConfigs = await generateWorkerConfigs({ check: checkOnly, dirs: configDirs });
+if (checkOnly && staleConfigs.length > 0) {
+  console.error(`worker configs out of date (run \`pnpm configs:generate\`):\n  ${staleConfigs.join("\n  ")}`);
   process.exit(1);
 }
 

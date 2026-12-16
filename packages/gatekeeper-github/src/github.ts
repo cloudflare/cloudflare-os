@@ -27,7 +27,7 @@ import {
   resourceTypeUrlPattern,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
-  itemCard, type CardTone, type ItemCardAttribute,
+  cardExcerpt, itemCard, type CardTone, type ItemCardAttribute,
 } from "@gadgets/gatekeeper-kit/action-card";
 import {
   ActionDescriptionBuilder, buildDescription, codeSpan, sanitizeTitle, type RenderedDescription,
@@ -570,20 +570,20 @@ function renderGitHubActionCard(action: GitHubAction) {
       });
     case "postReview": {
       const { review } = action;
-      const commentLocations = (review.diffComments ?? []).map(({ target }) =>
-        target.subjectType === "file"
+      const commentAttrs: ItemCardAttribute[] = (review.diffComments ?? []).map(({ target, bodyMarkdown }) => {
+        const where = target.subjectType === "file"
           ? `${target.path} (whole file)`
           : `${target.path}:${target.startLine !== undefined
             ? `${target.startLine}${target.startSide ? ` (${target.startSide})` : ""}-`
-            : ""}${target.line} (${target.side})`);
+            : ""}${target.line} (${target.side})`;
+        return { label: where, value: cardExcerpt(bodyMarkdown, 180) };
+      });
       return itemCard({
         iconUrl: GITHUB_PR_ICON,
         key: `${repo}#${action.pullId}`,
         status: { label: review.decision, tone: REVIEW_DECISION_TONE[review.decision] ?? "neutral" },
         ...(review.bodyMarkdown ? { body: review.bodyMarkdown } : {}),
-        ...(commentLocations.length
-          ? { attributes: [{ label: "Diff comments", value: { kind: "tags", items: commentLocations } }] }
-          : {}),
+        ...(commentAttrs.length ? { attributes: commentAttrs } : {}),
       });
     }
     case "replyToDiffComment":
