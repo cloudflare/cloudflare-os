@@ -525,6 +525,18 @@ export async function memberTerm(api: Source, taxonomy: string, id: unknown) {
   if (!term) throw new Error("The term is outside the selected taxonomy.");
   return term;
 }
+export async function readTransferStatus(api: Source, r: Ref): Promise<Data> {
+  const exporting = r.kind === "Export";
+  const d = await route(
+    api,
+    exporting ? "site_export_status" : "site_import_status",
+    exporting ? { operationId: r.id, advance: false } : { operationId: r.id },
+    () => api.get(transfer + (exporting ? "exports/" : "imports/") + seg(r.id)),
+  );
+  assertId(record(d), r.id);
+  return status(d);
+}
+
 export function status(d: Data) {
   const op = record(d);
   return {
@@ -2635,17 +2647,8 @@ export async function lookup(
         status,
       );
     case "Export.status":
-    case "Import.status": {
-      const exporting = r.kind === "Export";
-      const d = await route(
-        api,
-        exporting ? "site_export_status" : "site_import_status",
-        exporting ? { operationId: r.id, advance: false } : { operationId: r.id },
-        () => api.get(operation()),
-      );
-      assertId(record(d), r.id);
-      return result(status(d));
-    }
+    case "Import.status":
+      return result(await readTransferStatus(api, r));
     case "Export.manifest":
       return result(
         await readBytesCapped(await api.binary(operation() + "/manifest"), maxManifestBytes),

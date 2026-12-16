@@ -72,11 +72,29 @@ export function parseJson(text: string): unknown {
     throw new Error("EmDash returned invalid JSON.");
   }
 }
+// MCP supplies the provider code without an HTTP status. Match REST for
+// known refusals so apply can distinguish them from ambiguous outcomes.
+const mcpStatuses = new Map<string, number>([
+  ["NOT_FOUND", 404],
+  ["INSUFFICIENT_SCOPE", 403],
+  ["INSUFFICIENT_PERMISSIONS", 403],
+  ["FORBIDDEN", 403],
+  ["PERMISSION_DENIED", 403],
+  ["TRANSFER_APPROVAL_INVALID", 403],
+  ["CONFLICT", 409],
+  ["LIST_CONFLICT", 409],
+  ["TRANSFER_INVALID_STATE", 409],
+  ["TRANSFER_LEASE_ACTIVE", 409],
+  ["TRANSFER_PACKAGE_DIGEST_MISMATCH", 409],
+  ["TRANSFER_PLAN_DIGEST_MISMATCH", 409],
+  ["TRANSFER_FILE_MISSING", 422],
+  ["TRANSFER_DECISIONS_INVALID", 422],
+]);
+
 // Exception messages and enumerable properties can cross RPC into logs.
 // A provider's code field can contain arbitrary diagnostics, even in capitals.
 const diagnosticCodes = new Set([
-  "CONFLICT",
-  "LIST_CONFLICT",
+  ...mcpStatuses.keys(),
   "VALIDATION_ERROR",
   "COLLECTION_NOT_FOUND",
   "WORK_LEASE_ACTIVE",
@@ -84,23 +102,14 @@ const diagnosticCodes = new Set([
   "BLOCK_TYPE_BREAKING_CHANGE",
   "ENTRY_LOCKED",
   "INVALID_CURSOR",
-  "NOT_FOUND",
-  "INSUFFICIENT_SCOPE",
-  "INSUFFICIENT_PERMISSIONS",
-  "FORBIDDEN",
-  "PERMISSION_DENIED",
   "PAYLOAD_TOO_LARGE",
   "RATE_LIMITED",
   "USE_SITE_COMMENT_FORM",
   "TRANSFER_APPROVAL_REQUIRED",
-  "TRANSFER_APPROVAL_INVALID",
   "TRANSFER_FILE_NOT_DECLARED",
   "TRANSFER_FILE_SIZE_MISMATCH",
   "TRANSFER_FILE_DIGEST_MISMATCH",
-  "TRANSFER_PACKAGE_DIGEST_MISMATCH",
-  "TRANSFER_PLAN_DIGEST_MISMATCH",
   "TRANSFER_PATH_INVALID",
-  "TRANSFER_INVALID_STATE",
   "INVALID_RESPONSE",
   "UPLOAD_FAILED",
   "DOWNLOAD_FAILED",
@@ -501,20 +510,7 @@ export class EmDashApi implements Source {
       const code = typeof result._meta?.code === "string" ? result._meta.code : undefined;
       const details = result._meta?.details;
       throw new ProviderError(
-        code === "NOT_FOUND"
-          ? 404
-          : code === "CONFLICT" ||
-              code === "LIST_CONFLICT" ||
-              code === "TRANSFER_PACKAGE_DIGEST_MISMATCH" ||
-              code === "TRANSFER_PLAN_DIGEST_MISMATCH"
-            ? 409
-            : code === "TRANSFER_APPROVAL_INVALID" ||
-                (code &&
-                  /^(INSUFFICIENT_SCOPE|INSUFFICIENT_PERMISSIONS|FORBIDDEN|PERMISSION_DENIED)$/.test(
-                    code,
-                  ))
-              ? 403
-              : 400,
+        mcpStatuses.get(code ?? "") ?? 400,
         code,
         details ? obj(details) : undefined,
       );

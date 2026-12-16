@@ -3655,6 +3655,7 @@ describe("MCP and REST adapters", () => {
     { packageDigest: "new-package" },
     { state: "running" },
     { state: "cancelled" },
+    { stage: "reserve" },
   ])("shows the live import when an approval no longer matches %o", async (patch) => {
     const { api, session, actions, queue, tool } = setup();
     api.tools = async () => [{ name: "site_import_start" }, { name: "site_import_status" }];
@@ -3810,18 +3811,77 @@ describe("MCP and REST adapters", () => {
     await expect(actions.apply(queue.submitAction.mock.calls[1][0])).rejects.toThrow("plan()");
     await expect(job.write("resumeAfterReview")).rejects.toThrow("No review");
   });
+  it("allows import choices only after a saved plan and before execution", async () => {
+    const { session, queue, get, send, actions } = setup();
+    const choices = { principalMappings: { author: "destination" }, siteTitle: "package" };
+    const transfers = await session({ kind: "Transfers" });
+    const key = await transfers.write("createImport", { manifest: new Uint8Array([1]) });
+    const pending = transfers.child("Import", key);
+    await expect(pending.write("analyze", { choices })).rejects.toThrow("without choices");
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    const job = await session({ kind: "Import", id: "job" });
+    const operation = { id: "job", state: "uploading", stage: "upload" };
+    get.mockImplementation(async () => ({ operation }));
+    for (const state of ["uploading", "analyzing", "running", "complete"]) {
+      operation.state = state;
+      await expect(job.write("analyze", { choices })).rejects.toThrow("without choices");
+    }
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+    operation.state = "planned";
+    operation.stage = "plan";
+    await job.write("analyze", { choices });
+    operation.stage = "reserve";
+    const refused = await actions.applyResult(queue.submitAction.mock.calls[1][0]);
+    expect(refused.failed?.message).toContain("before execution");
+    expect(send).not.toHaveBeenCalled();
+    await expect(job.write("analyze", { choices })).rejects.toThrow("before execution");
+    operation.stage = "plan";
+    await job.write("analyze", { choices });
+    send.mockResolvedValueOnce({ operation, planDigest: "updated" });
+    await actions.apply(queue.submitAction.mock.calls[2][0]);
+    expect(send).toHaveBeenCalledWith(
+      "POST",
+      "admin/transfer/imports/job/analyze",
+      {
+        decisions: choices,
+      },
+      undefined,
+    );
+    get.mockResolvedValueOnce({ plan: { decisions: choices }, planDigest: "updated" });
+    expect(await job.read("plan")).toMatchObject({ choices, planDigest: "updated" });
+  });
+  it.each([
+    [409, "TRANSFER_LEASE_ACTIVE", false],
+    [409, "TRANSFER_INVALID_STATE", false],
+    [422, "TRANSFER_DECISIONS_INVALID", false],
+    [500, "TRANSFER_DECISIONS_INVALID", true],
+  ] as const)("classifies a refused analysis %i %s", async (http, code, unknown) => {
+    const { session, queue, api, tool, actions } = setup();
+    api.tools = async () => [{ name: "site_import_status" }, { name: "site_import_analyze" }];
+    const job = await session({ kind: "Import", id: "staged" });
+    tool.mockImplementation(async (name) => {
+      if (name === "site_import_status") return { operation: { id: "staged", state: "planned" } };
+      throw new ProviderError(http, code);
+    });
+    await job.write("analyze", { choices: { siteTitle: "target" } });
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(failed).toBeDefined();
+    expect(!!failed?.outcomeUnknown).toBe(unknown);
+  });
   it.each([
     ["Export", "advance", "running", "site_export_status"],
+    ["Import", "analyze", "uploading", "site_import_analyze"],
+    ["Import", "advance", "planned", "site_import_resume"],
     ["Import", "advance", "verifying", "site_import_resume"],
     ["Import", "analyze", "analyzing", "site_import_analyze"],
   ] as const)(
-    "remembers the %s %s retry deadline across turns",
+    "remembers the %s %s retry deadline in state %s across turns",
     async (kind, method, state, stepTool) => {
       const { session, actions, queue, epoch, api, tool } = setup();
       const statusTool = kind === "Export" ? "site_export_status" : "site_import_status";
       api.tools = async () => [...new Set([stepTool, statusTool])].map((name) => ({ name }));
       const ref = { kind, id: "job" };
-      const operation = { id: ref.id, state };
+      const operation = { id: ref.id, state, ...(state === "planned" && { stage: "reserve" }) };
       const response = { operation, ...(kind === "Export" && { nextRequestInMs: 0 }) };
       tool.mockResolvedValueOnce({ operation, nextRequestInMs: 5000 }).mockResolvedValue(response);
       using now = vi.spyOn(Date, "now").mockReturnValue(100000);

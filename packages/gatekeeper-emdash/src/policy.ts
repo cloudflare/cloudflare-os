@@ -246,6 +246,9 @@ export function deletesComments(change: Change) {
 export function describeAction(grant: Grant, x: Change): ActionPresentation {
   const kind = kindFor(x.ref.kind, x.method);
   let summary = kind.label + " on " + new URL(grant.origin).host + ".";
+  if (x.ref.kind === "Import" && x.method === "analyze" && x.args.choices !== undefined)
+    summary =
+      "Replace the import plan’s choices. EmDash resets omitted mappings and settings to their defaults. Read the revised plan before executing the import.";
   if (x.ref.kind === "Entry" && x.method === "update") {
     const changes = obj(x.args.changes);
     const warnings = [];

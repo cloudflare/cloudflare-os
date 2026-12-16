@@ -1561,7 +1561,8 @@ export interface EmDashImport {
   getId(): Promise<string>;
 
   /** Checks the saved plan when EmDash allows a status read. Otherwise a pending review is
-   * verified on resume. If the state returns to planned, read plan() and request fresh
+   * verified on resume. If planned with stage reserve, execution has already been
+   * requested. Continue with advance(). Otherwise read plan() and request fresh
    * approval with execute() using its current digests. */
   status(): Promise<EmDashTransferStatus>;
 
@@ -1575,7 +1576,12 @@ export interface EmDashImport {
    */
   uploadFile(path: string, bytes: Uint8Array | ReadableStream<Uint8Array>): Promise<void>;
 
-  /** Requires transfer:analyze. Run one step and check status() next turn until planned, then read plan(). New choices change the digest. */
+  /**
+   * Requires transfer:analyze. Run analyze() without choices, one step per turn, until
+   * status() reports planned. Read plan(), then submit analyze(choices) separately
+   * before execution. Include all choices to keep. EmDash resets omitted values to
+   * defaults. Reread plan() after approval for the new digest before executing.
+   */
   analyze(choices?: EmDashImportChoices): Promise<void>;
 
   /** Reads the analyzed plan, including blockers and both digests needed to execute it. */

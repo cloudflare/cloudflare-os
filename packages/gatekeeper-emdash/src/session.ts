@@ -386,6 +386,7 @@ export class Actions {
     const params = obj(review.params);
     if (
       operation.state === "planned" &&
+      operation.stage !== "reserve" &&
       operation.packageDigest === params.packageDigest &&
       operation.planDigest === params.planDigest
     )
@@ -730,7 +731,10 @@ export class Actions {
         const operation = obj(result.value);
         if (
           remaining > 0 &&
-          ["pending", "running", "analyzing", "verifying"].includes(str(operation.state))
+          (["pending", "running", "uploading", "analyzing", "verifying"].includes(
+            str(operation.state),
+          ) ||
+            (operation.state === "planned" && operation.stage === "reserve"))
         ) {
           const reported = operation.nextRequestInMs;
           operation.nextRequestInMs =
@@ -1201,6 +1205,26 @@ export class Actions {
         throw new ActionApplyError(
           "The import package or plan changed. Read plan() and review the current mappings and digests before executing again.",
         );
+      }
+      if (
+        dispatched &&
+        x.ref.kind === "Import" &&
+        x.method === "analyze" &&
+        e instanceof ProviderError
+      ) {
+        if (e.status === 422 && e.code === "TRANSFER_FILE_MISSING")
+          throw new ActionApplyError("Check missingFiles() and finish uploading before analysis.");
+        if (e.status === 422 && e.code === "TRANSFER_DECISIONS_INVALID")
+          throw new ActionApplyError(
+            "EmDash refused these choices. Read plan() again and verify the source principals and destination users.",
+          );
+        if (
+          e.status === 409 &&
+          (e.code === "TRANSFER_INVALID_STATE" || e.code === "TRANSFER_LEASE_ACTIVE")
+        )
+          throw new ActionApplyError(
+            "EmDash could not apply this analysis step. Check status() and wait for any active step before resubmitting. Choices require a planned import before execution.",
+          );
       }
       if (
         x.ref.kind === "Import" &&

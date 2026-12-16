@@ -30,6 +30,7 @@ import {
 } from "./access";
 import {
   record,
+  readTransferStatus,
   blockDetails,
   collectionDeletion,
   collectRows,
@@ -296,6 +297,10 @@ export function projectChange(ref: Ref, method: string, args: Data) {
     const issue = termInputIssue(obj(op === "Taxonomy.createTerm" ? args.input : args.patch));
     if (issue) throw new ActionApplyError(issue);
   }
+  if (op === "Import.analyze" && args.choices !== undefined && temporary(ref.id))
+    throw new ActionApplyError(
+      "Wait for the import to be saved. Run analyze() without choices until status() reports planned.",
+    );
   const shape = actionObjects[op];
   if (!shape || args[shape[0]] === undefined) return args;
   const [param, keys] = shape;
@@ -1352,6 +1357,15 @@ export async function checkEdit(
 ) {
   const { preview } = check;
   requireWriteAccess(r, method, a);
+  if (r.kind === "Import" && method === "analyze" && a.choices !== undefined) {
+    // An unfinished step can succeed without applying decisions. Recheck at
+    // dispatch because execution locks the plan while its state is still planned.
+    const operation = await readTransferStatus(api, r);
+    if (operation.state !== "planned" || operation.stage === "reserve")
+      throw new ActionApplyError(
+        "Choices require a planned import before execution. Run analyze() without choices until status() reports planned. Then submit analyze(choices) separately and reread plan() for the new digest.",
+      );
+  }
   if (
     r.kind === "Byline" &&
     r.single &&
