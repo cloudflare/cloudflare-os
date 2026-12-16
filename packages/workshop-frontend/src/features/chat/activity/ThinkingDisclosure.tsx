@@ -1,4 +1,4 @@
-import { memo, type ReactNode } from "react";
+import { memo, useMemo, type ReactNode } from "react";
 import { extractThoughtSummary } from "@gadgets/workshop-shared/chat-activity";
 import { WorkDisclosure } from "./WorkDisclosure";
 
@@ -32,15 +32,16 @@ export const ThinkingDisclosure = memo(function ThinkingDisclosure({
   renderMarkdown,
   compact = false,
 }: ThinkingDisclosureProps) {
-  // Skip scanning while tokens stream in so long thoughts never pay quadratic work per delta.
-  const summary = live ? null : extractThoughtSummary(reasoning);
+  // Skip scanning while tokens stream in and memoize the settled label so parent re-renders
+  // with fresh onToggle callbacks do not rescan closed historical thoughts on every delta.
+  const summary = useMemo(() => (live ? null : extractThoughtSummary(reasoning)), [live, reasoning]);
   const label = live
     ? "Thinking…"
     : (summary ? `Thought · ${summary}` : "Thought");
 
   const body = (
     <div className="min-w-0 py-1 text-[13px] leading-[19px] text-kumo-subtle">
-      {renderMarkdown(reasoning)}
+      {open || live ? renderMarkdown(reasoning) : null}
     </div>
   );
 

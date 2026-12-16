@@ -165,6 +165,9 @@ describe("extractCodeIntent", () => {
     expect(extractCodeIntent(`// Check status${".".repeat(20_000)}\nreturn 1;`)).toBeNull();
     expect(extractCodeIntent(`export default "${"a".repeat(200_000)}"`, { streaming: true })).toBeNull();
     expect(extractCodeIntent(`// Load PR list\nexport default "${"a".repeat(200_000)}"`, { streaming: true })).toBe("Load PR list");
+    expect(extractCodeIntent("// Check CR ending\rexport default async () => {}")).toBe("Check CR ending");
+    expect(extractCodeIntent(`// Check LS ending${String.fromCharCode(0x2028)}export default 1`)).toBe("Check LS ending");
+    expect(extractCodeIntent(`// Check PS ending${String.fromCharCode(0x2029)}export default 1`)).toBe("Check PS ending");
   });
 });
 
