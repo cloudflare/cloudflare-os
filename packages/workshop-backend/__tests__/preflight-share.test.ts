@@ -260,6 +260,11 @@ it("UserDurableObject.describeResourceAccessFor resolves concrete URLs, checks a
     expect(await user.describeResourceAccessFor(1, file)).toEqual({ resource: docResource, access: doc });
     expect(describeResourceAccess).toHaveBeenCalledExactlyOnceWith(file);
 
+    // skipLiveAccess returns static metadata without calling describeResourceAccess().
+    describeResourceAccess.mockClear();
+    expect(await user.describeResourceAccessFor(1, file, { skipLiveAccess: true })).toEqual({ resource: docResource });
+    expect(describeResourceAccess).not.toHaveBeenCalled();
+
     // ownerOnly resource returns static metadata without calling describeResourceAccess().
     describeResourceAccess.mockClear();
     expect(await user.describeResourceAccessFor(1, "https://mail.example/inbox")).toEqual({ resource: mailResource });

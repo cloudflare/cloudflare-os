@@ -151,7 +151,7 @@ import { checkUsageAndBalance } from "./ai-gateway-billing/limits/usage-checker"
 import { normalizeAgentCatalog } from "./agent-catalog";
 import { refreshCachedBalance } from "./ai-gateway-billing/cloudflare/connection-service";
 import { mapLimit } from "@gadgets/gatekeeper-kit/observers";
-import { isPreflightEmail, preflightMatcher } from "./share-preflight.js";
+import { isMissingMethod, isPreflightEmail, preflightMatcher } from "./share-preflight.js";
 import {
   SharingManager, SharingCaller, accessIncludesGadget, accessIncludesLiveGadget,
   type UnredeemedShareKey,
@@ -528,11 +528,6 @@ type ApplyingGatekeeperFacet = Fetcher<Gatekeeper<any> &
 
 // Whether `error` is how Workers RPC refuses a member the gatekeeper does not implement, such as an
 // optional one of Gatekeeper's.
-function isMissingMethod(error: unknown, name: string): boolean {
-  return error instanceof TypeError &&
-      error.message === `The RPC receiver does not implement the method "${name}".`;
-}
-
 function defaultBlueprintBindingTitle(record: GatekeeperRecord, bindingName?: string): string {
   return record.resourceTitle || bindingName || "Connection";
 }
@@ -14428,10 +14423,14 @@ class OverseerImpl implements AgentHooks {
       clientUser: Pick<DurableObjectStub<UserDurableObject>, "describeResourceAccessFor" | "listGatekeeperVendors">)
       : Promise<PreflightConnectResult> {
     let sharing = await this.getSharingManager();
-    let reaching = target?.gadgetId !== undefined ? this.gadgetsReaching(target.gadgetId) : undefined;
-    let affected = sharing.listCollaborators().filter(({ access }) =>
+    let collaborators = sharing.listCollaborators();
+    let reaching = target?.gadgetId !== undefined && collaborators.some(({ access }) => access.role === "use")
+      ? this.gadgetsReaching(target.gadgetId)
+      : undefined;
+    let affected = collaborators.filter(({ access }) =>
       access.role === "build" || (reaching !== undefined && reaching.some(id => accessIncludesLiveGadget(access, id))),
     );
+    let hasEmailCandidate = affected.some(({ profile }) => isPreflightEmail(profile.id.trim().toLowerCase()));
 
     let deadline = Date.now() + 5_000;
     let bounded = <T>(request: Promise<T>) =>
@@ -14441,7 +14440,7 @@ class OverseerImpl implements AgentHooks {
     try {
       if ("accountId" in candidate) {
         let described = await bounded(
-          clientUser.describeResourceAccessFor(candidate.accountId, candidate.resourceUrl, { skipLiveAccess: !affected.length }),
+          clientUser.describeResourceAccessFor(candidate.accountId, candidate.resourceUrl, { skipLiveAccess: !hasEmailCandidate }),
         );
         resource = described.resource;
         access = described.access;

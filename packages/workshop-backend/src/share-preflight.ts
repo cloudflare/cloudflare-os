@@ -20,6 +20,12 @@ function matcher(access: ResourceAccess): (email: string, domain: string) => Pre
 
 const PREFLIGHT_EMAIL_RE = /^[^@\s,;:]+@[^@.\s,;:][^@\s,;:]*\.[^@\s,;:]+$/;
 
+/** Whether a Workers RPC call failed because the receiver does not implement `name`. */
+export function isMissingMethod(error: unknown, name: string): boolean {
+  return error instanceof TypeError &&
+      error.message === `The RPC receiver does not implement the method "${name}".`;
+}
+
 /** Whether a normalized recipient ID looks like an email address eligible for live preflight. */
 export function isPreflightEmail(recipient: string): boolean {
   return PREFLIGHT_EMAIL_RE.test(recipient);

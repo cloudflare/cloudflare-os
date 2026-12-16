@@ -108,7 +108,11 @@ export async function describeParsedResourceAccess(
     case "sheets": bound = { kind: "spreadsheet", fileId: target.spreadsheetId }; break;
     case "slides": bound = { kind: "presentation", fileId: target.presentationId }; break;
     case "driveFile": bound = { kind: "file", fileId: target.fileId }; break;
-    case "driveFolder": bound = { kind: "folder", fileId: target.folderId }; break;
+    case "driveFolder":
+      // Match readFolderRoot(): never probe the account-relative Drive root alias.
+      if (target.folderId === "root") return undefined;
+      bound = { kind: "folder", fileId: target.folderId };
+      break;
     default: return undefined;
   }
   return describeDriveAccess(getToken, bound, []);

@@ -1555,7 +1555,12 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
     let target = parseResourceUrl(url);
     let resource = RESOURCE_BY_KIND[target.kind];
     if (resource.ownerOnly) return { resource };
-    let tokens = new AccessTokenCache(this.#configuratorAccess().getToken);
+    let account = this.ctx.exports.UserAccount.get(
+      this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId),
+    );
+    let tokens = new AccessTokenCache(
+      async opts => (await account.getGrantedCredentialSnapshot([resource.urlPattern], opts)).token,
+    );
     let access = await describeParsedResourceAccess(opts => tokens.get(opts), target);
     return access ? { resource, access } : { resource };
   }
