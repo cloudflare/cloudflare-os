@@ -339,15 +339,6 @@ export const ConnectResource = ({
     ? accounts?.find(({ id }) => id === chosen)
     : accounts?.find(({ id }) => id === chosen) ?? accounts?.find(({ credentialsValid }) => credentialsValid) ?? accounts?.[0]
   const usable = selected?.credentialsValid ? selected : undefined
-  const ownerOnlyNotice = useWorkspaceConnectWarning({
-    workspaceId,
-    enabled: open && !create && !save && !lockResourceType && Boolean(vendorId),
-    ownerOnly: kind?.ownerOnly === true,
-    resource: usable && resourceUrl ? { accountId: usable.id, resourceUrl } : undefined,
-    gadgetId,
-    serviceName: name,
-    resourceKind: resource ?? kind?.title,
-  })
   const ungranted = usable ? grantable.filter((each) => !isGranted(usable.description.grantedResourceUrlPatterns, each)) : []
   // The form opens once the kind asked for may be reached, offering what else in it may be too;
   // giving access asks for all of them at once.
@@ -365,6 +356,29 @@ export const ConnectResource = ({
   const [frame, setFrame] = useState<{ accountId: number; frame: Frame } | { accountId: number; problem: string }>()
   const [collect, setCollect] = useState<{ collect: () => Promise<string> }>()
   const [ready, setReady] = useState(false)
+  const [previewUrl, setPreviewUrl] = useState<string>()
+  useEffect(() => {
+    if (!open || create || save || lockResourceType || !ready || !collect) {
+      setPreviewUrl(undefined)
+      return
+    }
+    let current = true
+    collect.collect().then(
+      (url) => { if (current) setPreviewUrl(url) },
+      () => { if (current) setPreviewUrl(undefined) },
+    )
+    return () => { current = false }
+  }, [open, create, save, lockResourceType, ready, collect])
+  const candidateUrl = previewUrl ?? resourceUrl
+  const ownerOnlyNotice = useWorkspaceConnectWarning({
+    workspaceId,
+    enabled: open && !create && !save && !lockResourceType && Boolean(vendorId),
+    ownerOnly: kind?.ownerOnly === true,
+    resource: usable && candidateUrl ? { accountId: usable.id, resourceUrl: candidateUrl } : undefined,
+    gadgetId,
+    serviceName: name,
+    resourceKind: resource ?? kind?.title,
+  })
   // A creation of a kind without a form needs nothing more than the account.
   const formless = create !== undefined && kind !== undefined && !kind.creationConfigurator
   // When editing a saved binding, the deployment admin may have disabled this resource type (or

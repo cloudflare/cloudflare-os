@@ -469,11 +469,29 @@ export default function GatekeeperModal({
     () => allConnections.find(connection => connection.id === selectedConnectionId) ?? null,
     [allConnections, selectedConnectionId],
   )
+  const [previewResourceUrl, setPreviewResourceUrl] = useState<string | undefined>(undefined)
+  useEffect(() => {
+    const collect = configuratorCollectResourceUrlRef.current
+    if (!open || editMode || configuratorSelectionReady !== true || !collect) {
+      setPreviewResourceUrl(undefined)
+      return
+    }
+    let current = true
+    collect().then(
+      (url) => { if (current) setPreviewResourceUrl(url) },
+      () => { if (current) setPreviewResourceUrl(undefined) },
+    )
+    return () => { current = false }
+  }, [open, editMode, configuratorSelectionReady, configuratorFrameState])
+  const candidateResourceUrl = previewResourceUrl ?? effectiveInitialResourceUrl
   const ownerOnlyNotice = useOverseerConnectWarning({
     overseer,
     viewerId: userId,
     enabled: open && !editMode && Boolean(selectedConnection?.vendorId),
     ownerOnly: selectedConnection?.resources?.some(resource => resource.ownerOnly) === true,
+    resource: selectedAccountId !== null && candidateResourceUrl
+      ? { accountId: selectedAccountId, resourceUrl: candidateResourceUrl }
+      : undefined,
     gadgetId,
     serviceName: selectedConnection?.vendor,
     resourceKind: selectedConnection?.resources?.[0]?.title,
