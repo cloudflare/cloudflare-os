@@ -24,6 +24,7 @@ import {
   includeIncomingMedia,
   lookup,
   maxManifestBytes,
+  maxQueuedFileBytes,
   record,
   type Result,
 } from "./reads";
@@ -64,7 +65,6 @@ type Observation = ObservationDescription & { subresources: string[] };
 function authorize(queue: Queue, description: Observation) {
   return queue.authorizeObservation(description);
 }
-const maxBytes = 16 * 1024 * 1024;
 
 const reread =
   "Wait for the change to be applied, then read the entry again before submitting a follow-up edit, publish or schedule.";
@@ -181,7 +181,7 @@ export class Actions {
     this.#files = new ActionFileStore(storage, {
       filePrefix: "blob:",
       allocationPrefix: "allocation:",
-      maxFileBytes: maxBytes,
+      maxFileBytes: maxQueuedFileBytes,
       maxTotalBytes: 64 * 1024 * 1024,
     });
   }

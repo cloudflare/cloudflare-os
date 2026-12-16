@@ -161,6 +161,15 @@ export class Test extends DurableObject {
       }
       if (queue.observations.length !== 1 || queue.observations[0].subresources.length === 0)
         throw Error("missing read approval for " + spec.id);
+      if (kind === "Bylines") {
+        let invalid = false;
+        try {
+          using _unusable = await session.create({ displayName: "Sam" });
+        } catch (error) {
+          invalid = String(error).includes("slug");
+        }
+        if (!invalid || queue.actions.length) throw Error("accepted a byline with no slug");
+      }
       if (kind === "MediaLibrary") {
         let mismatch = false;
         try {

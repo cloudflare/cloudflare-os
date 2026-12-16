@@ -1044,6 +1044,39 @@ describe("queued changes", () => {
       ]);
     }
   });
+  it.each(["REST", "MCP"])(
+    "reports the effective import limits over %s before staging files",
+    async (transport) => {
+      const { session, queue, get, tool, api } = setup();
+      if (transport === "MCP") api.tools = async () => [{ name: "site_transfer_capabilities" }];
+      const transfers = await session({ kind: "Transfers" });
+      const mib = 1024 * 1024;
+      for (const size of [5, 50]) {
+        const capabilities = {
+          features: [],
+          formatVersions: ["1"],
+          limits: {
+            maxBlobBytes: size * mib,
+            chunkBytes: size * mib,
+            manifestBytes: size * mib,
+            totalFiles: 200,
+          },
+          portableDomain: { empty: true, blockers: [] },
+        };
+        if (transport === "MCP") tool.mockResolvedValueOnce(capabilities);
+        else get.mockResolvedValueOnce(capabilities);
+        expect(await transfers.read("capabilities")).toMatchObject({
+          limits: {
+            maxBlobBytes: Math.min(size, 16) * mib,
+            chunkBytes: Math.min(size, 16) * mib,
+            manifestBytes: Math.min(size, 8) * mib,
+            totalFiles: 200,
+          },
+        });
+      }
+      expect(queue.submitAction).not.toHaveBeenCalled();
+    },
+  );
   it("keeps file bytes available for a retry when a preflight read fails", async () => {
     const { session, actions, queue, store, get, send } = setup();
     const imp = await session({ kind: "Import", id: "im1" });
@@ -3780,6 +3813,45 @@ describe("domain behavior and observer coverage", () => {
     expect(tool).not.toHaveBeenCalled();
     await actions.apply(id);
     expect(tool).toHaveBeenCalledWith("byline_delete", { id: "person" }, true);
+  });
+  it("requires a valid slug to create a byline and accepts an update without it", async () => {
+    const { session, queue, actions, tool } = setup();
+    const directory = await session({ kind: "Bylines" });
+    for (const slug of [undefined, "", "Sam", "1sam", "sam!"])
+      await expect(
+        directory.write("create", { input: { slug, displayName: "Sam" } }),
+      ).rejects.toThrow("byline slug");
+    const input = { slug: "sam-2", displayName: "Sam" };
+    await expect(
+      directory.write("create", { input: { ...input, translationOf: "author" } }),
+    ).rejects.toThrow("locale");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    await directory.write("create", { input });
+    tool.mockResolvedValueOnce({ id: "new", ...input });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(tool).toHaveBeenCalledWith("byline_create", input, true);
+    await directory.child("Byline", "new").write("update", { patch: { displayName: "Samuel" } });
+    expect(queue.submitAction.mock.calls[1][1].autoApprovable).toBe(true);
+  });
+  it("reviews changes to an existing linked user and rechecks additions at apply", async () => {
+    const { session, queue, actions, tool } = setup();
+    const byline = await session({ kind: "Byline", id: "author" });
+    tool.mockResolvedValue({ id: "author", userId: "original" });
+    for (const userId of ["new", null, "original"])
+      await byline.write("update", { patch: { userId } });
+    tool.mockResolvedValueOnce({ id: "author", userId: null });
+    await byline.write("update", { patch: { userId: "new" } });
+    expect(queue.submitAction.mock.calls.map(([, d]) => d.autoApprovable)).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
+    expect(JSON.stringify(queue.submitAction.mock.calls[0][1])).toContain("inferred credits");
+    await expect(actions.apply(queue.submitAction.mock.calls[3][0])).rejects.toThrow(
+      "manual review",
+    );
+    expect(tool.mock.calls.every(([name]) => name === "byline_get")).toBe(true);
   });
   it("reviews removed byline details and rechecks again before applying an empty patch", async () => {
     const { session, queue, tool, actions } = setup();

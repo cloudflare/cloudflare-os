@@ -837,7 +837,8 @@ export interface EmDashBylines {
 /** Public-facing byline values and the optional link to a CMS user. */
 export interface EmDashBylineInput {
   displayName: string;
-  slug?: string;
+  /** Start with a lowercase letter and use only lowercase letters, digits and hyphens. */
+  slug: string;
   locale?: string;
   userId?: string | null;
   isGuest?: boolean;
@@ -850,7 +851,6 @@ export interface EmDashBylineInput {
 /** A reusable credit as stored on the site. */
 export interface EmDashBylineInfo extends EmDashBylineInput {
   id: string;
-  slug: string;
 }
 
 /** One author credit. */
@@ -1396,7 +1396,7 @@ export interface EmDashMaintenance {
  * then upload the requested files to the destination, analyze, review the plan and execute it.
  */
 export interface EmDashTransfers {
-  /** Reads supported package features, size limits and reasons this site cannot accept an import. */
+  /** Reads supported package features and import blockers. Check limits.maxBlobBytes before staging an import. It includes Workshop’s 16 MiB file limit. */
   capabilities(): Promise<{
     formatVersions: string[];
     features: string[];
@@ -1508,7 +1508,11 @@ export interface EmDashImport {
   /** Lists the exact files this import still needs, with expected lengths and SHA-256 digests. */
   missingFiles(): Promise<EmDashCursor<{ path: string; bytes: number; sha256: string }>>;
 
-  /** Uploads a requested file. Use the exact path returned by missingFiles(). EmDash accepts an identical, already verified upload. */
+  /**
+   * Uploads the exact path returned by missingFiles(). EmDash accepts an identical verified upload.
+   * Workshop queues at most 16 MiB per file, including streams. Check capabilities().limits.maxBlobBytes
+   * before creating an import because the destination may allow less.
+   */
   uploadFile(path: string, bytes: Uint8Array | ReadableStream<Uint8Array>): Promise<void>;
 
   /** Runs a step of analysis. Repeat until planned, then read plan(). New choices change the digest. */

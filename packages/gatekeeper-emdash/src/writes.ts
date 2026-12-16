@@ -190,6 +190,18 @@ export function projectChange(ref: Ref, method: string, args: Data) {
   if (!shape || args[shape[0]] === undefined) return args;
   const [param, keys] = shape;
   const value = only(args[param], keys);
+  if (op === "Bylines.create" || op === "Byline.update") {
+    if (
+      (op === "Bylines.create" || value.slug !== undefined) &&
+      (typeof value.slug !== "string" || !/^[a-z][a-z0-9-]*$/.test(value.slug))
+    )
+      throw new ActionApplyError(
+        "Start the byline slug with a lowercase letter and use only lowercase letters, digits and hyphens.",
+      );
+    if (value.displayName === "") throw new ActionApplyError("Enter a byline display name.");
+    if (value.translationOf && !value.locale)
+      throw new ActionApplyError("Choose a locale for the byline translation.");
+  }
   if (op === "Menu.updateItem" && value.link !== undefined) {
     const link = obj(value.link);
     const { link: _link, ...appearance } = value;
@@ -1040,9 +1052,12 @@ export async function checkEdit(
     );
   }
   if (r.kind === "Byline" && method === "update") {
-    const cleared = clearedKeys(obj(a.patch), ["bio", "avatarMediaId", "websiteUrl", "userId"]);
-    if (!cleared.length) return false;
+    const patch = obj(a.patch);
+    const cleared = clearedKeys(patch, ["bio", "avatarMediaId", "websiteUrl"]);
+    if (!cleared.length && patch.userId === undefined) return false;
     const saved = assertId(record(await api.tool("byline_get", { id: r.id })), r.id);
+    // Rule 1. Reassigning a linked user can remove inferred credits on published posts.
+    if (saved.userId && patch.userId !== undefined && patch.userId !== saved.userId) return true;
     return cleared.some((key) => !!saved[key]);
   }
   if (r.kind === "Collection" && (method === "createDraft" || method === "createTranslation")) {

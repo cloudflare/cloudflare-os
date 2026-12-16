@@ -286,6 +286,9 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (x.ref.kind === "Taxonomy" && x.method === "deleteTerm")
     summary =
       "Delete this term. If this is the last locale variant, EmDash removes every assignment to the term across the site, including on published entries.";
+  if (x.ref.kind === "Byline" && x.method === "update" && obj(x.args.patch).userId !== undefined)
+    summary =
+      "Update the user linked to this byline. Changing an existing link can remove inferred credits from the previous author’s published entries.";
   if (x.ref.kind === "Bylines" && x.method === "delete")
     summary =
       "Delete this byline. If this is the last locale variant, EmDash removes all credits to it and clears primary bylines across the site, including published entries.";

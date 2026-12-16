@@ -57,6 +57,8 @@ export type Result = {
 export const roles = ["", "subscriber", "contributor", "author", "editor", "admin"];
 /** EmDash transfer packages permit at most 8 MiB for manifest.json. */
 export const maxManifestBytes = 8 * 1024 * 1024;
+/** Workshop's per-action upload limit applies equally to buffers and streams. */
+export const maxQueuedFileBytes = 16 * 1024 * 1024;
 export const transfer = "admin/transfer/";
 export const usage = "admin/media-usage/";
 export const record = (d: Data) => obj(d.item ?? d.operation ?? d.taxonomy ?? d);
@@ -1365,8 +1367,18 @@ export async function lookup(
       const x = await route(api, "site_transfer_capabilities", {}, () =>
         api.get(transfer + "capabilities"),
       );
+      const limits = { ...obj(x.limits) };
+      for (const [key, maximum] of Object.entries({
+        maxBlobBytes: maxQueuedFileBytes,
+        chunkBytes: maxQueuedFileBytes,
+        manifestBytes: maxManifestBytes,
+      })) {
+        const site = limits[key];
+        if (typeof site === "number") limits[key] = Math.min(site, maximum);
+      }
       return result({
-        ...pick(x, "features formatVersions limits"),
+        ...pick(x, "features formatVersions"),
+        limits,
         ...pick(obj(x.portableDomain), "empty blockers"),
       });
     }
