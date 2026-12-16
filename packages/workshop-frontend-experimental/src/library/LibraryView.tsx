@@ -9,7 +9,7 @@ import { LibraryRow } from '@/blocks/LibraryRow'
 import { appPinSource } from '@/blocks/pinDrag'
 import type { SidebarPinning } from '@/blocks/SidebarPinning'
 import {
-  Button, EmptyState, HeaderBubble, type ListControls, ListGroup, ListToolbar, type ListView,
+  Button, ENOUGH, EmptyState, HeaderBubble, type ListControls, ListGroup, ListToolbar, type ListView,
   NoMatches, PageLayout, SearchField, Tabs, type TabsTab, formatActivity, groupByTime, matchesSearch, useNarrowScreen,
 } from '@gadgets/ui'
 import { CardGrid } from '@/components/CardGrid'
@@ -208,7 +208,7 @@ export const LibraryView = ({
     ? groupByTime(
         rest.toSorted((a, b) => b.lastActive.getTime() - a.lastActive.getTime()).map((value) => ({ value, at: value.lastActive })),
         new Date(),
-        list.mode === 'cards' ? 4 : 1,
+        ENOUGH[list.mode],
       )
     : list.arrange(rest)
   const dateGrouped = toolbarOrder.value === 'active' || toolbarOrder.value === 'created'

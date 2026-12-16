@@ -24,7 +24,7 @@ import { useWorkspaceSummaries } from '@/workspaces/WorkspaceSummariesContext'
 import { withEdits } from './libraryEdits'
 import { libraryList, outputKey, outputTitle } from './libraryList'
 import { keepStars, withStar } from './libraryStars'
-import { LibraryView } from './LibraryView'
+import { APPS_TAB, AUTOMATIONS_TAB, LibraryView } from './LibraryView'
 import { useLibrarySnapshot } from './OutputsFeedContext'
 import { useSidebarPinning } from './pinnedApps'
 import { useLibraryActions } from './useLibraryActions'
@@ -140,6 +140,12 @@ export const LibraryPane = ({ tab, query, resetKey, onTabChange, onOpenOutput, o
     const output = outputsByKey.get(outputKey({ workspaceId, workpieceId: hook.gadgetId }))
     const gadgetPage = output ? outputPage(output) : itemPage(workspaceId, { kind: 'output', workpieceId: hook.gadgetId }, true)
     const wsPage = { to: '/workspace/$workspaceId', params: { workspaceId }, search: { tab: 'automations' } } as const
+    const activeSearch = searchValue.trim()
+    const gadgetState = {
+      fromLibrary: true,
+      fromLibraryTab: tab ?? (activeSearch ? APPS_TAB : AUTOMATIONS_TAB),
+      ...(activeSearch ? { fromLibraryQuery: activeSearch } : {}),
+    }
     return {
       title: hook.description.title,
       description: hook.description.description || undefined,
@@ -147,7 +153,7 @@ export const LibraryPane = ({ tab, query, resetKey, onTabChange, onOpenOutput, o
       gadget: {
         title: output ? outputTitle(output) : 'its gadget',
         href: router.buildLocation(gadgetPage).href,
-        onOpen: () => void navigate(gadgetPage),
+        onOpen: () => void navigate({ ...gadgetPage, state: gadgetState }),
       },
       workspace: {
         title: automation.workspaceTitle,

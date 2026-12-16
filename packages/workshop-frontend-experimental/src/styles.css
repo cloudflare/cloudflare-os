@@ -184,7 +184,7 @@
   transform: scale(0.99);
 }
 .prism-button:focus-visible {
-  outline: 2px solid var(--color-kumo-ring);
+  outline: 2px solid var(--color-kumo-focus);
   outline-offset: 2px;
 }
 :root[data-motion='off'] .prism-button,

@@ -96,6 +96,7 @@ export class WorkspaceHooksFeed {
   start(backend: HooksBackend) {
     this.#session++
     this.#retryDelay = 0
+    if (this.#snapshot.failure) this.#publish({ ...this.#snapshot, failure: undefined })
     this.#subscribe(backend)
   }
 

@@ -176,4 +176,18 @@ describe('WorkspaceHooksFeed', () => {
     store.stop()
     vi.useRealTimers()
   })
+
+  it('clears a prior session failure when start() connects to a new backend', async () => {
+    const failed = connection(() => Promise.reject(new Error('Offline')))
+    const store = new WorkspaceHooksFeed()
+    store.start(failed)
+    await flush()
+    expect(store.getSnapshot().failure?.message).toBe('Offline')
+
+    const pending = Promise.withResolvers<Disposable>()
+    const next = connection(() => pending.promise)
+    store.start(next)
+    expect(store.getSnapshot().failure).toBeUndefined()
+    store.stop()
+  })
 })
