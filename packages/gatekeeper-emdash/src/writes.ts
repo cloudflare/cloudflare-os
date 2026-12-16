@@ -1302,14 +1302,7 @@ export async function checkEdit(
   }
   if (preview && targetsTaxonomy(r, method))
     preview.targetId = taxonomyGroup(record(await api.get("taxonomies/" + seg(r.id))));
-  if (preview && layoutChild(r)) {
-    const saved = await layoutRow(api, r, method);
-    preview.targetId = str(saved.id);
-    if (r.kind === "Section" && method === "update") {
-      preview.sectionRemovals = sectionRemovals(saved, obj(a.patch));
-      return preview.sectionRemovals.length > 0;
-    }
-  }
+  if (preview && layoutChild(r)) preview.targetId = str((await layoutRow(api, r, method)).id);
   if (r.kind === "Taxonomy" && method === "updateTerm") {
     const patch = obj(a.patch);
     if (!preview && !termEditNeedsReview(patch)) return false;

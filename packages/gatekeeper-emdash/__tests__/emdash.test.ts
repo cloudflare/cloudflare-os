@@ -5131,8 +5131,34 @@ describe("domain behavior and observer coverage", () => {
       status: "published",
       limit: 20,
     });
-    get.mockResolvedValueOnce({ ...menu, id: "different", items: [] });
+    get.mockResolvedValueOnce({ items: [] });
+    expect(await canRead(api, ids)).toEqual([true, true, true]);
+    get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
     expect(await canRead(api, ids)).toEqual([false, true, true]);
+  });
+  it("keeps historical menu permissions after deletion and enforces a live menu pin", async () => {
+    const { session, api, get, queue } = setup();
+    const saved = { name: "main", id: "original", locale: "en", items: [] };
+    const pinned = await session({
+      kind: "Menu",
+      id: saved.name,
+      locale: saved.locale,
+      pin: saved.id,
+    });
+    get.mockResolvedValueOnce(saved);
+    await pinned.read("read");
+    const observed = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    expect(observed).toEqual(requirements(origin, [["menus", "en"]]));
+    const legacy = requirements(origin, [["menu", "main", "original", "en"]]);
+    get.mockImplementation(async (path) => {
+      if (path === "menus") return { items: [] };
+      throw new ProviderError(404, "NOT_FOUND");
+    });
+    expect(await canRead(api, [...observed, ...legacy])).toEqual([true, true]);
+    get.mockResolvedValueOnce({ ...saved, id: "replacement" });
+    await expect(pinned.read("read")).rejects.toThrow("different resource");
+    get.mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, [...observed, ...legacy])).toEqual([false, false]);
   });
   it("still checks a draft ancestor after a public link replaces it and the child moves", async () => {
     const { api, get, session, queue } = setup();
@@ -6125,6 +6151,64 @@ describe("domain behavior and observer coverage", () => {
     expect(await other.read("listSections")).toEqual([removed]);
     await actions.reject(queue.submitAction.mock.calls[0][0]);
     expect(await layout.read("listSections")).toEqual([removed]);
+  });
+  it("shares queued section edits across detail, paged inventory and review in just the editing chat", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const layout = await session({ kind: "Layout" }, "edit");
+    const other = await session({ kind: "Layout" }, "other");
+    const section = layout.child("Section", "hero");
+    const hero: Data = {
+      id: "one",
+      slug: "hero",
+      title: "Title",
+      source: "user",
+      content: [{ text: "Old" }],
+    };
+    const first = { id: "two", slug: "footer" };
+    get.mockImplementation(async (path, query) => {
+      if (path === "sections/hero") return { item: hero };
+      return query?.cursor ? { items: [hero] } : { items: [first], nextCursor: "next" };
+    });
+    const patch = { content: [], description: "Intro", previewMediaId: "saved" };
+    await section.write("update", { patch });
+    const pages = layout.pages("listSections");
+    expect(await pages.next()).toEqual([first]);
+    const expected = { ...hero, ...patch };
+    expect(await pages.next()).toEqual([expected]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["sections"]]),
+    );
+    expect(await pages.next()).toBeNull();
+    pages.close();
+    expect(await section.read("read")).toEqual(expected);
+    const clear = { description: "", previewMediaId: null };
+    await section.write("update", { patch: clear });
+    expect(queue.submitAction.mock.calls[1][1].autoApprovable).toBe(false);
+    const independent = other.child("Section", "hero");
+    expect(await independent.read("read")).toEqual(hero);
+    await independent.write("update", { patch: clear });
+    expect(queue.submitAction.mock.calls[2][1].autoApprovable).toBe(true);
+    await actions.apply(queue.submitAction.mock.calls[0][0], "edit");
+    Object.assign(hero, patch);
+    await actions.apply(queue.submitAction.mock.calls[1][0], "edit");
+    expect(send).toHaveBeenLastCalledWith("PUT", "sections/hero", clear, undefined);
+    await expect(actions.apply(queue.submitAction.mock.calls[2][0], "other")).rejects.toThrow(
+      "manual review",
+    );
+  });
+  it("leaves replacement sections alone when a queued edit used the previous ID", async () => {
+    const { session, get, queue } = setup();
+    const layout = await session({ kind: "Layout" });
+    const row = { id: "old", slug: "hero", content: [] };
+    get.mockImplementation(async (path) =>
+      path === "sections" ? { items: [row] } : { item: row },
+    );
+    const hero = layout.child("Section", "hero");
+    await hero.write("update", { patch: { description: "Intro" } });
+    row.id = "new";
+    expect(await layout.read("listSections")).toEqual([row]);
+    await hero.write("update", { patch: { description: "" } });
+    expect(queue.submitAction.mock.calls[1][1].autoApprovable).toBe(true);
   });
   it("keeps section history readable after deletion and still checks the pin on live reads", async () => {
     const { api, session, get, queue } = setup();

@@ -304,7 +304,9 @@ async function probe(
     case "menus":
       return read(kind, { locale: a });
     case "menu":
-      return (await api.get("menus/" + seg(a), { locale: c })).id === b;
+      // Legacy reads recorded the exact menu. The inventory has the same
+      // menu permission, and the original links have their own checks.
+      return (ids.length === 2 || ids.length === 3) && read("menus", { locale: c });
     case "menu-target": {
       if (ids.length !== 2) return false;
       let allowed = targets.get(a);

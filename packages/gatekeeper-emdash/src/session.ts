@@ -685,9 +685,12 @@ export class Actions {
     }
     let requiresReview = false;
     const preview: ChangePreview = {};
-    if (r.kind === "Section" && method === "update" && temporary(r.id)) {
-      const section = await this.read(view, r, "read", {});
-      preview.sectionRemovals = sectionRemovals(obj(section.value), obj(input.patch));
+    if (r.kind === "Section" && method === "update") {
+      // Classify against this chat's view, including any earlier patches
+      // to the current saved ID. Dispatch independently checks the live row.
+      const section = obj((await this.read(view, r, "read", {})).value);
+      if (!temporary(r.id)) preview.targetId = str(section.id);
+      preview.sectionRemovals = sectionRemovals(section, obj(input.patch));
       requiresReview = preview.sectionRemovals.length > 0;
     } else if (method === "updateTerm" && (temporary(r.id) || temporary(input.id))) {
       if (obj(input.patch).slug !== undefined)

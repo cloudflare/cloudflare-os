@@ -669,6 +669,23 @@ function simulateList(
   }
   if (r.kind === "Discussion" && method === "list")
     return simulateDiscussion(items, r, args, changes, first);
+  if (r.kind === "Layout" && method === "listSections") {
+    // Keep the original page and cursor. Match the saved slug and row ID
+    // before any patch can change the slug shown in the preview.
+    for (const section of items) {
+      const slug = section.slug;
+      for (const change of changes)
+        if (
+          change.ref.kind === "Section" &&
+          change.ref.id === slug &&
+          change.method === "update" &&
+          change.targetId &&
+          change.targetId === section.id
+        )
+          Object.assign(section, obj(change.args.patch));
+    }
+    return;
+  }
   const op = r.kind + "." + method;
   const options = obj(args.options ?? {});
   for (const x of changes) {

@@ -1885,7 +1885,7 @@ export async function lookup(
       if (locale && locale !== d.locale)
         throw new Error("The menu locale changed. Select it again.");
       checkLayoutTarget(d);
-      add("menu", r.id, d.id, d.locale);
+      add("menus", d.locale);
       const items = rows(d.items);
       // One observation discloses the whole flat list, including the
       // ancestors that determine whether a nested item is visible. Record
