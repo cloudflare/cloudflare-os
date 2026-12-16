@@ -11,14 +11,14 @@ afterEach(() => vi.unstubAllGlobals());
 
 it("keeps a direct credential rejection classified as not dispatched", async () => {
   vi.stubGlobal("fetch", async () => new Response(null, { status: 401 }));
-  let expired = 0;
+  const expired = vi.fn(async () => undefined);
   const account: ConnectionAccount = {
     async getConnection() {
-      return { authorization: "token", sessionId: "session", generation: 1 };
+      return { authorization: "token", sessionId: "session", generation: 1, credentialRevision: 7 };
     },
     async assertConnectionCurrent() {},
     async setMcpSessionId() { return true; },
-    async noteCredentialsExpired() { expired++; },
+    noteCredentialsExpired: expired,
   };
 
   const error = await withClient({}, account, "https://mcp.example.com",
@@ -26,7 +26,7 @@ it("keeps a direct credential rejection classified as not dispatched", async () 
 
   expect(error).toBeInstanceOf(McpCallNotDispatchedError);
   expect(callMayHaveTakenEffect(error)).toBe(false);
-  expect(expired).toBe(1);
+  expect(expired).toHaveBeenCalledExactlyOnceWith("https://mcp.example.com", 1, 7);
 });
 
 it("keeps credential rejection classified when expiry notification fails", async () => {

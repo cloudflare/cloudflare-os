@@ -279,15 +279,13 @@ async function probe(
       // while new reads still check the live folder and asset membership.
       return !!a && read("media/folders", { limit: 1 });
     case "asset":
+      // Legacy list and metadata observations recorded the row and sometimes
+      // its parent. Both GETs enforce the same site-wide media:read permission.
+      return !!a && ids.length <= 2 && read("media", { limit: 1 });
     case "file": {
       const data = obj((await api.get("media/" + seg(a))).item);
-      // Folder access never substitutes for the asset or its bytes.
       if (data.id !== a) return false;
-      if (kind === "file") {
-        const response = await api.binary(deliveryUrl(api, data));
-        await response.body?.cancel();
-      }
-      return true;
+      return canGet(api, deliveryUrl(api, data));
     }
     case "bylines":
       await api.tool("byline_list", { limit: 1 });

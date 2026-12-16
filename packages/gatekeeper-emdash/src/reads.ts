@@ -134,7 +134,6 @@ export async function includeIncomingMedia(
     if ((saved.folderId ?? null) === target || !matchesMedia(saved, options)) continue;
     if (saved.status && saved.status !== "ready") continue;
     items.unshift(media(saved, api));
-    base.needs.push(["asset", id]);
   }
   base.value = items;
 }
@@ -1430,7 +1429,6 @@ export async function lookup(
       });
       return page(d, (x) => {
         if (folder && x.folderId !== folder) throw new Error("Asset has moved.");
-        add("asset", x.id);
         return media(x, api);
       });
     }
@@ -1494,7 +1492,7 @@ export async function lookup(
     case "Asset.read":
     case "Asset.download": {
       if (r.folder) add("folder", r.folder);
-      add("asset", r.id);
+      else add("library");
       const x = await asset(api, r);
       if (method === "read") return result(media(x, api));
       add("file", r.id);

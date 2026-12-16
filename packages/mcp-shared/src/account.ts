@@ -51,6 +51,8 @@ import type { McpLog } from "./log.js";
 import { sameEndpoint } from "./scope.js";
 import { hostOf } from "./util.js";
 
+type Credential = Pick<McpConnection, "authorization" | "credentialRevision">;
+
 /**
  * How a connected endpoint proves who we are. Discovered for a user-supplied endpoint (the probe in
  * `beginConnect` answers `none` or `oauth`); configured for a deployment's gateway, which may
@@ -1015,14 +1017,14 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
         `This binding is for ${hostOf(endpoint)}, but the account is now connected to ` +
         `${hostOf(server.endpoint)}. Replace the binding before using it again.`);
     }
-    const authorization = await this.#getAuthorization(server, generation);
+    const credential = await this.#getAuthorization(server, generation);
     // `#getAuthorization` may await a token refresh. A reconnect can interleave there, so recheck
     // before returning the credential to a caller that still intends to contact the old endpoint.
     if (!this.isCurrentGrant(server.endpoint, generation)) {
       throw new Error("This MCP connection changed while credentials were being prepared. Try again.");
     }
     return {
-      authorization,
+      ...credential,
       sessionId: this.ctx.storage.kv.get<string>("mcpSessionId") ?? null,
       generation,
     };
@@ -1038,8 +1040,8 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
   // Returns the bearer token for one captured connection generation, refreshing it when close to
   // expiry, or null for a public server. Every path that awaits rechecks the generation before it
   // can return or mutate state.
-  async #getAuthorization(server: ConnectedServer, generation: number): Promise<string | null> {
-    if (server.auth === "none") return null;
+  async #getAuthorization(server: ConnectedServer, generation: number): Promise<Credential> {
+    if (server.auth === "none") return { authorization: null };
     if (server.auth === "token") {
       // Null covers both "never configured" and "configured for some other endpoint now". The
       // second is a repoint the account has not caught up with, and the only safe answer is to
@@ -1051,29 +1053,30 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
           `This deployment has no preissued token for "${server.serverName}" at ` +
           `${hostOf(server.endpoint)}. If the portal was repointed, reconnect the account.`);
       }
-      return token;
+      return { authorization: token };
     }
 
     const tokens = this.ctx.storage.kv.get<OAuthTokens>("tokens");
     if (!tokens || typeof tokens.access_token !== "string" ||
         typeof tokens.token_type !== "string") {
-      await this.noteCredentialsExpired(server.endpoint, generation);
+      await this.#notifyExpiry(server.endpoint, generation);
       throw new Error("This MCP connection is not authorized. Please reconnect the account.");
     }
     // An absent expiry is a token stored before one was always recorded: refresh it rather than
     // trusting it forever.
     if (Date.now() < (tokens.expiresAt ?? 0) - ACCESS_TOKEN_SAFETY_MS) {
-      return tokens.access_token;
+      // Capture the revision in the same turn as the token, before any await.
+      return { authorization: tokens.access_token, credentialRevision: this.#credentialRevision() };
     }
     if (!tokens.refresh_token) {
-      await this.noteCredentialsExpired(server.endpoint, generation);
+      await this.#notifyExpiry(server.endpoint, generation);
       throw new Error("This MCP connection has expired. Please reconnect the account.");
     }
 
     const discovery = this.ctx.storage.kv.get<OAuthDiscoveryState>("oauthDiscovery");
     const client = this.ctx.storage.kv.get<StoredOAuthClientInformation>("oauthClient");
     if (!discovery || !client) {
-      await this.noteCredentialsExpired(server.endpoint, generation);
+      await this.#notifyExpiry(server.endpoint, generation);
       throw new Error("This MCP connection has expired. Please reconnect the account.");
     }
 
@@ -1083,7 +1086,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
   // The refresh currently in flight, if any. Tagged so a reconnect never reuses a promise that was
   // redeeming the prior generation's token. The old promise may still settle, but its generation
   // checks prevent every state write.
-  #refreshing: { generation: number; promise: Promise<string> } | undefined;
+  #refreshing: { generation: number; promise: Promise<Credential> } | undefined;
 
   // Redeems the refresh token, at most once at a time.
   //
@@ -1095,7 +1098,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
   #refresh(
     server: ConnectedServer, generation: number, refreshToken: string,
     discovery: OAuthDiscoveryState, client: StoredOAuthClientInformation,
-  ): Promise<string> {
+  ): Promise<Credential> {
     if (this.#refreshing?.generation === generation) return this.#refreshing.promise;
     const promise = this.#performRefresh(server, generation, refreshToken, discovery, client)
       .finally(() => {
@@ -1110,7 +1113,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
   async #performRefresh(
     server: ConnectedServer, generation: number, refreshToken: string,
     discovery: OAuthDiscoveryState, client: StoredOAuthClientInformation,
-  ): Promise<string> {
+  ): Promise<Credential> {
     try {
       const refreshed = await refreshAuthorization(discovery.authorizationServerUrl, {
         metadata: discovery.authorizationServerMetadata,
@@ -1144,7 +1147,9 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
         issuer: client.issuer,
         expiresAt: Date.now() + (refreshed.expires_in ?? DEFAULT_TOKEN_LIFETIME_S) * 1000,
       });
-      return refreshed.access_token;
+      const credentialRevision = this.#credentialRevision() + 1;
+      this.ctx.storage.kv.put("credentialRevision", credentialRevision);
+      return { authorization: refreshed.access_token, credentialRevision };
     } catch (err) {
       const safeError = safeOAuthError(err);
       // A rejection from an old refresh says nothing about the new connection. Check before either
@@ -1163,7 +1168,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
           "This MCP connection could not be refreshed just now. Please try again.",
           { cause: safeError });
       }
-      await this.noteCredentialsExpired(server.endpoint, generation);
+      await this.#notifyExpiry(server.endpoint, generation);
       // oxlint-disable-next-line eslint/preserve-caught-error -- OAuth errors may contain credentials.
       throw new Error(
         "This MCP connection could not be refreshed. Please reconnect the account.",
@@ -1191,11 +1196,24 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     return true;
   }
 
-  /**
-   * Tells the Workshop the credentials need attention, at most once per expiry. A rejection can
-   * arrive after reconnecting, where it belongs to the old generation and must not poison the new.
+  #credentialRevision(): number {
+    return this.ctx.storage.kv.get<number>("credentialRevision") ?? 0;
+  }
+
+  /** A refresh can invalidate the previous access token without changing the live grant.
+   * A 401 from that token says nothing about its replacement. During refresh the token
+   * endpoint decides whether the grant has expired, including on a definitive rejection.
    */
-  async noteCredentialsExpired(endpoint: string, generation: number): Promise<void> {
+  async noteCredentialsExpired(
+    endpoint: string, generation: number, credentialRevision = 0,
+  ): Promise<void> {
+    if (this.#refreshing?.generation === generation) return;
+    if (this.server()?.auth === "oauth" && credentialRevision !== this.#credentialRevision()) return;
+    await this.#notifyExpiry(endpoint, generation);
+  }
+
+  /** Tell Workshop about a current rejection at most once per expiry. */
+  async #notifyExpiry(endpoint: string, generation: number): Promise<void> {
     if (!this.isCurrentGrant(endpoint, generation)) return;
     if (this.ctx.storage.kv.get<boolean>("expiredNotified")) return;
     const callback = this.ctx.storage.kv.get<Fetcher<GatekeeperConnectCallback>>("callback");

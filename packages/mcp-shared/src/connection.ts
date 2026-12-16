@@ -47,6 +47,8 @@ export type McpConnection = {
    * work started before a reconnect cannot overwrite the new connection's tokens or session.
    */
   generation: number;
+  /** Account-local version of the OAuth credential used by this request, independent of reconnects. */
+  credentialRevision?: number;
 };
 
 /**
@@ -67,7 +69,9 @@ export type ConnectionAccount = {
     previousSessionId: string | null,
     sessionId: string | null,
   ): Promise<boolean>;
-  noteCredentialsExpired(endpoint: string, generation: number): Promise<void>;
+  noteCredentialsExpired(
+    endpoint: string, generation: number, credentialRevision?: number,
+  ): Promise<void>;
 };
 
 /** The name this deployment gives when introducing itself to an MCP server. */
@@ -91,8 +95,8 @@ export async function withClient<T>(
   fn: (client: McpClient) => Promise<T>,
   options: WithClientOptions = {},
 ): Promise<T> {
-  // Read once for the whole operation. The account refreshes a token a minute before expiry, so one
-  // valid here stays valid for the handful of requests a single `withClient` makes.
+  // Capture one credential for the operation. Another request can refresh and retire it
+  // before the server responds to one of the requests this `withClient` makes.
   let connection: McpConnection;
   try {
     connection = await account.getConnection(endpoint);
@@ -135,7 +139,7 @@ export async function withClient<T>(
       { cause: err });
     let cause: unknown = rejected;
     try {
-      await account.noteCredentialsExpired(endpoint, generation);
+      await account.noteCredentialsExpired(endpoint, generation, connection.credentialRevision);
     } catch (notificationError) {
       cause = new AggregateError(
         [rejected, notificationError],

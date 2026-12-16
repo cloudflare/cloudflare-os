@@ -794,14 +794,11 @@ export function overlay(
       result.value = result.value.filter((item) => matchesRedirect(item, options, edited));
     }
   }
-  if ((r.kind === "MediaLibrary" || r.kind === "MediaFolder") && method === "list") {
+  if (r.kind === "MediaLibrary" && method === "list") {
     const visible = new Set(rows(result.value).map((item) => item.id));
-    result.needs = result.needs.filter(([kind, id]) => kind !== "asset" || visible.has(id));
-    if (r.kind === "MediaLibrary") {
-      for (const [id, folder] of mediaMoves(changes))
-        if (folder && visible.has(id))
-          result.needs.push(temporary(folder) ? ["folders"] : ["folder", folder]);
-    }
+    for (const [id, folder] of mediaMoves(changes))
+      if (folder && visible.has(id))
+        result.needs.push(temporary(folder) ? ["folders"] : ["folder", folder]);
   }
   for (const x of changes) {
     if (x.method === "deleteCollection" && r.kind === "CollectionModel" && x.args.slug === r.id)

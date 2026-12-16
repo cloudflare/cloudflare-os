@@ -466,6 +466,36 @@ describe("connect initiation nonce", () => {
     expect(failure.message).toMatch(/reconnect the account/i);
   });
 
+  it("ignores 401s from a retired credential during and after a refresh of the same grant", async () => {
+    const { context, account, old, refreshing, answerRefresh } = await startOldRefresh();
+    const credentialsExpired = vi.fn(async () => undefined);
+    context.storage.kv.put("callback", { credentialsExpired });
+    await account.noteCredentialsExpired(old.endpoint, 0, 0);
+    expect(credentialsExpired).not.toHaveBeenCalled();
+    answerRefresh!(Response.json({ access_token: "fresh", token_type: "Bearer" }));
+    const fresh = await refreshing;
+    expect(fresh.generation).toBe(0);
+    expect(fresh.credentialRevision).toBe(1);
+    const resumed = new ExpiringAccount(context as never, {});
+    await resumed.noteCredentialsExpired(old.endpoint, 0, 0);
+    expect(credentialsExpired).not.toHaveBeenCalled();
+    const current = await resumed.getConnection(old.endpoint);
+    expect(current).toEqual(fresh);
+    await resumed.noteCredentialsExpired(old.endpoint, current.generation, current.credentialRevision);
+    expect(credentialsExpired).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a definitive refresh rejection even with a concurrent stale 401", async () => {
+    const { context, account, old, refreshing, answerRefresh } = await startOldRefresh();
+    const credentialsExpired = vi.fn(async () => undefined);
+    context.storage.kv.put("callback", { credentialsExpired });
+    await account.noteCredentialsExpired(old.endpoint, 0, 0);
+    expect(credentialsExpired).not.toHaveBeenCalled();
+    answerRefresh!(Response.json({ error: "invalid_grant" }, { status: 400 }));
+    await expect(refreshing).rejects.toThrow(/reconnect/);
+    expect(credentialsExpired).toHaveBeenCalledTimes(1);
+  });
+
   it("does not spend the expiry latch on a failed notification", async () => {
     // The latch exists to stop every concurrent caller notifying at once. Persisting it before the
     // call meant one dropped connection to the Workshop silenced this account's expiry warning

@@ -314,7 +314,7 @@ export class EmDashApi implements Source {
       signal: AbortSignal.timeout(45000),
     });
     if (response.status === 401 && !visitor)
-      await this.account.noteCredentialsExpired(server, auth.generation);
+      await this.account.noteCredentialsExpired(server, auth.generation, auth.credentialRevision);
     if (!response.ok) {
       let error: Data = {};
       try {

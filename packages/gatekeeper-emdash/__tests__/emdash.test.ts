@@ -6918,13 +6918,37 @@ describe("domain behavior and observer coverage", () => {
     await expect(library.read("list", { options: { unfiledOnly: true } })).rejects.toThrow(pending);
     expect(await library.read("list")).toMatchObject([{ ...asset, folderId: null }]);
     expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
-      requirements(origin, [["library"], ["asset", asset.id]]),
+      requirements(origin, [["library"]]),
     );
     expect(await library.child("Asset", asset.id).read("read")).toMatchObject({ folderId: null });
     const other = await session({ kind: "MediaLibrary" }, "other");
     expect(await other.child("MediaFolder", "news").read("list")).toMatchObject([asset]);
     await actions.reject(queue.submitAction.mock.calls[0][0]);
     expect(await folder.read("list")).toMatchObject([asset]);
+  });
+  it("retains media metadata history after deletion without implying access to file bytes", async () => {
+    const { api, session, get, queue } = setup();
+    const asset = { id: "gone", filename: "gone.png", storageKey: "gone.png" };
+    const library = await session({ kind: "MediaLibrary" });
+    get.mockResolvedValueOnce({ items: [asset] }).mockResolvedValueOnce({ item: asset });
+    await library.read("list");
+    const file = library.child("Asset", asset.id);
+    await file.read("read");
+    const list = requirements(origin, [["library"]]);
+    for (const [observation] of queue.authorizeObservation.mock.calls)
+      expect(observation.subresources).toEqual(list);
+    get.mockImplementation(async (path) => {
+      if (path === "media") return { items: [] };
+      throw new ProviderError(404, "NOT_FOUND");
+    });
+    await expect(file.read("read")).rejects.toThrow("NOT_FOUND");
+    const legacy = requirements(origin, [
+      ["asset", asset.id],
+      ["file", asset.id],
+    ]);
+    expect(await canRead(api, [...list, ...legacy])).toEqual([true, true, false]);
+    get.mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, [...list, ...legacy])).toEqual([false, false, false]);
   });
   it("uses the durable inventory permission even after a listed folder is deleted", async () => {
     const { session, get, queue, api } = setup();
@@ -7028,7 +7052,7 @@ describe("domain behavior and observer coverage", () => {
     expect(await reader.read("listFolders", { query: "news" })).toEqual([news]);
   });
   it.each(["target", null])(
-    "previews an incoming asset in %s and records the destination and asset",
+    "previews an incoming asset in %s and records the destination permission",
     async (target) => {
       const { session, get, queue, actions } = setup();
       const asset = {
@@ -7061,7 +7085,7 @@ describe("domain behavior and observer coverage", () => {
       const expected = { id: "photo", folderId: target, caption: "New", contentType: "image/jpeg" };
       expect(await visible.next()).toMatchObject([expected]);
       expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
-        requirements(origin, [target ? ["folder", target] : ["library"], ["asset", "photo"]]),
+        requirements(origin, [target ? ["folder", target] : ["library"]]),
       );
       expect(await visible.next()).toEqual([]);
       visible.close();
@@ -7097,7 +7121,7 @@ describe("domain behavior and observer coverage", () => {
       await actions.apply(queue.submitAction.mock.calls[0][0]);
       expect(await pages.next()).toMatchObject([kept]);
       expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
-        requirements(origin, [target ? ["folder", target] : ["library"], ["asset", kept.id]]),
+        requirements(origin, [target ? ["folder", target] : ["library"]]),
       );
       expect(await pages.next()).toBeNull();
       pages.close();
@@ -7120,7 +7144,7 @@ describe("domain behavior and observer coverage", () => {
       expect(await page.next()).toMatchObject([{ id: "kept" }]);
       page.close();
       expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
-        requirements(origin, [target ? ["folder", target] : ["library"], ["asset", "kept"]]),
+        requirements(origin, [target ? ["folder", target] : ["library"]]),
       );
       for (failure of [
         new ProviderError(403, "FORBIDDEN"),
@@ -7145,7 +7169,7 @@ describe("domain behavior and observer coverage", () => {
     await library.write("move", { id: "photo", folderId });
     expect(await folder.read("list")).toMatchObject([{ id: "photo", folderId }]);
     expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
-      requirements(origin, [["folders"], ["asset", "photo"]]),
+      requirements(origin, [["folders"]]),
     );
     expect(await folder.child("Asset", "photo").read("read")).toMatchObject({ folderId });
     await library.write("move", { id: "photo", folderId: "source" });
@@ -7176,7 +7200,7 @@ describe("domain behavior and observer coverage", () => {
       ["file", "photo"],
     ]);
     vi.mocked(api.binary).mockImplementation(async (path) => {
-      if (path === "media/folders") return new Response();
+      if (path === "media/folders" || path === "media") return new Response();
       expect(path).toBe(origin + "/_emdash/api/media/file/photo.png");
       throw new ProviderError(403, "FORBIDDEN");
     });
@@ -7236,18 +7260,15 @@ describe("domain behavior and observer coverage", () => {
       },
     ]);
     expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
-      requirements(origin, [
-        ["folder", "f1"],
-        ["asset", "photo"],
-      ]),
+      requirements(origin, [["folder", "f1"]]),
     );
     asset.folderId = "f2";
     await expect(file.read("read")).rejects.toThrow("outside");
     const observed = queue.authorizeObservation.mock.calls[0][0].subresources!;
-    expect(await canRead(api, observed)).toEqual([true, true]);
+    expect(await canRead(api, observed)).toEqual([true]);
     expect(await canRead(api, requirements(origin, [["asset", "photo", "f1"]]))).toEqual([true]);
     get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
-    expect(await canRead(api, observed)).toEqual([false, true]);
+    expect(await canRead(api, observed)).toEqual([false]);
     expect(send).not.toHaveBeenCalled();
     page.close();
   });
@@ -7297,6 +7318,33 @@ describe("domain behavior and observer coverage", () => {
     expect(queue.authorizeObservation.mock.calls.every(([d]) => d.containsRestrictedData)).toBe(
       true,
     );
+  });
+  it("reports the rejected REST credential revision without replaying the write", async () => {
+    const notify = vi.fn();
+    const api = new EmDashApi(origin, {
+      epoch: async () => "first",
+      getConnection: async () => ({
+        authorization: "test",
+        sessionId: "current",
+        generation: 2,
+        credentialRevision: 7,
+      }),
+      hasPluginScope: async () => true,
+      assertConnectionCurrent: vi.fn(),
+      setMcpSessionId: vi.fn(),
+      noteCredentialsExpired: notify,
+    });
+    const fetcher = vi.fn(async () => new Response(null, { status: 401 }));
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      await expect(
+        api.forAction("first", vi.fn()).send("POST", "media/folders", { name: "News" }),
+      ).rejects.toThrow("401");
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalledExactlyOnceWith(origin + "/_emdash/api/mcp", 2, 7);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
   it("keeps provider diagnostics out of REST and MCP observer errors", async () => {
     const api = new EmDashApi(origin, {
