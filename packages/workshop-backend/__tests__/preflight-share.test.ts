@@ -202,10 +202,13 @@ it("preflightConnect scopes collaborators (including transitive gadgets) and eva
     const listGatekeeperVendors = vi.fn(async () => [{ id: "test", supportedResources: [mailResource, docResource] }]);
     const clientUser = { describeResourceAccessFor, listGatekeeperVendors } as unknown as Parameters<typeof impl.preflightConnect>[2];
 
-    // Private workspace with only a shared gadget: workspace connect is silent with zero provider calls.
+    // Private workspace with only a shared gadget: still reports ownerOnly: true for solo warning,
+    // with no blocked collaborators, and skips live ACL calls when no collaborators are in scope.
     expect(await impl.preflightConnect({ vendorId: "test", resourceTypeId: "mail" }, undefined, clientUser))
+      .toEqual({ ownerOnly: true, blocked: [], unknown: [] });
+    expect(await impl.preflightConnect({ accountId: 1, resourceUrl: file }, undefined, clientUser))
       .toEqual({ ownerOnly: false, blocked: [], unknown: [] });
-    expect(listGatekeeperVendors).not.toHaveBeenCalled();
+    expect(describeResourceAccessFor).toHaveBeenCalledWith(1, file, { skipLiveAccess: true });
 
     // Connecting an ownerOnly resource to gadget 7 warns Bob (live use), not Carol (viewOnly).
     expect(await impl.preflightConnect({ vendorId: "test", resourceTypeId: "mail" }, { gadgetId: 7 }, clientUser))

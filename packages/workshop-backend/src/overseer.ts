@@ -14432,7 +14432,6 @@ class OverseerImpl implements AgentHooks {
     let affected = sharing.listCollaborators().filter(({ access }) =>
       access.role === "build" || (reaching !== undefined && reaching.some(id => accessIncludesLiveGadget(access, id))),
     );
-    if (!affected.length) return { ownerOnly: false, blocked: [], unknown: [] };
 
     let deadline = Date.now() + 5_000;
     let bounded = <T>(request: Promise<T>) =>
@@ -14441,7 +14440,9 @@ class OverseerImpl implements AgentHooks {
     let access: AccessDescription | undefined;
     try {
       if ("accountId" in candidate) {
-        let described = await bounded(clientUser.describeResourceAccessFor(candidate.accountId, candidate.resourceUrl));
+        let described = await bounded(
+          clientUser.describeResourceAccessFor(candidate.accountId, candidate.resourceUrl, { skipLiveAccess: !affected.length }),
+        );
         resource = described.resource;
         access = described.access;
       } else {
@@ -14459,6 +14460,7 @@ class OverseerImpl implements AgentHooks {
     if (resource?.ownerOnly) {
       return { ownerOnly: true, blocked: affected.map(c => c.profile), unknown: [] };
     }
+    if (!affected.length) return { ownerOnly: false, blocked: [], unknown: [] };
     if (!access) {
       return { ownerOnly: false, blocked: [], unknown: affected.map(c => c.profile) };
     }

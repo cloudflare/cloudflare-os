@@ -10322,8 +10322,8 @@ export type PreflightConnectTarget = {
 /** The advisory results of Overseer.preflightConnect(). */
 export type PreflightConnectResult = {
   /**
-   * True when the candidate resource type is statically `ownerOnly` (cannot be shared).
-   * Short-circuits to `false` when no collaborators are in scope (no vendor lookup is performed).
+   * True when the candidate resource type is statically `ownerOnly` (cannot be shared), even
+   * when no collaborators are currently in scope so the UI can warn upfront in solo workspaces.
    */
   ownerOnly: boolean;
   /**

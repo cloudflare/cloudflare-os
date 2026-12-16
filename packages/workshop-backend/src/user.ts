@@ -3575,7 +3575,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * and falls back to static resource metadata when the vendor does not implement
    * `describeResourceAccess`.
    */
-  async describeResourceAccessFor(accountId: number, url: string)
+  async describeResourceAccessFor(accountId: number, url: string, opts?: { skipLiveAccess?: boolean })
       : Promise<{ resource?: SupportedResource; access?: AccessDescription }> {
     let account = this.storage.connectedAccounts.get(accountId);
     if (!account) throw new Error("No such account.");
@@ -3584,7 +3584,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     if (!resolved.ok) return {};
     let resource = resolved.resource;
     await this.#assertResourceEnabled(account.vendorId, resource);
-    if (resource.ownerOnly || !resource.hasAccessDescription) {
+    if (opts?.skipLiveAccess || resource.ownerOnly || !resource.hasAccessDescription) {
       return { resource };
     }
     let acct = account.account as unknown as
