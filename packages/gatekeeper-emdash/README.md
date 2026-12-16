@@ -31,7 +31,7 @@ On OAuth reconnect, the permissions selected last time are checked by default. Y
 
 ## Edit an article
 
-With an entry named `article` opened through a collection, pass the revision you read back to EmDash when editing. Re-read and reconcile on a revision conflict. Use Portable Text arrays for lossless edits, REST calls, and sites without schema discovery. Markdown input requires the MCP content tools. References, custom creation dates, byline changes and clearing a slug use REST.
+With an entry named `article` opened through a collection, pass the revision you read back to EmDash when editing. Combine compatible changes in one update per revision. Wait for a decision and read the saved entry again before the next change. Re-read and reconcile on a revision conflict. Use Portable Text arrays for lossless edits, REST calls, and sites without schema discovery. Markdown input requires the MCP content tools. References, custom creation dates, byline changes and clearing a slug use REST.
 
 ```ts
 const before = await article.read();

@@ -286,26 +286,24 @@ async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
   const metadata = { ...pick(options, fileOptions), folderId };
   const filename = str(file.filename),
     contentType = str(file.contentType);
+  // EmDash deduplicates by hash before applying placement, names or metadata.
+  const withText = options.alt !== undefined || options.caption !== undefined;
+  const needsNewAsset = folderId || withText || options.ensureUniqueFilename;
   if (
-    !folderId &&
+    !needsNewAsset &&
     !options.fieldId &&
     !options.blockType &&
-    !options.ensureUniqueFilename &&
     bytes.length <= 256 * 1024 &&
     (await supports(api, "media_upload"))
   ) {
     let raw = "";
     for (let at = 0; at < bytes.length; at += 8192)
       raw += String.fromCharCode(...bytes.subarray(at, at + 8192));
-    return api.tool(
-      "media_upload",
-      { filename, contentType, base64: btoa(raw), ...pick(options, "alt caption") },
-      true,
-    );
+    return api.tool("media_upload", { filename, contentType, base64: btoa(raw) }, true);
   }
   // Confirmation does not accept alt text or captions. In that case use
   // multipart to keep the metadata and file in the same atomic operation.
-  if (bytes.length > 1024 * 1024 && options.alt === undefined && options.caption === undefined) {
+  if (bytes.length > 1024 * 1024 && !withText) {
     const target = await api.send("POST", "media/upload-url", {
       filename,
       contentType,
@@ -325,11 +323,10 @@ async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
       throw new Error("The confirmed file did not match this upload.");
     return confirmed;
   }
-  // A folder upload must not deduplicate to another folder.
   const data = new FormData();
   data.set("file", new Blob([Uint8Array.from(bytes)], { type: contentType }), filename);
   for (const [k, v] of Object.entries(metadata)) if (v !== undefined) data.set(k, String(v));
-  if (folderId) data.set("deduplicate", "false");
+  if (needsNewAsset) data.set("deduplicate", "false");
   const d = await api.send("POST", "media", data);
   if (folderId && record(d).folderId !== folderId)
     throw new Error("The site did not store the upload in this folder.");

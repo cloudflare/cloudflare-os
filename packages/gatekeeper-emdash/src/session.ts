@@ -222,16 +222,33 @@ export class Actions {
     };
     return obj(map(args));
   }
-  #requireSettledRestore(view: View, ref: Ref, epoch: string) {
-    if (ref.kind !== "Entry" && ref.kind !== "Discussion") return;
-    for (const {
-      action: { payload },
-    } of view.handle.pending()) {
-      if (payload.epoch !== epoch || payload.method !== "restoreRevision") continue;
-      const target = this.#ref(payload.ref, epoch);
-      if (target.collection === ref.collection && target.id === ref.id)
+  // submit() awaits Workshop before pending() includes the action. Cover
+  // overlapping calls in this branch while that decision is outstanding.
+  readonly #submitting = new Map<Change, View["branch"]>();
+  #checkPendingEntry(view: View, ref: Ref, epoch: string, revision?: unknown) {
+    if (ref.kind !== "Entry" && ref.kind !== "Discussion" && ref.kind !== "TrashedEntry") return;
+    const pending = view.handle.pending().map(({ action }) => action.payload);
+    for (const [change, branch] of this.#submitting)
+      if (branch === null || branch === view.branch) pending.push(change);
+    const kind = ref.kind === "TrashedEntry" ? "TrashedEntry" : "Entry";
+    const target = this.#ref(ref, epoch);
+    for (const change of pending) {
+      if (change.epoch !== epoch || change.ref.kind !== kind) continue;
+      const prior = this.#ref(change.ref, epoch);
+      if (prior.collection !== target.collection || prior.id !== target.id) continue;
+      if (kind === "TrashedEntry")
+        throw new ActionApplyError("Wait for the pending Trash decision for this entry.");
+      if (change.method === "restoreRevision")
         throw new ActionApplyError(
           "Wait for the revision restore to be decided, then read the entry again.",
+        );
+      if (
+        ref.kind === "Entry" &&
+        revision !== undefined &&
+        this.#resolve(change.args.revision, epoch, false) === this.#resolve(revision, epoch, false)
+      )
+        throw new ActionApplyError(
+          "A change to this revision is pending. Combine compatible changes or wait for the decision, then read the entry again.",
         );
     }
   }
@@ -245,7 +262,7 @@ export class Actions {
     const epoch = await this.api.epoch();
     const r = this.#ref(ref, epoch);
     if (r.kind === "Entry" && (method === "read" || method === "compare"))
-      this.#requireSettledRestore(view, r, epoch);
+      this.#checkPendingEntry(view, r, epoch);
     args = this.#arguments(args, epoch, false);
     const relevant = view.handle
       .pending()
@@ -392,8 +409,6 @@ export class Actions {
     delete a.manifest;
     const input =
       method === "call" ? a : projectChange(r, method, this.#arguments(a, epoch, false));
-    if (input.revision !== undefined || method === "restoreRevision")
-      this.#requireSettledRestore(view, r, epoch);
     if (typeof input.revision === "string" && input.revision.startsWith("preview:"))
       throw new ActionApplyError(reread);
     if (
@@ -475,17 +490,8 @@ export class Actions {
       auto,
       createdAt: new Date().toISOString(),
     };
-    if (r.kind === "TrashedEntry") {
-      for (const {
-        action: { payload },
-      } of view.handle.pending()) {
-        if (payload.epoch !== epoch || payload.ref.kind !== "TrashedEntry") continue;
-        const target = this.#ref(payload.ref, epoch);
-        if (target.collection === r.collection && target.id === r.id)
-          throw new ActionApplyError("Wait for the pending Trash decision for this entry.");
-      }
+    if (r.kind === "TrashedEntry")
       change.trashPage = this.storage.kv.get<TrashPage>(trashPageKey(r.collection, r.id));
-    }
     if (method === "acquireLock" || method === "releaseLock") {
       // One editor per binding, connection and chat. A later turn can release
       // its own lease without sending Workshop branch IDs to the site.
@@ -525,6 +531,14 @@ export class Actions {
         throw new ActionApplyError("The declared size differs from the supplied file.");
       if ((await this.#writeEpoch(method)) !== epoch)
         throw new ActionApplyError("EmDash reconnected. Review this change again.");
+      if (
+        r.kind === "TrashedEntry" ||
+        input.revision !== undefined ||
+        method === "restoreRevision"
+      ) {
+        this.#checkPendingEntry(view, r, epoch, input.revision ?? preview.restoreBaseline);
+        this.#submitting.set(change, view.branch);
+      }
       await view.handle.submit(definitionName(r.kind, method, auto), change, {
         fence: { generation: epoch },
       });
@@ -537,6 +551,8 @@ export class Actions {
       )
         this.#files.delete(change.file);
       throw error;
+    } finally {
+      this.#submitting.delete(change);
     }
     return method === "trash" || method === "restore" ? str(r.id) : key;
   }

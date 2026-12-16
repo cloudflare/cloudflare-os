@@ -106,7 +106,8 @@ export interface EmDashCollectionEntry extends EmDashEntry {
 
   /**
    * Saves the supplied field values or slug. Omitted values keep their current contents.
-   * Pass the revision from read(). On a conflict, read again and reconcile the changes.
+   * Submit one change per revision from read(). Combine compatible edits in one call.
+   * Wait for a decision and read the saved entry again before submitting another change.
    * By default the edit must stay in draft. Set allowLiveChanges to edit a published entry
    * in a collection without revisions, or to edit content already scheduled for publication.
    * Without schema access only unscheduled drafts are editable. Field edits then require

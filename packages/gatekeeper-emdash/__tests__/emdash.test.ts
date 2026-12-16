@@ -124,7 +124,16 @@ function setup() {
     },
     reject: (id: number) => host.bound.rejectAction(id),
   };
-  return { api, actions, session, queue, epoch, get, send, tool, store };
+  // Compare independent review decisions against the same saved revision.
+  const alternativeEdit = async (changes: Data) => {
+    const entry = await session(collectionEntry, "variant-" + queue.submitAction.mock.calls.length);
+    try {
+      await entry.write("update", { revision: "1", changes });
+    } finally {
+      entry.close();
+    }
+  };
+  return { api, actions, session, queue, epoch, get, send, tool, store, alternativeEdit };
 }
 
 describe("resource grants", () => {
@@ -358,6 +367,21 @@ describe("observations", () => {
     get.mockRejectedValueOnce(new ProviderError(503, "UNAVAILABLE"));
     await expect(canRead(api, [ids[0]])).rejects.toThrow("503");
   });
+  it("keeps historical publications visible to draft readers after unpublication", async () => {
+    const { api, get } = setup();
+    const ids = requirements(origin, [["published", "posts", story.id]]);
+    expect(await canRead(api, ids)).toEqual([true]);
+    for (const response of [
+      { item: story },
+      { item: { ...story, id: "another" }, _rev: "1" },
+      { item: { ...story, type: "pages" }, _rev: "1" },
+    ]) {
+      get.mockResolvedValueOnce(response);
+      expect(await canRead(api, ids)).toEqual([false]);
+    }
+    get.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
+    expect(await canRead(api, ids)).toEqual([false]);
+  });
   it("does not advance an export to read its status", async () => {
     const { api, get, send } = setup();
     get.mockResolvedValue({ operation: { id: "x", state: "running" } });
@@ -388,6 +412,53 @@ describe("queued changes", () => {
       expect.objectContaining({ data: { title: "A new story" }, _rev: "1" }),
       undefined,
     );
+  });
+  it("allows only one pending save per entry revision in the same branch", async () => {
+    const { session, actions, queue, get } = setup();
+    const entry = await session(collectionEntry, "editing");
+    const reopened = await session({ ...collectionEntry, locale: undefined }, "editing");
+    const other = await session(collectionEntry, "separate");
+    const title = { revision: "1", changes: { fields: { title: "First" } } };
+    const slug = { revision: "1", changes: { slug: "second" } };
+    await entry.write("update", title);
+    await expect(reopened.write("update", slug)).rejects.toThrow("Combine compatible changes");
+    await expect(entry.write("publish", { revision: "1" })).rejects.toThrow("revision is pending");
+    expect(await entry.read("read")).toMatchObject({ title: "First", slug: story.slug });
+    get.mockImplementationOnce(async () => ({ item: { ...story, type: "pages" }, _rev: "1" }));
+    get.mockImplementationOnce(async () => ({ item: { ...model, slug: "pages" } }));
+    const page = await session({ ...collectionEntry, collection: "pages" }, "editing");
+    await page.write("update", slug);
+    await other.write("update", slug);
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    await reopened.write("update", slug);
+    expect(queue.submitAction).toHaveBeenCalledTimes(4);
+  });
+  it("reserves a revision while Workshop is still acknowledging a submission", async () => {
+    const { session, queue } = setup();
+    const entry = await session(collectionEntry);
+    const save = () => entry.write("update", { revision: "1", changes: { slug: "new" } });
+    const results = await Promise.allSettled([save(), save()]);
+    expect(results.map((r) => r.status).toSorted()).toEqual(["fulfilled", "rejected"]);
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+  });
+  it("tracks a draft's first pending edit across resolution of its ID and revision", async () => {
+    const { session, actions, queue, send } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const id = await posts.write("createDraft", { input: { fields: story.data } });
+    const pending = posts.child("Entry", id);
+    const { revision } = await pending.read<Data>("read");
+    const update = { revision, changes: { slug: "new" } };
+    await pending.write("update", update);
+    await expect(pending.write("update", update)).rejects.toThrow("revision is pending");
+    send.mockResolvedValueOnce({ item: story, _rev: "1" });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    const saved = posts.child("Entry", story.id);
+    await expect(saved.write("update", { ...update, revision: "1" })).rejects.toThrow(
+      "revision is pending",
+    );
+    expect(queue.submitAction).toHaveBeenCalledTimes(2);
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    expect(send).toHaveBeenCalledTimes(2);
   });
   it("recovers an accepted submission when only the reply was lost", async () => {
     const { session, actions, queue, send } = setup();
@@ -1602,7 +1673,7 @@ describe("queued changes", () => {
     expect(queue.submitAction).toHaveBeenCalledTimes(1);
   });
   it("previews fields but no SEO-only draft when schema access is denied", async () => {
-    const { session, get } = setup();
+    const { session, get, actions, queue } = setup();
     const entry = await session(collectionEntry);
     get.mockImplementation(async (path) => {
       if (path.startsWith("schema/")) throw new ProviderError(403, "INSUFFICIENT_SCOPE");
@@ -1611,6 +1682,7 @@ describe("queued changes", () => {
     });
     await entry.write("update", { revision: "1", changes: { seo: { title: "Search" } } });
     expect(await entry.read("compare")).toMatchObject({ draft: null, hasChanges: false });
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
     await entry.write("update", { revision: "1", changes: { fields: { title: "After" } } });
     expect(await entry.read("compare")).toMatchObject({
       draft: { title: "After" },
@@ -1838,6 +1910,50 @@ describe("MCP and REST adapters", () => {
     ).rejects.toThrow("different resource");
     expect(get).toHaveBeenCalledTimes(1);
   });
+  it.each([
+    [10, { alt: "" }],
+    [10, { caption: "New caption" }],
+    [10, { ensureUniqueFilename: true }],
+    [300 * 1024, { alt: "Portrait" }],
+    [1024 * 1024 + 1, { caption: "Updated" }],
+  ] as const)("stores a fresh asset for %i bytes with %j", async (size, options) => {
+    const { session, actions, api, queue, tool, send } = setup();
+    api.tools = async () => [{ name: "media_upload" }];
+    const library = await session({ kind: "MediaLibrary" });
+    const file = {
+      filename: "a.jpg",
+      contentType: "image/jpeg",
+      size,
+      bytes: new Uint8Array(size),
+    };
+    await library.write("upload", { file, options });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(tool).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledWith("POST", "media", expect.any(FormData));
+    const data = send.mock.calls[0][2] as FormData;
+    expect(data.get("deduplicate")).toBe("false");
+    for (const [key, value] of Object.entries(options)) expect(data.get(key)).toBe(String(value));
+  });
+  it("keeps MCP deduplication for a plain small upload", async () => {
+    const { session, actions, api, queue, tool, send } = setup();
+    api.tools = async () => [{ name: "media_upload" }];
+    tool.mockResolvedValueOnce({ item: { id: "photo" } });
+    const library = await session({ kind: "MediaLibrary" });
+    const file = {
+      filename: "a.jpg",
+      contentType: "image/jpeg",
+      size: 1,
+      bytes: new Uint8Array(1),
+    };
+    await library.write("upload", { file });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(tool).toHaveBeenCalledWith(
+      "media_upload",
+      { filename: file.filename, contentType: file.contentType, base64: "AA==" },
+      true,
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
   it("confirms a large staged upload only after approval and releases the file", async () => {
     const { api, session, actions, queue, send, store } = setup();
     const bytes = new Uint8Array(1024 * 1024 + 1);
@@ -2032,8 +2148,7 @@ describe("domain behavior and observer coverage", () => {
     expect(await canRead(api, ids)).toEqual([true, false]);
   });
   it("requires review for removed repeater rows and rechecks the list on apply", async () => {
-    const { session, get, queue, actions, send } = setup();
-    const entry = await session(collectionEntry);
+    const { alternativeEdit, get, queue, actions, send } = setup();
     const row = { question: "Where?" };
     const current = { ...story, data: { faq: [row, row] } };
     const fields = [{ type: "repeater", slug: "faq", translatable: true }];
@@ -2041,14 +2156,14 @@ describe("domain behavior and observer coverage", () => {
       path.startsWith("schema/") ? { item: { ...model, fields } } : { item: current, _rev: "1" },
     );
     for (const faq of [[], [row], [row, row, { question: "When?" }]])
-      await entry.write("update", { revision: "1", changes: { fields: { faq } } });
+      await alternativeEdit({ fields: { faq } });
     expect(queue.submitAction.mock.calls.map(([, d]) => d.autoApprovable)).toEqual([
       false,
       false,
       true,
     ]);
     current.data.faq.push({ question: "How?" });
-    await expect(actions.apply(queue.submitAction.mock.calls[2][0])).rejects.toThrow(
+    await expect(actions.apply(queue.submitAction.mock.calls[2][0], "variant-2")).rejects.toThrow(
       "manual review",
     );
     expect(send).not.toHaveBeenCalled();
@@ -2463,9 +2578,8 @@ describe("domain behavior and observer coverage", () => {
     );
   });
   it("reviews cleared or partially removed Portable Text and allows a keyed edit", async () => {
-    const { session, queue, get, api } = setup();
+    const { alternativeEdit, queue, get, api } = setup();
     api.tools = async () => [{ name: "content_update" }];
-    const entry = await session(collectionEntry);
     const block = { _type: "block", _key: "saved" };
     const embed = { _type: "image", _key: "picture" };
     const current = { ...story, data: { body: [block, embed] } };
@@ -2474,7 +2588,7 @@ describe("domain behavior and observer coverage", () => {
       path.startsWith("schema/") ? { item: { ...model, fields } } : { item: current, _rev: "1" },
     );
     for (const body of [[], "  ", "Updated body", [block], [block, embed]])
-      await entry.write("update", { revision: "1", changes: { fields: { body } } });
+      await alternativeEdit({ fields: { body } });
     expect(queue.submitAction.mock.calls.map(([, d]) => d.autoApprovable)).toEqual([
       false,
       false,
@@ -2571,8 +2685,7 @@ describe("domain behavior and observer coverage", () => {
     );
   });
   it("rechecks retained blocks for nested removals during approval and apply", async () => {
-    const { session, queue, actions, get, send } = setup();
-    const entry = await session(collectionEntry);
+    const { alternativeEdit, queue, actions, get, send } = setup();
     const span = { _key: "text", _type: "span", text: "Keep me" };
     const paragraph = { _key: "p", _type: "block", children: [span] };
     const image = { _key: "asset", _type: "image", src: "photo" };
@@ -2607,7 +2720,7 @@ describe("domain behavior and observer coverage", () => {
         _type: "card",
         ...(replacement !== undefined && { body: replacement }),
       };
-      await entry.write("update", { revision: "1", changes: { fields: { cards: [next] } } });
+      await alternativeEdit({ fields: { cards: [next] } });
     }
     expect(queue.submitAction.mock.calls.map(([, d]) => d.autoApprovable)).toEqual([
       false,
@@ -2617,7 +2730,7 @@ describe("domain behavior and observer coverage", () => {
       true,
     ]);
     body.push({ _key: "extra", _type: "image" });
-    await expect(actions.apply(queue.submitAction.mock.calls[4][0])).rejects.toThrow(
+    await expect(actions.apply(queue.submitAction.mock.calls[4][0], "variant-4")).rejects.toThrow(
       "now requires manual review",
     );
     expect(send).not.toHaveBeenCalled();
@@ -2625,8 +2738,7 @@ describe("domain behavior and observer coverage", () => {
   it.each(["image", "file"])(
     "requires review when a retained block drops a saved %s",
     async (type) => {
-      const { session, queue, get, send, actions } = setup();
-      const entry = await session(collectionEntry);
+      const { alternativeEdit, queue, get, send, actions } = setup();
       const media: Data = { id: "asset", filename: "asset.bin" };
       if (type === "image") media.darkVariant = { id: "dark" };
       const card = { _key: "one", _type: "card", _version: 1 };
@@ -2648,8 +2760,7 @@ describe("domain behavior and observer coverage", () => {
           : { item: { ...story, data: { cards: [block] } }, _rev: "1" },
       );
       const keep = { ...card, asset: { ...media }, title: "New" };
-      const write = (next: Data) =>
-        entry.write("update", { revision: "1", changes: { fields: { cards: [next] } } });
+      const write = (next: Data) => alternativeEdit({ fields: { cards: [next] } });
       for (const next of [
         card,
         { ...card, asset: null },
@@ -2668,15 +2779,14 @@ describe("domain behavior and observer coverage", () => {
         expect(queue.submitAction.mock.calls.at(-1)?.[1].autoApprovable).toBe(false);
       }
       block = { ...card, asset: { ...media, id: "replaced" } };
-      await expect(actions.apply(queue.submitAction.mock.calls[3][0])).rejects.toThrow(
+      await expect(actions.apply(queue.submitAction.mock.calls[3][0], "variant-3")).rejects.toThrow(
         "manual review",
       );
       expect(send).not.toHaveBeenCalled();
     },
   );
   it("requires review to remove saved blocks while allowing edits that preserve keys", async () => {
-    const { session, queue, get } = setup();
-    const entry = await session(collectionEntry);
+    const { alternativeEdit, queue, get } = setup();
     const first = { _key: "first", _type: "intro" };
     const second = { _key: "second", _type: "copy" };
     const current = { ...story, data: { blocks: [first, second] } };
@@ -2685,7 +2795,7 @@ describe("domain behavior and observer coverage", () => {
       path.startsWith("schema/") ? { item: { ...model, fields } } : { item: current, _rev: "1" },
     );
     for (const blocks of [[], [second], [second, { ...first, title: "Edited" }]])
-      await entry.write("update", { revision: "1", changes: { fields: { blocks } } });
+      await alternativeEdit({ fields: { blocks } });
     expect(queue.submitAction.mock.calls.map(([, d]) => d.autoApprovable)).toEqual([
       false,
       false,
@@ -3049,7 +3159,7 @@ describe("domain behavior and observer coverage", () => {
     });
   });
   it("keeps a pending Portable Text array out of the Markdown rendition until saved", async () => {
-    const { session, get, tool } = setup();
+    const { session, get, tool, actions, queue } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
     const entry = posts.child("Entry", story.id);
     const fields = [
@@ -3070,6 +3180,7 @@ describe("domain behavior and observer coverage", () => {
     expect(await entry.read("read", args)).toMatchObject({
       fields: { tags: ["one"], body: "Saved" },
     });
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
     await entry.write("update", { revision, changes: { fields: { body } } });
     await expect(entry.read("read", args)).rejects.toThrow(
       "Markdown is unavailable for pending fields body",
@@ -3955,8 +4066,7 @@ describe("domain behavior and observer coverage", () => {
     }
   });
   it.each([true, false])("reviews cleared SEO fields with schema access = %s", async (schema) => {
-    const { session, queue, actions, send, get } = setup();
-    const entry = await session(collectionEntry);
+    const { alternativeEdit, queue, actions, send, get } = setup();
     const saved: Data = {
       title: "Headline",
       description: "Summary",
@@ -3970,7 +4080,7 @@ describe("domain behavior and observer coverage", () => {
       }
       return { item: { ...story, seo: saved }, _rev: "1" };
     });
-    const edit = (seo: Data) => entry.write("update", { revision: "1", changes: { seo } });
+    const edit = (seo: Data) => alternativeEdit({ seo });
     for (const key of Object.keys(saved)) await edit({ [key]: null });
     await edit({ description: "  " });
     await edit({ description: "Replacement" });
@@ -3986,11 +4096,11 @@ describe("domain behavior and observer coverage", () => {
       true,
     ]);
     saved.canonical = "https://news.example.com/story";
-    await expect(actions.apply(queue.submitAction.mock.calls.at(-1)![0])).rejects.toThrow(
-      "manual review",
-    );
+    await expect(
+      actions.apply(queue.submitAction.mock.calls.at(-1)![0], "variant-6"),
+    ).rejects.toThrow("manual review");
     expect(send).not.toHaveBeenCalled();
-    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    await actions.apply(queue.submitAction.mock.calls[0][0], "variant-0");
     expect(send).toHaveBeenCalledWith(
       "PUT",
       "content/posts/en1",
@@ -4189,16 +4299,15 @@ describe("domain behavior and observer coverage", () => {
             ? { item: model }
             : { item: { ...story, status: "published" }, _rev: "1" },
       );
-      for (const patch of [
-        { seo: { title: "Search title" } },
-        { bylines: { expected: [], replacement: [{ bylineId: "writer" }] } },
-      ]) {
-        await entry.write("update", {
-          revision: "1",
-          changes: { ...patch, allowLiveChanges: true },
-        });
-        expect(await entry.read("compare")).toMatchObject({ published: live, draft, hasChanges });
-      }
+      await entry.write("update", {
+        revision: "1",
+        changes: {
+          seo: { title: "Search title" },
+          bylines: { expected: [], replacement: [{ bylineId: "writer" }] },
+          allowLiveChanges: true,
+        },
+      });
+      expect(await entry.read("compare")).toMatchObject({ published: live, draft, hasChanges });
       expect(await entry.read("read")).toMatchObject({
         seo: { title: "Search title" },
         bylines: [{ bylineId: "writer" }],
@@ -4321,6 +4430,7 @@ describe("domain behavior and observer coverage", () => {
     await expect(edit(false)).rejects.toThrow("allowLiveChanges");
     await edit(true);
     expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(false);
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
     status = "draft";
     await edit(false);
     const [id, description] = queue.submitAction.mock.calls[1];

@@ -250,8 +250,7 @@ async function probe(
       const item = obj(data.item);
       if (item.id !== b || item.type !== a) return false;
       if (kind === "draft" || kind === "snapshot") return !!data._rev;
-      if (kind === "published") return item.status === "published";
-      // The target ID alone is visible with either published or draft access.
+      // A past publication can now be a draft. Only draft readers get _rev then.
       return item.status === "published" || !!data._rev;
     }
     case "comparison":
