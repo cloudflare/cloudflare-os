@@ -33,9 +33,14 @@ import {
   FORGE_PROVENANCE,
 } from "../src/metadata/generated/cf-catalog.js";
 import {
+  CLOUDFLARE_DYNAMIC_EVALUATORS,
+  evaluateCompiledOperationPolicy,
+  resolveActionPolicy,
+  resolveActionPolicyHints,
+} from "../src/metadata/evaluators.js";
+import {
   NON_IDEMPOTENT_WRITE_OUTCOME,
   POLICY_TODO,
-  createPolicyCatalogResolver,
   defineGatekeeperPolicy,
   escalatePolicyHints,
   evaluateOperationPolicy,
@@ -66,11 +71,6 @@ type AssertExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : ne
 const _METADATA_ACTION_KIND_MATCHES_KERNEL: AssertExact<MetadataActionKind, ActionKind> = true;
 void _METADATA_ACTION_KIND_MATCHES_KERNEL;
 
-const cfPolicyResolver = createPolicyCatalogResolver({
-  slices: CF_SLICES,
-  operations: CF_OPERATIONS,
-  actions: CF_ACTIONS,
-});
 
 function makeConfirmOverlay(): GatekeeperOverlayDocument {
   return {
@@ -190,7 +190,7 @@ describe("forge metadata compiler & runtime safety policy", () => {
     expect(Object.keys(CF_ACTIONS).toSorted()).toEqual(Object.keys(expectedActions).toSorted());
     for (const [tag, expected] of Object.entries(expectedActions)) {
       const action = CF_ACTIONS[tag];
-      const resolved = cfPolicyResolver.resolveActionPolicy(tag);
+      const resolved = resolveActionPolicy(tag);
       expect(action).toBeDefined();
       expect(resolved.kind.tag).toBe(tag);
       expect(resolved.autoApprovable).toBe(expected.autoApprovable);
@@ -343,7 +343,7 @@ describe("forge metadata compiler & runtime safety policy", () => {
   });
 
   it("enforces monotonic policy escalation so runtime logic can never weaken Forge-compiled floors", () => {
-    const base = cfPolicyResolver.resolveActionPolicyHints("worker.script.delete");
+    const base = resolveActionPolicyHints("worker.script.delete");
     expect(base.effect).toBe("destructive");
     expect(base.reversibility).toBe("irreversible");
 
@@ -358,16 +358,16 @@ describe("forge metadata compiler & runtime safety policy", () => {
     });
     expect(attemptedDowngrade).toEqual(base);
 
-    const escalatedAction = cfPolicyResolver.resolveActionPolicy("worker.script.delete", {
+    const escalatedAction = resolveActionPolicy("worker.script.delete", {
       autoApprovable: true,
       policyHints: { effect: "none", dataExposure: "public" },
-    } as unknown as Parameters<typeof cfPolicyResolver.resolveActionPolicy>[1]);
+    } as unknown as Parameters<typeof resolveActionPolicy>[1]);
     expect(escalatedAction.autoApprovable).toBe(false);
     expect(escalatedAction.policyHints.effect).toBe("destructive");
     expect(escalatedAction.policyHints.dataExposure).toBe("public");
 
     // Escalating worker.version.upload with autoApprovable: false clamps autoApprovable to false
-    const escalatedUpload = cfPolicyResolver.resolveActionPolicy("worker.version.upload", {
+    const escalatedUpload = resolveActionPolicy("worker.version.upload", {
       autoApprovable: false,
       policyHints: { effect: "modify", permissionChange: true },
     });
@@ -537,24 +537,40 @@ describe("forge metadata compiler & runtime safety policy", () => {
 
   it("models coarse vs per-Worker DualScopeSpec (oauthAnyOf) and upstream code 10104 remediation", () => {
     const accountObsDual = CF_SLICES["account-observability"]!.dualScope!;
-    const workerObsDual = CF_SLICES["worker-observability"]!.dualScope!;
+    const workerObs = CF_SLICES["worker-observability"]!;
+    const workerObsDual = workerObs.dualScope!;
     const workerScriptDual = CF_SLICES["worker-script"]!.dualScope!;
 
-    expect(accountObsDual.supportsResourceScopedGrants).toBe(false);
     expect(workerObsDual.supportsResourceScopedGrants).toBe(true);
     expect(workerScriptDual.supportsResourceScopedGrants).toBe(true);
 
-    // Account-wide and per-Worker observability work with workers-observability.read; metadata_read alone is not enough
+    // Account-wide observability requires workers-observability.read; per-Worker metadata_read alone is not enough.
     expect(satisfiesDualScopeOAuth(accountObsDual, ["workers-observability.read"])).toBe(true);
     expect(satisfiesDualScopeOAuth(accountObsDual, ["workers-scripts.metadata_read"])).toBe(false);
-    expect(satisfiesDualScopeOAuth(workerObsDual, ["workers-observability.read"])).toBe(true);
+
+    // Per-Worker observability requires both workers-observability.read and workers-scripts.metadata_read.
+    expect(
+      satisfiesDualScopeOAuth(workerObsDual, [
+        "workers-observability.read",
+        "workers-scripts.metadata_read",
+      ]),
+    ).toBe(true);
+    expect(satisfiesDualScopeOAuth(workerObsDual, ["workers-observability.read"])).toBe(false);
+    expect(satisfiesDualScopeOAuth(workerObsDual, ["workers-scripts.metadata_read"])).toBe(false);
     expect(satisfiesDualScopeOAuth(workerObsDual, ["user-details.read"])).toBe(false);
     expect(computeGrantedResourcePatterns(CF_SLICES, ["workers-observability.read"])).toEqual([
       "https://dash.cloudflare.com/:accountId/workers-and-pages/observability",
+    ]);
+    expect(
+      computeGrantedResourcePatterns(CF_SLICES, [
+        "workers-observability.read",
+        "workers-scripts.metadata_read",
+      ]),
+    ).toEqual([
+      "https://dash.cloudflare.com/:accountId/workers-and-pages/observability",
       "https://dash.cloudflare.com/:accountId/workers/services/view/:workerName/production/observability",
     ]);
-
-    // Worker script deploy accepts either Editor (metadata_read + edit) or Admin (+ workers-scripts.admin)
+    // Worker script deploy accepts either Editor (metadata_read + edit) or Admin (+ workers-scripts.admin).
     expect(
       satisfiesDualScopeOAuth(workerScriptDual, [
         "workers-scripts.metadata_read",
@@ -568,11 +584,12 @@ describe("forge metadata compiler & runtime safety policy", () => {
         "workers-scripts.admin",
       ]),
     ).toBe(true);
-    expect(satisfiesDualScopeOAuth(workerScriptDual, ["workers-scripts.metadata_read"])).toBe(false);
+    expect(satisfiesDualScopeOAuth(workerScriptDual, ["workers-scripts.metadata_read"])).toBe(
+      false,
+    );
 
-    // Upstream wobs/vega code 10104 maps deterministically to missing_permission -> reconnect_token without leaking raw text
+    // Upstream wobs/vega code 10104 maps deterministically to missing_permission -> reconnect_token without leaking raw text.
     const accountId = "0123456789abcdef0123456789abcdef";
-    const workerObs = CF_SLICES["worker-observability"]!;
     const code10104 = classifyCloudflareUpstreamError({
       status: 403,
       method: "POST",
@@ -667,6 +684,7 @@ describe("forge metadata compiler & runtime safety policy", () => {
     expect(timeoutErr.retryable).toBe(true);
     expect(timeoutErr.observerIndeterminate).toBe(true);
 
+    // HTTP 408 with a mapped auth/permission error code still classifies as transient + indeterminate on reads.
     const timeoutWithCodeErr = classifyCloudflareUpstreamError({
       status: 408,
       method: "POST",
@@ -678,6 +696,19 @@ describe("forge metadata compiler & runtime safety policy", () => {
     expect(timeoutWithCodeErr.kind).toBe("upstream_transient");
     expect(timeoutWithCodeErr.retryable).toBe(true);
     expect(timeoutWithCodeErr.observerIndeterminate).toBe(true);
+
+    // Without executionOutcome: null, dynamic telemetry/query fails closed as unknown outcome on 408.
+    const dynamicQueryTimeoutErr = classifyCloudflareUpstreamError({
+      status: 408,
+      method: "POST",
+      path: "/accounts/0123456789abcdef0123456789abcdef/workers/observability/telemetry/query",
+      slice: CF_SLICES["worker-observability"],
+      body: { success: false, errors: [] },
+    });
+    expect(dynamicQueryTimeoutErr.kind).toBe("unknown");
+    expect(dynamicQueryTimeoutErr.action).toBe("verify_state");
+    expect(dynamicQueryTimeoutErr.retryable).toBe(false);
+    expect(dynamicQueryTimeoutErr.observerIndeterminate).toBe(true);
   });
 
   it("detects drift between policy.config.ts and cf-catalog.ts", async () => {
@@ -1963,5 +1994,384 @@ describe("forge metadata compiler & runtime safety policy", () => {
     expect(dynamicQueryTimeoutErr.action).toBe("verify_state");
     expect(dynamicQueryTimeoutErr.retryable).toBe(false);
     expect(dynamicQueryTimeoutErr.observerIndeterminate).toBe(true);
+  });
+
+  it("compiles and validates declarative confinement metadata across observability endpoints", () => {
+    const queryOp =
+      CF_OPERATIONS["POST /accounts/{account_id}/workers/observability/telemetry/query"];
+    const keysOp =
+      CF_OPERATIONS["POST /accounts/{account_id}/workers/observability/telemetry/keys"];
+    const valuesOp =
+      CF_OPERATIONS["POST /accounts/{account_id}/workers/observability/telemetry/values"];
+
+    expect(queryOp?.confinement).toEqual({
+      scopeField: "$metadata.service",
+      boundParam: "worker_name",
+      tokenScopeCoarserThanBoundResource: true,
+      requiredFilterCombination: "and",
+      filterBounds: { maxDepth: 3, maxNodes: 100 },
+      fieldAliases: [{ stripPrefix: "source." }],
+      filterUnreliable: false,
+      postFilter: {
+        rowField: "$metadata.service",
+        logEvent: "observability.scope_filter.ignored",
+      },
+      modePolicies: {
+        allowedViews: ["events", "invocations", "calculations"],
+        traces: "reject-when-scoped",
+        calculations: "filter-only-unverifiable",
+      },
+      redactFilterErrors: true,
+    });
+    expect(keysOp?.confinement?.filterUnreliable).toBe(true);
+    expect(keysOp?.confinement?.fallbackOperation).toBe(queryOp?.key);
+    expect(valuesOp?.confinement?.filterUnreliable).toBe(true);
+    expect(valuesOp?.confinement?.fallbackOperation).toBe(queryOp?.key);
+
+    const syntheticOpenApi = {
+      openapi: "3.0.3",
+      info: { title: "Synthetic Confinement", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/telemetry/keys": {
+          post: {
+            operationId: "telemetry_keys",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: { "200": { description: "OK" } },
+          },
+        },
+        "/accounts/{account_id}/telemetry/values": {
+          post: {
+            operationId: "telemetry_values",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: { "200": { description: "OK" } },
+          },
+        },
+        "/accounts/{account_id}/telemetry/mutate": {
+          post: {
+            operationId: "telemetry_mutate",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: { "200": { description: "OK" } },
+          },
+        },
+      },
+    };
+
+    const baseConfinement = {
+      scopeField: "$metadata.service",
+      boundParam: "worker_name",
+      tokenScopeCoarserThanBoundResource: true,
+      filterBounds: { maxDepth: 3, maxNodes: 100 },
+      fieldAliases: [{ stripPrefix: "source." }],
+      postFilter: {
+        rowField: "$metadata.service",
+        logEvent: "observability.scope_filter.ignored",
+      },
+      modePolicies: { traces: "reject-when-scoped" as const },
+      redactFilterErrors: true,
+    };
+
+    const makeOverlay = (
+      keysConfinement: NonNullable<GatekeeperOverlayDocument["operations"][string]["confinement"]>,
+    ): GatekeeperOverlayDocument => ({
+      overlay: "bad-confinement",
+      slices: {
+        obs: {
+          id: "obs",
+          title: "Obs",
+          boundParams: ["account_id"],
+          subresourceFragments: [{ name: "account", param: "account_id" }],
+          observerStrategy: "account-or-role-check",
+          remediation: {
+            dashboardPath: "/{account_id}/obs",
+            requiredPermissions: ["Obs:Read"],
+            enablementSummary: "Enable Obs",
+            enablementSteps: ["Open Obs"],
+            errorCodes: {},
+          },
+        },
+      },
+      operations: {
+        "POST /accounts/{account_id}/telemetry/keys": {
+          family: "Obs",
+          slice: "obs",
+          methodName: "listKeys",
+          semantics: { access: "read", dataExposure: "metadata" },
+          confinement: keysConfinement,
+        },
+        "POST /accounts/{account_id}/telemetry/values": {
+          family: "Obs",
+          slice: "obs",
+          methodName: "listValues",
+          semantics: { access: "read", dataExposure: "metadata" },
+          confinement: {
+            ...baseConfinement,
+            filterUnreliable: true,
+            fallbackOperation: "POST /accounts/{account_id}/telemetry/keys",
+          },
+        },
+        "POST /accounts/{account_id}/telemetry/mutate": {
+          family: "Obs",
+          slice: "obs",
+          methodName: "mutate",
+          semantics: { access: "write", dataExposure: "none" },
+          actionKind: { tag: "obs.mutate", label: "Mutate" },
+          delivery: "await-decision",
+          autoApprovable: false,
+          risk: {
+            effect: "modify",
+            reversibility: "manual",
+            blastRadius: "account",
+            costImpact: "none",
+            permissionChange: false,
+            dataExposure: "none",
+          },
+        },
+      },
+    });
+
+    // 1. filterUnreliable: true without fallbackOperation
+    expect(() =>
+      compileWithForge(
+        syntheticOpenApi,
+        makeOverlay({
+          ...baseConfinement,
+          filterUnreliable: true,
+        }),
+      ),
+    ).toThrow(/declares confinement\.filterUnreliable=true without a fallbackOperation/);
+
+    // 2. fallbackOperation referencing unknown operation
+    expect(() =>
+      compileWithForge(
+        syntheticOpenApi,
+        makeOverlay({
+          ...baseConfinement,
+          filterUnreliable: true,
+          fallbackOperation: "POST /accounts/{account_id}/telemetry/missing",
+        }),
+      ),
+    ).toThrow(/confinement\.fallbackOperation references unknown overlaid operation/);
+
+    // 3. fallbackOperation referencing a non-read (write) operation
+    expect(() =>
+      compileWithForge(
+        syntheticOpenApi,
+        makeOverlay({
+          ...baseConfinement,
+          filterUnreliable: true,
+          fallbackOperation: "POST /accounts/{account_id}/telemetry/mutate",
+        }),
+      ),
+    ).toThrow(/confinement\.fallbackOperation .* must be a read or dynamic-read operation/);
+
+    // 4. fallbackOperation referencing another filterUnreliable operation
+    expect(() =>
+      compileWithForge(
+        syntheticOpenApi,
+        makeOverlay({
+          ...baseConfinement,
+          filterUnreliable: true,
+          fallbackOperation: "POST /accounts/{account_id}/telemetry/values",
+        }),
+      ),
+    ).toThrow(/cannot point to another filterUnreliable operation/);
+
+    // 5. Invalid filterBounds
+    expect(() =>
+      compileWithForge(
+        syntheticOpenApi,
+        makeOverlay({
+          ...baseConfinement,
+          filterBounds: { maxDepth: 0, maxNodes: 100 },
+          filterUnreliable: false,
+        }),
+      ),
+    ).toThrow(/filterBounds\.maxDepth must be a positive integer/);
+
+    // 6. Invalid postFilter.rowField (empty segment, whitespace, or prototype traversal)
+    for (const badRowField of ["$metadata..service", " $metadata.service", "__proto__.service", "$metadata.constructor"]) {
+      expect(() =>
+        compileWithForge(
+          syntheticOpenApi,
+          makeOverlay({
+            ...baseConfinement,
+            filterUnreliable: false,
+              postFilter: {
+                rowField: badRowField,
+                logEvent: "test.filter_ignored",
+              },
+          }),
+        ),
+      ).toThrow(/postFilter\.rowField must be a valid dot-separated field path/);
+    }
+  });
+
+  it("gates telemetry query persistence dynamically on dry: true and preserves scalar model aliases in dtsSignature", () => {
+    const queryOp =
+      CF_OPERATIONS["POST /accounts/{account_id}/workers/observability/telemetry/query"];
+    expect(queryOp).toBeDefined();
+    expect(queryOp.access).toBe("dynamic");
+    expect(queryOp.quirks?.dynamicEvaluator).toBe("observability-telemetry-query");
+
+    const dryRead = evaluateCompiledOperationPolicy(
+      queryOp,
+      { dry: true },
+      CLOUDFLARE_DYNAMIC_EVALUATORS,
+    );
+    expect(dryRead.effectiveAccess).toBe("read");
+    expect(dryRead.autoApprovable).toBe(true);
+    expect(dryRead.delivery).toBe("continue-with-simulation");
+
+    const omittedDry = evaluateCompiledOperationPolicy(queryOp, {}, CLOUDFLARE_DYNAMIC_EVALUATORS);
+    expect(omittedDry.effectiveAccess).toBe("write");
+    expect(omittedDry.actionKind?.tag).toBe("observability.telemetry_query.save");
+    expect(omittedDry.autoApprovable).toBe(false);
+    expect(omittedDry.delivery).toBe("await-decision");
+
+    const explicitSave = evaluateCompiledOperationPolicy(
+      queryOp,
+      { dry: false },
+      CLOUDFLARE_DYNAMIC_EVALUATORS,
+    );
+    expect(explicitSave.effectiveAccess).toBe("write");
+    expect(explicitSave.actionKind?.tag).toBe("observability.telemetry_query.save");
+    expect(explicitSave.autoApprovable).toBe(false);
+    expect(explicitSave.delivery).toBe("await-decision");
+
+    expect(
+      CF_OPERATIONS[
+        "DELETE /accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}"
+      ]?.dtsSignature,
+    ).toBe(
+      "deleteSecret(params: { secret_name: string; url_encoded?: boolean }): Promise<unknown>",
+    );
+    expect(
+      CF_OPERATIONS[
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/versions/{version_id}"
+      ]?.dtsSignature,
+    ).toBe("getVersion(params: { version_id: string }): Promise<unknown>");
+  });
+
+  it("enforces confinement.modePolicies.allowedViews on multi-view operations (1396-P5-1)", () => {
+    const viewOpenApi = {
+      openapi: "3.0.3",
+      info: { title: "Multi-view Telemetry", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/telemetry/query": {
+          post: {
+            operationId: "telemetry_query",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      view: {
+                        type: "string",
+                        enum: ["events", "calculations", "traces", "trace-summaries", "agents"],
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "OK" } },
+          },
+        },
+      },
+    };
+    const makeOverlay = (
+      modePolicies: GatekeeperOverlayDocument["operations"][string]["confinement"] extends infer C
+        ? C extends { readonly modePolicies?: infer M }
+          ? M
+          : never
+        : never,
+    ): GatekeeperOverlayDocument => ({
+      overlay: "view-confinement",
+      slices: {
+        obs: {
+          id: "obs",
+          title: "Obs",
+          boundParams: ["account_id"],
+          subresourceFragments: [{ name: "account", param: "account_id" }],
+          observerStrategy: "account-or-role-check",
+          remediation: {
+            dashboardPath: "/{account_id}/obs",
+            requiredPermissions: ["Obs:Read"],
+            enablementSummary: "Enable Obs",
+            enablementSteps: ["Open Obs"],
+            errorCodes: {},
+          },
+        },
+      },
+      operations: {
+        "POST /accounts/{account_id}/telemetry/query": {
+          family: "Obs",
+          slice: "obs",
+          methodName: "query",
+          semantics: { access: "read", dataExposure: "metadata" },
+          confinement: {
+            scopeField: "$metadata.service",
+            boundParam: "worker_name",
+            tokenScopeCoarserThanBoundResource: true,
+            filterUnreliable: false,
+            postFilter: {
+              rowField: "$metadata.service",
+              logEvent: "obs.scope_filter.ignored",
+            },
+            redactFilterErrors: true,
+            modePolicies,
+          },
+        },
+      },
+    });
+
+    // Missing allowedViews on a multi-view OpenAPI operation must fail closed.
+    expect(() =>
+      compileWithForge(viewOpenApi, makeOverlay({ traces: "reject-when-scoped" }), {
+        forgePackageVersion: "0.4.0-test",
+      }),
+    ).toThrow(/must declare confinement\.modePolicies\.allowedViews/);
+
+    // Unknown view in allowedViews must fail.
+    expect(() =>
+      compileWithForge(
+        viewOpenApi,
+        makeOverlay({ allowedViews: ["events", "nonexistent"], traces: "reject-when-scoped" }),
+        { forgePackageVersion: "0.4.0-test" },
+      ),
+    ).toThrow(/unknown view "nonexistent"/);
+
+    // Contradictory traces allow + reject-when-scoped must fail.
+    expect(() =>
+      compileWithForge(
+        viewOpenApi,
+        makeOverlay({ allowedViews: ["events", "traces"], traces: "reject-when-scoped" }),
+        { forgePackageVersion: "0.4.0-test" },
+      ),
+    ).toThrow(/cannot include "traces" when traces="reject-when-scoped"/);
+
+    // Explicit safe subset succeeds.
+    const compiled = compileWithForge(
+      viewOpenApi,
+      makeOverlay({
+        allowedViews: ["events", "calculations"],
+        traces: "reject-when-scoped",
+      }),
+      { forgePackageVersion: "0.4.0-test" },
+    );
+    expect(
+      compiled.operations["POST /accounts/{account_id}/telemetry/query"]?.confinement?.modePolicies
+        ?.allowedViews,
+    ).toEqual(["events", "calculations"]);
   });
 });

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import type { GatekeeperUser } from "@gadgets/workshop-shared/gatekeeper";
@@ -55,7 +55,11 @@ function freshUser() {
 // gatekeeper's), viewed as the GatekeeperUser the kernel expects.
 function fakeAccount(user: UserInternals, name: string, failing?: Omit<FakeAccountProps, "name">) {
   const account = user.ctx.exports.FakeGatekeeperAccount({ props: { name, ...failing } });
-  return { account: account as unknown as Fetcher<GatekeeperUser>, calls: () => account.calls() };
+  return {
+    account: account as unknown as Fetcher<GatekeeperUser>,
+    calls: () => account.calls(),
+    pauseCommitReconnect: (paused: boolean) => account.pauseCommitReconnect(paused),
+  };
 }
 
 const STAGE_ID = "5".repeat(64);
@@ -407,6 +411,85 @@ describe("connect handoff", () => {
       await callback.reconnectComplete(STAGE_ID);
       expect(pendingCount(user)).toBe(1);
       expect(user.storage.nextAccountId.get()).toBe(1);
+    });
+  });
+
+  it("preserves new-grant credentialsExpired(stageId) arriving before commitReconnect returns", async () => {
+    const { stub, inDo } = freshUser();
+    const NEW_STAGE_ID = "a".repeat(64);
+    await inDo(async user => {
+      user.storage.nextAccountId.put(1);
+      user.storage.connectedAccounts.put({
+        id: 0,
+        account: fakeAccount(user, "race-acct").account,
+        vendorId: "cloudflare",
+        description: { displayName: "old", uniqueName: "old" },
+        credentialsExpired: true,
+      });
+      await fakeAccount(user, "race-acct").pauseCommitReconnect(true);
+    });
+
+    const reconnect = await stub.reconnectAccount(0);
+    const restore = await stub.stagePendingRestore(0, NEW_STAGE_ID);
+    const completing = redeem(stub, restore.ticket, reconnect.nonce);
+
+    // Wait until completeConnectHandoff has entered commitReconnect(NEW_STAGE_ID).
+    await vi.waitFor(async () => {
+      const calls = await inDo(async user => fakeAccount(user, "race-acct").calls());
+      expect(calls).toContain(`commitReconnect(${NEW_STAGE_ID})`);
+    });
+
+    // The newly installed grant immediately expires and reports its stageId before commitReconnect
+    // returns to Workshop (while the account still has credentialsExpired === true from the old grant).
+    await inDo(async user => {
+      const callback = user.ctx.exports.TestConnectCallback({
+        props: { userId: user.ctx.id.toString(), accountId: 0, vendorId: "cloudflare" },
+      });
+      await callback.credentialsExpired(NEW_STAGE_ID);
+      await fakeAccount(user, "race-acct").pauseCommitReconnect(false);
+    });
+
+    expect(await completing).toBe("ok");
+    await inDo(async user => {
+      const record = user.storage.connectedAccounts.get(0);
+      expect(record?.credentialsExpired).toBe(true);
+      expect(record?.committedStageId).toBe(NEW_STAGE_ID);
+      expect(record?.expiredStageId).toBe(NEW_STAGE_ID);
+    });
+  });
+
+  it("fences stale-stage credentialsExpired against a newer reconnect stage", async () => {
+    const { stub, inDo } = freshUser();
+    const OLD_STAGE_ID = "1".repeat(64);
+    const NEW_STAGE_ID = "2".repeat(64);
+    await inDo(async user => {
+      user.storage.nextAccountId.put(1);
+      user.storage.connectedAccounts.put({
+        id: 0,
+        account: fakeAccount(user, "fence-acct").account,
+        vendorId: "cloudflare",
+        description: { displayName: "acct", uniqueName: "acct" },
+      });
+    });
+
+    const reconnect1 = await stub.reconnectAccount(0);
+    const restore1 = await stub.stagePendingRestore(0, OLD_STAGE_ID);
+    expect(await redeem(stub, restore1.ticket, reconnect1.nonce)).toBe("ok");
+
+    const reconnect2 = await stub.reconnectAccount(0);
+    const restore2 = await stub.stagePendingRestore(0, NEW_STAGE_ID);
+    expect(await redeem(stub, restore2.ticket, reconnect2.nonce)).toBe("ok");
+
+    // Late expiry callback from OLD_STAGE_ID must not expire NEW_STAGE_ID.
+    await inDo(async user => {
+      const callback = user.ctx.exports.TestConnectCallback({
+        props: { userId: user.ctx.id.toString(), accountId: 0, vendorId: "cloudflare" },
+      });
+      await callback.credentialsExpired(OLD_STAGE_ID);
+      const record = user.storage.connectedAccounts.get(0);
+      expect(record?.credentialsExpired).toBe(false);
+      expect(record?.committedStageId).toBe(NEW_STAGE_ID);
+      expect(record?.expiredStageId).toBeUndefined();
     });
   });
 });

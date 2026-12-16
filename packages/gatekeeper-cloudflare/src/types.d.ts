@@ -42,10 +42,10 @@ export type CloudflareObservabilityValueType = "string" | "number" | "boolean";
  * cannot end entirely before Cloudflare's seven-day retention window.
  */
 export type CloudflareObservabilityTimeframe = {
-  /** Inclusive start of the requested range. */
-  from: Date;
-  /** End of the requested range. */
-  to: Date;
+  /** Inclusive start of the requested range (`Date`, ISO-8601 timestamp string, or Unix epoch milliseconds). */
+  from: Date | string | number;
+  /** End of the requested range (`Date`, ISO-8601 timestamp string, or Unix epoch milliseconds). */
+  to: Date | string | number;
 };
 
 /** A comparison operation supported by Workers Observability filters. */
@@ -424,6 +424,13 @@ export type CloudflareObservabilityCalculationSeries = {
 export type CloudflareObservabilityCalculationResult = {
   /** One result series for each requested calculation. */
   calculations: CloudflareObservabilityCalculationSeries[];
+  /**
+   * True when post-response scope enforcement dropped out-of-scope or unlabelled aggregate groups.
+   * Because Cloudflare applies `orderBy` and `limit` before returning groups, dropped groups mean
+   * the surviving results (including empty arrays) may be incomplete rather than indicating no
+   * matching telemetry.
+   */
+  incomplete?: boolean;
   statistics: CloudflareObservabilityStatistics;
 };
 
@@ -505,9 +512,11 @@ export interface CloudflareObservabilitySession {
    * calculations.
    *
    * On a Worker binding this is scoped by the same immutable `$metadata.service` condition as every
-   * other read, but unlike events the result cannot be re-checked afterwards -- an aggregate
-   * computed across services could not be un-mixed. Treat a surprisingly large aggregate as a
-   * question to raise with the user rather than a fact about the bound Worker.
+   * other read, but unlike events an ungrouped aggregate cannot be un-mixed afterwards. When
+   * grouped results drop out-of-scope or unlabelled groups, `incomplete` is set to `true` because
+   * upstream sorting/limits may have excluded matching groups for the bound Worker. Treat a
+   * surprisingly large aggregate or an `incomplete` result as a signal to verify with the user
+   * rather than assuming complete coverage or no telemetry.
    */
   calculate(query: CloudflareObservabilityCalculationQuery):
     Promise<CloudflareObservabilityCalculationResult>;

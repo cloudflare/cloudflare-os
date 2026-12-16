@@ -15,7 +15,7 @@ export const FORGE_PROVENANCE: ForgeCatalogProvenance = {
   "openApiVersion": "4.0.0",
   "openApiUrl": "https://raw.githubusercontent.com/cloudflare/api-schemas/53f3f8467d4b2ee87fd90479a478735f4d287459/openapi.json",
   "openApiSha256": "016897ec570c50ceca9368032d581f16aa2284ecf43b0ea1bd6aa598ff3232cc",
-  "overlaySha256": "1fd4b0a8f635a3fccfbac6e1df54cf5a661ff2c3e24a3d33c7c5443a94c18e2b",
+  "overlaySha256": "e36bda4da4b2f18813669bf12c106d4ae2c6e17d554613a82b2b8c9ef2cd8bd1",
   "totalForgeGroups": 1277,
   "totalForgeMethods": 3205,
   "totalHiddenMethods": 1,
@@ -80,10 +80,12 @@ export const CF_SLICES: Readonly<Record<string, SliceMetadataSpec>> = {
       "scopeParam": "account_id",
       "idParam": "worker_name",
       "oauthScopes": [
-        "workers-observability.read"
+        "workers-observability.read",
+        "workers-scripts.metadata_read"
       ],
       "apiTokenGroups": [
-        "Account: Workers Observability: Read"
+        "Account: Workers Observability: Read",
+        "Account: Workers Scripts: Read"
       ],
       "supportsResourceScopedGrants": true
     },
@@ -111,7 +113,8 @@ export const CF_SLICES: Readonly<Record<string, SliceMetadataSpec>> = {
         }
       ],
       "baselineOAuthScopes": [
-        "workers-observability.read"
+        "workers-observability.read",
+        "workers-scripts.metadata_read"
       ],
       "creatable": false
     }
@@ -776,7 +779,28 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "dtsSignature": "listTelemetryKeys(params: { body: Record<string, unknown> }): Promise<unknown>",
     "access": "read",
     "dataExposure": "metadata",
-    "actionTags": []
+    "actionTags": [],
+    "confinement": {
+      "scopeField": "$metadata.service",
+      "boundParam": "worker_name",
+      "tokenScopeCoarserThanBoundResource": true,
+      "filterBounds": {
+        "maxDepth": 3,
+        "maxNodes": 100
+      },
+      "fieldAliases": [
+        {
+          "stripPrefix": "source."
+        }
+      ],
+      "postFilter": {
+        "rowField": "$metadata.service",
+        "logEvent": "observability.scope_filter.ignored"
+      },
+      "redactFilterErrors": true,
+      "filterUnreliable": true,
+      "fallbackOperation": "POST /accounts/{account_id}/workers/observability/telemetry/query"
+    }
   },
   "POST /accounts/{account_id}/workers/observability/telemetry/query": {
     "key": "POST /accounts/{account_id}/workers/observability/telemetry/query",
@@ -801,6 +825,39 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "observability.telemetry_query.save"
     ],
+    "quirks": {
+      "dynamicEvaluator": "observability-telemetry-query"
+    },
+    "confinement": {
+      "scopeField": "$metadata.service",
+      "boundParam": "worker_name",
+      "tokenScopeCoarserThanBoundResource": true,
+      "filterBounds": {
+        "maxDepth": 3,
+        "maxNodes": 100
+      },
+      "fieldAliases": [
+        {
+          "stripPrefix": "source."
+        }
+      ],
+      "postFilter": {
+        "rowField": "$metadata.service",
+        "logEvent": "observability.scope_filter.ignored"
+      },
+      "redactFilterErrors": true,
+      "requiredFilterCombination": "and",
+      "filterUnreliable": false,
+      "modePolicies": {
+        "allowedViews": [
+          "events",
+          "invocations",
+          "calculations"
+        ],
+        "traces": "reject-when-scoped",
+        "calculations": "filter-only-unverifiable"
+      }
+    },
     "executionOutcome": {
       "claimBeforeApply": true,
       "retryableHttpStatuses": [
@@ -840,7 +897,28 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "dtsSignature": "listTelemetryValues(params: { body: Record<string, unknown> }): Promise<unknown>",
     "access": "read",
     "dataExposure": "content",
-    "actionTags": []
+    "actionTags": [],
+    "confinement": {
+      "scopeField": "$metadata.service",
+      "boundParam": "worker_name",
+      "tokenScopeCoarserThanBoundResource": true,
+      "filterBounds": {
+        "maxDepth": 3,
+        "maxNodes": 100
+      },
+      "fieldAliases": [
+        {
+          "stripPrefix": "source."
+        }
+      ],
+      "postFilter": {
+        "rowField": "$metadata.service",
+        "logEvent": "observability.scope_filter.ignored"
+      },
+      "redactFilterErrors": true,
+      "filterUnreliable": true,
+      "fallbackOperation": "POST /accounts/{account_id}/workers/observability/telemetry/query"
+    }
   },
   "POST /accounts/{account_id}/workers/scripts/{script_name}/deployments": {
     "key": "POST /accounts/{account_id}/workers/scripts/{script_name}/deployments",
@@ -1182,7 +1260,8 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
       "dataExposure": "content"
     },
     "forgeRequiresConfirmation": false,
-    "clampedByForgeConfirmation": false
+    "clampedByForgeConfirmation": false,
+    "dynamicEvaluator": "observability-telemetry-query"
   },
   "worker.deployment.deploy": {
     "tag": "worker.deployment.deploy",

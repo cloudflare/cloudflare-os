@@ -14,11 +14,13 @@
 import {
   NON_IDEMPOTENT_WRITE_OUTCOME,
   defineGatekeeperPolicy,
+  type GatekeeperConfinementSpec,
   type ResourceUrlParamSpec,
 } from "./src/metadata/overlay-policy.ts";
 
 const DASH_ORIGIN = "https://dash.cloudflare.com";
 const WORKER_ADMIN_GRANT_URL = `${DASH_ORIGIN}/workers-and-pages/admin`;
+const WORKER_ADMIN_SCOPES = ["workers-scripts.admin"] as const;
 
 const ACCOUNT_ID_PARAM: ResourceUrlParamSpec = {
   name: "accountId",
@@ -41,7 +43,25 @@ const WORKER_ACCEPTED_PARENT_URLS = [
   "/{accountId}/workers/services/view/{scriptName}/production/observability",
 ] as const;
 
-const WORKER_ADMIN_SCOPES = ["workers-scripts.admin"] as const;
+const OBSERVABILITY_QUERY_OP = "POST /accounts/{account_id}/workers/observability/telemetry/query";
+const OBSERVABILITY_CONFINEMENT_BASE = {
+  scopeField: "$metadata.service",
+  boundParam: "worker_name",
+  tokenScopeCoarserThanBoundResource: true,
+  filterBounds: { maxDepth: 3, maxNodes: 100 },
+  fieldAliases: [{ stripPrefix: "source." }],
+  postFilter: {
+    rowField: "$metadata.service",
+    logEvent: "observability.scope_filter.ignored",
+  },
+  redactFilterErrors: true,
+} as const satisfies Partial<GatekeeperConfinementSpec>;
+
+const OBSERVABILITY_FALLBACK_CONFINEMENT: GatekeeperConfinementSpec = {
+  ...OBSERVABILITY_CONFINEMENT_BASE,
+  filterUnreliable: true,
+  fallbackOperation: OBSERVABILITY_QUERY_OP,
+};
 
 export default defineGatekeeperPolicy({
   overlay: "1.0.0",
@@ -84,8 +104,11 @@ export default defineGatekeeperPolicy({
       dualScope: {
         scopeParam: "account_id",
         idParam: "worker_name",
-        oauthScopes: ["workers-observability.read"],
-        apiTokenGroups: ["Account: Workers Observability: Read"],
+        oauthScopes: ["workers-observability.read", "workers-scripts.metadata_read"],
+        apiTokenGroups: [
+          "Account: Workers Observability: Read",
+          "Account: Workers Scripts: Read",
+        ],
         supportsResourceScopedGrants: true,
       },
       subresourceFragments: [{ name: "account", param: "account_id" }],
@@ -98,7 +121,7 @@ export default defineGatekeeperPolicy({
           ACCOUNT_ID_PARAM,
           { name: "workerName", pattern: "^.+$" },
         ],
-        baselineOAuthScopes: ["workers-observability.read"],
+        baselineOAuthScopes: ["workers-observability.read", "workers-scripts.metadata_read"],
         creatable: false,
       },
     },
@@ -165,9 +188,10 @@ export default defineGatekeeperPolicy({
 
   operations: {
     // -------------------------------------------------------------------------
-    // Workers Observability
+    // Workers Observability (account-scoped OAuth token; runtime confinement
+    // enforces $metadata.service == boundWorker when bound to a single Worker)
     // -------------------------------------------------------------------------
-    "POST /accounts/{account_id}/workers/observability/telemetry/query": {
+    [OBSERVABILITY_QUERY_OP]: {
       family: "Workers Observability",
       slice: "account-observability",
       methodName: "queryTelemetry",
@@ -188,6 +212,17 @@ export default defineGatekeeperPolicy({
         dataExposure: "content",
       },
       autoApprovable: false,
+      quirks: { dynamicEvaluator: "observability-telemetry-query" },
+      confinement: {
+        ...OBSERVABILITY_CONFINEMENT_BASE,
+        requiredFilterCombination: "and",
+        filterUnreliable: false,
+        modePolicies: {
+          allowedViews: ["events", "invocations", "calculations"],
+          traces: "reject-when-scoped",
+          calculations: "filter-only-unverifiable",
+        },
+      },
       executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
     },
 
@@ -197,6 +232,9 @@ export default defineGatekeeperPolicy({
       methodName: "listTelemetryKeys",
       openapiClient: false,
       semantics: { access: "read", dataExposure: "metadata" },
+      // Upstream /keys filters are unreliable for single-Worker confinement;
+      // fall back to confined /query rows and post-filter.
+      confinement: OBSERVABILITY_FALLBACK_CONFINEMENT,
     },
 
     "POST /accounts/{account_id}/workers/observability/telemetry/values": {
@@ -205,6 +243,7 @@ export default defineGatekeeperPolicy({
       methodName: "listTelemetryValues",
       openapiClient: false,
       semantics: { access: "read", dataExposure: "content" },
+      confinement: OBSERVABILITY_FALLBACK_CONFINEMENT,
     },
 
     // -------------------------------------------------------------------------
