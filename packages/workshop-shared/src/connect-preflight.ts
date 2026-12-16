@@ -62,14 +62,8 @@ export async function preflightConnect(
   if (!ownerOnly) return EMPTY_RESULT
 
   // `SharingManager.listCollaborators()` excludes the workspace owner (who is never gated by
-  // observer admission), so no separate `getMetadata()` lookup is needed. If the lookup fails,
-  // still report `ownerOnly: true` so the static lockdown warning is shown.
-  let collaborators: readonly CollaboratorInfo[]
-  try {
-    collaborators = await openOverseer().listCollaborators()
-  } catch {
-    return { ownerOnly: true, blocked: [], unknown: [] }
-  }
+  // observer admission), so no separate `getMetadata()` lookup is needed.
+  const collaborators: readonly CollaboratorInfo[] = await openOverseer().listCollaborators()
   const gadgetId = target?.gadgetId
   const blocked = collaborators
     .filter(({ access }) =>
