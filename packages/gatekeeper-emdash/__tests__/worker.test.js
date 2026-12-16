@@ -69,6 +69,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
   const titles = { site: "A", writer: "Own draft" };
   const drafts = [];
   const revoked = [];
+  const bylineRequests = [];
   vi.stubGlobal("fetch", async (url, init) => {
     const req = new Request(url, init);
     const owner = new URL(req.url).host === "login.example.org" ? "writer" : "site";
@@ -258,8 +259,10 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
     if (path === "mcp") {
       const msg = await req.json();
       if (!msg.id && msg.id !== 0) return new Response(null, { status: 202 });
+      const largeBylines = req.headers.get("Authorization") === "Bearer expanded-schema-token";
       if (msg.method === "tools/list") {
-        if (req.headers.get("Authorization") === "Bearer analyzer-token")
+        if (largeBylines) bylineRequests.push("catalog");
+        if (largeBylines || req.headers.get("Authorization") === "Bearer analyzer-token")
           return Response.json({
             jsonrpc: "2.0",
             id: msg.id,
@@ -269,6 +272,12 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           return new Response(null, { status: 503 });
       }
       if (msg.method === "tools/call") {
+        if (mode === "REST" && msg.params.name === "byline_list")
+          return Response.json({
+            jsonrpc: "2.0",
+            id: msg.id,
+            error: { code: -32602, message: "Unknown tool" },
+          });
         assert.equal(mode, "MCP");
         const result = (data) =>
           Response.json({
@@ -280,6 +289,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           return result({ id: "one", displayName: "Alex", slug: "alex" });
         if (msg.params.name === "byline_list") {
           const { search, cursor, limit } = msg.params.arguments;
+          if (largeBylines) bylineRequests.push(limit);
           const late = cursor === "more-credits";
           if (late && limit === 50)
             return result({
@@ -655,6 +665,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
     denied: true,
     verified: true,
   });
+  assert.deepEqual(bylineRequests, mode === "MCP" ? [50, 1] : []);
   assert.deepEqual(revoked, [
     { token: "swapped-token" },
     { token: "swapped-refresh" },

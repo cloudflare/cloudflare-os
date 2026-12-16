@@ -98,6 +98,20 @@ export async function pinGrant(api: Source, parsed: ReturnType<typeof parseGrant
   return grant;
 }
 
+// A plugin schema can exceed the catalog budget even on a site that
+// serves the built-in byline directory. Probe with the requested page.
+async function pickerBylines(api: Source, params: Data, limit: number) {
+  try {
+    return await bylinePage(api, params, limit);
+  } catch (error) {
+    if (error instanceof ResponseTooLargeError || error instanceof ProviderError) throw error;
+    throw new Error(
+      "Could not load author credits. Check the EmDash MCP byline tools and try again.",
+      { cause: error },
+    );
+  }
+}
+
 /** These endpoints return their whole inventory. Page after filtering for this card. */
 function inventoryPage(items: ConfiguratorUIHierarchyPage["items"], cursor: string | null) {
   const offset = cursor === null ? 0 : Number(cursor);
@@ -224,11 +238,9 @@ export class Picker extends RpcTarget implements PickerApi {
       };
     }
     if (card === "Bylines" && members.some((member) => member.kind === "Byline")) {
-      if (!(await supports(this.#api, "byline_list")))
-        throw new Error("This connection needs the EmDash MCP byline tools.");
       const directory = members.find((member) => member.kind === "Bylines");
       const base = this.#api.origin + "/_emdash/admin/bylines";
-      const data = await bylinePage(
+      const data = await pickerBylines(
         this.#api,
         {
           search: query.trim() || undefined,
@@ -421,10 +433,12 @@ export class Picker extends RpcTarget implements PickerApi {
     const root = api.origin + "/_emdash/admin";
     if (!path.includes(":")) {
       let note = resource.description;
-      if (kind === "Bylines" && !(await supports(api, "byline_list")))
-        throw new Error("This connection needs the EmDash MCP byline tools.");
-      if (kind === "Site" && !(await supports(api, "content_get")))
-        note += " MCP is unavailable. Markdown reads, history and bylines may be unavailable.";
+      if (kind === "Bylines") await pickerBylines(api, {}, 1);
+      if (kind === "Site") {
+        const tools = await api.tools("content_get").catch(() => undefined);
+        if (tools && !tools.some((t) => t.name === "content_get"))
+          note += " The MCP content tool is unavailable. Markdown reads may be unavailable.";
+      }
       if (kind === "Transfers") {
         const review = await supports(api, "site_export_start").catch(() => undefined);
         if (review === false)

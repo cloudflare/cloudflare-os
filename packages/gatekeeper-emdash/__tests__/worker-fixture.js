@@ -969,7 +969,7 @@ export class Test extends DurableObject {
     );
     if ((await partial.describe()).grantedResourceTypeIds.join() !== "asset")
       throw Error("partial schema permission granted the entire card");
-    const addBylines = await partial.ensureResources(["bylines"]);
+    const addBylines = await partial.ensureResources(["bylines", "byline"]);
     const partialForm = await worker.fetch(new Request(addBylines.url), this.env, this.ctx);
     if (!(await partialForm.text()).includes("schema:read"))
       throw Error("partial schema permission hidden from expansion consent");
@@ -980,10 +980,23 @@ export class Test extends DurableObject {
       addBylines,
     );
     await partial.commitReconnect(await this.env.TEST.getByName("reconnect").stage());
+    if (mode === "MCP") {
+      const expanded = await partial.startResourceConfigurator("bylines");
+      using expandedPicker = expanded.ui;
+      const combined = await expandedPicker.browse(root);
+      if (!combined.items.some((item) => item.id.endsWith("/bylines/one")))
+        throw Error("large MCP catalog hid individual bylines");
+      const directory = await expandedPicker.browse(root, [
+        specs.find((spec) => spec.id === "bylines").urlPattern,
+      ]);
+      if (directory.items.length !== 1 || !directory.items[0].id.endsWith("/admin/bylines"))
+        throw Error("large MCP catalog hid the byline directory");
+    }
     const addMenu = await partial.ensureResources(["menu"]);
     const nextForm = await worker.fetch(new Request(addMenu.url), this.env, this.ctx);
     if (
-      (await partial.describe()).grantedResourceTypeIds.toSorted().join() !== "asset,bylines" ||
+      (await partial.describe()).grantedResourceTypeIds.toSorted().join() !==
+        "asset,byline,bylines" ||
       !(await nextForm.text()).includes("schema:read")
     )
       throw Error("omitted scope lost the carried permission on the next expansion");
