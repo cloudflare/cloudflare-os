@@ -10,7 +10,7 @@ import { appPinSource } from '@/blocks/pinDrag'
 import type { SidebarPinning } from '@/blocks/SidebarPinning'
 import {
   Button, ENOUGH, EmptyState, HeaderBubble, type ListControls, ListGroup, ListToolbar, type ListView,
-  NoMatches, PageLayout, SearchField, Tabs, type TabsTab, formatActivity, groupByTime, matchesSearch, useNarrowScreen,
+  NoMatches, PageLayout, SearchField, Tabs, type TabsTab, formatActivity, groupByTime, useNarrowScreen,
 } from '@gadgets/ui'
 import { CardGrid } from '@/components/CardGrid'
 import { ViewModeToggle } from '@/components/ViewModeToggle'
@@ -18,7 +18,9 @@ import { resultKeys } from '@/hooks/resultKeys'
 import { GroupedList } from '@/components/GroupedList'
 import { AUTOMATION_EXAMPLES } from '@/automations/startDrafts'
 import type { WorkspaceLooksById } from '@/workspaces/useWorkspaceLooks'
-import { APP, outputDetail, outputKey, outputSearchText, outputTitle, outputWorkspace, type LibraryOrder } from './libraryList'
+import {
+  APP, libraryMatchScore, outputDetail, outputKey, outputSecondarySearchText, outputTitle, outputWorkspace, type LibraryOrder,
+} from './libraryList'
 import { needingYou } from './libraryRecent'
 import { NewOutputItems, NewOutputMenu } from './NewOutputMenu'
 import type { LibraryState } from './OutputsFeed'
@@ -225,38 +227,31 @@ export const LibraryView = ({
     })),
   ]
 
-  // Global search results across every Library tab (Apps, formatted Outputs grouped by format, Automations).
-  const matchedOutputs = searching
-    ? all.filter((output) => matchesSearch(outputSearchText(output), activeSearchValue))
-    : []
-  const matchedApps = matchedOutputs.filter(isApp).toSorted((a, b) => b.lastActive.getTime() - a.lastActive.getTime())
-  const searchOutputGroups = searching
+  // Global search results across Apps, Outputs, and Automations, ranked by match relevance.
+  type SearchHit =
+    | { kind: 'output'; key: string; score: number; at: number; title: string; output: OutputSummary }
+    | { kind: 'automation'; key: string; score: number; at: number; title: string; row: AutomationRowProps }
+  const automationSecondary = (row: AutomationRowProps) =>
+    [row.description, row.resource?.title, row.gadget?.title !== 'its gadget' ? row.gadget?.title : undefined, row.workspace?.title]
+      .filter(Boolean).join(' ')
+  const searchHits: SearchHit[] = searching
     ? [
-        ...(matchedApps.length > 0
-          ? [{
-              key: 'search:apps',
-              label: APP.plural,
-              isApps: true,
-              entries: matchedApps.map((value) => ({ value, time: formatActivity(value.lastActive) })),
-            }]
-          : []),
-        ...orderedFormats
-          .map((type) => {
-            const ofType = matchedOutputs
-              .filter((output) => output.output?.id === type.id)
-              .toSorted((a, b) => b.lastActive.getTime() - a.lastActive.getTime())
-            return {
-              key: `search:format:${type.id}`,
-              label: type.plural,
-              isApps: false,
-              entries: ofType.map((value) => ({ value, time: formatActivity(value.lastActive) })),
-            }
-          })
-          .filter(({ entries }) => entries.length > 0),
-      ]
+        ...all.flatMap((output): SearchHit[] => {
+          const title = outputTitle(output)
+          const score = libraryMatchScore(activeSearchValue, title, outputSecondarySearchText(output))
+          return score > 0 ? [{ kind: 'output', key: `output:${outputKey(output)}`, score, at: output.lastActive.getTime(), title, output }] : []
+        }),
+        ...(automations?.searchRows ?? []).map(({ key, row }): SearchHit => ({
+          kind: 'automation',
+          key: `automation:${key}`,
+          score: Math.max(1, libraryMatchScore(activeSearchValue, row.title, automationSecondary(row))),
+          at: 0,
+          title: row.title,
+          row,
+        })),
+      ].toSorted((a, b) => b.score - a.score || b.at - a.at || a.title.localeCompare(b.title))
     : []
-  const searchAutomationRows = searching ? (automations?.searchRows ?? []) : []
-  const totalSearchMatches = matchedOutputs.length + searchAutomationRows.length
+  const totalSearchMatches = searchHits.length
 
   // Shared props for output rows and cards.
   const propsOf = (output: OutputSummary) => ({
@@ -282,16 +277,28 @@ export const LibraryView = ({
   const automationsEmpty = isAutomationsTab && automations.status === 'ready' && automations.total === 0
   const activeTabEmpty = artifactTabEmpty || automationsEmpty
 
-  // Active tab's toolbar (on desktop, the grid/list view toggle sits inline with Row 1's Search bar).
+  // Active tab's toolbar (on desktop, the grid/list view toggle sits inline with Row 1's Search bar;
+  // while searching or on Automations it stays full-size and fades out as the search pill grows over it).
   const searchControl = narrow ? { value: activeSearchValue, onChange: activeSearchChange } : undefined
-  const showViewToggle = searching ? matchedOutputs.length > 0 : isArtifactTab && !artifactTabEmpty
-  const viewToggle = showViewToggle && <ViewModeToggle value={list.controls.view.value} onChange={list.controls.view.onChange} />
+  const showViewToggle = !searching && isArtifactTab && !artifactTabEmpty
+  const viewToggleAway = !showViewToggle
+  const viewToggle = (
+    <div
+      data-away={viewToggleAway || undefined}
+      aria-hidden={viewToggleAway || undefined}
+      inert={viewToggleAway}
+      className="grid shrink-0 grid-cols-[1fr] justify-items-end opacity-100 transition-[grid-template-columns,margin,opacity] duration-250 ease-[cubic-bezier(0.2,0,0,1)] data-away:pointer-events-none data-away:-ms-2 data-away:grid-cols-[0fr] data-away:opacity-0 motion-reduce:transition-none"
+    >
+      <div className="flex min-w-0 justify-end">
+        <ViewModeToggle value={list.controls.view.value} onChange={list.controls.view.onChange} />
+      </div>
+    </div>
+  )
   const toolbar = searching
     ? (
         <ListToolbar
           noun="the library"
           search={searchControl}
-          view={narrow && matchedOutputs.length > 0 ? list.controls.view : undefined}
           at={narrow ? 'bottom' : 'top'}
           inline={!narrow}
           labeled={!narrow}
@@ -358,12 +365,12 @@ export const LibraryView = ({
   )
 
   const renderOutputGroups = (
-    outputGroups: Array<{ key: string; label: string; labelHidden?: boolean; isApps?: boolean; entries: Array<{ value: OutputSummary; time: string }> }>,
+    outputGroups: Array<{ key: string; label: string; labelHidden?: boolean; entries: Array<{ value: OutputSummary; time: string }> }>,
     renderKey: string,
-    cardStyle: 'tiles' | 'cards' | 'by-kind',
+    cardStyle: 'tiles' | 'cards',
   ) => {
-    const toGridGroups = (subset: typeof outputGroups, variant: 'tile' | 'card') =>
-      subset.map(({ key, label, labelHidden, entries }) => ({
+    const toGridGroups = (variant: 'tile' | 'card') =>
+      outputGroups.map(({ key, label, labelHidden, entries }) => ({
         key,
         label,
         labelHidden,
@@ -382,20 +389,9 @@ export const LibraryView = ({
                 }))}
               />
             )
-          : cardStyle === 'by-kind'
-            ? (
-                <div className="flex flex-col gap-5">
-                  {outputGroups.some(({ isApps }) => isApps) && (
-                    <CardGrid tiles groups={toGridGroups(outputGroups.filter(({ isApps }) => isApps), 'tile')} />
-                  )}
-                  {outputGroups.some(({ isApps }) => !isApps) && (
-                    <CardGrid large groups={toGridGroups(outputGroups.filter(({ isApps }) => !isApps), 'card')} />
-                  )}
-                </div>
-              )
-            : cardStyle === 'tiles'
-              ? <CardGrid tiles groups={toGridGroups(outputGroups, 'tile')} />
-              : <CardGrid large groups={toGridGroups(outputGroups, 'card')} />}
+          : cardStyle === 'tiles'
+            ? <CardGrid tiles groups={toGridGroups('tile')} />
+            : <CardGrid large groups={toGridGroups('card')} />}
       </div>
     )
   }
@@ -432,7 +428,7 @@ export const LibraryView = ({
               label="Search the library"
               expanded
               autoFocus
-              className="flex-1"
+              className="relative z-10 flex-1"
             />
             {viewToggle}
             {startNew}
@@ -440,48 +436,44 @@ export const LibraryView = ({
         )}
 
         {searching ? (
-          <div className="flex flex-1 flex-col gap-4">
-            <div className="flex min-h-(--control-size) items-center justify-between gap-2">
-              <p role="status" className="px-3 text-sm text-kumo-subtle">
-                {totalSearchMatches > 0
-                  ? `${totalSearchMatches} ${totalSearchMatches === 1 ? 'result' : 'results'} across Library${searchLoading ? ' · Loading more…' : searchIncomplete ? ' · Results incomplete' : ''}`
-                  : searchLoading
-                    ? 'Searching Library…'
-                    : searchIncomplete
-                      ? 'Search results incomplete'
-                      : 'No matches across Library'}
+          <div className="flex flex-1 flex-col gap-5 pt-1.5">
+            <p role="status" className="sr-only">
+              {totalSearchMatches > 0
+                ? `${totalSearchMatches} ${totalSearchMatches === 1 ? 'result' : 'results'} across Library${searchLoading ? ' · Loading more…' : searchIncomplete ? ' · Results incomplete' : ''}`
+                : searchLoading
+                  ? 'Searching Library…'
+                  : searchIncomplete
+                    ? 'Search results incomplete'
+                    : 'No matches across Library'}
+            </p>
+            {problem && <p role="alert" className="px-4 text-center text-base text-kumo-subtle">{problem}</p>}
+            {library.status === 'failed' && (
+              <p className={note}>
+                Couldn’t load apps and outputs: {library.message}
+                <Button variant="ghost" onClick={library.retry}>Try again</Button>
               </p>
-            </div>
-            <div className="flex flex-1 flex-col gap-5">
-              {problem && <p role="alert" className="px-4 text-center text-base text-kumo-subtle">{problem}</p>}
-              {library.status === 'failed' && (
-                <p className={note}>
-                  Couldn’t load apps and outputs: {library.message}
-                  <Button variant="ghost" onClick={library.retry}>Try again</Button>
-                </p>
-              )}
-              {automations?.status === 'failed' && automations.error && (
-                <p className={note}>
-                  Couldn’t load automations: {automations.error.message}
-                  <Button variant="ghost" onClick={automations.error.retry}>Try again</Button>
-                </p>
-              )}
-              {totalSearchMatches === 0 && searchLoading && (
-                <p role="status" className="appears-late px-4 text-center text-base text-kumo-subtle">Searching the library…</p>
-              )}
-              {totalSearchMatches === 0 && !searchLoading && !searchIncomplete && (
-                <NoMatches noun="the library" onShowAll={() => activeSearchChange('')} />
-              )}
-              {searchOutputGroups.length > 0 && renderOutputGroups(searchOutputGroups, `search:${list.mode}`, 'by-kind')}
-              {searchAutomationRows.length > 0 && (
-                <section className="flex flex-col gap-2">
-                  <h2 className="px-4 text-sm font-normal text-kumo-subtle">Automations</h2>
-                  <ListGroup label="Automations">
-                    {searchAutomationRows.map(({ key: rowKey, row }) => <AutomationRow key={rowKey} {...row} />)}
-                  </ListGroup>
-                </section>
-              )}
-            </div>
+            )}
+            {automations?.status === 'failed' && automations.error && (
+              <p className={note}>
+                Couldn’t load automations: {automations.error.message}
+                <Button variant="ghost" onClick={automations.error.retry}>Try again</Button>
+              </p>
+            )}
+            {totalSearchMatches === 0 && searchLoading && (
+              <p role="status" className="appears-late px-4 text-center text-base text-kumo-subtle">Searching the library…</p>
+            )}
+            {totalSearchMatches === 0 && !searchLoading && !searchIncomplete && (
+              <NoMatches noun="the library" onShowAll={() => activeSearchChange('')} />
+            )}
+            {searchHits.length > 0 && (
+              <ListGroup label="Search results">
+                {searchHits.map((hit) =>
+                  hit.kind === 'output'
+                    ? <LibraryRow key={hit.key} {...propsOf(hit.output)} detail={outputDetail(hit.output)} time={formatActivity(hit.output.lastActive)} />
+                    : <AutomationRow key={hit.key} {...hit.row} />,
+                )}
+              </ListGroup>
+            )}
           </div>
         ) : (
           <Tabs

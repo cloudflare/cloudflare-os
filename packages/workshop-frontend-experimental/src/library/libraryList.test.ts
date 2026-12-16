@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { BlueprintOutput, OutputSummary } from '@gadgets/workshop-shared/api'
 import { narrowList } from '@gadgets/ui'
-import { libraryList } from './libraryList'
+import { libraryList, libraryMatchScore } from './libraryList'
 
 const NOW = new Date(2026, 10, 12, 15)
 const hoursAgo = (hours: number) => new Date(NOW.getTime() - hours * 60 * 60 * 1000)
@@ -91,5 +91,24 @@ describe('libraryList', () => {
     ])
     expect(titles(narrowList(mixed, { query: '', searchText: mixedSpec.searchText, filters: mixedSpec.filters!.filter(({ id }) => id === 'type:app') }))).toEqual(['Plain App'])
     expect(titles(narrowList(mixed, { query: '', searchText: mixedSpec.searchText, filters: mixedSpec.filters!.filter(({ id }) => id === 'type:format:app') }))).toEqual(['Q3 Ledger'])
+  })
+})
+
+describe('libraryMatchScore', () => {
+  it('ranks exact and prefix title matches above secondary metadata matches', () => {
+    const exact = libraryMatchScore('Facts Sheet', 'Facts Sheet', 'Sheet Finance')
+    const prefix = libraryMatchScore('Facts', 'Facts Sheet', 'Sheet Finance')
+    const word = libraryMatchScore('Facts', 'Telex.hu Facts Sheet', 'Sheet Finance')
+    const secondary = libraryMatchScore('Facts', 'Budget Widget', 'App Facts Team')
+    expect(exact).toBeGreaterThan(prefix)
+    expect(prefix).toBeGreaterThan(word)
+    expect(word).toBeGreaterThan(secondary)
+    expect(secondary).toBeGreaterThan(0)
+  })
+
+  it('folds accents and requires every query term to match', () => {
+    expect(libraryMatchScore('resume', 'Résumé Builder', 'App HR')).toBeGreaterThan(0)
+    expect(libraryMatchScore('resume budget', 'Résumé Builder', 'App HR')).toBe(0)
+    expect(libraryMatchScore('   ', 'Résumé Builder', 'App HR')).toBe(0)
   })
 })

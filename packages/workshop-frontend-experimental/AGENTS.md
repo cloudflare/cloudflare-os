@@ -986,17 +986,17 @@ has), narrowed (whose it is, and its type and its workspace, each a menu of its 
 
 On desktop it shares the Workspaces page's two-row directory layout: Row 1 pairs a full-width
 `SearchField` (searching globally across every Library tab) with the segmented `ViewModeToggle`
-(Grid/List, shown on Apps, Outputs, and global search matches) and the `New` menu (which offers
+(Grid/List, shown on Apps and Outputs; hidden while searching so the search field expands) and the `New` menu (which offers
 App, formats, Automation, and From a blueprint); Row 2 pairs three fixed borderless `Tabs`
 (`?tab=`, kept in place in the history, with no `All` tab: `Apps` for custom gadgets with
 `output === undefined`, `Outputs` for declared formats like Documents/Spreadsheets/Presentations
 with `output !== undefined`, and `Automations`) with the active tab's labeled `ListToolbar` Filter
 and Sort controls (`inline`, `labeled`). Date-related tile and list groups (`Last active`, `Date
 created`) keep their labels screen-reader-only (`labelHidden`), while preview-card date groups on
-`Outputs`, status (`Needs you`), `Name`, `Type`, and global search category headings stay visible. On `Outputs`, Filter and Sort expose `Type`
+`Outputs`, status (`Needs you`), `Name`, and `Type` headings stay visible. On `Outputs`, Filter and Sort expose `Type`
 whenever 2+ formats exist; `Apps` omits `Type`. Typing into the top `SearchField` replaces the tab
-view with grouped matches across Apps, every output format, and Automations (ignoring tab-local
-filters); clearing search returns to the active tab. On a narrow screen the controls move to the
+view with a flat, relevance-ranked list of matches across `Apps`, `Outputs`, and `Automations` (ignoring tab-local
+filters, with no movement animations); clearing search returns to the active tab. On a narrow screen the controls move to the
 compact bottom `ListToolbar` and `New` stays in the header beside `Explore`. `Automations` reads
 the account's live cross-workspace feed (`useAllAutomations` over `subscribeToWorkspaceHooks()`)
 without opening any workspace. Old `/automations` (and `/automations?q=`) links redirect to

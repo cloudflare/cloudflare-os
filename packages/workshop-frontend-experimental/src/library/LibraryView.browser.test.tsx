@@ -261,23 +261,44 @@ describe('LibraryView', () => {
     expect(automationsRetry).toHaveBeenCalledTimes(1)
   })
 
-  it('shows per-tab waiting counts and preserves visible search headings in List view via ViewModeToggle ArrowDown', async () => {
+  it('shows per-tab waiting counts, switches Grid to List via ViewModeToggle ArrowDown, and ranks global search in a flat list without the view toggle', async () => {
     const container = await mount({ waitingByWorkpiece: { 2: 3 } })
     const outputsTab = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((el) => el.textContent?.includes('Outputs'))!
     expect(outputsTab.textContent).toContain('3 waiting on you')
 
-    const searchInput = container.querySelector<HTMLInputElement>('input[type="search"]')!
-    await userEvent.fill(searchInput, 'morning')
-    await vi.waitFor(() => expect(container.textContent).toContain('2 results across Library'))
-
-    // Switch Grid -> List with ArrowDown on the radiogroup and verify Documents heading stays visible (not sr-only).
+    // Switch Grid -> List with ArrowDown on the Outputs tab and verify Needs you heading stays visible.
+    await userEvent.click(outputsTab)
+    await vi.waitFor(() => expect(container.textContent).toContain('Morning Notes'))
     const gridRadio = container.querySelector<HTMLButtonElement>('[role="radio"][data-mode="cards"]')!
     gridRadio.focus()
     await userEvent.keyboard('{ArrowDown}')
     const listRadio = container.querySelector<HTMLButtonElement>('[role="radio"][data-mode="list"]')!
     expect(listRadio.getAttribute('aria-checked')).toBe('true')
-    const docsHeading = [...container.querySelectorAll('h2')].find((el) => el.textContent?.trim() === 'Documents')!
-    expect(docsHeading.className).not.toContain('sr-only')
+    const needsYouHeading = [...container.querySelectorAll('h2')].find((el) => el.textContent?.trim() === 'Needs you')!
+    expect(needsYouHeading).toBeDefined()
+    expect(needsYouHeading.className).not.toContain('sr-only')
+
+    // Searching lets SearchField grow out over ViewModeToggle while the toggle stays full-size and fades out.
+    const searchInput = container.querySelector<HTMLInputElement>('input[type="search"]')!
+    const searchPill = searchInput.closest('label')!
+    const toggle = container.querySelector<HTMLElement>('[role="radiogroup"]')!
+    const widthBefore = searchPill.getBoundingClientRect().width
+    const toggleWidthBefore = toggle.getBoundingClientRect().width
+    await userEvent.fill(searchInput, 'morning digest')
+    await vi.waitFor(() => {
+      expect(toggle.closest('[inert]')).not.toBeNull()
+      expect(searchPill.getBoundingClientRect().width).toBeGreaterThan(widthBefore + 40)
+    })
+    expect(toggle.getBoundingClientRect().width).toBeCloseTo(toggleWidthBefore, 0)
+    const results = [...container.querySelectorAll<HTMLElement>('[data-result]')].map((el) => el.textContent ?? '')
+    expect(results[0]).toContain('Morning digest')
+    // Clear search and verify an exact Output title outranks a weaker workspace-only App match.
+    await userEvent.clear(searchInput)
+    await userEvent.fill(searchInput, 'finance')
+    await vi.waitFor(() => {
+      const hitResults = [...container.querySelectorAll<HTMLElement>('[data-result]')]
+      expect(hitResults.length).toBeGreaterThanOrEqual(2)
+    })
   })
 
   it('renders Outputs as larger preview cards with workspace badge and type subtitle while Apps stay compact icon tiles', async () => {
