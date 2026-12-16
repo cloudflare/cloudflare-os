@@ -15,6 +15,7 @@ import { DurableObject, RpcStub, WorkerEntrypoint } from "cloudflare:workers";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
 import type {
   AccountDescription,
+  AccountResourceGrants,
   ConnectHandoff,
   Gatekeeper,
   GatekeeperConnectCallback,
@@ -728,9 +729,14 @@ export class UserAccount extends DurableObject<Env> {
     return await this.#creds.adjudicateRejection(identity, { refresh: this.#refresh, notify: this.#notify });
   }
 
-  /** The scopes the live grant carries. */
+  /** The scopes the stored grant carries, retained across expiry for binding policy and reconnect. */
   async getGrantedScopes(): Promise<string[]> {
     return this.#creds.stored()?.scopes ?? [];
+  }
+
+  /** The scopes the live grant carries, empty once grant death has been recorded. */
+  async getLiveGrantedScopes(): Promise<string[]> {
+    return this.#creds.liveStored()?.scopes ?? [];
   }
 
   /**
@@ -915,17 +921,27 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
     return this.ctx.exports.UserAccount.get(this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
   }
 
+  async getResourceGrants(): Promise<AccountResourceGrants> {
+    const grantedResourceUrlPatterns = grantedResourcePatterns(
+      await this.#account().getLiveGrantedScopes(),
+    );
+    return {
+      grantedResourceUrlPatterns,
+      grantedResourceTypeIds: getGrantedResourceTypeIds(
+        { grantedResourceUrlPatterns }, ALL_RESOURCES,
+      ),
+    };
+  }
+
   async describe(): Promise<AccountDescription> {
-    const account = this.#account();
-    const identity = await account.getIdentity();
-    const grantedResourceUrlPatterns = grantedResourcePatterns(await account.getGrantedScopes());
+    const identity = await this.#account().getIdentity();
+    const grants = await this.getResourceGrants();
     return {
       displayName: identity.name,
       ...(identity.username ? { uniqueName: identity.username } : {}),
       // Graph serves profile photos only as bytes behind the token; the initials avatar is the Workshop's.
       avatar: { url: "" },
-      grantedResourceUrlPatterns,
-      grantedResourceTypeIds: getGrantedResourceTypeIds({ grantedResourceUrlPatterns }, ALL_RESOURCES),
+      ...grants,
     };
   }
 
@@ -1065,9 +1081,10 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
 
   async ensureResources(resourceUrlPatterns: string[]): Promise<{ url?: string }> {
     resourceUrlPatterns = resourceUrlPatterns.map(value => resourceTypeUrlPattern(ALL_RESOURCES, value));
-    const granted = grantedResourcePatterns(await this.#account().getGrantedScopes());
+    const granted = grantedResourcePatterns(await this.#account().getLiveGrantedScopes());
     if (resourceUrlPatterns.every(pattern => granted.includes(pattern))) return {};
-    return await this.#beginReconnect([...new Set([...granted, ...resourceUrlPatterns])]);
+    const reconnectPatterns = grantedResourcePatterns(await this.#account().getGrantedScopes());
+    return await this.#beginReconnect([...new Set([...reconnectPatterns, ...resourceUrlPatterns])]);
   }
 
   async #beginReconnect(resourceUrlPatterns: string[]): Promise<{ url: string }> {

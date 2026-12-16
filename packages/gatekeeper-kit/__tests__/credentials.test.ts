@@ -333,6 +333,10 @@ describe("CredentialCoordinator", () => {
       throw new CredentialsExpiredError("invalid_grant");
     })).rejects.toThrow(CredentialsExpiredError);
     expect(instance.stored()).toEqual(stale);
+    expect(instance.liveStored()).toBeUndefined();
+
+    instance.connect(live);
+    expect(instance.liveStored()).toEqual(live);
   });
 
   it("propagates an infrastructure failure that races a reconnect, unfenced", async () => {
