@@ -1,4 +1,5 @@
 import {
+  clampToolSummary,
   McpCallNotDispatchedError,
   type McpClient,
   type McpTool,
@@ -68,27 +69,41 @@ export class ProviderError extends Error {
     );
   }
 }
-type SiteTool = McpTool & { definitionHash?: string };
+type PluginView = "pin" | "summary" | "schema";
+type Plugin = McpTool & { hash: string };
 
-// The shared client passes the complete wire tool to the filter before it
-// caps the description and input schema. Keep only its digest and the
-// bounded projection. Use the identical path for selection and dispatch.
-async function catalogTools(client: McpClient, names: string[]): Promise<SiteTool[]> {
+// Fingerprint the complete wire definition before projection. Scan to the end
+// even for a single tool so an ambiguous name can never become a grant.
+// Only getTool needs a schema, and it requests exactly one.
+async function catalogTools(
+  client: McpClient,
+  names: string[],
+  view: PluginView,
+): Promise<Plugin[]> {
   const selected = new Set(names);
-  const hashes = new Map<string, Promise<string>>();
-  const catalog = await client.listTools(selected.size, (tool) => {
-    if (!selected.has(tool.name) || !tool.name.includes("__")) return false;
-    if (hashes.has(tool.name)) throw new Error("Ambiguous EmDash plugin tool.");
-    hashes.set(tool.name, digest([tool]));
-    return true;
+  const matches = new Map<string, Promise<Plugin>>();
+  const catalog = await client.listTools(1, (tool) => {
+    const name = tool.name;
+    if (!selected.has(name) || !name.includes("__")) return false;
+    if (matches.has(name)) throw new Error("Ambiguous EmDash plugin tool.");
+    const summary = view === "summary" ? clampToolSummary(tool) : { name };
+    matches.set(
+      name,
+      digest([tool]).then((hash) => ({ ...summary, hash })),
+    );
+    return view === "schema";
   });
   if (catalog.truncated) throw new Error("This EmDash tool catalog exceeds the supported size.");
-  return Promise.all(
-    catalog.tools.map(async (tool) => ({
-      ...tool,
-      definitionHash: await hashes.get(tool.name),
-    })),
-  );
+  if (matches.size !== names.length)
+    throw new Error("Choose existing EmDash plugin tools by their exact names.");
+  const tools = await Promise.all(matches.values());
+  if (view === "schema") {
+    const [definition] = catalog.tools;
+    if (!definition?.inputSchema)
+      throw new Error("The plugin input schema is missing or exceeds the supported size.");
+    return [{ ...definition, hash: tools[0].hash }];
+  }
+  return tools;
 }
 export async function digest(parts: unknown[]) {
   const bytes = new TextEncoder().encode(JSON.stringify(parts));
@@ -110,7 +125,8 @@ export interface Source {
   ): Promise<Data>;
   binary(path: string): Promise<Response>;
   uploadTarget(target: Data, bytes: Uint8Array): Promise<void>;
-  tools(selected?: string[]): Promise<SiteTool[]>;
+  tools(): Promise<McpTool[]>;
+  plugins(names: string[], view: PluginView): Promise<Plugin[]>;
   pluginPage(search: string, offset: number): Promise<McpTool[]>;
   tool(name: string, args: Data, write?: boolean, hash?: string): Promise<Data>;
 }
@@ -302,12 +318,13 @@ export class EmDashApi implements Source {
     if (Array.isArray(payload.data)) return { items: payload.data };
     return obj(payload.data ?? {});
   }
-  #catalog?: { epoch: string; expires: number; value: Promise<SiteTool[]> };
-  async tools(selected?: string[]) {
-    if (selected)
-      return withClient({}, this.account, endpoint(this.origin), (client) =>
-        catalogTools(client, selected),
-      );
+  plugins(names: string[], view: PluginView) {
+    return withClient({}, this.account, endpoint(this.origin), (client) =>
+      catalogTools(client, names, view),
+    );
+  }
+  #catalog?: { epoch: string; expires: number; value: Promise<McpTool[]> };
+  async tools() {
     const epoch = await this.epoch();
     if (!this.#catalog || this.#catalog.epoch !== epoch || this.#catalog.expires <= Date.now()) {
       this.#catalog = { epoch, expires: Date.now() + 15000, value: this.#loadTools() };
@@ -348,8 +365,8 @@ export class EmDashApi implements Source {
       endpoint(this.origin),
       async (client) => {
         if (hash) {
-          const [current] = await catalogTools(client, [name]);
-          if (current?.definitionHash !== hash)
+          const [current] = await catalogTools(client, [name], "pin");
+          if (current.hash !== hash)
             throw new Error("The selected plugin changed. Reconnect the plugin tool.");
         }
         attempted = write;
@@ -387,18 +404,4 @@ export class EmDashApi implements Source {
     const data: unknown = result.structuredContent ?? parseJson(text);
     return Array.isArray(data) ? { items: data } : obj(data);
   }
-}
-
-export async function plugins(api: Source, names: string[]) {
-  const tools = (await api.tools(names)).filter(
-    (t) => t.name.includes("__") && names.includes(t.name),
-  );
-  if (new Set(tools.map((t) => t.name)).size !== tools.length || names.length !== tools.length)
-    throw new Error("Choose existing EmDash plugin tools by their exact names.");
-  return tools.map((tool) => ({
-    name: tool.name,
-    description: tool.description,
-    inputSchema: tool.inputSchema ?? {},
-    hash: str(tool.definitionHash),
-  }));
 }

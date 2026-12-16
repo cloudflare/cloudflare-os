@@ -8,17 +8,7 @@ import { type Grant, parseGrant, resources } from "./resources";
 import { entry, sizedPage, modelPath, taxonomyGroup, asset, collectionPath } from "./access";
 import { lookup, record, transfer } from "./reads";
 import { entryTitle } from "./simulation";
-import {
-  type Source,
-  ProviderError,
-  supports,
-  plugins,
-  str,
-  rows,
-  segment,
-  obj,
-  type Data,
-} from "./wire";
+import { type Source, ProviderError, supports, str, rows, segment, obj, type Data } from "./wire";
 import type { PickerApi } from "./configurator/picker-types";
 
 const paths = {
@@ -81,7 +71,9 @@ export async function pinGrant(api: Source, parsed: ReturnType<typeof parseGrant
       break;
     }
     case "PluginTools":
-      grant.tools = Object.fromEntries((await plugins(api, names)).map((x) => [x.name, x.hash]));
+      grant.tools = Object.fromEntries(
+        (await api.plugins(names, "pin")).map((x) => [x.name, x.hash]),
+      );
       break;
   }
   return grant;

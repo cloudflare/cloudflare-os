@@ -137,6 +137,23 @@ export class Test extends DurableObject {
           link + "&tool=catalog__tool200"
         )
           throw Error("lost plugin selection across pages");
+        const selection = [...names].slice(0, 49).concat(found.items[0].id);
+        const selected = await _picker.selected(selection.join(","));
+        const { class: full } = await user.getGatekeeperClassFor(selected);
+        const fullFacet = this.ctx.facets.get("all-plugins", () => ({ class: full }));
+        const fullQueue = new Queue();
+        using tools = await fullFacet.startSession(fullQueue);
+        const summaries = await tools.list();
+        if (summaries.length !== 50 || summaries.some((tool) => "inputSchema" in tool))
+          throw Error("unexpected plugin summaries");
+        const last = await tools.getTool("catalog__tool200");
+        if (
+          last.inputSchema.properties.title.description.length !== 2300 ||
+          last.description !== "Last extension" ||
+          fullQueue.observations.length !== 2 ||
+          !fullQueue.observations.every((item) => item.containsRestrictedData)
+        )
+          throw Error("missing selected tool schema or read approval");
       }
       const { class: binding } = await user.getGatekeeperClassFor(link);
       const facet = this.ctx.facets.get("test-" + spec.id, () => ({ class: binding }));

@@ -216,7 +216,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
                         inputSchema: {
                           type: "object",
                           properties: {
-                            title: { type: "string", description: "t".repeat(480) },
+                            title: { type: "string", description: "t".repeat(2300) },
                             body: { type: "string" },
                             publish: { type: "boolean" },
                           },

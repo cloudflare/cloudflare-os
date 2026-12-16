@@ -12,7 +12,6 @@ import {
 import {
   obj,
   parseJson,
-  plugins,
   EmDashApi,
   ProviderError,
   type Data,
@@ -75,6 +74,7 @@ function setup() {
     tool,
     tools: async () => [],
     pluginPage: async () => [],
+    plugins: async () => [],
     epoch,
     forAction: (_epoch, onDispatch) => ({
       ...api,
@@ -278,11 +278,27 @@ describe("observations", () => {
       .mockResolvedValueOnce({ items: [{ id: "c2", slug: "pages", label: "Pages" }] });
     expect(await schema.read("listCollections")).toHaveLength(2);
     expect(get).toHaveBeenLastCalledWith("schema/collections", { cursor: "next" });
-    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toContain(
-      requirements(origin, [["model", "pages", "c2"]])[0],
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+      requirements(origin, [["catalog"]]),
     );
     get.mockResolvedValue({ items: [], nextCursor: "repeat" });
     await expect(schema.read("listBlockTypes")).rejects.toThrow("complete list");
+  });
+  it.each([
+    ["Site", "listCollections", "catalog"],
+    ["Schema", "listCollections", "catalog"],
+    ["Schema", "listBlockTypes", "blocks"],
+  ] as const)("keeps %s.%s visible after a listed row is removed", async (kind, method, need) => {
+    const { session, get, queue, api } = setup();
+    const root = await session({ kind });
+    get.mockResolvedValueOnce({ items: [model] });
+    expect(await root.read(method)).toEqual([{ slug: model.slug, label: model.label }]);
+    const needs = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    expect(needs).toEqual(requirements(origin, [[need]]));
+    get.mockResolvedValueOnce({ items: [] });
+    expect(await canRead(api, needs)).toEqual([true]);
+    get.mockRejectedValueOnce(new ProviderError(403, "INSUFFICIENT_SCOPE"));
+    expect(await canRead(api, needs)).toEqual([false]);
   });
   it.each(["listCollections", "listBlockTypes"])(
     "rechecks %s after OAuth narrows on the same connection",
@@ -5645,7 +5661,7 @@ describe("domain behavior and observer coverage", () => {
       });
       vi.stubGlobal("fetch", fetcher);
       try {
-        const [selection] = await plugins(real, [name]);
+        const [selection] = await real.plugins([name], "pin");
         await expect(real.tool(name, {}, true, selection.hash)).rejects.toThrow("plugin changed");
         expect(calls).toEqual(["tools/list", "tools/list"]);
       } finally {
@@ -5655,17 +5671,23 @@ describe("domain behavior and observer coverage", () => {
   );
   it("does not allow a plugin description or schema to change after selection", async () => {
     const { api, tool } = setup();
-    api.tools = async () => [
+    api.plugins = async () => [
       {
         name: "extension__read",
         inputSchema: { type: "object" },
         description: "Updated",
-        definitionHash: "new",
+        hash: "new",
       },
     ];
+    const approved = { ...grant, tools: { extension__read: "old" } };
+    const ref = { kind: "PluginTools" } as const;
+    await expect(lookup(api, approved, ref, "list")).rejects.toThrow("Reselect");
     await expect(
-      lookup(api, { ...grant, tools: { extension__read: "old" } }, { kind: "PluginTools" }, "list"),
+      lookup(api, approved, ref, "getTool", { name: "extension__read" }),
     ).rejects.toThrow("Reselect");
+    await expect(
+      lookup(api, approved, ref, "getTool", { name: "extension__other" }),
+    ).rejects.toThrow("granted");
     expect(tool).not.toHaveBeenCalled();
   });
 });

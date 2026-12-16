@@ -34,7 +34,6 @@ import {
   filePath,
   obj,
   pick,
-  plugins,
   ProviderError,
   route,
   rows,
@@ -630,10 +629,9 @@ export async function lookup(
     case "Site.listCollections":
     case "Schema.listCollections": {
       add("catalog");
-      return page(await all("schema/collections"), (x) => {
-        add("model", x.slug, x.id);
-        return pick(x, "slug label");
-      });
+      // Both schema indexes expose slugs and labels under site-wide
+      // schema:read. A deleted row must not invalidate an earlier listing.
+      return page(await all("schema/collections"), (x) => pick(x, "slug label"));
     }
     case "Collection.getSchema":
     case "Entry.getSchema":
@@ -672,10 +670,7 @@ export async function lookup(
     }
     case "Schema.listBlockTypes": {
       add("blocks");
-      return page(await all("schema/block-types"), (x) => {
-        add("block", x.slug, x.id);
-        return pick(x, "slug label");
-      });
+      return page(await all("schema/block-types"), (x) => pick(x, "slug label"));
     }
     case "BlockType.read": {
       const x = record(await api.get("schema/block-types/" + id()));
@@ -1353,15 +1348,21 @@ export async function lookup(
         ),
       );
     }
-    case "PluginTools.list": {
+    case "PluginTools.list":
+    case "PluginTools.getTool": {
       protect();
-      const list = await plugins(api, Object.keys(grant.tools ?? {}));
+      const selected = grant.tools ?? {};
+      const name = method === "getTool" ? str(a.name) : undefined;
+      if (name && !Object.hasOwn(selected, name)) throw new Error("Choose a granted plugin tool.");
+      const tools = name
+        ? await api.plugins([name], "schema")
+        : await api.plugins(Object.keys(selected), "summary");
+      for (const tool of tools)
+        if (selected[tool.name] !== tool.hash) throw new Error("Reselect changed plugin tools.");
       return result(
-        list.map((tool) => {
-          if (grant.tools?.[tool.name] !== tool.hash)
-            throw new Error("Reselect changed plugin tools.");
-          return pick(tool, "name description inputSchema");
-        }),
+        name
+          ? pick(tools[0], "name description inputSchema")
+          : tools.map((tool) => pick(tool, "name description")),
       );
     }
   }
