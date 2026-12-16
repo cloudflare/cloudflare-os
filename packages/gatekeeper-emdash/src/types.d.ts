@@ -1558,7 +1558,8 @@ export interface EmDashImport {
   /** Save this ID before yielding. Use getImport(id) on this binding to resume on the next turn. */
   getId(): Promise<string>;
 
-  /** Checks the current import state. */
+  /** Shows awaitingReview only for a matching saved plan. If the state returns to planned,
+   * read plan() and request fresh approval with execute() using its current digests. */
   status(): Promise<EmDashTransferStatus>;
 
   /** Lists the exact files this import still needs, with expected lengths and SHA-256 digests. */
@@ -1627,10 +1628,12 @@ export interface EmDashPluginCall {
   /** Save this ID before yielding. On the next turn use getCall(id).result(). */
   getId(): Promise<string>;
 
-  /** Returns the tool's text and structured output or its failure message. */
+  /** The binding retains its last 100 settled calls. Outputs over 128 KiB are omitted.
+   * If expired, the outcome is unavailable. Check EmDash before repeating a call. */
   result(): Promise<
     | { state: "pending" }
-    | { state: "complete"; text: string; data?: EmDashValue }
+    | { state: "complete"; text: string; data?: EmDashValue; omitted?: true }
+    | { state: "expired"; message: string }
     | { state: "failed"; message: string }
   >;
 }

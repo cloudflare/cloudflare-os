@@ -1563,7 +1563,8 @@ class PluginCall extends RpcTarget implements T.EmDashPluginCall {
 
   async result(): Promise<
     | { state: "pending" }
-    | { state: "complete"; text: string; data?: T.EmDashValue }
+    | { state: "complete"; text: string; data?: T.EmDashValue; omitted?: true }
+    | { state: "expired"; message: string }
     | { state: "failed"; message: string }
   > {
     return this.#s.read("result");

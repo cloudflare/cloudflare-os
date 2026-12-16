@@ -3650,8 +3650,65 @@ describe("MCP and REST adapters", () => {
       if (!unknown) expect(failed?.message).toContain("plan()");
     },
   );
-  it("retires a stale EmDash import review on a confirmed digest refusal", async () => {
+  it.each([
+    { planDigest: "new-plan" },
+    { packageDigest: "new-package" },
+    { state: "running" },
+    { state: "cancelled" },
+  ])("shows the live import when an approval no longer matches %o", async (patch) => {
     const { api, session, actions, queue, tool } = setup();
+    api.tools = async () => [{ name: "site_import_start" }, { name: "site_import_status" }];
+    const job = await session({ kind: "Import", id: "staged" });
+    const digests = { packageDigest: "package", planDigest: "plan" };
+    const saved = { id: "staged", state: "planned", ...digests };
+    tool
+      .mockRejectedValueOnce(
+        new ProviderError(403, "TRANSFER_APPROVAL_REQUIRED", {
+          approvalId: "one",
+          expiresAt: "2099-12-25T00:00:00Z",
+        }),
+      )
+      .mockRejectedValueOnce(new ProviderError(503, "OTHER"))
+      .mockResolvedValueOnce({ operation: saved })
+      .mockResolvedValue({ operation: { ...saved, ...patch } });
+    await job.write("execute", digests);
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    await expect(job.read("status")).rejects.toThrow();
+    expect(await job.read("status")).toMatchObject({ state: "awaitingReview", id: "staged" });
+    expect(await job.read("status")).toMatchObject({ ...saved, ...patch });
+    expect(queue.authorizeObservation.mock.calls.at(-1)?.[0].containsRestrictedData).toBe(true);
+    await expect(job.write("resumeAfterReview")).rejects.toThrow("No review");
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+    expect(tool.mock.calls.map(([name]) => name)).toEqual([
+      "site_import_start",
+      "site_import_status",
+      "site_import_status",
+      "site_import_status",
+    ]);
+  });
+  it("refuses to stage an import resume after reanalysis without a status read", async () => {
+    const { api, session, actions, queue, tool, get } = setup();
+    api.tools = async () => [{ name: "site_import_start" }];
+    const job = await session({ kind: "Import", id: "staged" });
+    tool.mockRejectedValueOnce(
+      new ProviderError(403, "TRANSFER_APPROVAL_REQUIRED", {
+        approvalId: "one",
+        expiresAt: "2099-12-25T00:00:00Z",
+      }),
+    );
+    await job.write("execute", { packageDigest: "package", planDigest: "plan" });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    get.mockResolvedValue({
+      operation: { id: "staged", state: "planned", packageDigest: "package", planDigest: "new" },
+    });
+    await expect(job.write("resumeAfterReview")).rejects.toThrow("plan()");
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+  });
+  it("retires a stale EmDash import review on a confirmed digest refusal", async () => {
+    const { api, session, actions, queue, tool, get } = setup();
+    get.mockResolvedValue({
+      operation: { id: "staged", state: "planned", packageDigest: "package", planDigest: "plan" },
+    });
     api.tools = async () => [{ name: "site_import_start" }];
     const job = await session({ kind: "Import", id: "staged" });
     tool.mockRejectedValueOnce(
@@ -9673,6 +9730,51 @@ describe("domain behavior and observer coverage", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+  it("bounds settled plugin results, distinguishes expiration and preserves unseen calls", async () => {
+    const name = "plugin__example";
+    const ref = { kind: "PluginTools" } as const;
+    const { session, actions, queue, tool, store, epoch } = setup({
+      ...grant,
+      ref,
+      tools: { [name]: "hash" },
+    });
+    const tools = await session(ref);
+    const call = async () => {
+      const id = await tools.write("call", { name, input: {} });
+      return {
+        id,
+        action: queue.submitAction.mock.calls.at(-1)![0],
+        handle: tools.child("PluginCall", id),
+      };
+    };
+    const pending = await call();
+    const large = await call();
+    tool
+      .mockResolvedValueOnce({ text: "ok", data: { value: "雪".repeat(50000) } })
+      .mockResolvedValue({ text: "saved" });
+    await actions.apply(large.action);
+    expect(await large.handle.read("result")).toMatchObject({ state: "complete", omitted: true });
+    expect(JSON.stringify(store.get("answer:" + large.id))).not.toContain("雪");
+    for (let i = 0; i < 99; i++) {
+      const next = await call();
+      await actions.apply(next.action);
+      next.handle.close();
+    }
+    expect(await large.handle.read("result")).toMatchObject({ state: "complete" });
+    const rejected = await call();
+    await actions.reject(rejected.action);
+    expect(await rejected.handle.read("result")).toMatchObject({ state: "failed" });
+    expect(await large.handle.read("result")).toMatchObject({ state: "expired" });
+    expect(store.has("answer:" + large.id)).toBe(false);
+    expect(await pending.handle.read("result")).toEqual({ state: "pending" });
+    await actions.apply(pending.action);
+    expect(await pending.handle.read("result")).toEqual({ state: "complete", text: "saved" });
+    epoch.mockResolvedValue("second");
+    await expect(pending.handle.read("result")).rejects.toThrow("reconnecting");
+    const newer = await call();
+    await actions.apply(newer.action);
+    expect([...store.keys()].filter((k) => k.startsWith("answer:"))).toHaveLength(100);
   });
   it.each(["INSUFFICIENT_SCOPE", "INSUFFICIENT_PERMISSIONS", "PLUGIN_ERROR"])(
     "reports the provider's %s result for an approved plugin call",

@@ -93,6 +93,23 @@ type Answer = {
   revision?: string | null;
   result?: Data;
 };
+// A plugin binding only has plugin calls. Retain bounded terminal outcomes
+// independently of the pending journal. Other bindings keep their ID mappings.
+const pluginResultLimit = 128 * 1024;
+const retainedPluginResults = 100;
+function boundedPluginResult(result: Data) {
+  try {
+    if (new TextEncoder().encode(JSON.stringify(result)).byteLength <= pluginResultLimit)
+      return result;
+  } catch {
+    // A result too deeply nested to encode must not turn success into failure.
+  }
+  return {
+    state: "complete",
+    omitted: true,
+    text: "EmDash completed the plugin call. Its output could not be retained within 128 KiB. Check EmDash before repeating the call.",
+  };
+}
 function trashPageKey(collection: unknown, id: unknown) {
   return "trashPage:" + JSON.stringify([str(collection), str(id)]);
 }
@@ -270,7 +287,14 @@ export class Actions {
           provides: (x) => (createsEntry(x) ? [x.key, revisionFor(x)] : [x.key]),
           dependsOn: dependencies,
           apply: (x, host) => host.#execute(x),
-          reject: async (x, host) => host.#files.delete(x.file),
+          reject: async (x, host) => {
+            host.#files.delete(x.file);
+            if (x.method === "call" && !host.storage.kv.get("answer:" + x.key))
+              host.#savePluginResult(x, {
+                state: "failed",
+                message: "Workshop rejected this plugin call.",
+              });
+          },
         } satisfies ActionDefinition<Change, Actions>,
       ]),
     ),
@@ -302,6 +326,47 @@ export class Actions {
       maxTotalBytes: 64 * 1024 * 1024,
     });
   }
+  #savePluginResult(x: Change, result: Data) {
+    const bounded = boundedPluginResult(result);
+    this.storage.transactionSync(() => {
+      const { kv } = this.storage;
+      const history = kv.get<string[]>("pluginResults") ?? [];
+      const key = "answer:" + x.key;
+      const retained = history.filter((id) => id !== key);
+      retained.push(key);
+      while (retained.length > retainedPluginResults) kv.delete(retained.shift()!);
+      kv.put(key, { epoch: x.epoch, result: bounded });
+      kv.put("pluginResults", retained);
+    });
+  }
+
+  #sameReview(ref: Ref, review: Data) {
+    const current = this.storage.kv.get<Data>(reviewKey(ref));
+    return (
+      current &&
+      current.epoch === review.epoch &&
+      obj(current.params).approvalId === obj(review.params).approvalId
+    );
+  }
+
+  // Analysis can replace the plan without consuming the earlier approval.
+  // Keep it on a transient read failure and never remove a newer request.
+  async #changedImport(ref: Ref, review: Data) {
+    const saved = await lookup(this.api, this.grant, ref, "status");
+    const operation = obj(saved.value);
+    const params = obj(review.params);
+    if (!this.#sameReview(ref, review)) throw new Error("The review changed. Read status() again.");
+    if (
+      operation.state === "planned" &&
+      operation.packageDigest === params.packageDigest &&
+      operation.planDigest === params.planDigest &&
+      !(typeof review.expiresAt === "string" && Date.parse(review.expiresAt) <= Date.now())
+    )
+      return;
+    this.storage.kv.delete(reviewKey(ref));
+    return saved;
+  }
+
   #answer(key: string, epoch: string) {
     const answer = this.storage.kv.get<Answer>("answer:" + key);
     if (answer && answer.epoch !== epoch)
@@ -487,13 +552,21 @@ export class Actions {
         needs: [],
         value: pending
           ? { state: "pending" }
-          : { state: "failed", message: "This plugin call is no longer available." },
+          : {
+              state: "expired",
+              message: "No retained result for this call. Check EmDash before repeating it.",
+            },
       };
     }
     if (method === "status") {
       const review = this.storage.kv.get<Data>(reviewKey(r));
-      if (review?.epoch === epoch)
+      if (review?.epoch === epoch) {
+        if (r.kind === "Import") {
+          const current = await this.#changedImport(r, review);
+          if (current) return current;
+        }
         return privateResult({ id: r.id, ...pick(review, "state adminUrl expiresAt") });
+      }
     }
     const removedFolders = new Set(
       relevant
@@ -880,6 +953,10 @@ export class Actions {
     if (method === "resumeAfterReview") {
       const review = this.storage.kv.get<Data>(reviewKey(r));
       if (!review || review.epoch !== epoch) throw new Error("No review on this account.");
+      if (r.kind === "Import" && (await this.#changedImport(r, review)))
+        throw new ActionApplyError(
+          "The import review is no longer current. Read status() and plan() before requesting approval again.",
+        );
       change.review = review;
     }
     if (raw !== undefined) {
@@ -962,6 +1039,8 @@ export class Actions {
         throw new Error("EmDash reconnected. Review this change again.");
       const resume = x.method === "resumeAfterReview";
       const ref = this.#ref(x.ref, x.epoch, !resume);
+      if (resume && (!x.review || !this.#sameReview(ref, x.review)))
+        throw new ActionApplyError("This approval request has changed. Read status() again.");
       const args = this.#arguments(ref, x.method, x.args, x.epoch, true);
       const api = this.api.forAction(x.epoch, () => {
         dispatched = true;
@@ -982,31 +1061,33 @@ export class Actions {
         check,
       );
       releaseFile = true;
-      const answer: Answer = { epoch: x.epoch };
-      if (x.method === "call") answer.result = { state: "complete", ...d };
-      else {
-        answer.id = resume && ref.kind === "Export" ? str(record(d).id) : keyFor(x.method, d, args);
-        if (["createMenu", "createSection", "createWidgetArea"].includes(x.method)) {
-          const id = record(d).id;
-          if (typeof id === "string" && id) {
-            answer.rowId = id;
-            answer.targetId = id;
-          }
-        }
-        if (x.ref.kind === "Taxonomies" && x.method === "create") {
-          const taxonomy = record(d);
-          answer.targetId = taxonomyGroup(taxonomy);
-          if (typeof taxonomy.id === "string" && taxonomy.id) answer.rowId = taxonomy.id;
-        }
-        if (x.method === "createMenu") {
-          const locale = record(d).locale;
-          if (typeof locale === "string" && locale) answer.menuLocale = locale;
-        }
-        if (createsEntry(x)) answer.revision = typeof d._rev === "string" && d._rev ? d._rev : null;
+      if (x.method === "call") {
+        this.#savePluginResult(x, { ...d, state: "complete" });
+        return;
       }
+      const answer: Answer = { epoch: x.epoch };
+      answer.id = resume && ref.kind === "Export" ? str(record(d).id) : keyFor(x.method, d, args);
+      if (["createMenu", "createSection", "createWidgetArea"].includes(x.method)) {
+        const id = record(d).id;
+        if (typeof id === "string" && id) {
+          answer.rowId = id;
+          answer.targetId = id;
+        }
+      }
+      if (x.ref.kind === "Taxonomies" && x.method === "create") {
+        const taxonomy = record(d);
+        answer.targetId = taxonomyGroup(taxonomy);
+        if (typeof taxonomy.id === "string" && taxonomy.id) answer.rowId = taxonomy.id;
+      }
+      if (x.method === "createMenu") {
+        const locale = record(d).locale;
+        if (typeof locale === "string" && locale) answer.menuLocale = locale;
+      }
+      if (createsEntry(x)) answer.revision = typeof d._rev === "string" && d._rev ? d._rev : null;
       this.storage.transactionSync(() => {
-        if (resume) this.storage.kv.delete(reviewKey(ref));
-        if (answer.id || answer.result || answer.revision)
+        if (resume && x.review && this.#sameReview(ref, x.review))
+          this.storage.kv.delete(reviewKey(ref));
+        if (answer.id || answer.revision)
           this.storage.kv.put("answer:" + (resume ? str(ref.id) : x.key), answer);
       });
     } catch (e) {
@@ -1040,13 +1121,9 @@ export class Actions {
           e.code === "TRANSFER_PLAN_DIGEST_MISMATCH")
       ) {
         if (x.method === "resumeAfterReview") {
-          const key = reviewKey(this.#ref(x.ref, x.epoch));
-          const current = this.storage.kv.get<Data>(key);
-          if (
-            current?.epoch === x.epoch &&
-            obj(current.params).approvalId === obj(x.review?.params).approvalId
-          )
-            this.storage.kv.delete(key);
+          const target = this.#ref(x.ref, x.epoch);
+          if (x.review && this.#sameReview(target, x.review))
+            this.storage.kv.delete(reviewKey(target));
         }
         throw new ActionApplyError(
           "The import package or plan changed. Read plan() and review the current mappings and digests before executing again.",
@@ -1252,13 +1329,10 @@ export class Actions {
       if (!dispatched && !(failure instanceof ActionApplyError)) throw failure;
       releaseFile = true;
       if (x.method === "call")
-        this.storage.kv.put("answer:" + x.key, {
-          epoch: x.epoch,
-          result: {
-            state: "failed",
-            message:
-              failure instanceof ActionApplyError ? failure.message : APPLY_OUTCOME_UNKNOWN_MESSAGE,
-          },
+        this.#savePluginResult(x, {
+          state: "failed",
+          message:
+            failure instanceof ActionApplyError ? failure.message : APPLY_OUTCOME_UNKNOWN_MESSAGE,
         });
       if (failure instanceof ActionApplyError) throw failure;
       throw new ActionOutcomeUnknownError(APPLY_OUTCOME_UNKNOWN_MESSAGE);
