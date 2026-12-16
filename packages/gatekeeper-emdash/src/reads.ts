@@ -608,9 +608,9 @@ async function inbox(api: Source, options: Data, cursor: Result["cursor"], pendi
   return { items, continuation };
 }
 
-// Methods returning arrays must authorize the full list. Keep cursor-returning
-// methods lazy, and leave deliberately bounded queries (e.g. revisions) bounded.
-async function collectRows(load: (cursor?: string) => Promise<Data>, key = "items") {
+/** Load every page for array reads and identity checks. Cursor reads stay
+ * lazy, and deliberately bounded queries such as revisions stay bounded. */
+export async function collectRows(load: (cursor?: string) => Promise<Data>, key = "items") {
   const items: Data[] = [];
   const seen = new Set<string>();
   let cursor: string | undefined;
@@ -1874,12 +1874,9 @@ export async function lookup(
       return result(
         rows(d.translations ?? d.items)
           .filter((row) => !pending.some((x) => matchesLayoutDeletion(x, "Menu", row)))
-          .map((m) => {
-            // Summaries omit the draft-dependent count. A translation
-            // lookup also discloses which menus belong to the same group.
-            if (method === "menuTranslations") add("menu", m.name, m.id, m.locale);
-            return pick(m, menuKeys);
-          }),
+          // The inventory exposes translation groups under content:read.
+          // Only an actual menu read needs item and target permissions.
+          .map((m) => pick(m, menuKeys)),
       );
     }
     case "Menu.read": {

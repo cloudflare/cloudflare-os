@@ -31,6 +31,7 @@ import {
 import {
   record,
   collectionDeletion,
+  collectRows,
   matchesCollectionDeletion,
   mediaFolderName,
   memberTerm,
@@ -64,6 +65,7 @@ import {
 export interface ChangePreview {
   stagesDraft?: boolean;
   bindsReference?: boolean;
+  sectionRemovals?: string[];
   restoreBaseline?: string;
   restoreScheduledAt?: string;
   cancelScheduledAt?: string;
@@ -479,6 +481,61 @@ function targetsTaxonomy(r: Ref, method: string) {
   return r.kind === "Taxonomy" && ["delete", "update", "createTerm"].includes(method);
 }
 
+/** Menu and taxonomy translations share a name. Only their labels vary. */
+export async function checkTranslationSource(
+  api: Source,
+  r: Ref,
+  method: string,
+  a: Data,
+  pending: Change[] = [],
+) {
+  const menu = r.kind === "Layout" && method === "createMenu";
+  if (!menu && !(r.kind === "Taxonomies" && method === "create")) return;
+  const input = obj(a.input);
+  const id = input.translationOf;
+  if (id === undefined) return;
+  let original: Data | undefined;
+  if (temporary(id)) {
+    const create = pending.find(
+      (change) => change.key === id && change.ref.kind === r.kind && change.method === method,
+    );
+    if (create) original = obj(create.args.input);
+  } else {
+    const path = menu ? "menus" : "taxonomies";
+    const { items } = await collectRows(
+      (cursor) => api.get(path, cursor ? { cursor } : undefined),
+      menu ? "items" : "taxonomies",
+    );
+    original = items.find((row) => row.id === id);
+  }
+  if (!original)
+    throw new ActionApplyError(
+      "The translation source is missing. Select a saved variant or a creation from this chat.",
+    );
+  if (original.name !== input.name)
+    throw new ActionApplyError(
+      "Use the same name as the translation source and localize the label.",
+    );
+}
+
+/** Rule 1. Clearing saved copy, keywords or a preview removes content. */
+export function sectionRemovals(saved: Data, patch: Data) {
+  const removed: string[] = [];
+  for (const key of ["title", "description", "previewMediaId"]) {
+    const next = patch[key];
+    if (saved[key] && (next === null || (typeof next === "string" && !next.trim())))
+      removed.push(key === "previewMediaId" ? "preview image" : key);
+  }
+  const keywords = patch.keywords;
+  if (
+    Array.isArray(keywords) &&
+    Array.isArray(saved.keywords) &&
+    saved.keywords.some((keyword) => !keywords.includes(keyword))
+  )
+    removed.push("keywords");
+  return removed;
+}
+
 function layoutChild(r: Ref) {
   return r.kind === "Menu" || r.kind === "Section" || r.kind === "WidgetArea";
 }
@@ -591,11 +648,19 @@ export async function sendChange(
     route(api, "content_" + name, { collection: r.collection, id: r.id, ...params }, rest, true);
   await ensureParent(api, r);
   await checkTermParent(api, r, method, a);
+  await checkTranslationSource(api, r, method, a);
   let layout: Data | undefined;
   if (layoutChild(r)) {
     layout = await currentRow(layoutRow(api, r, method));
     if (!change.targetId || layout?.id !== change.targetId)
       throw new ActionApplyError("The layout resource changed. Select it again before editing it.");
+    if (
+      r.kind === "Section" &&
+      method === "update" &&
+      change.auto &&
+      sectionRemovals(layout, patch).length
+    )
+      throw new ActionApplyError("Removing saved section content requires manual review.");
   }
   if (targetsTaxonomy(r, method)) {
     const current = await currentRow(api.get(taxonomy()));
@@ -1237,7 +1302,14 @@ export async function checkEdit(
   }
   if (preview && targetsTaxonomy(r, method))
     preview.targetId = taxonomyGroup(record(await api.get("taxonomies/" + seg(r.id))));
-  if (preview && layoutChild(r)) preview.targetId = str((await layoutRow(api, r, method)).id);
+  if (preview && layoutChild(r)) {
+    const saved = await layoutRow(api, r, method);
+    preview.targetId = str(saved.id);
+    if (r.kind === "Section" && method === "update") {
+      preview.sectionRemovals = sectionRemovals(saved, obj(a.patch));
+      return preview.sectionRemovals.length > 0;
+    }
+  }
   if (r.kind === "Taxonomy" && method === "updateTerm") {
     const patch = obj(a.patch);
     if (!preview && !termEditNeedsReview(patch)) return false;

@@ -911,7 +911,7 @@ export interface EmDashTaxonomies {
   /** Opens a taxonomy family by name. */
   get(name: string): Promise<EmDashEditableTaxonomy>;
 
-  /** Creates a definition or a locale variant in a taxonomy family. */
+  /** Creates a definition or a locale variant. With translationOf, keep the source name and localize the label. */
   create(input: {
     name: string;
     label: string;
@@ -1001,7 +1001,7 @@ export interface EmDashLayout {
   /** Lists the locale variants of a menu accessible through this layout. */
   menuTranslations(id: string): Promise<EmDashMenuInfo[]>;
 
-  /** Creates a menu, optionally as a translation of an existing menu. */
+  /** Creates a menu. With translationOf, keep the source menu name and localize the label. */
   createMenu(input: {
     name: string;
     label: string;

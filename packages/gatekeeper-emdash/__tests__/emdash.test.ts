@@ -4293,11 +4293,13 @@ describe("domain behavior and observer coverage", () => {
       const original = await handle.read<{ id: string }>("read");
       expect(original.id).toBe(key);
       const translation = {
-        name: "principal",
+        name: input.name,
         label: "Principal",
         locale: "fr",
         translationOf: original.id,
       };
+      const renamed = { ...translation, name: "principal" };
+      await expect(root.write(method, { input: renamed })).rejects.toThrow("same name");
       await root.write(method, { input: translation });
       if (menu)
         await expect(root.read("menuTranslations", { id: original.id })).rejects.toThrow(
@@ -4317,6 +4319,11 @@ describe("domain behavior and observer coverage", () => {
       expect(
         get.mock.calls.some(([path]) => path === (menu ? "menus/main" : "taxonomies/main")),
       ).toBe(true);
+      get.mockResolvedValue(menu ? { items: [saved] } : { taxonomies: [saved] });
+      await expect(
+        root.write(method, { input: { ...renamed, translationOf: saved.id } }),
+      ).rejects.toThrow("same name");
+      expect(queue.submitAction).toHaveBeenCalledTimes(2);
       const translated = { ...translation, id: "row-fr" };
       send.mockResolvedValueOnce(menu ? translated : { taxonomy: translated });
       await actions.apply(queue.submitAction.mock.calls[1][0]);
@@ -4726,6 +4733,19 @@ describe("domain behavior and observer coverage", () => {
       false,
       true,
     ]);
+  });
+  it("checks historical translation summaries against the menu inventory even after a variant is gone", async () => {
+    const { session, api, get, tool, queue } = setup();
+    const layout = await session({ kind: "Layout" });
+    const saved = { name: "main", id: "en", label: "Menu", locale: "en" };
+    tool.mockResolvedValue({ translations: [saved, { ...saved, id: "fr", locale: "fr" }] });
+    expect(await layout.read("menuTranslations", { id: "en" })).toHaveLength(2);
+    const observed = queue.authorizeObservation.mock.calls.at(-1)![0].subresources!;
+    expect(observed).toEqual(requirements(origin, [["menus"]]));
+    get.mockResolvedValue({ items: [saved] });
+    expect(await canRead(api, observed)).toEqual([true]);
+    get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, observed)).toEqual([false]);
   });
   it("uses the saved menu locale for provisional handles and their queued edits only", async () => {
     const { session, queue, get, send, actions } = setup();
@@ -6188,6 +6208,52 @@ describe("domain behavior and observer coverage", () => {
       expect(send).not.toHaveBeenCalled();
     },
   );
+  it.each([
+    { description: "" },
+    { description: "   " },
+    { previewMediaId: null },
+    { keywords: ["kept"] },
+  ])("checks section removals at submission and dispatch for %j", async (patch) => {
+    const { session, queue, get, send, actions } = setup();
+    const hero = (await session({ kind: "Layout" })).child("Section", "hero");
+    const row: Data = { id: "hero1", slug: "hero", title: "Hero", source: "user", content: [] };
+    get.mockResolvedValue({ item: row });
+    await hero.write("update", { patch });
+    expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(true);
+    Object.assign(row, {
+      description: "Saved copy",
+      previewMediaId: "original",
+      keywords: ["kept", "extra"],
+    });
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "manual review",
+    );
+    expect(send).not.toHaveBeenCalled();
+    await hero.write("update", { patch });
+    const [id, review] = queue.submitAction.mock.calls[1];
+    expect(review.autoApprovable).toBe(false);
+    expect(JSON.stringify(review)).toContain("Remove saved section content");
+    await actions.apply(id);
+    expect(send).toHaveBeenCalledWith("PUT", "sections/hero", patch, undefined);
+  });
+  it("reviews removal of a pending section's description and image", async () => {
+    const { session, queue } = setup();
+    const layout = await session({ kind: "Layout" });
+    const input = {
+      slug: "hero",
+      title: "Hero",
+      content: [],
+      description: "Intro",
+      previewMediaId: "image1",
+    };
+    const key = await layout.write("createSection", { input });
+    await layout
+      .child("Section", key)
+      .write("update", { patch: { description: "", previewMediaId: null } });
+    const review = queue.submitAction.mock.calls[1][1];
+    expect(review.autoApprovable).toBe(false);
+    expect(JSON.stringify(review)).toContain("description, preview image");
+  });
   it("pins an edit to the section returned by a pending creation", async () => {
     const { session, queue, actions, get, send } = setup();
     const layout = await session({ kind: "Layout" });

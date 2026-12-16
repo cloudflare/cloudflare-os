@@ -39,6 +39,8 @@ import {
   requireWidgetOrder,
   checkTermDeletion,
   checkTermParent,
+  checkTranslationSource,
+  sectionRemovals,
   sendChange,
   type Change,
   type ChangePreview,
@@ -636,6 +638,11 @@ export class Actions {
       obj(input.patch).slug !== undefined
     )
       throw new ActionApplyError("Wait for the byline to be saved before changing its slug.");
+    if (
+      (r.kind === "Layout" && method === "createMenu") ||
+      (r.kind === "Taxonomies" && method === "create")
+    )
+      await checkTranslationSource(this.api, r, method, input, this.#pending(view, epoch));
     if (r.kind === "Taxonomy" && (method === "createTerm" || method === "updateTerm"))
       await checkTermParent(this.api, r, method, input, this.#pending(view, epoch));
     if (method === "deleteTerm")
@@ -678,7 +685,11 @@ export class Actions {
     }
     let requiresReview = false;
     const preview: ChangePreview = {};
-    if (method === "updateTerm" && (temporary(r.id) || temporary(input.id))) {
+    if (r.kind === "Section" && method === "update" && temporary(r.id)) {
+      const section = await this.read(view, r, "read", {});
+      preview.sectionRemovals = sectionRemovals(obj(section.value), obj(input.patch));
+      requiresReview = preview.sectionRemovals.length > 0;
+    } else if (method === "updateTerm" && (temporary(r.id) || temporary(input.id))) {
       if (obj(input.patch).slug !== undefined)
         throw new ActionApplyError("Wait for the term to be saved before changing its slug.");
       requiresReview = termEditNeedsReview(obj(input.patch));
