@@ -1,7 +1,24 @@
 // Background LLM-generated custom workspace and gadget icons: prompts and strict allowlist
 // converters from constrained SVG into canonical inline path geometry.
 
-import type { GadgetCustomIcon, GadgetLookIcon, WorkspaceCustomIcon } from "@gadgets/workshop-shared/api";
+import type {
+  GadgetCustomIcon, GadgetLookIcon, WorkspaceCustomIcon, WorkspaceLook,
+} from "@gadgets/workshop-shared/api";
+
+/**
+ * Strips chat-derived custom artwork (and `"custom"` shape, which falls back to `"folder"` on the
+ * client) while keeping any preset shape and colour. Used for recipients who cannot read chat
+ * state (`use` role or unverified observers) and when chat 0 is deleted.
+ */
+export function stripCustomLook(look: WorkspaceLook): WorkspaceLook;
+export function stripCustomLook(look: WorkspaceLook | undefined): WorkspaceLook | undefined;
+export function stripCustomLook(look: WorkspaceLook | undefined): WorkspaceLook | undefined {
+  if (!look || (!look.custom && look.shape !== "custom")) return look;
+  let out: WorkspaceLook = {};
+  if (look.shape && look.shape !== "custom") out.shape = look.shape;
+  if (look.color) out.color = look.color;
+  return out;
+}
 
 const MAX_RAW_SVG_BYTES = 8_192;
 const MAX_CUSTOM_ICON_BYTES = 2_048;

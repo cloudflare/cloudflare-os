@@ -2178,13 +2178,12 @@ A workspace's icon is a folder with its initials until it has a look: one of the
 server-generated `"custom"` icon (`WorkspaceLook.custom`, drawn once in the background from chat
 0's opening prompt in the same layered style, with no letters) and one of the colours of the
 shared API (`WorkspaceLook`), named and filled by `components/workspaceLook.ts`. The look is the
-workspace's (`WorkspaceMetadata.look`), the same for everyone who sees it, as its title is. The
-server guesses a preset shape when the workspace is named and upgrades it to the custom icon once
-drawn (unless a user already pinned a shape), never guessing the colour, which starts as the page's
-opposite so that a list of them is not a mix of colours nobody chose. On its page the icon is a
-button, as its title is a field (`WorkspaceIconPicker`): it opens a menu with the custom icon (when
-present), the preset shapes, and under them the colours (`DropdownMenu.SwatchGroup`), sending
-partial shape/colour patches while staying open beside the icon so each choice is seen live.
+workspace's (`WorkspaceMetadata.look`), the same for everyone who sees it, as its title is. Every
+workspace starts as the folder in the page's opposite until a custom icon lands (unless a user
+already pinned a shape) or someone picks one; the server never guesses a colour. On its page the
+icon is a button, as its title is a field (`WorkspaceIconPicker`): it opens a menu with the custom
+icon (when present), the preset shapes, and under them the colours (`DropdownMenu.SwatchGroup`),
+sending partial shape/colour patches while staying open beside the icon so each choice is seen live.
 A choice is sent to the workspace (`useSetWorkspaceLook`, `Overseer.setLook()`), shown at once and
 put back if it is refused. A shape or colour the app does not have is drawn as the first.
 Whatever draws a

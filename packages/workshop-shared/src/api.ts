@@ -5556,10 +5556,9 @@ export type WorkspaceMetadata = {
 
   /**
    * How to draw the workspace's icon (see `WorkspaceLook`), the same for everyone who sees it.
-   * Whoever names the workspace guesses its shape from what it is for, leaving the colour as it
-   * starts, and anyone who may rename the workspace may change either (`Overseer.setLook()`).
-   * Absent until it is named for what is done in it, or given one. Carried by the user's list of
-   * workspaces, as `pinned` is, and not by what an open workspace says of itself.
+   * Anyone who may rename the workspace may change it (`Overseer.setLook()`). Absent until someone
+   * gives it one, drawn until then as the first shape in the first colour. Carried by the user's
+   * list of workspaces, as `pinned` is, and not by what an open workspace says of itself.
    */
   look?: WorkspaceLook;
 

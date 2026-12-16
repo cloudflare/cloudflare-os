@@ -100,17 +100,9 @@ it("mirrors the workspace's rename and activity to its owner", async () => {
     .toMatchObject({title: "Roadmap", lastActive, totalCost: 2.5}));
 });
 
-it("mirrors a workspace's look, guessed or set by a client, to its owner and to a collaborator", async () => {
+it("mirrors a workspace's look, set by a client, to its owner and to a collaborator", async () => {
   const {owner, reader, workspace, workspaceId} = await setup();
-  using ownerFeed = await subscribed(owner);
   using readerFeed = await subscribed(reader);
-  const guessed = {shape: "rocket"} as const;
-  await withImpl(workspace, impl => impl.guessLook(guessed));
-  await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1))
-    .toMatchObject([workspaceId, {id: workspaceId, look: guessed}]));
-  await vi.waitFor(() => expect(readerFeed.updates.updates.at(-1))
-    .toMatchObject([workspaceId, {id: workspaceId, look: guessed}]));
-
   const look = {shape: "house", color: "teal"} as const;
   const ownerId = owner.id.toString(), ownerProfileId = (await owner.whoami()).id;
   await runInDurableObject(env.TEST_OVERSEER.get(workspace.id), async (instance: OverseerDurableObject) => {
@@ -124,10 +116,6 @@ it("mirrors a workspace's look, guessed or set by a client, to its owner and to 
   expect((await owner.getWorkspace(workspaceId))?.look).toEqual(look);
   await vi.waitFor(() => expect(readerFeed.updates.updates.at(-1))
     .toMatchObject([workspaceId, {id: workspaceId, look}]));
-
-  // A later guess, as from naming the workspace again, leaves the look someone set.
-  await withImpl(workspace, impl => impl.guessLook({shape: "cloud"}));
-  await withImpl(workspace, impl => expect(impl.storage.look.get()).toEqual(look));
 });
 
 it("applies partial setLook patches, protects server-owned custom icons, and pins user shapes", async () => {
@@ -147,9 +135,8 @@ it("applies partial setLook patches, protects server-owned custom icons, and pin
     await expect(client.setLook({shape: "custom"})).rejects.toThrow(/no custom icon/i);
     await client.setLook({color: "teal", custom} as Parameters<typeof client.setLook>[0]);
     expect(instance["impl"].storage.look.get()).toEqual({color: "teal"});
-    // Choosing a colour alone does not pin the shape, so a preset guess can still fill it.
-    instance["impl"].guessLook({shape: "rocket"});
-    expect(instance["impl"].storage.look.get()).toEqual({shape: "rocket", color: "teal"});
+    // Choosing a colour alone does not pin the shape.
+    expect(instance["impl"].storage.customIcon.get()).not.toBe("pinned");
 
     // Server publishes a custom icon while preserving the chosen colour.
     instance["impl"].storage.look.put({...instance["impl"].storage.look.get(), shape: "custom", custom});
