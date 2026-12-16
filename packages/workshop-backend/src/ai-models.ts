@@ -592,7 +592,8 @@ function makeHandle(args: HandleArgs): ModelHandle {
         // either with a quick request. Managed-effort Anthropic models must use adaptive
         // thinking, so select their lowest effort; other Anthropic models disable it (or omit
         // the unsupported off setting). For OpenAI Responses, passing no reasoningEffort disables
-        // reasoning.
+        // reasoning. Workers AI's Gemma 4 26B enables thinking by default and ignores
+        // `reasoning_effort: "none"`, so disable it via pi's `samplingParams`.
         ...(thinking
             ? (args.reasoning === undefined
                 ? apiExtras
@@ -600,7 +601,10 @@ function makeHandle(args: HandleArgs): ModelHandle {
             : args.model.api === "anthropic-messages"
                 ? (anthropicCompat?.supportsMidConvoEffort === true
                     ? { effort: "low" } : { thinkingEnabled: false })
-                : {}),
+                : args.model.provider === "cloudflare-workers-ai" &&
+                    args.model.id === "@cf/google/gemma-4-26b-a4b-it"
+                    ? { samplingParams: { chat_template_kwargs: { enable_thinking: false } } }
+                    : {}),
         ...options,
         ...(fetch !== undefined ? { fetch } : {}),
         ...(args.apiKey !== undefined ? { apiKey: args.apiKey } : {}),
@@ -619,22 +623,18 @@ function makeHandle(args: HandleArgs): ModelHandle {
         // Rewrites of the request pi built from `transcript`, each a no-op for payloads it doesn't
         // apply to: PDF attachments ride pi image parts and become the provider's native document
         // blocks (see chat-attachment-pdf.ts), Gemini function calls without a thought signature
-        // get Google's stand-in (see signGeminiFunctionCalls), quick (`thinking: false`) requests
-        // to Workers AI's Gemma 4 turn off default thinking (see disableQuickThinking), and with
-        // caching on, the leading system prompt is split after its static text (see
-        // system-prompt-blocks.ts), and a split request drops pi's per-chat prompt cache key (see
-        // withoutPromptCacheKey).
+        // get Google's stand-in (see signGeminiFunctionCalls), and with caching on, the leading
+        // system prompt is split after its static text (see system-prompt-blocks.ts), and a split
+        // request drops pi's per-chat prompt cache key (see withoutPromptCacheKey).
         onPayload: async (payload, payloadModel) => {
           const replaced = await options.onPayload?.(payload, payloadModel);
           const bridged = bridgePdfAttachments(args.model.api, replaced ?? payload) ?? replaced;
           const grouped = groupGeminiFunctionResponses(args.model, bridged ?? payload) ?? bridged;
           const signed = signGeminiFunctionCalls(args.model, grouped ?? payload) ?? grouped;
-          const quick = thinking
-              ? signed : (disableQuickThinking(args.model, signed ?? payload) ?? signed);
-          if (options.cacheRetention === "none") return quick;
-          const split = splitSystemPrompt(args.model, transcript, quick ?? payload);
+          if (options.cacheRetention === "none") return signed;
+          const split = splitSystemPrompt(args.model, transcript, signed ?? payload);
           const final = split === undefined
-              ? quick
+              ? signed
               : withoutPromptCacheKey(args.model, split) ?? split;
           sent = { payload: final ?? payload, at: Date.now() };
           return final;
@@ -664,21 +664,6 @@ function makeHandle(args: HandleArgs): ModelHandle {
     },
   };
   return handle;
-}
-
-// Workers AI's Gemma 4 26B enables reasoning by default (`default_enabled: true`) and ignores
-// `reasoning_effort: "none"`; only `chat_template_kwargs.enable_thinking = false` disables it.
-// Applied to `thinking: false` one-shot calls until pi-ai carries a chat-template thinking format
-// for this model.
-function disableQuickThinking(model: Model<Api>, payload: unknown): object | undefined {
-  if (model.provider !== "cloudflare-workers-ai" || model.id !== "@cf/google/gemma-4-26b-a4b-it" ||
-      typeof payload !== "object" || payload === null) {
-    return undefined;
-  }
-  const existing = "chat_template_kwargs" in payload &&
-      typeof payload.chat_template_kwargs === "object" && payload.chat_template_kwargs !== null
-      ? payload.chat_template_kwargs : undefined;
-  return { ...payload, chat_template_kwargs: { ...existing, enable_thinking: false } };
 }
 
 // GPT-5.6 and later keep a separate cache for each prompt_cache_key, so the key pi sets from the

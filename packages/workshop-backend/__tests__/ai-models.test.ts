@@ -1102,7 +1102,7 @@ describe("gateway model reasoning levels", () => {
   });
 
   it("disables Gemma 4's default thinking on quick requests", async () => {
-    expect(await parsed(GEMMA, { thinking: false })).toEqual(
+    expect(await parsed(GEMMA, { thinking: false, cacheRetention: "none" })).toEqual(
         completionsBody(GEMMA, { chat_template_kwargs: { enable_thinking: false } }));
   });
 

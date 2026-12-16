@@ -465,4 +465,18 @@ describe("UserDurableObject gateway model modes", () => {
     expect(languageIds).toContain("@cf/zai-org/glm-5.3");
     expect(languageIds.filter(id => decisionIds.includes(id))).toEqual([]);
   }, { addedProviders: ["cloudflare"] }));
+
+  it("skips the fallback quick model when an admin explicitly adds and disables it", () =>
+    inGatewayUser(async user => {
+      expect((await user.getChatContext(null)).quickModel).toBeUndefined();
+    }, {
+      addedProviders: ["cloudflare"],
+      addedModels: [{
+        provider: "cloudflare",
+        id: "@cf/google/gemma-4-26b-a4b-it",
+        name: "Gemma 4 26B",
+        contextWindow: 256000,
+      }],
+      modelModes: { "@cf/google/gemma-4-26b-a4b-it": "disabled" },
+    }));
 });
