@@ -3070,6 +3070,7 @@ describe("domain behavior and observer coverage", () => {
       const localized = params?.locale
         ? terms.filter((term) => term.locale === params.locale)
         : terms;
+      if (path === "manifest") throw new ProviderError(403, "FORBIDDEN");
       if (path.endsWith("/old")) return { term: localized[0] };
       if (path !== "taxonomies/topics/terms") throw new Error("unknown term");
       return { terms: localized };
@@ -3197,6 +3198,56 @@ describe("domain behavior and observer coverage", () => {
       "conflicting term",
     );
   });
+  it.each(["saved", "pending", "implicit"] as const)(
+    "keeps the old parent when a translation would duplicate a %s locale",
+    async (mode) => {
+      const { session, get, queue } = setup();
+      const family = await session({ kind: "Taxonomy", id: "topics" });
+      const terms = [
+        { id: "old", locale: "en", slug: "old" },
+        { id: "new", locale: "en", slug: "new" },
+        { id: "original", translationGroup: "child", parentId: "old", locale: "en", slug: "news" },
+      ];
+      if (mode !== "pending")
+        terms.push({
+          id: "saved",
+          translationGroup: "child",
+          parentId: "old",
+          locale: "fr",
+          slug: "actu",
+        });
+      get.mockImplementation(async (path) =>
+        path === "manifest"
+          ? {
+              i18n: {
+                defaultLocale: "fr",
+                locales: ["en", "fr"],
+                localeAliases: { "fr-CA": "fr" },
+              },
+            }
+          : { terms },
+      );
+      const input = { translationOf: "original", locale: "fr", slug: "actu", label: "Actualités" };
+      if (mode === "pending") await family.write("createTerm", { input });
+      await family.write("createTerm", {
+        input: {
+          ...input,
+          locale: mode === "implicit" ? undefined : "fr-CA",
+          slug: "autre",
+          parentId: "new",
+        },
+      });
+      const visible = await family.read<Data[]>("listTerms");
+      expect(visible.filter((x) => x.locale === "fr")).toMatchObject([
+        { slug: "actu", parentId: "old" },
+      ]);
+      expect(visible.find((x) => x.id === "original")!.parentId).toBe("old");
+      expect(queue.authorizeObservation.mock.calls[0][0].subresources).toContain(
+        requirements(origin, [["content-locales"]])[0],
+      );
+      await expect(family.write("deleteTerm", { id: "old" })).rejects.toThrow("child terms");
+    },
+  );
   it("checks parent deletion across locales and the editing chat's earlier moves", async () => {
     const { session, get, queue, actions, send } = setup();
     const taxonomy: Ref = { kind: "Taxonomy", id: "topics" };
@@ -4953,8 +5004,44 @@ describe("domain behavior and observer coverage", () => {
       expect(send.mock.calls[0].slice(0, 2)).toEqual(["DELETE", path + "/hero"]);
     },
   );
+  it.each([{ slug: "landing" }, { content: [{ text: "Replacement" }] }])(
+    "keeps section edits tied to the reviewed row %o",
+    async (patch) => {
+      const { session, queue, actions, get, send } = setup();
+      const section = (await session({ kind: "Layout" })).child("Section", "hero");
+      const row = { id: "original", slug: "hero", source: "user", content: [] };
+      get.mockResolvedValue(row);
+      await section.write("update", { patch });
+      expect(await section.read("read")).toMatchObject(patch);
+      row.id = "replacement";
+      expect(await section.read("read")).toEqual(row);
+      await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+        "layout resource changed",
+      );
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+  it("pins an edit to the section returned by a pending creation", async () => {
+    const { session, queue, actions, get, send } = setup();
+    const layout = await session({ kind: "Layout" });
+    const input = { slug: "hero", title: "Original", content: [] };
+    const key = await layout.write("createSection", { input });
+    const section = layout.child("Section", key);
+    await section.write("update", { patch: { title: "New" } });
+    const saved = { ...input, id: "one", source: "user" };
+    send.mockResolvedValueOnce(saved);
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    get.mockResolvedValueOnce(saved).mockResolvedValue({ ...saved, id: "two" });
+    expect(await section.read("read")).toMatchObject({ title: "New" });
+    expect(await section.read("read")).toMatchObject({ title: "Original" });
+    await expect(actions.apply(queue.submitAction.mock.calls[1][0])).rejects.toThrow(
+      "layout resource changed",
+    );
+    expect(send).toHaveBeenCalledTimes(1);
+  });
   it("renames sections through Layout", async () => {
-    const { session, queue, actions, send } = setup();
+    const { session, queue, actions, send, get } = setup();
+    get.mockResolvedValue({ id: "hero-row", slug: "hero", source: "user" });
     const change = { patch: { slug: "intro" } };
     const layout = await session({ kind: "Layout" });
     await layout.child("Section", "hero").write("update", change);
@@ -5169,7 +5256,7 @@ describe("domain behavior and observer coverage", () => {
       expect.objectContaining({ label: "Previous slug", value: "editor" }),
     );
     expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
-      requirements(origin, [["byline", "author"]]),
+      requirements(origin, [["bylines"]]),
     );
     expect(await byline.read("read")).toMatchObject({ slug: "contributor" });
     row.slug = "latest";
@@ -5188,6 +5275,27 @@ describe("domain behavior and observer coverage", () => {
     await expect(
       directory.child("Byline", newId).write("update", { patch: { slug: "draft" } }),
     ).rejects.toThrow("Wait for the byline");
+  });
+  it("preserves byline inventory and approval history when the author is later removed", async () => {
+    const { api, session, queue, actions, tool } = setup();
+    const directory = await session({ kind: "Bylines" });
+    const author = directory.child("Byline", "writer");
+    const row = { id: "writer", slug: "writer" };
+    tool.mockImplementation(async (name) => (name === "byline_list" ? { items: [row] } : row));
+    await author.write("update", { patch: { slug: "revised" } });
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    await directory.read("list");
+    await author.read("read");
+    const observed = queue.authorizeObservation.mock.calls.map(([desc]) => desc.subresources!);
+    const [inventory, member] = requirements(origin, [["bylines"], ["byline", "writer"]]);
+    expect(observed).toEqual([[inventory], [inventory], [member]]);
+    tool.mockImplementation(async (name) => {
+      if (name === "byline_list") return { items: [] };
+      throw new ProviderError(404, "NOT_FOUND");
+    });
+    expect(await canRead(api, [inventory, member])).toEqual([true, false]);
+    tool.mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, [inventory])).toEqual([false]);
   });
   it("reviews changes to an existing linked user and rechecks additions at apply", async () => {
     const { session, queue, actions, tool } = setup();
@@ -6066,13 +6174,16 @@ describe("domain behavior and observer coverage", () => {
     const { api, get, send } = setup();
     const change = {
       method: "updateItem",
+      layoutId: "layout",
       args: { id: "foreign", patch: { label: "oops" } },
       key: "key",
       createdAt: "",
       epoch: "first",
       auto: false,
     };
-    get.mockResolvedValueOnce({ items: [{ id: "home" }] }).mockResolvedValueOnce({ widgets: [] });
+    get
+      .mockResolvedValueOnce({ id: "layout", locale: "en", items: [{ id: "home" }] })
+      .mockResolvedValueOnce({ id: "layout", widgets: [] });
     await expect(
       sendChange(api, grant, { ...change, ref: { kind: "Menu", id: "main", locale: "en" } }),
     ).rejects.toThrow("outside");

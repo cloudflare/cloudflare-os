@@ -3,7 +3,6 @@ import {
   canDeleteSection,
   orderedWidgets,
   termUrlMatches,
-  previewTermUpdates,
   termChanges,
   temporary,
 } from "./simulation";
@@ -28,6 +27,7 @@ import {
   record,
   mediaFolderName,
   memberTerm,
+  termPreview,
   bylineConflict,
   entryModel,
   referenceConflict,
@@ -56,7 +56,7 @@ export interface ChangePreview {
   restoreBaseline?: string;
   restoreScheduledAt?: string;
   cancelScheduledAt?: string;
-  layoutDeletionId?: string;
+  layoutId?: string;
   previousBylineSlug?: string;
   previousTerm?: { slug: string; locale: string };
   restoreState?: string;
@@ -396,7 +396,7 @@ async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
 
 export async function checkTermDeletion(api: Source, r: Ref, id: unknown, pending: Change[] = []) {
   const terms = temporary(r.id) ? new Map<string, Data>() : await termInventory(api, str(r.id));
-  const preview = previewTermUpdates(terms, termChanges(r, pending));
+  const preview = await termPreview(api, terms, termChanges(r, pending));
   const issue = preview.deletionIssue(str(id));
   if (issue === "children")
     throw new ActionApplyError(
@@ -406,25 +406,25 @@ export async function checkTermDeletion(api: Source, r: Ref, id: unknown, pendin
   return terms.get(str(id));
 }
 
-function layoutDeletion(r: Ref, method: string) {
-  return method === "delete" && ["Menu", "Section", "WidgetArea"].includes(r.kind);
+function layoutChild(r: Ref) {
+  return r.kind === "Menu" || r.kind === "Section" || r.kind === "WidgetArea";
 }
 
-async function layoutDeletionId(api: Source, r: Ref) {
+async function layoutRow(api: Source, r: Ref, method: string) {
   const name = seg(r.id);
   if (r.kind === "Menu") {
     const menu = await api.get("menus/" + name, { locale: r.locale });
     if (menu.locale !== r.locale)
       throw new ActionApplyError("The menu locale changed. Select it again.");
-    return str(menu.id);
+    return menu;
   }
   const section = r.kind === "Section";
   const row = record(await api.get((section ? "sections/" : "widget-areas/") + name));
-  if (section && !canDeleteSection(row))
+  if (section && method === "delete" && !canDeleteSection(row))
     throw new ActionApplyError(
       "Theme sections cannot be deleted. Save a user copy first and delete that copy.",
     );
-  return str(row.id);
+  return row;
 }
 
 export function requireWidgetOrder(area: Data, ids: unknown) {
@@ -569,21 +569,19 @@ export async function sendChange(
   const content = (name: string, params: Data, rest: () => Promise<Data>) =>
     route(api, "content_" + name, { collection: r.collection, id: r.id, ...params }, rest, true);
   await ensureParent(api, r);
-  if (layoutDeletion(r, method)) {
-    const current = await layoutDeletionId(api, r).catch((error) => {
+  let layout: Data | undefined;
+  if (layoutChild(r)) {
+    layout = await layoutRow(api, r, method).catch((error) => {
       if (error instanceof ProviderError && error.status === 404 && error.code === "NOT_FOUND")
-        return;
+        return undefined;
       throw error;
     });
-    if (!current || current !== change.layoutDeletionId)
-      throw new ActionApplyError(
-        "The layout resource changed. Select it again before deleting it.",
-      );
+    if (!change.layoutId || layout?.id !== change.layoutId)
+      throw new ActionApplyError("The layout resource changed. Select it again before editing it.");
   }
   if (r.kind === "Asset") await asset(api, r);
-  if (r.kind === "Menu" && !["rename", "delete"].includes(method)) {
-    const d = await api.get(menu(), locale);
-    const members = rows(d.items);
+  if (layout && r.kind === "Menu" && !["rename", "delete"].includes(method)) {
+    const members = rows(layout.items);
     checkMembers(members, [a.parentId, a.id]);
     if (method === "reorder")
       checkMembers(
@@ -601,10 +599,9 @@ export async function sendChange(
           throw new Error("Menu parents must come before children.");
       });
   }
-  if (r.kind === "WidgetArea" && (a.id || a.ids)) {
-    const d = record(await api.get(area()));
-    if (method === "reorder") requireWidgetOrder(d, a.ids);
-    else checkMembers(rows(d.widgets), [a.id]);
+  if (layout && r.kind === "WidgetArea" && (a.id || a.ids)) {
+    if (method === "reorder") requireWidgetOrder(layout, a.ids);
+    else checkMembers(rows(layout.widgets), [a.id]);
   }
   if (r.kind === "TrashedEntry") {
     if (!(await inTrash(api, str(r.collection), str(r.id), change.trashPage)))
@@ -1184,8 +1181,7 @@ export async function checkEdit(
       "Custom fields may affect other translations. Open this credit through Bylines.",
     );
   await ensureParent(api, r);
-  if (preview && layoutDeletion(r, method))
-    preview.layoutDeletionId = await layoutDeletionId(api, r);
+  if (preview && layoutChild(r)) preview.layoutId = str((await layoutRow(api, r, method)).id);
   if (r.kind === "Taxonomy" && method === "updateTerm") {
     const patch = obj(a.patch);
     if (!termEditNeedsReview(patch)) return false;

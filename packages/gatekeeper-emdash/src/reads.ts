@@ -549,6 +549,33 @@ function pendingAssignment(
   return false;
 }
 
+async function siteLocales(api: Source) {
+  const canonical = new Map<string, string>();
+  let fallback: string | undefined;
+  try {
+    const manifest = await api.get("manifest");
+    const i18n = obj(manifest.i18n ?? {});
+    const defaultLocale = obj(manifest.contentLocale ?? {}).defaultLocale ?? i18n.defaultLocale;
+    if (typeof defaultLocale === "string") {
+      fallback = defaultLocale;
+      canonical.set(defaultLocale.toLowerCase(), defaultLocale);
+    }
+    if (Array.isArray(i18n.locales))
+      for (const code of i18n.locales) canonical.set(str(code).toLowerCase(), str(code));
+    for (const [alias, code] of Object.entries(obj(i18n.localeAliases ?? {})))
+      if (!canonical.has(alias.toLowerCase()))
+        canonical.set(alias.toLowerCase(), canonical.get(str(code).toLowerCase()) ?? str(code));
+  } catch (error) {
+    if (!(
+      error instanceof ResponseTooLargeError ||
+      (error instanceof ProviderError && [403, 404].includes(error.status))
+    ))
+      throw error;
+  }
+  const resolve = (code: string) => canonical.get(code.toLowerCase()) ?? code;
+  return { resolve, fallback };
+}
+
 /**
  * Resolve locales after the other filters and pending actions have run.
  * Saved pages already match the site's query. A restricted manifest must
@@ -564,29 +591,7 @@ export async function filterDraftLocales(
   if (!items.some((item) => temporary(item.id))) return;
   if (locale) {
     const requested = str(locale);
-    const canonical = new Map<string, string>();
-    let fallback: string | undefined;
-    try {
-      const manifest = await api.get("manifest");
-      const i18n = obj(manifest.i18n ?? {});
-      const defaultLocale = obj(manifest.contentLocale ?? {}).defaultLocale ?? i18n.defaultLocale;
-      if (typeof defaultLocale === "string") {
-        fallback = defaultLocale;
-        canonical.set(defaultLocale.toLowerCase(), defaultLocale);
-      }
-      if (Array.isArray(i18n.locales))
-        for (const code of i18n.locales) canonical.set(str(code).toLowerCase(), str(code));
-      for (const [alias, code] of Object.entries(obj(i18n.localeAliases ?? {})))
-        if (!canonical.has(alias.toLowerCase()))
-          canonical.set(alias.toLowerCase(), canonical.get(str(code).toLowerCase()) ?? str(code));
-    } catch (error) {
-      if (!(
-        error instanceof ResponseTooLargeError ||
-        (error instanceof ProviderError && [403, 404].includes(error.status))
-      ))
-        throw error;
-    }
-    const resolve = (code: string) => canonical.get(code.toLowerCase()) ?? code;
+    const { resolve, fallback } = await siteLocales(api);
     let usedManifest = false;
     result.value = items.filter((item) => {
       if (!temporary(item.id)) return true;
@@ -603,6 +608,35 @@ export async function filterDraftLocales(
   }
   if (rows(result.value).some((item) => temporary(item.id)))
     result.needs.push(["editorial", collection]);
+}
+
+/** Use the same effective locale for a pending translation, its slug and its
+ * group, whether checking a parent deletion or returning a localized tree. */
+export async function termPreview(
+  api: Source,
+  terms: Map<string, Data>,
+  changes: Change[],
+  needs?: Need[],
+) {
+  const locales = changes.some(
+    (x) =>
+      x.method === "createTerm" ||
+      (x.method === "updateTerm" && obj(x.args.patch).slug !== undefined),
+  )
+    ? await siteLocales(api)
+    : undefined;
+  let used = false;
+  const resolve = (locale: unknown) => {
+    const code = typeof locale === "string" ? locale : locales?.fallback;
+    if (!code) return;
+    const resolved = locales?.resolve(code) ?? code;
+    if (resolved !== locale && !used) {
+      used = true;
+      needs?.push(["content-locales"]);
+    }
+    return resolved;
+  };
+  return { ...previewTermUpdates(terms, changes, resolve), resolve };
 }
 
 export async function lookup(
@@ -629,14 +663,16 @@ export async function lookup(
     needs.push([kind, ...ids.filter((x) => x !== undefined && x !== null).map(str)]);
   const protect = () => needs.push(privateNeed(r));
   const staleActions = new Set<string>();
-  function checkLayoutDeletions(row: Data) {
-    for (const change of pending)
+  function checkLayoutTarget(row: Data) {
+    for (const change of pending) {
+      if (!sameResource(r, change)) continue;
       if (
-        change.method === "delete" &&
-        sameResource(r, change) &&
-        !matchesLayoutDeletion(change, r.kind, row)
+        !change.layoutId ||
+        change.layoutId !== row.id ||
+        (change.method === "delete" && !matchesLayoutDeletion(change, r.kind, row))
       )
         staleActions.add(change.key);
+    }
   }
   let titleField: string | undefined;
   const titleSources = new Map<string, Data>();
@@ -1289,7 +1325,7 @@ export async function lookup(
             : { id: a.id },
         ),
         (x) => {
-          add("byline", x.id);
+          if (method === "translations") add("byline", x.id);
           return pick(x, bylineKeys);
         },
       );
@@ -1350,7 +1386,7 @@ export async function lookup(
       );
       const inventory = needsInventory ? await termInventory(api, str(r.id)) : undefined;
       const preview = changes.length
-        ? previewTermUpdates(inventory ?? new Map(), changes)
+        ? await termPreview(api, inventory ?? new Map(), changes, needs)
         : undefined;
       const created = preview?.created ?? [];
       const project = (x: Data) => {
@@ -1364,7 +1400,9 @@ export async function lookup(
       const retained = (x: Data) => !preview?.deleted.has(str(x.id));
       const termLocale = method === "getTerm" ? locale : options.locale;
       const matchesLocale = (term: Data) =>
-        !termLocale || String(termLocale).toLowerCase() === String(term.locale).toLowerCase();
+        !termLocale ||
+        String(preview?.resolve(termLocale) ?? termLocale).toLowerCase() ===
+          String(term.locale).toLowerCase();
       const additions = created.filter(matchesLocale);
       // Once a slug changes, EmDash's slug route still resolves the old
       // name. Look up the edited name in the same localized list we show.
@@ -1453,7 +1491,7 @@ export async function lookup(
       if (r.pin) assertId(d, r.pin);
       if (locale && locale !== d.locale)
         throw new Error("The menu locale changed. Select it again.");
-      checkLayoutDeletions(d);
+      checkLayoutTarget(d);
       add("menu", r.id, d.id, d.locale);
       const items = rows(d.items);
       // One observation discloses the whole flat list, including the
@@ -1513,7 +1551,7 @@ export async function lookup(
       const section = r.kind === "Section";
       const x = record(await api.get((section ? "sections/" : "widget-areas/") + id()));
       if (r.pin) assertId(x, r.pin);
-      checkLayoutDeletions(x);
+      checkLayoutTarget(x);
       if (section) add("section", str(x.slug), str(x.id));
       else add("area", r.id, x.id);
       return result(

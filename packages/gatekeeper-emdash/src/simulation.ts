@@ -293,8 +293,8 @@ export function matchesLayoutDeletion(change: Change, kind: Ref["kind"], row: Da
   if (
     change.method !== "delete" ||
     change.ref.kind !== kind ||
-    !change.layoutDeletionId ||
-    change.layoutDeletionId !== row.id
+    !change.layoutId ||
+    change.layoutId !== row.id
   )
     return false;
   if (kind === "Section") return row.slug === change.ref.id && canDeleteSection(row);
@@ -329,15 +329,24 @@ const termUrlKey = (slug: unknown, locale: unknown) =>
 
 /** Parent links use translation groups. Resolve both sides before filtering
  * by locale, parent or search, then project away these internal group IDs. */
-export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) {
+export function previewTermUpdates(
+  terms: Map<string, Data>,
+  changes: Change[],
+  resolve: (locale: unknown) => string | undefined,
+) {
   const moves = new Map<string, string | null>();
   const local = new Map<string, Data>();
   const groups = new Map([...terms].map(([id, term]) => [id, taxonomyGroup(term)]));
   const created: Data[] = [];
   const anchors = new Map<string, string>();
   const occupied = new Map<string, string>();
-  for (const [id, row] of terms)
-    if (row.slug && row.locale) occupied.set(termUrlKey(row.slug, row.locale), id);
+  const variants = new Map<string, string>();
+  for (const [id, row] of terms) {
+    const locale = row.locale && resolve(row.locale);
+    if (!locale) continue;
+    if (row.slug) occupied.set(termUrlKey(row.slug, locale), id);
+    variants.set(termUrlKey(taxonomyGroup(row), locale), id);
+  }
   function claimUrl(id: string, slug: unknown, locale: unknown) {
     const key = termUrlKey(slug, locale);
     const owner = occupied.get(key);
@@ -420,7 +429,17 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
     }
     if (creating) {
       if (!group) continue;
-      if (patch.slug && patch.locale && !claimUrl(id, patch.slug, patch.locale)) continue;
+      const locale = resolve(patch.locale);
+      // A duplicate translation fails before the provider moves the group.
+      // Without access to the default locale, defer an implicit translation.
+      if (source && !locale) continue;
+      if (locale) {
+        const key = termUrlKey(group, locale);
+        const existing = variants.get(key);
+        if (existing && !deleted.has(existing)) continue;
+        if (patch.slug && !claimUrl(id, patch.slug, locale)) continue;
+        variants.set(key, id);
+      }
       groups.set(id, group);
       const anchor = source && (anchors.get(source) ?? (terms.has(source) ? source : undefined));
       if (anchor) anchors.set(id, anchor);
@@ -430,8 +449,8 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
       }
       // A new translation inherits its group's parent unless explicitly moved.
       if (source && !moves.has(group)) moves.set(group, parents.get(group) ?? null);
-      if (patch.slug && patch.locale)
-        created.push({ id, ...pick(patch, "label slug locale description") });
+      if (patch.slug && locale)
+        created.push({ id, locale, ...pick(patch, "label slug description") });
       if (!patch.parentId) continue;
     } else {
       if (patch.slug !== undefined) {
@@ -439,8 +458,9 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
         const saved = terms.get(id);
         if (!saved || !termUrlMatches(change, { ...saved, ...local.get(id) })) continue;
         if (patch.slug !== saved.slug) {
-          if (!claimUrl(id, patch.slug, saved.locale)) continue;
-          occupied.delete(termUrlKey(saved.slug, saved.locale));
+          const locale = resolve(saved.locale);
+          if (!claimUrl(id, patch.slug, locale)) continue;
+          occupied.delete(termUrlKey(saved.slug, locale));
         }
       }
       local.set(id, { ...local.get(id), ...pick(patch, "label slug description") });

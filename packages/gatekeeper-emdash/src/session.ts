@@ -70,6 +70,7 @@ type Answer = {
   epoch: string;
   id?: string;
   menuLocale?: string;
+  layoutId?: string;
   revision?: string | null;
   result?: Data;
 };
@@ -267,6 +268,12 @@ export class Actions {
         );
     }
   }
+  #layoutId(change: Change, epoch: string) {
+    if (change.layoutId || !temporary(change.ref.id)) return change.layoutId;
+    // The creation result supplies the saved identity for edits queued
+    // against a provisional handle, before it has a permanent name.
+    return this.#answer(change.ref.id, epoch)?.layoutId;
+  }
   #pending(view: View, epoch: string) {
     return view.handle
       .pending()
@@ -275,6 +282,7 @@ export class Actions {
       .map((x) => ({
         ...x,
         ref: this.#ref(x.ref, epoch),
+        layoutId: this.#layoutId(x, epoch),
         args: x.method === "call" ? x.args : this.#arguments(x.args, epoch, false),
       }));
   }
@@ -585,7 +593,7 @@ export class Actions {
       await authorize(view.queue, {
         title: "Review EmDash byline URL",
         description: "Show the saved slug before replacing a public author URL.",
-        subresources: requirements(this.grant.origin, [["byline", str(r.id)]]),
+        subresources: requirements(this.grant.origin, [["bylines"]]),
         containsRestrictedData: false,
       });
     if (preview.previousTerm)
@@ -698,12 +706,22 @@ export class Actions {
         throw new ActionApplyError("This change now requires manual review. Submit it again.");
       const bytes = x.file ? await this.#files.read(x.file) : undefined;
       if (x.epoch !== (await this.api.epoch())) throw new Error("EmDash account changed.");
-      const d = await sendChange(api, this.grant, { ...x, ref, args }, bytes, check);
+      const d = await sendChange(
+        api,
+        this.grant,
+        { ...x, ref, args, layoutId: this.#layoutId(x, x.epoch) },
+        bytes,
+        check,
+      );
       releaseFile = true;
       const answer: Answer = { epoch: x.epoch };
       if (x.method === "call") answer.result = { state: "complete", ...d };
       else {
         answer.id = resume && ref.kind === "Export" ? str(record(d).id) : keyFor(x.method, d, args);
+        if (["createMenu", "createSection", "createWidgetArea"].includes(x.method)) {
+          const id = record(d).id;
+          if (typeof id === "string" && id) answer.layoutId = id;
+        }
         if (x.method === "createMenu") {
           const locale = record(d).locale;
           if (typeof locale === "string" && locale) answer.menuLocale = locale;
