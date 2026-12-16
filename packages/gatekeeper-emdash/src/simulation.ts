@@ -617,7 +617,6 @@ function simulateList(
   args: Data,
   changes: Change[],
   first: boolean,
-  createdAt?: Map<string, string>,
 ) {
   if (["MediaLibrary", "MediaFolder"].includes(r.kind) && method === "list") {
     simulateMedia(items, r, args, changes, first);
@@ -632,36 +631,8 @@ function simulateList(
     const input = obj(a.input ?? {});
     const owned = sameResource(r, x);
     if (first && owned) {
-      if (op === "Schema.listCollections" && x.method === "deleteCollection") {
-        const i = items.findIndex((item) => item.slug === a.slug);
-        if (i >= 0) items.splice(i, 1);
-      }
-      if (op === "Schema.listCollections" && x.method === "createCollection")
-        items.push({ slug: a.slug, label: obj(a.options).label });
       if (op === "Schema.listBlockTypes" && x.method === "createBlockType")
         items.push({ slug: a.slug, label: obj(a.definition).label });
-      if (
-        op === "Schema.listCollections" &&
-        x.method === "reorderCollections" &&
-        Array.isArray(a.slugs)
-      ) {
-        const positions = new Map(a.slugs.map((slug, i) => [slug, i]));
-        const known = new Set(items.map((item) => item.slug));
-        if (positions.size === a.slugs.length && a.slugs.every((slug) => known.has(slug)))
-          items.sort(
-            (left, right) =>
-              (positions.get(left.slug) ?? positions.size) -
-                (positions.get(right.slug) ?? positions.size) ||
-              compareKeys(str(left.slug), str(right.slug)),
-          );
-      }
-      if (op === "CollectionModel.listFields" && x.method === "addField") {
-        const added = obj(a.field);
-        const sortOrder =
-          added.sortOrder ??
-          items.reduce((max, item, i) => Math.max(max, Number(item.sortOrder ?? i)), -1) + 1;
-        items.push({ ...added, id: x.key, sortOrder });
-      }
       if (op === "Redirects.list" && x.method === "create") items.unshift(pendingRedirect(x));
       if (
         op === "Bylines.list" &&
@@ -675,10 +646,7 @@ function simulateList(
       )
         items.unshift({ ...input, id: x.key });
     }
-    if (
-      (op === "Schema.listCollections" && x.ref.kind === "CollectionModel") ||
-      (op === "Schema.listBlockTypes" && x.ref.kind === "BlockType")
-    ) {
+    if (op === "Schema.listBlockTypes" && x.ref.kind === "BlockType") {
       const i = items.findIndex((y) => y.slug === x.ref.id);
       if (i >= 0 && x.method === "delete") items.splice(i, 1);
       if (i >= 0 && x.method === "update") {
@@ -698,24 +666,6 @@ function simulateList(
       }
     }
     if (
-      op === "CollectionModel.listFields" &&
-      owned &&
-      x.method === "reorderFields" &&
-      Array.isArray(a.slugs)
-    ) {
-      // The provider assigns positions in order. Missing slugs are ignored
-      // and unlisted fields keep their stored positions.
-      const positions = new Map(a.slugs.map((slug, i) => [slug, i]));
-      for (const item of items)
-        if (positions.has(item.slug)) item.sortOrder = positions.get(item.slug);
-    }
-    if (op === "CollectionModel.listFields" && owned && x.targetId) {
-      const i = items.findIndex((y) => y.slug === a.slug && y.id === x.targetId);
-      if (i >= 0 && x.method === "deleteField") items.splice(i, 1);
-      if (i >= 0 && x.method === "updateField" && !fieldMigrationNeeded(items[i], obj(a.patch)))
-        Object.assign(items[i], obj(a.patch));
-    }
-    if (
       (["Bylines.list", "Bylines.translations"].includes(op) &&
         (x.ref.kind === "Byline" || (owned && x.method === "delete"))) ||
       (owned && ["Redirects.list", "Users.list"].includes(op))
@@ -732,14 +682,102 @@ function simulateList(
       else if (x.method === "setStatus") items[i].status = a.status;
     }
   }
-  if (op === "CollectionModel.listFields") {
-    const created = (row: Data) => createdAt?.get(String(row.id)) ?? (temporary(row.id) ? "~" : "");
-    items.sort(
-      (left, right) =>
-        Number(left.sortOrder ?? 0) - Number(right.sortOrder ?? 0) ||
-        compareKeys(created(left), created(right)),
-    );
+}
+
+/** Fold the catalog in queue order. An invalid reorder changes no positions,
+ * including on the individual model reads that use the same validation. */
+export function previewCatalog(saved: Data[], changes: Change[], stale: Set<string>) {
+  const items = new Map(saved.map((item) => [item.slug, pick(item, "slug label sortOrder")]));
+  let sort = false;
+  for (const change of changes) {
+    if (stale.has(change.key)) continue;
+    const { slug, slugs } = change.args;
+    if (change.ref.kind === "CollectionModel" && change.method === "update") {
+      const item = items.get(change.ref.id);
+      const settings = obj(change.args.settings);
+      if (item) {
+        Object.assign(item, pick(settings, "label sortOrder"));
+        if (settings.sortOrder !== undefined) sort = true;
+      }
+    }
+    if (change.ref.kind !== "Schema") continue;
+    if (change.method === "deleteCollection") items.delete(slug);
+    if (change.method === "createCollection" && !items.has(slug)) {
+      items.set(slug, { slug, ...pick(obj(change.args.options), "label sortOrder") });
+      sort = true;
+    }
+    if (change.method === "reorderCollections") {
+      if (
+        !Array.isArray(slugs) ||
+        new Set(slugs).size !== slugs.length ||
+        slugs.some((name) => !items.has(name))
+      ) {
+        stale.add(change.key);
+        continue;
+      }
+      const positions = new Map(slugs.map((name, i) => [name, i]));
+      for (const item of items.values()) item.sortOrder = positions.get(item.slug);
+      sort = true;
+    }
   }
+  const list = [...items.values()];
+  if (sort)
+    list.sort(
+      (a, b) =>
+        Number(a.sortOrder ?? 2147483647) - Number(b.sortOrder ?? 2147483647) ||
+        compareKeys(str(a.slug), str(b.slug)),
+    );
+  return list.map((item) => pick(item, "slug label"));
+}
+
+function previewFields(
+  items: Data[],
+  model: Ref,
+  changes: Change[],
+  complete: boolean,
+  createdAt?: Map<string, string>,
+) {
+  for (const change of changes) {
+    const a = change.args;
+    if (change.method === "deleteCollection") {
+      const removed = new Map(rows(a.removedFields).map((field) => [field.name, field.id]));
+      for (let i = items.length - 1; i >= 0; i--) {
+        const field = items[i];
+        if (field.id && removed.get(model.id + "." + field.slug) === field.id) items.splice(i, 1);
+      }
+    }
+    if (!sameResource(model, change)) continue;
+    if (change.method === "addField" && complete) {
+      const added = obj(a.field);
+      if (items.some((item) => item.slug === added.slug)) continue;
+      const sortOrder =
+        added.sortOrder ??
+        items.reduce((max, item, i) => Math.max(max, Number(item.sortOrder ?? i)), -1) + 1;
+      items.push({ ...added, id: change.key, sortOrder });
+    }
+    if (change.method === "reorderFields" && Array.isArray(a.slugs)) {
+      // Partial orders keep unlisted positions. Unknown slugs are ignored.
+      const positions = new Map(a.slugs.map((slug, i) => [slug, i]));
+      for (const item of items)
+        if (positions.has(item.slug)) item.sortOrder = positions.get(item.slug);
+    }
+    if (change.targetId) {
+      const i = items.findIndex((y) => y.slug === a.slug && y.id === change.targetId);
+      if (i >= 0 && change.method === "deleteField") items.splice(i, 1);
+      if (
+        i >= 0 &&
+        change.method === "updateField" &&
+        !fieldMigrationNeeded(items[i], obj(a.patch))
+      )
+        Object.assign(items[i], obj(a.patch));
+    }
+  }
+  const created = (row: Data) => createdAt?.get(String(row.id)) ?? (temporary(row.id) ? "~" : "");
+  items.sort(
+    (left, right) =>
+      Number(left.sortOrder ?? 0) - Number(right.sortOrder ?? 0) ||
+      compareKeys(created(left), created(right)),
+  );
 }
 
 /** Fold pending changes over a fresh copy, retaining all real source permissions. */
@@ -847,7 +885,7 @@ export function overlay(
     result.value = visible;
   }
   if (Array.isArray(result.value)) {
-    simulateList(result.value, r, method, args, changes, first, result.fieldCreatedAt);
+    simulateList(result.value, r, method, args, changes, first);
     if (r.kind === "Redirects" && method === "list") {
       const options = obj(args.options ?? {});
       const edited = editedRedirectPaths(changes);
@@ -861,8 +899,23 @@ export function overlay(
         result.needs.push(temporary(folder) ? ["folders"] : ["folder", folder]);
   }
   for (const x of changes) {
-    if (x.method === "deleteCollection" && r.kind === "CollectionModel" && x.args.slug === r.id)
+    if (
+      x.method === "deleteCollection" &&
+      ((r.kind === "CollectionModel" && x.args.slug === r.id) ||
+        (method === "getSchema" && x.args.slug === (r.collection ?? r.id)))
+    )
       throw new Error("This collection was deleted.");
+    if (
+      r.kind === "CollectionModel" &&
+      method === "read" &&
+      x.method === "reorderCollections" &&
+      Array.isArray(x.args.slugs)
+    ) {
+      const position = x.args.slugs.indexOf(r.id);
+      const model = obj(result.value);
+      if (position < 0) delete model.sortOrder;
+      else model.sortOrder = position;
+    }
     if (
       r.kind === "Byline" &&
       x.ref.kind === "Bylines" &&
@@ -999,11 +1052,18 @@ export function overlay(
       }
     }
   }
-  if (r.kind === "CollectionModel" && (method === "read" || method === "getField")) {
-    const value = obj(result.value);
-    const fields = method === "read" ? rows(value.fields) : [value];
-    simulateList(fields, r, "listFields", {}, changes, method === "read", result.fieldCreatedAt);
-    if (method === "read") {
+  if (r.kind === "CollectionModel" || method === "getSchema") {
+    const model: Ref = { kind: "CollectionModel", id: r.collection ?? r.id };
+    const detail = method === "read" || method === "getSchema";
+    const single = method === "getField" && !Array.isArray(result.value);
+    const fields = detail
+      ? rows(obj(result.value).fields)
+      : single
+        ? [obj(result.value)]
+        : rows(result.value);
+    previewFields(fields, model, changes, !single, result.fieldCreatedAt);
+    if (detail) {
+      const value = obj(result.value);
       // EmDash drops these pointers in the same transaction as the field.
       // Compare IDs so a stale deletion never clears the replacement's setting.
       const saved = rows(value.fields);
@@ -1012,7 +1072,10 @@ export function overlay(
         if (target && !fields.some((field) => field.id === target.id)) delete value[key];
       }
       value.fields = fields;
-    } else if (!fields.length) throw new Error("This field is pending deletion.");
+    } else if (method === "getField") {
+      result.value = single ? fields[0] : fields.find((field) => field.slug === args.slug);
+      if (!result.value) throw new Error("This field is pending deletion.");
+    } else result.value = fields;
   }
   return result;
 }

@@ -20,6 +20,7 @@ import { optionalWritePermission, type Grant, type Kind, type Ref } from "./reso
 import { ensureParent, privateNeed, requirements, taxonomyGroup, type TrashPage } from "./access";
 import {
   prepareEntryRead,
+  collectionDeletion,
   entryModel,
   includeIncomingMedia,
   filterDraftLocales,
@@ -34,7 +35,6 @@ import {
   checkEdit,
   contentTransport,
   termEditNeedsReview,
-  collectionDeletion,
   projectChange,
   requireWidgetOrder,
   checkTermDeletion,

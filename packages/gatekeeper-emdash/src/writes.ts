@@ -28,6 +28,8 @@ import {
 } from "./access";
 import {
   record,
+  collectionDeletion,
+  matchesCollectionDeletion,
   mediaFolderName,
   memberTerm,
   currentRow,
@@ -500,58 +502,6 @@ function checkMembers(items: Data[], ids: unknown[]) {
       throw new Error("The item is outside this resource.");
 }
 
-/** Read the same relation inventory as EmDash's deletion dialog, including unbound relations. */
-export async function collectionDeletion(api: Source, slug: string) {
-  const target = record(await api.get(modelPath(slug), { includeFields: true }));
-  const models = new Map([[slug, target]]);
-  let inventory: Data;
-  try {
-    inventory = await api.get("relations", { collection: slug });
-  } catch (error) {
-    if (error instanceof ProviderError && [403, 404].includes(error.status))
-      throw new ActionApplyError(
-        "Cannot review deletion without access to EmDash's relations API. Use the site's schema editor.",
-      );
-    throw error;
-  }
-  const removedFields = rows(target.fields).map((field) => ({
-    name: slug + "." + str(field.slug),
-    id: str(field.id),
-  }));
-  const removedRelations = [];
-  for (const relation of rows(inventory.relations)) {
-    const boundFields = [];
-    for (const binding of rows(relation.boundFields)) {
-      const collection = str(binding.collectionSlug);
-      const fieldSlug = str(binding.fieldSlug);
-      let model = models.get(collection);
-      if (!model) {
-        model = record(await api.get(modelPath(collection), { includeFields: true }));
-        models.set(collection, model);
-      }
-      const field = rows(model.fields).find((f) => f.slug === fieldSlug);
-      if (!field || obj(field.validation ?? {}).relation !== relation.slug)
-        throw new ActionApplyError("A relation binding changed. Review the deletion again.");
-      const name = collection + "." + fieldSlug;
-      boundFields.push({ name, side: str(binding.side) });
-      if (collection !== slug) removedFields.push({ name, id: str(field.id) });
-    }
-    removedRelations.push({
-      id: str(relation.id),
-      slug: str(relation.slug),
-      parent: str(relation.parentCollection),
-      child: str(relation.childCollection),
-      links: relation.linkCount,
-      boundFields: boundFields.toSorted((a, b) => a.name.localeCompare(b.name)),
-    });
-  }
-  return {
-    collectionId: str(target.id),
-    removedFields: removedFields.toSorted((a, b) => a.name.localeCompare(b.name)),
-    removedRelations: removedRelations.toSorted((a, b) => a.id.localeCompare(b.id)),
-  };
-}
-
 async function recentRevision(api: Source, r: Ref, id: unknown) {
   const list = await api.tool("revision_list", { collection: r.collection, id: r.id, limit: 50 });
   const revision = rows(list.items).find(
@@ -829,11 +779,7 @@ export async function sendChange(
       return put(modelPath(r.id), obj(a.settings));
     case "Schema.deleteCollection": {
       const current = await collectionDeletion(api, str(a.slug));
-      if (
-        current.collectionId !== a.collectionId ||
-        JSON.stringify(current.removedFields) !== JSON.stringify(a.removedFields) ||
-        JSON.stringify(current.removedRelations) !== JSON.stringify(a.removedRelations)
-      )
+      if (!matchesCollectionDeletion(current, a))
         throw new ActionApplyError(
           "The collection, relations or linked fields changed. Review the deletion again.",
         );

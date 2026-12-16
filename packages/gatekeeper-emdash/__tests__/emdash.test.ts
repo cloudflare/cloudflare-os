@@ -1283,6 +1283,67 @@ describe("queued changes", () => {
       "posts",
     ]);
   });
+  it("uses the same validated positions for catalog and model reads in the editing chat", async () => {
+    const { session, get, queue } = setup();
+    const schema = await session({ kind: "Schema" }, "edit");
+    const pages = schema.child("CollectionModel", "pages");
+    const other = await session({ kind: "CollectionModel", id: "pages" }, "other");
+    const saved = { ...model, id: "pg", slug: "pages", label: "Pages", sortOrder: 6 };
+    get.mockImplementation(async (path) =>
+      path === "schema/collections" ? { items: [saved, model] } : { item: saved },
+    );
+    await schema.write("reorderCollections", { slugs: ["posts", "pages"] });
+    await schema.write("reorderCollections", { slugs: ["pages", "pages"] });
+    await schema.write("reorderCollections", { slugs: ["pages", "missing"] });
+    expect(await pages.read("read")).toMatchObject({ sortOrder: 1 });
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["model", "pages", saved.id], ["catalog"]]),
+    );
+    expect(await other.read("read")).toMatchObject({ sortOrder: 6 });
+    await pages.write("update", { settings: { sortOrder: 2, label: "New" } });
+    expect(await pages.read("read")).toMatchObject({ sortOrder: 2 });
+    await schema.write("reorderCollections", { slugs: ["posts"] });
+    expect(await pages.read("read")).not.toHaveProperty("sortOrder");
+    expect(await schema.read("listCollections")).toEqual([
+      { slug: "posts", label: "Posts" },
+      { slug: "pages", label: "New" },
+    ]);
+  });
+  it("opens a pending field only on a confirmed miss within its model and branch", async () => {
+    const { session, get, queue } = setup();
+    const ref: Ref = { kind: "CollectionModel", id: "posts" };
+    const posts = await session(ref, "edit");
+    const other = await session(ref, "other");
+    const pages = await session({ kind: "CollectionModel", id: "pages" }, "edit");
+    const field = { slug: "headline", type: "string", label: "Headline" };
+    const fields = [{ ...model.fields[0], sortOrder: 4 }];
+    let failure = new ProviderError(404, "NOT_FOUND");
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/fields")) return { items: fields };
+      if (path.includes("/fields/")) throw failure;
+      return { item: { ...model, fields } };
+    });
+    await posts.write("addField", { field });
+    const detail = () => posts.read("getField", { slug: field.slug });
+    const added = (await posts.read<Data[]>("listFields"))[1];
+    expect(added).toMatchObject({ ...field, id: expect.stringMatching(/^pending:/), sortOrder: 5 });
+    expect(await detail()).toEqual(added);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["model", "posts", model.id]]),
+    );
+    await posts.write("reorderFields", { slugs: [field.slug] });
+    expect(await detail()).toEqual({ ...added, sortOrder: 0 });
+    expect(await posts.read("read")).toMatchObject({
+      fields: [{ ...added, sortOrder: 0 }, ...fields],
+    });
+    for (const view of [pages, other])
+      await expect(view.read("getField", { slug: field.slug })).rejects.toThrow("NOT_FOUND");
+    await expect(posts.read("getField", { slug: "missing" })).rejects.toThrow("NOT_FOUND");
+    failure = new ProviderError(503, "UNAVAILABLE");
+    await expect(detail()).rejects.toThrow("503");
+    failure = new ProviderError(404, "FORBIDDEN");
+    await expect(detail()).rejects.toThrow("FORBIDDEN");
+  });
   it("shows field positions in the editing branch's list, model and field reads", async () => {
     const { session, get, queue, actions, send } = setup();
     const ref: Ref = { kind: "CollectionModel", id: "posts" };
@@ -1322,7 +1383,7 @@ describe("queued changes", () => {
   });
   it("limits collection deletion to Schema and shows related fields from other collections", async () => {
     const { session, get, queue, actions, send } = setup();
-    const schema = await session({ kind: "Schema" });
+    const schema = await session({ kind: "Schema" }, "edit");
     const direct = sessionTypes(source, "CollectionModel");
     expect(direct).not.toContain("delete():");
     expect(direct).not.toContain("deleteCollection(");
@@ -1353,6 +1414,8 @@ describe("queued changes", () => {
     get.mockImplementation(async (path) => {
       if (path === "relations") return { relations };
       if (path === "schema/collections") return { items: [model, pages] };
+      if (path.endsWith("/pages/fields")) return { items: pages.fields };
+      if (path.endsWith("/pages/fields/featured")) return { item: pages.fields[0] };
       return { item: path === "schema/collections/pages" ? pages : model };
     });
     await schema.write("deleteCollection", { slug: "posts" });
@@ -1365,8 +1428,24 @@ describe("queued changes", () => {
     expect(JSON.stringify(description.fields)).toContain("pages.featured");
     expect(await schema.read("listCollections")).toEqual([{ slug: "pages", label: "Pages" }]);
     expect(JSON.stringify(description.fields)).toContain("featured_posts");
+    const surviving = schema.child("CollectionModel", "pages");
+    const featured = () => surviving.read("getField", { slug: "featured" });
+    expect(await surviving.read("read")).toMatchObject({ fields: [] });
+    expect(await surviving.read("listFields")).toEqual([]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["model", "pages", pages.id], ["catalog"], ["relations", "posts"]]),
+    );
+    await expect(featured()).rejects.toThrow("pending deletion");
+    const other = await session({ kind: "CollectionModel", id: "pages" }, "other");
+    expect(await other.read("listFields")).toMatchObject(pages.fields);
+    relations[0].linkCount = 3;
+    expect(await featured()).toMatchObject(pages.fields[0]);
+    relations[0].linkCount = 2;
     pages.fields[0].id = "field-replacement";
-    await expect(actions.apply(id)).rejects.toThrow("linked fields changed");
+    expect(await surviving.read("read")).toMatchObject({ fields: pages.fields });
+    expect(await surviving.read("listFields")).toMatchObject(pages.fields);
+    expect(await featured()).toMatchObject(pages.fields[0]);
+    await expect(actions.apply(id, "edit")).rejects.toThrow("linked fields changed");
     expect(send).not.toHaveBeenCalled();
     await schema.write("deleteCollection", { slug: "posts" });
     relations.push({
@@ -1377,12 +1456,14 @@ describe("queued changes", () => {
       linkCount: 0,
       boundFields: [],
     });
-    await expect(actions.apply(queue.submitAction.mock.calls[1][0])).rejects.toThrow("relations");
+    await expect(actions.apply(queue.submitAction.mock.calls[1][0], "edit")).rejects.toThrow(
+      "relations",
+    );
     expect(send).not.toHaveBeenCalled();
     await schema.write("deleteCollection", { slug: "posts" });
     const [final, review] = queue.submitAction.mock.calls[2];
     expect(JSON.stringify(review.fields)).toContain("unbound");
-    await actions.apply(final);
+    await actions.apply(final, "edit");
     expect(send).toHaveBeenCalledWith("DELETE", "schema/collections/posts", undefined, undefined);
   });
   it("does not offer a deletion when the relation inventory is unavailable", async () => {

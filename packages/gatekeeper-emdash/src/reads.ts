@@ -1,3 +1,4 @@
+import { ActionApplyError } from "@gadgets/gatekeeper-kit/actions";
 import { richTextFields } from "./rich-text";
 import { readBytesCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import {
@@ -26,6 +27,7 @@ import {
   editedRedirectPaths,
   matchesMedia,
   mediaMoves,
+  previewCatalog,
   previewTermUpdates,
   setsTermParent,
   termInputIssue,
@@ -380,7 +382,7 @@ function block(b: Data) {
     versions: versions.map((v) => pick(v, "version fields fingerprint")),
   };
 }
-function field(f: Data) {
+function projectField(f: Data) {
   return {
     ...pick(
       f,
@@ -389,6 +391,69 @@ function field(f: Data) {
     blockTypes: f.blockTypes ? rows(f.blockTypes).map(block) : undefined,
   };
 }
+/** Read the same relation inventory as EmDash's deletion dialog, including unbound relations. */
+export async function collectionDeletion(api: Source, slug: string) {
+  const target = record(await api.get(modelPath(slug), { includeFields: true }));
+  const models = new Map([[slug, target]]);
+  let inventory: Data;
+  try {
+    inventory = await api.get("relations", { collection: slug });
+  } catch (error) {
+    if (error instanceof ProviderError && [403, 404].includes(error.status))
+      throw new ActionApplyError(
+        "Cannot review deletion without access to EmDash's relations API. Use the site's schema editor.",
+      );
+    throw error;
+  }
+  const removedFields = rows(target.fields).map((field) => ({
+    name: slug + "." + str(field.slug),
+    id: str(field.id),
+  }));
+  const removedRelations = [];
+  for (const relation of rows(inventory.relations)) {
+    const boundFields = [];
+    for (const binding of rows(relation.boundFields)) {
+      const collection = str(binding.collectionSlug);
+      const fieldSlug = str(binding.fieldSlug);
+      let model = models.get(collection);
+      if (!model) {
+        model = record(await api.get(modelPath(collection), { includeFields: true }));
+        models.set(collection, model);
+      }
+      const field = rows(model.fields).find((f) => f.slug === fieldSlug);
+      if (!field || obj(field.validation ?? {}).relation !== relation.slug)
+        throw new ActionApplyError("A relation binding changed. Review the deletion again.");
+      const name = collection + "." + fieldSlug;
+      boundFields.push({ name, side: str(binding.side) });
+      if (collection !== slug) removedFields.push({ name, id: str(field.id) });
+    }
+    removedRelations.push({
+      id: str(relation.id),
+      slug: str(relation.slug),
+      parent: str(relation.parentCollection),
+      child: str(relation.childCollection),
+      links: relation.linkCount,
+      boundFields: boundFields.toSorted((a, b) => a.name.localeCompare(b.name)),
+    });
+  }
+  return {
+    collectionId: str(target.id),
+    removedFields: removedFields.toSorted((a, b) => a.name.localeCompare(b.name)),
+    removedRelations: removedRelations.toSorted((a, b) => a.id.localeCompare(b.id)),
+  };
+}
+
+export function matchesCollectionDeletion(
+  current: Awaited<ReturnType<typeof collectionDeletion>>,
+  saved: Data,
+) {
+  return (
+    current.collectionId === saved.collectionId &&
+    JSON.stringify(current.removedFields) === JSON.stringify(saved.removedFields) &&
+    JSON.stringify(current.removedRelations) === JSON.stringify(saved.removedRelations)
+  );
+}
+
 /** Resolve an approved name immediately before dispatch. A missing target
  * cannot be retried safely after another editor reuses its name. */
 export async function currentRow(request: Promise<Data>) {
@@ -854,7 +919,7 @@ export async function lookup(
   function schemaField(row: Data) {
     if (typeof row.id === "string" && row.createdAt !== undefined)
       fieldCreatedAt.set(row.id, String(row.createdAt));
-    return field(row);
+    return projectField(row);
   }
   function checkDefinitionTarget(row: Data) {
     for (const change of pending) {
@@ -914,6 +979,39 @@ export async function lookup(
   const query = { cursor: typeof cursor === "object" ? cursor.main : cursor, limit: 40 };
   const all = (path: string, params?: Data, key?: string) =>
     collectRows((next) => api.get(path, next ? { ...params, cursor: next } : params), key);
+  // A reorder is all-or-nothing. Validate against the same branch's catalog
+  // at that point in the queue, including earlier creates and deletions.
+  const catalog = async () => {
+    add("catalog");
+    const data = await all("schema/collections");
+    const saved = rows(data.items);
+    for (const row of saved) checkCollectionTarget(row);
+    return previewCatalog(saved, pending, staleActions);
+  };
+  // A deletion can also remove fields on the other side of a relation.
+  // Reuse the dispatch check so a changed binding never hides a saved field.
+  const checkLinkedDeletions = async () => {
+    const prefix = collectionSlug() + ".";
+    for (const change of pending) {
+      if (
+        change.method !== "deleteCollection" ||
+        change.args.slug === collectionSlug() ||
+        !rows(change.args.removedFields).some((field) => str(field.name).startsWith(prefix))
+      )
+        continue;
+      const slug = str(change.args.slug);
+      add("catalog");
+      add("relations", slug);
+      try {
+        const inventory = await collectionDeletion(api, slug);
+        if (!matchesCollectionDeletion(inventory, change.args)) staleActions.add(change.key);
+      } catch (error) {
+        if (!(error instanceof ProviderError && error.status === 404 && error.code === "NOT_FOUND"))
+          throw error;
+        staleActions.add(change.key);
+      }
+    }
+  };
   const locale = a.locale ?? r.locale;
   const editorial = () => add("draft", r.collection, r.id);
   const publication = async (target: Ref, item: Data) => {
@@ -964,13 +1062,7 @@ export async function lookup(
   switch (action) {
     case "Site.listCollections":
     case "Schema.listCollections": {
-      add("catalog");
-      // Both schema indexes expose slugs and labels under site-wide
-      // schema:read. A deleted row must not invalidate an earlier listing.
-      return page(await all("schema/collections"), (x) => {
-        checkCollectionTarget(x);
-        return pick(x, "slug label");
-      });
+      return result(await catalog());
     }
     case "Collection.getSchema":
     case "Entry.getSchema":
@@ -982,6 +1074,12 @@ export async function lookup(
       if (r.collectionId) assertId(x, r.collectionId);
       checkCollectionTarget(x);
       add("model", collectionSlug(), x.id);
+      await checkLinkedDeletions();
+      if (
+        r.kind === "CollectionModel" &&
+        pending.some((change) => change.method === "reorderCollections")
+      )
+        await catalog();
       const model =
         r.kind === "CollectionModel"
           ? pick(
@@ -1002,8 +1100,21 @@ export async function lookup(
       const collection = record(await api.get(path));
       checkCollectionTarget(collection);
       add("model", r.id, collection.id);
-      if (method === "listFields") return page(await all(path + "/fields"), schemaField);
-      return result(field(record(await api.get(path + "/fields/" + seg(a.slug)))));
+      await checkLinkedDeletions();
+      if (method === "getField") {
+        const request = api.get(path + "/fields/" + seg(a.slug));
+        const added = pending.some(
+          (change) =>
+            sameResource(r, change) &&
+            change.method === "addField" &&
+            obj(change.args.field).slug === a.slug,
+        );
+        const saved = added ? await currentRow(request) : await request;
+        if (saved) return result(projectField(record(saved)));
+        // The default position of a pending field depends on all earlier
+        // fields. Let the same list preview compute it before selecting by slug.
+      }
+      return page(await all(path + "/fields"), schemaField);
     }
     case "Schema.listOrphans": {
       protect();
