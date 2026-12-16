@@ -7230,7 +7230,9 @@ export interface Overseer extends RpcTarget {
 
   /**
    * Can the recipients read what this grant requires? At most 100 recipients, each up to 254 characters.
-   * Live checks run only for the connection creator. Observer verification remains authoritative.
+   * Live checks run only for the connection creator and match each supplied address as a provider
+   * identity (not other accounts the recipient may have connected). Observer verification remains
+   * authoritative.
    */
   preflightShare(recipientEmails: string[], grant: CollaboratorGrant): Promise<PreflightShareResult>;
 
