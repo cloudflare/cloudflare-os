@@ -291,7 +291,9 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const suppressPreview = !restrictionKnown
   // On-demand gatekeeper card HTML fetched through `ChatSession.renderActionCard()` ONLY for
   // expanded pending actions on connections advertising `hasActionCard: true`, never stored in SQL.
-  const [cardResults, setCardResults] = useState<ReadonlyMap<number, { status: 'ready'; html: string } | { status: 'none' }>>(() => new Map())
+  const [cardResults, setCardResults] = useState<
+    ReadonlyMap<number, { status: 'ready'; html: string } | { status: 'none' } | { status: 'failed'; message: string }>
+  >(() => new Map())
   const fetchingCardsRef = useRef(new Set<number>())
   const cardSessionRef = useRef(0)
   useEffect(() => {
@@ -352,6 +354,14 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     }
     return expanded
   }, [pendingConnectionActions, settledCapabilities, actionCards, cardResults, hasOlderHistory])
+  const retryActionCard = useCallback((actionId: number) => {
+    setCardResults((prev) => {
+      if (prev.get(actionId)?.status !== 'failed') return prev
+      const next = new Map(prev)
+      next.delete(actionId)
+      return next
+    })
+  }, [])
   const actionCardOf = useCallback((item: ActionItem) => {
     if (item.state !== 'pending' || item.creation || item.kept || item.goesAhead) return undefined
     if (item.gatekeeperId === undefined || !actionCards.has(item.gatekeeperId)) return undefined
@@ -360,9 +370,11 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     return {
       available: true,
       html: result?.status === 'ready' ? result.html : undefined,
+      error: result?.status === 'failed' ? result.message : undefined,
+      onRetry: result?.status === 'failed' ? () => retryActionCard(item.actionId) : undefined,
       defaultOpen: defaultExpandedCardIds.has(item.actionId),
     }
-  }, [actionCards, cardResults, defaultExpandedCardIds])
+  }, [actionCards, cardResults, defaultExpandedCardIds, retryActionCard])
   const wantedCardIds = useMemo(() => {
     if (restricted || suppressPreview) return [] as number[]
     const ids: number[] = []
@@ -389,8 +401,15 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
             return next
           })
         },
-        () => {
+        (error: unknown) => {
           fetchingCardsRef.current.delete(id)
+          if (cardSessionRef.current !== sessionToken) return
+          const message = error instanceof Error && error.message ? error.message : 'Couldn’t load preview.'
+          setCardResults((prev) => {
+            const next = new Map(prev)
+            next.set(id, { status: 'failed', message })
+            return next
+          })
         },
       )
     }

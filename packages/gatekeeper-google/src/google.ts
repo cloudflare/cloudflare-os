@@ -2963,6 +2963,11 @@ function calendarCardShell(badge: { month: string; day: string } | undefined, co
   return html`<style>.ev{display:flex;gap:12px;align-items:flex-start;min-width:0;padding:12px 14px;border-radius:14px;background:var(--color-kumo-tint,#f5f5f5);color:var(--text-color-kumo-default,#111)}.cal{flex:none;width:44px;border-radius:10px;overflow:hidden;text-align:center;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.1))}.mo{padding:2px 0;font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;background:color-mix(in srgb,var(--color-kumo-info,#2563eb) 16%,transparent);color:var(--color-kumo-info,#2563eb)}.dy{padding:4px 0 5px;font-size:18px;line-height:20px;font-weight:700;font-variant-numeric:tabular-nums}.info{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}.ttl{margin:0;font-size:15px;line-height:20px;font-weight:600;overflow-wrap:anywhere}.meta{margin:0;font-size:13px;line-height:18px;color:var(--text-color-kumo-subtle,#666);overflow-wrap:anywhere}.body{margin:2px 0 0;font-size:13.5px;line-height:19px;white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.guests{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}.g{display:inline-flex;align-items:center;max-width:100%;padding:0 7px;min-height:20px;border-radius:999px;font-size:12px;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.08));overflow-wrap:anywhere}</style><div class="ev">${badge ? html`<div class="cal"><div class="mo">${badge.month}</div><div class="dy">${badge.day}</div></div>` : false}<div class="info">${content}</div></div>`;
 }
 
+function formatCalendarGuest(attendee: { email: string; displayName?: string; optional?: boolean }): string {
+  const base = attendee.displayName ? `${attendee.displayName} (${attendee.email})` : attendee.email;
+  return attendee.optional ? `${base} (optional)` : base;
+}
+
 function renderCalendarCreateCard(event: CalendarEventDraft, sendUpdates: CalendarSendUpdates): SafeHtml {
   const badge = calendarDateBadge(event.start);
   const range = formatCalendarRange(event.start, event.end);
@@ -2975,7 +2980,7 @@ function renderCalendarCreateCard(event: CalendarEventDraft, sendUpdates: Calend
   details.push(SEND_UPDATES_LABEL[sendUpdates]);
   const excerpt = event.description ? cardExcerpt(event.description, 320) : "";
   const attendees = event.attendees ?? [];
-  return calendarCardShell(badge, html`<p class="ttl">${event.title}</p><p class="meta">${range}</p><p class="meta">${details.join(" - ")}</p>${excerpt ? html`<p class="body">${excerpt}</p>` : false}${attendees.length ? html`<div class="guests">${attendees.map(a => html`<span class="g">${a.displayName ? `${a.displayName} (${a.email})` : a.email}</span>`)}</div>` : false}`);
+  return calendarCardShell(badge, html`<p class="ttl">${event.title}</p><p class="meta">${range}</p><p class="meta">${details.join(" - ")}</p>${excerpt ? html`<p class="body">${excerpt}</p>` : false}${attendees.length ? html`<div class="guests">${attendees.map(a => html`<span class="g">${formatCalendarGuest(a)}</span>`)}</div>` : false}`);
 }
 
 function renderCalendarPatchCard(
@@ -2999,7 +3004,7 @@ function renderCalendarPatchCard(
   if (patch.transparency !== undefined) details.push(`Show as: ${patch.transparency === "transparent" ? "free" : "busy"}`);
   details.push(SEND_UPDATES_LABEL[sendUpdates]);
   const excerpt = patch.description !== undefined && patch.description !== "" ? cardExcerpt(patch.description, 320) : "";
-  return calendarCardShell(badge, html`<p class="ttl">${patch.title ?? `Event ${eventId}`}</p>${timeLine ? html`<p class="meta">${timeLine}</p>` : false}<p class="meta">${details.join(" - ")}</p>${excerpt ? html`<p class="body">${excerpt}</p>` : false}${patch.attendees !== undefined ? (patch.attendees.length ? html`<p class="meta">Replace guest list with</p><div class="guests">${patch.attendees.map(a => html`<span class="g">${a.displayName ? `${a.displayName} (${a.email})` : a.email}</span>`)}</div>` : html`<p class="meta">Attendees cleared</p>`) : false}`);
+  return calendarCardShell(badge, html`<p class="ttl">${patch.title ?? `Event ${eventId}`}</p>${timeLine ? html`<p class="meta">${timeLine}</p>` : false}<p class="meta">${details.join(" - ")}</p>${excerpt ? html`<p class="body">${excerpt}</p>` : false}${patch.attendees !== undefined ? (patch.attendees.length ? html`<p class="meta">Replace guest list with</p><div class="guests">${patch.attendees.map(a => html`<span class="g">${formatCalendarGuest(a)}</span>`)}</div>` : html`<p class="meta">Attendees cleared</p>`) : false}`);
 }
 
 /**

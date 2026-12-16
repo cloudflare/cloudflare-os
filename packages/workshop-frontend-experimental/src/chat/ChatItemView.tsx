@@ -57,8 +57,14 @@ export type ChatItemHandlers = {
    * Absent or missing IDs fall back to the generic shield icon.
    */
   actionServices?: ReadonlyMap<number, { name: string; logoUrl?: string }>
-  /** On-demand gatekeeper card preview state for a pending action (availability, loaded HTML, default open). */
-  actionCardOf?: (item: ActionItem) => { available: boolean; html?: string; defaultOpen: boolean } | undefined
+  /** On-demand gatekeeper card preview state for a pending action (availability, loaded HTML or failure, default open). */
+  actionCardOf?: (item: ActionItem) => {
+    available: boolean
+    html?: string
+    error?: string
+    onRetry?: () => void
+    defaultOpen: boolean
+  } | undefined
   /** Approves it; one that creates something (`ActionItem.creation`) asks first where. */
   onApprove: (action: ActionItem) => ActionResult
   onDeny: (actionId: number) => ActionResult
@@ -250,6 +256,8 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
         fields: item.fields,
         hasCardPreview,
         cardHtml: cardPreview?.html,
+        cardError: cardPreview?.error,
+        onCardRetry: cardPreview?.onRetry,
         cardOpen,
         onCardToggle,
         sidebarPreview,

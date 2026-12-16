@@ -30,6 +30,10 @@ type Request = {
   hasCardPreview?: boolean
   /** Static HTML card rendered by `Gatekeeper.renderActionCard()` (or passed directly in gallery/tests). */
   cardHtml?: string
+  /** Error shown inside an expanded card preview when `renderActionCard()` rejected. */
+  cardError?: string
+  /** Retries a failed on-demand card preview without collapsing the disclosure. */
+  onCardRetry?: () => void
   /** Compact clickable tile leading to the sidebar preview when the connection draws one. */
   sidebarPreview?: { headline: string; detail?: string; onOpen: () => void }
 }
@@ -97,8 +101,21 @@ const RequestBody = ({ description, fields, uncapped }: Pick<Request, 'descripti
  */
 export const ActionCard = (props: ActionCardProps) => {
   const {
-    title, description, resource, service, fields, hasCardPreview, cardHtml, sidebarPreview,
-    open, onToggle, cardOpen = true, onCardToggle, suppressPreview,
+    title,
+    description,
+    resource,
+    service,
+    fields,
+    hasCardPreview,
+    cardHtml,
+    cardError,
+    onCardRetry,
+    sidebarPreview,
+    open,
+    onToggle,
+    cardOpen = true,
+    onCardToggle,
+    suppressPreview,
   } = props
   const [pending, run] = usePending()
   const id = useId()
@@ -226,6 +243,12 @@ export const ActionCard = (props: ActionCardProps) => {
       <section aria-labelledby={`${id}-title`} className="contents">
         {heading}
         {hasCard && cardOpen && loadedCardHtml && <ActionCardFrame html={loadedCardHtml} title={title} />}
+        {hasCard && cardOpen && !loadedCardHtml && cardError && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-kumo-tint px-3.5 py-2.5 text-sm text-kumo-subtle">
+            <p className="min-w-0 flex-1">{cardError}</p>
+            {onCardRetry && <Button variant="ghost" onClick={onCardRetry}>Try again</Button>}
+          </div>
+        )}
         {hasSidebar && (
           <ResourceSidebarTile
             headline={sidebarPreview.headline}

@@ -8697,6 +8697,8 @@ describe("Gmail Send mail as addresses", () => {
 
     const sentCard = await gatekeeper.renderActionCard(sent.actionId, sentDesc);
     expect(sentCard).toContain("team@example.com");
+    expect(sentCard).toContain("Mailbox");
+    expect(sentCard).toContain(PRIMARY.sendAsEmail);
     expect(sentCard).toContain("alice@example.com");
     expect(sentCard).toContain("bob@example.com");
     expect(sentCard).toContain("Q1 &lt;rollout&gt;");
