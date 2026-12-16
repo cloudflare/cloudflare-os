@@ -70,7 +70,7 @@ export const WorkLog = ({ steps, toggledSteps, onToggleStep, startOpen = false, 
     let seen = false
     const observer = new IntersectionObserver((entries) => {
       if (seen) return
-      if (entries.some((entry) => entry.isIntersecting)) {
+      if (entries.at(-1)?.isIntersecting) {
         seen = true
         observer.disconnect()
         onSeenRef.current?.()

@@ -111,6 +111,29 @@ export type AssistantItem = Row & {
   /** Quick-model summary title for `traceSpan`, when persisted or resolved by the server. */
   traceTitle?: string
 }
+/**
+ * A settled multi-phase turn (3+ work-bearing assistant steps) collapsed into one quiet summary
+ * row above the final answer, holding intermediate updates, their phases, and any trailing work
+ * steps that ran right before the final answer.
+ */
+export type TurnRollupItem = Row & {
+  kind: 'rollup'
+  /** Intermediate assistant replies and their phases folded into this turn summary. */
+  entries: AssistantItem[]
+  /** Work steps that ran right before the final answer (pulled off the final reply). */
+  trailingTrace: TraceEntry[]
+  /** Span for `trailingTrace` when it qualifies for its own phase title once expanded. */
+  trailingTraceSpan?: ChatActivitySpan
+  trailingTraceTitle?: string
+  /** Total steps across all folded entries and `trailingTrace`. */
+  stepCount: number
+  /** Number of failed tool calls across all folded steps. */
+  errorCount: number
+  /** Whole-turn span for `Overseer.nameChatActivity` (`kind: 'rollup'`). */
+  rollupSpan: ChatActivitySpan
+  /** Quick-model whole-turn summary title once hydrated or generated. */
+  title?: string
+}
 export type OutputItem = Row & {
   kind: 'output'
   workpieceId: number
@@ -278,7 +301,7 @@ export type ErrorItem = Row & {
 export type ArtefactItem = OutputItem | HookItem | ActionItem | ConnectionItem | WebFetchItem
 
 /** One row of the conversation. */
-export type ChatItem = UserItem | AssistantItem | ArtefactItem | NoticeItem | DividerItem | ErrorItem
+export type ChatItem = UserItem | AssistantItem | TurnRollupItem | ArtefactItem | NoticeItem | DividerItem | ErrorItem
 
 /**
  * The row that says the credits ran out, by its key, where the chat ends with one and the agent is
@@ -676,7 +699,13 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   // is rebuilt when a step behind it is, so steps have to keep their identity for rows to.
   const emitStep = emitterFor<WorkEntry>([
     ...(previous?.work ?? []),
-    ...(previous?.items ?? []).flatMap((item) => (item.kind === 'assistant' ? item.trace : [])),
+    ...(previous?.items ?? []).flatMap((item) =>
+      item.kind === 'assistant'
+        ? item.trace
+        : item.kind === 'rollup'
+          ? [...item.entries.flatMap((entry) => entry.trace), ...item.trailingTrace]
+          : [],
+    ),
   ])
   const creationState = creationStates(messages)
   const createdTitles = new Map(messages.flatMap((message) => (message.type === 'changes' ? message.createdGadgets ?? [] : []).map(({ gadgetId, title }) => [gadgetId, title] as const)))
@@ -692,6 +721,9 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   const actor = ({ id, name }: AiChatAuthorInfo) => (id === viewerId ? 'You' : name)
 
   const items: ChatItem[] = []
+  // Tracks raw work sequence bounds per AssistantItem key (including single-call steps) so
+  // whole-turn rollups always span every work step in the turn.
+  const workBoundsByKey = new Map<string, { first: number; last: number }>()
   let pinned: ArtefactItem[] = []
   // Approvals someone has decided, until the turn reaches the moment they were decided at. Each waits
   // among `pinned`, where it was as it waited, meanwhile.
@@ -845,8 +877,10 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
               ]
             : work
           const began = workBegan
+          const hasWork = workFirstSeq !== undefined && workLastSeq !== undefined
+          if (hasWork) workBoundsByKey.set(`assistant:${id}`, { first: workFirstSeq, last: workLastSeq })
           const traceSpan: ChatActivitySpan | undefined =
-            work.length >= 2 && workFirstSeq !== undefined && workLastSeq !== undefined
+            hasWork && (work.length >= 2 || (work.length >= 1 && trace.length >= 2))
               ? { kind: 'phase', firstSequence: workFirstSeq, lastSequence: workLastSeq }
               : undefined
           const traceTitle = traceSpan ? context.activityTitles?.get(activityTitleKey(traceSpan)) : undefined
@@ -1036,10 +1070,111 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   for (const log of context.waitingBefore ?? []) {
     if (log.type === 'action') earlier.push(emit<ActionItem>(`waiting:action:${log.id}`, [log, after, automatic, awaited], () => actionItem(after, log, automatic, awaited)))
   }
+  const rolledItems = rollUpSettledTurns(items, workBoundsByKey, emit, context)
   const tail = [...earlier, ...pinned, ...acts]
   return {
-    items: sameItems(previous?.items, items) ? previous!.items : items,
+    items: sameItems(previous?.items, rolledItems) ? previous!.items : rolledItems,
     work: sameItems(previous?.work, work) ? previous!.work : work,
     pinned: sameItems(previous?.pinned, tail) ? previous!.pinned : tail,
   }
+}
+
+const ROLLUP_MIN_WORK_PHASES = 3
+
+type ChatItemEmitter = <T extends ChatItem>(
+  key: string,
+  deps: readonly unknown[],
+  make: (was: T | undefined) => Omit<T, 'key'>,
+) => T
+
+const countTraceErrors = (trace: readonly TraceEntry[]) =>
+  trace.filter((entry) => entry.type === 'call' && entry.error).length
+
+const rollUpSettledTurns = (
+  items: ChatItem[],
+  workBoundsByKey: ReadonlyMap<string, { first: number; last: number }>,
+  emit: ChatItemEmitter,
+  context: FeedContext,
+): ChatItem[] => {
+  const out: ChatItem[] = []
+  let i = 0
+  while (i < items.length) {
+    if (items[i].kind !== 'assistant') {
+      out.push(items[i])
+      i++
+      continue
+    }
+    const segment: AssistantItem[] = []
+    let end = i
+    while (end < items.length) {
+      const cur = items[end]
+      if (cur.kind !== 'assistant') break
+      segment.push(cur)
+      end++
+    }
+    const touchesLiveEnd = end === items.length && context.agentActive === true
+    const workPhases = segment.filter((item) => workBoundsByKey.has(item.key)).length
+    if (touchesLiveEnd || segment.length < 2 || workPhases < ROLLUP_MIN_WORK_PHASES) {
+      out.push(...segment)
+      i = end
+      continue
+    }
+
+    const entries = segment.slice(0, -1)
+    const final = segment[segment.length - 1]
+    let firstSequence = Infinity
+    let lastSequence = -Infinity
+    for (const item of segment) {
+      const bounds = workBoundsByKey.get(item.key)
+      if (!bounds) continue
+      if (bounds.first < firstSequence) firstSequence = bounds.first
+      if (bounds.last > lastSequence) lastSequence = bounds.last
+    }
+    if (!Number.isFinite(firstSequence) || !Number.isFinite(lastSequence)) {
+      out.push(...segment)
+      i = end
+      continue
+    }
+
+    const rollupSpan: ChatActivitySpan = { kind: 'rollup', firstSequence, lastSequence }
+    const title = context.activityTitles?.get(activityTitleKey(rollupSpan))
+    const trailingTrace = final.trace
+    const stepCount = entries.reduce((sum, entry) => sum + entry.trace.length, 0) + trailingTrace.length
+    const errorCount = entries.reduce((sum, entry) => sum + countTraceErrors(entry.trace), 0) + countTraceErrors(trailingTrace)
+    const rollupKey = `rollup:${entries[0].id}`
+    out.push(emit<TurnRollupItem>(
+      rollupKey,
+      [firstSequence, lastSequence, title, stepCount, errorCount, final.traceSpan?.firstSequence, final.traceSpan?.lastSequence, final.traceTitle, ...entries, ...trailingTrace],
+      () => ({
+        kind: 'rollup',
+        id: entries[0].id,
+        entries,
+        trailingTrace,
+        ...(final.traceSpan ? { trailingTraceSpan: final.traceSpan } : {}),
+        ...(final.traceTitle ? { trailingTraceTitle: final.traceTitle } : {}),
+        stepCount,
+        errorCount,
+        rollupSpan,
+        ...(title ? { title } : {}),
+      }),
+    ))
+    out.push(trailingTrace.length > 0
+      ? emit<AssistantItem>(
+          final.key,
+          [final, 'rolled-final'],
+          () => ({
+            kind: 'assistant',
+            id: final.id,
+            text: final.text,
+            parts: final.parts,
+            sender: final.sender,
+            sentAt: final.sentAt,
+            workedFor: final.workedFor,
+            trace: [],
+          }),
+        )
+      : final)
+    i = end
+  }
+  return out
 }

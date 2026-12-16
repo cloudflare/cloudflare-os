@@ -795,6 +795,55 @@ describe('toChatFeed', () => {
       expect(namedReplies[0]).not.toBe(replies[0])
       expect(namedReplies[1]).toBe(replies[1])
     })
+
+    it('groups thought + single tool call into one collapsible phase and rolls up 3+ settled work phases into one TurnRollupItem', () => {
+      const messages = history([
+        user('Update the dashboard'),
+        agent({ toolCalls: [read('src/schema.ts')] }),
+        agent({ reasoning: '**Inspecting schema**\nChecking fields.', text: 'Checked the schema.' }),
+        agent({
+          toolCalls: [edit('src/worker.ts'), edit('src/chart.tsx')],
+        }),
+        agent({ text: 'Updated worker and chart.' }),
+        agent({
+          toolCalls: [call('executeCode', { code: '// Verify chart output\nexport default async () => 1' }, { output: 'ok' })],
+        }),
+        agent({ text: 'All set and verified.' }),
+      ])
+
+      // While active, the trailing turn stays unrolled so live handoff is unaffected.
+      const live = toChatFeed(messages, { ...viewer, agentActive: true })
+      expect(live.items.some((item) => item.kind === 'rollup')).toBe(false)
+      // Phase 1 (thought + single call) gets a traceSpan so it collapses to 1 row.
+      const firstLiveReply = live.items.find((item) => item.kind === 'assistant' && item.id === 2)
+      expect(firstLiveReply?.kind === 'assistant' && firstLiveReply.traceSpan).toEqual({
+        kind: 'phase',
+        firstSequence: 1,
+        lastSequence: 1,
+      })
+
+      // Once settled, all 3 work phases + intermediate updates fold into one TurnRollupItem above the final reply.
+      const settled = toChatFeed(messages, {
+        ...viewer,
+        agentActive: false,
+        activityTitles: new Map([['r:1:5', 'Updated and verified dashboard']]),
+      })
+      expect(settled.items.map((item) => item.kind)).toEqual(['user', 'rollup', 'assistant'])
+      expect(settled.items[1]).toMatchObject({
+        kind: 'rollup',
+        rollupSpan: { kind: 'rollup', firstSequence: 1, lastSequence: 5 },
+        title: 'Updated and verified dashboard',
+        stepCount: 5,
+      })
+      const rollup = only(settled, 'rollup')[0]
+      expect(rollup.entries.map((entry) => entry.text)).toEqual(['Checked the schema.', 'Updated worker and chart.'])
+      expect(rollup.trailingTrace).toHaveLength(1)
+      expect(settled.items[2]).toMatchObject({
+        kind: 'assistant',
+        text: 'All set and verified.',
+        trace: [],
+      })
+    })
   })
 
   describe('recorded chats', () => {

@@ -1227,7 +1227,7 @@ export class ChatSession {
   #activity() {
     if (this.#compacting) return COMPACTING
     const call = this.#calls.at(-1)
-    if (call) return toolStatus(call.toolName, call.noun)
+    if (call) return toolStatus(call.toolName, call.noun, call.written)
     if (this.#streaming !== '') return WRITING
     return this.#reasoning === '' && this.#saving ? SAVING : THINKING
   }

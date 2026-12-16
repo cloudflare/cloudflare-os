@@ -898,6 +898,34 @@ const autoEdits: Scenario = {
   ),
 }
 
+const multiPhaseRun = call(
+  'executeCode',
+  { code: '// Add paragraph to decisions doc\nexport default async function (env) {\n  return await env.DECISIONS.appendText("Shipped unified activity rollups.")\n}\n' },
+  { output: 'Appended paragraph.\n' },
+)
+
+const multiPhase: Scenario = {
+  id: 'multi-phase',
+  title: 'Multi-phase rollup & live intent',
+  description:
+    'Shows the quiet Cloud mascot live status line with executeCode // intent while working, then collapses all three work phases into one TurnRollup row above the final answer.',
+  history: history([user('Review the decisions doc, add a summary paragraph, and update the chart.')]),
+  script: turn(
+    streamReasoning('Checking the existing decisions doc and chart files before editing.'),
+    streamTool(reads[0]),
+    { message: agent({ reasoning: 'Checking the existing decisions doc and chart files before editing.', toolCalls: [reads[0]] }), delay: 300 },
+    say(agent({ text: 'Reviewed the worker query.' })),
+    streamTool(edit),
+    streamTool(write),
+    { message: agent({ toolCalls: [edit, write] }), delay: 300 },
+    say(agent({ text: 'Updated the chart and trend helpers.' })),
+    streamTool(multiPhaseRun),
+    { stream: { type: 'toolOutputDelta', toolCallId: multiPhaseRun.toolCallId, delta: '' }, delay: 1400 },
+    { message: agent({ toolCalls: [multiPhaseRun] }), delay: 300 },
+    say(agent({ text: 'All done — I updated the chart to 12 weeks and appended the summary paragraph to the decisions doc.' })),
+  ),
+}
+
 export const SCENARIOS: Scenario[] = [
   plain,
   liveView,
@@ -910,6 +938,7 @@ export const SCENARIOS: Scenario[] = [
   output,
   docEdit,
   autoEdits,
+  multiPhase,
   gadgetAsks,
   worktree,
   errors,

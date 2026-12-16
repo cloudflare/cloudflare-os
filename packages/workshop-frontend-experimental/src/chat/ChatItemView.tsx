@@ -15,6 +15,7 @@ import { messageInfo, thinkingOf } from '@/blocks/messageInfo'
 import { OutputCard } from '@/blocks/OutputCard'
 import { SystemRow, type SystemRowProps } from '@/blocks/SystemRow'
 import { UserMessage } from '@/blocks/UserMessage'
+import { WorkRollup } from '@/blocks/WorkRollup'
 import type { ActionResult } from '@/blocks/usePending'
 import { useDevMode } from '@/hooks/useDevMode'
 import { useThinkingDisplay } from '@/hooks/useThinkingDisplay'
@@ -115,7 +116,12 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
   // were opened or put away, for when its details are shown.
   const thinking = thinkingKeys(item.key)
   const summaryKey = `trace-summary:${item.key}`
-  const open = useOpenKeys(disclosure, item.kind === 'assistant' ? [item.key, thinking.shown, thinking.hidden, summaryKey, ...item.trace.map(({ key }) => key)] : [item.key])
+  const openKeys = item.kind === 'assistant'
+    ? [item.key, thinking.shown, thinking.hidden, summaryKey, ...item.trace.map(({ key }) => key)]
+    : item.kind === 'rollup'
+      ? [item.key, summaryKey, ...item.trailingTrace.map(({ key }) => key)]
+      : [item.key]
+  const open = useOpenKeys(disclosure, openKeys)
   const isOpen = open.has(item.key)
   const toggle = () => disclosure.toggle(item.key)
   const joins = { above: joinsAbove, below: joinsBelow }
@@ -202,6 +208,55 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
             : undefined}
         />
       )
+    case 'rollup': {
+      const rollupOpen = open.has(item.key) !== stepsOpen
+      const trailingSummary = item.trailingTraceSpan
+        ? {
+            label: item.trailingTraceTitle ?? `Worked through ${item.trailingTrace.length} steps`,
+            stepCount: item.trailingTraceTitle ? item.trailingTrace.length : undefined,
+            animated: Boolean(item.trailingTraceTitle),
+            open: open.has(summaryKey) !== stepsOpen,
+            onToggle: () => disclosure.toggle(summaryKey),
+            seenKey: activityTitleKey(item.trailingTraceSpan),
+            onSeen: !item.trailingTraceTitle && handlers.onActivityVisible
+              ? () => handlers.onActivityVisible?.(item.trailingTraceSpan!)
+              : undefined,
+          }
+        : undefined
+      return (
+        <WorkRollup
+          title={item.title}
+          stepCount={item.stepCount}
+          errorCount={item.errorCount}
+          open={rollupOpen}
+          onToggle={toggle}
+          seenKey={activityTitleKey(item.rollupSpan)}
+          onSeen={!item.title && handlers.onActivityVisible
+            ? () => handlers.onActivityVisible?.(item.rollupSpan)
+            : undefined}
+        >
+          {item.entries.map((entry, idx) => (
+            <ChatItemView
+              key={entry.key}
+              item={entry}
+              disclosure={disclosure}
+              handlers={handlers}
+              restricted={restricted}
+              automatic={automatic}
+              joinsAbove={idx > 0}
+              joinsBelow={idx < item.entries.length - 1}
+            />
+          ))}
+          {item.trailingTrace.length > 0 && thinkingOf({
+            steps: item.trailingTrace,
+            toggledSteps: open,
+            onToggleStep: disclosure.toggle,
+            startOpen: stepsOpen,
+            summary: trailingSummary,
+          })}
+        </WorkRollup>
+      )
+    }
     case 'output':
       return (
         <OutputCard

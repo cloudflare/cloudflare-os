@@ -189,12 +189,12 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const list = useRef<MessageListHandle>(null)
   const [sentFirst] = useState(() => firstMessageOf(workspaceId, chatId))
   const work = chat.status === 'ready' ? chat.work : EMPTY_FEED.work
-  // Shown to start with, unless thinking is hidden (`prefs/thinkingDisplay`), when there is only the
-  // status until it is clicked; put away or opened by hand for this chat alone, which the setting
-  // changed since then undoes.
+  // Open live steps automatically only when thinking is set to Expanded; in Collapsed (default)
+  // and Hidden, show the quiet mascot + live status line until clicked, so the user sees what
+  // the agent is doing (including its executeCode intent) instead of a flat stream of tool calls.
   const [thinkingDisplay] = useThinkingDisplay()
   const [liveWorkToggled, setLiveWorkToggled] = useState<{ open: boolean; setting: ThinkingDisplay }>()
-  const liveWorkOpen = liveWorkToggled?.setting === thinkingDisplay ? liveWorkToggled.open : thinkingDisplay !== 'hidden'
+  const liveWorkOpen = liveWorkToggled?.setting === thinkingDisplay ? liveWorkToggled.open : thinkingDisplay === 'expanded'
   // Each step starts open where thinking is expanded, and as one line where it is collapsed, and a step's
   // key is toggled to have it the other way (`WorkLog`'s `startOpen`), which the reply they go to keeps
   // where it arrives into them.

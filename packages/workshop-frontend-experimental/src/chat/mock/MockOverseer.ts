@@ -774,14 +774,18 @@ export class MockOverseer {
           }
         }
       }
-      const title = intents[0]
-        ?? (edits > 0 && reads > 0
-          ? 'Reviewed files and updated workspace'
-          : edits > 0
-            ? 'Updated workspace files'
-            : reads > 0
-              ? 'Inspected workspace files'
-              : 'Completed agent work')
+      const title = span.kind === 'rollup'
+        ? (edits > 0 && reads > 0
+          ? 'Reviewed files, updated workspace, and ran script'
+          : (intents[0] ?? 'Investigated, updated, and verified workspace'))
+        : (intents[0]
+          ?? (edits > 0 && reads > 0
+            ? 'Reviewed files and updated workspace'
+            : edits > 0
+              ? 'Updated workspace files'
+              : reads > 0
+                ? 'Inspected workspace files'
+                : 'Completed agent work'))
       out[activityTitleKey(span)] = title
     }
     return out

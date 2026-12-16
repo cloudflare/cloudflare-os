@@ -814,10 +814,16 @@ describe('ChatSession', () => {
         { type: 'toolCallStarted', toolCallId: 'x', toolName: 'executeCode' },
         { type: 'toolCodeDelta', toolCallId: 'x', delta: '// Fetch open PR' },
       )
-      expect(ready(session).work).toMatchObject([{ label: 'Running code…', running: true }])
+      expect(ready(session)).toMatchObject({
+        activity: 'Running code',
+        work: [{ label: 'Running code…', running: true }],
+      })
 
       stream({ type: 'toolCodeDelta', toolCallId: 'x', delta: 's\nexport default async function() {}' })
-      expect(ready(session).work).toMatchObject([{ label: 'Fetch open PRs…', running: true }])
+      expect(ready(session)).toMatchObject({
+        activity: 'Fetch open PRs',
+        work: [{ label: 'Fetch open PRs…', running: true }],
+      })
     })
 
     it('adds what is being written to the steps already taken', async () => {
