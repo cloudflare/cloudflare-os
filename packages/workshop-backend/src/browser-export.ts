@@ -428,7 +428,8 @@ export type GadgetThumbnailCaptureResult =
       connectMs: number;
       renderMs: number;
     }
-  | { kind: "non_capturable" };
+  | { kind: "non_capturable" }
+  | { kind: "retryable_error" };
 
 async function sha256Hex(first: Uint8Array, second?: Uint8Array): Promise<string> {
   let input: BufferSource;
@@ -538,7 +539,8 @@ export async function captureGadgetThumbnailInBrowser(
       await isolatedRealm.evaluate(setDocumentTitle, documentTitle);
       if (await page.evaluate(isThumbnailUnavailable)) return { kind: "non_capturable" };
       const hasContent = await isolatedRealm.evaluate(prepareThumbnailCapture);
-      if (!hasContent || moduleError) return { kind: "non_capturable" };
+      if (moduleError) return { kind: "non_capturable" };
+      if (!hasContent) return { kind: "retryable_error" };
 
       const light = await page.screenshot({ type: "webp", quality: 80 });
       await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);

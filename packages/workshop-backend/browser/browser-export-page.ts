@@ -96,6 +96,10 @@ export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Pr
   const observer = new MutationObserver(() => {
     clearTimeout(quietTimer);
     quietTimer = setTimeout(() => {
+      const hasEarlyContent =
+        Boolean(document.body && ((document.body.innerText ?? "").trim().length > 0 ||
+          document.body.querySelector("svg, canvas, img") !== null));
+      if (!hasEarlyContent) return;
       clearTimeout(maxTimer);
       observer.disconnect();
       resolve();
@@ -108,6 +112,10 @@ export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Pr
     characterData: true,
   });
   quietTimer = setTimeout(() => {
+    const hasEarlyContent =
+      Boolean(document.body && ((document.body.innerText ?? "").trim().length > 0 ||
+        document.body.querySelector("svg, canvas, img") !== null));
+    if (!hasEarlyContent) return;
     clearTimeout(maxTimer);
     observer.disconnect();
     resolve();

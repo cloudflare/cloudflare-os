@@ -226,13 +226,20 @@ export const useLibraryThumbnails = ({
       }
       activeFetchesRef.current += 1
       void (async () => {
+        let fetchTimer: ReturnType<typeof setTimeout> | undefined
         try {
-          const bytes = await apiRef.current.getOutputThumbnail(
-            next.workspaceId,
-            next.workpieceId,
-            next.digest,
-            next.wantDark,
-          )
+          // Bound each byte RPC so stalled reads in one workspace cannot occupy all fetch slots.
+          const bytes = await Promise.race([
+            apiRef.current.getOutputThumbnail(
+              next.workspaceId,
+              next.workpieceId,
+              next.digest,
+              next.wantDark,
+            ),
+            new Promise<never>((_, reject) => {
+              fetchTimer = setTimeout(() => reject(new Error('Thumbnail byte fetch timed out')), 10_000)
+            }),
+          ])
           if (next.scope !== sessionScopeRef.current) return
           if (
             next.visibilityEpoch !== undefined &&
@@ -284,6 +291,7 @@ export const useLibraryThumbnails = ({
             }
           }
         } finally {
+          clearTimeout(fetchTimer)
           inFlightKeysRef.current.delete(next.inFlightKey)
           activeFetchesRef.current -= 1
           drainFetchQueue()
@@ -431,28 +439,30 @@ export const useLibraryThumbnails = ({
             if ((visibilityEpochRef.current.get(key) ?? 0) !== targetEpochs.get(key)) continue
             resolvedSignatureRef.current.delete(key)
             const output = outputsByKeyRef.current.get(key)
-            if (output?.owner) {
-              if (sharedMetaRef.current.delete(key)) clearedShared = true
-              if (visibleKeysRef.current.has(key)) {
-                clearTimeout(pendingTimersRef.current.get(key))
-                const expectedEpoch = targetEpochs.get(key) ?? 0
-                const timer = setTimeout(() => {
-                  pendingTimersRef.current.delete(key)
-                  if (
-                    scope !== sessionScopeRef.current ||
-                    !enabledRef.current ||
-                    !visibleKeysRef.current.has(key) ||
-                    (visibilityEpochRef.current.get(key) ?? 0) !== expectedEpoch
-                  ) return
-                  pendingResolveKeysRef.current.add(key)
-                  if (!resolveBatchQueuedRef.current) {
-                    resolveBatchQueuedRef.current = true
-                    queueMicrotask(flushResolveBatch)
-                  }
-                }, SHARED_REVALIDATE_MS)
-                pendingTimersRef.current.set(key, timer)
+            if (!output) continue
+            if (output.owner && sharedMetaRef.current.delete(key)) clearedShared = true
+            if (!visibleKeysRef.current.has(key)) continue
+            const polls = (sharedPollCountsRef.current.get(key) ?? 0) + 1
+            if (!output.owner && polls > MAX_SHARED_POLLS) continue
+            sharedPollCountsRef.current.set(key, polls)
+            clearTimeout(pendingTimersRef.current.get(key))
+            const expectedEpoch = targetEpochs.get(key) ?? 0
+            const retryDelay = output.owner ? SHARED_REVALIDATE_MS : Math.min(MAX_RETRY_MS, 4_000 * (2 ** Math.min(polls - 1, 3)))
+            const timer = setTimeout(() => {
+              pendingTimersRef.current.delete(key)
+              if (
+                scope !== sessionScopeRef.current ||
+                !enabledRef.current ||
+                !visibleKeysRef.current.has(key) ||
+                (visibilityEpochRef.current.get(key) ?? 0) !== expectedEpoch
+              ) return
+              pendingResolveKeysRef.current.add(key)
+              if (!resolveBatchQueuedRef.current) {
+                resolveBatchQueuedRef.current = true
+                queueMicrotask(flushResolveBatch)
               }
-            }
+            }, retryDelay)
+            pendingTimersRef.current.set(key, timer)
           }
           if (clearedShared) bump()
         }

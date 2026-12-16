@@ -10323,6 +10323,7 @@ class OverseerImpl implements AgentHooks {
 
     let initial = this.#getOrInitThumbnailRecord(workpieceId);
     if (this.#hasActiveMutableThumbnailHold(workpieceId)) {
+      this.#deferredThumbnailDemand.add(workpieceId);
       return { kind: "busy" };
     }
     if (initial.generation > expectedGeneration) {
@@ -10390,6 +10391,9 @@ class OverseerImpl implements AgentHooks {
       this.deleteGadgetSnapshots([snapshot.facetName]);
     }
 
+    if (captureResult.kind === "retryable_error") {
+      return { kind: "retryable_error" };
+    }
     if (captureResult.kind === "non_capturable") {
       this.#markThumbnailFailed(workpieceId, expectedGeneration);
       thumbnailLogger.info("gadget marked non-capturable for current generation", {
@@ -10412,6 +10416,7 @@ class OverseerImpl implements AgentHooks {
         return { kind: "skip" };
       }
       if (this.#hasActiveMutableThumbnailHold(workpieceId)) {
+        this.#deferredThumbnailDemand.add(workpieceId);
         return { kind: "busy" };
       }
       if (beforeUpload.generation !== expectedGeneration) {
@@ -10529,6 +10534,7 @@ class OverseerImpl implements AgentHooks {
 
       let current = this.#getOrInitThumbnailRecord(workpieceId);
       if (this.#hasActiveMutableThumbnailHold(workpieceId)) {
+        this.#deferredThumbnailDemand.add(workpieceId);
         for (let key of newKeys) {
           this.storage.pendingThumbnailUploads.delete(key);
           this.storage.pendingThumbnailDeletes.put({ key, createdAt: commitNow });
