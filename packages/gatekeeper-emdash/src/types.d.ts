@@ -47,6 +47,7 @@ export interface EmDashCollection {
     /** Defaults to createdAt, including when only order is supplied. */
     orderBy?: string;
     order?: "asc" | "desc";
+    /** Uses the site's search index or substring filter. New drafts appear after approval. */
     query?: string;
     authorId?: string;
     bylines?: string[] | "none";

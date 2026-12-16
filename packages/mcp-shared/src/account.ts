@@ -305,7 +305,14 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     callback: Fetcher<GatekeeperConnectCallback>, initiationNonce: string,
   ): Promise<void> {
     // Only arm the abandonment alarm for a first connect; a reconnect already has a server to keep.
+    if (this.independentOAuthGrants && this.ctx.storage.kv.get("closing")) {
+      throw new Error("This MCP account is disconnecting.");
+    }
+    const generation = this.connectionGeneration();
     if (!this.hasConnectedServer()) await this.ctx.storage.setAlarm(Date.now() + CONNECT_TIMEOUT_MS);
+    if (this.independentOAuthGrants && generation !== this.connectionGeneration()) {
+      throw new Error("This connection attempt was replaced by a newer one.");
+    }
     this.ctx.storage.kv.put("callback", callback);
     this.ctx.storage.kv.put<StoredNonce>("nonce", {
       value: initiationNonce,
@@ -351,6 +358,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
   }
 
   async prepareReconnect(initiationNonce: string): Promise<void> {
+    if (this.independentOAuthGrants) this.requireServer();
     this.advanceConnectionGeneration(this.independentOAuthGrants);
     this.ctx.storage.kv.put("expiredNotified", false);
     const displaced = this.takeParkedReconnect();
@@ -476,6 +484,9 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
         throw new Error(
           `The MCP server "${server.serverName}" rejected this deployment's configured token.`,
           { cause: err });
+      }
+      if (this.independentOAuthGrants && generation !== this.connectionGeneration()) {
+        throw new Error("This connection attempt was replaced by a newer one.", { cause: err });
       }
       // The endpoint answered with an authorization challenge, so OAuth is now the observed auth
       // mode even if deployment configuration optimistically called the portal public. Persist that
@@ -1240,6 +1251,11 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     const client = this.ctx.storage.kv.get<StoredOAuthClientInformation>("oauthClient");
     if (this.independentOAuthGrants) {
       this.advanceConnectionGeneration();
+      // Close both the current popup and new reconnects before snapshotting grants.
+      // Workshop can still call this object until the network revocations finish.
+      const kv = this.ctx.storage.kv;
+      kv.put("closing", true);
+      for (const key of ["server", "nonce", "pendingAuth", "oauthVerifier"]) kv.delete(key);
       // Take the grant before the first await. An abandonment alarm can run
       // while a failed first probe is already cleaning up.
       this.ctx.storage.kv.delete("tokens");

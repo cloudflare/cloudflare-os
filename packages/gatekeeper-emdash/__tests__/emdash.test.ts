@@ -390,56 +390,23 @@ describe("observations", () => {
       pages.close();
     },
   );
-  it("searches only the slug and stored display and search fields of pending drafts", async () => {
+  it("leaves query matching to EmDash even when provisional fields or slugs contain the term", async () => {
     const { session, get } = setup();
     const fallback = get.getMockImplementation()!;
     get.mockImplementation(async (path, params) =>
-      path === "schema/collections/posts"
-        ? {
-            item: {
-              ...model,
-              titleField: "headline",
-              fields: [
-                { slug: "title" },
-                { slug: "headline" },
-                { slug: "name" },
-                { slug: "notes", searchable: true },
-                { slug: "internal" },
-                {
-                  slug: "person",
-                  type: "reference",
-                  searchable: true,
-                  validation: { relation: "author" },
-                },
-              ],
-            },
-          }
+      path === "content/posts" && params?.q === "ssue"
+        ? { items: [{ ...story, data: { title: "SSUE report" } }] }
         : fallback(path, params),
     );
     const posts = await session({ kind: "Collection", id: "posts" });
     const id = await posts.write("createDraft", {
-      input: {
-        slug: "spring-edition",
-        fields: {
-          title: "April issue",
-          headline: "Fresh",
-          name: "Monthly",
-          notes: "Flowers",
-          internal: "Secret",
-        },
-      },
+      input: { slug: "spring-edition", fields: { title: "April issue" } },
     });
     const search = (query: string) =>
       posts.read("listEntries", { options: { status: "draft", query } });
-    for (const query of ["spring-edition", "  APRIL ", "fresh", "Monthly", "Flowers"])
-      expect(await search(query)).toMatchObject([{ id }]);
-    for (const query of ["title", "notes", "internal", "Secret"])
-      expect(await search(query)).toEqual([]);
-    const entry = posts.child("Entry", id);
-    const { revision } = await entry.read<Data>("read");
-    await entry.write("update", { revision, changes: { fields: { title: "May issue" } } });
-    expect(await search("April")).toEqual([]);
-    expect(await search("May")).toMatchObject([{ id }]);
+    expect(await search("ssue")).toMatchObject([{ id: story.id }]);
+    expect(await search("edition")).toEqual([]);
+    expect(await search("  ")).toMatchObject([{ id }]);
   });
   it("authorizes every page of an array read and rejects repeating cursors", async () => {
     const { session, get, queue } = setup();

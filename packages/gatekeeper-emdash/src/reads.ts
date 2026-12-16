@@ -60,7 +60,6 @@ export type Result = {
   cursor?: string | TransitionCursor | OrderedEntryCursor | RedirectCursor | InboxCursor;
   staleActions?: Set<string>;
   titleField?: string;
-  searchFields?: string[];
   /** Keep fallback values for pending edits separate from the RPC summary. */
   titleSources?: Map<string, Data>;
 };
@@ -606,7 +605,6 @@ export async function lookup(
   const protect = () => needs.push(privateNeed(r));
   const staleActions = new Set<string>();
   let titleField: string | undefined;
-  let searchFields: string[] | undefined;
   const titleSources = new Map<string, Data>();
   const isStale = async (change: Change, item: Data, revision: string | undefined) => {
     if (change.method === "unschedule")
@@ -629,7 +627,6 @@ export async function lookup(
       cursor: d?.nextCursor ? str(d.nextCursor) : undefined,
       ...(staleActions.size && { staleActions }),
       ...(titleField && { titleField }),
-      ...(searchFields && { searchFields }),
       ...(titleSources.size && { titleSources }),
     };
   };
@@ -830,27 +827,7 @@ export async function lookup(
           Object.keys(obj(row.data ?? {})).some((key) => key !== "title"),
         )
       ) {
-        const searchDrafts =
-          !!options.query &&
-          method === "listEntries" &&
-          pending.some((change) => change.method === "createDraft" && sameResource(r, change));
-        const model = await entryModel(api, r, searchDrafts);
-        titleField = configuredTitle(model);
-        if (searchDrafts) {
-          // The provider always searches slug. Restrict other matches to
-          // display and searchable columns which actually store values.
-          searchFields = rows(model?.fields ?? []).flatMap((column) => {
-            const key = str(column.slug);
-            if (column.type === "reference" && obj(column.validation ?? {}).relation) return [];
-            return key === titleField ||
-              key === "title" ||
-              key === "name" ||
-              column.searchable === true ||
-              column.searchable === 1
-              ? [key]
-              : [];
-          });
-        }
+        titleField = configuredTitle(await entryModel(api, r));
       }
       // EmDash lists live columns even with a newer working copy. Taking an
       // entry offline retains the working fields, but only publication promotes its slug.
@@ -953,7 +930,6 @@ export async function lookup(
         needs,
         staleActions,
         titleField,
-        searchFields,
         titleSources,
         cursor:
           remaining.size && extra.nextCursor

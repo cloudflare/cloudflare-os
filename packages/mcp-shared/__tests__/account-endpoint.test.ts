@@ -1068,6 +1068,43 @@ describe("connect initiation nonce", () => {
     expect(context.storage.kv.get("mcpSessionId")).toBe("public-session");
   });
 
+  it("closes existing and new popups while independent revocation is in flight", async () => {
+    let started!: () => void;
+    let finish!: () => void;
+    const revoking = new Promise<void>(resolve => { started = resolve; });
+    const release = new Promise<void>(resolve => { finish = resolve; });
+    class IndependentAccount extends OAuthFlowAccount {
+      protected override readonly independentOAuthGrants = true;
+      protected override async revokeOAuthToken() {
+        started();
+        await release;
+      }
+    }
+    const context = fakeContext();
+    const account = new IndependentAccount(context as never, {});
+    const kv = context.storage.kv;
+    const target = server("https://mcp.example/mcp");
+    kv.put("server", target);
+    kv.put("oauthClient", { client_id: "client-id" });
+    kv.put("oauthDiscovery", {});
+    kv.put("tokens", { access_token: "live" });
+    const nonce = "e".repeat(64);
+    await account.prepareReconnect(nonce);
+    const disconnect = account.revoke();
+    await revoking;
+    try {
+      expect(kv.get("nonce")).toBeUndefined();
+      expect(await account.beginConnect(nonce, target)).toEqual({ kind: "invalid" });
+      await expect(account.prepareReconnect("f".repeat(64))).rejects.toThrow(/not connected/);
+      await expect(account.setCallback({} as never, nonce)).rejects.toThrow(/disconnecting/);
+      await expect(account.getConnection(target.endpoint)).rejects.toThrow(/not connected/);
+    } finally {
+      finish();
+      await disconnect;
+    }
+    await expect(account.prepareReconnect(nonce)).rejects.toThrow(/not connected/);
+  });
+
   it.each(["alarm", "commit"])("disposes an expired independent grant on %s only once", async via => {
     class IndependentAccount extends PublicServerAccount {
       protected override readonly independentOAuthGrants = true;
