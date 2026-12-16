@@ -1039,6 +1039,17 @@ export class Actions {
         throw new ActionApplyError(
           "EmDash refused incompatible block fields. Use breaking: true to create an inactive version for review.",
         );
+      if (
+        dispatched &&
+        x.ref.kind === "Bylines" &&
+        x.method === "create" &&
+        e instanceof ProviderError &&
+        e.status === 409 &&
+        e.code === "CONFLICT"
+      )
+        throw new ActionApplyError(
+          "EmDash refused a duplicate byline. Check the slug, locale and linked user before submitting again.",
+        );
       // EmDash checks for content both before and after removing relations.
       // Even COLLECTION_HAS_CONTENT can mean a partial deletion.
       if (dispatched && x.method === "deleteCollection")

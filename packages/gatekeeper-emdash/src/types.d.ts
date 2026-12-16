@@ -838,8 +838,9 @@ export interface EmDashBylines {
   /** Searches by name or slug, with optional locale and account filters.
    * Existing credits keep saved values for filtered fields until edits apply.
    * Use get(id).read() to preview all pending changes. New credits use the site's default
-   * locale when available. If the manifest is restricted, list without a locale to see
-   * pending credits that omit it. Translations inherit the source user unless overridden. */
+   * locale when available. Locale filters defer new credits when the site cannot
+   * confirm a locale path or alias. User filters defer translations when their inherited
+   * link is unavailable. Omit those filters to include pending credits. */
   list(options?: {
     search?: string;
     locale?: string;

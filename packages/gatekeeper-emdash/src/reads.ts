@@ -712,26 +712,54 @@ async function siteLocales(api: Source) {
  * Saved pages already match the site's query. A restricted manifest must
  * never make them depend on admin access or on a draft that was filtered out.
  */
-async function filterPendingLocales(api: Source, result: Result, locale: unknown) {
+async function filterPendingLocales(api: Source, result: Result, locale: unknown, bylines = false) {
   const items = rows(result.value);
-  if (!items.some((item) => temporary(item.id))) return;
-  if (locale) {
-    const requested = str(locale);
-    const { resolve, fallback } = await siteLocales(api);
-    let usedManifest = false;
-    result.value = items.filter((item) => {
-      if (!temporary(item.id)) return true;
-      const code = item.locale ?? fallback;
-      if (!code) return false;
-      const actual = resolve(str(code));
-      if (resolve(requested).toLowerCase() !== actual.toLowerCase()) return false;
-      if (actual !== item.locale || actual.toLowerCase() !== requested.toLowerCase())
-        usedManifest = true;
-      item.locale = actual;
-      return true;
-    });
-    if (usedManifest) result.needs.push(["content-locales"]);
+  if (!locale || !items.some((item) => temporary(item.id))) return;
+  const requested = str(locale);
+  const { resolve, fallback, canonical } = await siteLocales(api);
+  // EmDash 1.7.1 publishes locale paths but omits Astro's alias map.
+  // A saved canonical byline returned by the locale filter proves an alias.
+  // Without that evidence, wait for approval instead of guessing a path.
+  const deferred = new Set<string>();
+  async function path(code: string) {
+    if (!bylines) return resolve(code);
+    const lower = code.toLowerCase();
+    if (canonical.has(lower)) return canonical.get(lower);
+    if (!canonical.size || deferred.has(lower)) return;
+    deferred.add(lower);
+    try {
+      const page = await api.tool("byline_list", { locale: code, limit: 40 });
+      for (const row of rows(page.items)) {
+        if (typeof row.locale !== "string") continue;
+        const known = canonical.get(row.locale.toLowerCase());
+        if (known) {
+          canonical.set(lower, known);
+          return known;
+        }
+      }
+    } catch {
+      // Optional evidence for the pending row cannot invalidate the saved page.
+    }
   }
+  const target = await path(requested);
+  const visible = [];
+  let usedManifest = false;
+  for (const item of items) {
+    if (!temporary(item.id)) {
+      visible.push(item);
+      continue;
+    }
+    const code = item.locale ?? fallback;
+    if (!code || !target) continue;
+    const actual = await path(str(code));
+    if (!actual || target.toLowerCase() !== actual.toLowerCase()) continue;
+    if (actual !== item.locale || actual.toLowerCase() !== requested.toLowerCase())
+      usedManifest = true;
+    item.locale = actual;
+    visible.push(item);
+  }
+  result.value = visible;
+  if (usedManifest) result.needs.push(["content-locales"]);
 }
 
 /** Keep the draft permission requirement only for visible provisional entries. */
@@ -758,18 +786,10 @@ async function previewBylinePage(
   const saved = rows(result.value);
   const working = new Map(saved.map((item) => [str(item.id), { ...item }]));
   const added: string[] = [];
-  // Only a linked-user filter needs to consult sources outside this page.
-  if (first && options.userId !== undefined) {
-    for (const change of pending) {
-      if (change.ref.kind !== "Bylines" || change.method !== "create") continue;
-      const { translationOf: source, userId } = obj(change.args.input);
-      if (!source || userId !== undefined || temporary(source) || working.has(str(source)))
-        continue;
-      const data = await currentRow(api.tool("byline_get", { id: source }));
-      if (data) working.set(str(source), { ...assertId(record(data), source) });
-    }
-  }
-  for (const change of pending) {
+  // A translation inherits its source's link at creation time. Defer reads
+  // outside this page until cheaper filters have selected the new credits.
+  const inherited = new Map<string, { source: string; before: number }>();
+  for (const [index, change] of pending.entries()) {
     if (change.ref.kind === "Byline" && change.method === "update") {
       const row = working.get(str(change.ref.id));
       if (row && bylineUrlMatches(change, row)) Object.assign(row, obj(change.args.patch));
@@ -779,8 +799,12 @@ async function previewBylinePage(
     if (first && change.method === "create") {
       const { translationOf, ...input } = obj(change.args.input);
       if (options.userId !== undefined && translationOf && input.userId === undefined) {
-        const source = working.get(str(translationOf));
-        if (source) input.userId = source.userId ?? null;
+        const id = str(translationOf);
+        const source = working.get(id);
+        const link = inherited.get(id);
+        if (source?.userId !== undefined) input.userId = source.userId;
+        else if (link) inherited.set(change.key, link);
+        else if (!temporary(id)) inherited.set(change.key, { source: id, before: index });
       }
       working.set(change.key, { isGuest: false, ...input, id: change.key });
       added.push(change.key);
@@ -792,19 +816,58 @@ async function previewBylinePage(
     if (
       !row ||
       (options.isGuest !== undefined && options.isGuest !== row.isGuest) ||
-      (options.userId !== undefined && options.userId !== row.userId) ||
+      (options.userId !== undefined && row.userId !== options.userId && !inherited.has(id)) ||
       (search &&
         ![row.displayName, row.slug].some((value) => String(value).toLowerCase().includes(search)))
     )
       return [];
     return [row];
   });
+  const candidates: Result = { value: created, needs: [] };
+  try {
+    await filterPendingLocales(api, candidates, options.locale, true);
+  } catch {
+    // The manifest can fail independently of the already successful byline list.
+    candidates.value = [];
+  }
+  const visible = [];
+  const sources = new Map<string, Data | undefined>();
+  for (const row of rows(candidates.value)) {
+    const link = inherited.get(str(row.id));
+    if (link && row.userId === undefined) {
+      const { source, before } = link;
+      if (!sources.has(source)) {
+        try {
+          const savedSource = await api.tool("byline_get", { id: source });
+          sources.set(source, assertId(record(savedSource), source));
+        } catch {
+          // A failed translation preview must not hide the saved directory.
+          sources.set(source, undefined);
+        }
+      }
+      const original = sources.get(source);
+      if (!original) continue;
+      const credit = { ...original };
+      for (const change of pending.slice(0, before)) {
+        if (
+          change.ref.kind === "Byline" &&
+          change.ref.id === source &&
+          change.method === "update" &&
+          bylineUrlMatches(change, credit)
+        )
+          Object.assign(credit, obj(change.args.patch));
+      }
+      row.userId = credit.userId ?? null;
+    }
+    if (options.userId === undefined || options.userId === row.userId) visible.push(row);
+  }
+  if (visible.length) result.needs.push(...candidates.needs);
   const filtered = [
     ...(search ? ["displayName", "slug"] : []),
     ...(options.isGuest !== undefined ? ["isGuest"] : []),
     ...(options.userId !== undefined ? ["userId"] : []),
   ];
-  result.value = created.concat(
+  result.value = visible.concat(
     saved.flatMap((item) => {
       const row = working.get(str(item.id));
       if (!row) return [];
@@ -815,7 +878,6 @@ async function previewBylinePage(
       return [row];
     }),
   );
-  await filterPendingLocales(api, result, options.locale);
 }
 
 /** Hierarchy is shared by every locale. Switching it off leaves existing
