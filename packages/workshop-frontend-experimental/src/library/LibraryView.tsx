@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { DiscoverCircleIcon, LibrariesIcon, PlusSignIcon } from '@/components/icons'
+import { DiscoverCircleIcon, LibrariesIcon, PlusSignIcon, Search01Icon } from '@/components/icons'
 import type { BlueprintOutput, OutputSummary } from '@gadgets/workshop-shared/api'
 import { AutomationRow, type AutomationRowProps } from '@/blocks/AutomationRow'
 import { AutomationsEmpty } from '@/blocks/AutomationsEmpty'
@@ -10,7 +10,7 @@ import { appPinSource } from '@/blocks/pinDrag'
 import type { SidebarPinning } from '@/blocks/SidebarPinning'
 import {
   Button, ENOUGH, EmptyState, HeaderBubble, type ListControls, ListGroup, ListToolbar, type ListView,
-  NoMatches, PageLayout, SearchField, Tabs, type TabsTab, formatActivity, groupByTime, useNarrowScreen,
+  NoMatches, PageLayout, SearchField, Tabs, type TabsTab, formatActivity, groupByTime, matchesSearch, useNarrowScreen,
 } from '@gadgets/ui'
 import { CardGrid } from '@/components/CardGrid'
 import { ViewModeToggle } from '@/components/ViewModeToggle'
@@ -18,9 +18,7 @@ import { resultKeys } from '@/hooks/resultKeys'
 import { GroupedList } from '@/components/GroupedList'
 import { AUTOMATION_EXAMPLES } from '@/automations/startDrafts'
 import type { WorkspaceLooksById } from '@/workspaces/useWorkspaceLooks'
-import {
-  APP, libraryMatchScore, outputDetail, outputKey, outputSecondarySearchText, outputTitle, outputWorkspace, type LibraryOrder,
-} from './libraryList'
+import { APP, outputDetail, outputKey, outputSearchText, outputTitle, outputWorkspace, type LibraryOrder } from './libraryList'
 import { needingYou } from './libraryRecent'
 import { NewOutputItems, NewOutputMenu } from './NewOutputMenu'
 import type { LibraryState } from './OutputsFeed'
@@ -34,17 +32,17 @@ const TYPE = 'type:'
 
 const isApp = (output: OutputSummary) => output.output === undefined
 
-/** The Automations tab (and global search section) inside Library. */
+/** The Automations tab inside Library. */
 export type LibraryAutomationsSection = {
   status: 'loading' | 'ready' | 'failed'
   /** Set when subscribing to automations failed before any snapshot arrived. */
   error?: { message: string; retry: () => void }
   /** Total automations before search/filters. */
   total: number
-  /** Groups for the Automations tab, after Automations' filters and order. */
+  /** Groups for the Automations tab, after Automations' search, filters, and order. */
   groups: { key: string; label: string; rows: Array<{ key: string; row: AutomationRowProps }> }[]
-  /** Rows matching the global Library search query (ignoring tab-local filters). */
-  searchRows: Array<{ key: string; row: AutomationRowProps }>
+  /** Number of automations matching the active Library search query (for the tab count while viewing another tab). */
+  searchMatchCount: number
   /** Controls for the Automations tab. */
   controls: Pick<ListControls, 'order' | 'filter'>
   onShowAll: () => void
@@ -93,9 +91,9 @@ export type LibraryViewProps = {
   sidebarOf?: (output: OutputSummary) => SidebarPinning
   /** Why the last thing asked for from a more menu was not done. */
   problem?: string
-  /** Cross-workspace automations, shown in the Automations tab and in global search results. */
+  /** Cross-workspace automations, shown in the Automations tab. */
   automations?: LibraryAutomationsSection
-  /** Global search query across all Library tabs. */
+  /** Shared search query across the Library tabs (narrows the active tab alongside its filters). */
   searchValue?: string
   onSearchChange?: (query: string) => void
 }
@@ -103,8 +101,9 @@ export type LibraryViewProps = {
 /**
  * The Library page: everything the user's workspaces build and run, split into three clear tabs —
  * Apps (custom gadgets), Outputs (formatted docs, sheets, slides, …), and Automations —
- * under a page-wide search bar and New menu. When search is empty, each tab has its own labeled
- * Filter, Sort, and View controls; typing into Search shows grouped matches across every tab.
+ * under a shared search bar, View toggle, and New menu. Search composes with each tab's Filter,
+ * Sort, and View controls while displaying live match counts on every tab so hits on other tabs
+ * stay one click away.
  */
 export const LibraryView = ({
   tab, onTabChange, library, catchingUp, list, formats, stars, onStarredChange, onOpenOutput, outputHref, onOpenWorkspace, workspaceHref, onNew, onExplore, looks, me,
@@ -129,24 +128,11 @@ export const LibraryView = ({
   const appsWaiting = apps.reduce((sum, output) => sum + waitingCount(output), 0)
   const outputsWaiting = formattedOutputs.reduce((sum, output) => sum + waitingCount(output), 0)
 
-  // Fixed, non-overflowing tabs: Apps, Outputs, Automations (carrying per-tab approval counts).
-  const tabs: TabsTab<string>[] = [
-    {
-      value: APPS_TAB,
-      label: 'Apps',
-      ...(appsWaiting > 0 ? { count: { value: appsWaiting, label: 'waiting on you', dot: true } } : {}),
-    },
-    {
-      value: OUTPUTS_TAB,
-      label: 'Outputs',
-      ...(outputsWaiting > 0 ? { count: { value: outputsWaiting, label: 'waiting on you', dot: true } } : {}),
-    },
-    ...(automations ? [{ value: AUTOMATIONS_TAB, label: 'Automations' }] : []),
-  ]
+  const tabIds = [APPS_TAB, OUTPUTS_TAB, ...(automations ? [AUTOMATIONS_TAB] : [])]
 
   // Recognize the fixed tabs first so a custom format named `automations` cannot
   // hijack navigation; only map unrecognized legacy format IDs (`?tab=document`, `?tab=app`, …).
-  const current = tab && tabs.some(({ value }) => value === tab)
+  const current = tab && tabIds.includes(tab)
     ? tab
     : tab === APP.id
       ? APPS_TAB
@@ -198,7 +184,7 @@ export const LibraryView = ({
         value: order.value === 'type' ? (nonTypeOrders[0]?.id ?? order.value) : order.value,
       }
 
-  // Active artifact tab's items, narrowed by its filters (global search is handled separately below).
+  // Active artifact tab's items, narrowed by both the shared search query and the tab's filters.
   const inTab = isAppsTab ? apps : formattedOutputs
   const shown = list.narrow(inTab)
   const timeOf = (output: OutputSummary) => formatActivity(list.order.at(output))
@@ -227,31 +213,50 @@ export const LibraryView = ({
     })),
   ]
 
-  // Global search results across Apps, Outputs, and Automations, ranked by match relevance.
-  type SearchHit =
-    | { kind: 'output'; key: string; score: number; at: number; title: string; output: OutputSummary }
-    | { kind: 'automation'; key: string; score: number; at: number; title: string; row: AutomationRowProps }
-  const automationSecondary = (row: AutomationRowProps) =>
-    [row.description, row.resource?.title, row.gadget?.title !== 'its gadget' ? row.gadget?.title : undefined, row.workspace?.title]
-      .filter(Boolean).join(' ')
-  const searchHits: SearchHit[] = searching
+  // Live match counts across all three tabs while searching so hits on other tabs stay visible.
+  const shownAutomations = automations ? automations.groups.reduce((sum, { rows }) => sum + rows.length, 0) : 0
+  const appsSearchCount = isAppsTab
+    ? shown.length
+    : searching
+      ? apps.filter((output) => matchesSearch(outputSearchText(output), activeSearchValue)).length
+      : 0
+  const outputsSearchCount = isOutputsTab
+    ? shown.length
+    : searching
+      ? formattedOutputs.filter((output) => matchesSearch(outputSearchText(output), activeSearchValue)).length
+      : 0
+  const automationsSearchCount = isAutomationsTab ? shownAutomations : (automations?.searchMatchCount ?? 0)
+  const showAppsCount = searching && library.status === 'ready' && (!catchingUp || appsSearchCount > 0)
+  const showOutputsCount = searching && library.status === 'ready' && (!catchingUp || outputsSearchCount > 0)
+  const showAutomationsCount = searching && automations !== undefined && (automations.status === 'ready' || automationsSearchCount > 0)
+
+  const matchBadge = (count: number) => ({ value: count, label: count === 1 ? 'match' : 'matches' })
+
+  // Fixed, non-overflowing tabs: Apps, Outputs, Automations (carrying approval dots and search badges).
+  const tabs: TabsTab<string>[] = [
+    {
+      value: APPS_TAB,
+      label: 'Apps',
+      ...(appsWaiting > 0 ? { count: { value: appsWaiting, label: 'waiting on you', dot: true } } : {}),
+      ...(showAppsCount ? { badge: matchBadge(appsSearchCount) } : {}),
+    },
+    {
+      value: OUTPUTS_TAB,
+      label: 'Outputs',
+      ...(outputsWaiting > 0 ? { count: { value: outputsWaiting, label: 'waiting on you', dot: true } } : {}),
+      ...(showOutputsCount ? { badge: matchBadge(outputsSearchCount) } : {}),
+    },
+    ...(automations
+      ? [{ value: AUTOMATIONS_TAB, label: 'Automations', ...(showAutomationsCount ? { badge: matchBadge(automationsSearchCount) } : {}) }]
+      : []),
+  ]
+  const otherMatchingTabs = searching
     ? [
-        ...all.flatMap((output): SearchHit[] => {
-          const title = outputTitle(output)
-          const score = libraryMatchScore(activeSearchValue, title, outputSecondarySearchText(output))
-          return score > 0 ? [{ kind: 'output', key: `output:${outputKey(output)}`, score, at: output.lastActive.getTime(), title, output }] : []
-        }),
-        ...(automations?.searchRows ?? []).map(({ key, row }): SearchHit => ({
-          kind: 'automation',
-          key: `automation:${key}`,
-          score: Math.max(1, libraryMatchScore(activeSearchValue, row.title, automationSecondary(row))),
-          at: 0,
-          title: row.title,
-          row,
-        })),
-      ].toSorted((a, b) => b.score - a.score || b.at - a.at || a.title.localeCompare(b.title))
+        ...(current !== APPS_TAB && appsSearchCount > 0 ? [{ value: APPS_TAB, label: 'Apps', count: appsSearchCount }] : []),
+        ...(current !== OUTPUTS_TAB && outputsSearchCount > 0 ? [{ value: OUTPUTS_TAB, label: 'Outputs', count: outputsSearchCount }] : []),
+        ...(current !== AUTOMATIONS_TAB && automations && automationsSearchCount > 0 ? [{ value: AUTOMATIONS_TAB, label: 'Automations', count: automationsSearchCount }] : []),
+      ]
     : []
-  const totalSearchMatches = searchHits.length
 
   // Shared props for output rows and cards.
   const propsOf = (output: OutputSummary) => ({
@@ -270,17 +275,15 @@ export const LibraryView = ({
   // Empty checks per tab and across the whole library.
   const totalEverything = all.length + (automations?.total ?? 0)
   const allFeedsReady = library.status === 'ready' && !catchingUp && (!automations || automations.status === 'ready')
-  const searchLoading = library.status === 'loading' || Boolean(catchingUp) || automations?.status === 'loading'
-  const searchIncomplete = library.status === 'failed' || automations?.status === 'failed'
   const allLibraryEmpty = allFeedsReady && totalEverything === 0
   const artifactTabEmpty = isArtifactTab && library.status === 'ready' && !catchingUp && inTab.length === 0
   const automationsEmpty = isAutomationsTab && automations.status === 'ready' && automations.total === 0
   const activeTabEmpty = artifactTabEmpty || automationsEmpty
 
   // Active tab's toolbar (on desktop, the grid/list view toggle sits inline with Row 1's Search bar;
-  // while searching or on Automations it stays full-size and fades out as the search pill grows over it).
+  // on Automations or an empty artifact tab it stays full-size and fades out as Search grows over it).
   const searchControl = narrow ? { value: activeSearchValue, onChange: activeSearchChange } : undefined
-  const showViewToggle = !searching && isArtifactTab && !artifactTabEmpty
+  const showViewToggle = isArtifactTab && !artifactTabEmpty
   const viewToggleAway = !showViewToggle
   const viewToggle = (
     <div
@@ -294,40 +297,30 @@ export const LibraryView = ({
       </div>
     </div>
   )
-  const toolbar = searching
+  const toolbar = isAutomationsTab
     ? (
         <ListToolbar
-          noun="the library"
+          noun="automations"
           search={searchControl}
+          order={automationsEmpty ? undefined : automations.controls.order}
+          filter={automationsEmpty ? undefined : automations.controls.filter}
           at={narrow ? 'bottom' : 'top'}
           inline={!narrow}
           labeled={!narrow}
         />
       )
-    : isAutomationsTab
-      ? (
-          <ListToolbar
-            noun="automations"
-            search={searchControl}
-            order={automationsEmpty ? undefined : automations.controls.order}
-            filter={automationsEmpty ? undefined : automations.controls.filter}
-            at={narrow ? 'bottom' : 'top'}
-            inline={!narrow}
-            labeled={!narrow}
-          />
-        )
-      : (
-          <ListToolbar
-            noun={isOutputsTab ? 'outputs' : 'apps'}
-            search={searchControl}
-            view={narrow && !artifactTabEmpty ? list.controls.view : undefined}
-            order={artifactTabEmpty ? undefined : toolbarOrder}
-            filter={artifactTabEmpty ? undefined : toolbarFilter}
-            at={narrow ? 'bottom' : 'top'}
-            inline={!narrow}
-            labeled={!narrow}
-          />
-        )
+    : (
+        <ListToolbar
+          noun={isOutputsTab ? 'outputs' : 'apps'}
+          search={searchControl}
+          view={narrow && !artifactTabEmpty ? list.controls.view : undefined}
+          order={artifactTabEmpty ? undefined : toolbarOrder}
+          filter={artifactTabEmpty ? undefined : toolbarFilter}
+          at={narrow ? 'bottom' : 'top'}
+          inline={!narrow}
+          labeled={!narrow}
+        />
+      )
 
   const newItems = (
     <NewOutputItems
@@ -348,10 +341,36 @@ export const LibraryView = ({
   )
 
   const note = 'flex flex-wrap items-center justify-center gap-x-3 px-4 text-center text-base text-kumo-subtle'
-  const shownAutomations = automations ? automations.groups.reduce((sum, { rows }) => sum + rows.length, 0) : 0
   const hideControlsForEmpty = allLibraryEmpty && !searching
   const showDesktopSearchRow = !narrow && !hideControlsForEmpty
   const showDesktopToolbar = !narrow && !activeTabEmpty
+  const clearArtifactTab = () => {
+    list.showAll()
+    activeSearchChange('')
+  }
+  const clearAutomationsTab = () => {
+    automations?.onShowAll()
+    activeSearchChange('')
+  }
+  const renderNoTabMatches = (noun: string, onShowAll: () => void) =>
+    otherMatchingTabs.length > 0
+      ? (
+          <EmptyState
+            size="section"
+            tinted
+            icon={Search01Icon}
+            title={`No ${noun} match`}
+            description="Found matches in other tabs, or clear the search and filters to see everything again."
+            actions={[
+              ...otherMatchingTabs.map(({ value, label, count }) => ({
+                label: `View ${count} in ${label}`,
+                onClick: () => handleTabChange(value),
+              })),
+              { label: 'Show all', onClick: onShowAll },
+            ]}
+          />
+        )
+      : <NoMatches noun={noun} onShowAll={onShowAll} />
 
   const renderCard = (value: OutputSummary, time: string, variant: 'tile' | 'card') => (
     <LibraryCard
@@ -390,8 +409,8 @@ export const LibraryView = ({
               />
             )
           : cardStyle === 'tiles'
-            ? <CardGrid tiles groups={toGridGroups('tile')} />
-            : <CardGrid large groups={toGridGroups('card')} />}
+            ? <CardGrid tiles animated={!searching} groups={toGridGroups('tile')} />
+            : <CardGrid large animated={!searching} groups={toGridGroups('card')} />}
       </div>
     )
   }
@@ -435,142 +454,104 @@ export const LibraryView = ({
           </div>
         )}
 
-        {searching ? (
-          <div className="flex flex-1 flex-col gap-5 pt-1.5">
-            <p role="status" className="sr-only">
-              {totalSearchMatches > 0
-                ? `${totalSearchMatches} ${totalSearchMatches === 1 ? 'result' : 'results'} across Library${searchLoading ? ' · Loading more…' : searchIncomplete ? ' · Results incomplete' : ''}`
-                : searchLoading
-                  ? 'Searching Library…'
-                  : searchIncomplete
-                    ? 'Search results incomplete'
-                    : 'No matches across Library'}
-            </p>
+        <Tabs
+          value={current}
+          onValueChange={handleTabChange}
+          tabs={tabs}
+          aria-label="Library"
+          scrolls
+          align="start"
+          // Keep `end` non-undefined on desktop so Tabs never remounts BaseTabs.List (dropping focus)
+          // when switching between a populated tab and an empty tab.
+          end={narrow ? undefined : (showDesktopToolbar ? toolbar : null)}
+          className="flex-1 gap-4"
+        >
+          <Tabs.Panel value={current} className="flex flex-1 flex-col gap-5">
             {problem && <p role="alert" className="px-4 text-center text-base text-kumo-subtle">{problem}</p>}
-            {library.status === 'failed' && (
-              <p className={note}>
-                Couldn’t load apps and outputs: {library.message}
-                <Button variant="ghost" onClick={library.retry}>Try again</Button>
-              </p>
-            )}
-            {automations?.status === 'failed' && automations.error && (
-              <p className={note}>
-                Couldn’t load automations: {automations.error.message}
-                <Button variant="ghost" onClick={automations.error.retry}>Try again</Button>
-              </p>
-            )}
-            {totalSearchMatches === 0 && searchLoading && (
-              <p role="status" className="appears-late px-4 text-center text-base text-kumo-subtle">Searching the library…</p>
-            )}
-            {totalSearchMatches === 0 && !searchLoading && !searchIncomplete && (
-              <NoMatches noun="the library" onShowAll={() => activeSearchChange('')} />
-            )}
-            {searchHits.length > 0 && (
-              <ListGroup label="Search results">
-                {searchHits.map((hit) =>
-                  hit.kind === 'output'
-                    ? <LibraryRow key={hit.key} {...propsOf(hit.output)} detail={outputDetail(hit.output)} time={formatActivity(hit.output.lastActive)} />
-                    : <AutomationRow key={hit.key} {...hit.row} />,
+
+            {isAutomationsTab && (
+              <>
+                {automations.status === 'loading' && automations.total === 0 && (
+                  <p role="status" className="appears-late px-4 text-center text-base text-kumo-subtle">Loading automations…</p>
                 )}
-              </ListGroup>
+                {automations.status === 'failed' && automations.error && (
+                  <p className={note}>
+                    Couldn’t load automations: {automations.error.message}
+                    <Button variant="ghost" onClick={automations.error.retry}>Try again</Button>
+                  </p>
+                )}
+                {automationsEmpty && !searching && (
+                  <div className="flex flex-1 flex-col justify-center">
+                    <AutomationsEmpty examples={AUTOMATION_EXAMPLES} onTry={automations.onTry} onAdd={automations.onAdd} />
+                  </div>
+                )}
+                {((automations.total > 0 && shownAutomations === 0) || (automationsEmpty && searching)) && (
+                  renderNoTabMatches('automations', clearAutomationsTab)
+                )}
+                {shownAutomations > 0 && (
+                  <div key={automations.controls.order?.value} className="flex flex-col gap-6">
+                    {automations.groups.map(({ key, label, rows }) => (
+                      <section key={key} className="flex flex-col gap-2">
+                        <h2 className="px-4 text-sm font-normal text-kumo-subtle">{label}</h2>
+                        <ListGroup label={label}>
+                          {rows.map(({ key: rowKey, row }) => <AutomationRow key={rowKey} {...row} />)}
+                        </ListGroup>
+                      </section>
+                    ))}
+                  </div>
+                )}
+              </>
             )}
-          </div>
-        ) : (
-          <Tabs
-            value={current}
-            onValueChange={handleTabChange}
-            tabs={tabs}
-            aria-label="Library"
-            scrolls
-            align="start"
-            end={showDesktopToolbar ? toolbar : undefined}
-            className="flex-1 gap-4"
-          >
-            <Tabs.Panel value={current} className="flex flex-1 flex-col gap-5">
-              {problem && <p role="alert" className="px-4 text-center text-base text-kumo-subtle">{problem}</p>}
 
-              {isAutomationsTab && (
-                <>
-                  {automations.status === 'loading' && automations.total === 0 && (
-                    <p role="status" className="appears-late px-4 text-center text-base text-kumo-subtle">Loading automations…</p>
-                  )}
-                  {automations.status === 'failed' && automations.error && (
-                    <p className={note}>
-                      Couldn’t load automations: {automations.error.message}
-                      <Button variant="ghost" onClick={automations.error.retry}>Try again</Button>
-                    </p>
-                  )}
-                  {automationsEmpty && (
-                    <div className="flex flex-1 flex-col justify-center">
-                      <AutomationsEmpty examples={AUTOMATION_EXAMPLES} onTry={automations.onTry} onAdd={automations.onAdd} />
-                    </div>
-                  )}
-                  {automations.total > 0 && shownAutomations === 0 && (
-                    <NoMatches noun="automations" onShowAll={automations.onShowAll} />
-                  )}
-                  {shownAutomations > 0 && (
-                    <div key={automations.controls.order?.value} className="flex flex-col gap-6">
-                      {automations.groups.map(({ key, label, rows }) => (
-                        <section key={key} className="flex flex-col gap-2">
-                          <h2 className="px-4 text-sm font-normal text-kumo-subtle">{label}</h2>
-                          <ListGroup label={label}>
-                            {rows.map(({ key: rowKey, row }) => <AutomationRow key={rowKey} {...row} />)}
-                          </ListGroup>
-                        </section>
-                      ))}
-                    </div>
-                  )}
-                </>
-              )}
-
-              {isArtifactTab && (
-                <>
-                  {artifactTabEmpty ? (
-                    <div className="flex flex-1 flex-col justify-center">
-                      <EmptyState
-                        size={allLibraryEmpty ? 'page' : 'section'}
-                        tinted={!allLibraryEmpty}
-                        icon={LibrariesIcon}
-                        title={
-                          allLibraryEmpty
-                            ? 'Nothing in your library yet'
-                            : isOutputsTab
-                              ? 'No outputs yet'
-                              : 'No apps yet'
-                        }
-                        description={
-                          isOutputsTab && !allLibraryEmpty
-                            ? 'Documents, spreadsheets, and presentations your chats create are kept here, to open and share.'
-                            : 'The apps, outputs, and automations your chats make are kept here, to open and share. Ask for something in a chat, or start from a blueprint.'
-                        }
-                        actions={[
-                          formats.length > 0 || automations
-                            ? { label: 'Make something', icon: PlusSignIcon, variant: 'primary', menu: newItems }
-                            : { label: 'Make something', icon: PlusSignIcon, variant: 'primary', onClick: () => onNew() },
-                          { label: 'Explore blueprints', icon: DiscoverCircleIcon, onClick: onExplore },
-                        ]}
-                      />
-                    </div>
-                  ) : (
-                    <>
-                      {(library.status === 'loading' || (catchingUp && inTab.length === 0)) && (
-                        <p role="status" className="appears-late px-4 text-center text-base text-kumo-subtle">Loading the library…</p>
-                      )}
-                      {library.status === 'failed' && (
-                        <p className={note}>
-                          Couldn’t load the library: {library.message}
-                          <Button variant="ghost" onClick={library.retry}>Try again</Button>
-                        </p>
-                      )}
-                      {inTab.length > 0 && shown.length === 0 && !hasStaleTypeFilter && <NoMatches onShowAll={list.showAll} />}
-                      {groups.length > 0 && renderOutputGroups(groups, `${current}:${list.mode}:${list.order.id}`, isAppsTab ? 'tiles' : 'cards')}
-                    </>
-                  )}
-                </>
-              )}
-            </Tabs.Panel>
-          </Tabs>
-        )}
+            {isArtifactTab && (
+              <>
+                {artifactTabEmpty && !searching ? (
+                  <div className="flex flex-1 flex-col justify-center">
+                    <EmptyState
+                      size={allLibraryEmpty ? 'page' : 'section'}
+                      tinted={!allLibraryEmpty}
+                      icon={LibrariesIcon}
+                      title={
+                        allLibraryEmpty
+                          ? 'Nothing in your library yet'
+                          : isOutputsTab
+                            ? 'No outputs yet'
+                            : 'No apps yet'
+                      }
+                      description={
+                        isOutputsTab && !allLibraryEmpty
+                          ? 'Documents, spreadsheets, and presentations your chats create are kept here, to open and share.'
+                          : 'The apps, outputs, and automations your chats make are kept here, to open and share. Ask for something in a chat, or start from a blueprint.'
+                      }
+                      actions={[
+                        formats.length > 0 || automations
+                          ? { label: 'Make something', icon: PlusSignIcon, variant: 'primary', menu: newItems }
+                          : { label: 'Make something', icon: PlusSignIcon, variant: 'primary', onClick: () => onNew() },
+                        { label: 'Explore blueprints', icon: DiscoverCircleIcon, onClick: onExplore },
+                      ]}
+                    />
+                  </div>
+                ) : (
+                  <>
+                    {(library.status === 'loading' || (catchingUp && inTab.length === 0)) && (
+                      <p role="status" className="appears-late px-4 text-center text-base text-kumo-subtle">Loading the library…</p>
+                    )}
+                    {library.status === 'failed' && (
+                      <p className={note}>
+                        Couldn’t load the library: {library.message}
+                        <Button variant="ghost" onClick={library.retry}>Try again</Button>
+                      </p>
+                    )}
+                    {((inTab.length > 0 && shown.length === 0 && !hasStaleTypeFilter) || (artifactTabEmpty && searching)) && (
+                      renderNoTabMatches(isOutputsTab ? 'outputs' : 'apps', clearArtifactTab)
+                    )}
+                    {groups.length > 0 && renderOutputGroups(groups, `${current}:${list.mode}:${list.order.id}`, isAppsTab ? 'tiles' : 'cards')}
+                  </>
+                )}
+              </>
+            )}
+          </Tabs.Panel>
+        </Tabs>
       </div>
       </PageLayout>
     </div>

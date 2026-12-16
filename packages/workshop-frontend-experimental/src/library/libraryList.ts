@@ -130,48 +130,10 @@ const workspaceFilters = (outputs: OutputSummary[], looks: WorkspaceLooksById): 
     }))
 }
 
-/** What a library search looks for on an output besides its title: kind, workspace and owner. */
-export const outputSecondarySearchText = (output: OutputSummary) => {
-  const { noun, plural } = outputType(output)
-  return [noun, plural, outputWorkspaceTitle(output), output.owner?.name].filter(Boolean).join(' ')
-}
-
 /** What a library search looks for on an output: its title, kind, workspace and owner. */
-export const outputSearchText = (output: OutputSummary) =>
-  [outputTitle(output), outputSecondarySearchText(output)].filter(Boolean).join(' ')
-
-const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
-const words = (text: string) => plain(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean)
-
-/**
- * Scores how well an item's `title` and `secondary` text match `query` (`0` = no match).
- * Title matches outrank secondary metadata (type, workspace, owner, description) so mixed
- * Apps, Outputs, and Automations rank by accuracy rather than category.
- */
-export const libraryMatchScore = (query: string, title: string, secondary = ''): number => {
-  const normalizedQuery = plain(query).trim()
-  if (!normalizedQuery) return 0
-  const terms = normalizedQuery.split(/\s+/)
-  const normalizedTitle = plain(title)
-  const normalizedSecondary = plain(secondary)
-  const titleWords = words(title)
-  const secondaryWords = words(secondary)
-
-  let score = 0
-  for (const term of terms) {
-    if (titleWords.some((word) => word === term)) score += 12
-    else if (normalizedTitle.startsWith(term)) score += 10
-    else if (titleWords.some((word) => word.startsWith(term))) score += 8
-    else if (normalizedTitle.includes(term)) score += 5
-    else if (secondaryWords.some((word) => word.startsWith(term))) score += 2
-    else if (normalizedSecondary.includes(term)) score += 1
-    else return 0
-  }
-
-  if (normalizedTitle === normalizedQuery) score += 100
-  else if (normalizedTitle.startsWith(normalizedQuery)) score += 20
-  else if (normalizedTitle.includes(normalizedQuery)) score += 10
-  return score
+export const outputSearchText = (output: OutputSummary) => {
+  const { noun, plural } = outputType(output)
+  return [outputTitle(output), noun, plural, outputWorkspaceTitle(output), output.owner?.name].filter(Boolean).join(' ')
 }
 
 /**

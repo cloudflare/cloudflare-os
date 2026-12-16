@@ -96,13 +96,17 @@ const Harness = ({
   onAddAutomation = () => {},
 }: HarnessProps) => {
   const [tab, setTab] = useState(initialTab)
-  const [searchValue, setSearchValue] = useState(initialSearch)
   const outputs = outputsOverride ?? (noOutputsOrFormats ? OUTPUTS.filter((o) => !o.output) : OUTPUTS)
   const formats = noOutputsOrFormats ? [] : FORMATS
   const automations = emptyAutomations ? [] : AUTOMATIONS
-  const list = useListView(`test-library-${id}`, libraryList(outputs, formats))
+  const list = useListView(`test-library-${id}`, { ...libraryList(outputs, formats), startsSearchedFor: initialSearch })
   const automationsSpec = automationList(automations)
-  const automationsList = useListView(`test-automations-${id}`, automationsSpec)
+  const automationsList = useListView(`test-automations-${id}`, { ...automationsSpec, startsSearchedFor: initialSearch })
+  const searchValue = list.controls.search.value
+  const setSearchValue = (next: string) => {
+    list.controls.search.onChange(next)
+    automationsList.controls.search.onChange(next)
+  }
 
   const automationRowOf = (each: ListedAutomation) => ({
     title: each.hook.description.title,
@@ -114,9 +118,9 @@ const Harness = ({
   })
 
   const searching = searchValue.trim() !== ''
-  const searchAutomations = searching
-    ? automations.filter((item) => matchesSearch(automationsSpec.searchText(item), searchValue)).map((value) => ({ key: value.key, row: automationRowOf(value) }))
-    : []
+  const automationSearchMatchCount = searching
+    ? automations.filter((item) => matchesSearch(automationsSpec.searchText(item), searchValue)).length
+    : 0
 
   return (
     <LibraryView
@@ -145,9 +149,12 @@ const Harness = ({
           label,
           rows: entries.map(({ value }) => ({ key: value.key, row: automationRowOf(value) })),
         })),
-        searchRows: searchAutomations,
+        searchMatchCount: automationSearchMatchCount,
         controls: automationsList.controls,
-        onShowAll: automationsList.showAll,
+        onShowAll: () => {
+          automationsList.showAll()
+          list.controls.search.onChange('')
+        },
         onTry: onTryAutomation,
         onAdd: onAddAutomation,
       }}
@@ -169,7 +176,7 @@ const mount = async (props: Omit<HarnessProps, 'id'> = {}) => {
 }
 
 describe('LibraryView', () => {
-  it('separates Apps, Outputs, and Automations tabs and searches across all of them globally', async () => {
+  it('separates Apps, Outputs, and Automations tabs, narrows the active tab on search with live counts on every tab, and jumps across matching tabs', async () => {
     const container = await mount()
 
     // Fixed tabs: Apps, Outputs, Automations (no All tab).
@@ -180,24 +187,35 @@ describe('LibraryView', () => {
     expect(container.textContent).toContain('Expense Tracker')
     expect(container.textContent).not.toContain('Morning Notes')
 
-    // Typing into the top Search bar searches across Outputs and Automations at once,
-    // and marks all matching primary controls with data-result for keyboard navigation.
+    // Typing into the top Search bar keeps tabs + filters mounted, narrows the active tab,
+    // shows live counts across all three tabs, and offers one-click jumps to matching tabs.
     const searchInput = container.querySelector<HTMLInputElement>('input[type="search"]')!
     await userEvent.fill(searchInput, 'morning')
-    await vi.waitFor(() => expect(container.textContent).toContain('2 results across Library'))
-    expect(container.textContent).toContain('Morning Notes')
-    expect(container.textContent).toContain('Morning digest')
-    expect(container.textContent).not.toContain('Expense Tracker')
-    expect(container.querySelectorAll('[data-result]').length).toBe(2)
+    await vi.waitFor(() => {
+      const labels = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].map((el) => el.textContent?.trim())
+      expect(labels).toEqual(['Apps0, 0 matches', 'Outputs1, 1 match', 'Automations1, 1 match'])
+    })
+    expect(container.textContent).toContain('No apps match')
 
-    // Clearing search returns to the active tab view.
-    await userEvent.clear(searchInput)
-    await vi.waitFor(() => expect(container.querySelectorAll('[role="tab"]').length).toBe(3))
+    // Jump directly to Outputs while keeping the search query.
+    const jumpOutputs = [...container.querySelectorAll<HTMLButtonElement>('button')].find((el) => el.textContent?.trim() === 'View 1 in Outputs')!
+    await userEvent.click(jumpOutputs)
+    await vi.waitFor(() => expect(container.textContent).toContain('Morning Notes'))
+    expect(searchInput.value).toBe('morning')
+    expect(container.querySelectorAll('[data-result]').length).toBe(1)
 
-    // Clicking Automations tab focuses on automations.
-    const automationsTab = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((el) => el.textContent?.trim() === 'Automations')!
+    // Switch to Automations tab with the search query preserved.
+    const automationsTab = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((el) => el.textContent?.includes('Automations'))!
     await userEvent.click(automationsTab)
     await vi.waitFor(() => expect(container.textContent).toContain('Morning digest'))
+    expect(searchInput.value).toBe('morning')
+
+    // Clearing search removes the counts from tab labels.
+    await userEvent.clear(searchInput)
+    await vi.waitFor(() => {
+      const labels = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].map((el) => el.textContent?.trim())
+      expect(labels).toEqual(['Apps', 'Outputs', 'Automations'])
+    })
   })
 
   it('shows empty state with examples on Automations tab when none exist', async () => {
@@ -210,24 +228,28 @@ describe('LibraryView', () => {
     expect(onTryAutomation).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps Outputs mounted when empty, treats backfill as partial search, and surfaces failures', async () => {
-    const container = await mount({ initialTab: 'outputs', noOutputsOrFormats: true })
+  it('keeps Outputs mounted when empty (preserving tab focus via keyboard), handles loading/backfill, and surfaces failures', async () => {
+    const container = await mount({ initialTab: APPS_TAB, noOutputsOrFormats: true })
+    const appsTab = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((el) => el.textContent?.trim() === 'Apps')!
+    appsTab.focus()
+    await userEvent.keyboard('{ArrowRight}{Enter}')
     await vi.waitFor(() => expect(container.textContent).toContain('No outputs yet'))
-    expect([...container.querySelectorAll('[role="tab"]')].map((el) => el.textContent?.trim())).toContain('Outputs')
+    const outputsTab = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((el) => el.textContent?.trim() === 'Outputs')!
+    expect(document.activeElement).toBe(outputsTab)
 
     root?.unmount()
     host?.remove()
 
     const loadingContainer = await mount({ initialSearch: 'missing', emptyAutomations: true, loadingFeeds: true })
-    await vi.waitFor(() => expect(loadingContainer.textContent).toContain('Searching Library…'))
-    expect(loadingContainer.textContent).not.toContain('No matches across Library')
+    await vi.waitFor(() => expect(loadingContainer.textContent).toContain('Loading the library…'))
+    expect(loadingContainer.textContent).not.toContain('No apps match')
 
     root?.unmount()
     host?.remove()
 
-    const partialContainer = await mount({ initialSearch: 'missing', emptyAutomations: true, catchingUp: true })
-    await vi.waitFor(() => expect(partialContainer.textContent).toContain('Searching Library…'))
-    expect(partialContainer.textContent).not.toContain('No matches across Library')
+    const partialContainer = await mount({ initialSearch: 'missing', outputsOverride: [], emptyAutomations: true, catchingUp: true })
+    await vi.waitFor(() => expect(partialContainer.textContent).toContain('Loading the library…'))
+    expect(partialContainer.textContent).not.toContain('No apps match')
 
     root?.unmount()
     host?.remove()
@@ -238,9 +260,8 @@ describe('LibraryView', () => {
       emptyAutomations: true,
       libraryError: { message: 'Library unavailable', retry },
     })
-    await vi.waitFor(() => expect(failedContainer.textContent).toContain('Search results incomplete'))
-    expect(failedContainer.textContent).toContain('Couldn’t load apps and outputs: Library unavailable')
-    expect(failedContainer.textContent).not.toContain('No matches across Library')
+    await vi.waitFor(() => expect(failedContainer.textContent).toContain('Couldn’t load the library: Library unavailable'))
+    expect(failedContainer.textContent).not.toContain('No apps match')
     const retryBtn = [...failedContainer.querySelectorAll<HTMLButtonElement>('button')].find((el) => el.textContent?.trim() === 'Try again')!
     await userEvent.click(retryBtn)
     expect(retry).toHaveBeenCalledTimes(1)
@@ -250,18 +271,18 @@ describe('LibraryView', () => {
 
     const automationsRetry = vi.fn<() => void>()
     const failedAutoContainer = await mount({
+      initialTab: AUTOMATIONS_TAB,
       initialSearch: 'unmatched-term',
       emptyAutomations: true,
       automationsError: { message: 'Hooks unavailable', retry: automationsRetry },
     })
-    await vi.waitFor(() => expect(failedAutoContainer.textContent).toContain('Search results incomplete'))
-    expect(failedAutoContainer.textContent).toContain('Couldn’t load automations: Hooks unavailable')
+    await vi.waitFor(() => expect(failedAutoContainer.textContent).toContain('Couldn’t load automations: Hooks unavailable'))
     const autoRetryBtn = [...failedAutoContainer.querySelectorAll<HTMLButtonElement>('button')].find((el) => el.textContent?.trim() === 'Try again')!
     await userEvent.click(autoRetryBtn)
     expect(automationsRetry).toHaveBeenCalledTimes(1)
   })
 
-  it('shows per-tab waiting counts, switches Grid to List via ViewModeToggle ArrowDown, and ranks global search in a flat list without the view toggle', async () => {
+  it('shows per-tab waiting counts, switches Grid to List via ViewModeToggle ArrowDown, and glides SearchField over ViewModeToggle on Automations', async () => {
     const container = await mount({ waitingByWorkpiece: { 2: 3 } })
     const outputsTab = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((el) => el.textContent?.includes('Outputs'))!
     expect(outputsTab.textContent).toContain('3 waiting on you')
@@ -278,27 +299,23 @@ describe('LibraryView', () => {
     expect(needsYouHeading).toBeDefined()
     expect(needsYouHeading.className).not.toContain('sr-only')
 
-    // Searching lets SearchField grow out over ViewModeToggle while the toggle stays full-size and fades out.
+    // Searching on Outputs keeps ViewModeToggle available; switching to Automations lets SearchField
+    // grow out over ViewModeToggle while the toggle stays full-size and fades out.
     const searchInput = container.querySelector<HTMLInputElement>('input[type="search"]')!
     const searchPill = searchInput.closest('label')!
     const toggle = container.querySelector<HTMLElement>('[role="radiogroup"]')!
+    await userEvent.fill(searchInput, 'morning')
+    expect(toggle.closest('[inert]')).toBeNull()
+
     const widthBefore = searchPill.getBoundingClientRect().width
     const toggleWidthBefore = toggle.getBoundingClientRect().width
-    await userEvent.fill(searchInput, 'morning digest')
+    const automationsTab = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((el) => el.textContent?.includes('Automations'))!
+    await userEvent.click(automationsTab)
     await vi.waitFor(() => {
       expect(toggle.closest('[inert]')).not.toBeNull()
       expect(searchPill.getBoundingClientRect().width).toBeGreaterThan(widthBefore + 40)
     })
     expect(toggle.getBoundingClientRect().width).toBeCloseTo(toggleWidthBefore, 0)
-    const results = [...container.querySelectorAll<HTMLElement>('[data-result]')].map((el) => el.textContent ?? '')
-    expect(results[0]).toContain('Morning digest')
-    // Clear search and verify an exact Output title outranks a weaker workspace-only App match.
-    await userEvent.clear(searchInput)
-    await userEvent.fill(searchInput, 'finance')
-    await vi.waitFor(() => {
-      const hitResults = [...container.querySelectorAll<HTMLElement>('[data-result]')]
-      expect(hitResults.length).toBeGreaterThanOrEqual(2)
-    })
   })
 
   it('renders Outputs as larger preview cards with workspace badge and type subtitle while Apps stay compact icon tiles', async () => {

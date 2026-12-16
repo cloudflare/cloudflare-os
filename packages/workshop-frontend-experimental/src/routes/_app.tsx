@@ -659,7 +659,7 @@ const AppFrame = () => {
         waiting: totalGadgetAsks(summaries),
         onOpen: () => {
           leaveSidebar()
-          void navigate({ to: '/library' })
+          void navigate({ to: '/library', state: { resetLibrarySearch: Date.now() } })
         },
       }}
       workspacesPage={{

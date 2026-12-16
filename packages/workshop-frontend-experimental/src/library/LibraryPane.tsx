@@ -24,7 +24,7 @@ import { useWorkspaceSummaries } from '@/workspaces/WorkspaceSummariesContext'
 import { withEdits } from './libraryEdits'
 import { libraryList, outputKey, outputTitle } from './libraryList'
 import { keepStars, withStar } from './libraryStars'
-import { APPS_TAB, AUTOMATIONS_TAB, LibraryView } from './LibraryView'
+import { AUTOMATIONS_TAB, LibraryView } from './LibraryView'
 import { useLibrarySnapshot } from './OutputsFeedContext'
 import { useSidebarPinning } from './pinnedApps'
 import { useLibraryActions } from './useLibraryActions'
@@ -71,15 +71,6 @@ export const LibraryPane = ({ tab, query, resetKey, onTabChange, onOpenOutput, o
   const offers = useOutputFormats()
   const navigate = useNavigate()
   const router = useRouter()
-  const [searchValue, setSearchValue] = useState(query ?? '')
-  const lastReset = useRef(`${resetKey ?? ''}:${query ?? ''}`)
-  useEffect(() => {
-    const token = `${resetKey ?? ''}:${query ?? ''}`
-    if (lastReset.current !== token) {
-      lastReset.current = token
-      setSearchValue(query ?? '')
-    }
-  }, [resetKey, query])
   const [automationProblems, setAutomationProblems] = useState<Record<string, string>>({})
   useDocumentTitle('Library')
 
@@ -107,10 +98,10 @@ export const LibraryPane = ({ tab, query, resetKey, onTabChange, onOpenOutput, o
   }
   const outputsByKey = new Map(all.map((output) => [outputKey(output), output]))
 
-  // Outputs list view (per-tab filters, order, and view mode).
-  const list = useListView('library', libraryList(all, offers.map(({ output }) => output), looks))
+  // Outputs list view (per-tab filters, order, view mode, and shared search query).
+  const list = useListView('library', { ...libraryList(all, offers.map(({ output }) => output), looks), startsSearchedFor: query })
 
-  // Automations list view.
+  // Automations list view (shares the top search query with Apps and Outputs).
   const listedAutomations: ListedAutomation[] = automationsState.automations.map((automation) => {
     const output = outputsByKey.get(outputKey({ workspaceId: automation.workspaceId, workpieceId: automation.hook.gadgetId }))
     return {
@@ -120,7 +111,24 @@ export const LibraryPane = ({ tab, query, resetKey, onTabChange, onOpenOutput, o
     }
   })
   const automationsSpec = automationList(listedAutomations, looks)
-  const automationsList = useListView('automations', automationsSpec)
+  const automationsList = useListView('automations', { ...automationsSpec, startsSearchedFor: query })
+
+  const searchValue = list.controls.search.value
+  const setListSearch = list.controls.search.onChange
+  const setAutomationsSearch = automationsList.controls.search.onChange
+  const setSharedSearch = (next: string) => {
+    setListSearch(next)
+    setAutomationsSearch(next)
+  }
+  const lastReset = useRef(`${resetKey ?? ''}:${query ?? ''}`)
+  useEffect(() => {
+    const token = `${resetKey ?? ''}:${query ?? ''}`
+    if (lastReset.current !== token) {
+      lastReset.current = token
+      setListSearch(query ?? '')
+      setAutomationsSearch(query ?? '')
+    }
+  }, [resetKey, query, setListSearch, setAutomationsSearch])
 
   const changeAutomation = (automation: ListedAutomation, enabled: boolean) => {
     if (connection?.blocked()) return
@@ -143,7 +151,7 @@ export const LibraryPane = ({ tab, query, resetKey, onTabChange, onOpenOutput, o
     const activeSearch = searchValue.trim()
     const gadgetState = {
       fromLibrary: true,
-      fromLibraryTab: tab ?? (activeSearch ? APPS_TAB : AUTOMATIONS_TAB),
+      fromLibraryTab: AUTOMATIONS_TAB,
       ...(activeSearch ? { fromLibraryQuery: activeSearch } : {}),
     }
     return {
@@ -174,13 +182,11 @@ export const LibraryPane = ({ tab, query, resetKey, onTabChange, onOpenOutput, o
     rows: entries.map(({ value }) => ({ key: value.key, row: automationRowOf(value) })),
   }))
 
-  // Global search matches across all workspaces (ignoring tab-local filters).
+  // Pure search match count for the Automations tab badge while viewing another tab.
   const searching = searchValue.trim() !== ''
-  const searchAutomationRows = searching
-    ? automationsSpec.orders[0]
-        .arrange(listedAutomations.filter((item) => matchesSearch(automationsSpec.searchText(item), searchValue)), 1)
-        .flatMap(({ entries }) => entries.map(({ value }) => ({ key: value.key, row: automationRowOf(value) })))
-    : []
+  const automationSearchMatchCount = searching
+    ? listedAutomations.filter((item) => matchesSearch(automationsSpec.searchText(item), searchValue)).length
+    : 0
 
   const setStarred = (output: OutputSummary, starred: boolean) => {
     if (!connection?.blocked()) setShortcutStarred(preferences, appPinKey(output), starred, undefined, undefined, { dismiss: !starred })
@@ -212,15 +218,18 @@ export const LibraryPane = ({ tab, query, resetKey, onTabChange, onOpenOutput, o
         sidebarOf={sidebarOf}
         problem={problem}
         searchValue={searchValue}
-        onSearchChange={setSearchValue}
+        onSearchChange={setSharedSearch}
         automations={{
           status: automationsState.status,
           ...(automationsState.status === 'failed' ? { error: { message: automationsState.message, retry: automationsState.retry } } : {}),
           total: listedAutomations.length,
           groups: automationGroups,
-          searchRows: searchAutomationRows,
+          searchMatchCount: automationSearchMatchCount,
           controls: automationsList.controls,
-          onShowAll: automationsList.showAll,
+          onShowAll: () => {
+            automationsList.showAll()
+            setListSearch('')
+          },
           onTry: startDraft,
           onAdd: () => startDraft(AUTOMATION_DRAFT),
         }}

@@ -17,21 +17,21 @@ export const Route = createFileRoute('/_app/library/')({
 
 function Library() {
   const { tab, q } = Route.useSearch()
-  const navKey = useLocation({ select: (location) => `${location.state.__TSR_key ?? ''}:${location.state.resetLibrarySearch ?? ''}` })
+  const resetKey = useLocation({ select: (location) => String(location.state.resetLibrarySearch ?? '') })
   const navigate = useNavigate()
   const router = useRouter()
   return (
     <LibraryPane
       tab={tab}
       query={q}
-      resetKey={navKey}
+      resetKey={resetKey}
       // In place, so that going back leaves the library rather than going through its tabs.
-      onTabChange={(next) => navigate({ to: '/library', search: { tab: next }, replace: true })}
+      onTabChange={(next) => navigate({ to: '/library', search: { tab: next, ...(q ? { q } : {}) }, replace: true })}
       onOpenOutput={(output, searchQuery) => navigate({
         ...outputPage(output),
         state: {
           fromLibrary: true,
-          fromLibraryTab: tab ?? (searchQuery ? APPS_TAB : (output.output ? OUTPUTS_TAB : APPS_TAB)),
+          fromLibraryTab: tab ?? (output.output ? OUTPUTS_TAB : APPS_TAB),
           ...(searchQuery ? { fromLibraryQuery: searchQuery } : {}),
         },
       })}

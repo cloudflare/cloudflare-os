@@ -83,8 +83,8 @@ export const LibraryCard = ({ title, kind, icon, variant = 'tile', workspace, st
         </span>
       </>
     )
-    const card = (
-      <div className="group relative flex flex-col rounded-3xl bg-kumo-tint [-webkit-touch-callout:none]">
+    const cardBody = (
+      <div className="group flex flex-1 flex-col rounded-3xl bg-kumo-tint [-webkit-touch-callout:none]">
         {editing ? (
           <div className={CARD}>
             {content(
@@ -106,9 +106,16 @@ export const LibraryCard = ({ title, kind, icon, variant = 'tile', workspace, st
             </LinkButton>
           </PinTrigger>
         )}
+      </div>
+    )
+    return (
+      <div className="relative flex flex-col">
+        <ContextMenu trigger={cardBody} aria-label={workspace.title ? `${title} (${workspace.title}), options` : `${title}, options`} open={menuOpen} onOpenChange={(open) => setMenuOpen(open && !editing)}>
+          <LibraryMoreItems {...menuItems} />
+        </ContextMenu>
         {/*
-          Over the picture's corner, as large as the picture is, and outside the card's link, as a
-          link in a link cannot be: the workspace it is in, which goes there.
+          Over the picture's corner, as large as the picture is, and outside both the card's link
+          and its context menu so clicking or right-clicking the badge targets the workspace itself.
         */}
         <span className="pointer-events-none absolute inset-x-1.5 top-1.5 aspect-16/10">
           <Tooltip delay={TOOLTIP_DELAY} content={workspace.title}>
@@ -123,11 +130,6 @@ export const LibraryCard = ({ title, kind, icon, variant = 'tile', workspace, st
           </Tooltip>
         </span>
       </div>
-    )
-    return (
-      <ContextMenu trigger={card} aria-label={workspace.title ? `${title} (${workspace.title}), options` : `${title}, options`} open={menuOpen} onOpenChange={(open) => setMenuOpen(open && !editing)}>
-        <LibraryMoreItems {...menuItems} />
-      </ContextMenu>
     )
   }
 

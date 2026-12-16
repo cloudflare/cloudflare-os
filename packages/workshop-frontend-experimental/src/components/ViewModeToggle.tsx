@@ -60,7 +60,7 @@ export const ViewModeToggle = ({ value, onChange, className }: ViewModeTogglePro
             tabIndex={selected ? 0 : -1}
             onClick={() => onChange(option)}
             className={cn(
-              'relative z-10 grid h-full w-8.5 cursor-pointer place-items-center rounded-full text-(length:--control-text) outline-none transition-colors focus-visible:ring-2 focus-visible:ring-kumo-ring [&>svg]:size-[1.125em]',
+              'relative z-10 grid h-full w-8.5 cursor-pointer place-items-center rounded-full text-(length:--control-text) outline-none transition-colors focus-visible:ring-2 focus-visible:ring-kumo-focus forced-colors:focus-visible:outline-2 forced-colors:focus-visible:outline-offset-2 [&>svg]:size-[1.125em]',
               selected ? 'text-kumo-default' : 'text-kumo-subtle hover:text-kumo-default',
             )}
           >

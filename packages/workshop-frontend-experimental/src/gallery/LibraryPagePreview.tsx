@@ -50,7 +50,6 @@ export const LibraryPagePreview = () => {
   const [automations, setAutomations] = useState(() => previewAutomations())
   const [empty, setEmpty] = useState(false)
   const [tab, setTab] = useState<string>(APPS_TAB)
-  const [searchValue, setSearchValue] = useState('')
   const [edits, setEdits] = useState(NO_EDITS)
   const all = empty ? [] : withEdits(outputs, edits)
   const shownAutomations = empty ? [] : automations
@@ -59,6 +58,11 @@ export const LibraryPagePreview = () => {
   const list = useListView('gallery-library-page', libraryList(all, FORMATS, PREVIEW_LOOKS))
   const automationsSpec = automationList(shownAutomations, PREVIEW_LOOKS)
   const automationsList = useListView('gallery-library-automations', automationsSpec)
+  const searchValue = list.controls.search.value
+  const setSearchValue = (next: string) => {
+    list.controls.search.onChange(next)
+    automationsList.controls.search.onChange(next)
+  }
 
   const automationRowOf = (each: ListedAutomation) => ({
     title: each.hook.description.title,
@@ -89,9 +93,9 @@ export const LibraryPagePreview = () => {
   }))
 
   const searching = searchValue.trim() !== ''
-  const searchAutomationRows = searching
-    ? shownAutomations.filter((item) => matchesSearch(automationsSpec.searchText(item), searchValue)).map((each) => ({ key: each.key, row: automationRowOf(each) }))
-    : []
+  const automationSearchMatchCount = searching
+    ? shownAutomations.filter((item) => matchesSearch(automationsSpec.searchText(item), searchValue)).length
+    : 0
 
   return (
     <Section title="LibraryView (the Library page: Apps, Outputs, and Automations with page-wide search, New menu, and labeled Filter, Sort and View controls)">
@@ -133,9 +137,12 @@ export const LibraryPagePreview = () => {
               status: 'ready',
               total: shownAutomations.length,
               groups: automationGroups,
-              searchRows: searchAutomationRows,
+              searchMatchCount: automationSearchMatchCount,
               controls: automationsList.controls,
-              onShowAll: automationsList.showAll,
+              onShowAll: () => {
+                automationsList.showAll()
+                list.controls.search.onChange('')
+              },
               onTry: (prompt) => say(`try prompt “${prompt}”`),
               onAdd: () => say('new automation'),
             }}
