@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate, useRouter } from '@tanstack/react-router'
+import { createFileRoute, useLocation, useNavigate, useRouter } from '@tanstack/react-router'
 import { outputPage, outputSettings } from '@/aside/asideItems'
 import { LibraryPane } from '@/library/LibraryPane'
 import { APPS_TAB, OUTPUTS_TAB } from '@/library/LibraryView'
@@ -17,13 +17,14 @@ export const Route = createFileRoute('/_app/library/')({
 
 function Library() {
   const { tab, q } = Route.useSearch()
+  const navKey = useLocation({ select: (location) => location.state.__TSR_key })
   const navigate = useNavigate()
   const router = useRouter()
   return (
     <LibraryPane
-      key={q}
       tab={tab}
       query={q}
+      resetKey={navKey}
       // In place, so that going back leaves the library rather than going through its tabs.
       onTabChange={(next) => navigate({ to: '/library', search: { tab: next }, replace: true })}
       onOpenOutput={(output, searchQuery) => navigate({

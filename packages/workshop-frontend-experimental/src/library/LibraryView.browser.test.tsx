@@ -12,6 +12,7 @@ import { APPS_TAB, AUTOMATIONS_TAB, LibraryView } from './LibraryView'
 
 let host: HTMLDivElement | undefined
 let root: Root | undefined
+let mountId = 0
 
 afterEach(() => {
   root?.unmount()
@@ -62,24 +63,30 @@ const AUTOMATIONS: ListedAutomation[] = [
 ]
 
 type HarnessProps = {
+  id: number
   initialTab?: string
   initialSearch?: string
   emptyAutomations?: boolean
   loadingFeeds?: boolean
   catchingUp?: boolean
   libraryError?: { message: string; retry: () => void }
+  automationsError?: { message: string; retry: () => void }
+  waitingByWorkpiece?: Record<number, number>
   noOutputsOrFormats?: boolean
   onTryAutomation?: (prompt: string) => void
   onAddAutomation?: () => void
 }
 
 const Harness = ({
+  id,
   initialTab = APPS_TAB,
   initialSearch = '',
   emptyAutomations = false,
   loadingFeeds = false,
   catchingUp = false,
   libraryError,
+  automationsError,
+  waitingByWorkpiece,
   noOutputsOrFormats = false,
   onTryAutomation = () => {},
   onAddAutomation = () => {},
@@ -89,9 +96,9 @@ const Harness = ({
   const outputs = noOutputsOrFormats ? OUTPUTS.filter((o) => !o.output) : OUTPUTS
   const formats = noOutputsOrFormats ? [] : FORMATS
   const automations = emptyAutomations ? [] : AUTOMATIONS
-  const list = useListView('test-library', libraryList(outputs, formats))
+  const list = useListView(`test-library-${id}`, libraryList(outputs, formats))
   const automationsSpec = automationList(automations)
-  const automationsList = useListView('test-automations', automationsSpec)
+  const automationsList = useListView(`test-automations-${id}`, automationsSpec)
 
   const automationRowOf = (each: ListedAutomation) => ({
     title: each.hook.description.title,
@@ -117,6 +124,7 @@ const Harness = ({
       formats={formats}
       stars={[]}
       onStarredChange={() => {}}
+      waitingOf={waitingByWorkpiece ? (output) => waitingByWorkpiece[output.workpieceId] ?? 0 : undefined}
       onOpenOutput={() => {}}
       onOpenWorkspace={() => {}}
       onNew={() => {}}
@@ -124,7 +132,8 @@ const Harness = ({
       searchValue={searchValue}
       onSearchChange={setSearchValue}
       automations={{
-        status: loadingFeeds ? 'loading' : 'ready',
+        status: loadingFeeds ? 'loading' : automationsError ? 'failed' : 'ready',
+        error: automationsError,
         total: automations.length,
         groups: automationsList.arrange(automationsList.narrow(automations)).map(({ key, label, entries }) => ({
           key,
@@ -141,14 +150,15 @@ const Harness = ({
   )
 }
 
-const mount = async (props: HarnessProps = {}) => {
+const mount = async (props: Omit<HarnessProps, 'id'> = {}) => {
   await page.viewport(1280, 900)
   localStorage.clear()
   host = document.createElement('div')
   host.style.cssText = 'height: 900px; display: flex; flex-direction: column;'
   document.body.append(host)
   root = createRoot(host)
-  root.render(<Harness {...props} />)
+  const id = ++mountId
+  root.render(<Harness id={id} {...props} />)
   await vi.waitFor(() => expect(host!.querySelector('h1')?.textContent).toContain('Library'))
   return host
 }
@@ -229,5 +239,52 @@ describe('LibraryView', () => {
     const retryBtn = [...failedContainer.querySelectorAll<HTMLButtonElement>('button')].find((el) => el.textContent?.trim() === 'Try again')!
     await userEvent.click(retryBtn)
     expect(retry).toHaveBeenCalledTimes(1)
+
+    root?.unmount()
+    host?.remove()
+
+    const automationsRetry = vi.fn<() => void>()
+    const failedAutoContainer = await mount({
+      initialSearch: 'unmatched-term',
+      emptyAutomations: true,
+      automationsError: { message: 'Hooks unavailable', retry: automationsRetry },
+    })
+    await vi.waitFor(() => expect(failedAutoContainer.textContent).toContain('Search results incomplete'))
+    expect(failedAutoContainer.textContent).toContain('Couldn’t load automations: Hooks unavailable')
+    const autoRetryBtn = [...failedAutoContainer.querySelectorAll<HTMLButtonElement>('button')].find((el) => el.textContent?.trim() === 'Try again')!
+    await userEvent.click(autoRetryBtn)
+    expect(automationsRetry).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows per-tab waiting counts and preserves visible search headings in List view via ViewModeToggle ArrowDown', async () => {
+    const container = await mount({ waitingByWorkpiece: { 2: 3 } })
+    const outputsTab = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((el) => el.textContent?.includes('Outputs'))!
+    expect(outputsTab.textContent).toContain('3 waiting on you')
+
+    const searchInput = container.querySelector<HTMLInputElement>('input[type="search"]')!
+    await userEvent.fill(searchInput, 'morning')
+    await vi.waitFor(() => expect(container.textContent).toContain('2 results across Library'))
+
+    // Switch Grid -> List with ArrowDown on the radiogroup and verify Documents heading stays visible (not sr-only).
+    const gridRadio = container.querySelector<HTMLButtonElement>('[role="radio"][data-mode="cards"]')!
+    gridRadio.focus()
+    await userEvent.keyboard('{ArrowDown}')
+    const listRadio = container.querySelector<HTMLButtonElement>('[role="radio"][data-mode="list"]')!
+    expect(listRadio.getAttribute('aria-checked')).toBe('true')
+    const docsHeading = [...container.querySelectorAll('h2')].find((el) => el.textContent?.trim() === 'Documents')!
+    expect(docsHeading.className).not.toContain('sr-only')
+  })
+
+  it('renders Outputs as larger preview cards with workspace badges while Apps stay compact icon tiles', async () => {
+    const container = await mount({ initialTab: APPS_TAB })
+    // Apps tab uses compact icon tiles (no separate "Open <workspace>" badge link).
+    expect(container.querySelector('[aria-label="Open Finance"]')).toBeNull()
+
+    const outputsTab = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((el) => el.textContent?.includes('Outputs'))!
+    await userEvent.click(outputsTab)
+    await vi.waitFor(() => expect(container.textContent).toContain('Morning Notes'))
+    // Outputs tab uses the larger preview cards with workspace badge + format icon badge.
+    expect(container.querySelector('[aria-label="Open Finance"]')).not.toBeNull()
+    expect(container.querySelector('[role="img"][aria-label="Document"]')).not.toBeNull()
   })
 })

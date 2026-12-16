@@ -1,15 +1,23 @@
 import { RpcTarget, type RpcStub } from 'capnweb'
 import type { AuthenticatedApi, BoundHookInfo, WorkspaceHooks, WorkspaceHooksSubscriber } from '@gadgets/workshop-shared/api'
 
+export type HooksFeedFailure = {
+  message: string
+  retry: () => void
+}
+
 /**
  * The hooks bound in each workspace the user builds in, as the account has them
  * (`WorkspaceHooks`). `known` is false until the account has said. A workspace that is not listed
- * has none bound, as far as the account knows.
+ * has none bound, as far as the account knows. Until anything is known, a subscription failure is
+ * held in `failure`.
  */
 export type HooksSnapshot = {
   known: boolean
   /** By workspace id. A hook is the same object until the account says it changed. */
   workspaces: ReadonlyMap<string, readonly BoundHookInfo[]>
+  /** Set when subscribing failed before any snapshot arrived. */
+  failure?: HooksFeedFailure
 }
 
 /**
@@ -138,9 +146,19 @@ export class WorkspaceHooksFeed {
         live = true
         if (released) this.#subscribe(backend)
       },
-      () => {
+      (error: unknown) => {
         if (run !== this.#run) return
-        // What was known stays shown meanwhile.
+        // What was known stays shown meanwhile; with nothing known, the failure is.
+        if (!this.#snapshot.known) {
+          const message = error instanceof Error ? error.message : String(error)
+          const retry = () => {
+            if (run !== this.#run) return
+            this.#retryDelay = 0
+            this.#subscribe(backend)
+          }
+          this.#publish({ ...this.#snapshot, failure: { message, retry } })
+          if (run !== this.#run) return
+        }
         const delay = this.#retryDelay || RETRY_DELAY.first
         this.#retryDelay = Math.min(delay * 2, RETRY_DELAY.most)
         this.#retry = setTimeout(() => {

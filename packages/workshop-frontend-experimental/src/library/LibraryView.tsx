@@ -35,7 +35,9 @@ const isApp = (output: OutputSummary) => output.output === undefined
 
 /** The Automations tab (and global search section) inside Library. */
 export type LibraryAutomationsSection = {
-  status: 'loading' | 'ready'
+  status: 'loading' | 'ready' | 'failed'
+  /** Set when subscribing to automations failed before any snapshot arrived. */
+  error?: { message: string; retry: () => void }
   /** Total automations before search/filters. */
   total: number
   /** Groups for the Automations tab, after Automations' filters and order. */
@@ -123,10 +125,21 @@ export const LibraryView = ({
       orderedTypes.push(type)
     }
   }
-  // Fixed, non-overflowing tabs: Apps, Outputs, Automations.
+  const appsWaiting = apps.reduce((sum, output) => sum + waitingCount(output), 0)
+  const outputsWaiting = formattedOutputs.reduce((sum, output) => sum + waitingCount(output), 0)
+
+  // Fixed, non-overflowing tabs: Apps, Outputs, Automations (carrying per-tab approval counts).
   const tabs: TabsTab<string>[] = [
-    { value: APPS_TAB, label: 'Apps' },
-    { value: OUTPUTS_TAB, label: 'Outputs' },
+    {
+      value: APPS_TAB,
+      label: 'Apps',
+      ...(appsWaiting > 0 ? { count: { value: appsWaiting, label: 'waiting on you', dot: true } } : {}),
+    },
+    {
+      value: OUTPUTS_TAB,
+      label: 'Outputs',
+      ...(outputsWaiting > 0 ? { count: { value: outputsWaiting, label: 'waiting on you', dot: true } } : {}),
+    },
     ...(automations ? [{ value: AUTOMATIONS_TAB, label: 'Automations' }] : []),
   ]
 
@@ -200,12 +213,15 @@ export const LibraryView = ({
       )
     : list.arrange(rest)
   const dateGrouped = toolbarOrder.value === 'active' || toolbarOrder.value === 'created'
+  // Tile groups and list groups already have rounded backdrops to separate date buckets;
+  // larger preview cards sit directly on the canvas so date labels stay visible over them.
+  const hideDateLabels = dateGrouped && (list.mode === 'list' || isAppsTab)
   const groups = [
     ...(needsYou.length > 0 ? [{ key: 'waiting', label: 'Needs you', labelHidden: false, entries: entriesOf(needsYou) }] : []),
     ...arranged.map(({ key, label, entries }) => ({
       key: `${toolbarOrder.value}:${key}`,
       label,
-      labelHidden: dateGrouped,
+      labelHidden: hideDateLabels,
       entries: entries.map(({ value, time }) => ({ value, time: time ?? timeOf(value) })),
     })),
   ]
@@ -249,7 +265,7 @@ export const LibraryView = ({
   const totalEverything = all.length + (automations?.total ?? 0)
   const allFeedsReady = library.status === 'ready' && !catchingUp && (!automations || automations.status === 'ready')
   const searchLoading = library.status === 'loading' || Boolean(catchingUp) || automations?.status === 'loading'
-  const searchIncomplete = library.status === 'failed'
+  const searchIncomplete = library.status === 'failed' || automations?.status === 'failed'
   const allLibraryEmpty = allFeedsReady && totalEverything === 0
   const artifactTabEmpty = isArtifactTab && library.status === 'ready' && !catchingUp && inTab.length === 0
   const automationsEmpty = isAutomationsTab && automations.status === 'ready' && automations.total === 0
@@ -318,38 +334,78 @@ export const LibraryView = ({
   const showDesktopSearchRow = !narrow && !allLibraryEmpty
   const showDesktopToolbar = !narrow && !activeTabEmpty
 
+  const renderCard = (value: OutputSummary, time: string, variant: 'tile' | 'card') => (
+    <LibraryCard
+      {...propsOf(value)}
+      variant={variant}
+      kind={(value.output ?? APP).noun}
+      workspace={{ ...outputWorkspace(value, looks), href: workspaceHref?.(value), onSelect: () => onOpenWorkspace(value) }}
+      owner={value.owner ?? (me && { ...me, you: true })}
+      time={time}
+    />
+  )
+
   const renderOutputGroups = (
     outputGroups: Array<{ key: string; label: string; labelHidden?: boolean; entries: Array<{ value: OutputSummary; time: string }> }>,
     renderKey: string,
-  ) => (
-    <div key={renderKey}>
-      {list.mode === 'list'
-        ? (
-            <GroupedList
-              groups={outputGroups.map(({ key, label, entries }) => ({
-                key,
-                label,
-                rows: entries.map(({ value, time }) => ({ key: outputKey(value), content: <LibraryRow {...propsOf(value)} detail={outputDetail(value)} time={time} /> })),
-              }))}
-            />
-          )
-        : (
-            <CardGrid
-              tiles
-              groups={outputGroups.map(({ key, label, labelHidden, entries }) => ({
-                key,
-                label,
-                labelHidden,
-                cards: entries.map(({ value, time }) => ({ key: outputKey(value), content: <LibraryCard {...propsOf(value)} kind={(value.output ?? APP).noun} workspace={{ ...outputWorkspace(value, looks), href: workspaceHref?.(value), onSelect: () => onOpenWorkspace(value) }} owner={value.owner ?? (me && { ...me, you: true })} time={time} /> })),
-              }))}
-            />
-          )}
-    </div>
-  )
+    cardStyle: 'tiles' | 'cards' | 'by-kind',
+  ) => {
+    const showListHeadings = outputGroups.some((group) => !group.labelHidden)
+    const toGridGroups = (subset: typeof outputGroups, variant: 'tile' | 'card') =>
+      subset.map(({ key, label, labelHidden, entries }) => ({
+        key,
+        label,
+        labelHidden,
+        cards: entries.map(({ value, time }) => ({ key: outputKey(value), content: renderCard(value, time, variant) })),
+      }))
+    return (
+      <div key={renderKey}>
+        {list.mode === 'list'
+          ? showListHeadings
+            ? (
+                <div className="flex flex-col gap-6">
+                  {outputGroups.map(({ key, label, labelHidden, entries }) => (
+                    <section key={key} className="flex flex-col gap-2">
+                      {!labelHidden && <h2 className="px-4 text-sm font-normal text-kumo-subtle">{label}</h2>}
+                      <ListGroup label={label}>
+                        {entries.map(({ value, time }) => (
+                          <LibraryRow key={outputKey(value)} {...propsOf(value)} detail={outputDetail(value)} time={time} />
+                        ))}
+                      </ListGroup>
+                    </section>
+                  ))}
+                </div>
+              )
+            : (
+                <GroupedList
+                  groups={outputGroups.map(({ key, label, entries }) => ({
+                    key,
+                    label,
+                    rows: entries.map(({ value, time }) => ({ key: outputKey(value), content: <LibraryRow {...propsOf(value)} detail={outputDetail(value)} time={time} /> })),
+                  }))}
+                />
+              )
+          : cardStyle === 'by-kind'
+            ? (
+                <div className="flex flex-col gap-5">
+                  {outputGroups.some(({ key }) => key === `search:${APP.id}`) && (
+                    <CardGrid tiles groups={toGridGroups(outputGroups.filter(({ key }) => key === `search:${APP.id}`), 'tile')} />
+                  )}
+                  {outputGroups.some(({ key }) => key !== `search:${APP.id}`) && (
+                    <CardGrid large groups={toGridGroups(outputGroups.filter(({ key }) => key !== `search:${APP.id}`), 'card')} />
+                  )}
+                </div>
+              )
+            : cardStyle === 'tiles'
+              ? <CardGrid tiles groups={toGridGroups(outputGroups, 'tile')} />
+              : <CardGrid large groups={toGridGroups(outputGroups, 'card')} />}
+      </div>
+    )
+  }
 
   return (
     <PageLayout
-      fill={allLibraryEmpty && tabs.length === 1}
+      fill={activeTabEmpty && !searching}
       footer={narrow && !allLibraryEmpty ? toolbar : undefined}
       header={(
         <>
@@ -406,13 +462,19 @@ export const LibraryView = ({
                   <Button variant="ghost" onClick={library.retry}>Try again</Button>
                 </p>
               )}
+              {automations?.status === 'failed' && automations.error && (
+                <p className={note}>
+                  Couldn’t load automations: {automations.error.message}
+                  <Button variant="ghost" onClick={automations.error.retry}>Try again</Button>
+                </p>
+              )}
               {totalSearchMatches === 0 && searchLoading && (
                 <p role="status" className="appears-late px-4 text-center text-base text-kumo-subtle">Searching the library…</p>
               )}
               {totalSearchMatches === 0 && !searchLoading && !searchIncomplete && (
                 <NoMatches noun="the library" onShowAll={() => activeSearchChange('')} />
               )}
-              {searchOutputGroups.length > 0 && renderOutputGroups(searchOutputGroups, `search:${list.mode}`)}
+              {searchOutputGroups.length > 0 && renderOutputGroups(searchOutputGroups, `search:${list.mode}`, 'by-kind')}
               {searchAutomationRows.length > 0 && (
                 <section className="flex flex-col gap-2">
                   <h2 className="px-4 text-sm font-normal text-kumo-subtle">Automations</h2>
@@ -441,6 +503,12 @@ export const LibraryView = ({
                 <>
                   {automations.status === 'loading' && automations.total === 0 && (
                     <p role="status" className="appears-late px-4 text-center text-base text-kumo-subtle">Loading automations…</p>
+                  )}
+                  {automations.status === 'failed' && automations.error && (
+                    <p className={note}>
+                      Couldn’t load automations: {automations.error.message}
+                      <Button variant="ghost" onClick={automations.error.retry}>Try again</Button>
+                    </p>
                   )}
                   {automationsEmpty && (
                     <div className="flex flex-1 flex-col justify-center">
@@ -505,7 +573,7 @@ export const LibraryView = ({
                         </p>
                       )}
                       {inTab.length > 0 && shown.length === 0 && !hasStaleTypeFilter && <NoMatches onShowAll={list.showAll} />}
-                      {groups.length > 0 && renderOutputGroups(groups, `${current}:${list.mode}:${list.order.id}`)}
+                      {groups.length > 0 && renderOutputGroups(groups, `${current}:${list.mode}:${list.order.id}`, isAppsTab ? 'tiles' : 'cards')}
                     </>
                   )}
                 </>

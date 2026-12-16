@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useRouter } from '@tanstack/react-router'
 import type { BlueprintOutput, OutputSummary } from '@gadgets/workshop-shared/api'
 import { itemPage, outputPage } from '@/aside/asideItems'
@@ -37,6 +37,8 @@ export type LibraryPaneProps = {
   tab?: string
   /** Optional initial global search query (for redirected `/automations?q=...` links). */
   query?: string
+  /** Changes on route navigations so an explicit navigation without `?q=` clears local search. */
+  resetKey?: string
   onTabChange: (tab: string) => void
   onOpenOutput: (output: OutputSummary, searchQuery?: string) => void
   /** An output's page, for its row to link to so that it can be opened in another tab. */
@@ -58,7 +60,7 @@ export type LibraryPaneProps = {
  * workspaces and those shared with them (outputs and automations), the formats the
  * deployment offers, per-tab filters/orders, and page-wide search.
  */
-export const LibraryPane = ({ tab, query, onTabChange, onOpenOutput, outputHref, onOpenWorkspace, workspaceHref, onNew, onExplore, onOpenSettings }: LibraryPaneProps) => {
+export const LibraryPane = ({ tab, query, resetKey, onTabChange, onOpenOutput, outputHref, onOpenWorkspace, workspaceHref, onNew, onExplore, onOpenSettings }: LibraryPaneProps) => {
   const { library: read, catchingUp } = useLibrarySnapshot()
   const { state: automationsState, setEnabled, remove: removeAutomation } = useAllAutomations()
   const workspaces = useWorkspaces()
@@ -70,6 +72,14 @@ export const LibraryPane = ({ tab, query, onTabChange, onOpenOutput, outputHref,
   const navigate = useNavigate()
   const router = useRouter()
   const [searchValue, setSearchValue] = useState(query ?? '')
+  const lastReset = useRef(`${resetKey ?? ''}:${query ?? ''}`)
+  useEffect(() => {
+    const token = `${resetKey ?? ''}:${query ?? ''}`
+    if (lastReset.current !== token) {
+      lastReset.current = token
+      setSearchValue(query ?? '')
+    }
+  }, [resetKey, query])
   const [automationProblems, setAutomationProblems] = useState<Record<string, string>>({})
   useDocumentTitle('Library')
 
@@ -103,12 +113,10 @@ export const LibraryPane = ({ tab, query, onTabChange, onOpenOutput, outputHref,
   // Automations list view.
   const listedAutomations: ListedAutomation[] = automationsState.automations.map((automation) => {
     const output = outputsByKey.get(outputKey({ workspaceId: automation.workspaceId, workpieceId: automation.hook.gadgetId }))
-    const ws = workspaceById.get(automation.workspaceId)
     return {
       ...automation,
       workspaceTitle: titleOfWorkspace(automation.workspaceId),
       gadgetTitle: output && outputTitle(output),
-      owner: ws?.owner,
     }
   })
   const automationsSpec = automationList(listedAutomations, looks)
@@ -201,6 +209,7 @@ export const LibraryPane = ({ tab, query, onTabChange, onOpenOutput, outputHref,
         onSearchChange={setSearchValue}
         automations={{
           status: automationsState.status,
+          ...(automationsState.status === 'failed' ? { error: { message: automationsState.message, retry: automationsState.retry } } : {}),
           total: listedAutomations.length,
           groups: automationGroups,
           searchRows: searchAutomationRows,

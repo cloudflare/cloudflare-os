@@ -122,4 +122,29 @@ describe('WorkspaceHooksFeed', () => {
     await flush()
     expect(nextDispose).toHaveBeenCalledTimes(1)
   })
+
+  it('publishes a retryable failure while nothing is known and clears it once a snapshot arrives', async () => {
+    vi.useFakeTimers()
+    let fail = true
+    const conn = connection(() => (fail ? Promise.reject(new Error('Hooks unavailable')) : Promise.resolve({ [Symbol.dispose]: () => {} })))
+    const store = new WorkspaceHooksFeed()
+    store.start(conn)
+    await flush()
+
+    expect(store.getSnapshot()).toMatchObject({
+      known: false,
+      failure: { message: 'Hooks unavailable' },
+    })
+
+    fail = false
+    store.getSnapshot().failure!.retry()
+    expect(conn.subscribe).toHaveBeenCalledTimes(2)
+
+    await conn.server().snapshot([{ workspaceId: 'a', hooks: [hook(1)] }])
+    expect(store.getSnapshot().known).toBe(true)
+    expect(store.getSnapshot().failure).toBeUndefined()
+    expect(idsOf(store)).toEqual({ a: [1] })
+    store.stop()
+    vi.useRealTimers()
+  })
 })

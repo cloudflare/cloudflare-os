@@ -1,8 +1,8 @@
 # Workshop App
 
 The reworked Workshop frontend, built beside `workshop-frontend` (which stays the shipped app until
-cutover). Scope is deliberately small: chat, chat settings, the Library (outputs and automations),
-Workspaces and Connections pages, the Settings page, and the pages of the user's gatekeepers' management apps.
+cutover). Scope is deliberately small: chat, chat settings, the Library (apps, outputs, and
+automations), Workspaces and Connections pages, the Settings page, and the pages of the user's gatekeepers' management apps.
 Follow `../../AGENTS.md` and the `frontend-conventions` skill in addition to this file. Before
 changing navigation, sidebar behavior, pinning/starring, home or workspace landing pages, or adding
 a new top-level destination, read `DESIGN.md` and surface any conflict with its decisions before
@@ -977,10 +977,10 @@ padding meets share one rounded run, so groups never notch where they meet.
 ## The Library page
 
 `/library` (the sidebar's Library button) lists everything the user's workspaces, and those shared
-with them, have made (`useLibrary`), in the order chosen, starting in the tile grid view
-(`startsAs: 'cards'`, `CardGrid`'s `tiles` mode using `LibraryCard` with `AppPinIcon` over its
-title, matching the sidebar's pinned apps) or as rows (`LibraryRow`, with type, workspace, owner,
-and activity). `library/libraryList.ts` (plain, tested) says how it can be ordered (last active,
+with them, have made (`useLibrary`), in the order chosen, starting in grid view
+(`startsAs: 'cards'`: compact `AppPinIcon` tiles via `CardGrid`'s `tiles` mode for custom `Apps`,
+and larger 16:10 `TemplatePreview` cards via `CardGrid`'s `large` mode for formatted `Outputs`) or
+as rows (`LibraryRow`, with type, workspace, owner, and activity). `library/libraryList.ts` (plain, tested) says how it can be ordered (last active,
 which is its workspace's; date created; name; type, each type a group of its own however few it
 has), narrowed (whose it is, and its type and its workspace, each a menu of its own) and searched.
 
@@ -991,9 +991,9 @@ App, formats, Automation, and From a blueprint); Row 2 pairs three fixed borderl
 (`?tab=`, kept in place in the history, with no `All` tab: `Apps` for custom gadgets with
 `output === undefined`, `Outputs` for declared formats like Documents/Spreadsheets/Presentations
 with `output !== undefined`, and `Automations`) with the active tab's labeled `ListToolbar` Filter
-and Sort controls (`inline`, `labeled`). Date-related tile groups (`Last active`, `Date created`)
-keep their labels screen-reader-only (`labelHidden`), while status (`Needs you`), `Name`, `Type`,
-and global search category headings stay visible. On `Outputs`, Filter and Sort expose `Type`
+and Sort controls (`inline`, `labeled`). Date-related tile and list groups (`Last active`, `Date
+created`) keep their labels screen-reader-only (`labelHidden`), while preview-card date groups on
+`Outputs`, status (`Needs you`), `Name`, `Type`, and global search category headings stay visible. On `Outputs`, Filter and Sort expose `Type`
 whenever 2+ formats exist; `Apps` omits `Type`. Typing into the top `SearchField` replaces the tab
 view with grouped matches across Apps, every output format, and Automations (ignoring tab-local
 filters); clearing search returns to the active tab. On a narrow screen the controls move to the

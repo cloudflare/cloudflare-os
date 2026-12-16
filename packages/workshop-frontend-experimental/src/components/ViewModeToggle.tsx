@@ -27,7 +27,7 @@ export const ViewModeToggle = ({ value, onChange, className }: ViewModeTogglePro
       role="radiogroup"
       aria-label="View"
       onKeyDown={(event) => {
-        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown') {
           event.preventDefault()
           const next: ListViewMode = value === 'cards' ? 'list' : 'cards'
           onChange(next)

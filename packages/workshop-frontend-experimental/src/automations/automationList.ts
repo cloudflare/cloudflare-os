@@ -1,5 +1,4 @@
 import { createElement } from 'react'
-import type { AiChatAuthorInfo } from '@gadgets/workshop-shared/api'
 import { type ArrangedGroup, type ListFilter, type ListOrder, type ListViewSpec, groupByName } from '@gadgets/ui'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import type { WorkspaceLooksById } from '@/workspaces/useWorkspaceLooks'
@@ -11,8 +10,6 @@ export type ListedAutomation = Automation & {
   workspaceTitle: string
   /** The gadget it runs, by its title, where the library has it. */
   gadgetTitle?: string
-  /** Present when the workspace is shared with the viewer. */
-  owner?: AiChatAuthorInfo
 }
 
 const title = ({ hook }: Automation) => hook.description.title
