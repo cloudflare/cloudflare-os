@@ -595,6 +595,9 @@ overseer does. `./testing` holds what is the same in each (alongside `branchHarn
   which `ctx.restore` is undefined (see the kit's [`vitest.worker.config.ts`](vitest.worker.config.ts)).
   A stored stub cannot be the first call into a new test Worker isolate: the host installs what
   lets the pool reach `[restore]` when it is constructed, so make an ordinary host call first.
+  The host keeps each facet's first `props` in its storage, so they must be storable. A binding
+  such as a fake vendor's `Fetcher` fails there with `DataCloneError`; resolve it from `this.env`
+  in `gatekeeperClass()` instead.
 - `run()`, `applyActions()`, `stageActions()`, and `rejectAction()` return an `Outcome`, read with
   `unwrap()` or `failure()`: a rejection that crosses RPC is reported as unhandled even where the
   test expects it. `queueLog()` returns the log itself, and `refuseObservations()` nothing.
