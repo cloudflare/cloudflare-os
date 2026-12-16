@@ -262,7 +262,8 @@ test("the backend's per-preview resources carry no ids, so wrangler provisions t
   const { configs } = buildAll();
   const previews = previewsOf(configs, "workshop-backend");
 
-  assert.deepEqual(previews.kv_namespaces, [{ binding: "BLUEPRINTS" }, { binding: "AVATARS" }]);
+  assert.deepEqual(previews.kv_namespaces,
+      [{ binding: "BLUEPRINTS" }, { binding: "AVATARS" }, { binding: "URL_IDS" }]);
   assert.deepEqual(previews.r2_buckets,
       [{ binding: "BLUEPRINT_CONTENT" }, { binding: "FEEDBACK_IMAGES" }]);
   assert.deepEqual(previews.worker_loaders, [{ binding: "LOADER" }]);

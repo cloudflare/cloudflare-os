@@ -227,7 +227,7 @@ export type BindingRecord = {
 export type GadgetRecord = {
   type: "gadget";
   id: WorkpieceId;
-  /** The gadget's id in links to it: GadgetSummary.urlId, made by newGadgetUrlId(). */
+  /** The gadget's id in links to it: GadgetSummary.urlId, made by newUrlId() (url-ids-kv.ts). */
   urlId: string;
   title: string;
   created: Date;
@@ -397,13 +397,6 @@ export type WorktreeRecord = {
  * lack the discriminant on disk and are stamped `type: "gadget"` by migrateToWorkpieceTypes.
  */
 export type WorkpieceRecord = GadgetRecord | WorktreeRecord;
-
-/** A new gadget's GadgetRecord.urlId: 64 random bits, as hex. */
-export function newGadgetUrlId(): string {
-  let bytes = new Uint8Array(8);
-  crypto.getRandomValues(bytes);
-  return bytes.toHex();
-}
 
 // =======================================================================================
 // Git object store
@@ -1569,8 +1562,8 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       //       ActionRecord.heldForReview.
       //  12 = every connection has a creationSpec (see migrateToCreationSpecs() in
       //       overseer-migrations.ts).
-      //  13 = every gadget has a GadgetRecord.urlId (see migrateToGadgetUrlIds() in
-      //       overseer-migrations.ts).
+      //  13 = the workspace has a `urlId`, and every gadget a GadgetRecord.urlId (see
+      //       migrateToUrlIds() in overseer-migrations.ts).
       version: 0,
 
       // The workspace title. (Each chat, gatekeeper, and gadget has its own title, elsewhere.)
@@ -1579,6 +1572,23 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // How to draw the workspace's icon (WorkspaceMetadata.look), as someone set it. Absent until
       // someone does.
       look: <WorkspaceLook | undefined>undefined,
+
+      // The workspace's id in its address: WorkspaceMetadata.urlId, made by newUrlId()
+      // (url-ids-kv.ts) when the workspace is, or by the version-13 migration. Empty before then.
+      urlId: "",
+
+      // The url ids URL_IDS has no entry for yet: `urlId` and gadgets' (GadgetRecord.urlId), each
+      // put here in the write that makes it and taken out once its entry is written (see
+      // OverseerImpl.publishUrlIds()), so that none is lost to a restart in between.
+      unpublishedUrlIds: [] as string[],
+
+      // How many rounds in a row of writing them have failed, and when the alarm writes the next
+      // (ms since the epoch; zero where no time is set, and it tries at once): each failure
+      // waits longer than the last. Kept here, not in memory, so that neither a failure that
+      // lasts nor an alarm set for something else has a new instance try sooner. Both zero once
+      // none is left unwritten, whether written or deleted.
+      urlIdsRetries: 0,
+      urlIdsRetryAt: 0,
 
       // If present, this gadget was migrated from version zero, when a workspace had only one
       // gadget. Many stored records that normally contain a `gadgetId` might be missing it; they

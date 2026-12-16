@@ -15,10 +15,10 @@ import type {
   AgentSpawnerConfig, CollaboratorRole, CommitIdentity, GadgetUpstream, WorkpieceId,
 } from "@gadgets/workshop-shared/api";
 import {
-  chatKeyPrefix, newGadgetUrlId, STAGING_KEY, type AgentSpawnerBindingProps,
-  type BindingRecord, type GadgetRecord, type GatekeeperRecord, type LegacyAgentSpawnerConfig,
-  type OverseerStorage,
+  chatKeyPrefix, STAGING_KEY, type AgentSpawnerBindingProps, type BindingRecord,
+  type GadgetRecord, type GatekeeperRecord, type LegacyAgentSpawnerConfig, type OverseerStorage,
 } from "./overseer-storage";
+import { newUrlId } from "./url-ids-kv";
 import { migrateCodeLogToGit } from "./overseer-git-migration";
 import { retryOnDoReset } from "../do-retry";
 import { commitIdentityForAuthor, type WorkspaceGitCache } from "../git-cache";
@@ -140,7 +140,7 @@ export function migrateToMultiGadget(host: OverseerMigrationHost): void {
       host.storage.gadgets.put({
         type: "gadget",
         id,
-        urlId: newGadgetUrlId(),
+        urlId: newUrlId(),
         title: host.storage.title.get(),
         created: new Date(),
         bindingName: "GADGET",
@@ -589,20 +589,28 @@ export function migrateToCreationSpecs(host: OverseerMigrationHost): void {
 }
 
 /**
- * Version 12 -> 13: gives every gadget the id links to it name (GadgetRecord.urlId), in one
- * transaction with the stamp. One the version-0 migration just made gets a new one, which no
- * link can name yet.
+ * Version 12 -> 13: gives the workspace the id its address names it by (`urlId`), and every
+ * gadget the one links to it name (GadgetRecord.urlId), in one transaction with the stamp. A
+ * gadget the version-0 migration just made gets a new one, which no link can name yet. None is
+ * in URL_IDS yet (`unpublishedUrlIds`): the workspace's alarm puts them there, a round at a time,
+ * and its next open waits for the workspace's own.
  */
-export function migrateToGadgetUrlIds(host: OverseerMigrationHost): void {
+export function migrateToUrlIds(host: OverseerMigrationHost): void {
   if (host.storage.version.get() !== 12) return;
   let {storage} = host;
   host.ctx.storage.transactionSync(() => {
+    let urlIds = [newUrlId()];
+    storage.urlId.put(urlIds[0]!);
     for (let record of Array.from(storage.gadgets.list())) {
-      if (record.type === "gadget") storage.gadgets.put({...record, urlId: newGadgetUrlId()});
+      if (record.type !== "gadget") continue;
+      let urlId = newUrlId();
+      urlIds.push(urlId);
+      storage.gadgets.put({...record, urlId});
     }
+    storage.unpublishedUrlIds.put(urlIds);
     storage.version.put(13);
   });
-  host.logger.info("gave every gadget a link id", {
-    event: "storage.migration.gadget-url-ids.completed",
+  host.logger.info("gave the workspace and its gadgets url ids", {
+    event: "storage.migration.url-ids.completed",
   });
 }

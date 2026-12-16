@@ -787,6 +787,15 @@ function codedErrorFamily<Code extends string>(messages: Record<Code, string>) {
   };
 }
 
+/**
+ * Whether `id` is a url id: what an address names a workspace (WorkspaceMetadata.urlId) or a
+ * gadget (GadgetSummary.urlId) by, 32 lowercase hex digits. A workspace's own id is longer, so
+ * either can be told from the other where both are taken (see AuthenticatedApi.openWorkspace()).
+ */
+export function isUrlId(id: string): boolean {
+  return /^[0-9a-f]{32}$/.test(id);
+}
+
 /** Stable error codes attached to expected failures from `AuthenticatedApi.openWorkspace()`. */
 export const OPEN_WORKSPACE_ERROR_CODES = {
   workspaceNotFound: "WORKSPACE_NOT_FOUND",
@@ -1313,6 +1322,7 @@ export interface AuthenticatedApi extends RpcTarget {
    * allows share-key redemption and workspace opening in a single round trip, and further calls
    * can be pipelined on the returned Overseer.
    *
+   * `id` is the workspace's id, or its url id (WorkspaceMetadata.urlId), as its address has it.
    * To allow for pipelining, this throws an exception if the workspace doesn't exist. Expected
    * missing and authorization failures carry a code from `OPEN_WORKSPACE_ERROR_CODES`.
    *
@@ -1327,8 +1337,9 @@ export interface AuthenticatedApi extends RpcTarget {
       configureObservers?: RpcStub<ObserverConfigCallback>): Promise<RpcStub<Overseer>>;
 
   /**
-   * Open one gadget of workspace `id` by itself, as a link to it does. `gadgetUrlId` names the
-   * gadget as links do (GadgetSummary.urlId), not by its WorkpieceId.
+   * Open one gadget by itself, as a link to it does. `gadgetUrlId` names the gadget as links do
+   * (GadgetSummary.urlId), with nothing of its workspace: the session's WorkspaceMetadata.id
+   * says which that is.
    *
    * For everyone, "build" collaborators and the owner included, this is a "use" session (see
    * WorkspaceMetadata.role) whose Overseer lists and opens only that gadget, and only if their
@@ -1336,13 +1347,17 @@ export interface AuthenticatedApi extends RpcTarget {
    * observer of what it reaches, or, for one who may only view it, as its snapshot (see
    * Overseer.getGadgetSnapshot()). Opening verifies nothing, so connections only the rest of the
    * workspace reaches never keep a collaborator who was also given the workspace out of a gadget
-   * shared with them. A `gadgetUrlId` naming no gadget here opens such a session too, listing
-   * and opening nothing, exactly as for a gadget their access doesn't include. The owner, whom
-   * nothing verifies, opens the gadget live, so they see it as whoever they share it with does.
+   * shared with them. The owner, whom nothing verifies, opens the gadget live, so they see it as
+   * whoever they share it with does.
+   *
+   * A `gadgetUrlId` no gadget was given fails as a workspace that doesn't exist does, which one
+   * just made can for a moment too. One whose gadget was since deleted may instead open a
+   * session listing and opening nothing, exactly as for a gadget the caller's access doesn't
+   * include.
    *
    * `shareKey`, pipelining and failures are as for openWorkspace().
    */
-  openGadget(id: string, gadgetUrlId: string, shareKey?: string): Promise<RpcStub<Overseer>>;
+  openGadget(gadgetUrlId: string, shareKey?: string): Promise<RpcStub<Overseer>>;
 
   /**
    * Create a new workspace. It will start out titled "Untitled Workspace".
@@ -5604,6 +5619,16 @@ export type WorkspaceMetadata = {
   id: string;
 
   /**
+   * The workspace's id in its address (`/workspace/<urlId>`), which
+   * AuthenticatedApi.openWorkspace() takes in place of `id`: 32 random hex digits (see
+   * isUrlId()), fixed for its life. Told only to a "build" session, and only once the address
+   * can find the workspace by it, which for a moment, or after a failure, it may not yet (a
+   * session open by then is told through Overseer.subscribeToMetadata()): one that only uses
+   * the workspace's gadgets never learns it, nor do the user's listings.
+   */
+  urlId?: string;
+
+  /**
    * Human-readable workspace title. Can be modified. (Per-gadget titles live on the gadget
    * workpieces themselves; see WorkpieceSummary.)
    */
@@ -9332,9 +9357,10 @@ export type WorkpieceSummary = GadgetSummary | WorktreeSummary;
 export type GadgetSummary = {
   id: WorkpieceId;
   /**
-   * The gadget's id in links to it (see AuthenticatedApi.openGadget()): 16 random hex digits,
-   * fixed for its life, so a link reveals nothing of how many gadgets the workspace holds. Not a
-   * credential: whoever opens a link still needs a grant of the gadget.
+   * The gadget's id in links to it (see AuthenticatedApi.openGadget()): 32 random hex digits (see
+   * isUrlId()), fixed for its life, which name it by themselves, so a link reveals nothing of its
+   * workspace or of how many gadgets that holds. Not a credential: whoever opens a link still
+   * needs a grant of the gadget.
    */
   urlId: string;
   type: "gadget";

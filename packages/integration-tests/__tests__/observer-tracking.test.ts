@@ -7,8 +7,10 @@
 
 import { afterAll, beforeAll, expect, it } from "vitest";
 import type { RpcStub } from "capnweb";
-import type {
-  AuthenticatedApi, CollaboratorGrant, GadgetClient, Overseer, PublicApi, WorkpieceId,
+import {
+  getOpenWorkspaceErrorCode, isUrlId, OPEN_WORKSPACE_ERROR_CODES,
+  type AuthenticatedApi, type CollaboratorGrant, type GadgetClient, type Overseer,
+  type PublicApi, type WorkpieceId,
 } from "@gadgets/workshop-shared/api";
 import { diffFiles } from "@gadgets/workshop-shared/code-change";
 import type { TestSession } from "../fixtures/gatekeeper-test/src/test-gatekeeper.js";
@@ -577,7 +579,7 @@ it.concurrent("openGadget opens one gadget alone, verified for it rather than th
   const pageId = await page.getId();
   const pageUrlId = await urlIdOf(ws, pageId);
   const readerUrlId = await urlIdOf(ws, readerId);
-  expect(pageUrlId).toMatch(/^[0-9a-f]{16}$/);
+  expect(isUrlId(pageUrlId)).toBe(true);
 
   // Given the page, then the workspace, whose history holds what the member can't read.
   using member = await addCollaborator(ws, { gadgetId: pageId });
@@ -588,7 +590,7 @@ it.concurrent("openGadget opens one gadget alone, verified for it rather than th
   // Opening verifies nothing, and the page reaches no connection, so neither prompts.
   const recorder = new ObserverConfigRecorder();
   using callback = stubFor(recorder);
-  using shell = await member.api.openGadget(ws.gadgetId, pageUrlId);
+  using shell = await member.api.openGadget(pageUrlId);
   expect(await shell.getMetadata()).toMatchObject({ role: "use" });
   const listed = new WorkpieceRecorder();
   using listedStub = stubFor(listed);
@@ -603,14 +605,14 @@ it.concurrent("openGadget opens one gadget alone, verified for it rather than th
   await expect(shell.getGadget(readerId)).rejects.toThrow(`No such gadget: ${readerId}`);
 
   // Each gadget opened so is still verified: the reader's history holds "secret".
-  using readerShell = await member.api.openGadget(ws.gadgetId, readerUrlId);
+  using readerShell = await member.api.openGadget(readerUrlId);
   using readerCallback = stubFor(
       new ObserverConfigRecorder().alwaysChoose(member.account.id, MAX_OBSERVER_PROMPTS));
   await expect(readerShell.getGadget(readerId, readerCallback)).rejects.toThrow(DENIED);
 
   // A gadget the collaborator doesn't hold opens as nothing: not listed, refused as missing.
   using viewer = await addCollaborator(ws, { gadgetId: pageId });
-  using unheld = await viewer.api.openGadget(ws.gadgetId, readerUrlId);
+  using unheld = await viewer.api.openGadget(readerUrlId);
   const unlisted = new WorkpieceRecorder();
   using unlistedStub = stubFor(unlisted);
   using _unlisted = await unheld.subscribeToWorkpieces(unlistedStub);
@@ -618,28 +620,23 @@ it.concurrent("openGadget opens one gadget alone, verified for it rather than th
   expect([...unlisted.summaries.keys()]).toEqual([]);
   await expect(unheld.getGadget(readerId)).rejects.toThrow(`No such gadget: ${readerId}`);
 
-  // A link naming no gadget here opens nothing, exactly as one to a gadget they don't hold.
-  using nowhere = await member.api.openGadget(ws.gadgetId, "0".repeat(16));
-  const unnamed = new WorkpieceRecorder();
-  using unnamedStub = stubFor(unnamed);
-  using _unnamed = await nowhere.subscribeToWorkpieces(unnamedStub);
-  await unnamed.loaded;
-  expect([...unnamed.summaries.keys()]).toEqual([]);
-  await expect(nowhere.getGadget(pageId)).rejects.toThrow(`No such gadget: ${pageId}`);
+  // A link naming no gadget anywhere leads to no workspace, and fails as a missing one does.
+  await expect(openRefusal(member.api.openGadget("0".repeat(32))))
+      .resolves.toBe(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
 
   // Snapshots are scoped alike: given a view of the reader too, the page's session still opens
   // nothing else, while the reader's own opens its snapshot.
   await ws.overseer.addCollaborator(viewer.name, { gadgetId: readerId, mode: "view" });
-  using pageShell = await viewer.api.openGadget(ws.gadgetId, pageUrlId);
+  using pageShell = await viewer.api.openGadget(pageUrlId);
   await expect(pageShell.isViewOnly(readerId)).rejects.toThrow(`No such gadget: ${readerId}`);
   await expect(pageShell.getGadgetSnapshot(readerId)).rejects.toThrow(`No such gadget: ${readerId}`);
-  using readerView = await viewer.api.openGadget(ws.gadgetId, readerUrlId);
+  using readerView = await viewer.api.openGadget(readerUrlId);
   await expect(readerView.isViewOnly(readerId)).resolves.toBe(true);
   using snapshot = await readerView.getGadgetSnapshot(readerId);
   await expect(snapshot.getTitle()).resolves.toBe("Reader");
 
   // The owner gets the same session as anyone, the gadget alone, live and asking nothing.
-  using ownerShell = await ws.api.openGadget(ws.gadgetId, readerUrlId);
+  using ownerShell = await ws.api.openGadget(readerUrlId);
   // Its metadata names no owner, which would mark them a collaborator (WorkspaceMetadata.owner).
   const ownerMetadata = await ownerShell.getMetadata();
   expect(ownerMetadata).toMatchObject({ role: "use" });
@@ -658,6 +655,59 @@ it.concurrent("openGadget opens one gadget alone, verified for it rather than th
   expect(ownerRecorder.calls).toEqual([]);
   await expect(ownerShell.getGadget(pageId)).rejects.toThrow(`No such gadget: ${pageId}`);
 });
+
+it.concurrent("a url id opens the workspace or the gadget it names, and nothing else", async () => {
+  using publicApi = connect(harness.url);
+  using ws = await newWorkspace(publicApi);
+  using page = await ws.overseer.createGadget("Static Page", undefined, "STATIC_PAGE");
+  const pageId = await page.getId();
+  const pageUrlId = await urlIdOf(ws, pageId);
+
+  // The owner's session says what the workspace's address names it by, which opens it as its id
+  // does.
+  const { urlId } = await ws.overseer.getMetadata();
+  expect(isUrlId(urlId!)).toBe(true);
+  using byUrlId = await ws.api.openWorkspace(urlId!);
+  expect(await byUrlId.getMetadata()).toMatchObject({ id: ws.gadgetId, urlId, role: "build" });
+
+  // A gadget's url id opens that gadget, never its workspace, and the workspace's no gadget.
+  await expect(openRefusal(ws.api.openWorkspace(pageUrlId)))
+      .resolves.toBe(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
+  using asGadget = await ws.api.openGadget(urlId!);
+  const listed = new WorkpieceRecorder();
+  using listedStub = stubFor(listed);
+  using _listed = await asGadget.subscribeToWorkpieces(listedStub);
+  await listed.loaded;
+  expect([...listed.summaries.keys()]).toEqual([]);
+
+  // Someone given the gadget alone is told the workspace's id, as before, but not its url id:
+  // not by a link to the gadget, and not by their own shell of the workspace.
+  using viewer = await addCollaborator(ws, { gadgetId: pageId });
+  using linked = await viewer.api.openGadget(pageUrlId);
+  using shell = await viewer.api.openWorkspace(ws.gadgetId);
+  for (const session of [linked, shell]) {
+    const metadata = await session.getMetadata();
+    expect(metadata).toMatchObject({ id: ws.gadgetId, role: "use" });
+    expect(metadata).not.toHaveProperty("urlId");
+  }
+
+  // A stranger learns nothing from either url id but that they have no access.
+  const [strangerName] = nextUsernames("trackstranger");
+  using stranger = await signUp(publicApi, strangerName);
+  for (const open of [() => stranger.openWorkspace(urlId!), () => stranger.openGadget(pageUrlId)]) {
+    await expect(openRefusal(open())).resolves.toBe(OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied);
+  }
+});
+
+// The code an open was refused with. Fails if it was admitted.
+async function openRefusal(open: PromiseLike<Disposable>) {
+  try {
+    using _session = await open;
+  } catch (error) {
+    return getOpenWorkspaceErrorCode(error);
+  }
+  throw new Error("The open was admitted.");
+}
 
 // Gadget `gadgetId`'s link id (GadgetSummary.urlId), as its owner is listed it.
 async function urlIdOf(ws: Workspace, gadgetId: WorkpieceId): Promise<string> {
