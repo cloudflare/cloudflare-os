@@ -10438,6 +10438,45 @@ class OverseerImpl implements AgentHooks {
     if (captureResult.kind === "retryable_error") {
       return { kind: "retryable_error" };
     }
+    if (captureResult.kind === "opted_out") {
+      let current = this.storage.gadgetThumbnails.get(workpieceId);
+      if (current && current.generation === expectedGeneration) {
+        let now = Date.now();
+        let hadPublished = Boolean(current.captureId || current.digest);
+        this.ctx.storage.transactionSync(() => {
+          if (current.captureId) {
+            this.storage.pendingThumbnailDeletes.put({
+              key: outputThumbnailR2Key(workspaceId, workpieceId, current.captureId, false),
+              createdAt: now,
+            });
+            if (current.hasDark) {
+              this.storage.pendingThumbnailDeletes.put({
+                key: outputThumbnailR2Key(workspaceId, workpieceId, current.captureId, true),
+                createdAt: now,
+              });
+            }
+          }
+          this.storage.gadgetThumbnails.put({
+            workpieceId,
+            generation: expectedGeneration,
+            failedGeneration: expectedGeneration,
+          });
+        });
+        if (hadPublished) {
+          this.markListingDirty("outputs");
+          this.#updateAlarm();
+        }
+      }
+      thumbnailLogger.info("gadget opted out of thumbnail capture for current generation", {
+        event: "thumbnails.capture.opted_out",
+        engine: engineLabel,
+        workspaceId,
+        workpieceId,
+        queueWaitMs,
+        outcome: "opted_out",
+      });
+      return { kind: "non_capturable" };
+    }
     if (captureResult.kind === "non_capturable") {
       this.#markThumbnailFailed(workpieceId, expectedGeneration);
       thumbnailLogger.info("gadget marked non-capturable for current generation", {
