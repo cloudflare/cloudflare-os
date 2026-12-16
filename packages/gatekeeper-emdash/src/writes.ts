@@ -164,7 +164,13 @@ function checkContentKeys(ref: Ref, method: string, args: Data) {
         ? args.input
         : undefined;
   if (!input) return;
-  const { fields, references: selections } = obj(input);
+  const { fields, references: selections, taxonomies } = obj(input);
+  // Creation replaces shared lists without accepting an expected selection.
+  // Reject old queued translations here too, before either transport sends them.
+  if (method === "createTranslation" && (selections !== undefined || taxonomies !== undefined))
+    throw new ActionApplyError(
+      "Translations inherit shared lists. Read the saved terms or references first, then use setTerms() or update() with the expected selection.",
+    );
   for (const values of [fields, selections])
     if (Object.keys(obj(values ?? {})).some((name) => name.startsWith("_")))
       throw new ActionApplyError("Reserved EmDash keys cannot be used as entry field names.");
@@ -501,14 +507,15 @@ export async function sendChange(
   switch (op) {
     case "Collection.createDraft":
     case "Collection.createTranslation": {
-      if (a.entryId) await entry(api, { kind: "Entry", collection: r.id, id: str(a.entryId) });
+      const translation = method === "createTranslation";
+      if (translation) await entry(api, { kind: "Entry", collection: r.id, id: str(a.entryId) });
       const body = {
-        ...pick(input, "slug locale references taxonomies createdAt publishedAt"),
+        ...pick(input, "slug locale createdAt publishedAt"),
+        ...(translation ? { translationOf: a.entryId } : pick(input, "references taxonomies")),
         ...(input.bylines !== undefined && { bylines: credits(input.bylines) }),
         ...(input.seo !== undefined && { seo: seo(input.seo) }),
         data: input.fields,
         status: "draft",
-        translationOf: a.entryId,
       };
       if (check.contentToolFields)
         return tool("content_create", { ...body, data: check.contentToolFields, collection: r.id });

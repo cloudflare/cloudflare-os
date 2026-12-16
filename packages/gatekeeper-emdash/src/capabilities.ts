@@ -134,7 +134,7 @@ class Collection extends RpcTarget implements T.EmDashCollection {
 
   async createTranslation(
     entryId: string,
-    input: T.EmDashNewEntry & { locale: string },
+    input: T.EmDashDraftInput & { locale: string },
   ): Promise<T.EmDashCollectionEntry> {
     const idCreated = await this.#s.write("createTranslation", { entryId, input });
     return new Entry(this.#s.child("Entry", idCreated));

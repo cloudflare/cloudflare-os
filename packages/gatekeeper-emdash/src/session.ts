@@ -17,7 +17,7 @@ import {
 } from "@gadgets/gatekeeper-kit/actions";
 import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import { optionalWritePermission, type Grant, type Kind, type Ref } from "./resources";
-import { ensureParent, entry, privateNeed, requirements, type TrashPage } from "./access";
+import { ensureParent, privateNeed, requirements, type TrashPage } from "./access";
 import {
   prepareEntryRead,
   entryModel,
@@ -28,13 +28,7 @@ import {
   record,
   type Result,
 } from "./reads";
-import {
-  actionPolicies,
-  definitionName,
-  describeAction,
-  replacesSharedLists,
-  verdict,
-} from "./policy";
+import { actionPolicies, definitionName, describeAction, verdict } from "./policy";
 import {
   checkEdit,
   contentTransport,
@@ -467,18 +461,6 @@ export class Actions {
         subresources: requirements(this.grant.origin, [["draft", str(r.collection), str(r.id)]]),
         containsRestrictedData: false,
       });
-    if (method === "createTranslation" && replacesSharedLists(input)) {
-      if (temporary(r.id) || temporary(input.entryId))
-        throw new ActionApplyError(
-          "Wait for the source entry to be saved before replacing shared lists.",
-        );
-      const { item } = await entry(this.api, {
-        kind: "Entry",
-        collection: r.id,
-        id: str(input.entryId),
-      });
-      preview.assignmentGroup = str(item.translationGroup ?? item.id);
-    }
     const auto = verdict(r, method, input, requiresReview);
     const change: Change = {
       ...preview,

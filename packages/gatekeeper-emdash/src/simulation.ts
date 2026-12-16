@@ -74,9 +74,9 @@ export function localRead(r: Ref, method: string, change: Change, titleField?: s
   const needs: Need[] =
     r.kind === "Entry" ? [["editorial", String(r.collection)]] : [privateNeed(r)];
   const a = change.args;
+  // No provider data is present in the local transfer receipt.
   if (method === "status")
-    return { needs, value: { state: "pending", id: change.key, stage: null, progress: null } };
-  if (method === "result") return { needs, value: { state: "pending" } };
+    return { needs: [], value: { state: "pending", id: change.key, stage: null, progress: null } };
   if (
     r.kind === "Discussion" &&
     method === "list" &&

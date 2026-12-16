@@ -1584,55 +1584,54 @@ describe("queued changes", () => {
     await actions.reject(queue.submitAction.mock.calls[0][0]);
     expect(await entry.read("references")).toHaveProperty("discarded");
   });
-  it("invalidates only shared lists replaced by a pending translation", async () => {
-    const { session, get, actions, queue } = setup();
+  it.each([
+    { taxonomies: { topics: [] } },
+    { taxonomies: { category: ["news"] } },
+    { references: { related: [] } },
+    { references: { related: ["other"] } },
+  ])("rejects shared selections on new and previously queued translations %j", async (lists) => {
+    const { api, session, queue, send, tool } = setup();
+    const ref: Ref = { kind: "Collection", id: "posts" };
+    const posts = await session(ref);
+    const args = { entryId: story.id, input: { fields: {}, locale: "de", ...lists } };
+    await expect(posts.write("createTranslation", args)).rejects.toThrow("setTerms() or update()");
+    await expect(
+      sendChange(api, grant, {
+        ref,
+        method: "createTranslation",
+        args,
+        key: "old",
+        auto: false,
+        createdAt: "",
+        epoch: "first",
+      }),
+    ).rejects.toThrow("setTerms() or update()");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(tool).not.toHaveBeenCalled();
+  });
+  it("keeps existing terms and links readable while a translation is pending", async () => {
+    const { session, get, queue } = setup();
     get.mockImplementation(async (path) => {
       if (path.includes("/terms/")) return { terms: [{ id: "old" }], unresolved: [] };
-      const [, type, id] = path.split("/");
       return {
-        item: {
-          ...story,
-          type,
-          id,
-          translationGroup: id === "en2" ? "g2" : "g1",
-          references: { related: { children: [] }, untouched: { children: [] } },
-        },
+        item: { ...story, id: path.split("/")[2], references: { related: { children: [] } } },
         _rev: "1",
       };
     });
-    const posts = await session({ kind: "Collection", id: "posts" }, "editing");
-    const input = {
-      locale: "de",
-      fields: {},
-      taxonomies: { topics: [], category: ["news"] },
-      references: { related: [] },
-    };
-    await posts.write("createTranslation", { entryId: story.id, input });
-    const [id, description] = queue.submitAction.mock.calls[0];
-    expect(description.autoApprovable).toBe(false);
-    expect(JSON.stringify(description)).toContain("including published entries");
-    const sibling = posts.child("Entry", "fr1");
-    for (const target of [posts.child("Entry", story.id), sibling]) {
-      for (const taxonomy of ["topics", "category"])
-        await expect(target.read("terms", { taxonomy })).rejects.toThrow("read terms() again");
-      await expect(target.read("references")).rejects.toThrow("read references() again");
-      await expect(target.read("references", { field: "related" })).rejects.toThrow(
-        "read references() again",
-      );
+    const posts = await session({ kind: "Collection", id: "posts" });
+    await posts.write("createTranslation", {
+      entryId: story.id,
+      input: { locale: "de", fields: {} },
+    });
+    expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(true);
+    for (const id of [story.id, "fr1"]) {
+      const entry = posts.child("Entry", id);
+      expect(await entry.read("terms", { taxonomy: "topics" })).toMatchObject({
+        expectedTermIds: ["old"],
+      });
+      expect(await entry.read("references")).toHaveProperty("related");
     }
-    expect(queue.authorizeObservation).not.toHaveBeenCalled();
-    const saved = { expectedTermIds: ["old"] };
-    expect(await sibling.read("terms", { taxonomy: "tags" })).toMatchObject(saved);
-    expect(await sibling.read("references", { field: "untouched" })).toHaveProperty("untouched");
-    for (const other of [
-      posts.child("Entry", "en2"),
-      await session({ ...collectionEntry, collection: "pages" }, "editing"),
-      await session(collectionEntry, "other"),
-    ])
-      expect(await other.read("terms", { taxonomy: "topics" })).toMatchObject(saved);
-    await actions.reject(id);
-    expect(await sibling.read("terms", { taxonomy: "topics" })).toMatchObject(saved);
-    expect(await sibling.read("references")).toHaveProperty("related");
   });
   it.each([false, true])(
     "checks sibling references during edits with revisions=%s",
@@ -1660,17 +1659,20 @@ describe("queued changes", () => {
       else await expect(selection).rejects.toThrow("read references() again");
     },
   );
-  it("requires a saved translation source to replace existing shared selections", async () => {
-    const { session, queue } = setup();
+  it("allows initial assignments on a new group without carrying them into a translation", async () => {
+    const { session, actions, send, queue } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
-    const entryId = await posts.write("createDraft", { input: { fields: {} } });
-    await expect(
-      posts.write("createTranslation", {
-        entryId,
-        input: { fields: {}, locale: "fr", taxonomies: { topics: [] } },
-      }),
-    ).rejects.toThrow("source entry");
-    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+    const selections = { taxonomies: { topics: ["news"] }, references: { related: ["other"] } };
+    const entryId = await posts.write("createDraft", { input: { fields: {}, ...selections } });
+    await posts.write("createTranslation", { entryId, input: { fields: {}, locale: "fr" } });
+    for (const [id] of queue.submitAction.mock.calls) await actions.apply(id);
+    expect(send.mock.calls[0][2]).toMatchObject(selections);
+    expect(send.mock.calls[1][2]).toEqual({
+      locale: "fr",
+      data: {},
+      status: "draft",
+      translationOf: story.id,
+    });
   });
   it("previews fields but no SEO-only draft when schema access is denied", async () => {
     const { session, get, actions, queue } = setup();
@@ -1708,25 +1710,6 @@ describe("queued changes", () => {
     const collection: Ref = { kind: "Collection", id: "posts" };
     const input = { locale: "de" };
     expect(verdict(collection, "createTranslation", { input }, false)).toBe(true);
-    expect(
-      verdict(
-        collection,
-        "createTranslation",
-        { input: { ...input, taxonomies: { tags: [] } } },
-        false,
-      ),
-    ).toBe(false);
-    expect(
-      verdict(
-        collection,
-        "createTranslation",
-        { input: { ...input, references: { related: [] } } },
-        false,
-      ),
-    ).toBe(false);
-    expect(
-      verdict(collection, "createTranslation", { input: { ...input, references: {} } }, false),
-    ).toBe(true);
     expect(verdict(article, "restoreRevision", {}, false)).toBe(false);
     expect(allowedKinds({ ...grant, ref: article }).map((k) => k.tag)).not.toContain(
       "emdash-entry-restorerevision",
@@ -1845,6 +1828,36 @@ describe("MCP and REST adapters", () => {
       defaultRole: 30,
     });
   });
+  it.each(["Export", "Import"] as const)(
+    "reports a local %s receipt without observing private data",
+    async (kind) => {
+      const { session, actions, queue, tool, send, get } = setup();
+      const transfers = await session({ kind: "Transfers" });
+      const id =
+        kind === "Export"
+          ? await transfers.write("startExport", {})
+          : await transfers.write("createImport", { manifest: new Uint8Array([1]) });
+      const transfer = transfers.child(kind, id);
+      expect(await transfer.read("status")).toEqual({
+        id,
+        state: "pending",
+        stage: null,
+        progress: null,
+      });
+      expect(queue.authorizeObservation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          subresources: [],
+          containsRestrictedData: false,
+        }),
+      );
+      await actions.reject(queue.submitAction.mock.calls[0][0]);
+      await expect(transfer.read("status")).rejects.toThrow("no longer pending");
+      expect(queue.authorizeObservation).toHaveBeenCalledTimes(1);
+      expect(get).not.toHaveBeenCalled();
+      expect(tool).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
   it("keeps a transfer tied to the original approval and reads status without advancing", async () => {
     const { api, session, actions, queue, tool, send } = setup();
     api.tools = async () => [{ name: "site_export_start" }, { name: "site_export_status" }];
@@ -1866,6 +1879,10 @@ describe("MCP and REST adapters", () => {
       adminUrl: base + "/settings/transfer",
       expiresAt: "tomorrow",
     });
+    expect(queue.authorizeObservation.mock.calls[0][0]).toMatchObject({
+      containsRestrictedData: true,
+      subresources: requirements(origin, [["restricted-Export"]]),
+    });
     await exp.write("resumeAfterReview");
     await actions.apply(queue.submitAction.mock.calls[1][0]);
     expect(tool).toHaveBeenNthCalledWith(
@@ -1875,6 +1892,10 @@ describe("MCP and REST adapters", () => {
       true,
     );
     expect(await exp.read("status")).toMatchObject({ id: "xp1", state: "running" });
+    expect(queue.authorizeObservation.mock.calls[1][0]).toMatchObject({
+      containsRestrictedData: true,
+      subresources: requirements(origin, [["restricted-Export", "xp1"]]),
+    });
     expect(tool).toHaveBeenLastCalledWith(
       "site_export_status",
       { operationId: "xp1", advance: false },

@@ -75,12 +75,12 @@ export interface EmDashCollection {
    * Creates a draft locale variant. Keep its getId() to reopen it after approval.
    * Wait for EmDash to save it before reading or listing
    * the translation, since EmDash copies stored shared fields from the source entry.
-   * Supplied taxonomies and references replace shared lists across all locales. Use a
-   * saved source for these replacements and wait for a decision before rereading them.
+   * Shared terms and references are inherited. To change them, read the saved
+   * selections and pass them to setTerms() or update() as the expected values.
    */
   createTranslation(
     entryId: string,
-    input: EmDashNewEntry & { locale: string },
+    input: EmDashDraftInput & { locale: string },
   ): Promise<EmDashCollectionEntry>;
 
   /** Lists deleted entries. Open a result with getTrashedEntry(). */
@@ -348,18 +348,22 @@ export interface EmDashCredit {
 }
 
 /** Values for an unpublished entry. Fields are keyed by collection field slug. */
-export interface EmDashNewEntry {
+export interface EmDashDraftInput {
   fields: EmDashFields;
   slug?: string;
-  locale?: string;
   bylines?: EmDashCredit[];
-  references?: Record<string, string[]>;
-  /** Taxonomy names mapped to term slugs in this entry's locale. */
-  taxonomies?: Record<string, string[]>;
   seo?: EmDashEntrySeo;
   /** ISO 8601 timestamps for a migration. Require permission to set publication dates. */
   createdAt?: string;
   publishedAt?: string;
+}
+
+/** A new entry starts a translation group with its own terms and references. */
+export interface EmDashNewEntry extends EmDashDraftInput {
+  locale?: string;
+  references?: Record<string, string[]>;
+  /** Taxonomy names mapped to term slugs in this entry's locale. */
+  taxonomies?: Record<string, string[]>;
 }
 
 /** Send the field keys to change. Replacing a credit or reference list requires its complete previous selection. */

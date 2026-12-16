@@ -143,10 +143,6 @@ export function allowedKinds(grant: Grant) {
   }
   return actions;
 }
-export function replacesSharedLists(args: Data) {
-  const input = obj(args.input);
-  return [input.taxonomies, input.references].some((value) => Object.keys(obj(value ?? {})).length);
-}
 export function verdict(ref: Ref, method: string, args: Data, requiresReview: boolean) {
   // Rule 1 covers destructive operations and removal of existing values.
   if (
@@ -161,8 +157,6 @@ export function verdict(ref: Ref, method: string, args: Data, requiresReview: bo
     if (Object.hasOwn(patch, "content") || (patch.slug !== undefined && patch.slug !== ref.id))
       return false;
   }
-  // Rule 1 also covers replacing assignments shared by translations.
-  if (method === "createTranslation" && replacesSharedLists(args)) return false;
   // Rule 1. EmDash hides links to deleted collections on read but still
   // stores them, so even an apparent addition can remove a saved link.
   if (ref.kind === "Taxonomy" && method === "update" && obj(args.patch).collections !== undefined)
@@ -269,9 +263,6 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (x.ref.kind === "Thread" && x.method === "reply")
     summary =
       "Reply to this editorial thread. EmDash may email the reply to the thread creator and earlier participants.";
-  if (x.method === "createTranslation" && replacesSharedLists(x.args))
-    summary =
-      "Create a draft translation and replace the supplied term or reference lists across all translations, including published entries.";
   if (x.ref.kind === "Section" && x.method === "update") {
     const patch = obj(x.args.patch);
     if (patch.slug !== undefined && patch.slug !== x.ref.id)

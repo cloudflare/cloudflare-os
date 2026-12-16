@@ -418,14 +418,7 @@ function pendingAssignment(
       change.args.taxonomy === key &&
       (change.ref.id === r.id || sameGroup)
     );
-  let selections;
   if (
-    change.method === "createTranslation" &&
-    change.ref.id === r.collection &&
-    (sameGroup || change.args.entryId === r.id)
-  ) {
-    selections = obj(change.args.input)[list];
-  } else if (
     change.method === "update" &&
     change.ref.kind === "Entry" &&
     change.ref.collection === r.collection &&
@@ -435,12 +428,12 @@ function pendingAssignment(
   ) {
     // A save without revisions replaces links for every sibling immediately.
     // The edited entry itself has a local preview of the supplied IDs.
-    selections = obj(change.args.changes).references;
-  } else return false;
-  const replacements = obj(selections ?? {});
-  return key === undefined
-    ? Object.keys(replacements).length > 0
-    : Object.hasOwn(replacements, key);
+    const replacements = obj(obj(change.args.changes).references ?? {});
+    return key === undefined
+      ? Object.keys(replacements).length > 0
+      : Object.hasOwn(replacements, key);
+  }
+  return false;
 }
 
 export async function lookup(
