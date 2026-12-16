@@ -1340,7 +1340,11 @@ export async function lookup(
           operation === "deleteTerm" ||
           operation === "reorderTerms" ||
           (operation === "createTerm"
-            ? !!(obj(args.input).translationOf || obj(args.input).parentId)
+            ? !!(
+                obj(args.input).translationOf ||
+                obj(args.input).parentId ||
+                (obj(args.input).slug && obj(args.input).locale)
+              )
             : operation === "updateTerm" &&
               (obj(args.patch).parentId !== undefined || obj(args.patch).slug !== undefined)),
       );

@@ -313,6 +313,8 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (x.ref.kind === "Byline" && x.method === "update" && obj(x.args.patch).userId !== undefined)
     summary =
       "Update the user linked to this byline. Changing an existing link can remove inferred credits from the previous author’s published entries.";
+  const bylineRename = x.previousBylineSlug && x.previousBylineSlug !== obj(x.args.patch).slug;
+  if (bylineRename) summary += " Changing this slug can break links to the public author profile.";
   if (x.ref.kind === "Bylines" && x.method === "delete")
     summary =
       "Delete this byline. If this is the last locale variant, EmDash removes all credits to it and clears primary bylines across the site, including published entries.";
@@ -328,6 +330,7 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (locale) preview.inline("Locale", locale);
   const scheduledAt = x.restoreScheduledAt ?? x.cancelScheduledAt;
   if (scheduledAt) preview.inline("Scheduled publication", scheduledAt);
+  if (bylineRename && x.previousBylineSlug) preview.inline("Previous slug", x.previousBylineSlug);
   if (x.previousTerm) {
     preview.inline("Previous slug", x.previousTerm.slug);
     preview.inline("Term locale", x.previousTerm.locale);

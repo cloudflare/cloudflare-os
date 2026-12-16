@@ -3168,6 +3168,35 @@ describe("domain behavior and observer coverage", () => {
     await family.write("reorderTerms", order);
     expect(await children()).toEqual(order.termIds);
   });
+  it("keeps a parent visible when another term takes a child's requested slug", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const family = await session({ kind: "Taxonomy", id: "topics" });
+    const terms = [
+      { id: "parent", slug: "parent", locale: "en" },
+      { id: "child", slug: "child", locale: "en", parentId: "parent", label: "Child" },
+      { id: "other", slug: "news", locale: "fr" },
+    ];
+    get.mockResolvedValue({ terms });
+    await family.write("updateTerm", {
+      id: "child",
+      patch: { slug: "news", label: "New", parentId: null },
+    });
+    await family.write("deleteTerm", { id: "parent" });
+    const list = () => family.read<Data[]>("listTerms");
+    expect(await list()).toMatchObject([
+      { id: "other" },
+      { id: "child", slug: "news", parentId: null },
+    ]);
+    terms[2].locale = "en";
+    expect(await list()).toMatchObject(terms);
+    await expect(family.write("deleteTerm", { id: "parent" })).rejects.toThrow("child terms");
+    await expect(actions.apply(queue.submitAction.mock.calls[1][0])).rejects.toThrow("child terms");
+    expect(send).not.toHaveBeenCalled();
+    send.mockRejectedValueOnce(new ProviderError(409, "CONFLICT"));
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "conflicting term",
+    );
+  });
   it("checks parent deletion across locales and the editing chat's earlier moves", async () => {
     const { session, get, queue, actions, send } = setup();
     const taxonomy: Ref = { kind: "Taxonomy", id: "topics" };
@@ -4734,6 +4763,20 @@ describe("domain behavior and observer coverage", () => {
       expect(send).not.toHaveBeenCalled();
     },
   );
+  it("settles a confirmed missing layout row but leaves a failed read retryable", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const hero = (await session({ kind: "Layout" })).child("Section", "hero");
+    get.mockResolvedValue({ id: "saved", slug: "hero", source: "user" });
+    await hero.write("delete");
+    const first = queue.submitAction.mock.calls[0][0];
+    get.mockRejectedValueOnce(new ProviderError(503, "UNAVAILABLE"));
+    await expect(actions.apply(first)).rejects.toThrow();
+    await expect(hero.read("read")).rejects.toThrow("deleted");
+    get.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
+    await expect(actions.apply(first)).rejects.toThrow("layout resource changed");
+    await expect(hero.read("read")).resolves.toMatchObject({ id: "saved" });
+    expect(send).not.toHaveBeenCalled();
+  });
   it("keeps theme sections visible and rechecks the saved source before deletion", async () => {
     const { session, get, queue, actions, send } = setup();
     const layout = await session({ kind: "Layout" });
@@ -5102,6 +5145,49 @@ describe("domain behavior and observer coverage", () => {
     expect(tool).toHaveBeenCalledWith("byline_create", input, true);
     await directory.child("Byline", "new").write("update", { patch: { displayName: "Samuel" } });
     expect(queue.submitAction.mock.calls[1][1].autoApprovable).toBe(true);
+  });
+  it("reviews byline slug changes and stops previewing the whole edit after a concurrent rename", async () => {
+    const { session, queue, tool, actions } = setup();
+    const directory = await session({ kind: "Bylines" });
+    const byline = directory.child("Byline", "author");
+    const row = { id: "author", slug: "author", displayName: "Author" };
+    tool.mockImplementation(async (name) => (name === "byline_list" ? { items: [row] } : row));
+    const rename = (slug: string) =>
+      byline.write("update", { patch: { slug, displayName: "Revised" } });
+    await rename("author");
+    expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(true);
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
+    row.slug = "editor";
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "manual review",
+    );
+    await rename("contributor");
+    const [id, approval] = queue.submitAction.mock.calls[1];
+    expect(approval.autoApprovable).toBe(false);
+    expect(JSON.stringify(approval)).toContain("public author profile");
+    expect(approval.fields).toContainEqual(
+      expect.objectContaining({ label: "Previous slug", value: "editor" }),
+    );
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+      requirements(origin, [["byline", "author"]]),
+    );
+    expect(await byline.read("read")).toMatchObject({ slug: "contributor" });
+    row.slug = "latest";
+    expect(await byline.read("read")).toEqual(row);
+    expect(await directory.read("list")).toEqual([row]);
+    await expect(actions.apply(id)).rejects.toThrow("byline URL changed");
+    expect(tool.mock.calls.some(([name]) => name === "byline_update")).toBe(false);
+    await rename("contributor");
+    await actions.apply(queue.submitAction.mock.calls[2][0]);
+    expect(tool).toHaveBeenLastCalledWith(
+      "byline_update",
+      { id: "author", slug: "contributor", displayName: "Revised" },
+      true,
+    );
+    const newId = await directory.write("create", { input: { displayName: "New", slug: "new" } });
+    await expect(
+      directory.child("Byline", newId).write("update", { patch: { slug: "draft" } }),
+    ).rejects.toThrow("Wait for the byline");
   });
   it("reviews changes to an existing linked user and rechecks additions at apply", async () => {
     const { session, queue, actions, tool } = setup();

@@ -1,4 +1,5 @@
 import {
+  bylineUrlMatches,
   canDeleteSection,
   orderedWidgets,
   termUrlMatches,
@@ -56,6 +57,7 @@ export interface ChangePreview {
   restoreScheduledAt?: string;
   cancelScheduledAt?: string;
   layoutDeletionId?: string;
+  previousBylineSlug?: string;
   previousTerm?: { slug: string; locale: string };
   restoreState?: string;
   assignmentGroup?: string;
@@ -235,6 +237,8 @@ export function projectChange(ref: Ref, method: string, args: Data) {
     }
     return { ...args, body };
   }
+  if (op === "Taxonomy.updateTerm" && obj(args.patch).slug === "")
+    throw new ActionApplyError("Provide a nonempty term slug or omit it to keep the current URL.");
   const shape = actionObjects[op];
   if (!shape || args[shape[0]] === undefined) return args;
   const [param, keys] = shape;
@@ -565,8 +569,17 @@ export async function sendChange(
   const content = (name: string, params: Data, rest: () => Promise<Data>) =>
     route(api, "content_" + name, { collection: r.collection, id: r.id, ...params }, rest, true);
   await ensureParent(api, r);
-  if (layoutDeletion(r, method) && (await layoutDeletionId(api, r)) !== change.layoutDeletionId)
-    throw new ActionApplyError("The layout resource changed. Select it again before deleting it.");
+  if (layoutDeletion(r, method)) {
+    const current = await layoutDeletionId(api, r).catch((error) => {
+      if (error instanceof ProviderError && error.status === 404 && error.code === "NOT_FOUND")
+        return;
+      throw error;
+    });
+    if (!current || current !== change.layoutDeletionId)
+      throw new ActionApplyError(
+        "The layout resource changed. Select it again before deleting it.",
+      );
+  }
   if (r.kind === "Asset") await asset(api, r);
   if (r.kind === "Menu" && !["rename", "delete"].includes(method)) {
     const d = await api.get(menu(), locale);
@@ -808,6 +821,13 @@ export async function sendChange(
     case "Bylines.create":
       return tool("byline_create", input);
     case "Byline.update":
+      if (patch.slug !== undefined) {
+        const saved = assertId(record(await api.tool("byline_get", { id: r.id })), r.id);
+        if (!bylineUrlMatches(change, saved))
+          throw new ActionApplyError(
+            "The saved byline URL changed. Read the byline and submit a new edit.",
+          );
+      }
       return tool("byline_update", { ...patch, id: r.id });
     case "Bylines.delete":
       return tool("byline_delete", { id: str(a.id) });
@@ -1184,8 +1204,13 @@ export async function checkEdit(
   if (r.kind === "Byline" && method === "update") {
     const patch = obj(a.patch);
     const cleared = clearedKeys(patch, ["bio", "avatarMediaId", "websiteUrl"]);
-    if (!cleared.length && patch.userId === undefined) return false;
+    if (!cleared.length && patch.userId === undefined && patch.slug === undefined) return false;
     const saved = assertId(record(await api.tool("byline_get", { id: r.id })), r.id);
+    // Rule 1. Replacing the profile URL can break links to a public author page.
+    if (patch.slug !== undefined) {
+      if (preview) preview.previousBylineSlug = str(saved.slug);
+      if (patch.slug !== saved.slug) return true;
+    }
     // Rule 1. Reassigning a linked user can remove inferred credits on published posts.
     if (saved.userId && patch.userId !== undefined && patch.userId !== saved.userId) return true;
     return cleared.some((key) => !!saved[key]);

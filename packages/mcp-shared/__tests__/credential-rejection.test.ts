@@ -29,33 +29,21 @@ describe("safeServerText", () => {
 });
 
 describe("safeOAuthError", () => {
-  it("redacts submitted secrets before capping server text", () => {
-    const refreshToken = `rt-${"s".repeat(60)}`;
-    const err = safeOAuthError(
-      new Error(`${"context-".repeat(20)}refresh_token=${encodeURIComponent(refreshToken)}`),
-      [refreshToken],
-    );
-    expect(err.message).not.toContain(refreshToken);
-    expect(err.message).not.toContain(refreshToken.slice(0, 24));
-    expect(err.message).toContain("[redacted]");
+  it("keeps only allowlisted refusal codes, without a provider message or cause", () => {
+    const err = safeOAuthError(new OAuthError(OAuthErrorCode.InvalidGrant, "private failure text"));
+    expect(err.message).toBe("The authorization server rejected the request (invalid_grant).");
+    expect(err.cause).toBeUndefined();
   });
 
-  it("redacts a confidential client's secret and Basic credential", () => {
-    const client = {
-      client_id: "client:name",
-      client_secret: "cs/secret+0123456789",
-    };
-    const basic = btoa(`${client.client_id}:${client.client_secret}`);
-    const err = safeOAuthError(
-      new Error(`invalid Authorization header: Basic ${basic}`), [], client);
-    expect(err.message).not.toContain(basic);
-    expect(err.message).not.toContain(client.client_secret);
-    expect(err.message).toContain("Basic [redacted]");
-  });
-
-  it("keeps a useful explanation that quotes no secret", () => {
-    expect(safeOAuthError(new Error("The grant has expired.")).message)
-      .toContain("The grant has expired.");
+  it.each([
+    new Error("malformed OAuth response with Basic credentials and new private values"),
+    new OAuthError(OAuthErrorCode.TemporarilyUnavailable, "private provider message"),
+    new Error("private details", { cause: new Error("private nested details") }),
+  ])("drops SDK and upstream text completely", error => {
+    const err = safeOAuthError(error);
+    expect(err.message).toBe("The authorization server request failed.");
+    expect(err.cause).toBeUndefined();
+    expect(err.stack).not.toContain("private");
   });
 });
 

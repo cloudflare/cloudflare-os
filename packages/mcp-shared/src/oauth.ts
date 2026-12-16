@@ -6,8 +6,6 @@ import {
   type StoredOAuthTokens,
 } from "@modelcontextprotocol/client";
 
-import { redactSecrets, safeServerText } from "./util.js";
-
 /** SDK tokens plus the absolute expiry used by the account's hot path. */
 export type OAuthTokens = StoredOAuthTokens & { expiresAt?: number };
 
@@ -23,22 +21,13 @@ export function isCredentialRejection(err: unknown): boolean {
   return OAuthError.isInstance(err) && CREDENTIAL_REJECTIONS.has(String(err.code));
 }
 
-/** SDK errors may quote a rejected request. Scrub submitted credentials before logging or display. */
-export function safeOAuthError(
-  err: unknown,
-  secrets: readonly (string | null | undefined)[] = [],
-  client?: StoredOAuthClientInformation,
-): Error {
-  const text = err instanceof Error ? err.message : String(err);
-  const basic = client?.client_secret
-    ? btoa(`${client.client_id}:${client.client_secret}`)
-    : undefined;
-  const encodedBasic = client?.client_secret
-    ? btoa(`${encodeURIComponent(client.client_id)}:${encodeURIComponent(client.client_secret)}`)
-    : undefined;
-  const detail = safeServerText(redactSecrets(
-    text, [...secrets, client?.client_secret, basic, encodedBasic]));
-  return new Error(detail ?? "The authorization server refused the request.");
+/** The SDK can quote an entire response, including values we never sent.
+ * Keep only known rejection codes. Never attach the original error as a cause. */
+export function safeOAuthError(err: unknown): Error {
+  if (OAuthError.isInstance(err) && CREDENTIAL_REJECTIONS.has(err.code)) {
+    return new Error("The authorization server rejected the request (" + err.code + ").");
+  }
+  return new Error("The authorization server request failed.");
 }
 
 /** Best-effort RFC 7009 revocation; the SDK does not expose a revocation helper. */

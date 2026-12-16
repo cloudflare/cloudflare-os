@@ -571,6 +571,25 @@ describe("connect initiation nonce", () => {
     expect((await user.getServer()).endpoint).toBe("https://mcp.example/mcp");
   });
 
+  it("keeps a malformed token response out of the callback error", async () => {
+    const context = fakeContext();
+    stubOAuthServer();
+    const upstream = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      if (String(input) !== "https://auth.example/token") return upstream(input, init);
+      return new Response("private provider response", { status: 400 });
+    });
+    const account = new OAuthFlowAccount(context as never, {});
+    const nonce = "9".repeat(64);
+    await account.setCallback({ complete: vi.fn() } as never, nonce);
+    const outcome = await account.beginConnect(nonce, server("https://mcp.example/mcp"));
+    const state = new URL((outcome as { url: string }).url).searchParams.get("state")!;
+    const exchange = account.acceptAuthCode("code", state.slice(state.indexOf(":") + 1));
+    await expect(exchange).rejects.toThrow(/^The authorization server request failed\.$/);
+    await expect(exchange).rejects.not.toHaveProperty("cause");
+    expect(context.storage.kv.get("tokens")).toBeUndefined();
+  });
+
   it("completes OAuth after a new account instance resumes the redirect", async () => {
     const context = fakeContext();
     const complete = vi.fn(async () => HANDOFF);

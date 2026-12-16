@@ -511,6 +511,13 @@ export class Actions {
       (!this.grant.tools || !Object.hasOwn(this.grant.tools, str(input.name)))
     )
       throw new Error("Choose a granted plugin tool.");
+    if (
+      r.kind === "Byline" &&
+      method === "update" &&
+      temporary(r.id) &&
+      obj(input.patch).slug !== undefined
+    )
+      throw new ActionApplyError("Wait for the byline to be saved before changing its slug.");
     if (method === "deleteTerm")
       await checkTermDeletion(this.api, r, input.id, this.#pending(view, epoch));
     if (
@@ -574,6 +581,13 @@ export class Actions {
     }
     if (method === "unschedule" && !preview.cancelScheduledAt)
       throw new ActionApplyError("Wait for the schedule to be saved before cancelling it.");
+    if (preview.previousBylineSlug && preview.previousBylineSlug !== obj(input.patch).slug)
+      await authorize(view.queue, {
+        title: "Review EmDash byline URL",
+        description: "Show the saved slug before replacing a public author URL.",
+        subresources: requirements(this.grant.origin, [["byline", str(r.id)]]),
+        containsRestrictedData: false,
+      });
     if (preview.previousTerm)
       await authorize(view.queue, {
         title: "Review EmDash term URL",
@@ -748,6 +762,17 @@ export class Actions {
       )
         throw new ActionApplyError(
           "A media folder already has that name. Choose a different folder name.",
+        );
+      if (
+        dispatched &&
+        x.ref.kind === "Taxonomy" &&
+        ["updateTerm", "createTerm"].includes(x.method) &&
+        e instanceof ProviderError &&
+        e.status === 409 &&
+        e.code === "CONFLICT"
+      )
+        throw new ActionApplyError(
+          "EmDash declined the conflicting term. Check the slug and locale before resubmitting.",
         );
       if (x.ref.kind === "Entry" && e instanceof ProviderError) {
         const conditional = [

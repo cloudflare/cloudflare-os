@@ -271,6 +271,13 @@ function simulateMedia(items: Data[], r: Ref, args: Data, changes: Change[], fir
     }
 }
 
+export function bylineUrlMatches(change: Change, saved: Data) {
+  return (
+    obj(change.args.patch).slug === undefined ||
+    (!!change.previousBylineSlug && saved.slug === change.previousBylineSlug)
+  );
+}
+
 export function termUrlMatches(change: Change, saved?: Data) {
   const previous = change.previousTerm;
   return !!previous && saved?.slug === previous.slug && saved.locale === previous.locale;
@@ -317,6 +324,9 @@ export function termChanges(taxonomy: Ref, pending: Change[]) {
   );
 }
 
+const termUrlKey = (slug: unknown, locale: unknown) =>
+  JSON.stringify([String(locale).toLowerCase(), slug]);
+
 /** Parent links use translation groups. Resolve both sides before filtering
  * by locale, parent or search, then project away these internal group IDs. */
 export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) {
@@ -325,6 +335,16 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
   const groups = new Map([...terms].map(([id, term]) => [id, taxonomyGroup(term)]));
   const created: Data[] = [];
   const anchors = new Map<string, string>();
+  const occupied = new Map<string, string>();
+  for (const [id, row] of terms)
+    if (row.slug && row.locale) occupied.set(termUrlKey(row.slug, row.locale), id);
+  function claimUrl(id: string, slug: unknown, locale: unknown) {
+    const key = termUrlKey(slug, locale);
+    const owner = occupied.get(key);
+    if (owner && owner !== id && !deleted.has(owner)) return false;
+    occupied.set(key, id);
+    return true;
+  }
   // A translated row occupies its original group's slot, even when that
   // locale had no row in the saved list. New and moved groups follow it.
   const positions = new Map<string, number>();
@@ -400,6 +420,7 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
     }
     if (creating) {
       if (!group) continue;
+      if (patch.slug && patch.locale && !claimUrl(id, patch.slug, patch.locale)) continue;
       groups.set(id, group);
       const anchor = source && (anchors.get(source) ?? (terms.has(source) ? source : undefined));
       if (anchor) anchors.set(id, anchor);
@@ -417,6 +438,10 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
         renamed = true;
         const saved = terms.get(id);
         if (!saved || !termUrlMatches(change, { ...saved, ...local.get(id) })) continue;
+        if (patch.slug !== saved.slug) {
+          if (!claimUrl(id, patch.slug, saved.locale)) continue;
+          occupied.delete(termUrlKey(saved.slug, saved.locale));
+        }
       }
       local.set(id, { ...local.get(id), ...pick(patch, "label slug description") });
     }
@@ -588,6 +613,8 @@ function simulateList(
     ) {
       const i = items.findIndex((y) => y.id === (x.ref.kind === "Byline" ? x.ref.id : a.id));
       if (i < 0) continue;
+      if (x.ref.kind === "Byline" && x.method === "update" && !bylineUrlMatches(x, items[i]))
+        continue;
       if (x.method === "delete") items.splice(i, 1);
       else if (op === "Redirects.list" && x.method === "update")
         updateRedirect(items[i], obj(a.patch));
@@ -797,6 +824,7 @@ export function overlay(
     } else if (method === "read" || method === "settings") {
       const value = obj(result.value);
       if (x.method === "delete") throw new Error("This resource was deleted.");
+      if (r.kind === "Byline" && x.method === "update" && !bylineUrlMatches(x, value)) continue;
       if (r.kind === "Taxonomy" && x.method === "update") editTaxonomy(value, obj(x.args.patch));
       else if (x.method === "update" || x.method === "updateSettings")
         Object.assign(value, obj(x.args.patch ?? x.args.changes ?? x.args.settings ?? {}));

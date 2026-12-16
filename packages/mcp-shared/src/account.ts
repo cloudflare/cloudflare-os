@@ -676,7 +676,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
           fetchFn: sdkFetch(this.fetchOptions()),
         });
       } catch (err) {
-        throw this.redactedOAuthError(err, reconnect);
+        throw safeOAuthError(err);
       }
       if (!this.isCurrentConnection(server, generation)) {
         throw new Error("This authorization attempt was replaced by a newer connection.");
@@ -759,7 +759,14 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
         fetchFn: sdkFetch(this.fetchOptions()),
       });
     } catch (err) {
-      throw this.redactedOAuthError(err, reconnect, code);
+      // The generation is local, unlike every word of the SDK diagnostic.
+      if (!this.isCurrentConnection(server, pending.generation)) {
+        // oxlint-disable-next-line eslint/preserve-caught-error -- The SDK error may quote a response body.
+        throw new Error("This authorization attempt was replaced by a newer connection.", {
+          cause: safeOAuthError(err),
+        });
+      }
+      throw safeOAuthError(err);
     }
     if (result !== "AUTHORIZED") throw new Error("The authorization server requested another redirect.");
     if (!this.isCurrentConnection(server, pending.generation)) return null;
@@ -859,22 +866,6 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
   // The tokens `saveTokens` just stored: live for a first connect, parked for a reconnect.
   private freshTokens(reconnect: boolean): OAuthTokens | undefined {
     return this.ctx.storage.kv.get<OAuthTokens>(reconnect ? RECONNECT_TOKENS_KEY : "tokens");
-  }
-
-  // Strips from an SDK error every secret the flow could have echoed: the verifier, the live tokens,
-  // and -- for a reconnect -- the parked tokens and the client registration it actually presented.
-  private redactedOAuthError(err: unknown, reconnect: boolean, ...secrets: string[]): Error {
-    const kv = this.ctx.storage.kv;
-    const tokens = kv.get<OAuthTokens>("tokens");
-    const parked = reconnect ? kv.get<OAuthTokens>(RECONNECT_TOKENS_KEY) : undefined;
-    return safeOAuthError(err, [
-      ...secrets,
-      kv.get<string>("oauthVerifier"),
-      tokens?.access_token,
-      tokens?.refresh_token,
-      parked?.access_token,
-      parked?.refresh_token,
-    ], kv.get<StoredOAuthClientInformation>(reconnect ? RECONNECT_CLIENT_KEY : "oauthClient"));
   }
 
   /**
@@ -1155,7 +1146,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
       });
       return refreshed.access_token;
     } catch (err) {
-      const safeError = safeOAuthError(err, [refreshToken], client);
+      const safeError = safeOAuthError(err);
       // A rejection from an old refresh says nothing about the new connection. Check before either
       // wrapping it as a transient current failure or notifying the Workshop that credentials died.
       if (!this.isCurrentGrant(server.endpoint, generation)) {

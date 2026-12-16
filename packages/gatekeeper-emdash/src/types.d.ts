@@ -872,7 +872,8 @@ export interface EmDashByline {
   /** Reads this author's display details. */
   read(): Promise<EmDashBylineInfo>;
 
-  /** Edits this credit. For custom fields, which can affect other locales, open the credit through Bylines. */
+  /** Edits this credit. Changing a saved slug requires review because it can break public author links.
+   * For custom fields, which can affect other locales, open the credit through Bylines. */
   update(patch: Partial<Omit<EmDashBylineInput, "locale">>): Promise<void>;
 }
 
