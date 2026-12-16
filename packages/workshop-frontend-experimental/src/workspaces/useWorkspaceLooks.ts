@@ -12,9 +12,12 @@ export type WorkspaceLooksById = Readonly<Partial<Record<string, WorkspaceLook>>
  */
 export const useWorkspaceLooks = (): WorkspaceLooksById => {
   const listed = useContext(WorkspacesContext)?.state
-  // The same object until the list changes, so that what is drawn from it is not drawn again for nothing.
-  return useMemo(
-    () => (listed?.status === 'ready' ? Object.fromEntries(listed.workspaces.flatMap(({ id, look }) => (look ? [[id, look] as const] : []))) : {}),
+  // By what the looks say: the list is published again far more often than a look changes (with
+  // each unread, mute or bit of activity), and the object is the same one until a look changes, so
+  // that what is drawn from it is not drawn again for nothing.
+  const said = useMemo(
+    () => JSON.stringify(listed?.status === 'ready' ? listed.workspaces.flatMap(({ id, look }) => (look ? [[id, look] as const] : [])).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)) : []),
     [listed],
   )
+  return useMemo((): WorkspaceLooksById => Object.fromEntries(JSON.parse(said) as [string, WorkspaceLook][]), [said])
 }
