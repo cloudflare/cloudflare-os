@@ -159,13 +159,11 @@ export interface SliceMetadataSpec {
   readonly subresourceFragments?: readonly SubresourceFragmentSpec[];
   readonly observerStrategy: "per-resource-probe" | "account-probe" | "account-or-role-check";
   readonly dualScope?: DualScopeSpec;
-  readonly remediation?: SliceRemediationMetadata;
   readonly lifecycle?: SliceLifecycleSpec;
 }
 
 /**
  * Authoring input for a logical capability slice in `policy.config.ts`.
- *
  * `id` defaults to the slice map key in `policy.slices` when omitted.
  */
 export interface SliceMetadataInput extends Omit<SliceMetadataSpec, "id"> {
@@ -266,7 +264,7 @@ export interface GatekeeperStateMapping {
   readonly dependsOn?: readonly string[];
   /** Whether `apply()` runs a pre-apply optimistic lock check against `beforeSnapshotDigest`. */
   readonly staleDiffGuard?: boolean;
-  /** Declarative source for build-time OpenAPI schema-intersection compilation (`cf-gatekeeper.policy.json`). */
+  /** Declarative source for build-time OpenAPI schema-intersection compilation (`policy.config.ts`). */
   readonly fullReplace?: GatekeeperFullReplaceProjectionSource;
   /** Build-time-compiled OpenAPI schema intersection (`cf-catalog.ts`). */
   readonly fullReplaceProjection?: CompiledFullReplaceProjection;
@@ -396,6 +394,18 @@ export interface GatekeeperBlobTransportSpec {
   readonly download?: GatekeeperBlobDownloadSpec;
 }
 
+/** Formatting mode for write-only secret previews on approval cards. */
+export type GatekeeperWriteOnlyRedactionFormat = "length-only" | "constant";
+
+/** Write-only secret redaction policy ensuring secret values never appear in logs or UIs. */
+export interface GatekeeperWriteOnlyRedactionSpec {
+  readonly fields: readonly string[];
+  readonly redactedFormat: GatekeeperWriteOnlyRedactionFormat;
+  readonly redactInApprovalCard: boolean;
+  readonly redactInLogsAndErrors: boolean;
+  readonly neverReadBack: boolean;
+}
+
 /**
  * 3-outcome pre-dispatch vs post-dispatch mutation classification specification:
  * distinguishes retryable transient failures, terminal pre-dispatch refusals, and
@@ -437,13 +447,14 @@ export interface GatekeeperOperationExtension {
   readonly confinement?: GatekeeperConfinementSpec;
   readonly responseProjection?: GatekeeperResponseProjectionSpec;
   readonly blobTransport?: GatekeeperBlobTransportSpec;
+  readonly writeOnlyRedaction?: GatekeeperWriteOnlyRedactionSpec;
   readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
   /** Additional OAuth scopes required for this operation beyond the slice baseline. */
   readonly requiredOAuthScopes?: readonly string[];
   /**
-   * Whether `generate:openapi` includes this operation in the generated
-   * `src/openapi/index.d.ts` REST client allowlist. Defaults to `true` when
-   * `blobTransport` is absent, and `false` for `blobTransport` operations.
+   * Whether `generate:openapi` emits a typed JSON client route in
+   * `src/openapi/index.d.ts` for this operation. Defaults to `true` when
+   * `blobTransport` is absent and `false` for `blobTransport` operations.
    */
   readonly openapiClient?: boolean;
 }
@@ -452,14 +463,15 @@ export interface GatekeeperOperationExtension {
 export interface GatekeeperOverlayDocument {
   readonly overlay: string;
   /**
-   * Read-only internal Cloudflare REST endpoints (e.g. account/user identity
-   * and picker listing endpoints) included in the generated OpenAPI client
-   * (`src/openapi/index.d.ts`) without exposing them as Gatekeeper actions.
+   * Internal read-only platform/configurator OpenAPI operations (`METHOD /path`)
+   * included in the generated `src/openapi/index.d.ts` client without exposing
+   * them as agent-callable Gatekeeper actions.
    */
   readonly platformClientOperations?: readonly string[];
   readonly slices: Readonly<Record<string, SliceMetadataInput>>;
   readonly operations: Readonly<Record<string, GatekeeperOperationExtension>>;
 }
+
 
 /**
  * Unfilled policy blank emitted by `--scaffold` (and usable while drafting new
@@ -483,6 +495,17 @@ export const NON_IDEMPOTENT_WRITE_OUTCOME = Object.freeze({
   preDispatchRetryableStatuses: Object.freeze([401, 408, 429]),
   timeoutMs: 30000,
 }) satisfies GatekeeperExecutionOutcomeSpec;
+
+/**
+ * Fail-closed `writeOnlyRedaction` defaults (length-only previews, redacted in
+ * approval cards and logs/errors, never read back).
+ */
+export const WRITE_ONLY_SECRET_DEFAULTS = Object.freeze({
+  redactedFormat: "length-only",
+  redactInApprovalCard: true,
+  redactInLogsAndErrors: true,
+  neverReadBack: true,
+} as const);
 
 /**
  * Defines a pure-data Gatekeeper policy config (`policy.config.ts`), matching
@@ -541,6 +564,7 @@ export interface CompiledOperationMetadata {
   readonly confinement?: GatekeeperConfinementSpec;
   readonly responseProjection?: GatekeeperResponseProjectionSpec;
   readonly blobTransport?: GatekeeperBlobTransportSpec;
+  readonly writeOnlyRedaction?: GatekeeperWriteOnlyRedactionSpec;
   readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
   readonly requiredOAuthScopes?: readonly string[];
 }

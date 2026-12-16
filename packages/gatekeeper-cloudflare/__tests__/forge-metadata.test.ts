@@ -254,8 +254,8 @@ describe("Forge metadata compiler & runtime safety policy", () => {
       ["worker.deployment.deploy", false, "await-decision", false],
       ["worker.deployment.rollback", false, "await-decision", false],
       ["worker.subdomain.update", false, "await-decision", false],
-      ["worker.secret.put", false, "continue-with-simulation", false],
-      ["worker.secret.delete", false, "continue-with-simulation", true],
+      ["worker.secret.put", false, "await-decision", false],
+      ["worker.secret.delete", false, "await-decision", true],
       ["worker.script.delete", false, "await-decision", true],
       ["worker.script.force_delete", false, "await-decision", true],
       ["worker.resource.delete", false, "await-decision", true],
@@ -333,6 +333,13 @@ describe("Forge metadata compiler & runtime safety policy", () => {
           // Overlay optimistically asks for autoApprovable: true,
           // but upstream x-forge-require-confirmation MUST clamp it to false!
           autoApprovable: true,
+          writeOnlyRedaction: {
+            fields: ["api_secret"],
+            redactedFormat: "length-only",
+            redactInApprovalCard: true,
+            redactInLogsAndErrors: true,
+            neverReadBack: true,
+          },
           risk: {
             effect: "modify",
             reversibility: "manual",
@@ -1250,6 +1257,7 @@ describe("Forge metadata compiler & runtime safety policy", () => {
 
     const putSecret =
       CF_OPERATIONS["PUT /accounts/{account_id}/workers/scripts/{script_name}/secrets"];
+    expect(putSecret?.writeOnlyRedaction?.fields).toEqual(["text", "key_base64", "key_jwk"]);
     expect(putSecret?.sensitiveFields).toEqual(
       expect.arrayContaining(["text", "key_base64", "key_jwk"]),
     );
@@ -1886,6 +1894,219 @@ describe("Forge metadata compiler & runtime safety policy", () => {
     expect(dynamicDecision.delivery).toBe("await-decision");
     expect(dynamicDecision.escalationReason).toContain("cannot short-circuit as a read");
   });
+  it("enforces writeOnlyRedaction on Forge-sensitive write request fields with full field paths (1396-B1, 1396-P2-2)", () => {
+    const scriptUpload =
+      CF_OPERATIONS["POST /accounts/{account_id}/workers/scripts/{script_name}/versions"];
+    const workerUpload =
+      CF_OPERATIONS["POST /accounts/{account_id}/workers/workers/{worker_id}/versions"];
+    expect(scriptUpload?.writeOnlyRedaction?.redactInApprovalCard).toBe(true);
+    expect(scriptUpload?.writeOnlyRedaction?.redactInLogsAndErrors).toBe(true);
+    expect(scriptUpload?.writeOnlyRedaction?.neverReadBack).toBe(true);
+    expect(scriptUpload?.writeOnlyRedaction?.fields).toEqual(
+      expect.arrayContaining([
+        "metadata.assets.jwt",
+        "metadata.bindings[].key_base64",
+        "metadata.bindings[].key_jwk",
+        "metadata.bindings[].text",
+      ]),
+    );
+    expect(scriptUpload?.sensitiveFields).toContain("metadata.assets.jwt");
+
+    expect(workerUpload?.writeOnlyRedaction?.redactInApprovalCard).toBe(true);
+    expect(workerUpload?.writeOnlyRedaction?.redactInLogsAndErrors).toBe(true);
+    expect(workerUpload?.writeOnlyRedaction?.neverReadBack).toBe(true);
+    expect(workerUpload?.writeOnlyRedaction?.fields).toEqual(
+      expect.arrayContaining([
+        "assets.jwt",
+        "bindings[].key_base64",
+        "bindings[].key_jwk",
+        "bindings[].text",
+      ]),
+    );
+    expect(workerUpload?.sensitiveFields).toContain("assets.jwt");
+
+    const openApi: RawOpenApiDocument = {
+      openapi: "3.1.0",
+      info: { title: "Sensitive Write Test", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/items/{id}": {
+          post: {
+            operationId: "postSensitiveItem",
+            requestBody: jsonRequestBody({
+              type: "object",
+              properties: {
+                token: { type: "string", "x-forge-sensitive": true },
+                metadata: {
+                  type: "object",
+                  properties: {
+                    assets: {
+                      type: "object",
+                      properties: { jwt: { type: "string", "x-forge-sensitive": true } },
+                    },
+                  },
+                },
+              },
+            }),
+            responses: { "200": { description: "OK" } },
+          },
+        },
+      },
+    };
+    const baseOp = makeTestWriteOp({
+      family: "Test",
+      slice: "s",
+      methodName: "postSensitiveItem",
+      semantics: { access: "write", dataExposure: "none" },
+      actionKind: { tag: "test.item.post", label: "Post item" },
+    });
+    const baseOverlay: GatekeeperOverlayDocument = {
+      overlay: "sensitive-write-test",
+      slices: {
+        s: makeTestSlice("s", { boundParams: ["account_id"], observerStrategy: "account-probe" }),
+      },
+      operations: { "POST /accounts/{account_id}/items/{id}": baseOp },
+    };
+
+    const compileWithRedaction = (
+      doc: RawOpenApiDocument,
+      opKey: string,
+      op: GatekeeperOverlayDocument["operations"][string],
+      fields?: readonly string[],
+    ) =>
+      compileWithForge(
+        doc,
+        {
+          ...baseOverlay,
+          operations: {
+            [opKey]: fields
+              ? {
+                  ...op,
+                  writeOnlyRedaction: {
+                    fields,
+                    redactedFormat: "length-only",
+                    redactInApprovalCard: true,
+                    redactInLogsAndErrors: true,
+                    neverReadBack: true,
+                  },
+                }
+              : op,
+          },
+        },
+        TEST_FORGE_COMPILE_OPTIONS,
+      );
+
+    const itemOpKey = "POST /accounts/{account_id}/items/{id}";
+    expect(() => compileWithRedaction(openApi, itemOpKey, baseOp)).toThrow(
+      /accepts Forge-sensitive request fields \(metadata\.assets\.jwt, token\) and must declare writeOnlyRedaction/,
+    );
+    // A bare leaf name ("jwt") must NOT satisfy nested path "metadata.assets.jwt".
+    expect(() => compileWithRedaction(openApi, itemOpKey, baseOp, ["token", "jwt"])).toThrow(
+      /must cover Forge-sensitive request field "metadata\.assets\.jwt"/,
+    );
+    const compiled = compileWithRedaction(openApi, itemOpKey, baseOp, ["token", "metadata.assets.jwt"]);
+    expect(compiled.operations[itemOpKey]?.writeOnlyRedaction?.fields).toEqual(["token", "metadata.assets.jwt"]);
+    // Covering a parent prefix ("metadata.assets") also covers "metadata.assets.jwt".
+    const prefixCompiled = compileWithRedaction(openApi, itemOpKey, baseOp, ["token", "metadata.assets"]);
+    expect(prefixCompiled.operations[itemOpKey]?.writeOnlyRedaction?.fields).toEqual(["token", "metadata.assets"]);
+    // Thread #8: whitespace-padded fields must fail compile-time validation (never silently trimmed)
+    expect(() => compileWithRedaction(openApi, itemOpKey, baseOp, [" token", "metadata.assets.jwt"])).toThrow(
+      /must not have leading or trailing whitespace/,
+    );
+
+    // Thread #9: read-only operations with sensitive request parameters/bodies must also declare writeOnlyRedaction
+    const sensitiveReadOpenApi: RawOpenApiDocument = {
+      openapi: "3.0.3",
+      info: { title: "Sensitive Read Test", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/lookup": {
+          get: {
+            operationId: "lookupWithSecretHeader",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "x_api_secret", in: "query", required: true, schema: { type: "string", "x-forge-sensitive": true } },
+            ],
+            responses: { "200": { description: "OK" } },
+          },
+        },
+      },
+    };
+    expect(() =>
+      compileWithRedaction(
+        sensitiveReadOpenApi,
+        "GET /accounts/{account_id}/lookup",
+        makeTestReadOp({
+          slice: "s",
+          family: "Test",
+          methodName: "lookupWithSecretHeader",
+          semantics: { access: "read", dataExposure: "metadata" },
+        }),
+      ),
+    ).toThrow(/accepts Forge-sensitive request fields \(x_api_secret\) and must declare writeOnlyRedaction/);
+
+    // Thread #10: literal dotted wire property ("auth.token") requires bracket quoting ["auth.token"]
+    const dottedKeyOpenApi: RawOpenApiDocument = {
+      openapi: "3.0.3",
+      info: { title: "Dotted Key Test", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/dotted": {
+          post: {
+            operationId: "postDottedSecret",
+            requestBody: jsonRequestBody({
+              type: "object",
+              properties: { "auth.token": { type: "string", "x-forge-sensitive": true } },
+            }),
+            responses: { "200": { description: "OK" } },
+          },
+        },
+      },
+    };
+    const dottedKey = "POST /accounts/{account_id}/dotted";
+    const dottedOp = { ...baseOp, methodName: "postDottedSecret" };
+    expect(() => compileWithRedaction(dottedKeyOpenApi, dottedKey, dottedOp, ["auth.token"])).toThrow(
+      /must cover Forge-sensitive request field "\["auth\.token"\]"/,
+    );
+    const dottedCompiled = compileWithRedaction(dottedKeyOpenApi, dottedKey, dottedOp, ['["auth.token"]']);
+    expect(dottedCompiled.operations[dottedKey]?.writeOnlyRedaction?.fields).toEqual(['["auth.token"]']);
+
+    // Thread #19: sensitive items inside request arrays, maps, and root scalar/array bodies are detected
+    const arrayAndScalarOpenApi: RawOpenApiDocument = {
+      openapi: "3.0.3",
+      info: { title: "Sensitive Array/Scalar Test", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/tokens": {
+          put: {
+            operationId: "putTokenArray",
+            requestBody: jsonRequestBody({
+              type: "object",
+              properties: { tokens: { type: "array", items: { type: "string", "x-forge-sensitive": true } } },
+            }),
+            responses: { "200": { description: "OK" } },
+          },
+        },
+        "/accounts/{account_id}/raw-secret": {
+          put: {
+            operationId: "putRawScalarSecret",
+            requestBody: jsonRequestBody({ type: "string", "x-forge-sensitive": true }),
+            responses: { "200": { description: "OK" } },
+          },
+        },
+      },
+    };
+    const tokensKey = "PUT /accounts/{account_id}/tokens";
+    const tokensOp = { ...baseOp, methodName: "putTokenArray" };
+    expect(() => compileWithRedaction(arrayAndScalarOpenApi, tokensKey, tokensOp)).toThrow(
+      /accepts Forge-sensitive request fields \(tokens\[\]\) and must declare writeOnlyRedaction/,
+    );
+    const arrayCompiled = compileWithRedaction(arrayAndScalarOpenApi, tokensKey, tokensOp, ["tokens[]"]);
+    expect(arrayCompiled.operations[tokensKey]?.writeOnlyRedaction?.fields).toEqual(["tokens[]"]);
+    expect(() =>
+      compileWithRedaction(arrayAndScalarOpenApi, "PUT /accounts/{account_id}/raw-secret", {
+        ...baseOp,
+        methodName: "putRawScalarSecret",
+      }),
+    ).toThrow(/Forge-sensitive request shape "<root>" that writeOnlyRedaction field paths cannot cover/);
+  });
+
   it("fails closed when liveRuntimeKnown is not true before full-replace upload auto-approval (1396-B2)", () => {
     for (const opKey of [
       "POST /accounts/{account_id}/workers/scripts/{script_name}/versions",
@@ -2760,6 +2981,39 @@ describe("policy.config.ts pure-data guard, shorthand resolution, and --scaffold
     expect(postBlank.policy.autoApprovable).toBe(false);
     expect(postBlank.policy.delivery).toBe("await-decision");
     expect(postBlank.policy.executionOutcome).toEqual(NON_IDEMPOTENT_WRITE_OUTCOME);
+    expect(postBlank.policy.writeOnlyRedaction).toEqual({
+      fields: ["secret_token"],
+      redactedFormat: "length-only",
+      redactInApprovalCard: true,
+      redactInLogsAndErrors: true,
+      neverReadBack: true,
+    });
+    // #1452.3: mutating operations never scaffold responseProjection (only read/dynamic ops accept it)
+    const mutatingSensitiveRespDoc: RawOpenApiDocument = {
+      openapi: "3.0.3",
+      info: { title: "Mutating Sensitive Response", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/secrets": {
+          get: {
+            operationId: "getSecrets",
+            parameters: ACCOUNT_PATH_PARAMS,
+            responses: jsonOkResponse({ type: "object", properties: { raw_key: { type: "string", "x-forge-sensitive": true } } }),
+          },
+          post: {
+            operationId: "createSecret",
+            parameters: ACCOUNT_PATH_PARAMS,
+            responses: jsonOkResponse({ type: "object", properties: { raw_key: { type: "string", "x-forge-sensitive": true } } }),
+          },
+        },
+      },
+    };
+    const [getSecretBlank, postSecretBlank] = scaffoldPolicyBlanks(
+      mutatingSensitiveRespDoc,
+      ["GET /accounts/{account_id}/secrets", "POST /accounts/{account_id}/secrets"],
+      existing,
+    );
+    expect(getSecretBlank?.policy.responseProjection).toEqual({ omitFields: ["raw_key"] });
+    expect(postSecretBlank?.policy.responseProjection).toBeUndefined();
 
     // Compiling a policy that still contains a scaffolded POLICY_TODO blank must fail closed.
     const withUnfilledBlank: GatekeeperOverlayDocument = {
@@ -3016,8 +3270,8 @@ describe("policy.config.ts pure-data guard, shorthand resolution, and --scaffold
     expect(aozGet.operationId).toBe("get:/{account_or_zone}/{account_or_zone_id}/access/apps");
     expect(aozGet["x-forge-hidden"]).toBe(false);
 
-    // 4. x-sensitive mirroring causes Forge to collect api_secret in sensitiveFields
-    const sensitiveOverlay: GatekeeperOverlayDocument = {
+    // 4. x-sensitive mirroring causes Forge compile-time writeOnlyRedaction check to enforce redaction
+    const unredactedOverlay: GatekeeperOverlayDocument = {
       overlay: "x-sensitive-check",
       slices: { items: makeTestSlice("items") },
       operations: {
@@ -3027,10 +3281,9 @@ describe("policy.config.ts pure-data guard, shorthand resolution, and --scaffold
         }),
       },
     };
-    const sensitiveCompiled = compileWithForge(doc, sensitiveOverlay, TEST_FORGE_COMPILE_OPTIONS);
-    expect(
-      sensitiveCompiled.operations["POST /accounts/{account_id}/items"]?.sensitiveFields,
-    ).toContain("api_secret");
+    expect(() => compileWithForge(doc, unredactedOverlay, TEST_FORGE_COMPILE_OPTIONS)).toThrow(
+      /api_secret/,
+    );
 
     // 5. x-fern-audiences rejects non-SDK Terraform-only operations in overlay, platformClientOperations, and scaffold
     const tfOverlay: GatekeeperOverlayDocument = {
@@ -3475,5 +3728,129 @@ describe("policy.config.ts pure-data guard, shorthand resolution, and --scaffold
     expect(() =>
       compileWithForge(mismatchedObjectOpenApi, overlay, TEST_FORGE_COMPILE_OPTIONS),
     ).toThrow(/field "tags" has incompatible read\/write OpenAPI schemas/i);
+  });
+
+  it("enforces x-sensitive on array items and covers recursive sensitive request branches", () => {
+    const baseOp = makeTestWriteOp({
+      family: "Test",
+      slice: "s",
+      methodName: "postSensitive",
+      actionKind: { tag: "test.item.post", label: "Post item" },
+      delivery: "continue-with-simulation",
+    });
+    const makeOverlay = (fields: readonly string[]): GatekeeperOverlayDocument => ({
+      overlay: "sensitive-request-r2",
+      slices: { s: makeTestSlice("s", { boundParams: ["account_id"], observerStrategy: "account-probe" }) },
+      operations: {
+        "POST /accounts/{account_id}/items": {
+          ...baseOp,
+          ...(fields.length > 0
+            ? {
+                writeOnlyRedaction: {
+                  fields: [...fields],
+                  redactedFormat: "length-only",
+                  redactInApprovalCard: true,
+                  redactInLogsAndErrors: true,
+                  neverReadBack: true,
+                },
+              }
+            : {}),
+        },
+      },
+    });
+
+    // Thread 2: raw OpenAPI walk must inspect normalized schema where x-sensitive is mirrored to x-forge-sensitive
+    const xSensitiveArrayDoc: RawOpenApiDocument = {
+      openapi: "3.0.3",
+      info: { title: "x-sensitive Array Item", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/items": {
+          post: {
+            operationId: "postSensitive",
+            parameters: ACCOUNT_PATH_PARAMS,
+            requestBody: jsonRequestBody({
+              type: "object",
+              properties: {
+                entries: {
+                  type: "array",
+                  items: { type: "string", "x-sensitive": true },
+                },
+              },
+            }),
+            responses: jsonOkResponse(),
+          },
+        },
+      },
+    };
+    expect(() =>
+      compileWithForge(xSensitiveArrayDoc, makeOverlay([]), TEST_FORGE_COMPILE_OPTIONS),
+    ).toThrow(/entries\[\].*must declare writeOnlyRedaction/);
+    expect(() =>
+      compileWithForge(xSensitiveArrayDoc, makeOverlay(["entries[]"]), TEST_FORGE_COMPILE_OPTIONS),
+    ).not.toThrow();
+
+    // Thread 6: recursive sensitive request schema must require covering the recursive branch, not only top-level secret
+    const recursiveReqDoc: RawOpenApiDocument = {
+      openapi: "3.0.3",
+      info: { title: "Recursive Sensitive Request", version: "1.0.0" },
+      components: {
+        schemas: {
+          SecretNode: {
+            type: "object",
+            properties: {
+              secret: { type: "string", "x-sensitive": true },
+              next: { $ref: "#/components/schemas/SecretNode" },
+            },
+          },
+        },
+      },
+      paths: {
+        "/accounts/{account_id}/items": {
+          post: {
+            operationId: "postSensitive",
+            parameters: ACCOUNT_PATH_PARAMS,
+            requestBody: jsonRequestBody({ $ref: "#/components/schemas/SecretNode" }),
+            responses: jsonOkResponse(),
+          },
+        },
+      },
+    };
+    expect(() =>
+      compileWithForge(recursiveReqDoc, makeOverlay(["secret"]), TEST_FORGE_COMPILE_OPTIONS),
+    ).toThrow(/must cover Forge-sensitive request field "next"/);
+    expect(() =>
+      compileWithForge(recursiveReqDoc, makeOverlay(["secret", "next"]), TEST_FORGE_COMPILE_OPTIONS),
+    ).not.toThrow();
+
+    // #1452.7: OpenAPI 3.1 propertyNames marks sensitive map keys so the whole container/root must be redacted
+    const propNamesDoc: RawOpenApiDocument = {
+      openapi: "3.1.0",
+      info: { title: "Property Names Sensitive", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/items": {
+          post: {
+            operationId: "postSensitive",
+            parameters: ACCOUNT_PATH_PARAMS,
+            requestBody: jsonRequestBody({
+              type: "object",
+              properties: {
+                secrets: {
+                  type: "object",
+                  propertyNames: { type: "string", "x-forge-sensitive": true },
+                  additionalProperties: { type: "string" },
+                },
+              },
+            }),
+            responses: jsonOkResponse(),
+          },
+        },
+      },
+    };
+    expect(() =>
+      compileWithForge(propNamesDoc, makeOverlay(["secrets.*"]), TEST_FORGE_COMPILE_OPTIONS),
+    ).toThrow(/must cover Forge-sensitive request field "secrets"/);
+    expect(() =>
+      compileWithForge(propNamesDoc, makeOverlay(["secrets"]), TEST_FORGE_COMPILE_OPTIONS),
+    ).not.toThrow();
   });
 });

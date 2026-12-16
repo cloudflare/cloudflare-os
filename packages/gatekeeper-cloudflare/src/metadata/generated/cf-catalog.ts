@@ -15,7 +15,7 @@ export const FORGE_PROVENANCE: ForgeCatalogProvenance = {
   "openApiVersion": "4.0.0",
   "openApiUrl": "https://raw.githubusercontent.com/cloudflare/api-schemas/53f3f8467d4b2ee87fd90479a478735f4d287459/openapi.json",
   "openApiSha256": "016897ec570c50ceca9368032d581f16aa2284ecf43b0ea1bd6aa598ff3232cc",
-  "overlaySha256": "37ee0e702e67bdaa24dda8aca928fd7682d2877dad3e3eee4c8943713466f629",
+  "overlaySha256": "14eadfe919446cf74ef0a32f0c187c5ad14aa56fd3bcb8e97fe7d712bac62466",
   "totalForgeGroups": 1277,
   "totalForgeMethods": 3205,
   "totalHiddenMethods": 1,
@@ -1182,6 +1182,7 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
       "multipart/form-data"
     ],
     "sensitiveFields": [
+      "metadata.assets.jwt",
       "metadata.bindings[].key_base64",
       "metadata.bindings[].key_jwk",
       "metadata.bindings[].text",
@@ -1333,6 +1334,18 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
         "storageStrategy": "action-file-store"
       }
     },
+    "writeOnlyRedaction": {
+      "fields": [
+        "metadata.assets.jwt",
+        "metadata.bindings[].key_base64",
+        "metadata.bindings[].key_jwk",
+        "metadata.bindings[].text"
+      ],
+      "redactedFormat": "length-only",
+      "redactInApprovalCard": true,
+      "redactInLogsAndErrors": true,
+      "neverReadBack": true
+    },
     "executionOutcome": {
       "claimBeforeApply": true,
       "retryableHttpStatuses": [
@@ -1369,7 +1382,11 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "requestMediaTypes": [
       "application/json"
     ],
-    "sensitiveFields": [],
+    "sensitiveFields": [
+      "previews_base_config.env.*.key_base64",
+      "previews_base_config.env.*.key_jwk",
+      "previews_base_config.env.*.text"
+    ],
     "family": "Workers Deploy",
     "slice": "worker-script",
     "methodName": "createWorker",
@@ -1382,6 +1399,17 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "stateMapping": {
       "patch": "createWorker",
       "staleDiffGuard": false
+    },
+    "writeOnlyRedaction": {
+      "fields": [
+        "previews_base_config.env.*.key_base64",
+        "previews_base_config.env.*.key_jwk",
+        "previews_base_config.env.*.text"
+      ],
+      "redactedFormat": "length-only",
+      "redactInApprovalCard": true,
+      "redactInLogsAndErrors": true,
+      "neverReadBack": true
     },
     "executionOutcome": {
       "claimBeforeApply": true,
@@ -1430,6 +1458,9 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
       "bindings[].key_base64",
       "bindings[].key_jwk",
       "bindings[].text",
+      "env.*.key_base64",
+      "env.*.key_jwk",
+      "env.*.text",
       "result.assets.jwt",
       "result.bindings[].key_base64",
       "result.bindings[].key_jwk",
@@ -1544,6 +1575,21 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
         }
       }
     },
+    "writeOnlyRedaction": {
+      "fields": [
+        "assets.jwt",
+        "bindings[].key_base64",
+        "bindings[].key_jwk",
+        "bindings[].text",
+        "env.*.key_base64",
+        "env.*.key_jwk",
+        "env.*.text"
+      ],
+      "redactedFormat": "length-only",
+      "redactInApprovalCard": true,
+      "redactInLogsAndErrors": true,
+      "neverReadBack": true
+    },
     "executionOutcome": {
       "claimBeforeApply": true,
       "retryableHttpStatuses": [
@@ -1608,6 +1654,17 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
       ],
       "patch": "putSecret",
       "staleDiffGuard": true
+    },
+    "writeOnlyRedaction": {
+      "fields": [
+        "text",
+        "key_base64",
+        "key_jwk"
+      ],
+      "redactedFormat": "length-only",
+      "redactInApprovalCard": true,
+      "redactInLogsAndErrors": true,
+      "neverReadBack": true
     },
     "executionOutcome": {
       "claimBeforeApply": true,
@@ -2197,7 +2254,7 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
     "label": "Delete Worker secret",
     "operationKey": "DELETE /accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}",
     "slice": "worker-script",
-    "delivery": "continue-with-simulation",
+    "delivery": "await-decision",
     "autoApprovable": false,
     "policyHints": {
       "effect": "destructive",
@@ -2225,7 +2282,7 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
     "label": "Set Worker secret",
     "operationKey": "PUT /accounts/{account_id}/workers/scripts/{script_name}/secrets",
     "slice": "worker-script",
-    "delivery": "continue-with-simulation",
+    "delivery": "await-decision",
     "autoApprovable": false,
     "policyHints": {
       "effect": "modify",

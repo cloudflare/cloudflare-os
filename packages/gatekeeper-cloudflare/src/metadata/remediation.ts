@@ -307,28 +307,30 @@ export const CLOUDFLARE_SLICE_REMEDIATION: Readonly<Record<string, SliceRemediat
         ],
         dashboardPath: "/{account_id}/workers-and-pages",
       },
-      "10214": {
-        kind: "invalid_request",
-        action: "check_input",
-        summary:
-          "Secrets cannot be modified at the script level while a partial traffic split or undeployed newer Worker version exists (code 10214).",
-        steps: [
-          "Deploy the latest uploaded Worker version to 100% traffic with deployVersion before using putSecret or deleteSecret, or upload a new version with secret_text bindings via uploadVersion to avoid promoting an unrelated staged version.",
-          "Reject any failed secret action and propose a fresh putSecret or deleteSecret after 100% rollout.",
-        ],
-        dashboardPath: "/{account_id}/workers-and-pages",
-      },
-      "10215": {
-        kind: "invalid_request",
-        action: "check_input",
-        summary:
-          "Secrets cannot be modified at the script level while an undeployed newer Worker version or partial traffic split exists (code 10215).",
-        steps: [
-          "Deploy the latest uploaded Worker version to 100% traffic with deployVersion before using putSecret or deleteSecret, or upload a new version with secret_text bindings via uploadVersion to avoid promoting an unrelated staged version.",
-          "Reject any failed secret action and propose a fresh putSecret or deleteSecret after 100% rollout.",
-        ],
-        dashboardPath: "/{account_id}/workers-and-pages",
-      },
+  "10214": {
+    kind: "invalid_request",
+    action: "check_input",
+    summary:
+      "Secrets cannot be modified at the script level while a partial traffic split or undeployed newer Worker version exists (code 10214).",
+    steps: [
+      "This gatekeeper's putSecret and deleteSecret actions use Cloudflare's legacy script-level secret endpoints and cannot preserve an active partial rollout or undeployed newer version.",
+      "To rotate secrets without changing the active rollout, use Cloudflare's version-scoped secret commands (`wrangler versions secret put/delete`, https://developers.cloudflare.com/workers/configuration/secrets/#secrets-on-deployed-workers).",
+      "Alternatively, deploy the latest uploaded Worker version to 100% traffic with deployVersion, then reject any failed secret action and propose a fresh putSecret or deleteSecret.",
+    ],
+    dashboardPath: "/{account_id}/workers-and-pages",
+  },
+  "10215": {
+    kind: "invalid_request",
+    action: "check_input",
+    summary:
+      "Secrets cannot be modified at the script level while an undeployed newer Worker version or partial traffic split exists (code 10215).",
+    steps: [
+      "This gatekeeper's putSecret and deleteSecret actions use Cloudflare's legacy script-level secret endpoints and cannot preserve an active partial rollout or undeployed newer version.",
+      "To rotate secrets without changing the active rollout, use Cloudflare's version-scoped secret commands (`wrangler versions secret put/delete`, https://developers.cloudflare.com/workers/configuration/secrets/#secrets-on-deployed-workers).",
+      "Alternatively, deploy the latest uploaded Worker version to 100% traffic with deployVersion, then reject any failed secret action and propose a fresh putSecret or deleteSecret.",
+    ],
+    dashboardPath: "/{account_id}/workers-and-pages",
+  },
       "10056": {
         kind: "resource_not_found",
         action: "check_input",

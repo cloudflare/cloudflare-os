@@ -13,8 +13,8 @@
  *   changes, and script deletion require explicit human approval.
  * - Single-pending-mutation live-state model: stages directly against live Worker state and
  *   fails closed if another mutation is already pending.
- * - Secret values are never logged or echoed; while pending submission they are AES-256-GCM
- *   encrypted in facet KV with an expiring `UserAccount` key lease.
+ * - Secret values are never logged or echoed; while pending approval they stay AES-256-GCM
+ *   encrypted in facet KV with an expiring `UserAccount` key lease until apply, reject, or expiry.
  */
 import { DurableObject, RpcStub, RpcTarget } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
@@ -73,6 +73,7 @@ import {
   parseVersionModulesContent,
   parseWorkerScriptContent,
 } from "../platform-api.js";
+import { base64ToUint8Array, uint8ArrayToBase64 } from "../transport-policy.js";
 import {
   verifyCloudflareSubresourceAccess,
   type CloudflareVerifierApi,
@@ -106,6 +107,8 @@ import {
   WORKER_ACTIONS,
   WORKER_SLICE,
   allocateProvisionalVersionId,
+  assertSecretNameDoesNotLeakValue,
+  assertSecretValueWithinLimit,
   captureLiveBaseline,
   extractLiveRuntimeSettings,
   fetchDeployableLiveVersions,
@@ -148,6 +151,7 @@ import type {
   DeployWorkerVersionInput,
   GetScriptContentInput,
   ListWorkerVersionsInput,
+  PutWorkerSecretInput,
   RollbackWorkerInput,
   SetWorkerSubdomainInput,
   UploadWorkerVersionInput,
@@ -160,7 +164,9 @@ import type {
   WorkerScriptContent,
   WorkerScriptContentModule,
   WorkerScriptSettings,
+  WorkerSecretChangeResult,
   SetWorkerSubdomainResult,
+  WorkerSecretMetadata,
   WorkerSubdomainStatus,
   WorkerVersionDetail,
   WorkerVersionSummary,
@@ -185,6 +191,19 @@ function isPendingCreation(
   return "creation" in props;
 }
 
+function isUploadVersionAction(
+  action: WorkerTaggedAction,
+): action is Extract<
+  WorkerTaggedAction,
+  { kind: "uploadVersion" | "uploadVersionConfig" | "uploadVersionAwaitDecision" }
+> {
+  return (
+    action.kind === "uploadVersion" ||
+    action.kind === "uploadVersionConfig" ||
+    action.kind === "uploadVersionAwaitDecision"
+  );
+}
+
 const DASHBOARD_ORIGIN = "https://dash.cloudflare.com";
 const WORKER_LIFECYCLE = WORKER_SLICE.lifecycle!;
 const CREATED_WORKER_KEY = WORKER_LIFECYCLE.creation?.receiptStorageKey ?? "createdWorker";
@@ -193,8 +212,14 @@ const ACTION_JOURNAL_NAMESPACE = "WorkerScriptActions";
 const ACTION_JOURNAL_RECORD_PREFIX = `${ACTION_JOURNAL_NAMESPACE}:action:`;
 const WORKER_FILE_PREFIX = "WorkerFiles:";
 const WORKER_FILE_ALLOCATION_PREFIX = "WorkerFileAlloc:";
+const PENDING_SECRET_KV_PREFIX = "PendingSecret:";
+const PENDING_SECRET_SCOPE_KV_KEY = "PendingSecretScope";
 const STAGED_SUBMISSION_EXPIRED_MESSAGE =
   "Staged submission was not confirmed before its retention window expired and its staged artifacts were released; reject any pending approval and re-stage the action.";
+const PENDING_SECRET_LEASE_EXPIRED_MESSAGE =
+  "Pending secret payload expired before approval; reject any pending approval and re-stage putSecret to propose a new secret update.";
+const PENDING_SECRET_AES_KEY_BYTES = 32;
+const PENDING_SECRET_AES_IV_BYTES = 12;
 
 interface PendingCreationDispatch {
   readonly state: "dispatched" | "ambiguous";
@@ -205,6 +230,85 @@ interface PendingCreationDispatch {
   readonly creationFence: string;
   readonly dispatchedAt: number;
   readonly errorMessage?: string;
+}
+
+interface EncryptedPendingSecretEntry {
+  readonly v: 1;
+  readonly ivBase64: string;
+  readonly ciphertextBase64: string;
+  readonly createdAt: number;
+}
+
+type PendingSecretEntry = EncryptedPendingSecretEntry;
+
+function isEncryptedPendingSecretEntry(value: unknown): value is EncryptedPendingSecretEntry {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    candidate["v"] === 1 &&
+    typeof candidate["ivBase64"] === "string" &&
+    typeof candidate["ciphertextBase64"] === "string" &&
+    typeof candidate["createdAt"] === "number"
+  );
+}
+
+async function encryptPendingSecret(
+  plaintext: string,
+  aad: string,
+): Promise<{
+  readonly keyBase64: string;
+  readonly ivBase64: string;
+  readonly ciphertextBase64: string;
+}> {
+  const rawKey = new Uint8Array(PENDING_SECRET_AES_KEY_BYTES);
+  crypto.getRandomValues(rawKey);
+  const iv = new Uint8Array(PENDING_SECRET_AES_IV_BYTES);
+  crypto.getRandomValues(iv);
+  const cryptoKey = await crypto.subtle.importKey("raw", rawKey, { name: "AES-GCM" }, false, [
+    "encrypt",
+  ]);
+  const encoded = new TextEncoder().encode(plaintext);
+  const additionalData = new TextEncoder().encode(aad);
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData },
+    cryptoKey,
+    encoded,
+  );
+  return {
+    keyBase64: uint8ArrayToBase64(rawKey),
+    ivBase64: uint8ArrayToBase64(iv),
+    ciphertextBase64: uint8ArrayToBase64(new Uint8Array(ciphertext)),
+  };
+}
+
+async function decryptPendingSecret(
+  entry: EncryptedPendingSecretEntry,
+  keyBase64: string,
+  aad: string,
+): Promise<string | undefined> {
+  try {
+    const rawKey = new Uint8Array(base64ToUint8Array(keyBase64));
+    const iv = new Uint8Array(base64ToUint8Array(entry.ivBase64));
+    const ciphertext = new Uint8Array(base64ToUint8Array(entry.ciphertextBase64));
+    if (
+      rawKey.byteLength !== PENDING_SECRET_AES_KEY_BYTES ||
+      iv.byteLength !== PENDING_SECRET_AES_IV_BYTES
+    ) {
+      return undefined;
+    }
+    const cryptoKey = await crypto.subtle.importKey("raw", rawKey, { name: "AES-GCM" }, false, [
+      "decrypt",
+    ]);
+    const additionalData = new TextEncoder().encode(aad);
+    const plaintext = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv, additionalData },
+      cryptoKey,
+      ciphertext,
+    );
+    return new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(plaintext);
+  } catch {
+    return undefined;
+  }
 }
 
 function runBestEffortCleanup(event: string, step: string, fn: () => void): void {
@@ -229,6 +333,30 @@ function nonEmptyString(v: unknown): string | undefined {
 
 function firstBool(...vals: unknown[]): boolean | undefined {
   return vals.find((v): v is boolean => typeof v === "boolean");
+}
+
+async function runBestEffortCleanupAsync(
+  event: string,
+  step: string,
+  fn: () => Promise<void>,
+): Promise<void> {
+  try {
+    await fn();
+  } catch (error) {
+    const logger = obsContext.createLogger({
+      component: "gatekeeper.cloudflare.worker_script",
+      vendorId: VENDOR_ID,
+    });
+    logger.warn("Best-effort cleanup failed; orphan sweep will retry", {
+      event,
+      failureKind: step,
+      error,
+    });
+  }
+}
+
+function isSecretBindingType(type: string): boolean {
+  return type === "secret_text" || type === "secret_key";
 }
 
 function extractVersionAnnotations(record: unknown): {
@@ -401,7 +529,10 @@ class CloudflareWorkerScriptSessionImpl extends RpcTarget implements CloudflareW
   readonly #queue: RpcStub<ApprovalQueue>;
   readonly #subresourceId: string | undefined;
   readonly #contentSubresourceId: string | undefined;
+  readonly #inFlightSecretHandles: Set<string>;
+  readonly #onPendingSecretSettled?: () => Promise<void> | void;
   readonly #listReferencedJournalActions?: (cutoffMs?: number) => readonly WorkerTaggedAction[];
+  readonly #reconcileExpiredPendingSecrets?: () => Promise<void>;
   readonly #mutationQueue: SerialTaskQueue;
 
   constructor(
@@ -410,8 +541,11 @@ class CloudflareWorkerScriptSessionImpl extends RpcTarget implements CloudflareW
     queue: RpcStub<ApprovalQueue>,
     subresourceId: string | undefined,
     contentSubresourceId: string | undefined,
+    inFlightSecretHandles: Set<string> = new Set(),
+    onPendingSecretSettled?: () => Promise<void> | void,
     listReferencedJournalActions?: (cutoffMs?: number) => readonly WorkerTaggedAction[],
     mutationQueue: SerialTaskQueue = new SerialTaskQueue(),
+    reconcileExpiredPendingSecrets?: () => Promise<void>,
   ) {
     super();
     this.#host = host;
@@ -419,8 +553,11 @@ class CloudflareWorkerScriptSessionImpl extends RpcTarget implements CloudflareW
     this.#queue = queue;
     this.#subresourceId = subresourceId;
     this.#contentSubresourceId = contentSubresourceId;
+    this.#inFlightSecretHandles = inFlightSecretHandles;
+    this.#onPendingSecretSettled = onPendingSecretSettled;
     this.#listReferencedJournalActions = listReferencedJournalActions;
     this.#mutationQueue = mutationQueue;
+    this.#reconcileExpiredPendingSecrets = reconcileExpiredPendingSecrets;
   }
 
   [Symbol.dispose](): void {
@@ -468,36 +605,39 @@ class CloudflareWorkerScriptSessionImpl extends RpcTarget implements CloudflareW
     const pending = this.#journal.listPending();
     if (pending.length !== 1) return undefined;
     const onlyAction = pending[0]!.action;
-    if (
-      onlyAction.kind === "uploadVersion" ||
-      onlyAction.kind === "uploadVersionConfig" ||
-      onlyAction.kind === "uploadVersionAwaitDecision"
-    ) {
-      return onlyAction.payload;
-    }
-    return undefined;
+    return isUploadVersionAction(onlyAction) ? onlyAction.payload : undefined;
   }
 
   #findPendingUploadProvisionalId(): string | undefined {
     return this.#findPendingUploadAction()?.provisionalVersionId;
   }
 
-  #assertNoPendingMutation(
+  async #assertNoPendingMutation(
     actionLabel: string,
     allowChainedProvisionalVersionIds?: readonly string[],
-  ): void {
-    const unresolved = this.#journal.listPending();
-    if (unresolved.length === 0) return;
+  ): Promise<void> {
+    // Include both `"pending"` and `"claimed"` records so the mutation slot stays occupied
+    // while an approved write is mid-apply (`defineActions` claims before dispatching upstream).
+    let unresolved = this.#journal.listPending();
     if (
-      allowChainedProvisionalVersionIds &&
-      allowChainedProvisionalVersionIds.length > 0 &&
-      unresolved.length === 1
+      this.#reconcileExpiredPendingSecrets &&
+      unresolved.some((entry) => entry.action.kind === "putSecret")
     ) {
-      const onlyAction = unresolved[0]!.action;
+      await runBestEffortCleanupAsync(
+        "worker_script.pending_secret_reconcile_failed",
+        "reconcile_expired_pending_secrets",
+        () => this.#reconcileExpiredPendingSecrets!(),
+      );
+      unresolved = this.#journal.listPending();
+    }
+    if (unresolved.length === 0) return;
+    if (allowChainedProvisionalVersionIds?.length && unresolved.length === 1) {
+      const onlyEntry = unresolved[0]!;
+      const onlyAction = onlyEntry.action;
+      const onlyRecord = this.#journal.get(onlyEntry.id);
       if (
-        (onlyAction.kind === "uploadVersion" ||
-          onlyAction.kind === "uploadVersionConfig" ||
-          onlyAction.kind === "uploadVersionAwaitDecision") &&
+        onlyRecord?.state === "pending" &&
+        isUploadVersionAction(onlyAction) &&
         onlyAction.payload.provisionalVersionId &&
         allowChainedProvisionalVersionIds.includes(onlyAction.payload.provisionalVersionId)
       ) {
@@ -520,6 +660,34 @@ class CloudflareWorkerScriptSessionImpl extends RpcTarget implements CloudflareW
     }
   }
 
+  #assertSecretMutationDeployState(
+    liveDeployments: readonly WorkerDeploymentSummary[],
+    latestVersionId: string | null,
+    actionLabel: string,
+  ): void {
+    if (liveDeployments.length === 0) {
+      throw new Error(
+        `Cannot ${actionLabel} on Worker "${this.#host.scriptName}": Cloudflare requires an active 100% deployment of the latest version before changing secrets. Upload and deploy a version first.`,
+      );
+    }
+    const active = liveDeployments[0]!;
+    if (active.versions.length !== 1 || active.versions[0]!.percentage !== 100) {
+      throw new Error(
+        `Cannot ${actionLabel} on Worker "${this.#host.scriptName}": this gatekeeper's ${actionLabel} action uses Cloudflare's legacy script-level secret endpoint and cannot preserve an active gradual/split deployment (error 10215). To rotate secrets without changing the current rollout, use Cloudflare's version-scoped secret commands (\`wrangler versions secret put/delete\`, https://developers.cloudflare.com/workers/configuration/secrets/#secrets-on-deployed-workers); alternatively, deploy a single version at 100% first.`,
+      );
+    }
+    if (!latestVersionId) {
+      throw new Error(
+        `Cannot ${actionLabel} on Worker "${this.#host.scriptName}": could not verify the Worker's latest version ID against the active 100% deployment. Retry or inspect the Worker's versions before changing secrets.`,
+      );
+    }
+    if (active.versions[0]!.versionId !== latestVersionId) {
+      throw new Error(
+        `Cannot ${actionLabel} on Worker "${this.#host.scriptName}": this gatekeeper's ${actionLabel} action uses Cloudflare's legacy script-level secret endpoint and cannot preserve an undeployed newer version (${latestVersionId.slice(0, 8)}, error 10215). To rotate secrets without changing the current rollout, use Cloudflare's version-scoped secret commands (\`wrangler versions secret put/delete\`, https://developers.cloudflare.com/workers/configuration/secrets/#secrets-on-deployed-workers); alternatively, deploy the latest version at 100% first.`,
+      );
+    }
+  }
+
   async #submit<K extends keyof WorkerActionMap>(
     kind: K,
     payload: WorkerActionMap[K],
@@ -530,7 +698,7 @@ class CloudflareWorkerScriptSessionImpl extends RpcTarget implements CloudflareW
     await this.#mutationQueue.run(async () => {
       // Re-check inside the serialized slot so concurrent calls cannot both pass
       // pre-read guards and queue overlapping mutations against the same baseline.
-      this.#assertNoPendingMutation(actionLabel, allowChainedProvisionalVersionIds);
+      await this.#assertNoPendingMutation(actionLabel, allowChainedProvisionalVersionIds);
       const generation = generationOverride ?? (await this.#host.getAuthority());
       const bound = WORKER_ACTIONS.bind(this.#journal, this.#host);
       const stagedPayload = (
@@ -975,8 +1143,7 @@ class CloudflareWorkerScriptSessionImpl extends RpcTarget implements CloudflareW
     return detail;
   }
 
-  async listDeployments(): Promise<WorkerDeploymentSummary[]> {
-    const bound = requireBoundHost(this.#host);
+  async #listDeploymentsLive(bound: BoundWorkerActionHost): Promise<WorkerDeploymentSummary[]> {
     const client = workerClient(bound, { suppressNotFoundWarn: true });
     const legacy = await readLegacyBoundToPinnedWorker(bound, () =>
       orNullOnNotFound(() =>
@@ -986,7 +1153,7 @@ class CloudflareWorkerScriptSessionImpl extends RpcTarget implements CloudflareW
     const rawList: WorkersDeployment[] = Array.isArray(legacy.value?.result?.deployments)
       ? legacy.value.result.deployments
       : [];
-    const deployments = rawList.map((d) => ({
+    return rawList.map((d) => ({
       id: d.id,
       ...(d.created_on ? { createdOn: d.created_on } : {}),
       ...(d.source ? { source: d.source } : {}),
@@ -997,6 +1164,11 @@ class CloudflareWorkerScriptSessionImpl extends RpcTarget implements CloudflareW
         percentage: v.percentage,
       })),
     }));
+  }
+
+  async listDeployments(): Promise<WorkerDeploymentSummary[]> {
+    const bound = requireBoundHost(this.#host);
+    const deployments = await this.#listDeploymentsLive(bound);
     await this.#authorizeRead(
       `List deployments for Worker "${bound.scriptName}"`,
       `Listed ${deployments.length} deployment(s) for Worker "${bound.scriptName}".`,
@@ -1005,8 +1177,29 @@ class CloudflareWorkerScriptSessionImpl extends RpcTarget implements CloudflareW
     return deployments;
   }
 
+  async listSecrets(): Promise<WorkerSecretMetadata[]> {
+    const bound = requireBoundHost(this.#host);
+    const client = workerClient(bound, { suppressNotFoundWarn: true });
+    const { value: resp } = await readLegacyBoundToPinnedWorker(bound, () =>
+      orNullOnNotFound(() =>
+        client.get("/accounts/{account_id}/workers/scripts/{script_name}/secrets"),
+      ),
+    );
+    const secrets: WorkerSecretMetadata[] = Array.isArray(resp?.result)
+      ? resp.result.map((s) => ({ name: s.name, type: s.type }))
+      : [];
+    await this.#authorizeRead(
+      `List secret names for Worker "${bound.scriptName}"`,
+      `Listed ${secrets.length} secret metadata entry(ies) for Worker "${bound.scriptName}".`,
+      [this.#boundSubresourceId(bound)],
+    );
+    return secrets;
+  }
+
+  // ---- Mutation staging methods (live state + Forge policy evaluation) ----
+
   async uploadVersion(input: UploadWorkerVersionInput): Promise<UploadWorkerVersionResult> {
-    this.#assertNoPendingMutation("uploadVersion");
+    await this.#assertNoPendingMutation("uploadVersion");
     const validated = validateUploadVersionInput(input, this.#host.scriptName);
 
     const isPending = !this.#host.accountId;
@@ -1328,7 +1521,7 @@ class CloudflareWorkerScriptSessionImpl extends RpcTarget implements CloudflareW
 
   async setSubdomain(input: SetWorkerSubdomainInput): Promise<SetWorkerSubdomainResult> {
     const bound = requireBoundHost(this.#host);
-    this.#assertNoPendingMutation("setSubdomain");
+    await this.#assertNoPendingMutation("setSubdomain");
     const normalized = normalizeSetSubdomainInput(input, bound.scriptName);
     const [sub, latestVersionState] = await Promise.all([
       fetchWorkerSubdomainSnapshot(bound),
@@ -1409,13 +1602,9 @@ class CloudflareWorkerScriptSessionImpl extends RpcTarget implements CloudflareW
       internalTargets.push({ callerId, internalId });
     }
 
-    this.#assertNoPendingMutation("deployVersion", chainedProvIds);
+    await this.#assertNoPendingMutation("deployVersion", chainedProvIds);
 
-    const [deployableVersions, baseline] = await Promise.all([
-      fetchDeployableLiveVersions(bound),
-      captureLiveBaseline(bound, { includeActiveDeployment: true }),
-    ]);
-    const deployableIds = new Set((deployableVersions ?? []).map((v) => v.id));
+    const { deployableIds, baseline } = await this.#loadDeployableVersionsAndBaseline(bound);
     for (const target of internalTargets) {
       if (!isProvisionalVersionId(target.internalId) && !deployableIds.has(target.internalId)) {
         throw new Error(
@@ -1436,19 +1625,54 @@ class CloudflareWorkerScriptSessionImpl extends RpcTarget implements CloudflareW
     };
   }
 
+  async #loadDeployableVersionsAndBaseline(bound: BoundWorkerActionHost): Promise<{
+    deployableIds: Set<string | undefined>;
+    baseline: WorkerLiveBaseline;
+  }> {
+    const [deployableVersions, baseline] = await Promise.all([
+      fetchDeployableLiveVersions(bound),
+      captureLiveBaseline(bound, { includeActiveDeployment: true }),
+    ]);
+    return { deployableIds: new Set((deployableVersions ?? []).map((v) => v.id)), baseline };
+  }
+
+  async #loadSecretMutationContext(
+    bound: BoundWorkerActionHost,
+    actionLabel: "putSecret" | "deleteSecret",
+  ): Promise<{
+    baseline: WorkerLiveBaseline;
+    rawBindings: Array<{ name?: string; type?: string }>;
+  }> {
+    const [deployments, baseline, settings] = await Promise.all([
+      this.#listDeploymentsLive(bound),
+      captureLiveBaseline(bound, {
+        includeLatestVersion: true,
+        includeActiveDeployment: true,
+        includeSecrets: true,
+      }),
+      readLegacyBoundToPinnedWorker(bound, () => fetchLiveWorkerSettings(bound)),
+    ]);
+    this.#assertSecretMutationDeployState(
+      deployments,
+      baseline.latestVersionId ?? null,
+      actionLabel,
+    );
+    const bindingsField = (settings.value as Record<string, unknown> | null)?.["bindings"];
+    const rawBindings = Array.isArray(bindingsField)
+      ? (bindingsField as Array<{ name?: string; type?: string }>)
+      : [];
+    return { baseline, rawBindings };
+  }
+
   async rollbackDeployment(input: RollbackWorkerInput): Promise<WorkerRollbackResult> {
     const bound = requireBoundHost(this.#host);
-    this.#assertNoPendingMutation("rollbackDeployment");
+    await this.#assertNoPendingMutation("rollbackDeployment");
     const normalized = normalizeRollbackDeploymentInput(input, { allowProvisional: true });
     const internalVersionId = this.#resolveBoundVersionId(
       normalized.versionId,
       "rollbackDeployment requires a non-empty target versionId.",
     );
-    const [deployableVersions, baseline] = await Promise.all([
-      fetchDeployableLiveVersions(bound),
-      captureLiveBaseline(bound, { includeActiveDeployment: true }),
-    ]);
-    const deployableIds = new Set((deployableVersions ?? []).map((v) => v.id));
+    const { deployableIds, baseline } = await this.#loadDeployableVersionsAndBaseline(bound);
     if (!deployableIds.has(internalVersionId)) {
       throw new Error(
         `Target rollback version "${normalized.versionId}" is not in the deployable versions list for Worker "${bound.scriptName}". Call listVersions({ deployable: true }) to inspect valid version UUIDs.`,
@@ -1462,10 +1686,91 @@ class CloudflareWorkerScriptSessionImpl extends RpcTarget implements CloudflareW
     return { scriptName: bound.scriptName, versionId: normalized.versionId };
   }
 
+  async putSecret(input: PutWorkerSecretInput): Promise<WorkerSecretChangeResult> {
+    const name = typeof input.name === "string" ? input.name.trim() : "";
+    if (!name) throw new Error("Worker secret name must be non-empty.");
+    if (typeof input.text !== "string") throw new Error("Worker secret value must be a string.");
+    const secretLength = assertSecretValueWithinLimit(input.text);
+    assertSecretNameDoesNotLeakValue(name, input.text);
+    const bound = requireBoundHost(this.#host);
+    await this.#assertWorkersAdminScope("setting secrets");
+    await this.#assertNoPendingMutation("putSecret");
+    const { baseline, rawBindings } = await this.#loadSecretMutationContext(bound, "putSecret");
+    const conflicting = rawBindings.find((b) => b.name === name && b.type !== "secret_text");
+    if (conflicting) {
+      if (conflicting.type === "secret_key") {
+        throw new Error(
+          `Cannot set text secret "${name}" on Worker "${bound.scriptName}": a cryptographic key binding of type "secret_key" already exists. Delete the secret first or upload a version replacing it.`,
+        );
+      }
+      throw new Error(
+        `Cannot set secret "${name}" on Worker "${bound.scriptName}": a non-secret binding of type "${conflicting.type ?? "unknown"}" with the same name already exists.`,
+      );
+    }
+    const pruneOrphans = (event: string) =>
+      runBestEffortCleanupAsync(event, "prune_orphans", async () => {
+        await this.#onPendingSecretSettled?.();
+      });
+    if (this.#onPendingSecretSettled) await pruneOrphans("worker_script.pre_submit_cleanup_failed");
+    // Resolve authority BEFORE persisting secret material so an auth error leaves nothing stored.
+    const generation = await this.#host.getAuthority();
+    const secretHandle = crypto.randomUUID();
+    this.#inFlightSecretHandles.add(secretHandle);
+    try {
+      await this.#host.storePendingSecret?.(secretHandle, input.text);
+      await this.#submit("putSecret", { name, secretHandle, secretLength, baseline }, generation);
+    } catch (err) {
+      await runBestEffortCleanupAsync(
+        "worker_script.submit_error_cleanup_failed",
+        "rollback_put_secret",
+        async () => {
+          const referenced = this.#listReferencedJournalActions?.(0).some(
+            (action) => action.kind === "putSecret" && action.payload.secretHandle === secretHandle,
+          );
+          if (!referenced) await this.#host.deletePendingSecret?.(secretHandle);
+        },
+      );
+      throw err;
+    } finally {
+      this.#inFlightSecretHandles.delete(secretHandle);
+      await pruneOrphans("worker_script.post_submit_cleanup_failed");
+    }
+    return { scriptName: bound.scriptName, name };
+  }
+
+  async deleteSecret(name: string): Promise<WorkerSecretChangeResult> {
+    const bound = requireBoundHost(this.#host);
+    await this.#assertWorkersAdminScope("deleting secrets");
+    await this.#assertNoPendingMutation("deleteSecret");
+    const trimmed = typeof name === "string" ? name.trim() : "";
+    if (!trimmed) throw new Error("Worker secret name must be non-empty.");
+    const { baseline, rawBindings } = await this.#loadSecretMutationContext(bound, "deleteSecret");
+    const liveSecretNames = baseline.secretNames ?? [];
+    const hasSecret =
+      liveSecretNames.includes(trimmed) ||
+      rawBindings.some(
+        (b) => b.name === trimmed && typeof b.type === "string" && isSecretBindingType(b.type),
+      );
+    if (!hasSecret) {
+      const nonSecret = rawBindings.find(
+        (b) => b.name === trimmed && typeof b.type === "string" && !isSecretBindingType(b.type),
+      );
+      if (nonSecret) {
+        throw new Error(
+          `Cannot delete secret "${trimmed}" on Worker "${bound.scriptName}": "${trimmed}" is a non-secret binding of type "${nonSecret.type}", not a secret.`,
+        );
+      }
+      throw new Error(`Secret "${trimmed}" does not exist on Worker "${bound.scriptName}".`);
+    }
+
+    await this.#submit("deleteSecret", { name: trimmed, baseline });
+    return { scriptName: bound.scriptName, name: trimmed };
+  }
+
   async deleteScript(): Promise<DeleteWorkerScriptResult> {
     const bound = requireBoundHost(this.#host);
     await this.#assertWorkersAdminScope("deleting Worker script");
-    this.#assertNoPendingMutation("deleteScript");
+    await this.#assertNoPendingMutation("deleteScript");
     const baseline = await captureLiveBaseline(bound, {
       includeLatestVersion: true,
       includeActiveDeployment: true,
@@ -1490,6 +1795,7 @@ export class CloudflareWorkerScriptGatekeeper
   #cachedHost: WorkerActionHost | undefined;
   readonly #creationQueue = new SerialTaskQueue();
   readonly #mutationQueue = new SerialTaskQueue();
+  readonly #inFlightSecretHandles = new Set<string>();
   readonly #inFlightApplyIds = new Set<number>();
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
@@ -1517,27 +1823,51 @@ export class CloudflareWorkerScriptGatekeeper
     return this.ctx.storage.kv.get<CreatedWorkerReceipt>(CREATED_WORKER_KEY);
   }
 
+  #getUserAccount() {
+    const props = this.ctx.props;
+    if (isPendingCreation(props)) return undefined;
+    return this.ctx.exports.UserAccount.get(
+      this.ctx.exports.UserAccount.idFromString(props.userObjectId),
+    );
+  }
+
+  #getPendingSecretScope(): string | undefined {
+    return this.ctx.storage.kv.get<string>(PENDING_SECRET_SCOPE_KV_KEY);
+  }
+
+  #getOrCreatePendingSecretScope(): string {
+    const existing = this.#getPendingSecretScope();
+    if (existing) return existing;
+    const scope = crypto.randomUUID();
+    this.ctx.storage.kv.put(PENDING_SECRET_SCOPE_KV_KEY, scope);
+    return scope;
+  }
+
   #stagedRecordCreatedAt(record: { readonly action: WorkerTaggedAction }): number | undefined {
     const stagedAt = (record.action.payload as { readonly stagedAt?: unknown } | undefined)
       ?.stagedAt;
     if (typeof stagedAt === "number" && Number.isFinite(stagedAt)) {
       return stagedAt;
     }
-    if (
-      record.action.kind === "uploadVersion" ||
-      record.action.kind === "uploadVersionConfig" ||
-      record.action.kind === "uploadVersionAwaitDecision"
-    ) {
+    if (record.action.kind === "putSecret") {
+      const entry = this.ctx.storage.kv.get<string | PendingSecretEntry>(
+        `${PENDING_SECRET_KV_PREFIX}${record.action.payload.secretHandle}`,
+      );
+      if (
+        entry &&
+        typeof entry === "object" &&
+        typeof entry.createdAt === "number" &&
+        Number.isFinite(entry.createdAt)
+      ) {
+        return entry.createdAt;
+      }
+    }
+    if (isUploadVersionAction(record.action)) {
       for (const mod of record.action.payload.modules) {
         const alloc = this.ctx.storage.kv.get<{ readonly createdAt?: unknown }>(
           `${WORKER_FILE_ALLOCATION_PREFIX}${mod.file.handle}`,
         );
-        if (
-          alloc &&
-          typeof alloc === "object" &&
-          typeof alloc.createdAt === "number" &&
-          Number.isFinite(alloc.createdAt)
-        ) {
+        if (alloc && typeof alloc === "object" && typeof alloc.createdAt === "number" && Number.isFinite(alloc.createdAt)) {
           return alloc.createdAt;
         }
       }
@@ -1545,26 +1875,81 @@ export class CloudflareWorkerScriptGatekeeper
     return undefined;
   }
 
-  #reconcileStaleStagedActions(cutoffMs: number): void {
-    const journalKeys = Array.from(
-      this.ctx.storage.kv.list({ prefix: ACTION_JOURNAL_RECORD_PREFIX }),
-    );
-    for (const [key] of journalKeys) {
+  #listStagedJournalRecords(): Array<{
+    id: number;
+    record: NonNullable<ReturnType<ActionJournal<WorkerTaggedAction>["get"]>>;
+  }> {
+    const out: Array<{
+      id: number;
+      record: NonNullable<ReturnType<ActionJournal<WorkerTaggedAction>["get"]>>;
+    }> = [];
+    for (const [key] of this.ctx.storage.kv.list({ prefix: ACTION_JOURNAL_RECORD_PREFIX })) {
       const suffix = key.slice(ACTION_JOURNAL_RECORD_PREFIX.length);
       if (!/^[1-9]\d*$/.test(suffix)) continue;
       const id = Number(suffix);
       const record = this.#journal.get(id);
-      if (!record || record.state !== "staged") continue;
+      if (record && record.state === "staged") out.push({ id, record });
+    }
+    return out;
+  }
+
+  #reconcileStaleStagedActions(cutoffMs: number): readonly string[] {
+    const retiredSecretHandles: string[] = [];
+    for (const { id, record } of this.#listStagedJournalRecords()) {
       const createdAt = this.#stagedRecordCreatedAt(record);
-      if (createdAt !== undefined && createdAt < cutoffMs) {
-        if (
-          record.action.kind === "uploadVersion" ||
-          record.action.kind === "uploadVersionConfig" ||
-          record.action.kind === "uploadVersionAwaitDecision"
-        ) {
-          releaseUploadModules(record.action.payload, this.#getHost());
-        }
-        this.#journal.markFailed(id, STAGED_SUBMISSION_EXPIRED_MESSAGE);
+      if (createdAt === undefined || createdAt >= cutoffMs) continue;
+      if (isUploadVersionAction(record.action)) {
+        releaseUploadModules(record.action.payload, this.#getHost());
+      } else if (record.action.kind === "putSecret") {
+        this.ctx.storage.kv.delete(
+          `${PENDING_SECRET_KV_PREFIX}${record.action.payload.secretHandle}`,
+        );
+        retiredSecretHandles.push(record.action.payload.secretHandle);
+      }
+      this.#journal.markFailed(id, STAGED_SUBMISSION_EXPIRED_MESSAGE);
+    }
+    return retiredSecretHandles;
+  }
+
+  async #hasPendingSecretLease(handle: string): Promise<boolean> {
+    const account = this.#getUserAccount();
+    const scope = this.#getPendingSecretScope();
+    if (!account || !scope) return false;
+    return account.hasStagedSecretKey(scope, handle);
+  }
+
+  async #reconcileExpiredPendingSecrets(
+    cutoffMs = Date.now() - FILE_SWEEP_GRACE_MS,
+  ): Promise<void> {
+    const pendingEntries = this.#journal.listPending();
+    for (const entry of pendingEntries) {
+      if (entry.action.kind !== "putSecret") continue;
+      if (this.#inFlightApplyIds.has(entry.id)) continue;
+      const current = this.#journal.get(entry.id);
+      if (!current || current.state !== "pending") continue;
+      const handle = entry.action.payload.secretHandle;
+      const localEntry = this.ctx.storage.kv.get<unknown>(`${PENDING_SECRET_KV_PREFIX}${handle}`);
+      const localMissingOrExpired =
+        !isEncryptedPendingSecretEntry(localEntry) ||
+        (typeof localEntry.createdAt === "number" &&
+          Number.isFinite(localEntry.createdAt) &&
+          localEntry.createdAt <= cutoffMs);
+      if (!localMissingOrExpired) {
+        const hasLease = await this.#hasPendingSecretLease(handle);
+        if (hasLease) continue;
+      }
+      // Re-check after awaiting remote lease inspection so an in-flight apply is never retired.
+      if (this.#inFlightApplyIds.has(entry.id)) continue;
+      const latest = this.#journal.get(entry.id);
+      if (!latest || latest.state !== "pending") continue;
+      this.#journal.markFailed(entry.id, PENDING_SECRET_LEASE_EXPIRED_MESSAGE);
+      this.ctx.storage.kv.delete(`${PENDING_SECRET_KV_PREFIX}${handle}`);
+      if (localMissingOrExpired) {
+        await runBestEffortCleanupAsync(
+          "worker_script.expired_secret_cleanup_failed",
+          "delete_expired_secret_key",
+          () => this.#deletePendingSecret(handle),
+        );
       }
     }
   }
@@ -1572,22 +1957,11 @@ export class CloudflareWorkerScriptGatekeeper
   #listReferencedJournalActions(
     cutoffMs = Date.now() - FILE_SWEEP_GRACE_MS,
   ): readonly WorkerTaggedAction[] {
-    const actions: WorkerTaggedAction[] = [];
-    const seenIds = new Set<number>();
-    for (const entry of this.#journal.listPending()) {
-      seenIds.add(entry.id);
-      actions.push(entry.action);
-    }
-    const journalKeys = Array.from(
-      this.ctx.storage.kv.list({ prefix: ACTION_JOURNAL_RECORD_PREFIX }),
-    );
-    for (const [key] of journalKeys) {
-      const suffix = key.slice(ACTION_JOURNAL_RECORD_PREFIX.length);
-      if (!/^[1-9]\d*$/.test(suffix)) continue;
-      const id = Number(suffix);
+    const pending = this.#journal.listPending();
+    const seenIds = new Set(pending.map((entry) => entry.id));
+    const actions: WorkerTaggedAction[] = pending.map((entry) => entry.action);
+    for (const { id, record } of this.#listStagedJournalRecords()) {
       if (seenIds.has(id)) continue;
-      const record = this.#journal.get(id);
-      if (!record || record.state !== "staged") continue;
       if (cutoffMs > 0) {
         const createdAt = this.#stagedRecordCreatedAt(record);
         if (createdAt !== undefined && createdAt < cutoffMs) continue;
@@ -1598,19 +1972,132 @@ export class CloudflareWorkerScriptGatekeeper
     return actions;
   }
 
-  #pruneOrphanedUploadFiles(createdBeforeMs?: number): void {
+  async #storePendingSecret(handle: string, value: string): Promise<void> {
+    const key = `${PENDING_SECRET_KV_PREFIX}${handle}`;
+    const account = this.#getUserAccount();
+    if (!account) {
+      throw new Error(
+        "Cannot stage Worker secret before Worker creation is bound to a Cloudflare account.",
+      );
+    }
+    const createdAt = Date.now();
+    const scope = this.#getOrCreatePendingSecretScope();
+    const { keyBase64, ivBase64, ciphertextBase64 } = await encryptPendingSecret(
+      value,
+      `${scope}:${handle}`,
+    );
+    await account.storeStagedSecretKey(scope, handle, keyBase64, createdAt + FILE_SWEEP_GRACE_MS);
+    const entry: EncryptedPendingSecretEntry = {
+      v: 1,
+      ivBase64,
+      ciphertextBase64,
+      createdAt,
+    };
+    try {
+      this.ctx.storage.kv.put<PendingSecretEntry>(key, entry);
+    } catch (err) {
+      await runBestEffortCleanupAsync(
+        "worker_script.submit_error_cleanup_failed",
+        "rollback_staged_secret_key",
+        async () => {
+          await account.deleteStagedSecretKey(scope, handle);
+        },
+      );
+      throw err;
+    }
+  }
+
+  async #readPendingSecret(handle: string): Promise<string | undefined> {
+    const key = `${PENDING_SECRET_KV_PREFIX}${handle}`;
+    const entry = this.ctx.storage.kv.get<unknown>(key);
+    const account = this.#getUserAccount();
+    const scope = this.#getPendingSecretScope();
+    if (isEncryptedPendingSecretEntry(entry) && account && scope) {
+      const keyBase64 = await account.readStagedSecretKey(scope, handle);
+      const plaintext =
+        keyBase64 !== undefined
+          ? await decryptPendingSecret(entry, keyBase64, `${scope}:${handle}`)
+          : undefined;
+      if (plaintext !== undefined) return plaintext;
+    }
+    if (entry !== undefined) this.ctx.storage.kv.delete(key);
+    return undefined;
+  }
+
+  async #deletePendingSecret(handle: string): Promise<void> {
+    this.ctx.storage.kv.delete(`${PENDING_SECRET_KV_PREFIX}${handle}`);
+    const account = this.#getUserAccount();
+    const scope = this.#getPendingSecretScope();
+    if (account && scope) {
+      await account.deleteStagedSecretKey(scope, handle);
+    }
+  }
+
+  #pruneLocalPendingSecrets(
+    referencedHandles: ReadonlySet<string>,
+    createdBeforeMs?: number,
+  ): void {
+    const pendingEntries = Array.from(
+      this.ctx.storage.kv.list<string | PendingSecretEntry>({ prefix: PENDING_SECRET_KV_PREFIX }),
+    );
+    for (const [key, entry] of pendingEntries) {
+      const handle = key.slice(PENDING_SECRET_KV_PREFIX.length);
+      if (referencedHandles.has(handle) || this.#inFlightSecretHandles.has(handle)) continue;
+      if (
+        createdBeforeMs !== undefined &&
+        entry &&
+        typeof entry === "object" &&
+        "createdAt" in entry &&
+        typeof entry.createdAt === "number" &&
+        entry.createdAt >= createdBeforeMs
+      ) {
+        continue;
+      }
+      this.ctx.storage.kv.delete(key);
+    }
+  }
+
+  #pruneOrphanedPendingSecretsLocal(createdBeforeMs?: number): readonly string[] {
     const cutoffMs = createdBeforeMs ?? Date.now() - FILE_SWEEP_GRACE_MS;
-    this.#reconcileStaleStagedActions(cutoffMs);
+    const retiredSecretHandles = this.#reconcileStaleStagedActions(cutoffMs);
     const referencedActions = this.#listReferencedJournalActions(cutoffMs);
     const referencedFiles = new Set<string>(
       referencedActions.flatMap((action) => fileHandlesForAction(action)),
     );
+    const referencedSecretHandles = new Set<string>(this.#inFlightSecretHandles);
+    for (const action of referencedActions) {
+      if (action.kind === "putSecret") {
+        referencedSecretHandles.add(action.payload.secretHandle);
+      }
+    }
     this.#files.pruneUnreferenced(referencedFiles, cutoffMs);
+    this.#pruneLocalPendingSecrets(referencedSecretHandles, createdBeforeMs);
+    return retiredSecretHandles;
+  }
+
+  async #pruneOrphanedPendingSecrets(createdBeforeMs?: number): Promise<void> {
+    const cutoffMs = createdBeforeMs ?? Date.now() - FILE_SWEEP_GRACE_MS;
+    await this.#reconcileExpiredPendingSecrets(cutoffMs);
+    const retiredSecretHandles = this.#pruneOrphanedPendingSecretsLocal(createdBeforeMs);
+    // Delete only explicitly retired handles rather than bulk-pruning against a snapshot,
+    // which could race across Durable Object stubs and remove a newly stored key lease.
+    // Unreferenced crash-orphaned remote key leases expire via UserAccount's TTL alarm.
+    for (const handle of retiredSecretHandles) {
+      if (this.#inFlightSecretHandles.has(handle)) continue;
+      await this.#deletePendingSecret(handle);
+    }
   }
 
   #getHost(): WorkerActionHost {
     if (this.#cachedHost) return this.#cachedHost;
     const props = this.ctx.props;
+    const secretOps = {
+      storePendingSecret: (handle: string, value: string) =>
+        this.#storePendingSecret(handle, value),
+      readPendingSecret: (handle: string) => this.#readPendingSecret(handle),
+      deletePendingSecret: (handle: string) => this.#deletePendingSecret(handle),
+    };
+
     if (isPendingCreation(props)) {
       const scriptName = assertCreatableWorkerScriptName(props.creation.scriptName);
       this.#cachedHost = {
@@ -1627,6 +2114,7 @@ export class CloudflareWorkerScriptGatekeeper
         getAuthority: async () => this.#getOrCreateCreationFence(),
         getGrantedScopes: async () => [],
         versionIds: this.#versionIds,
+        ...secretOps,
       };
       return this.#cachedHost;
     }
@@ -1652,14 +2140,15 @@ export class CloudflareWorkerScriptGatekeeper
       withExclusiveWorkerMutationLock: <T>(fn: () => Promise<T>) =>
         withWorkerMutationLock(this.ctx.exports, accountId, workerId ?? scriptName, fn),
       versionIds: this.#versionIds,
+      ...secretOps,
     };
     return this.#cachedHost;
   }
 
   async describe(): Promise<ResourceDescription> {
-    runBestEffortCleanup("worker_script.orphan_sweep_failed", "prune_orphans", () => {
-      this.#pruneOrphanedUploadFiles();
-    });
+    await runBestEffortCleanupAsync("worker_script.orphan_sweep_failed", "prune_orphans", () =>
+      this.#pruneOrphanedPendingSecrets(),
+    );
     if (isPendingCreation(this.ctx.props)) {
       const scriptName = assertCreatableWorkerScriptName(this.ctx.props.creation.scriptName);
       return {
@@ -1697,17 +2186,20 @@ export class CloudflareWorkerScriptGatekeeper
     const contentSubId = host.accountId
       ? workerContentSubresourceId(host.accountId, workerRef)
       : undefined;
-    runBestEffortCleanup("worker_script.orphan_sweep_failed", "prune_orphans", () => {
-      this.#pruneOrphanedUploadFiles();
-    });
+    await runBestEffortCleanupAsync("worker_script.orphan_sweep_failed", "prune_orphans", () =>
+      this.#pruneOrphanedPendingSecrets(),
+    );
     return new CloudflareWorkerScriptSessionImpl(
       host,
       this.#journal,
       approvalQueue.dup(),
       subId,
       contentSubId,
+      this.#inFlightSecretHandles,
+      () => this.#pruneOrphanedPendingSecrets(),
       (cutoffMs) => this.#listReferencedJournalActions(cutoffMs),
       this.#mutationQueue,
+      () => this.#reconcileExpiredPendingSecrets(),
     );
   }
 
@@ -1903,9 +2395,9 @@ export class CloudflareWorkerScriptGatekeeper
     observers: { id: string; verifier: Fetcher<GatekeeperUserVerifier> }[],
     subresources: string[],
   ): Promise<{ allowedObserverIds: string[] }> {
-    runBestEffortCleanup("worker_script.orphan_sweep_failed", "prune_orphans", () => {
-      this.#pruneOrphanedUploadFiles();
-    });
+    await runBestEffortCleanupAsync("worker_script.orphan_sweep_failed", "prune_orphans", () =>
+      this.#pruneOrphanedPendingSecrets(),
+    );
     if (isPendingCreation(this.ctx.props)) {
       return { allowedObserverIds: [] };
     }
@@ -1976,35 +2468,12 @@ export class CloudflareWorkerScriptGatekeeper
       });
     } finally {
       this.#inFlightApplyIds.delete(action);
-      let journalReadOk = false;
-      let after: ReturnType<ActionJournal<WorkerTaggedAction>["get"]>;
-      runBestEffortCleanup("worker_script.post_apply_cleanup_failed", "read_journal", () => {
-        after = this.#journal.get(action);
-        journalReadOk = true;
-      });
-      if (
-        journalReadOk &&
-        record &&
-        (!after || after.state === "applied" || after.state === "failed")
-      ) {
-        if (
-          record.action.kind === "uploadVersion" ||
-          record.action.kind === "uploadVersionConfig" ||
-          record.action.kind === "uploadVersionAwaitDecision"
-        ) {
-          const uploadPayload = record.action.payload;
-          runBestEffortCleanup(
-            "worker_script.post_apply_cleanup_failed",
-            "release_upload_modules",
-            () => {
-              releaseUploadModules(uploadPayload, this.#getHost());
-            },
-          );
-        }
-      }
-      runBestEffortCleanup("worker_script.post_apply_cleanup_failed", "prune_orphans", () => {
-        this.#pruneOrphanedUploadFiles();
-      });
+      await this.#cleanupSettledAction(
+        action,
+        record,
+        "worker_script.post_apply_cleanup_failed",
+        (after) => !after || after.state === "applied" || after.state === "failed",
+      );
     }
   }
 
@@ -2013,32 +2482,43 @@ export class CloudflareWorkerScriptGatekeeper
     try {
       await WORKER_ACTIONS.bind(this.#journal, this.#getHost()).reject(action);
     } finally {
-      let journalReadOk = false;
-      let remaining: ReturnType<ActionJournal<WorkerTaggedAction>["get"]>;
-      runBestEffortCleanup("worker_script.post_reject_cleanup_failed", "read_journal", () => {
-        remaining = this.#journal.get(action);
-        journalReadOk = true;
-      });
-      if (journalReadOk && record && (!remaining || remaining.state !== "pending")) {
-        if (
-          record.action.kind === "uploadVersion" ||
-          record.action.kind === "uploadVersionConfig" ||
-          record.action.kind === "uploadVersionAwaitDecision"
-        ) {
-          const uploadPayload = record.action.payload;
-          runBestEffortCleanup(
-            "worker_script.post_reject_cleanup_failed",
-            "release_upload_modules",
-            () => {
-              releaseUploadModules(uploadPayload, this.#getHost());
-            },
-          );
-        }
-      }
-      runBestEffortCleanup("worker_script.post_reject_cleanup_failed", "prune_orphans", () => {
-        this.#pruneOrphanedUploadFiles();
-      });
+      await this.#cleanupSettledAction(
+        action,
+        record,
+        "worker_script.post_reject_cleanup_failed",
+        (remaining) => !remaining || remaining.state !== "pending",
+      );
     }
+  }
+
+  async #cleanupSettledAction(
+    action: number,
+    record: ReturnType<ActionJournal<WorkerTaggedAction>["get"]>,
+    eventName: string,
+    isSettled: (after: ReturnType<ActionJournal<WorkerTaggedAction>["get"]>) => boolean,
+  ): Promise<void> {
+    let journalReadOk = false;
+    let after: ReturnType<ActionJournal<WorkerTaggedAction>["get"]>;
+    runBestEffortCleanup(eventName, "read_journal", () => {
+      after = this.#journal.get(action);
+      journalReadOk = true;
+    });
+    if (journalReadOk && record && isSettled(after)) {
+      if (isUploadVersionAction(record.action)) {
+        const uploadPayload = record.action.payload;
+        runBestEffortCleanup(eventName, "release_upload_modules", () => {
+          releaseUploadModules(uploadPayload, this.#getHost());
+        });
+      } else if (record.action.kind === "putSecret") {
+        const secretHandle = record.action.payload.secretHandle;
+        await runBestEffortCleanupAsync(eventName, "delete_pending_secret", () =>
+          this.#deletePendingSecret(secretHandle),
+        );
+      }
+    }
+    await runBestEffortCleanupAsync(eventName, "prune_orphans", () =>
+      this.#pruneOrphanedPendingSecrets(),
+    );
   }
 
   async revertAction(_action: number): Promise<void> {

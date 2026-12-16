@@ -83,7 +83,7 @@ function formatNamedScalarReason(
 
 /**
  * Built-in Cloudflare `DynamicRiskEvaluator` registry referenced by name from
- * `overlays/cf-gatekeeper.policy.json` (`quirks.dynamicEvaluator`), compiled into
+ * `policy.config.ts` (`quirks.dynamicEvaluator`), compiled into
  * `src/metadata/generated/cf-catalog.ts` via `@cloudflare/forge`.
  */
 export const CLOUDFLARE_DYNAMIC_EVALUATORS: Readonly<Record<string, DynamicRiskEvaluator>> =

@@ -19,6 +19,7 @@
 
 import {
   NON_IDEMPOTENT_WRITE_OUTCOME,
+  WRITE_ONLY_SECRET_DEFAULTS,
   defineGatekeeperPolicy,
   type GatekeeperConfinementSpec,
   type GatekeeperProvisionalIdSpec,
@@ -450,6 +451,15 @@ export default defineGatekeeperPolicy({
           storageStrategy: "action-file-store",
         },
       },
+      writeOnlyRedaction: {
+        fields: [
+          "metadata.assets.jwt",
+          "metadata.bindings[].key_base64",
+          "metadata.bindings[].key_jwk",
+          "metadata.bindings[].text",
+        ],
+        ...WRITE_ONLY_SECRET_DEFAULTS,
+      },
       executionOutcome: WORKER_LONG_WRITE_OUTCOME,
     },
 
@@ -521,7 +531,7 @@ export default defineGatekeeperPolicy({
       methodName: "putSecret",
       semantics: { access: "write", dataExposure: "none" },
       actionKind: { tag: "worker.secret.put", label: "Set Worker secret" },
-      delivery: "continue-with-simulation",
+      delivery: "await-decision",
       risk: {
         effect: "modify",
         reversibility: "manual",
@@ -536,6 +546,10 @@ export default defineGatekeeperPolicy({
         patch: "putSecret",
         staleDiffGuard: true,
       },
+      writeOnlyRedaction: {
+        fields: ["text", "key_base64", "key_jwk"],
+        ...WRITE_ONLY_SECRET_DEFAULTS,
+      },
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
       executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
     },
@@ -546,7 +560,7 @@ export default defineGatekeeperPolicy({
       methodName: "deleteSecret",
       semantics: { access: "write", dataExposure: "none" },
       actionKind: { tag: "worker.secret.delete", label: "Delete Worker secret" },
-      delivery: "continue-with-simulation",
+      delivery: "await-decision",
       risk: {
         effect: "destructive",
         reversibility: "manual",
@@ -590,6 +604,14 @@ export default defineGatekeeperPolicy({
       },
       autoApprovable: false,
       stateMapping: { patch: "createWorker", staleDiffGuard: false },
+      writeOnlyRedaction: {
+        fields: [
+          "previews_base_config.env.*.key_base64",
+          "previews_base_config.env.*.key_jwk",
+          "previews_base_config.env.*.text",
+        ],
+        ...WRITE_ONLY_SECRET_DEFAULTS,
+      },
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
       executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
     },
@@ -696,6 +718,18 @@ export default defineGatekeeperPolicy({
           managedFields: ["annotations", "bindings", "main_module", "modules"],
           ignoredReadFields: IGNORED_SCRIPT_LEVEL_READ_FIELDS,
         },
+      },
+      writeOnlyRedaction: {
+        fields: [
+          "assets.jwt",
+          "bindings[].key_base64",
+          "bindings[].key_jwk",
+          "bindings[].text",
+          "env.*.key_base64",
+          "env.*.key_jwk",
+          "env.*.text",
+        ],
+        ...WRITE_ONLY_SECRET_DEFAULTS,
       },
       executionOutcome: WORKER_LONG_WRITE_OUTCOME,
     },

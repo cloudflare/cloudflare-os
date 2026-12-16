@@ -2,7 +2,7 @@
 // actions, secret encryption/erasure, single-pending-mutation guard, drift/expiry, and Worker
 // script creation.
 
-import { env, runInDurableObject } from "cloudflare:test";
+import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { ALL_CLOUDFLARE_RESOURCES } from "../../src/resources.js";
 
@@ -94,7 +94,7 @@ describe("Cloudflare production platform gatekeepers (workerd)", () => {
     expect(res.partialScopePreserved).toBe(true);
   });
 
-  it("executes Workers Deploy reads, upload tiers, canary deploy/rollback, and destructive actions end-to-end", async () => {
+  it("executes Workers Deploy reads, upload tiers, canary deploy/rollback, encrypted secret lifecycle, and destructive actions end-to-end", async () => {
     const userObjectId = await seedOAuthUser("workers-deploy-e2e");
     const res = await hooks.runWorkersDeployScenario(userObjectId, {
       accountId: ACCOUNT_ID,
@@ -110,6 +110,14 @@ describe("Cloudflare production platform gatekeepers (workerd)", () => {
     expect(res.versionsCount).toBe(1);
     expect(res.versionBindingsCount).toBe(2);
     expect(res.deploymentsCount).toBe(1);
+    expect(res.secretsCount).toBe(2);
+    // Thread #11: listSecrets strips upstream `text` and `key_jwk` secret values
+    expect(res.secrets).toEqual([
+      { name: "STRIPE_API_KEY", type: "secret_text" },
+      { name: "SIGNING_KEY", type: "secret_key" },
+    ]);
+    expect(JSON.stringify(res.secrets)).not.toContain("sk_live_upstream_list_secret_must_strip");
+    expect(JSON.stringify(res.secrets)).not.toContain("upstream_jwk_secret_must_strip");
     const pinnedWorkerId = "worker-uuid-1234";
     const v1 = "00000001-0001-4000-8000-000000000001";
     expect(res.obsSubresources).toEqual([
@@ -134,7 +142,27 @@ describe("Cloudflare production platform gatekeepers (workerd)", () => {
     expect(res.deployAutoApprovable).toBe(false);
     expect(res.rollbackAutoApprovable).toBe(false);
     expect(res.deployBodiesCount).toBe(2);
+    // Secret lifecycle: encrypted in KV while pending (never plaintext in description or KV), key lease + ciphertext erased on apply or reject
+    expect(res.secretAutoApprovable).toBe(false);
+    expect(res.secretAwaitDecision).toBe(true);
+    expect(res.secretLeakedInDesc).toBe(false);
+    expect(res.secretLeakedInKv).toBe(false);
+    expect(res.rawPendingSecretIsEncrypted).toBe(true);
+    expect(res.secretJournalHasHandle).toBe(true);
+    expect(res.secretJournalHasLength).toBe(true);
+    expect(res.secretJournalLeakedPlaintext).toBe(false);
+    expect(res.secretKeyLeasesAfterSubmitCount).toBe(1);
+    expect(res.pendingKeysBeforeApplyCount).toBe(1);
+    expect(res.pendingKeysAfterApplyCount).toBe(0);
+    expect(res.secretKeyLeasesAfterApplyCount).toBe(0);
+    expect(res.pendingKeysAfterRejectCount).toBe(0);
+    expect(res.secretKeyLeasesAfterRejectCount).toBe(0);
+    expect(res.secretPutCount).toBe(1);
+    expect(res.secretPutMatchedValue).toBe(true);
     // Destructive actions require manual approval
+    expect(res.delSecAutoApprovable).toBe(false);
+    expect(res.delSecAwaitDecision).toBe(true);
+    expect(res.secretDeleted).toBe(true);
     expect(res.delScriptAutoApprovable).toBe(false);
     expect(res.scriptDeleted).toBe(true);
   });
@@ -155,6 +183,51 @@ describe("Cloudflare production platform gatekeepers (workerd)", () => {
     expect(res.actionsAddedByRace).toBe(1);
     expect(res.raceErrors).toHaveLength(1);
     expect(res.raceErrors[0]).toMatch(/pending/i);
+  });
+
+  it("expires staged secret key leases via UserAccount.alarm() and retires expired pending putSecret actions", async () => {
+    const userObjectId = await seedOAuthUser("workers-secret-lease-expiry");
+    const accountStub = env.USER_ACCOUNT.get(env.USER_ACCOUNT.idFromString(userObjectId));
+
+    // Store two future leases so `storeStagedSecretKey` arms the DO alarm at the earlier deadline,
+    // backdate ONLY the stored expiry of the first lease, and verify `runDurableObjectAlarm` actually runs and re-arms.
+    const now = Date.now();
+    const firstDeadline = now + 60_000;
+    const futureDeadline = now + 300_000;
+    const dummyKeyBase64 = btoa("0123456789abcdef0123456789abcdef");
+    await accountStub.storeStagedSecretKey("alarm-test-scope", "expired-handle", dummyKeyBase64, firstDeadline);
+    await accountStub.storeStagedSecretKey("alarm-test-scope", "future-handle", dummyKeyBase64, futureDeadline);
+    expect(await accountStub.listStagedSecretKeyLeasesForTest("alarm-test-scope")).toEqual([
+      "stagedSecretKey:alarm-test-scope:expired-handle",
+      "stagedSecretKey:alarm-test-scope:future-handle",
+    ]);
+    expect(await accountStub.getAlarmForTest()).toBe(firstDeadline);
+
+    await accountStub.backdateStagedSecretKeysForTest("alarm-test-scope", now - 10_000, "expired-handle");
+    expect(await runDurableObjectAlarm(accountStub)).toBe(true);
+    expect(await accountStub.listStagedSecretKeyLeasesForTest("alarm-test-scope")).toEqual([
+      "stagedSecretKey:alarm-test-scope:future-handle",
+    ]);
+    expect(await accountStub.getAlarmForTest()).toBe(futureDeadline);
+    expect(await accountStub.hasOAuthConnectionForTest()).toBe(true);
+    await accountStub.deleteStagedSecretKey("alarm-test-scope", "future-handle");
+    expect(await accountStub.getAlarmForTest()).toBeNull();
+
+    // End-to-end putSecret expiry: storeStagedSecretKey arms a real DO alarm, backdating leaves it armed,
+    // `runDurableObjectAlarm` prunes the lease, and the follow-up putSecret retires the expired record cleanly.
+    const ids = { accountId: ACCOUNT_ID, scriptName: SCRIPT_NAME };
+    const staged = await hooks.stagePendingSecretForLeaseExpiryTest(userObjectId, ids);
+    expect(staged.pendingKeysBeforeExpiryCount).toBe(1);
+    expect(await accountStub.listStagedSecretKeyLeasesForTest()).toHaveLength(1);
+    expect(await accountStub.getAlarmForTest()).toBeGreaterThan(Date.now());
+    expect(await runDurableObjectAlarm(accountStub)).toBe(true);
+    expect(await accountStub.listStagedSecretKeyLeasesForTest()).toEqual([]);
+    expect(await accountStub.getAlarmForTest()).toBeNull();
+
+    const followUp = await hooks.verifyFollowUpSecretAfterLeaseExpiryTest(userObjectId, ids);
+    expect(followUp.freshActionKind).toBe("worker.secret.put");
+    expect(followUp.pendingKeysAfterFreshStageCount).toBe(1);
+    expect(followUp.pendingKeysAfterFinalRejectCount).toBe(0);
   });
 
   it("reads single-file JS and 0-version empty script content, projects secrets, enforces observer access, and caps upload preview size", async () => {
@@ -392,5 +465,7 @@ describe("Cloudflare production platform gatekeepers (workerd)", () => {
     expect(res.crossErr).toMatch(/not an active upload/i);
     expect(res.missingIdAuto).toBe(false);
     expect(res.missingSecretsErr).toMatch(/Workers Admin permission/i);
+    expect(res.unknownLatestSecretErr).toMatch(/could not verify the Worker's latest version ID/i);
+    expect(res.claimedSlotErr).toMatch(/already has a pending mutation/i);
   });
 });

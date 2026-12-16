@@ -139,6 +139,32 @@ const logger = obsContext.createLogger({
 const LEGACY_GRANT_DESCRIPTION_SYNC_VERSION = 1;
 const GRANT_DESCRIPTION_SYNC_VERSION_KEY = "grantDescriptionSyncVersion";
 const GRANT_DESCRIPTION_SYNC_REQUIRED_KEY = "grantDescriptionSyncRequired";
+const OAUTH_CLEANUP_DEADLINE_KEY = "oauthCleanupDeadline";
+const STAGED_SECRET_KEY_KV_PREFIX = "stagedSecretKey:";
+const MAX_STAGED_SECRET_KEY_BASE64_LENGTH = 128;
+
+interface StoredStagedSecretKey {
+  readonly keyBase64: string;
+  readonly createdAt: number;
+  readonly expiresAt: number;
+}
+
+function assertStagedSecretKeyPart(value: string, label: string): void {
+  if (typeof value !== "string" || value.length === 0 || value.includes(":")) {
+    throw new Error(`Invalid staged secret key ${label}.`);
+  }
+}
+
+function stagedSecretKeyScopePrefix(scope: string): string {
+  assertStagedSecretKeyPart(scope, "scope");
+  return `${STAGED_SECRET_KEY_KV_PREFIX}${scope}:`;
+}
+
+function stagedSecretKeyStorageKey(scope: string, handle: string): string {
+  assertStagedSecretKeyPart(handle, "handle");
+  return `${stagedSecretKeyScopePrefix(scope)}${handle}`;
+}
+
 function advertisedGrantedResourcePatterns(scopes: readonly string[]): string[] {
   return grantedCloudflareResourcePatterns([...scopes]);
 }
@@ -574,7 +600,8 @@ export class UserAccount extends DurableObject<Env> {
     ephemeral?: boolean,
   ) {
     if (!this.hasRefreshToken()) {
-      await this.ctx.storage.setAlarm(Date.now() + CONNECT_TIMEOUT_MS);
+      this.ctx.storage.kv.put<number>(OAUTH_CLEANUP_DEADLINE_KEY, Date.now() + CONNECT_TIMEOUT_MS);
+      await this.#syncAlarm();
     }
     this.ctx.storage.kv.put("callback", callback);
     // Auth-only sign-in grants are transient: dropped shortly after the email is read.
@@ -892,10 +919,11 @@ export class UserAccount extends DurableObject<Env> {
         throw err;
       }
       if (this.ctx.storage.kv.get<boolean>("ephemeral")) {
-        await this.ctx.storage.setAlarm(Date.now() + 2 * 60 * 1000);
+        this.ctx.storage.kv.put<number>(OAUTH_CLEANUP_DEADLINE_KEY, Date.now() + 2 * 60 * 1000);
       } else {
-        await this.ctx.storage.deleteAlarm();
+        this.ctx.storage.kv.delete(OAUTH_CLEANUP_DEADLINE_KEY);
       }
+      await this.#syncAlarm();
     }
     return handoff;
   }
@@ -941,7 +969,8 @@ export class UserAccount extends DurableObject<Env> {
     }
     this.#writeGrant(grant, { requireDescriptionSync: true, stageId });
     if (!this.ctx.storage.kv.get<boolean>("ephemeral")) {
-      await this.ctx.storage.deleteAlarm();
+      this.ctx.storage.kv.delete(OAUTH_CLEANUP_DEADLINE_KEY);
+      await this.#syncAlarm();
     }
     await this.#drainExpiryNotifications(inFlightExpiry);
   }
@@ -1529,8 +1558,9 @@ export class UserAccount extends DurableObject<Env> {
         this.ctx.storage.kv.put<boolean>("credentialsExpiryPending", true);
         if (!this.ctx.storage.kv.get<boolean>("ephemeral")) {
           // Clear any pre-upgrade initial connect cleanup alarm so it cannot wipe an established
-        // expired account before the user reconnects.
-        await this.ctx.storage.deleteAlarm();
+          // expired account before the user reconnects, while preserving staged-secret alarms.
+          this.ctx.storage.kv.delete(OAUTH_CLEANUP_DEADLINE_KEY);
+          await this.#syncAlarm();
         }
         this.#access.invalidateAll();
         this.#subresourceAccess.invalidateAll();
@@ -1724,6 +1754,172 @@ export class UserAccount extends DurableObject<Env> {
     );
   }
 
+  /**
+   * Stores an expiring AES-GCM wrapping key lease for an unconfirmed staged Worker secret.
+   * Secret plaintext never leaves the Worker gatekeeper facet; `UserAccount` holds only a
+   * time-bounded key lease so `alarm()` removes the active wrapping key from live KV even if
+   * the facet crashes or is deleted while idle.
+   *
+   * Note: Durable Object SQLite point-in-time recovery (PITR) retains historical storage
+   * snapshots for Cloudflare's retention window (up to 30 days), so removing keys from live KV
+   * provides live lease expiry rather than cryptographic erasure of PITR backups.
+   */
+  async storeStagedSecretKey(
+    scope: string,
+    handle: string,
+    keyBase64: string,
+    expiresAtMs: number,
+  ): Promise<void> {
+    if (
+      typeof keyBase64 !== "string" ||
+      keyBase64.length === 0 ||
+      keyBase64.length > MAX_STAGED_SECRET_KEY_BASE64_LENGTH
+    ) {
+      throw new Error("Invalid staged secret wrapping key.");
+    }
+    if (typeof expiresAtMs !== "number" || !Number.isFinite(expiresAtMs)) {
+      throw new Error("Staged secret key lease requires a finite expiration timestamp.");
+    }
+    const key = stagedSecretKeyStorageKey(scope, handle);
+    const entry: StoredStagedSecretKey = {
+      keyBase64,
+      createdAt: Date.now(),
+      expiresAt: expiresAtMs,
+    };
+    this.ctx.storage.kv.put<StoredStagedSecretKey>(key, entry);
+    await this.#syncAlarm();
+  }
+
+  /**
+   * Checks whether an unexpired staged secret wrapping key lease still exists without returning
+   * key material across RPC. Lazily prunes expired entries.
+   */
+  async hasStagedSecretKey(scope: string, handle: string): Promise<boolean> {
+    const key = stagedSecretKeyStorageKey(scope, handle);
+    const entry = this.ctx.storage.kv.get<StoredStagedSecretKey>(key);
+    if (!entry || typeof entry !== "object" || typeof entry.keyBase64 !== "string") {
+      return false;
+    }
+    if (typeof entry.expiresAt !== "number" || !Number.isFinite(entry.expiresAt) || entry.expiresAt <= Date.now()) {
+      this.ctx.storage.kv.delete(key);
+      await this.#syncAlarm();
+      return false;
+    }
+    return true;
+  }
+
+  /** Reads an unexpired staged secret wrapping key lease, lazily pruning expired entries. */
+  async readStagedSecretKey(scope: string, handle: string): Promise<string | undefined> {
+    const key = stagedSecretKeyStorageKey(scope, handle);
+    const entry = this.ctx.storage.kv.get<StoredStagedSecretKey>(key);
+    if (!entry || typeof entry !== "object" || typeof entry.keyBase64 !== "string") {
+      return undefined;
+    }
+    if (typeof entry.expiresAt !== "number" || !Number.isFinite(entry.expiresAt) || entry.expiresAt <= Date.now()) {
+      this.ctx.storage.kv.delete(key);
+      await this.#syncAlarm();
+      return undefined;
+    }
+    return entry.keyBase64;
+  }
+
+  /** Deletes a staged secret wrapping key lease and re-synchronizes the DO alarm. */
+  async deleteStagedSecretKey(scope: string, handle: string): Promise<void> {
+    const key = stagedSecretKeyStorageKey(scope, handle);
+    const existing = this.ctx.storage.kv.get<StoredStagedSecretKey>(key);
+    this.ctx.storage.kv.delete(key);
+    if (existing !== undefined) {
+      await this.#syncAlarm();
+    }
+  }
+
+  /** Prunes unreferenced or expired staged secret wrapping key leases for a single facet scope. */
+  async pruneStagedSecretKeys(
+    scope: string,
+    referencedHandles: readonly string[],
+    createdBeforeMs?: number,
+  ): Promise<void> {
+    const prefix = stagedSecretKeyScopePrefix(scope);
+    const referenced = new Set(referencedHandles);
+    const entries = Array.from(this.ctx.storage.kv.list<StoredStagedSecretKey>({ prefix }));
+    const now = Date.now();
+    let deletedAny = false;
+    for (const [key, entry] of entries) {
+      const handle = key.slice(prefix.length);
+      const isMalformed =
+        !entry ||
+        typeof entry !== "object" ||
+        typeof entry.keyBase64 !== "string" ||
+        typeof entry.expiresAt !== "number" ||
+        !Number.isFinite(entry.expiresAt);
+      const isExpired = !isMalformed && entry.expiresAt <= now;
+      if (!isMalformed && !isExpired) {
+        if (referenced.has(handle)) continue;
+        if (
+          createdBeforeMs !== undefined &&
+          typeof entry.createdAt === "number" &&
+          entry.createdAt >= createdBeforeMs
+        ) {
+          continue;
+        }
+      }
+      this.ctx.storage.kv.delete(key);
+      deletedAny = true;
+    }
+    if (deletedAny) {
+      await this.#syncAlarm();
+    }
+  }
+
+  #pruneExpiredStagedSecretKeys(now: number): number {
+    const entries = Array.from(
+      this.ctx.storage.kv.list<StoredStagedSecretKey>({ prefix: STAGED_SECRET_KEY_KV_PREFIX }),
+    );
+    let pruned = 0;
+    for (const [key, entry] of entries) {
+      if (
+        !entry ||
+        typeof entry !== "object" ||
+        typeof entry.keyBase64 !== "string" ||
+        typeof entry.expiresAt !== "number" ||
+        !Number.isFinite(entry.expiresAt) ||
+        entry.expiresAt <= now
+      ) {
+        this.ctx.storage.kv.delete(key);
+        pruned++;
+      }
+    }
+    return pruned;
+  }
+
+  async #syncAlarm(): Promise<void> {
+    let earliest: number | null = null;
+    const oauthDeadline = this.ctx.storage.kv.get<number>(OAUTH_CLEANUP_DEADLINE_KEY);
+    if (typeof oauthDeadline === "number" && Number.isFinite(oauthDeadline)) {
+      earliest = oauthDeadline;
+    }
+    const entries = Array.from(
+      this.ctx.storage.kv.list<StoredStagedSecretKey>({ prefix: STAGED_SECRET_KEY_KV_PREFIX }),
+    );
+    for (const [, entry] of entries) {
+      if (
+        entry &&
+        typeof entry === "object" &&
+        typeof entry.expiresAt === "number" &&
+        Number.isFinite(entry.expiresAt)
+      ) {
+        if (earliest === null || entry.expiresAt < earliest) {
+          earliest = entry.expiresAt;
+        }
+      }
+    }
+    if (earliest !== null) {
+      await this.ctx.storage.setAlarm(earliest);
+    } else {
+      await this.ctx.storage.deleteAlarm();
+    }
+  }
+
   async alarm(): Promise<void> {
     // Drop the account if the flow never completed, or if this was a transient auth-only sign-in
     // grant (used once to read the email for login). Do NOT drop an established non-ephemeral
@@ -1735,8 +1931,19 @@ export class UserAccount extends DurableObject<Env> {
       this.#refreshing = undefined;
       this.#access.invalidateAll();
       this.#subresourceAccess.invalidateAll();
-      await this.ctx.storage.deleteAll();
+      this.ctx.storage.deleteAll();
+      return;
     }
+    const now = Date.now();
+    const oauthDeadline = this.ctx.storage.kv.get<number>(OAUTH_CLEANUP_DEADLINE_KEY);
+    if (
+      oauthDeadline !== undefined &&
+      (typeof oauthDeadline !== "number" || !Number.isFinite(oauthDeadline) || oauthDeadline <= now)
+    ) {
+      this.ctx.storage.kv.delete(OAUTH_CLEANUP_DEADLINE_KEY);
+    }
+    this.#pruneExpiredStagedSecretKeys(now);
+    await this.#syncAlarm();
   }
 
   async revoke(): Promise<void> {
