@@ -10,6 +10,7 @@ import {
   type ResolvedGrantDescriptor,
 } from "../src/chat-delegation";
 import { chatKeyPrefix, chatListingParentKey } from "../src/storage-schema/overseer-storage";
+import { openFakeOverseer } from "./fixtures";
 function initWorkspace(instance: OverseerDurableObject) {
   const impl = (instance as unknown as { impl: OverseerDurableObject["impl"] }).impl;
   const ownerId = impl.users.idFromName(USER.id).toString();
@@ -797,6 +798,120 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
       if (!("stop" in compactHandle)) throw new Error("Expected SpawnedAgentImpl");
       await compactHandle.stop();
       expect(impl.storage.chatMeta.get(compactChatId)?.activeAgent).toBeDefined();
+
+      // Stopping a parent chat must NOT clear queued human steers or cancel a child lane that a
+      // person has opened and steered, while still cancelling purely automated sibling lanes.
+      const cascadeParentId = impl.nextChatId();
+      const tsCas = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: cascadeParentId, title: "Cascade Parent", started: tsCas, lastActive: tsCas,
+        mode: "review", activeAgent: AGENT,
+      });
+      const steeredChildId = impl.nextChatId();
+      const tsSteeredChild = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: steeredChildId, title: "Human Steered Child", started: tsSteeredChild,
+        lastActive: tsSteeredChild, parentChatId: cascadeParentId, mode: "review",
+        activeAgent: AGENT,
+        queuedSteers: [{ author: USER, text: "do not lose my child steer" }],
+      });
+      impl.storage.chatContext.put({
+        chatId: steeredChildId, bindings: {}, alwaysAvailableCapsuleIds: [],
+        delegation: {
+          parentChatId: cascadeParentId, delegationId: "del-cas",
+          initiatorUserId: impl.ownerId!, initiatorProfileId: USER.id,
+          initiatorModelId: "test-model", depth: 1,
+        },
+      });
+      const autoChildId = impl.nextChatId();
+      const tsAutoChild = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: autoChildId, title: "Automated Child", started: tsAutoChild,
+        lastActive: tsAutoChild, parentChatId: cascadeParentId, mode: "review",
+        activeAgent: AGENT,
+      });
+      impl.storage.chatContext.put({
+        chatId: autoChildId, bindings: {}, alwaysAvailableCapsuleIds: [],
+        delegation: {
+          parentChatId: cascadeParentId, delegationId: "del-cas",
+          initiatorUserId: impl.ownerId!, initiatorProfileId: USER.id,
+          initiatorModelId: "test-model", depth: 1,
+        },
+      });
+      const compactingChildId = impl.nextChatId();
+      const tsCompChild = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: compactingChildId, title: "Human Compacting Child", started: tsCompChild,
+        lastActive: tsCompChild, parentChatId: cascadeParentId, mode: "review",
+        activeAgent: AGENT,
+      });
+      impl.storage.chatContext.put({
+        chatId: compactingChildId, bindings: {}, alwaysAvailableCapsuleIds: [],
+        delegation: {
+          parentChatId: cascadeParentId, delegationId: "del-cas",
+          initiatorUserId: impl.ownerId!, initiatorProfileId: USER.id,
+          initiatorModelId: "test-model", depth: 1,
+        },
+      });
+      impl.storage.activeAgents.put({
+        chatId: compactingChildId, initiator: USER, initiatorUserId: impl.ownerId!,
+        modelId: "test-model", mode: "review",
+      });
+      impl.storage.chats.put({
+        chatId: compactingChildId, sequence: impl.nextChatSequence(compactingChildId),
+        timestamp: impl.getChatTimestamp(), author: USER, type: "slashCommand",
+        request: { id: { builtin: true, commandId: "compact" }, args: "" },
+      });
+      impl.cancelAgent(cascadeParentId);
+      expect(impl.storage.chatMeta.get(steeredChildId)?.activeAgent).toBeDefined();
+      expect(impl.storage.chatMeta.get(steeredChildId)?.queuedSteers)
+          .toEqual([{ author: USER, text: "do not lose my child steer" }]);
+      expect(impl.storage.chatMeta.get(compactingChildId)?.activeAgent).toBeDefined();
+      expect(impl.storage.chatMeta.get(autoChildId)?.activeAgent).toBeUndefined();
+
+      // Actions submitted by a delegated lane must advertise autoApprovable: false to clients
+      // (matching #autoApprovable) so UIs never offer Always approve on delegated lane actions.
+      const actTs = impl.getChatTimestamp();
+      const delegatedActionId = 9876;
+      const regularActionId = 9877;
+      impl.storage.actions.put({
+        id: delegatedActionId,
+        gatekeeperId: 1,
+        caller: { from: "agent", chatId: autoChildId },
+        resourceTitle: "External",
+        resourceUrl: "https://example.test",
+        createdAt: actTs,
+        lastChangedAt: actTs,
+        state: "pending",
+        type: "action",
+        action: { kind: "write" },
+        description: {
+          title: "Post note", description: "Post", implementsRevert: false,
+          actionKind: "post", autoApprovable: true,
+        },
+      });
+      impl.storage.actions.put({
+        id: regularActionId,
+        gatekeeperId: 1,
+        caller: { from: "agent", chatId: cascadeParentId },
+        resourceTitle: "External",
+        resourceUrl: "https://example.test",
+        createdAt: actTs,
+        lastChangedAt: actTs,
+        state: "pending",
+        type: "action",
+        action: { kind: "write" },
+        description: {
+          title: "Post note", description: "Post", implementsRevert: false,
+          actionKind: "post", autoApprovable: true,
+        },
+      });
+      const overseer = await openFakeOverseer(impl.storage);
+      const { entries } = await overseer.listActions();
+      const delEntry = entries.find(e => e.id === delegatedActionId);
+      const regEntry = entries.find(e => e.id === regularActionId);
+      expect(delEntry?.type === "action" && delEntry.description.autoApprovable).toBe(false);
+      expect(regEntry?.type === "action" && regEntry.description.autoApprovable).toBe(true);
 
 
 

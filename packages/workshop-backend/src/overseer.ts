@@ -1074,7 +1074,7 @@ function callerGadgetId(caller: GatekeeperCaller): WorkpieceId | undefined {
   return caller.from === "gadget" || caller.from === "hook" ? caller.gadgetId : undefined;
 }
 
-function actionRecordToLog(record: ActionRecord): ActionLogEntry {
+function actionRecordToLog(record: ActionRecord, storage: OverseerStorage): ActionLogEntry {
   // TODO: ActionRecord and ActionLogEntry are almost identical. The main difference is that
   // ActionRecord includes `action`, which should NOT be provided to the client. We could make
   // the two match more -- just `action` needs to be different.
@@ -1085,6 +1085,9 @@ function actionRecordToLog(record: ActionRecord): ActionLogEntry {
   let chatId = record.caller.from === "hook" ? undefined : record.caller.chatId;
   let gadgetId = callerGadgetId(record.caller);
   let origin = {chatId, from: record.caller.from, ...(gadgetId !== undefined ? {gadgetId} : {})};
+  // Delegated lanes are always manual in #autoApprovable(), so never advertise Always approve.
+  let delegatedOrigin = chatId !== undefined &&
+      storage.chatContext.get(chatId)?.delegation !== undefined;
 
   switch (record.type) {
     case "observation": {
@@ -1115,7 +1118,8 @@ function actionRecordToLog(record: ActionRecord): ActionLogEntry {
         state: record.state,
         type: "action",
         description: {
-          ...record.description, autoApprovable: record.description.autoApprovable === true,
+          ...record.description,
+          autoApprovable: record.description.autoApprovable === true && !delegatedOrigin,
         },
         resolvedBy: record.resolvedBy,
         autoApproved: record.autoApproved,
@@ -1236,7 +1240,7 @@ function actionHistoryPage(storage: OverseerStorage,
   let more = page.length > ACTION_HISTORY_PAGE_DEFAULT_LIMIT;
   if (more) page.pop();
   return {
-    entries: page.map(actionRecordToLog),
+    entries: page.map(record => actionRecordToLog(record, storage)),
     nextBeforeId: more ? page.at(-1)!.id : undefined,
   };
 }
@@ -11272,8 +11276,28 @@ class OverseerImpl implements AgentHooks {
         this.storage.chatMeta.byListing.get(chatListingParentKey(chatId)),
         child => child.id);
     for (let childId of childIds) {
+      // Leave any child lane that a human took over or queued a human steer in for that lane's
+      // own Stop button so parent Stop never discards already-sent human steers.
+      if (this.isHumanProtectedFromRemoteStop(childId)) continue;
       this.cancelAgent(childId);
     }
+  }
+
+  // Shared guard for remote stop paths (parent Stop cascade and persistent SpawnedAgent.stop()):
+  // once a person has taken over a spawned chat, queued a human steer in it, or initiated its
+  // active turn (such as human `/compact` on a Gadget spawner chat), remote stops must leave it
+  // for that chat's own Stop button so human turns and queued steers are never dropped.
+  isHumanProtectedFromRemoteStop(chatId: number): boolean {
+    let meta = this.storage.chatMeta.get(chatId);
+    let ctx = this.storage.chatContext.get(chatId);
+    let active = this.storage.activeAgents.get(chatId);
+    return ctx?.humanTakeoverOutcome !== undefined ||
+        findLegacyHumanTakeoverSeq(this.storage, chatId) !== undefined ||
+        (ctx?.spawnerConfig !== undefined && active?.initiator.type === "user") ||
+        (active !== undefined &&
+            isCompactionTurn(this.storage.chats.list({ prefix: chatKeyPrefix(chatId), reverse: true }))) ||
+        (meta?.queuedSteers?.some(steer => steer.author.type === "user") ?? false);
+
   }
 
   // AgentHooks.takeSteers: logs each queued steer at the step boundary where the agent reads it,
@@ -17114,7 +17138,7 @@ function chatMessageForClient(impl: OverseerImpl, msg: StoredChatMessage,
   if (msg.type === "action") {
     let record = impl.storage.actions.get(msg.actionId);
     if (record) {
-      msg.actionLog = actionRecordToLog(record);
+      msg.actionLog = actionRecordToLog(record, impl.storage);
     }
   }
   return impl.hydrateChatMessageForClient(msg, inlineBytes);
@@ -18278,12 +18302,13 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let disposed = false;
     subscriber.onRpcBroken(_ => unsubscribe());
 
+    let storage = this.impl.storage;
     let dbSubscriber = {
       add(record: ActionRecord) {
-        subscriber.entry(actionRecordToLog(record)).catch(unsubscribe);
+        subscriber.entry(actionRecordToLog(record, storage)).catch(unsubscribe);
       },
       update(_oldRecord: ActionRecord, newRecord: ActionRecord): void {
-        subscriber.entry(actionRecordToLog(newRecord)).catch(unsubscribe);
+        subscriber.entry(actionRecordToLog(newRecord, storage)).catch(unsubscribe);
       },
       remove(_record: ActionRecord): void {
         // Required by typed-storage's Subscriber interface; actions are append-only today.
@@ -18321,7 +18346,8 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
             if (disposed) throw new Error("Action subscriber failed during replay");
             let page = [...actions.byLastChanged.list(
                 {...from, end, limit: ACTION_REPLAY_PAGE_SIZE})];
-            await Promise.all(page.map(record => subscriber.entry(actionRecordToLog(record))));
+            await Promise.all(
+                page.map(record => subscriber.entry(actionRecordToLog(record, storage))));
             if (page.length < ACTION_REPLAY_PAGE_SIZE) break;
             from = {startAfter: actionLastChangedKey(page.at(-1)!)};
           }
@@ -20971,20 +20997,11 @@ class SpawnedAgentImpl extends NativeRpcTarget implements SpawnedAgent {
   }
 
   async stop(): Promise<void> {
-    let meta = this.impl.getChatMetaOrThrow(this.agent.chatId);
-    let ctx = this.impl.getChatAgentContext(this.agent.chatId);
-    let active = this.impl.storage.activeAgents.get(this.agent.chatId);
-    // Scope RPC stop() strictly to automated tasks: once a person has taken over the chat, has
-    // pending human steers, or initiated the active execution (e.g. human `/compact` on a Gadget
-    // spawner chat), a persistent Gadget handle must not cancel their turn or drop their input.
-    if (ctx.humanTakeoverOutcome !== undefined ||
-        findLegacyHumanTakeoverSeq(this.impl.storage, this.agent.chatId) !== undefined ||
-        (ctx.spawnerConfig !== undefined && active?.initiator.type === "user") ||
-        (meta.queuedSteers?.some(steer => steer.author.type === "user") ?? false)) {
-      return;
-    }
+    this.impl.getChatMetaOrThrow(this.agent.chatId);
+    if (this.impl.isHumanProtectedFromRemoteStop(this.agent.chatId)) return;
     this.impl.cancelAgent(this.agent.chatId);
   }
+
 
 
 }
