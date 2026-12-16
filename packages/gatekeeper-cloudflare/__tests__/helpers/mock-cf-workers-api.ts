@@ -317,7 +317,7 @@ async function dispatchWorkerRoute(
           const res = await worker.onGetVersions(ctx, true);
           if (res) return res;
         }
-        return cfOk({ items: worker.versions ?? [] });
+        return cfOk(worker.versions ?? []);
       }
       return undefined;
     }

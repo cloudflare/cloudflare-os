@@ -184,13 +184,27 @@ export type ActionDeliveryMode = "await-decision" | "continue-with-simulation";
 export type PayloadCodecKind = "json" | "octet-stream" | "multipart" | "text" | "none";
 
 /** Provisional handle specification for `continue-with-simulation` staging operations. */
-
+export interface GatekeeperProvisionalIdSpec {
+  /** Prefix for minted provisional handles (e.g. `"prov:ver:"`). */
+  readonly prefix: string;
+  /** Result field returned to the agent with the provisional handle (e.g. `"provisionalVersionId"`). */
+  readonly resultField: string;
+  /** Dot-path into the upstream apply response JSON carrying the real ID (e.g. `"result.id"`). */
+  readonly responsePath: string;
+}
 
 /**
  * Explicit, documented override for a settings field omitted from a destination
  * endpoint's OpenAPI write schema even though the live API accepts it.
  */
-
+export interface GatekeeperVerifiedSpecOmission {
+  /** Human-readable justification for why the live destination endpoint accepts this field despite its OpenAPI omission. */
+  readonly reason: string;
+  /** Optional write operation in the same OpenAPI spec whose schema supplies the field's normalization rule (`fieldRules`). */
+  readonly schemaFromWriteOperation?: string;
+  /** Optional dot-path inside `schemaFromWriteOperation`'s request body. */
+  readonly schemaPropertyPath?: string;
+}
 
 /**
  * Declarative OpenAPI schema-intersection rule on `stateMapping.fullReplace`.
@@ -201,19 +215,72 @@ export type PayloadCodecKind = "json" | "octet-stream" | "multipart" | "text" | 
  * that the destination schema promises to accept, plus any explicit, documented
  * `verifiedSpecOmissions` for confirmed upstream spec omissions.
  */
-
+export interface GatekeeperFullReplaceProjectionSource {
+  /** Overlay operation key (`"METHOD /path"`) whose 200 response defines live settings. */
+  readonly readOperation: string;
+  /**
+   * Destination write operation key (`"METHOD /path"`) receiving the full-replace payload.
+   * Defaults to the owning operation key when omitted.
+   */
+  readonly writeOperation?: string;
+  /** Optional dot-path inside the destination write request body holding the settings JSON (e.g. `"metadata"` for multipart uploads). */
+  readonly writePropertyPath?: string;
+  /** Payload fields explicitly modeled by dedicated action arguments (excluded from generic auto-carry). */
+  readonly managedFields: readonly string[];
+  /** Explicit overrides for fields verified to be accepted by the live destination endpoint despite omission in its OpenAPI schema. */
+  readonly verifiedSpecOmissions?: Readonly<Record<string, GatekeeperVerifiedSpecOmission>>;
+  /** Explicit documented exceptions for non-readOnly read fields intentionally excluded from auto-carry because the destination endpoint does not accept or overwrite them. */
+  readonly ignoredReadFields?: Readonly<Record<string, string>>;
+}
 
 /** Build-time-extracted per-field normalization rule for generic full-replace projection and JSON diffing. */
-
+export interface CompiledFullReplaceFieldRule {
+  readonly omitEmptyString?: boolean;
+  readonly omitEmptyObject?: boolean;
+  readonly isSetArray?: boolean;
+  readonly allowedSubkeys?: readonly string[];
+  readonly requiredSubkeys?: readonly string[];
+}
 
 /** Build-time-compiled OpenAPI schema intersection emitted into `cf-catalog.ts`. */
-
+export interface CompiledFullReplaceProjection {
+  readonly autoCarryFields: readonly string[];
+  readonly managedFields: readonly string[];
+  readonly ignoredReadFields: readonly string[];
+  readonly unreadableWriteFields: readonly string[];
+  readonly fieldRules: Readonly<Record<string, CompiledFullReplaceFieldRule>>;
+  /** Documented reasons for any `verifiedSpecOmissions` included in `autoCarryFields`. */
+  readonly verifiedSpecOmissions?: Readonly<Record<string, string>>;
+  /** Documented reasons for any non-readOnly `ignoredReadFields` explicitly excluded in the overlay. */
+  readonly documentedIgnoredReadFields?: Readonly<Record<string, string>>;
+}
 
 /** Structural state-diff, placeholder (provisional) ID, and pre-apply optimistic lock metadata for a mutating operation or variant. */
-
+export interface GatekeeperStateMapping {
+  readonly fetch?: readonly string[];
+  /** Structural diff patch kind applied against the before-snapshot. */
+  readonly patch?: string;
+  /** Placeholder (provisional) ID handling for mutations that mint a handle at staging time. */
+  readonly provisionalId?: GatekeeperProvisionalIdSpec;
+  /** Input field paths that may reference placeholder (provisional) IDs (e.g. `["versions[].versionId"]`). */
+  readonly dependsOn?: readonly string[];
+  /** Whether `apply()` runs a pre-apply optimistic lock check against `beforeSnapshotDigest`. */
+  readonly staleDiffGuard?: boolean;
+  /** Declarative source for build-time OpenAPI schema-intersection compilation (`cf-gatekeeper.policy.json`). */
+  readonly fullReplace?: GatekeeperFullReplaceProjectionSource;
+  /** Build-time-compiled OpenAPI schema intersection (`cf-catalog.ts`). */
+  readonly fullReplaceProjection?: CompiledFullReplaceProjection;
+}
 
 /** Conditional policy/action variant selected by a `DynamicRiskEvaluator` at runtime. */
-
+export interface GatekeeperActionVariantSpec {
+  readonly actionKind: MetadataActionKind;
+  readonly delivery: ActionDeliveryMode;
+  readonly risk: MetadataActionPolicyHints;
+  readonly autoApprovable: boolean;
+  readonly description?: string;
+  readonly stateMapping?: GatekeeperStateMapping;
+}
 
 /** Optional group/operation rename overrides applied before `@cloudflare/forge` parsing. */
 export interface ForgeNameBridgeSpec {
@@ -222,100 +289,23 @@ export interface ForgeNameBridgeSpec {
 }
 
 /** Structural complexity bounds enforced on caller-supplied query filter trees. */
-
-
-/** Prefix-stripping alias mapping caller filter field names to provider field names. */
-
-
-/** Post-response row re-filtering and unfiltered-total suppression rules for upstream APIs that ignore scope filters. */
-
-
-/** Operation-mode restrictions when a Gatekeeper is bound to a single resource scope. */
-
-
-/**
- * Vendor-agnostic defense-in-depth resource scoping specification:
- * filter complexity bounds, field-alias normalization, fallback routing
- * for endpoints that ignore filters, post-response row/aggregate re-filtering,
- * mode restrictions, and scrubbing echoed caller filter values from upstream errors.
- */
-
-
-/**
- * Explicit response projection for a read operation whose upstream response
- * includes untyped binding-value or content-bearing subtrees that must be
- * omitted before surfacing observations or building before/after snapshots.
- */
-
-
-/** Upstream OpenAPI / Forge behavioral quirks declared on an operation. */
-export interface GatekeeperOperationQuirks {
-  readonly allowHidden?: boolean;
-  readonly dynamicEvaluator?: string;
-  readonly preflightQuote?: string;
-}
-
-/**
- * Explicit response projection for a read operation whose upstream response
- * includes untyped binding-value or content-bearing subtrees that must be
- * omitted before surfacing observations or building before/after snapshots.
- */
-export interface GatekeeperResponseProjectionSpec {
-  /** Dot-separated response field paths (supporting `[]` array segments) to omit. */
-  readonly omitFields: readonly string[];
-}
-
-/** Storage strategy for staged binary/source blobs awaiting human approval. */
-
-
-/** Multipart upload part validation, byte caps, and approval preview limits. */
-
-
-/** Binary vs text media-type classification rules for blob download endpoints. */
-
-
-/** Upload or download blob transport policy attached to an operation. */
-
-
-/** Formatting mode for write-only secret previews on approval cards. */
-
-
-/** Write-only secret redaction policy ensuring secret values never appear in logs or UIs. */
-
-
-/**
- * 3-outcome pre-dispatch vs post-dispatch mutation classification specification:
- * distinguishes retryable transient failures, terminal pre-dispatch refusals, and
- * post-dispatch ambiguous outcomes (`ActionOutcomeUnknownError`).
- */
-
-
-/**
- * Structural complexity bounds enforced on caller-supplied query filter trees.
- */
 export interface GatekeeperConfinementFilterBounds {
   readonly maxDepth: number;
   readonly maxNodes: number;
 }
 
-/**
- * Field-prefix alias rewritten or matched by a confinement filter rule.
- */
+/** Prefix-stripping alias mapping caller filter field names to provider field names. */
 export interface GatekeeperConfinementFieldAlias {
   readonly stripPrefix: string;
 }
 
-/**
- * Post-query row/event suppression rules for upstream APIs that ignore scope filters.
- */
+/** Post-response row re-filtering and unfiltered-total suppression rules for upstream APIs that ignore scope filters. */
 export interface GatekeeperConfinementPostFilter {
   readonly rowField: string;
   readonly logEvent: string;
 }
 
-/**
- * Operation-mode restrictions when a Gatekeeper is bound to a single resource scope.
- */
+/** Operation-mode restrictions when a Gatekeeper is bound to a single resource scope. */
 export interface GatekeeperConfinementModePolicies {
   /**
    * Explicit allowlist of request `view` values permitted when the binding is
@@ -329,8 +319,10 @@ export interface GatekeeperConfinementModePolicies {
 }
 
 /**
- * Vendor-agnostic defense-in-depth resource scoping specification for APIs whose
- * upstream token scope is coarser than a bound Gatekeeper resource.
+ * Vendor-agnostic defense-in-depth resource scoping specification:
+ * filter complexity bounds, field-alias normalization, fallback routing
+ * for endpoints that ignore filters, post-response row/aggregate re-filtering,
+ * mode restrictions, and scrubbing echoed caller filter values from upstream errors.
  */
 export interface GatekeeperConfinementSpec {
   readonly scopeField: string;
@@ -350,6 +342,23 @@ export interface GatekeeperConfinementSpec {
   readonly postFilter?: GatekeeperConfinementPostFilter;
   readonly modePolicies?: GatekeeperConfinementModePolicies;
   readonly redactFilterErrors: boolean;
+}
+
+/**
+ * Explicit response projection for a read operation whose upstream response
+ * includes untyped binding-value or content-bearing subtrees that must be
+ * omitted before surfacing observations or building before/after snapshots.
+ */
+export interface GatekeeperResponseProjectionSpec {
+  /** Dot-separated response field paths (supporting `[]` array segments) to omit. */
+  readonly omitFields: readonly string[];
+}
+
+/** Upstream OpenAPI / Forge behavioral quirks declared on an operation. */
+export interface GatekeeperOperationQuirks {
+  readonly allowHidden?: boolean;
+  readonly dynamicEvaluator?: string;
+  readonly preflightQuote?: string;
 }
 
 /** Storage strategy for staged binary/source blobs awaiting human approval. */
@@ -388,8 +397,9 @@ export interface GatekeeperBlobTransportSpec {
 }
 
 /**
- * Declarative 3-outcome execution & retry policy for mutating operations under
- * `@gadgets/gatekeeper-kit/actions` (`ActionApplyError` vs retryable `Error` vs `ActionOutcomeUnknownError`).
+ * 3-outcome pre-dispatch vs post-dispatch mutation classification specification:
+ * distinguishes retryable transient failures, terminal pre-dispatch refusals, and
+ * post-dispatch ambiguous outcomes (`ActionOutcomeUnknownError`).
  */
 export interface GatekeeperExecutionOutcomeSpec {
   readonly idempotent?: boolean;
@@ -420,8 +430,10 @@ export interface GatekeeperOperationExtension {
   readonly delivery?: ActionDeliveryMode;
   readonly risk?: MetadataActionPolicyHints;
   readonly autoApprovable?: boolean;
+  readonly variants?: Readonly<Record<string, GatekeeperActionVariantSpec>>;
   readonly forgeBridge?: ForgeNameBridgeSpec;
   readonly quirks?: GatekeeperOperationQuirks;
+  readonly stateMapping?: GatekeeperStateMapping;
   readonly confinement?: GatekeeperConfinementSpec;
   readonly responseProjection?: GatekeeperResponseProjectionSpec;
   readonly blobTransport?: GatekeeperBlobTransportSpec;
@@ -498,6 +510,7 @@ export interface CompiledActionPolicy {
   /** True when upstream `x-forge-require-confirmation` forced a fail-closed clamp on `autoApprovable`. */
   readonly clampedByForgeConfirmation: boolean;
   readonly dynamicEvaluator?: string;
+  readonly stateMapping?: GatekeeperStateMapping;
 }
 
 /** Compiled metadata entry for a single overlaid OpenAPI operation (`"METHOD /path"`). */
@@ -524,6 +537,7 @@ export interface CompiledOperationMetadata {
   readonly dataExposure: MetadataActionPolicyHints["dataExposure"];
   readonly actionTags: readonly string[];
   readonly quirks?: GatekeeperOperationQuirks;
+  readonly stateMapping?: GatekeeperStateMapping;
   readonly confinement?: GatekeeperConfinementSpec;
   readonly responseProjection?: GatekeeperResponseProjectionSpec;
   readonly blobTransport?: GatekeeperBlobTransportSpec;

@@ -18,17 +18,21 @@ import {
 import {
   NON_IDEMPOTENT_WRITE_OUTCOME,
   POLICY_TODO,
-  type ActionDeliveryMode,
   type CompiledActionPolicy,
   type CompiledForgeCatalog,
+  type CompiledFullReplaceFieldRule,
+  type CompiledFullReplaceProjection,
   type CompiledOperationMetadata,
+  type GatekeeperActionVariantSpec,
   type GatekeeperBlobTransportSpec,
   type GatekeeperConfinementSpec,
   type GatekeeperExecutionOutcomeSpec,
+  type GatekeeperFullReplaceProjectionSource,
   type GatekeeperOperationExtension,
   type GatekeeperOverlayDocument,
   type GatekeeperResponseProjectionSpec,
-  type MetadataActionKind,
+  type GatekeeperStateMapping,
+  type GatekeeperVerifiedSpecOmission,
   type MetadataActionPolicyHints,
   type PayloadCodecKind,
   type ResourceUrlParamSpec,
@@ -584,6 +588,34 @@ function normalizePolicyHints(
   };
 }
 
+function mergeStateMapping(
+  base: GatekeeperStateMapping | undefined,
+  override: GatekeeperStateMapping | undefined,
+): GatekeeperStateMapping | undefined {
+  if (!base && !override) return undefined;
+  const merged: GatekeeperStateMapping = {
+    ...(base?.fetch ? { fetch: [...base.fetch] } : {}),
+    ...(override?.fetch ? { fetch: [...override.fetch] } : {}),
+    ...(base?.patch !== undefined ? { patch: base.patch } : {}),
+    ...(override?.patch !== undefined ? { patch: override.patch } : {}),
+    ...(base?.provisionalId ? { provisionalId: { ...base.provisionalId } } : {}),
+    ...(override?.provisionalId ? { provisionalId: { ...override.provisionalId } } : {}),
+    ...(base?.dependsOn ? { dependsOn: [...base.dependsOn] } : {}),
+    ...(override?.dependsOn ? { dependsOn: [...override.dependsOn] } : {}),
+    ...(base?.staleDiffGuard !== undefined ? { staleDiffGuard: base.staleDiffGuard } : {}),
+    ...(override?.staleDiffGuard !== undefined ? { staleDiffGuard: override.staleDiffGuard } : {}),
+    ...(base?.fullReplace ? { fullReplace: base.fullReplace } : {}),
+    ...(override?.fullReplace ? { fullReplace: override.fullReplace } : {}),
+    ...(base?.fullReplaceProjection && !override?.fullReplace
+      ? { fullReplaceProjection: base.fullReplaceProjection }
+      : {}),
+    ...(override?.fullReplaceProjection
+      ? { fullReplaceProjection: override.fullReplaceProjection }
+      : {}),
+  };
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
 interface DereferencedOpenApiSchema {
   readonly type?: string;
   readonly possibleTypes?: readonly string[];
@@ -887,26 +919,602 @@ function lookupOpenApiOperation(
   return opObj;
 }
 
-function extractOperationForgeOAuthScopes(
-  opKey: string,
-  method: Method,
+function extractOpenApiReadResponseSchema(
   openApiDoc: RawOpenApiDocument,
-): readonly string[] | undefined {
-  const rawOp = lookupOpenApiOperation(openApiDoc, opKey, `Operation "${opKey}"`);
-  const rawScopes =
-    "x-forge-oauth-scopes" in rawOp
-      ? rawOp["x-forge-oauth-scopes"]
-      : method.extension("x-forge-oauth-scopes");
-  if (rawScopes === undefined) return undefined;
-  if (!Array.isArray(rawScopes)) {
+  readOpKey: string,
+  context: string,
+): DereferencedOpenApiSchema {
+  const opObj = lookupOpenApiOperation(openApiDoc, readOpKey, context);
+  const responses = isPlainRecord(opObj.responses) ? opObj.responses : undefined;
+  const raw200 = responses?.["200"];
+  const resp200 =
+    isPlainRecord(raw200) && typeof raw200.$ref === "string"
+      ? resolveOpenApiJsonPointer(openApiDoc, raw200.$ref, context)
+      : raw200;
+  const content =
+    isPlainRecord(resp200) && isPlainRecord(resp200.content) ? resp200.content : undefined;
+  const jsonMedia = content?.["application/json"];
+  const rawSchema = isPlainRecord(jsonMedia) ? jsonMedia.schema : undefined;
+  if (rawSchema === undefined) {
+    throw new Error(`${context}: readOperation "${readOpKey}" has no 200 application/json schema.`);
+  }
+  const envelope = derefOpenApiSchema(openApiDoc, rawSchema, context);
+  const unwrapped =
+    "result" in envelope.properties
+      ? derefOpenApiSchema(openApiDoc, envelope.properties.result, context)
+      : envelope;
+  if (Object.keys(unwrapped.properties).length === 0) {
     throw new Error(
-      `Operation "${opKey}" declares non-array x-forge-oauth-scopes in OpenAPI.`,
+      `${context}: readOperation "${readOpKey}" 200 schema exposed 0 object properties.`,
     );
   }
-  const normalized = rawScopes
-    .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
-    .map((s) => s.trim());
-  return [...new Set(normalized)];
+  return unwrapped;
+}
+
+function extractOpenApiWriteBodySchema(
+  openApiDoc: RawOpenApiDocument,
+  writeOpKey: string,
+  propertyPath: string | undefined,
+  context: string,
+  requestCodec?: PayloadCodecKind,
+): DereferencedOpenApiSchema {
+  const opObj = lookupOpenApiOperation(openApiDoc, writeOpKey, context);
+  const rawReqBody = opObj.requestBody;
+  const reqBody =
+    isPlainRecord(rawReqBody) && typeof rawReqBody.$ref === "string"
+      ? resolveOpenApiJsonPointer(openApiDoc, rawReqBody.$ref, context)
+      : rawReqBody;
+  const content =
+    isPlainRecord(reqBody) && isPlainRecord(reqBody.content) ? reqBody.content : undefined;
+  if (!content) {
+    throw new Error(`${context}: writeOperation "${writeOpKey}" has no requestBody content.`);
+  }
+  const mediaType = selectRequestMediaTypeForCodec(
+    Object.keys(content),
+    writeOpKey,
+    context,
+    requestCodec,
+  );
+  const media = content[mediaType];
+  const rawSchema = isPlainRecord(media) ? media.schema : undefined;
+  if (rawSchema === undefined) {
+    throw new Error(
+      `${context}: writeOperation "${writeOpKey}" requestBody media type "${mediaType}" has no schema.`,
+    );
+  }
+  let current = derefOpenApiSchema(openApiDoc, rawSchema, context);
+  if (propertyPath !== undefined) {
+    const segments = propertyPath
+      .split(".")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (segments.length === 0) {
+      throw new Error(`${context}: writePropertyPath "${propertyPath}" must not be empty.`);
+    }
+    for (const seg of segments) {
+      if (!(seg in current.properties)) {
+        throw new Error(
+          `${context}: writeOperation "${writeOpKey}" property "${seg}" (from "${propertyPath}") was not found.`,
+        );
+      }
+      current = derefOpenApiSchema(openApiDoc, current.properties[seg], context);
+    }
+  }
+  if (Object.keys(current.properties).length === 0) {
+    throw new Error(`${context}: writeOperation "${writeOpKey}" exposed 0 object properties.`);
+  }
+  return current;
+}
+
+function expandSchemaBranches(schema: DereferencedOpenApiSchema): DereferencedOpenApiSchema[] {
+  const branches: DereferencedOpenApiSchema[] = [];
+  if (schema.variants && schema.variants.length > 0) {
+    for (const v of schema.variants) branches.push(...expandSchemaBranches(v));
+  }
+  if (schema.oneOfGroups && schema.oneOfGroups.length > 0) {
+    for (const group of schema.oneOfGroups) {
+      for (const b of group) branches.push(...expandSchemaBranches(b));
+    }
+  }
+  if (branches.length === 0) return [schema];
+  const base: DereferencedOpenApiSchema = {
+    ...schema,
+    variants: undefined,
+    oneOfGroups: undefined,
+  };
+  return branches.map((b) => mergeDereferencedSchemas([base, b]));
+}
+
+function getEffectiveSchemaTypes(schema: DereferencedOpenApiSchema): string[] {
+  const types = new Set<string>();
+  for (const branch of expandSchemaBranches(schema)) {
+    const branchTypes = branch.possibleTypes ?? (branch.type ? [branch.type] : []);
+    for (const t of branchTypes) {
+      if (t !== "null") types.add(t);
+    }
+    if (branchTypes.length === 0) {
+      if (Object.keys(branch.properties).length > 0) types.add("object");
+      if (branch.items) types.add("array");
+    }
+  }
+  return [...types];
+}
+
+function areSchemaBranchesCompatible(
+  openApiDoc: RawOpenApiDocument,
+  readBranch: DereferencedOpenApiSchema,
+  writeBranch: DereferencedOpenApiSchema,
+  context: string,
+  depth = 0,
+): boolean {
+  // Guard against degenerate recursive OpenAPI graphs.
+  if (depth > 16) return false;
+
+  const readTypes = getEffectiveSchemaTypes(readBranch);
+  const writeTypes = getEffectiveSchemaTypes(writeBranch);
+  if (writeTypes.length > 0) {
+    if (readTypes.length === 0) return false;
+    const typesOk = readTypes.every(
+      (rt) => writeTypes.includes(rt) || (rt === "integer" && writeTypes.includes("number")),
+    );
+    if (!typesOk) return false;
+  }
+  if (writeBranch.enumValues) {
+    if (
+      !readBranch.enumValues ||
+      !readBranch.enumValues.every((v) => writeBranch.enumValues!.some((w) => Object.is(v, w)))
+    ) {
+      return false;
+    }
+  }
+
+  // Recursively verify array item schema compatibility.
+  if (writeTypes.includes("array") || writeBranch.items !== undefined) {
+    if (writeBranch.items !== undefined) {
+      if (readBranch.items === undefined) return false;
+      const readItems = derefOpenApiSchema(openApiDoc, readBranch.items, context);
+      const writeItems = derefOpenApiSchema(openApiDoc, writeBranch.items, context);
+      if (!areSchemasCompatible(openApiDoc, readItems, writeItems, context, depth + 1)) {
+        return false;
+      }
+    }
+  }
+
+  // Recursively verify destination-required and shared object properties.
+  if (
+    writeTypes.includes("object") ||
+    Object.keys(writeBranch.properties).length > 0 ||
+    writeBranch.required.length > 0
+  ) {
+    const writeRequiredKeys = getRequestRequiredKeys(openApiDoc, writeBranch, context);
+    for (const reqKey of writeRequiredKeys) {
+      if (!(reqKey in readBranch.properties)) return false;
+      const readSub = derefOpenApiSchema(openApiDoc, readBranch.properties[reqKey], context);
+      if (readSub.writeOnly && !readSub.readOnly) return false;
+      if (reqKey in writeBranch.properties) {
+        const writeSub = derefOpenApiSchema(openApiDoc, writeBranch.properties[reqKey], context);
+        if (!areSchemasCompatible(openApiDoc, readSub, writeSub, context, depth + 1)) {
+          return false;
+        }
+      }
+    }
+    for (const [subKey, rawWriteSub] of Object.entries(writeBranch.properties)) {
+      if (!(subKey in readBranch.properties)) continue;
+      const writeSub = derefOpenApiSchema(openApiDoc, rawWriteSub, context);
+      if (writeSub.readOnly && !writeSub.writeOnly) continue;
+      const readSub = derefOpenApiSchema(openApiDoc, readBranch.properties[subKey], context);
+      if (readSub.writeOnly && !readSub.readOnly) continue;
+      if (!areSchemasCompatible(openApiDoc, readSub, writeSub, context, depth + 1)) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+function areSchemasCompatible(
+  openApiDoc: RawOpenApiDocument,
+  readSchema: DereferencedOpenApiSchema,
+  writeSchema: DereferencedOpenApiSchema,
+  context: string,
+  depth = 0,
+): boolean {
+  const readBranches = expandSchemaBranches(readSchema);
+  const writeBranches = expandSchemaBranches(writeSchema);
+  return readBranches.every((rb) =>
+    writeBranches.some((wb) => areSchemaBranchesCompatible(openApiDoc, rb, wb, context, depth)),
+  );
+}
+
+function deriveAllowedSubkeys(
+  openApiDoc: RawOpenApiDocument,
+  readSchema: DereferencedOpenApiSchema,
+  writeVariants: readonly DereferencedOpenApiSchema[],
+  context: string,
+): readonly string[] | undefined {
+  const isObject =
+    getEffectiveSchemaTypes(readSchema).includes("object") ||
+    writeVariants.some((w) => getEffectiveSchemaTypes(w).includes("object"));
+  if (!isObject) return undefined;
+  const allowsArbitrary = writeVariants.some(
+    (w) => w.additionalProperties !== false || Object.keys(w.properties).length === 0,
+  );
+  if (allowsArbitrary) return undefined;
+
+  const readOnlySubkeys = new Set<string>();
+  for (const [subKey, rawSub] of Object.entries(readSchema.properties)) {
+    const sub = derefOpenApiSchema(openApiDoc, rawSub, context);
+    if (sub.readOnly && !sub.writeOnly) readOnlySubkeys.add(subKey);
+  }
+
+  const subkeys = new Set<string>();
+  for (const variant of writeVariants) {
+    for (const [subKey, rawSub] of Object.entries(variant.properties)) {
+      const sub = derefOpenApiSchema(openApiDoc, rawSub, context);
+      if (!(sub.readOnly && !sub.writeOnly) && !readOnlySubkeys.has(subKey)) {
+        subkeys.add(subKey);
+      }
+    }
+  }
+  return subkeys.size > 0 ? [...subkeys].toSorted() : undefined;
+}
+
+function compileFullReplaceProjection(
+  opKey: string,
+  fullReplace: GatekeeperFullReplaceProjectionSource,
+  fetchOps: readonly string[] | undefined,
+  overlayOperations: Readonly<Record<string, GatekeeperOperationExtension>>,
+  openApiDoc: RawOpenApiDocument,
+): CompiledFullReplaceProjection {
+  const context = `Operation "${opKey}" stateMapping.fullReplace`;
+  const readOpKey = fullReplace.readOperation.trim();
+  if (!readOpKey) throw new Error(`${context}: readOperation must not be empty.`);
+  const overlaidRead = overlayOperations[readOpKey];
+  if (!overlaidRead || overlaidRead.semantics.access !== "read") {
+    throw new Error(`${context}: readOperation ("${readOpKey}") must reference an overlaid read operation.`);
+  }
+  if (!fetchOps || !fetchOps.includes(readOpKey)) {
+    throw new Error(`${context}: readOperation ("${readOpKey}") must also be listed in stateMapping.fetch.`);
+  }
+  const writeOpKey = (fullReplace.writeOperation ?? opKey).trim();
+  if (!writeOpKey) throw new Error(`${context}: writeOperation must not be empty.`);
+  const writePropertyPath = fullReplace.writePropertyPath?.trim();
+  if (fullReplace.writePropertyPath !== undefined && !writePropertyPath) {
+    throw new Error(`${context}: writePropertyPath must not be empty when specified.`);
+  }
+  const writeOpCodec = overlayOperations[writeOpKey]?.semantics.requestCodec;
+  const readSchema = extractOpenApiReadResponseSchema(openApiDoc, readOpKey, context);
+  const writeSchema = extractOpenApiWriteBodySchema(
+    openApiDoc,
+    writeOpKey,
+    writePropertyPath,
+    context,
+    writeOpCodec,
+  );
+
+  const managedSet = new Set<string>();
+  for (const rawField of fullReplace.managedFields) {
+    const field = rawField.trim();
+    if (!field) throw new Error(`${context}: managedFields cannot contain empty strings.`);
+    if (!(field in readSchema.properties) && !(field in writeSchema.properties)) {
+      throw new Error(
+        `${context}: managedFields entry "${field}" does not exist in readOperation or writeOperation OpenAPI schema.`,
+      );
+    }
+    managedSet.add(field);
+  }
+
+  const verifiedOmissionProps = new Map<string, DereferencedOpenApiSchema>();
+  const compiledVerifiedOmissions: Record<string, string> = {};
+  if (fullReplace.verifiedSpecOmissions) {
+    for (const rawField of Object.keys(fullReplace.verifiedSpecOmissions).toSorted()) {
+      const field = rawField.trim();
+      if (!field) throw new Error(`${context}: verifiedSpecOmissions cannot contain empty field names.`);
+      const omission: GatekeeperVerifiedSpecOmission | undefined =
+        fullReplace.verifiedSpecOmissions[rawField];
+      if (!omission) continue;
+      const reason = omission.reason.trim();
+      if (!reason) throw new Error(`${context}: verifiedSpecOmissions["${field}"].reason must not be empty.`);
+      if (managedSet.has(field)) {
+        throw new Error(`${context}: verifiedSpecOmissions["${field}"] conflicts with managedFields.`);
+      }
+      if (!(field in readSchema.properties)) {
+        throw new Error(
+          `${context}: verifiedSpecOmissions["${field}"] does not exist in readOperation ("${readOpKey}") OpenAPI schema.`,
+        );
+      }
+      if (field in writeSchema.properties) {
+        throw new Error(
+          `${context}: verifiedSpecOmissions["${field}"] is already declared in destination ("${writeOpKey}") OpenAPI schema; remove or review the omission override.`,
+        );
+      }
+      if (omission.schemaFromWriteOperation !== undefined) {
+        const refWriteOp = omission.schemaFromWriteOperation.trim();
+        if (!refWriteOp) {
+          throw new Error(`${context}: verifiedSpecOmissions["${field}"].schemaFromWriteOperation must not be empty.`);
+        }
+        const refSchema = extractOpenApiWriteBodySchema(
+          openApiDoc,
+          refWriteOp,
+          omission.schemaPropertyPath?.trim() || undefined,
+          context,
+          overlayOperations[refWriteOp]?.semantics.requestCodec,
+        );
+        const rawRefProp = refSchema.properties[field];
+        if (rawRefProp === undefined) {
+          throw new Error(
+            `${context}: verifiedSpecOmissions["${field}"] field "${field}" was not found in schemaFromWriteOperation ("${refWriteOp}").`,
+          );
+        }
+        const refProp = derefOpenApiSchema(openApiDoc, rawRefProp, context);
+        if (refProp.readOnly && !refProp.writeOnly) {
+          throw new Error(
+            `${context}: verifiedSpecOmissions["${field}"] borrowed schema from "${refWriteOp}" is marked readOnly and cannot be auto-carried.`,
+          );
+        }
+        verifiedOmissionProps.set(field, refProp);
+      } else {
+        verifiedOmissionProps.set(
+          field,
+          derefOpenApiSchema(openApiDoc, readSchema.properties[field], context),
+        );
+      }
+      compiledVerifiedOmissions[field] = reason;
+    }
+  }
+
+  const compiledDocumentedIgnoredReadFields: Record<string, string> = {};
+  if (fullReplace.ignoredReadFields) {
+    for (const rawField of Object.keys(fullReplace.ignoredReadFields).toSorted()) {
+      const field = rawField.trim();
+      if (!field) throw new Error(`${context}: ignoredReadFields cannot contain empty field names.`);
+      const reason = fullReplace.ignoredReadFields[rawField]?.trim() ?? "";
+      if (!reason) throw new Error(`${context}: ignoredReadFields["${field}"] reason must not be empty.`);
+      if (managedSet.has(field)) {
+        throw new Error(`${context}: ignoredReadFields["${field}"] conflicts with managedFields.`);
+      }
+      if (verifiedOmissionProps.has(field)) {
+        throw new Error(`${context}: ignoredReadFields["${field}"] conflicts with verifiedSpecOmissions.`);
+      }
+      if (!(field in readSchema.properties)) {
+        throw new Error(
+          `${context}: ignoredReadFields["${field}"] does not exist in readOperation ("${readOpKey}") OpenAPI schema.`,
+        );
+      }
+      const readProp = derefOpenApiSchema(openApiDoc, readSchema.properties[field], context);
+      if (readProp.readOnly && !readProp.writeOnly) {
+        throw new Error(
+          `${context}: ignoredReadFields["${field}"] is already marked readOnly in readOperation ("${readOpKey}"); remove the redundant override.`,
+        );
+      }
+      if (field in writeSchema.properties) {
+        const writeProp = derefOpenApiSchema(openApiDoc, writeSchema.properties[field], context);
+        if (!writeProp.readOnly || writeProp.writeOnly) {
+        throw new Error(
+          `${context}: ignoredReadFields["${field}"] is already writable in destination ("${writeOpKey}"); declare it in managedFields or let it auto-carry instead of ignoring it.`,
+        );
+        }
+      }
+      compiledDocumentedIgnoredReadFields[field] = reason;
+    }
+  }
+
+  const autoCarryFields: string[] = [];
+  const ignoredReadFields: string[] = [];
+  const unreadableWriteFieldsSet = new Set<string>();
+  const fieldRules: Record<string, CompiledFullReplaceFieldRule> = {};
+
+  for (const propName of Object.keys(readSchema.properties).toSorted()) {
+    if (managedSet.has(propName)) continue;
+    const readProp = derefOpenApiSchema(openApiDoc, readSchema.properties[propName], context);
+    const rawWriteProp = writeSchema.properties[propName];
+    const verifiedProp = verifiedOmissionProps.get(propName);
+    const writeProp =
+      rawWriteProp !== undefined
+        ? derefOpenApiSchema(openApiDoc, rawWriteProp, context)
+        : verifiedProp;
+
+    if (writeProp && (!writeProp.readOnly || writeProp.writeOnly)) {
+      if (readProp.writeOnly && !readProp.readOnly) {
+        unreadableWriteFieldsSet.add(propName);
+        continue;
+      }
+      const readBranches = expandSchemaBranches(readProp);
+      const writeVariants = expandSchemaBranches(writeProp);
+      const allReadBranchesCompatible = readBranches.every((rb) =>
+        writeVariants.some((wb) => areSchemaBranchesCompatible(openApiDoc, rb, wb, context)),
+      );
+      const compatibleVariants = allReadBranchesCompatible
+        ? writeVariants.filter((wb) =>
+            readBranches.some((rb) => areSchemaBranchesCompatible(openApiDoc, rb, wb, context)),
+          )
+        : [];
+      if (compatibleVariants.length === 0) {
+        throw new Error(
+          `${context}: field "${propName}" has incompatible read/write OpenAPI schemas. Add an explicit mapping or declare it in managedFields.`,
+        );
+      }
+      autoCarryFields.push(propName);
+      const effType =
+        getEffectiveSchemaTypes(readProp)[0] ??
+        getEffectiveSchemaTypes(compatibleVariants[0]!)[0];
+      const destinationRequiresField = writeSchema.required.includes(propName);
+      const destinationAllowsOmission = !destinationRequiresField;
+      let omitEmptyString = false;
+      let omitEmptyObject = false;
+      let isSetArray = false;
+      let allowedSubkeys: readonly string[] | undefined;
+      let requiredSubkeys: readonly string[] | undefined;
+
+      if (effType === "string") {
+        if (destinationAllowsOmission && compatibleVariants.some((w) => (w.minLength ?? 0) > 0)) {
+          omitEmptyString = true;
+        }
+      } else if (effType === "array") {
+        if (
+          readProp.collectionType === "set" ||
+          readProp.uniqueItems === true ||
+          compatibleVariants.every(
+            (w) => w.collectionType === "set" || w.uniqueItems === true,
+          )
+        ) {
+          isSetArray = true;
+        }
+      } else if (effType === "object") {
+        allowedSubkeys = deriveAllowedSubkeys(openApiDoc, readProp, compatibleVariants, context);
+        if (
+          destinationAllowsOmission &&
+          (Object.keys(readProp.properties).length > 0 ||
+            compatibleVariants.some((w) => Object.keys(w.properties).length > 0))
+        ) {
+          omitEmptyObject = true;
+        }
+        const variantsWithReq = compatibleVariants
+          .map((w) => getRequestRequiredKeys(openApiDoc, w, context))
+          .filter((req) => req.length > 0);
+        if (variantsWithReq.length > 0) {
+          const reqSets = variantsWithReq.map((req) => new Set(req));
+          const common = [...reqSets[0]!].filter((k) => reqSets.every((s) => s.has(k))).toSorted();
+          if (common.length > 0) requiredSubkeys = common;
+        }
+      }
+      if (
+        omitEmptyString ||
+        omitEmptyObject ||
+        isSetArray ||
+        allowedSubkeys !== undefined ||
+        requiredSubkeys !== undefined
+      ) {
+        fieldRules[propName] = {
+          ...(omitEmptyString ? { omitEmptyString: true } : {}),
+          ...(omitEmptyObject ? { omitEmptyObject: true } : {}),
+          ...(isSetArray ? { isSetArray: true } : {}),
+          ...(allowedSubkeys ? { allowedSubkeys } : {}),
+          ...(requiredSubkeys ? { requiredSubkeys } : {}),
+        };
+      }
+    } else if (readProp.writeOnly && !readProp.readOnly) {
+      unreadableWriteFieldsSet.add(propName);
+    } else if (
+      (readProp.readOnly && !readProp.writeOnly) ||
+      propName in compiledDocumentedIgnoredReadFields
+    ) {
+      ignoredReadFields.push(propName);
+    } else {
+      throw new Error(
+        `${context}: read field "${propName}" is not marked readOnly and is absent from destination ("${writeOpKey}") OpenAPI schema. Declare it in managedFields, verifiedSpecOmissions, or ignoredReadFields.`,
+      );
+    }
+  }
+
+  for (const reqKey of getRequestRequiredKeys(openApiDoc, writeSchema, context)) {
+    if (managedSet.has(reqKey)) continue;
+    const rule = fieldRules[reqKey];
+    const mayBeOmitted = Boolean(rule?.omitEmptyString || rule?.omitEmptyObject);
+    if (!readSchema.required.includes(reqKey) || mayBeOmitted) {
+      throw new Error(
+        `${context}: destination "${writeOpKey}" requires writable field "${reqKey}", which is not guaranteed to be auto-carried from readOperation ("${readOpKey}"). Declare it in managedFields.`,
+      );
+    }
+  }
+
+  for (const propName of Object.keys(writeSchema.properties).toSorted()) {
+    if (managedSet.has(propName) || propName in readSchema.properties) continue;
+    const writeProp = derefOpenApiSchema(openApiDoc, writeSchema.properties[propName], context);
+    if (!writeProp.readOnly || writeProp.writeOnly) {
+      unreadableWriteFieldsSet.add(propName);
+    }
+  }
+
+  return {
+    autoCarryFields: autoCarryFields.toSorted(),
+    managedFields: [...managedSet].toSorted(),
+    ignoredReadFields: ignoredReadFields.toSorted(),
+    unreadableWriteFields: [...unreadableWriteFieldsSet].toSorted(),
+    fieldRules,
+    ...(Object.keys(compiledVerifiedOmissions).length > 0
+      ? { verifiedSpecOmissions: compiledVerifiedOmissions }
+      : {}),
+    ...(Object.keys(compiledDocumentedIgnoredReadFields).length > 0
+      ? { documentedIgnoredReadFields: compiledDocumentedIgnoredReadFields }
+      : {}),
+  };
+}
+
+function resolveAndValidateStateMapping(
+  opKey: string,
+  mapping: GatekeeperStateMapping | undefined,
+  overlayOperations: Readonly<Record<string, GatekeeperOperationExtension>>,
+  openApiDoc: RawOpenApiDocument,
+): GatekeeperStateMapping | undefined {
+  if (!mapping) return undefined;
+  if (mapping.fetch) {
+    for (const fetchKey of mapping.fetch) {
+      const target = overlayOperations[fetchKey];
+      if (!target) {
+        throw new Error(
+          `Operation "${opKey}" stateMapping.fetch references unknown overlaid operation "${fetchKey}".`,
+        );
+      }
+      if (target.semantics.access !== "read") {
+        throw new Error(
+          `Operation "${opKey}" stateMapping.fetch "${fetchKey}" must be a read operation (got "${target.semantics.access}").`,
+        );
+      }
+    }
+  }
+  if (mapping.provisionalId) {
+    const { prefix, resultField, responsePath } = mapping.provisionalId;
+    if (!prefix.trim() || !resultField.trim() || !responsePath.trim()) {
+      throw new Error(
+        `Operation "${opKey}" stateMapping.provisionalId must declare non-empty prefix, resultField, and responsePath.`,
+      );
+    }
+    if (responsePath.trim() !== responsePath) {
+      throw new Error(
+        `Operation "${opKey}" stateMapping.provisionalId.responsePath cannot have leading or trailing whitespace.`,
+      );
+    }
+    const parsedResponsePath = parseOmitFieldPath(responsePath);
+    if (!parsedResponsePath || parsedResponsePath.some((seg) => seg.kind !== "prop")) {
+      throw new Error(
+        `Operation "${opKey}" stateMapping.provisionalId.responsePath "${responsePath}" must resolve to a single scalar string, not an array traversal.`,
+      );
+    }
+    const targetSchemas = resolveOpenApiResponsePathSchemas(
+      openApiDoc,
+      opKey,
+      parsedResponsePath,
+      `Operation "${opKey}" stateMapping.provisionalId`,
+    );
+    if (!targetSchemas || targetSchemas.length === 0) {
+      throw new Error(
+        `Operation "${opKey}" stateMapping.provisionalId.responsePath "${responsePath}" was not found in OpenAPI 200 application/json response schema.`,
+      );
+    }
+    // Note: upstream schemas (e.g. Cloudflare workers_version-item-short) may leave `result.id` optional;
+    // the type must still be strictly non-nullable string, and runtime treats an absent ID as an unknown outcome.
+    if (!targetSchemas.every((schema) => schemaIsStrictlyString(schema))) {
+      throw new Error(
+        `Operation "${opKey}" stateMapping.provisionalId.responsePath "${responsePath}" must resolve to a string in OpenAPI 200 application/json response schema.`,
+      );
+    }
+  }
+  if (mapping.fullReplace) {
+    const fullReplaceProjection = compileFullReplaceProjection(
+      opKey,
+      mapping.fullReplace,
+      mapping.fetch,
+      overlayOperations,
+      openApiDoc,
+    );
+    return {
+      ...mapping,
+      fullReplaceProjection,
+    };
+  }
+  return mapping;
 }
 
 function derefOpenApiJsonRequestBody(
@@ -1081,6 +1689,42 @@ function resolveOpenApiResponsePathSchemas(
     current = next;
   }
   return current;
+}
+
+/**
+ * OpenAPI 3.0 treats `readOnly: true` properties in a shared schema's `required` list as
+ * response-only, not required on requests (consistent with `normalizeSchemaForRequest`).
+ */
+function getRequestRequiredKeys(
+  openApiDoc: RawOpenApiDocument,
+  schema: DereferencedOpenApiSchema,
+  context: string,
+): readonly string[] {
+  return schema.required.filter((reqKey) => {
+    const sub =
+      schema.dereferencedProperties?.[reqKey] ??
+      (reqKey in schema.properties
+        ? derefOpenApiSchema(openApiDoc, schema.properties[reqKey], context)
+        : undefined);
+    return !(sub?.readOnly && !sub.writeOnly);
+  });
+}
+
+function schemaIsStrictlyString(schema: DereferencedOpenApiSchema): boolean {
+  if (schema.unsatisfiableReason !== undefined) return false;
+  if (schema.variants && schema.variants.length > 0) {
+    return schema.variants.every((v) => schemaIsStrictlyString(v));
+  }
+  if (schema.oneOfGroups && schema.oneOfGroups.length > 0) {
+    return schema.oneOfGroups.every(
+      (group) => group.length > 0 && group.every((branch) => schemaIsStrictlyString(branch)),
+    );
+  }
+  if (schema.enumValues && schema.enumValues.length > 0) {
+    return schema.enumValues.every((v) => typeof v === "string");
+  }
+  const types = schema.possibleTypes ?? (schema.type ? [schema.type] : undefined);
+  return types !== undefined && types.length === 1 && types[0] === "string";
 }
 
 function openApiResponsePathExists(
@@ -1504,113 +2148,26 @@ function validateBlobTransport(
   }
 }
 
-function validateExecutionOutcome(
+function extractOperationForgeOAuthScopes(
   opKey: string,
-  access: GatekeeperOperationExtension["semantics"]["access"],
-  spec: GatekeeperExecutionOutcomeSpec | undefined,
-): void {
-  if ((access === "write" || access === "dynamic") && !spec) {
+  method: Method,
+  openApiDoc: RawOpenApiDocument,
+): readonly string[] | undefined {
+  const rawOp = lookupOpenApiOperation(openApiDoc, opKey, `Operation "${opKey}"`);
+  const rawScopes =
+    "x-forge-oauth-scopes" in rawOp
+      ? rawOp["x-forge-oauth-scopes"]
+      : method.extension("x-forge-oauth-scopes");
+  if (rawScopes === undefined) return undefined;
+  if (!Array.isArray(rawScopes)) {
     throw new Error(
-      `Write/dynamic operation "${opKey}" must declare executionOutcome in x-gatekeeper.`,
+      `Operation "${opKey}" declares non-array x-forge-oauth-scopes in OpenAPI.`,
     );
   }
-  if (!spec) return;
-  const retryableSet = new Set<number>();
-  for (const status of spec.retryableHttpStatuses) {
-    if (!isValidHttpStatus(status)) {
-      throw new Error(
-        `Operation "${opKey}" executionOutcome.retryableHttpStatuses contains invalid HTTP status ${status}.`,
-      );
-    }
-    if (status >= 200 && status <= 299) {
-      throw new Error(
-        `Operation "${opKey}" executionOutcome.retryableHttpStatuses cannot include 2xx status ${status}; incomplete 2xx responses must remain outcome-unknown.`,
-      );
-    }
-    retryableSet.add(status);
-  }
-  for (const status of spec.outcomeUnknownHttpStatuses) {
-    if (!isValidHttpStatus(status)) {
-      throw new Error(
-        `Operation "${opKey}" executionOutcome.outcomeUnknownHttpStatuses contains invalid HTTP status ${status}.`,
-      );
-    }
-    if (retryableSet.has(status)) {
-      throw new Error(
-        `Operation "${opKey}" executionOutcome status ${status} cannot appear in both retryableHttpStatuses and outcomeUnknownHttpStatuses.`,
-      );
-    }
-  }
-  for (const status of spec.preDispatchRetryableStatuses) {
-    if (!isValidHttpStatus(status)) {
-      throw new Error(
-        `Operation "${opKey}" executionOutcome.preDispatchRetryableStatuses contains invalid HTTP status ${status}.`,
-      );
-    }
-  }
-  if (!spec.retry5xx) {
-    const forbidden5xx = spec.retryableHttpStatuses.filter(
-      (status) => status >= 500 && status <= 599,
-    );
-    if (forbidden5xx.length > 0) {
-      throw new Error(
-        `Operation "${opKey}" executionOutcome.retryableHttpStatuses cannot include 5xx status(es) [${forbidden5xx.join(", ")}] when retry5xx=false.`,
-      );
-    }
-  }
-  if (spec.idempotent !== true) {
-    if (spec.retry5xx) {
-      throw new Error(
-        `Operation "${opKey}" executionOutcome cannot set retry5xx=true unless idempotent=true.`,
-      );
-    }
-    if (!spec.unknownOnPostDispatchTransportError) {
-      throw new Error(
-        `Operation "${opKey}" executionOutcome cannot set unknownOnPostDispatchTransportError=false unless idempotent=true.`,
-      );
-    }
-    if (retryableSet.has(408)) {
-      throw new Error(
-        `Operation "${opKey}" executionOutcome cannot include 408 in retryableHttpStatuses unless idempotent=true.`,
-      );
-    }
-    const forbidden3xx = spec.retryableHttpStatuses.filter((s) => s >= 300 && s <= 399);
-    if (forbidden3xx.length > 0) {
-      throw new Error(
-        `Operation "${opKey}" executionOutcome.retryableHttpStatuses cannot include 3xx status(es) [${forbidden3xx.join(", ")}] unless idempotent=true.`,
-      );
-    }
-  }
-  if (spec.claimBeforeApply) {
-    if (!spec.unknownOnPostDispatchTransportError) {
-      throw new Error(
-        `Operation "${opKey}" with claimBeforeApply=true must set unknownOnPostDispatchTransportError=true (fail-closed).`,
-      );
-    }
-    if (spec.retry5xx) {
-      throw new Error(
-        `Operation "${opKey}" with claimBeforeApply=true must set retry5xx=false (fail-closed).`,
-      );
-    }
-    if (!spec.outcomeUnknownHttpStatuses.includes(408)) {
-      throw new Error(
-        `Operation "${opKey}" with claimBeforeApply=true must include 408 in outcomeUnknownHttpStatuses (fail-closed).`,
-      );
-    }
-  } else if (
-    spec.unknownOnPostDispatchTransportError ||
-    spec.outcomeUnknownHttpStatuses.length > 0 ||
-    !spec.retry5xx
-  ) {
-    throw new Error(
-      `Operation "${opKey}" executionOutcome can report ActionOutcomeUnknownError and must set claimBeforeApply=true.`,
-    );
-  }
-  if (spec.timeoutMs !== undefined && !isPositiveInteger(spec.timeoutMs)) {
-    throw new Error(
-      `Operation "${opKey}" executionOutcome.timeoutMs must be a positive integer when provided (got ${spec.timeoutMs}).`,
-    );
-  }
+  const normalized = rawScopes
+    .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+    .map((s) => s.trim());
+  return [...new Set(normalized)];
 }
 
 function validateOperationOAuthScopes(
@@ -1704,17 +2261,116 @@ function validateOperationOAuthScopes(
   }
 }
 
-interface BaseActionSpec {
-  readonly actionKind: MetadataActionKind;
-  readonly delivery: ActionDeliveryMode;
-  readonly risk: MetadataActionPolicyHints;
-  readonly autoApprovable: boolean;
+function validateExecutionOutcome(
+  opKey: string,
+  access: GatekeeperOperationExtension["semantics"]["access"],
+  spec: GatekeeperExecutionOutcomeSpec | undefined,
+): void {
+  if ((access === "write" || access === "dynamic") && !spec) {
+    throw new Error(
+      `Write/dynamic operation "${opKey}" must declare executionOutcome in x-gatekeeper.`,
+    );
+  }
+  if (!spec) return;
+
+  const retryableSet = new Set<number>();
+  for (const status of spec.retryableHttpStatuses) {
+    if (!isValidHttpStatus(status)) {
+      throw new Error(
+        `Operation "${opKey}" executionOutcome.retryableHttpStatuses contains invalid HTTP status ${status}.`,
+      );
+    }
+    if (status >= 200 && status <= 299) {
+      throw new Error(
+        `Operation "${opKey}" executionOutcome.retryableHttpStatuses cannot include 2xx status ${status}; incomplete 2xx responses must remain outcome-unknown.`,
+      );
+    }
+    retryableSet.add(status);
+  }
+  for (const status of spec.outcomeUnknownHttpStatuses) {
+    if (!isValidHttpStatus(status)) {
+      throw new Error(
+        `Operation "${opKey}" executionOutcome.outcomeUnknownHttpStatuses contains invalid HTTP status ${status}.`,
+      );
+    }
+    if (retryableSet.has(status)) {
+      throw new Error(
+        `Operation "${opKey}" executionOutcome status ${status} cannot appear in both retryableHttpStatuses and outcomeUnknownHttpStatuses.`,
+      );
+    }
+  }
+  for (const status of spec.preDispatchRetryableStatuses) {
+    if (!isValidHttpStatus(status)) {
+      throw new Error(
+        `Operation "${opKey}" executionOutcome.preDispatchRetryableStatuses contains invalid HTTP status ${status}.`,
+      );
+    }
+  }
+
+  if (!spec.retry5xx) {
+    const forbidden5xx = spec.retryableHttpStatuses.filter((status) => status >= 500 && status <= 599);
+    if (forbidden5xx.length > 0) {
+      throw new Error(
+        `Operation "${opKey}" executionOutcome.retryableHttpStatuses cannot include 5xx status(es) [${forbidden5xx.join(", ")}] when retry5xx=false.`,
+      );
+    }
+  }
+
+  if (spec.idempotent !== true) {
+    if (spec.retry5xx) {
+      throw new Error(
+        `Operation "${opKey}" executionOutcome cannot set retry5xx=true unless idempotent=true.`,
+      );
+    }
+    if (!spec.unknownOnPostDispatchTransportError) {
+      throw new Error(
+        `Operation "${opKey}" executionOutcome cannot set unknownOnPostDispatchTransportError=false unless idempotent=true.`,
+      );
+    }
+    if (retryableSet.has(408)) {
+      throw new Error(
+        `Operation "${opKey}" executionOutcome cannot include 408 in retryableHttpStatuses unless idempotent=true.`,
+      );
+    }
+  }
+
+  if (spec.claimBeforeApply) {
+    if (!spec.unknownOnPostDispatchTransportError) {
+      throw new Error(
+        `Operation "${opKey}" with claimBeforeApply=true must set unknownOnPostDispatchTransportError=true (fail-closed).`,
+      );
+    }
+    if (spec.retry5xx) {
+      throw new Error(
+        `Operation "${opKey}" with claimBeforeApply=true must set retry5xx=false (fail-closed).`,
+      );
+    }
+    if (!spec.outcomeUnknownHttpStatuses.includes(408)) {
+      throw new Error(
+        `Operation "${opKey}" with claimBeforeApply=true must include 408 in outcomeUnknownHttpStatuses (fail-closed).`,
+      );
+    }
+  } else if (
+    spec.unknownOnPostDispatchTransportError ||
+    spec.outcomeUnknownHttpStatuses.length > 0 ||
+    !spec.retry5xx
+  ) {
+    throw new Error(
+      `Operation "${opKey}" executionOutcome can report ActionOutcomeUnknownError and must set claimBeforeApply=true.`,
+    );
+  }
+
+  if (spec.timeoutMs !== undefined && !isPositiveInteger(spec.timeoutMs)) {
+    throw new Error(
+      `Operation "${opKey}" executionOutcome.timeoutMs must be a positive integer when provided (got ${spec.timeoutMs}).`,
+    );
+  }
 }
 
 function compileActionFromSpec(
   opKey: string,
   slice: string,
-  spec: BaseActionSpec,
+  spec: GatekeeperActionVariantSpec,
   forgeConfirmation: string | undefined,
   dynamicEvaluator?: string,
 ): CompiledActionPolicy {
@@ -1736,6 +2392,7 @@ function compileActionFromSpec(
       : {}),
     clampedByForgeConfirmation,
     ...(dynamicEvaluator ? { dynamicEvaluator } : {}),
+    ...(spec.stateMapping ? { stateMapping: spec.stateMapping } : {}),
   };
 }
 
@@ -1918,8 +2575,11 @@ export function isOperationAllowedForGatekeeperAudience(
   rawOp: Record<string, unknown>,
 ): boolean {
   const audiences = rawOp["x-fern-audiences"];
-  if (!Array.isArray(audiences)) return true;
-  if (audiences.length === 0 || audiences.includes("sdk")) return true;
+  if (audiences === undefined || audiences === null) return true;
+  if (typeof audiences === "string") return audiences === "sdk";
+  if (Array.isArray(audiences)) {
+    return audiences.length === 0 || audiences.includes("sdk");
+  }
   return false;
 }
 
@@ -2077,14 +2737,14 @@ export function prepareOpenApiForForge(
 
       // Prepare dual-scoped {account_or_zone}/{account_or_zone_id} operations.
       if (isAccountOrZone) {
-        const group = clonedOp["x-forge-group-name"];
+        const group = clonedOp["x-fern-sdk-group-name"];
         const hasCommandGroup =
           typeof group === "string"
             ? group.trim().length > 0
-            : Array.isArray(group) && group.some((entry) => typeof entry === "string" && entry.trim().length > 0);
+            : Array.isArray(group) && group.length > 0;
         const generatesCommand =
           hasCommandGroup &&
-          clonedOp["x-forge-ignore"] !== true &&
+          clonedOp["x-fern-ignore"] !== true &&
           clonedOp["availability"] !== "deprecated";
         if (generatesCommand) {
           if (typeof clonedOp["operationId"] !== "string" || clonedOp["operationId"].length === 0) {
@@ -2414,6 +3074,7 @@ export function compileWithForge(
     );
 
     const actionTags: string[] = [];
+    let resolvedPrimaryStateMapping = ext.stateMapping;
     if (ext.semantics.access === "read" && effectiveConfirmation !== undefined) {
       throw new Error(
         `Operation "${opKey}" declares upstream x-forge-require-confirmation and cannot be classified as access="read"; declare it as a manual write action.`,
@@ -2425,6 +3086,12 @@ export function compileWithForge(
           `Write operation "${opKey}" must declare actionKind, delivery, and risk in x-gatekeeper.`,
         );
       }
+      resolvedPrimaryStateMapping = resolveAndValidateStateMapping(
+        opKey,
+        ext.stateMapping,
+        overlay.operations,
+        openApiDoc,
+      );
       const primaryAction = compileActionFromSpec(
         opKey,
         ext.slice,
@@ -2433,6 +3100,7 @@ export function compileWithForge(
           delivery: ext.delivery,
           risk: ext.risk,
           autoApprovable: ext.autoApprovable ?? false,
+          ...(resolvedPrimaryStateMapping ? { stateMapping: resolvedPrimaryStateMapping } : {}),
         },
         effectiveConfirmation,
         ext.quirks?.dynamicEvaluator,
@@ -2442,6 +3110,38 @@ export function compileWithForge(
       }
       actions[primaryAction.tag] = primaryAction;
       actionTags.push(primaryAction.tag);
+
+      if (ext.variants) {
+        for (const variantSpec of Object.values(ext.variants)) {
+          const mergedVariantMapping = mergeStateMapping(
+            resolvedPrimaryStateMapping,
+            variantSpec.stateMapping,
+          );
+          const variantStateMapping = resolveAndValidateStateMapping(
+            opKey,
+            mergedVariantMapping,
+            overlay.operations,
+            openApiDoc,
+          );
+          const compiledVariant = compileActionFromSpec(
+            opKey,
+            ext.slice,
+            {
+              ...variantSpec,
+              ...(variantStateMapping ? { stateMapping: variantStateMapping } : {}),
+            },
+            effectiveConfirmation,
+            ext.quirks?.dynamicEvaluator,
+          );
+          if (actions[compiledVariant.tag]) {
+            throw new Error(
+              `Duplicate compiled variant action tag "${compiledVariant.tag}" from "${opKey}".`,
+            );
+          }
+          actions[compiledVariant.tag] = compiledVariant;
+          actionTags.push(compiledVariant.tag);
+        }
+      }
     }
 
     matchedKeys.add(overlayEntry.rawKey);
@@ -2478,6 +3178,7 @@ export function compileWithForge(
       dataExposure: ext.semantics.dataExposure,
       actionTags,
       ...(ext.quirks ? { quirks: ext.quirks } : {}),
+      ...(resolvedPrimaryStateMapping ? { stateMapping: resolvedPrimaryStateMapping } : {}),
       ...(ext.confinement ? { confinement: ext.confinement } : {}),
       ...(ext.responseProjection
         ? {

@@ -2,8 +2,10 @@
  * Agent-facing TypeScript declarations for the Cloudflare Worker Script gatekeeper.
  *
  * Scoped to a single Cloudflare Worker script (`{account_id}/{script_name}`).
- * Supports Worker settings, source content, subdomain status, version, and deployment inspection.
- * Secret values and sensitive binding fields are never returned in reads.
+ * Supports safe two-step deploys (`uploadVersion` at 0% traffic -> `deployVersion`
+ * for canary splits or 100% rollout -> `rollbackDeployment`), version & deployment
+ * inspection, subdomain status, and secret / script lifecycle operations.
+ * Secret values are never returned in reads.
  */
 
 /** Binding summary exposed on a Worker script's settings or version (secret values are never returned). */
@@ -106,6 +108,20 @@ export interface WorkerSubdomainStatus {
   previewUrlSuffix?: string;
 }
 
+/** Input for enabling or disabling `workers.dev` routing and preview URLs on the bound Worker script. */
+export interface SetWorkerSubdomainInput {
+  /** Whether the Worker should serve traffic on the account's `workers.dev` subdomain. */
+  enabled: boolean;
+  /** Optional override for whether per-version preview URLs are enabled on `workers.dev`. */
+  previewsEnabled?: boolean;
+}
+
+/** Result returned after updating `workers.dev` availability for the bound Worker script. */
+export interface SetWorkerSubdomainResult extends WorkerSubdomainStatus {
+  /** Bound Worker script name. */
+  scriptName: string;
+}
+
 /** Query options for listing immutable versions of the bound Worker script. */
 export interface ListWorkerVersionsInput {
   /** When `true`, returns only versions that can be used in a deployment (ignores pagination). */
@@ -180,14 +196,53 @@ export interface WorkerDeploymentSummary {
   versions: WorkerDeploymentVersionSplit[];
 }
 
+/** Supported MIME types for Worker upload modules. */
+export type WorkerModuleContentType =
+  | "application/javascript+module"
+  | "application/javascript"
+  | "text/javascript"
+  | "application/source-map"
+  | "text/plain"
+  | "text/html"
+  | "text/css"
+  | "application/wasm"
+  | "application/octet-stream";
 
+/** UTF-8 source module uploaded inline in a Worker version. */
+export interface WorkerTextModuleFile {
+  /** Module filename (for example, `"index.js"` or `"lib/router.js"`). Must not contain `..` or leading `/`. */
+  filename: string;
+  /** UTF-8 source contents of the module. */
+  content: string;
+  /**
+   * Optional MIME type. Defaults to `"application/javascript+module"` for `.js`/`.mjs`,
+   * `"application/source-map"` for `.map`, and `"text/plain"` for `.txt`, `.json`, `_headers`, and `_redirects`.
+   */
+  contentType?: WorkerModuleContentType;
+}
 
-/** JSON object value accepted by Worker settings and bindings. */
+/** Raw binary module (for example, WebAssembly or binary data) uploaded as standard base64. */
+export interface WorkerBinaryModuleFile {
+  /** Module filename (for example, `"math.wasm"` or `"assets/data.bin"`). Must not contain `..` or leading `/`. */
+  filename: string;
+  /** Standard base64-encoded raw bytes of the module. */
+  contentBase64: string;
+  /**
+   * Optional MIME type. Defaults to `"application/wasm"` for `.wasm` and
+   * `"application/octet-stream"` for other binary extensions.
+   */
+  contentType?: WorkerModuleContentType;
+}
+
+/** A single ES module or binary module included in a Worker version upload. */
+export type WorkerModuleFile = WorkerTextModuleFile | WorkerBinaryModuleFile;
+
+/** JSON object accepted by Worker settings and `"json"` Worker bindings. */
 export interface WorkerJsonObject {
   [key: string]: WorkerJsonValue;
 }
 
-/** JSON value accepted by Worker settings and bindings. */
+/** JSON value accepted by `"json"` Worker bindings. */
 export type WorkerJsonValue =
   | null
   | boolean
@@ -196,23 +251,208 @@ export type WorkerJsonValue =
   | WorkerJsonValue[]
   | WorkerJsonObject;
 
+/**
+ * Non-secret Worker binding attached to an uploaded Worker version.
+ * Secret bindings must never be passed here.
+ */
+export type WorkerBindingInput =
+  | { name: string; type: "plain_text"; text: string }
+  | { name: string; type: "json"; json: WorkerJsonValue }
+  | { name: string; type: "kv_namespace"; namespace_id: string }
+  | { name: string; type: "d1"; id: string }
+  | {
+      name: string;
+      type: "r2_bucket";
+      bucket_name: string;
+      jurisdiction?: "eu" | "fedramp" | "fedramp-high" | "us";
+    }
+  | { name: string; type: "service"; service: string; environment?: string; entrypoint?: string }
+  | {
+      name: string;
+      type: "durable_object_namespace";
+      class_name?: string;
+      namespace_id?: string;
+      script_name?: string;
+      environment?: string;
+    }
+  | { name: string; type: "queue"; queue_name: string }
+  | { name: string; type: "ai" }
+  | { name: string; type: "images" }
+  | { name: string; type: "browser" }
+  | { name: string; type: "version_metadata" }
+  | { name: string; type: "assets" }
+  | { name: string; type: "vectorize"; index_name: string }
+  | { name: string; type: "hyperdrive"; id: string }
+  | { name: string; type: "analytics_engine"; dataset: string }
+  | {
+      name: string;
+      type: "workflow";
+      workflow_name: string;
+      class_name?: string;
+      script_name?: string;
+    }
+  | {
+      name: string;
+      type: "send_email";
+      destination_address?: string;
+      allowed_destination_addresses?: string[];
+      allowed_sender_addresses?: string[];
+    }
+  | { name: string; type: "secrets_store_secret"; store_id: string; secret_name: string }
+  | { name: string; type: "mtls_certificate"; certificate_id: string }
+  | { name: string; type: "pipelines"; pipeline: string }
+  | { name: string; type: "dispatch_namespace"; namespace: string }
+  | {
+      name: string;
+      type: "ratelimit";
+      namespace_id: string;
+      simple: { limit: number; period: 10 | 60 };
+    };
+
+/**
+ * Input for uploading a new immutable Worker version at 0% production traffic.
+ *
+ * By default, omitted bindings (when `keepBindings` is `true` or omitted) and
+ * omitted runtime settings (`compatibilityDate`, `compatibilityFlags`,
+ * `usageModel`, `settings`) inherit from the latest uploaded version (matching
+ * Cloudflare's `POST /versions` inheritance semantics).
+ */
+export interface UploadWorkerVersionInput {
+  /** Entrypoint module filename matching one of the entries in `modules` (for example, `"index.js"`). */
+  mainModule: string;
+  /** One or more module files to upload. */
+  modules: WorkerModuleFile[];
+  /** Optional human-readable version message (`annotations["workers/message"]`). */
+  message?: string;
+  /** Optional version tag (`annotations["workers/tag"]`). Maximum 100 UTF-8 bytes. */
+  tag?: string;
+  /**
+   * Optional preview alias (`annotations["workers/alias"]`). Must start with a
+   * lowercase ASCII letter, contain only lowercase ASCII letters, digits, and
+   * hyphens, and the combined `<alias>-<workerName>` subdomain label must be at
+   * most 63 characters. Unsupported on the first upload of a 0-version Worker
+   * (Cloudflare's modern versions API does not accept `workers/alias`).
+   */
+  alias?: string;
+  /**
+   * Non-secret Worker bindings to attach to this version.
+   * Secret bindings are rejected here.
+   */
+  bindings?: WorkerBindingInput[];
+  /**
+   * Preserve bindings (including secrets) from the latest version not overridden by
+   * `bindings`. Defaults to `true`. Setting `false` clears unpreserved bindings.
+   */
+  keepBindings?: boolean;
+  /**
+   * Optional compatibility date override (`YYYY-MM-DD`); inherits from the latest uploaded
+   * version when omitted (or uses the default date for a 0-version Worker).
+   */
+  compatibilityDate?: string;
+  /**
+   * Optional compatibility flags override; inherits from the latest uploaded version when
+   * omitted, or clears them when set to `[]`.
+   */
+  compatibilityFlags?: string[];
+  /** Optional usage model override; inherits from the latest uploaded version when omitted. */
+  usageModel?: "standard" | "bundled" | "unbound";
+  /**
+   * Optional version-scoped runtime settings overrides (for example `limits`, `placement`, `cache_options`).
+   * Omitted fields are automatically carried forward from the latest uploaded version;
+   * set a key to `null` to clear an inherited setting.
+   */
+  settings?: { [key: string]: WorkerJsonValue };
+}
+
+/** Result returned after uploading a new Worker version (0% live traffic until deployed). */
+export interface UploadWorkerVersionResult {
+  /** Bound Worker script name. */
+  scriptName: string;
+  /**
+   * Version handle returned for this upload that can be passed directly to
+   * `deployVersion()`, `rollbackDeployment()`, `getVersion()`, or `getScriptContent()`.
+   * Resolves automatically to the provider's immutable version UUID once uploaded.
+   */
+  versionId: string;
+}
+/** Input for shifting live traffic to up to two uploaded Worker versions (canary split or 100% rollout). */
+export interface DeployWorkerVersionInput {
+  /** Target version allocations (1 or 2 full version UUIDs); percentages must sum to `100` (0% allowed for smoke tests). */
+  versions: WorkerDeploymentVersionSplit[];
+  /** Optional human-readable deployment message (`annotations["workers/message"]`). */
+  message?: string;
+}
+
+/**
+ * Result returned after creating a Worker deployment.
+ * Call `listDeployments()` to inspect the created deployment UUID and timestamps.
+ */
+export interface WorkerDeploymentResult {
+  /** Bound Worker script name. */
+  scriptName: string;
+  /** Active version percentage splits submitted for the deployment. */
+  versions: WorkerDeploymentVersionSplit[];
+}
+/** Input for rolling back the bound Worker script 100% to a previous version. */
+export interface RollbackWorkerInput {
+  /** Target Worker version UUID to restore to 100% traffic. */
+  versionId: string;
+  /** Optional human-readable rollback message. */
+  message?: string;
+}
+
+/**
+ * Result returned after rolling back the bound Worker script to a previous version.
+ * Call `listDeployments()` to inspect the created deployment UUID and timestamps.
+ */
+export interface WorkerRollbackResult {
+  /** Bound Worker script name. */
+  scriptName: string;
+  /** Target version UUID activated at 100% traffic. */
+  versionId: string;
+}
+/** Result returned after deleting the bound Worker script. */
+export interface DeleteWorkerScriptResult {
+  /** Name of the Worker script deleted. */
+  scriptName: string;
+}
+
 /** Agent-facing session for a single bound Cloudflare Worker script. */
 export interface CloudflareWorkerScriptSession {
   /** Downloads the bound Worker script's source modules for `input.versionId` or the latest uploaded script when omitted (binary modules omit `content`). */
   getScriptContent(input?: GetScriptContentInput): Promise<WorkerScriptContent>;
-
   /** Returns settings, compatibility flags, observability status, and binding summaries (no secret values). */
   getSettings(): Promise<WorkerScriptSettings>;
-
   /** Returns whether the Worker and version preview URLs are enabled on `workers.dev`, along with any assigned URLs. */
   getSubdomain(): Promise<WorkerSubdomainStatus>;
-
-  /** Lists immutable versions of the bound Worker script (newest first). */
+  /** Enables or disables `workers.dev` routing and preview URLs on the bound Worker script. */
+  setSubdomain(input: SetWorkerSubdomainInput): Promise<SetWorkerSubdomainResult>;
   listVersions(input?: ListWorkerVersionsInput): Promise<WorkerVersionSummary[]>;
-
   /** Returns detailed metadata, handlers, runtime config, and bindings for one Worker version. */
   getVersion(versionId: string): Promise<WorkerVersionDetail>;
-
-  /** Lists recent deployments and active percentage splits for the bound Worker script in newest-first order. Index `0` is the active deployment currently serving production traffic (when the array is non-empty). */
+  /**
+   * Lists recent deployments and active percentage splits for the bound Worker script in newest-first order.
+   * Index `0` is the active deployment currently serving production traffic (when the array is non-empty).
+   */
   listDeployments(): Promise<WorkerDeploymentSummary[]>;
+  /**
+   * Uploads a new immutable ES-module Worker version at 0% live deployment traffic.
+   * Omitted bindings (with `keepBindings` true/omitted) and omitted runtime settings inherit
+   * from the latest uploaded version rather than the active production deployment
+   * when an undeployed newer version exists; inspect `getVersion()` or pass explicit overrides
+   * to target different settings.
+   *
+   * Note: if preview URLs (`previews_enabled`) are enabled and supported for the Worker (for
+   * example, Workers that do not implement Durable Objects), Cloudflare may expose an HTTPS
+   * Version URL for the uploaded version before `deployVersion()` is called, and requests to
+   * that URL run against the Worker's configured bindings (including production bindings).
+   * Check `getSubdomain()` before assuming an uploaded version is unreachable.
+   */
+  uploadVersion(input: UploadWorkerVersionInput): Promise<UploadWorkerVersionResult>;
+  /** Creates a new percentage deployment for 1 or 2 versions (each percentage `>= 0` and `<= 100`, summing to `100`; `0` allowed for smoke tests). */
+  deployVersion(input: DeployWorkerVersionInput): Promise<WorkerDeploymentResult>;
+  /** Rolls back the bound Worker script 100% to a prior version UUID. */
+  rollbackDeployment(input: RollbackWorkerInput): Promise<WorkerRollbackResult>;
+  /** Permanently deletes the bound Worker script (irreversible). */
+  deleteScript(): Promise<DeleteWorkerScriptResult>;
 }
