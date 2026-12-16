@@ -1321,6 +1321,41 @@ describe("queued changes", () => {
     expect(get).toHaveBeenCalledWith("redirects", expect.objectContaining({ search: "News" }));
     expect(get).not.toHaveBeenCalledWith("redirects/lower");
   });
+  it("supplements a redirect search after page one and advances only on delivery", async () => {
+    const { session, get, queue } = setup();
+    const routes = await session({ kind: "Redirects" });
+    const old = { id: "old", source: "/old", destination: "/winter" };
+    const hidden = { ...old, id: "hidden", source: "/fall" };
+    const first = { ...old, id: "first", source: "/summer" };
+    get.mockImplementation(async (path, query) => {
+      if (path === "redirects/old") return old;
+      if (path === "redirects/hidden") return hidden;
+      if (path === "redirects/first") return first;
+      if (query?.cursor === "two") return { items: [], nextCursor: "three" };
+      if (query?.cursor === "three") return { items: [old, first], nextCursor: "four" };
+      if (query?.cursor === "four") return { items: [] };
+      return { items: [first], nextCursor: "two" };
+    });
+    const pages = routes.pages("list", { options: { search: "summer" } });
+    expect(await pages.next()).toMatchObject([first]);
+    await routes.write("update", { id: old.id, patch: { destination: "/summer" } });
+    await routes.write("update", { id: first.id, patch: { destination: "/summer" } });
+    await routes.write("update", { id: hidden.id, patch: { destination: "/spring" } });
+    const id = await routes.write("create", { rule: { source: "/sun", destination: "/summer" } });
+    queue.authorizeObservation.mockRejectedValueOnce(new Error("denied"));
+    await expect(pages.next()).rejects.toThrow("denied");
+    get.mockClear();
+    expect(await pages.next()).toMatchObject([{ id }, { id: old.id, destination: "/summer" }]);
+    expect(get).not.toHaveBeenCalledWith("redirects/first");
+    expect(get).toHaveBeenCalledWith("redirects/old");
+    get.mockClear();
+    expect(await pages.next()).toEqual([]);
+    expect(get).toHaveBeenCalledTimes(1);
+    await routes.write("update", { id: hidden.id, patch: { source: "/summer/new" } });
+    expect(await pages.next()).toMatchObject([{ id: hidden.id, destination: "/spring" }]);
+    expect(await pages.next()).toBeNull();
+    pages.close();
+  });
   it("keeps the provider's search decisions for stale and reverted redirect edits", async () => {
     const { session, get } = setup();
     const routes = await session({ kind: "Redirects" });
@@ -10741,6 +10776,30 @@ describe("domain behavior and observer coverage", () => {
     expect(send).not.toHaveBeenCalled();
     page.close();
   });
+  it.each(["listFields", "getField"])(
+    "sources %s only from the verified collection ID",
+    async (method) => {
+      const { session, get, queue } = setup();
+      const posts = await session({ kind: "CollectionModel", id: "posts", collectionId: model.id });
+      const read = () => posts.read(method, { slug: model.fields[0].slug });
+      const path = "schema/collections/posts";
+      let saved = model;
+      get.mockImplementation(async (target, options) => {
+        expect(target).toBe(path);
+        return { item: options?.includeFields ? saved : { id: model.id } };
+      });
+      expect(await read()).toMatchObject(method === "listFields" ? model.fields : model.fields[0]);
+      expect(get).toHaveBeenLastCalledWith(path, { includeFields: true });
+      expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+        requirements(origin, [["model", "posts", model.id]]),
+      );
+      if (method === "getField")
+        await expect(posts.read(method, { slug: "missing" })).rejects.toThrow("NOT_FOUND");
+      saved = { ...model, id: "replacement" };
+      await expect(read()).rejects.toThrow("different resource");
+      expect(queue.authorizeObservation).toHaveBeenCalledTimes(1);
+    },
+  );
   it("refuses mutations of a legacy ID-pinned collection, including queued writes", async () => {
     const { session, api, queue, send } = setup();
     const ref: Ref = { kind: "Collection", id: "posts", collectionId: model.id };
@@ -10769,6 +10828,17 @@ describe("domain behavior and observer coverage", () => {
       ),
     ).rejects.toThrow("different resource");
     expect(get).toHaveBeenCalledTimes(1);
+  });
+  it("requires review for a blank display name", async () => {
+    const { session, queue } = setup();
+    const users = await session({ kind: "Users" });
+    for (const name of ["", " \t\n ", "Editor"])
+      await users.write("update", { id: "p", patch: { name } });
+    expect(queue.submitAction.mock.calls.map(([, action]) => action.autoApprovable)).toEqual([
+      false,
+      false,
+      true,
+    ]);
   });
   it("keeps filtered user pages on saved profiles through pending role and name changes", async () => {
     const { session, get } = setup();

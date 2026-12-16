@@ -75,6 +75,8 @@ export type Result = {
     | string
     | ((TransitionCursor | OrderedEntryCursor | { main: string } | InboxCursor) & {
         preview?: PreviewState;
+        /** Queued edits already considered for each redirect in this search. */
+        redirectEdits?: Map<string, string>;
       });
   /** Rows fetched outside the provider's filtered page, before the preview is filtered. */
   supplementalIds?: Set<string>;
@@ -1671,10 +1673,22 @@ export async function lookup(
     case "CollectionModel.listFields":
     case "CollectionModel.getField": {
       const path = modelPath(r.id);
-      const collection = record(await api.get(path));
+      // Field endpoints resolve the slug again and omit the collection ID.
+      // A pinned grant must project fields from the exact row we checked.
+      const collection = record(
+        r.collectionId ? await api.get(path, { includeFields: true }) : await api.get(path),
+      );
+      if (r.collectionId) assertId(collection, r.collectionId);
       checkCollectionTarget(collection);
       add("model", r.id, collection.id);
       await checkDeletions();
+      if (r.collectionId) {
+        const fields = rows(collection.fields);
+        if (method === "listFields") return result(fields.map(schemaField));
+        const field = fields.find((item) => item.slug === a.slug);
+        if (!field) throw new ProviderError(404, "NOT_FOUND");
+        return result(schemaField(field));
+      }
       if (method === "getField") {
         const request = api.get(path + "/fields/" + seg(a.slug));
         const added = pending.some(
@@ -2587,14 +2601,27 @@ export async function lookup(
         if (patch.groupName !== undefined) delete filters.group;
       }
       const data = await api.get("redirects", { ...filters, ...query });
-      if (cursor || !options.search || !edits.length) return page(data, redirect);
+      if (!options.search || !edits.length) return page(data, redirect);
+      const previous = typeof cursor === "object" ? cursor : undefined;
       const edited = editedRedirectPaths(edits);
       const items = rows(data.items);
       const supplementalIds = new Set<string>();
-      // Changed paths can enter a search from outside the saved results.
-      // Only the first page supplements the provider's own matches.
-      for (const redirectId of edited) {
-        if (items.some((row) => row.id === redirectId)) continue;
+      const redirectEdits = new Map<string, string>();
+      // A new path edit, or a change to an earlier edit's group or enabled
+      // filter, can bring a rule into the search from outside the saved pages.
+      for (const edit of edits) {
+        const target = str(edit.args.id);
+        if (edited.has(target))
+          redirectEdits.set(target, (redirectEdits.get(target) ?? "") + "/" + edit.key);
+      }
+      for (const [redirectId, keys] of redirectEdits) {
+        if (
+          previous?.redirectEdits?.get(redirectId) === keys ||
+          previous?.preview?.shown.has(redirectId) ||
+          previous?.preview?.previewIds.includes(redirectId) ||
+          items.some((row) => row.id === redirectId)
+        )
+          continue;
         try {
           const rule = record(await api.get("redirects/" + seg(redirectId)));
           if (
@@ -2613,7 +2640,10 @@ export async function lookup(
             throw error;
         }
       }
-      return { ...result(items.map(redirect), data), supplementalIds };
+      const matches = result(items.map(redirect), data);
+      if (typeof matches.cursor === "string")
+        matches.cursor = { main: matches.cursor, redirectEdits };
+      return { ...matches, supplementalIds };
     }
     case "Redirects.get":
       return result(redirect(record(await api.get("redirects/" + seg(a.id)))));

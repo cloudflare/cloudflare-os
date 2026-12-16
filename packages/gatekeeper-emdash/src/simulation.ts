@@ -740,8 +740,8 @@ function simulateList(
   for (const x of changes) {
     const a = x.args;
     const owned = sameResource(r, x);
-    if (first && owned) {
-      if (op === "Schema.listBlockTypes" && x.method === "createBlockType")
+    if (owned) {
+      if (first && op === "Schema.listBlockTypes" && x.method === "createBlockType")
         items.push({ slug: a.slug, label: obj(a.definition).label });
       if (op === "Redirects.list" && x.method === "create") items.unshift(pendingRedirect(x));
     }

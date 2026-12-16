@@ -730,6 +730,7 @@ export class Actions {
     const previous = typeof cursor === "object" ? cursor.preview : undefined;
     const shown = previous?.shown ?? new Set<string>();
     const previewIds: string[] = [];
+    const redirectList = r.kind === "Redirects" && method === "list";
     if (previous) {
       for (const id of previous.previewIds) {
         const resolved = str(this.#resolve(id, epoch, false));
@@ -738,13 +739,18 @@ export class Actions {
       }
       // Filter before simulating moves so hidden assets cannot introduce
       // either an asset or a destination-folder observation.
-      base.value = rows(base.value).filter((item) => !shown.has(str(item.id)));
-      base.needs = base.needs.filter(([kind, id]) => kind !== "asset" || !shown.has(id));
+      if (!redirectList) {
+        base.value = rows(base.value).filter((item) => !shown.has(str(item.id)));
+        base.needs = base.needs.filter(([kind, id]) => kind !== "asset" || !shown.has(id));
+      }
     }
     const result =
       r.kind === "Byline" && temporary(r.id)
         ? base
         : overlay(base, r, method, args, relevant, !cursor);
+    // A new or edited provisional rule can enter a search on any page.
+    if (redirectList && previous)
+      result.value = rows(result.value).filter((item) => !shown.has(str(item.id)));
     if (
       removedFolders.size &&
       ((r.kind === "MediaLibrary" && method === "list") ||
@@ -792,28 +798,17 @@ export class Actions {
       }
     }
     const trackAll =
+      redirectList ||
       (r.kind === "MediaLibrary" && method === "listFolders") ||
       (r.kind === "Layout" && method === "listSections");
     const media = (r.kind === "MediaLibrary" || r.kind === "MediaFolder") && method === "list";
-    if (
-      result.cursor &&
-      (previous ||
-        result.supplementalIds ||
-        trackAll ||
-        media ||
-        (r.kind === "Redirects" && method === "list"))
-    ) {
-      // A later rename or title edit can move any delivered folder or
-      // section beyond the saved cursor, even if no edit was queued yet.
+    if (result.cursor && (previous || result.supplementalIds || trackAll || media)) {
+      // A later edit can move any delivered folder, section or redirect
+      // beyond the saved cursor, even if no edit was queued yet.
       // Entry lists only need out-of-order additions after filtering.
       for (const item of rows(result.value)) {
         const id = str(item.id);
-        if (
-          trackAll ||
-          (!cursor && (media || r.kind === "Redirects")) ||
-          result.supplementalIds?.has(id)
-        )
-          previewIds.push(id);
+        if (trackAll || (!cursor && media) || result.supplementalIds?.has(id)) previewIds.push(id);
       }
       const continuation =
         typeof result.cursor === "string" ? { main: result.cursor } : result.cursor;

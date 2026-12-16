@@ -202,12 +202,14 @@ export function verdict(ref: Ref, method: string, args: Data, requiresReview: bo
   if (typeof args.body === "string" && /<@[^>]+>/.test(args.body)) return false;
   // Rule 4 covers arbitrary plugin calls, even for a tool marked read-only.
   if (ref.kind === "PluginTools") return false;
-  // Rule 7 covers changes to login, membership and editing permissions.
-  if (
-    ref.kind === "Users" &&
-    (method !== "update" || Object.keys(obj(args.patch)).some((key) => key !== "name"))
-  )
-    return false;
+  if (ref.kind === "Users") {
+    // Rule 7 covers changes to login, membership and editing permissions.
+    if (method !== "update") return false;
+    const patch = obj(args.patch);
+    if (Object.keys(patch).some((key) => key !== "name")) return false;
+    // Rule 1. EmDash saves a blank name verbatim, erasing the old one.
+    if (typeof patch.name !== "string" || !patch.name.trim()) return false;
+  }
   // Rule 5 covers publishing, deployment, live navigation, moderation and import execution.
   if (requiresReview || ref.kind === "WidgetArea" || (ref.kind === "Menu" && method !== "rename"))
     return false;
