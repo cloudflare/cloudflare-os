@@ -34,6 +34,14 @@ export interface AgentSpawnerBinding {
    *
    * The parameters to an agent call are encouraged to contain stubs which the agent may use to
    * call back to the gadget. Any such stubs must be persistent (created with `ctx.restore()`).
+   * Do not call `this.ctx.restore()` on the fly inside a hook callback (such as a Chat or
+   * scheduled-task handler), inside `[restore]()`, or in the gadget's `constructor` /
+   * `blockConcurrencyWhile()` (which can run on a hook wake-up) -- stored hook deliveries do not
+   * currently support nested `ctx.restore()`. Instead, mint one reusable callback stub once in an
+   * explicit setup RPC or `executeCode` (saved in Durable Object storage or passed in the hook's
+   * restore params) and pass per-event IDs (such as `threadId` or `requestId`) as plain arguments
+   * alongside it; or, if the spawned agent already has the target binding, pass plain IDs with no
+   * callback stub at all.
    *
    * Note that there is no built-in notification when the agent is done. If the gadget needs such a
    * notification, it should define a callback stub as part of the interface.

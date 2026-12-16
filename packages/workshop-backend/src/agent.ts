@@ -1163,6 +1163,11 @@ export default async function(self, env, ctx) {
 The call to \`env.MY_GADGET.rpc[restore](params)\` is equivalent to calling \`this.ctx.restore(params)\` from within the Gadget itself. This returns a persistent stub which you can then use as a hook callback.
 
 A Gadget can hold many persistent stubs at once, such as one hook per conversation it watches. Each is restored from its own \`params\`, so put whatever tells them apart there.
+
+Important constraints on where you can call \`ctx.restore()\`:
+- In \`executeCode\`, never call \`ctx.restore()\` directly (it targets the temporary \`executeCode\` worker and throws). Always use \`await env.MY_GADGET.rpc[restore](params)\`.
+- Do not call \`this.ctx.restore()\` inside a hook callback (such as a Chat message hook or scheduled-task handler), inside \`[restore]()\` itself, or in the Gadget's \`constructor\` / a \`blockConcurrencyWhile()\` started by it (which can run when a stored hook wakes the Gadget after eviction). Stored hook deliveries do not currently support nested \`this.ctx.restore()\` calls on the fly.
+- If a hook hands work to a spawned agent and needs a callback, mint one reusable callback stub once during setup -- either with \`await env.MY_GADGET.rpc[restore]({type: "reply"})\` in \`executeCode\`, or with \`await this.ctx.restore({type: "reply"})\` inside an explicit setup RPC method called from \`executeCode\` or the UI -- and either pass it in the hook's restore \`params\` or save it in \`this.ctx.storage\`. Pass per-event IDs (such as \`threadId\` or \`requestId\`) as plain data arguments alongside that reused stub. If the spawned agent already has the target connection bound, pass plain IDs with no callback stub at all.
 `.trim();
 
 let SPAWNER_SYSTEM_PROMPT = `
@@ -1178,7 +1183,7 @@ Your \`env\` always contains \`env.GIT\`, which provides programmatic access to 
 
 # Persistent Stubs and \`ctx.restore()\`
 
-Some APIs (especially hooks) take a "persistent" stub: one that can be stored and restored later through a Gadget's \`[restore](params)\` method. In \`executeCode\`, create one with \`env.MY_GADGET.rpc[restore](params)\` (after \`import { restore } from "cloudflare:workers"\`), which is equivalent to the Gadget calling \`this.ctx.restore(params)\`. The Gadget's server.js must define a \`[restore](params)\` method that returns the target for those params.
+Some APIs (especially hooks) take a "persistent" stub: one that can be stored and restored later through a Gadget's \`[restore](params)\` method. In \`executeCode\`, create one with \`env.MY_GADGET.rpc[restore](params)\` (after \`import { restore } from "cloudflare:workers"\`), which is equivalent to the Gadget calling \`this.ctx.restore(params)\`. Never call \`ctx.restore()\` directly in \`executeCode\` (it targets the temporary \`executeCode\` worker and throws). The Gadget's server.js must define a \`[restore](params)\` method that returns the target for those params.
 `.trim();
 
 // The tools offered to a spawned agent (see runAgentPass). Anything that modifies a gadget or
