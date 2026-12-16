@@ -3168,8 +3168,71 @@ describe("domain behavior and observer coverage", () => {
     await family.write("reorderTerms", order);
     expect(await children()).toEqual(order.termIds);
   });
+  it("checks parent deletion across locales and the editing chat's earlier moves", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const taxonomy: Ref = { kind: "Taxonomy", id: "topics" };
+    const editing = await session(taxonomy, "editing");
+    const other = await session(taxonomy, "other");
+    const parent = { id: "en", translationGroup: "root", locale: "en", slug: "parent" };
+    const child = {
+      id: "fr",
+      translationGroup: "child",
+      parentId: "root",
+      locale: "fr",
+      slug: "enfant",
+    };
+    const terms = [parent, child];
+    get.mockImplementation(async (_, params) => ({
+      terms: terms.filter((term) => !params?.locale || term.locale === params.locale),
+    }));
+    const remove = () => editing.write("deleteTerm", { id: "en" });
+    await expect(remove()).rejects.toThrow("Move or remove child terms");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
+    await editing.write("updateTerm", { id: "fr", patch: { parentId: null } });
+    await expect(other.write("deleteTerm", { id: "en" })).rejects.toThrow("every locale");
+    await remove();
+    const list = () => editing.read("listTerms", { options: { locale: "en" } });
+    expect(await list()).toEqual([]);
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    expect(await list()).toMatchObject([{ id: "en" }]);
+    await expect(actions.apply(queue.submitAction.mock.calls[1][0], "editing")).rejects.toThrow(
+      "every locale",
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("checks remaining child translations and provisional rows even before they have slugs", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const family = await session({ kind: "Taxonomy", id: "topics" });
+    const parent = { id: "parent", locale: "en", slug: "parent" };
+    const children = ["en", "fr"].map((locale) => ({
+      id: locale,
+      translationGroup: "child",
+      locale,
+      parentId: "parent",
+    }));
+    get.mockResolvedValue({ terms: [parent, ...children] });
+    const remove = (id: string) => family.write("deleteTerm", { id });
+    await remove("en");
+    await expect(remove("parent")).rejects.toThrow("child terms");
+    await remove("fr");
+    const provisional = await family.write("createTerm", {
+      input: { label: "New", parentId: "parent" },
+    });
+    await expect(remove("parent")).rejects.toThrow("child terms");
+    await remove(provisional);
+    await remove("parent");
+    expect(await family.read("listTerms")).toEqual([]);
+    const deletion = queue.submitAction.mock.calls.at(-1)![0];
+    get.mockResolvedValue({ terms: [parent] });
+    await actions.apply(deletion);
+    expect(send).toHaveBeenCalledWith("DELETE", "taxonomies/topics/terms/parent", undefined, {
+      locale: "en",
+    });
+  });
   it("explains the site-wide effect of deleting the final localized term", async () => {
-    const { session, queue } = setup();
+    const { session, queue, get } = setup();
+    get.mockResolvedValue({ terms: [{ id: "term" }] });
     const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
     await taxonomy.write("deleteTerm", { id: "term" });
     const description = queue.submitAction.mock.calls[0][1];
@@ -4636,6 +4699,41 @@ describe("domain behavior and observer coverage", () => {
       checkEdit(api, collectionEntry, "update", { changes: { fields: { title: "Local" } } }),
     ).resolves.toBe(false);
   });
+  it.each([
+    ["Section", "listSections"],
+    ["WidgetArea", "listWidgetAreas"],
+    ["Menu", "listMenus"],
+  ] as const)(
+    "leaves a replacement %s visible and refuses the old deletion",
+    async (kind, method) => {
+      const { session, get, queue, actions, send } = setup();
+      const layout = await session({ kind: "Layout" });
+      const locale = kind === "Menu" ? "en" : undefined;
+      const resource = layout.child(kind, "hero", locale);
+      const row = {
+        id: "saved",
+        name: "hero",
+        slug: "hero",
+        label: "Hero",
+        locale,
+        source: "user",
+        items: [],
+        widgets: [],
+      };
+      get.mockImplementation(async (path) => (path.endsWith("/hero") ? row : { items: [row] }));
+      await resource.write("delete");
+      expect(queue.authorizeObservation).not.toHaveBeenCalled();
+      expect(await layout.read(method, { locale })).toEqual([]);
+      await expect(resource.read("read")).rejects.toThrow("deleted");
+      row.id = "replacement";
+      expect(await layout.read(method, { locale })).toHaveLength(1);
+      await expect(resource.read("read")).resolves.toBeDefined();
+      await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+        "layout resource changed",
+      );
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
   it("keeps theme sections visible and rechecks the saved source before deletion", async () => {
     const { session, get, queue, actions, send } = setup();
     const layout = await session({ kind: "Layout" });
@@ -4664,7 +4762,9 @@ describe("domain behavior and observer coverage", () => {
     for (const ids of [["d"], ["a", "b", "c", "c"], ["a", "b", "c", "other"], []])
       await expect(area.write("reorder", { ids })).rejects.toThrow("exactly once");
     expect(queue.submitAction).not.toHaveBeenCalled();
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
     await area.write("reorder", { ids: ["d", "c", "b", "a"] });
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
     expect(await area.read("read")).toMatchObject({ widgets: widgets.toReversed() });
     widgets[2] = { id: "new" };
     expect(await area.read("read")).toMatchObject({ widgets });
@@ -4803,7 +4903,7 @@ describe("domain behavior and observer coverage", () => {
       await expect(direct.write("delete")).rejects.toThrow("Layout");
       expect(queue.submitAction).not.toHaveBeenCalled();
       const layout = await session({ kind: "Layout" });
-      if (kind === "Section") get.mockResolvedValue(item);
+      get.mockResolvedValue(item);
       await layout.child(kind, "hero", ref.locale).write("delete");
       await actions.apply(queue.submitAction.mock.calls[0][0]);
       const path = { Menu: "menus", Section: "sections", WidgetArea: "widget-areas" }[kind];

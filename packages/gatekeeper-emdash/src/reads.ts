@@ -27,6 +27,8 @@ import {
   matchesMedia,
   mediaMoves,
   previewTermUpdates,
+  termChanges,
+  matchesLayoutDeletion,
   sameResource,
   temporary,
 } from "./simulation";
@@ -627,6 +629,15 @@ export async function lookup(
     needs.push([kind, ...ids.filter((x) => x !== undefined && x !== null).map(str)]);
   const protect = () => needs.push(privateNeed(r));
   const staleActions = new Set<string>();
+  function checkLayoutDeletions(row: Data) {
+    for (const change of pending)
+      if (
+        change.method === "delete" &&
+        sameResource(r, change) &&
+        !matchesLayoutDeletion(change, r.kind, row)
+      )
+        staleActions.add(change.key);
+  }
   let titleField: string | undefined;
   const titleSources = new Map<string, Data>();
   const isStale = async (change: Change, item: Data, revision: string | undefined) => {
@@ -1321,16 +1332,12 @@ export async function lookup(
     case "Taxonomy.termTranslations": {
       const path = "taxonomies/" + id() + "/terms";
       add("term-list", r.id, options.locale ?? locale);
-      const changes = pending.filter(
-        (change) =>
-          change.ref.kind === "Taxonomy" &&
-          change.ref.id === r.id &&
-          ["updateTerm", "createTerm", "reorderTerms", "deleteTerm"].includes(change.method),
-      );
+      const changes = termChanges(r, pending);
       // Moves can span locales. Renames must still match the saved slug and
       // locale before we preview any part of the patch.
       const needsInventory = changes.some(
         ({ method: operation, args }) =>
+          operation === "deleteTerm" ||
           operation === "reorderTerms" ||
           (operation === "createTerm"
             ? !!(obj(args.input).translationOf || obj(args.input).parentId)
@@ -1427,12 +1434,14 @@ export async function lookup(
           ? await all("menus", { locale })
           : await api.tool("menu_translations", { id: a.id });
       return result(
-        rows(d.translations ?? d.items).map((m) => {
-          // Summaries omit the draft-dependent count. A translation
-          // lookup also discloses which menus belong to the same group.
-          if (method === "menuTranslations") add("menu", m.name, m.id, m.locale);
-          return pick(m, menuKeys);
-        }),
+        rows(d.translations ?? d.items)
+          .filter((row) => !pending.some((x) => matchesLayoutDeletion(x, "Menu", row)))
+          .map((m) => {
+            // Summaries omit the draft-dependent count. A translation
+            // lookup also discloses which menus belong to the same group.
+            if (method === "menuTranslations") add("menu", m.name, m.id, m.locale);
+            return pick(m, menuKeys);
+          }),
       );
     }
     case "Menu.read": {
@@ -1440,6 +1449,7 @@ export async function lookup(
       if (r.pin) assertId(d, r.pin);
       if (locale && locale !== d.locale)
         throw new Error("The menu locale changed. Select it again.");
+      checkLayoutDeletions(d);
       add("menu", r.id, d.id, d.locale);
       const items = rows(d.items);
       // One observation discloses the whole flat list, including the
@@ -1469,15 +1479,20 @@ export async function lookup(
       const sections = method === "listSections";
       const path = sections ? "sections" : "widget-areas";
       add(path);
+      const data = sections
+        ? await sizedPage(
+            api,
+            path,
+            { ...pick(options, "search source"), cursor: query.cursor },
+            query.limit,
+          )
+        : await all(path);
+      const kind = sections ? "Section" : "WidgetArea";
+      const visible = rows(data.items).filter(
+        (row) => !pending.some((x) => matchesLayoutDeletion(x, kind, row)),
+      );
       return page(
-        sections
-          ? await sizedPage(
-              api,
-              path,
-              { ...pick(options, "search source"), cursor: query.cursor },
-              query.limit,
-            )
-          : await all(path),
+        { ...data, items: visible },
         // Each inventory has one site-wide permission, including section
         // content. Direct reads below still verify the selected identity.
         (x) =>
@@ -1494,6 +1509,7 @@ export async function lookup(
       const section = r.kind === "Section";
       const x = record(await api.get((section ? "sections/" : "widget-areas/") + id()));
       if (r.pin) assertId(x, r.pin);
+      checkLayoutDeletions(x);
       if (section) add("section", str(x.slug), str(x.id));
       else add("area", r.id, x.id);
       return result(

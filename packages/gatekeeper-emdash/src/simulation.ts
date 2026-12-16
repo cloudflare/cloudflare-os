@@ -280,6 +280,20 @@ export function canDeleteSection(section: Data) {
   return section.source === "user" || section.source === "import";
 }
 
+/** Compare the saved row before projecting away widget-area IDs and before
+ * authorizing visible translations. A reused name alone is never enough. */
+export function matchesLayoutDeletion(change: Change, kind: Ref["kind"], row: Data) {
+  if (
+    change.method !== "delete" ||
+    change.ref.kind !== kind ||
+    !change.layoutDeletionId ||
+    change.layoutDeletionId !== row.id
+  )
+    return false;
+  if (kind === "Section") return row.slug === change.ref.id && canDeleteSection(row);
+  return row.name === change.ref.id && (kind !== "Menu" || row.locale === change.ref.locale);
+}
+
 /** EmDash accepts partial orders, but leaves the omitted positions occupied. */
 export function orderedWidgets(widgets: Data[], ids: unknown): Data[] | undefined {
   if (!Array.isArray(ids) || ids.length !== widgets.length) return;
@@ -292,6 +306,15 @@ export function orderedWidgets(widgets: Data[], ids: unknown): Data[] | undefine
     ordered.push(widget);
   }
   return ordered;
+}
+
+export function termChanges(taxonomy: Ref, pending: Change[]) {
+  return pending.filter(
+    (change) =>
+      change.ref.kind === "Taxonomy" &&
+      change.ref.id === taxonomy.id &&
+      ["updateTerm", "createTerm", "reorderTerms", "deleteTerm"].includes(change.method),
+  );
 }
 
 /** Parent links use translation groups. Resolve both sides before filtering
@@ -312,10 +335,20 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
   for (const term of terms.values())
     parents.set(taxonomyGroup(term), term.parentId ? str(term.parentId) : null);
   const deleted = new Set<string>();
+  const parentOf = (group: string) => (moves.has(group) ? moves.get(group) : parents.get(group));
+  function deletionIssue(id: string) {
+    const group = groups.get(id);
+    if (!group || deleted.has(id)) return "missing";
+    // Parent links refer to a translation group. One remaining child in
+    // any locale, including a new row without a slug, blocks deletion.
+    for (const [member, childGroup] of groups)
+      if (!deleted.has(member) && parentOf(childGroup) === group) return "children";
+  }
   let renamed = false;
   for (const [index, change] of changes.entries()) {
     if (change.method === "deleteTerm") {
-      deleted.add(str(change.args.id));
+      const id = str(change.args.id);
+      if (!deletionIssue(id)) deleted.add(id);
       continue;
     }
     if (change.method === "reorderTerms") {
@@ -335,11 +368,7 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
       const parent = parentId ? (members.get(str(parentId)) ?? str(parentId)) : null;
       // EmDash rejects the whole reorder when even one member moved.
       if (
-        listed.some(
-          (group) =>
-            !positions.has(group) ||
-            (moves.has(group) ? moves.get(group) : parents.get(group)) !== parent,
-        ) ||
+        listed.some((group) => !positions.has(group) || parentOf(group) !== parent) ||
         new Set(listed).size !== listed.length
       )
         continue;
@@ -350,9 +379,26 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
     const creating = change.method === "createTerm";
     const id = creating ? change.key : str(change.args.id);
     const patch = obj(creating ? change.args.input : change.args.patch);
+    if (deleted.has(id)) continue;
+    const source = creating && patch.translationOf ? str(patch.translationOf) : undefined;
+    if (source && deleted.has(source)) continue;
+    const group = creating && !source ? id : groups.get(source ?? id);
+    const parent =
+      patch.parentId === undefined || patch.parentId === null ? null : str(patch.parentId);
+    if (parent && (!groups.has(parent) || deleted.has(parent))) continue;
+    const parentGroup = parent ? groups.get(parent)! : null;
+    if (parentGroup && group) {
+      // A move under another translation of this term or any descendant
+      // would fail and cannot free the previous parent for deletion.
+      const visited = new Set([group]);
+      let ancestor: string | null | undefined = parentGroup;
+      while (ancestor && !visited.has(ancestor)) {
+        visited.add(ancestor);
+        ancestor = parentOf(ancestor);
+      }
+      if (ancestor) continue;
+    }
     if (creating) {
-      const source = patch.translationOf ? str(patch.translationOf) : undefined;
-      const group = source ? groups.get(source) : id;
       if (!group) continue;
       groups.set(id, group);
       const anchor = source && (anchors.get(source) ?? (terms.has(source) ? source : undefined));
@@ -362,10 +408,7 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
         parents.set(group, null);
       }
       // A new translation inherits its group's parent unless explicitly moved.
-      if (source && !moves.has(group)) {
-        const parent = terms.get(source)?.parentId;
-        moves.set(group, parent ? str(parent) : null);
-      }
+      if (source && !moves.has(group)) moves.set(group, parents.get(group) ?? null);
       if (patch.slug && patch.locale)
         created.push({ id, ...pick(patch, "label slug locale description") });
       if (!patch.parentId) continue;
@@ -377,18 +420,15 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
       }
       local.set(id, { ...local.get(id), ...pick(patch, "label slug description") });
     }
-    const group = groups.get(id);
     if (!group || patch.parentId === undefined) continue;
-    const parent = patch.parentId === null ? null : groups.get(str(patch.parentId));
-    // An unavailable parent defers only this move, never unrelated reads.
-    if (parent === undefined) continue;
-    const previous = moves.has(group) ? moves.get(group) : (terms.get(id)?.parentId ?? null);
+    const previous = parentOf(group);
     // EmDash appends the entire translation group on an actual move. An
     // explicit assignment to the current parent leaves that position intact.
-    if (parent !== previous) positions.set(group, index + 1);
-    moves.set(group, parent);
+    if (parentGroup !== previous) positions.set(group, index + 1);
+    moves.set(group, parentGroup);
   }
   return {
+    deletionIssue,
     groups,
     created,
     anchors,
@@ -494,24 +534,6 @@ function simulateList(
     const a = x.args;
     const input = obj(a.input ?? {});
     const owned = sameResource(r, x);
-    if (r.kind === "Layout" && x.method === "delete") {
-      const target = x.ref;
-      const index = items.findIndex(
-        (row) =>
-          (method === "listSections" &&
-            target.kind === "Section" &&
-            row.slug === target.id &&
-            canDeleteSection(row)) ||
-          (method === "listWidgetAreas" &&
-            target.kind === "WidgetArea" &&
-            row.name === target.id) ||
-          ((method === "listMenus" || method === "menuTranslations") &&
-            target.kind === "Menu" &&
-            row.name === target.id &&
-            row.locale === target.locale),
-      );
-      if (index >= 0) items.splice(index, 1);
-    }
     if (first && owned) {
       if (op === "Schema.listCollections" && x.method === "deleteCollection") {
         const i = items.findIndex((item) => item.slug === a.slug);
@@ -774,10 +796,7 @@ export function overlay(
       if (x.method === "setEnabled") obj(result.value).disabled = !x.args.enabled;
     } else if (method === "read" || method === "settings") {
       const value = obj(result.value);
-      if (x.method === "delete") {
-        if (r.kind === "Section" && !canDeleteSection(value)) continue;
-        throw new Error("This resource was deleted.");
-      }
+      if (x.method === "delete") throw new Error("This resource was deleted.");
       if (r.kind === "Taxonomy" && x.method === "update") editTaxonomy(value, obj(x.args.patch));
       else if (x.method === "update" || x.method === "updateSettings")
         Object.assign(value, obj(x.args.patch ?? x.args.changes ?? x.args.settings ?? {}));

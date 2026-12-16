@@ -1,4 +1,11 @@
-import { canDeleteSection, orderedWidgets, termUrlMatches } from "./simulation";
+import {
+  canDeleteSection,
+  orderedWidgets,
+  termUrlMatches,
+  previewTermUpdates,
+  termChanges,
+  temporary,
+} from "./simulation";
 import { richTextFields } from "./rich-text";
 import { ActionApplyError } from "@gadgets/gatekeeper-kit/actions";
 import type { ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
@@ -13,6 +20,7 @@ import {
   modelPath,
   sizedPage,
   inTrash,
+  termInventory,
   type TrashPage,
 } from "./access";
 import {
@@ -47,6 +55,7 @@ export interface ChangePreview {
   restoreBaseline?: string;
   restoreScheduledAt?: string;
   cancelScheduledAt?: string;
+  layoutDeletionId?: string;
   previousTerm?: { slug: string; locale: string };
   restoreState?: string;
   assignmentGroup?: string;
@@ -380,6 +389,40 @@ async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
     throw new Error("The site did not store the upload in this folder.");
   return d;
 }
+
+export async function checkTermDeletion(api: Source, r: Ref, id: unknown, pending: Change[] = []) {
+  const terms = temporary(r.id) ? new Map<string, Data>() : await termInventory(api, str(r.id));
+  const preview = previewTermUpdates(terms, termChanges(r, pending));
+  const issue = preview.deletionIssue(str(id));
+  if (issue === "children")
+    throw new ActionApplyError(
+      "Move or remove child terms in every locale before deleting this term.",
+    );
+  if (issue) throw new ActionApplyError("The term is unavailable in this taxonomy.");
+  return terms.get(str(id));
+}
+
+function layoutDeletion(r: Ref, method: string) {
+  return method === "delete" && ["Menu", "Section", "WidgetArea"].includes(r.kind);
+}
+
+async function layoutDeletionId(api: Source, r: Ref) {
+  const name = seg(r.id);
+  if (r.kind === "Menu") {
+    const menu = await api.get("menus/" + name, { locale: r.locale });
+    if (menu.locale !== r.locale)
+      throw new ActionApplyError("The menu locale changed. Select it again.");
+    return str(menu.id);
+  }
+  const section = r.kind === "Section";
+  const row = record(await api.get((section ? "sections/" : "widget-areas/") + name));
+  if (section && !canDeleteSection(row))
+    throw new ActionApplyError(
+      "Theme sections cannot be deleted. Save a user copy first and delete that copy.",
+    );
+  return str(row.id);
+}
+
 export function requireWidgetOrder(area: Data, ids: unknown) {
   if (!orderedWidgets(rows(area.widgets), ids))
     throw new ActionApplyError("Read the widget area and provide every widget ID exactly once.");
@@ -522,6 +565,8 @@ export async function sendChange(
   const content = (name: string, params: Data, rest: () => Promise<Data>) =>
     route(api, "content_" + name, { collection: r.collection, id: r.id, ...params }, rest, true);
   await ensureParent(api, r);
+  if (layoutDeletion(r, method) && (await layoutDeletionId(api, r)) !== change.layoutDeletionId)
+    throw new ActionApplyError("The layout resource changed. Select it again before deleting it.");
   if (r.kind === "Asset") await asset(api, r);
   if (r.kind === "Menu" && !["rename", "delete"].includes(method)) {
     const d = await api.get(menu(), locale);
@@ -782,7 +827,11 @@ export async function sendChange(
     case "Taxonomy.updateTerm":
     case "Taxonomy.deleteTerm": {
       if (patch.parentId) await memberTerm(api, str(r.id), patch.parentId);
-      const term = await memberTerm(api, str(r.id), a.id);
+      const term =
+        method === "deleteTerm"
+          ? await checkTermDeletion(api, r, a.id)
+          : await memberTerm(api, str(r.id), a.id);
+      if (!term) throw new ActionApplyError("Wait for EmDash to save the term before deleting it.");
       if (patch.slug !== undefined && !termUrlMatches(change, term))
         throw new ActionApplyError(
           "The saved term URL changed. Read the term again and submit a new rename for review.",
@@ -1115,13 +1164,8 @@ export async function checkEdit(
       "Custom fields may affect other translations. Open this credit through Bylines.",
     );
   await ensureParent(api, r);
-  if (r.kind === "Section" && method === "delete") {
-    const section = record(await api.get("sections/" + seg(r.id)));
-    if (!canDeleteSection(section))
-      throw new ActionApplyError(
-        "Theme sections cannot be deleted. Save a user copy first and delete that copy.",
-      );
-  }
+  if (preview && layoutDeletion(r, method))
+    preview.layoutDeletionId = await layoutDeletionId(api, r);
   if (r.kind === "Taxonomy" && method === "updateTerm") {
     const patch = obj(a.patch);
     if (!termEditNeedsReview(patch)) return false;

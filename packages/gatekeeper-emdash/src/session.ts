@@ -37,6 +37,7 @@ import {
   collectionDeletion,
   projectChange,
   requireWidgetOrder,
+  checkTermDeletion,
   sendChange,
   type Change,
   type ChangePreview,
@@ -266,6 +267,17 @@ export class Actions {
         );
     }
   }
+  #pending(view: View, epoch: string) {
+    return view.handle
+      .pending()
+      .map((x) => x.action.payload)
+      .filter((x) => x.epoch === epoch && !this.#answer(x.key, epoch)?.id)
+      .map((x) => ({
+        ...x,
+        ref: this.#ref(x.ref, epoch),
+        args: x.method === "call" ? x.args : this.#arguments(x.args, epoch, false),
+      }));
+  }
   async read(
     view: View,
     ref: Ref,
@@ -278,15 +290,7 @@ export class Actions {
     if (r.kind === "Entry" && (method === "read" || method === "compare"))
       this.#checkPendingEntry(view, r, epoch);
     args = this.#arguments(args, epoch, false);
-    const relevant = view.handle
-      .pending()
-      .map((x) => x.action.payload)
-      .filter((x) => x.epoch === epoch && !this.#answer(x.key, epoch)?.id)
-      .map((x) => ({
-        ...x,
-        ref: this.#ref(x.ref, epoch),
-        args: x.method === "call" ? x.args : this.#arguments(x.args, epoch, false),
-      }));
+    const relevant = this.#pending(view, epoch);
     const privateResult = (value: unknown) => ({ value, needs: [privateNeed(r)] });
     if (r.kind === "PluginCall") {
       const answer = this.#answer(str(r.id), epoch);
@@ -507,20 +511,20 @@ export class Actions {
       (!this.grant.tools || !Object.hasOwn(this.grant.tools, str(input.name)))
     )
       throw new Error("Choose a granted plugin tool.");
-    if (r.kind === "Section" && method === "delete" && temporary(r.id))
-      throw new ActionApplyError("Wait for the section to be saved before deleting it.");
+    if (method === "deleteTerm")
+      await checkTermDeletion(this.api, r, input.id, this.#pending(view, epoch));
+    if (
+      ["Menu", "Section", "WidgetArea"].includes(r.kind) &&
+      method === "delete" &&
+      temporary(r.id)
+    )
+      throw new ActionApplyError("Wait for the layout resource to be saved before deleting it.");
     if (r.kind === "WidgetArea" && method === "reorder") {
       // Check this branch's additions and removals, including provisional IDs.
       // At dispatch sendChange checks the resolved order against the saved area.
       const area = await this.read(view, r, "read", {});
       if ((await this.api.epoch()) !== epoch)
         throw new Error("EmDash reconnected. Read the area again.");
-      await authorize(view.queue, {
-        title: "Check EmDash widget order",
-        description: "Check the widgets in this area before reordering them.",
-        subresources: requirements(this.grant.origin, area.needs),
-        containsRestrictedData: false,
-      });
       requireWidgetOrder(obj(area.value), input.ids);
     }
     if (r.kind === "Schema" && method === "deleteCollection") {

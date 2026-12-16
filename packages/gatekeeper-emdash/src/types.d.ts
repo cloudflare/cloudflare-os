@@ -975,7 +975,7 @@ export interface EmDashEditableTaxonomy extends EmDashTaxonomy {
     patch: { label?: string; slug?: string; parentId?: string | null; description?: string },
   ): Promise<void>;
 
-  /** Removes a term belonging to this taxonomy. */
+  /** Removes one term. First move or delete its group's children in every locale. */
   deleteTerm(id: string): Promise<void>;
 
   /** Sets the manual order for one sibling group. Use null for top-level terms. */
