@@ -22,7 +22,12 @@ const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
  * added (workspace owner is never gated by observer admission; view-only gadget viewers open
  * snapshots without connections).
  *
- * TODO(#1475): Replace this function body with `overseer.preflightConnect(candidate, target)`.
+ * TODO(#1475): Once `Overseer.preflightConnect` (#1475) lands:
+ * 1. Replace `preflightConnectLocal` calls in both frontends' `connectAccessWarning.ts` hooks with
+ *    `overseer.preflightConnect(candidate, target)` and delete `preflightConnectLocal`.
+ * 2. Remove `ChatPane.tsx`'s lazy `listGatekeeperVendors()` `ownerOnly` check (the backend RPC
+ *    handles `{ vendorId, resourceTypeId, urlPattern }` directly).
+ * 3. Add the `!ownerOnly && shareUrl` branch ("Share in Google") to `connectNotice()`.
  */
 export async function preflightConnectLocal(
   overseer: Pick<RpcStub<Overseer>, 'getMetadata' | 'listCollaborators'>,
