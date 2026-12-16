@@ -1451,6 +1451,16 @@ function canAttachLiveWorkToEntry(entry: ChatDisplayEntry | undefined): boolean 
   );
 }
 
+const inlineHtmlBlockCache = new WeakMap<AiChatMessage, boolean>();
+
+function messageHasInlineHtmlBlock(msg: Extract<AiChatMessage, { type: "message" }>): boolean {
+  const cached = inlineHtmlBlockCache.get(msg);
+  if (cached !== undefined) return cached;
+  const result = hasInlineHtmlBlock(msg.message);
+  inlineHtmlBlockCache.set(msg, result);
+  return result;
+}
+
 function isRollupEligible(entry: ChatDisplayEntry): entry is RolledUpDisplayEntry {
   if (entry.type === "workRun") {
     return entry.workSummary !== null && entry.workSummary.workCount > 0;
@@ -1459,7 +1469,7 @@ function isRollupEligible(entry: ChatDisplayEntry): entry is RolledUpDisplayEntr
   const msg = entry.message;
   if (msg.type !== "message" || msg.author.type !== "agent") return false;
   if (msg.embeds && Object.keys(msg.embeds).length > 0) return false;
-  if (hasInlineHtmlBlock(msg.message)) return false;
+  if (messageHasInlineHtmlBlock(msg)) return false;
   return true;
 }
 

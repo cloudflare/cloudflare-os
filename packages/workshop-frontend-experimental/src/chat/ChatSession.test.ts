@@ -2363,5 +2363,31 @@ describe('ChatSession', () => {
       expect(fake.nameChatActivity.mock.calls[0][1]).toHaveLength(16)
       expect(fake.nameChatActivity.mock.calls[1][1]).toHaveLength(2)
     })
+
+    it('keeps viewer-only titles on a single-page chat across reconnect without re-requesting', async () => {
+      vi.useFakeTimers()
+      const historyPage: AiChatHistoryPage = {
+        messages: [userMessage(0, 'Check build'), workMessage(1), agentMessage(2, 'Build is green.')],
+      }
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]), { 0: historyPage })
+      fake.nameChatActivity.mockResolvedValue({ 'p:1:1': 'Viewer-only title' })
+      const session = await started(fake)
+      session.markActivityVisible({ kind: 'phase', firstSequence: 1, lastSequence: 1 })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(fake.nameChatActivity).toHaveBeenCalledTimes(1)
+
+      // Single-page reconnect returns the same messages without persisted activityTitles.
+      session.reconnect()
+      await vi.advanceTimersByTimeAsync(100)
+      const afterSnap = session.getSnapshot()
+      expect(afterSnap.status).toBe('ready')
+      if (afterSnap.status !== 'ready') return
+      const reply = afterSnap.items.find((item) => item.kind === 'assistant')
+      expect(reply?.traceTitle).toBe('Viewer-only title')
+      // Re-marking the already-titled span visible does not re-request naming.
+      session.markActivityVisible({ kind: 'phase', firstSequence: 1, lastSequence: 1 })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(fake.nameChatActivity).toHaveBeenCalledTimes(1)
+    })
   })
 })

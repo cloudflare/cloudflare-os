@@ -1396,8 +1396,10 @@ export class ChatSession {
         earlier = !reached || pageStart === undefined ? [] : cached.filter(({ sequence }) => sequence < pageStart)
         if (earlier.length) {
           nextBeforeSequence = shownFrom
-          retainedTitles = new Map(this.#activityTitles)
         }
+        // Preserve in-memory titles across reconnect refreshes (both retained earlier pages and
+        // viewer-only titles omitted from persisted history); server pageTitles overlay below.
+        retainedTitles = new Map(this.#activityTitles)
         // What this run has received so far goes on top of the history.
         const early = this.#early
         const generation = this.#generation
@@ -1408,7 +1410,14 @@ export class ChatSession {
       this.#messages = new Map([...earlier, ...messages].map((message) => [message.sequence, message]))
       this.#nextBeforeSequence = nextBeforeSequence
       if (retainedTitles) {
-        for (const [key, title] of retainedTitles) this.#activityTitles.set(key, title)
+        for (const [key, title] of retainedTitles) {
+          const parts = key.split(':')
+          const first = Number(parts[1])
+          const last = Number(parts[2])
+          if (this.#messages.has(first) && this.#messages.has(last)) {
+            this.#activityTitles.set(key, title)
+          }
+        }
       }
       for (const titles of pageTitles) this.#mergeActivityTitles(titles)
       this.#rebuildFeed()
