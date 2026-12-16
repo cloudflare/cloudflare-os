@@ -2430,6 +2430,111 @@ describe("domain behavior and observer coverage", () => {
     expect(JSON.stringify(queue.submitAction.mock.calls[0][1])).toContain("fallback navigation");
     expect(verdict({ kind: "Layout" }, "createMenu", {}, false)).toBe(false);
   });
+  it("classifies a keyed block by its saved version and sends that version to the MCP converter", async () => {
+    const { api, session, queue, actions, get, tool, send } = setup();
+    const entry = await session(collectionEntry);
+    api.tools = async () => [{ name: "content_update" }];
+    const versions = [
+      {
+        version: 1,
+        fields: [
+          { slug: "body", type: "text" },
+          { slug: "copy", type: "portableText" },
+        ],
+      },
+      {
+        version: 2,
+        fields: [
+          { slug: "body", type: "portableText" },
+          { slug: "copy", type: "text" },
+        ],
+      },
+    ];
+    const fields = [
+      {
+        slug: "sections",
+        type: "blocks",
+        validation: { allowedTypes: ["box"] },
+        blockTypes: [{ slug: "box", currentVersion: 2, versions }],
+      },
+    ];
+    const saved = {
+      ...story,
+      data: { sections: [{ _type: "box", _key: "box1", _version: 1, body: "Plain" }] },
+    };
+    get.mockImplementation(async (path) =>
+      path.startsWith("schema/") ? { item: { ...model, fields } } : { item: saved, _rev: "1" },
+    );
+    const patch = { _key: "box1", body: "**Still plain**" };
+    const update = (block: Data) =>
+      entry.write("update", { revision: "1", changes: { fields: { sections: [block] } } });
+    await update(patch);
+    expect(await entry.read("read")).toMatchObject({ fields: { sections: [patch] } });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(send).toHaveBeenCalledOnce();
+    expect(tool).not.toHaveBeenCalled();
+    const rich = { ...patch, copy: "**Formatted**" };
+    await update(rich);
+    await expect(entry.read("compare")).rejects.toThrow("pending fields sections");
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    expect(tool).toHaveBeenCalledWith(
+      "content_update",
+      expect.objectContaining({ data: { sections: [{ ...rich, _version: 1 }] } }),
+      true,
+    );
+  });
+  it("rechecks retained blocks for nested removals during approval and apply", async () => {
+    const { session, queue, actions, get, send } = setup();
+    const entry = await session(collectionEntry);
+    const span = { _key: "text", _type: "span", text: "Keep me" };
+    const paragraph = { _key: "p", _type: "block", children: [span] };
+    const image = { _key: "asset", _type: "image", src: "photo" };
+    const body: Data[] = [paragraph, image];
+    const block = { _key: "card", _type: "card", _version: 1, body };
+    const current = { ...story, data: { cards: [block] } };
+    const fields = [
+      {
+        slug: "cards",
+        type: "blocks",
+        blockTypes: [
+          {
+            slug: "card",
+            currentVersion: 1,
+            versions: [{ version: 1, fields: [{ slug: "body", type: "portableText" }] }],
+          },
+        ],
+      },
+    ];
+    get.mockImplementation(async (path) =>
+      path.startsWith("schema/") ? { item: { ...model, fields } } : { item: current, _rev: "1" },
+    );
+    for (const replacement of [
+      undefined,
+      [],
+      [paragraph],
+      [{ ...paragraph, children: [] }, image],
+      [image, { ...paragraph, children: [{ ...span, text: "Edited" }] }],
+    ]) {
+      const next = {
+        _key: "card",
+        _type: "card",
+        ...(replacement !== undefined && { body: replacement }),
+      };
+      await entry.write("update", { revision: "1", changes: { fields: { cards: [next] } } });
+    }
+    expect(queue.submitAction.mock.calls.map(([, d]) => d.autoApprovable)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      true,
+    ]);
+    body.push({ _key: "extra", _type: "image" });
+    await expect(actions.apply(queue.submitAction.mock.calls[4][0])).rejects.toThrow(
+      "now requires manual review",
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
   it("requires review to remove saved blocks while allowing edits that preserve keys", async () => {
     const { session, queue, get } = setup();
     const entry = await session(collectionEntry);

@@ -500,7 +500,8 @@ export async function sendChange(
         status: "draft",
         translationOf: a.entryId,
       };
-      if (check.useContentTool) return tool("content_create", { ...body, collection: r.id });
+      if (check.contentToolFields)
+        return tool("content_create", { ...body, data: check.contentToolFields, collection: r.id });
       return post(collectionPath(r.id), body);
     }
     case "Collection.duplicate": {
@@ -516,8 +517,13 @@ export async function sendChange(
     }
     case "Entry.update": {
       const body = edits(a);
-      if (check.useContentTool)
-        return tool("content_update", { ...body, collection: r.collection, id: r.id });
+      if (check.contentToolFields)
+        return tool("content_update", {
+          ...body,
+          data: check.contentToolFields,
+          collection: r.collection,
+          id: r.id,
+        });
       return put(path(), body);
     }
     case "Entry.publish":
@@ -879,7 +885,7 @@ function role(value: unknown) {
   return n * 10;
 }
 /** The transport choice is recomputed at apply and never persisted in the action. */
-export type EditCheck = { preview?: ChangePreview; useContentTool?: boolean };
+export type EditCheck = { preview?: ChangePreview; contentToolFields?: Data };
 
 /** Check the wire format even when a draft has not been assigned its permanent ID. */
 export async function contentTransport(
@@ -887,21 +893,22 @@ export async function contentTransport(
   input: Data,
   tool: "content_create" | "content_update",
   model?: Data,
+  saved?: Data,
 ) {
   const fields = obj(input.fields ?? {});
-  const { markdown } = richTextFields(model, fields);
+  const { markdown, normalized } = richTextFields(model, fields, saved);
   const restOnly =
     input.references ||
     (tool === "content_create" ? input.createdAt : input.bylines || input.slug === null);
   const hasText =
     markdown.size > 0 ||
     Object.values(fields).some((v) => typeof v === "string" || (!model && Array.isArray(v)));
-  if (!restOnly && hasText && (await supports(api, tool))) return true;
+  if (!restOnly && hasText && (await supports(api, tool))) return normalized;
   if (markdown.size)
     throw new ActionApplyError(
       "Use a Portable Text array for this write. Markdown needs the MCP content tool.",
     );
-  return false;
+  return undefined;
 }
 
 async function transferStep(api: Source, name: string, args: Data, rest: () => Promise<Data>) {
@@ -954,23 +961,34 @@ function rowIdentity(row: unknown) {
   return JSON.stringify(row);
 }
 
-// Rule 1. Compare each saved row with one retained row. Keyed blocks may
-// change in place. For lists without stable row IDs, count exact matches
-// so duplicate values cannot hide a removal.
-function removesRows(saved: unknown[], next: unknown) {
-  if (!saved.length) return false;
+// Rule 1. Supplied blocks replace the whole row. Retaining a key does not
+// preserve omitted text, embeds or nested lists. Keyless rows must match
+// exactly, including the number of occurrences of duplicate values.
+function removesValue(saved: unknown, next: unknown): boolean {
+  if (typeof saved === "string" && saved.trim()) return typeof next !== "string" || !next.trim();
+  if (!Array.isArray(saved) || !saved.length) return false;
   if (!Array.isArray(next) || next.length < saved.length) return true;
-  const counts = new Map<string, number>();
+  const matches = new Map<string, unknown[]>();
   for (const row of next) {
     const id = rowIdentity(row);
-    counts.set(id, (counts.get(id) ?? 0) + 1);
+    const bucket = matches.get(id);
+    if (bucket) bucket.push(row);
+    else matches.set(id, [row]);
   }
   return saved.some((row) => {
     const id = rowIdentity(row);
-    const count = counts.get(id);
-    if (!count) return true;
-    counts.set(id, count - 1);
-    return false;
+    const bucket = matches.get(id);
+    if (!bucket?.length) return true;
+    const retained = bucket.pop();
+    if (!id.startsWith("key:")) return false;
+    const block = obj(retained);
+    return Object.entries(obj(row)).some(
+      ([name, value]) =>
+        name !== "_type" &&
+        name !== "_version" &&
+        name !== "_key" &&
+        removesValue(value, block[name]),
+    );
   });
 }
 
@@ -1026,7 +1044,7 @@ export async function checkEdit(
       Object.values(obj(input.fields ?? {})).some((v) => typeof v === "string" || Array.isArray(v))
     ) {
       const model = await entryModel(api, r, true);
-      check.useContentTool = await contentTransport(api, input, "content_create", model);
+      check.contentToolFields = await contentTransport(api, input, "content_create", model);
     }
   }
   if (r.kind !== "Entry" && r.kind !== "Discussion" && r.kind !== "Thread") return false;
@@ -1052,7 +1070,8 @@ export async function checkEdit(
     if (bylineConflict(item, changes))
       throw new ActionApplyError("The bylines changed. Read the entry again before saving.");
     const model = await entryModel(api, r, true);
-    check.useContentTool = await contentTransport(api, changes, "content_update", model);
+    const saved = obj(item.data ?? {});
+    check.contentToolFields = await contentTransport(api, changes, "content_update", model, saved);
     if (!model) {
       await checkWithoutSchema(api, r, item, changes);
       // Rule 5. A collection field might propagate to a translation added
@@ -1075,18 +1094,8 @@ export async function checkEdit(
     const touched = { ...obj(changes.fields ?? {}), ...obj(changes.references ?? {}) };
     // Compare the supplied values with the saved entry at both submission
     // and apply. Markdown cannot prove that it retained existing embeds.
-    const saved = obj(item.data ?? {});
-    for (const [slug, next] of Object.entries(obj(changes.fields ?? {}))) {
-      const previous = saved[slug];
-      if (Array.isArray(previous) && removesRows(previous, next)) removesContent = true;
-      if (
-        typeof previous === "string" &&
-        previous.trim() &&
-        typeof next === "string" &&
-        !next.trim()
-      )
-        removesContent = true;
-    }
+    for (const [slug, next] of Object.entries(obj(changes.fields ?? {})))
+      if (removesValue(saved[slug], next)) removesContent = true;
     if (item.translationGroup) {
       // Relations belong to the group even on a translatable field.
       const shared =

@@ -280,14 +280,10 @@ export class Actions {
         r.kind === "Entry" &&
         (method === "read" || method === "compare") &&
         create.method === "createDraft"
-          ? await prepareEntryRead(
-              this.api,
-              r,
-              obj(args.options ?? {}),
-              relevant,
-              undefined,
-              method === "compare",
-            )
+          ? await prepareEntryRead(this.api, r, obj(args.options ?? {}), relevant, {
+              comparison: method === "compare",
+              saved: obj(obj(create.args.input).fields ?? {}),
+            })
           : undefined;
       base = localRead(r, method, create, titleField);
     } else {

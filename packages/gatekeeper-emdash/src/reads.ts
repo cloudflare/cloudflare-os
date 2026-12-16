@@ -157,8 +157,7 @@ export async function prepareEntryRead(
   r: Ref,
   options: Data,
   pending: Change[],
-  stale?: Set<string>,
-  comparison = false,
+  { stale, comparison, saved }: { stale?: Set<string>; comparison?: boolean; saved?: Data } = {},
 ) {
   const fields = new Map<string, unknown>();
   for (const change of pending) {
@@ -177,7 +176,7 @@ export async function prepareEntryRead(
   const model = await entryModel(api, r, fields.size > 0);
   if (fields.size) {
     const markdown = options.richText === "markdown";
-    const formats = richTextFields(model, Object.fromEntries(fields));
+    const formats = richTextFields(model, Object.fromEntries(fields), saved);
     const unavailable = markdown ? formats.portable : formats.markdown;
     if (markdown && !model) {
       // Without a schema we cannot distinguish Portable Text and ordinary arrays.
@@ -814,7 +813,10 @@ export async function lookup(
           pending.some(
             (x) => sameResource(r, x) && x.method === "publish" && x.args.revision === revision,
           );
-        titleField = await prepareEntryRead(api, r, options, pending, staleActions);
+        titleField = await prepareEntryRead(api, r, options, pending, {
+          stale: staleActions,
+          saved: obj(item.data ?? {}),
+        });
         return result(
           details(publishing ? await publication(r, item) : item, revision, titleField),
         );
@@ -867,7 +869,11 @@ export async function lookup(
           (await isStale(change, item, revision))
         )
           staleActions.add(change.key);
-      await prepareEntryRead(api, r, {}, pending, staleActions, true);
+      await prepareEntryRead(api, r, {}, pending, {
+        stale: staleActions,
+        comparison: true,
+        saved: obj(item.data ?? {}),
+      });
       const d = await api.get(current() + "/compare");
       if (!revision || revision !== (await entry(api, r)).revision)
         throw new Error("The entry changed during comparison.");
