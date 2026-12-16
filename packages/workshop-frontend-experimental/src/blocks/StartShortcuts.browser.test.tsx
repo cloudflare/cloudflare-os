@@ -451,6 +451,39 @@ describe('StartShortcuts', () => {
     expect(onAdd).toHaveBeenCalledWith('workspace:x', 0)
   })
 
+  it('keeps the drop zone height stable when dragging a two-line tile from its bottom edge', async () => {
+    const onRemove = vi.fn<(shortcut: StartShortcut) => void>()
+    const onReorder = vi.fn<(keys: string[], movedKey?: string) => void>()
+    const tall: StartShortcut[] = [
+      { kind: 'workspace', workspace: { id: 'long', title: 'Quarterly Planning Review Notes', workspaceLabel: 'QP' } },
+    ]
+    const { container } = mount({ shortcuts: tall, addable: [], onRemove, onReorder })
+
+    const tile = await vi.waitFor(() => {
+      const el = container.querySelector<HTMLElement>('[data-card="workspace:long"]')
+      expect(el).not.toBeNull()
+      return el!
+    })
+    const rect = tile.getBoundingClientRect()
+    const startX = rect.left + rect.width / 2
+    const startY = rect.bottom - 2
+
+    tile.querySelector('[data-pin-key]')!.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1, pointerType: 'mouse', clientX: startX, clientY: startY }),
+    )
+    window.dispatchEvent(
+      new PointerEvent('pointermove', { bubbles: true, pointerId: 1, pointerType: 'mouse', clientX: startX + 8, clientY: startY }),
+    )
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-card="shortcut:incoming"]')).not.toBeNull()
+    })
+    window.dispatchEvent(
+      new PointerEvent('pointerup', { bubbles: true, pointerId: 1, pointerType: 'mouse', clientX: startX + 8, clientY: startY }),
+    )
+
+    expect(onRemove).not.toHaveBeenCalled()
+  })
+
   it('keeps long unbroken workspace titles from widening the composer on a narrow screen', async () => {
     host = document.createElement('div')
     host.className = 'flex h-[600px] w-[360px] flex-col'

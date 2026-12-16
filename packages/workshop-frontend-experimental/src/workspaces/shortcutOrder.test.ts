@@ -60,6 +60,16 @@ describe('shortcutOrder preferences', () => {
     expect(store.getSnapshot().starOrder).toEqual(['app:w/1', 'workspace:a', 'workspace:gone'])
   })
 
+  it('appends directory additions after legacy workspace and output stars when starOrder is empty', async () => {
+    const { store, server } = started()
+    await server().updated({
+      workspaceStars: JSON.stringify(['b', 'a']),
+      starredOutputs: JSON.stringify([{ workspaceId: 'b', workpieceId: 1 }]),
+    })
+    setShortcutStarred(store, workspacePinKey('c'), true)
+    expect(store.getSnapshot().starOrder).toEqual(['workspace:b', 'workspace:a', 'app:b/1', 'workspace:c'])
+  })
+
   it('inserts a newly starred shortcut at an explicit drop index', async () => {
     const { store, server } = started()
     await server().updated({})

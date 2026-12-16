@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode } from 'react'
 import {
-  DashboardSquareAddIcon, DashboardSquareRemoveIcon, Delete02Icon, Link04Icon, LinkSquare02Icon, MailOpen01Icon, MoreHorizontalIcon, Notification01Icon,
+  Bug01Icon, DashboardSquareAddIcon, DashboardSquareRemoveIcon, Delete02Icon, Link04Icon, LinkSquare02Icon, MailOpen01Icon, MoreHorizontalIcon, Notification01Icon,
   NotificationOff01Icon, PenIcon, PlusSignIcon, UserAdd01Icon, ViewOffSlashIcon,
 } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
@@ -23,6 +23,8 @@ export type WorkspaceMoreActions = {
   onInvite?: () => void
   /** Whether its notifications are muted for the viewer, and the way to mute or unmute them. */
   mute?: { muted: boolean; onMutedChange: (muted: boolean) => void }
+  /** Opens Report feedback, filed from it. */
+  onReportFeedback?: () => void
 }
 
 export type WorkspaceMoreMenuProps = Omit<WorkspaceMoreActions, 'onRename'> & {
@@ -75,7 +77,7 @@ export const hasWorkspaceMoreItems = (props: WorkspaceMoreItemsProps) => Object.
  * line, delete it or remove it from the list, whichever is the viewer's. In a `DropdownMenu` or a
  * `ContextMenu`.
  */
-export const WorkspaceMoreItems = ({ href, onRename, sidebar, star, onNewChat, onInvite, onMarkRead, mute, removal }: WorkspaceMoreItemsProps) => grouped([
+export const WorkspaceMoreItems = ({ href, onRename, sidebar, star, onNewChat, onInvite, onMarkRead, mute, onReportFeedback, removal }: WorkspaceMoreItemsProps) => grouped([
   [
     onNewChat && <DropdownMenu.Item key="chat" icon={PlusSignIcon} onSelect={onNewChat}>New chat</DropdownMenu.Item>,
     href && <DropdownMenu.Item key="tab" icon={LinkSquare02Icon} onSelect={() => window.open(href, '_blank', 'noopener')}>Open in new tab</DropdownMenu.Item>,
@@ -99,6 +101,7 @@ export const WorkspaceMoreItems = ({ href, onRename, sidebar, star, onNewChat, o
       </DropdownMenu.Item>
     ),
   ],
+  [onReportFeedback && <DropdownMenu.Item key="report" icon={Bug01Icon} onSelect={onReportFeedback}>Report feedback</DropdownMenu.Item>],
   [
     removal?.kind === 'delete' && <DropdownMenu.Item key="delete" icon={Delete02Icon} danger onSelect={removal.onSelect}>Delete workspace…</DropdownMenu.Item>,
     removal?.kind === 'dismiss' && <DropdownMenu.Item key="dismiss" icon={ViewOffSlashIcon} onSelect={removal.onSelect}>Remove from my list…</DropdownMenu.Item>,

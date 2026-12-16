@@ -1,6 +1,6 @@
 import type { FrequentVisit, VisitTarget } from '@gadgets/workshop-shared/api'
 import { appOfPinKey, appPinKey, workspaceOfPinKey, workspacePinKey } from '@/prefs/pinKeys'
-import { MAX_DISMISSED_AUTO_SHORTCUTS, MAX_STAR_ORDER, MAX_STARRED_OUTPUTS, MAX_WORKSPACE_STARS } from '@/prefs/preferenceFields'
+import { MAX_DISMISSED_AUTO_SHORTCUTS, MAX_STAR_ORDER, MAX_STARRED_OUTPUTS, MAX_WORKSPACE_STARS, type AppPreferences } from '@/prefs/preferenceFields'
 import type { UserPreferences } from '@/prefs/UserPreferences'
 import { withStar, withStarOrder } from '@/library/libraryStars'
 
@@ -93,6 +93,15 @@ export const dismissAutoShortcut = (preferences: UserPreferences, key: string) =
     dismissedAutoShortcuts: withDismissed(current.dismissedAutoShortcuts, key),
   }))
 
+const effectiveStarOrder = (current: Pick<AppPreferences, 'starOrder' | 'workspaceStars' | 'starredOutputs'>): string[] => {
+  const saved = [
+    ...current.workspaceStars.map(workspacePinKey),
+    ...current.starredOutputs.map(appPinKey),
+  ]
+  const seen = new Set(current.starOrder)
+  return [...current.starOrder, ...saved.filter((entry) => !seen.has(entry))]
+}
+
 /**
  * Stars a workspace or output (`key`, from `prefs/pinKeys.ts`) as a shortcut at `at` (or at the end
  * of the currently shown shortcuts `currentOrder` when omitted), or unstars it and drops it from
@@ -112,7 +121,7 @@ export const setShortcutStarred = (
   if (workspaceId === undefined && appRef === undefined) return
 
   preferences.change((current) => {
-    const base = (currentOrder ?? current.starOrder).filter((other) => other !== key)
+    const base = (currentOrder ?? effectiveStarOrder(current)).filter((other) => other !== key)
     const placed = at === undefined ? [...base, key] : [...base.slice(0, at), key, ...base.slice(at)]
     const nextOrder = starred
       ? withStarOrder(current.starOrder.filter((other) => other !== key), placed)

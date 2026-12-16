@@ -25,6 +25,8 @@ import { useWorkspaceLooks } from './useWorkspaceLooks'
 import { workspaceLabel } from './workspaceLabel'
 import { useWorkspaceRemoval } from './useWorkspaceRemoval'
 import { removalOf } from './workspaceRemoval'
+import { useFeedbackReportsShown, useReportFeedback } from '@/feedbackReports/FeedbackReportsContext'
+import { reportAccessOf } from '@/feedbackReports/reportContext'
 import { chatsPaused, joinedWorkspaces, workspaceList, workspaceTitle } from './workspaceList'
 
 export type WorkspacesPaneProps = {
@@ -101,6 +103,8 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace,
   }
   // The marks clear as the account says they have.
   const markRead = (what: string, mark: () => Promise<void>) => attempt(`mark ${what} read`, mark)
+  const reportFeedback = useReportFeedback()
+  const feedbackShown = useFeedbackReportsShown()
 
   // What a row and a card are both given.
   const propsOf = (workspace: WorkspaceMetadataWithTimestamps) => ({
@@ -120,6 +124,9 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace,
         // On or off from here: one muted here stays so until it is turned back on.
         onMutedChange: (muted: boolean) => attempt(muted ? 'mute the workspace' : 'unmute the workspace', () => setMuted(workspace.id, muted ? 'indefinite' : false)),
       },
+      onReportFeedback: feedbackShown
+        ? () => reportFeedback({ workspace: { id: workspace.id, access: reportAccessOf(workspace), title: workspaceTitle(workspace) } })
+        : undefined,
     },
     href: workspaceHref?.(workspace.id),
     unread: unread && unreadIds.has(workspace.id) ? { onMarkRead: () => markRead('the workspace', () => unread.markWorkspaceRead(workspace.id)) } : undefined,

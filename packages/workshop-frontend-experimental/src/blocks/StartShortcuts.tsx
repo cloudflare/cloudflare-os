@@ -285,6 +285,9 @@ const StartShortcutsInner = ({ shortcuts, addable = [], autoSlots = 4, onSelect,
   const dropRef = useRef<HTMLDivElement>(null)
   const gridRef = useRef<HTMLDivElement>(null)
   const motionRef = useRef<CardGridMotion>(undefined)
+  // Remember the drop zone's idle height so replacing a tall two-line tile with the placeholder
+  // during a drag never shrinks the drop bounds above the pointer and triggers accidental removal.
+  const idleHeightRef = useRef<number>(undefined)
   const [announcement, setAnnouncement] = useState('')
 
   const keys = shortcuts.map(shortcutKey)
@@ -381,6 +384,7 @@ const StartShortcutsInner = ({ shortcuts, addable = [], autoSlots = 4, onSelect,
   }, [visible])
 
   useLayoutEffect(() => {
+    if (!held && dropRef.current) idleHeightRef.current = dropRef.current.offsetHeight
     motionRef.current?.sync([{ key: 'shortcuts', cards: keys, reorder: onReorder }])
   })
 
@@ -392,6 +396,7 @@ const StartShortcutsInner = ({ shortcuts, addable = [], autoSlots = 4, onSelect,
         ref={dropRef}
         data-start-drop
         {...pinTrigger}
+        style={held && idleHeightRef.current ? { minHeight: idleHeightRef.current } : undefined}
         className={cn(
           '-mx-2 rounded-3xl p-2 transition-colors duration-200',
           held && 'bg-kumo-contrast/4',
