@@ -68,7 +68,13 @@ const maxBytes = 16 * 1024 * 1024;
 
 const reread =
   "Wait for the change to be applied, then read the entry again before submitting a follow-up edit, publish or schedule.";
-type Answer = { epoch: string; id?: string; revision?: string | null; result?: Data };
+type Answer = {
+  epoch: string;
+  id?: string;
+  menuLocale?: string;
+  revision?: string | null;
+  result?: Data;
+};
 function trashPageKey(collection: unknown, id: unknown) {
   return "trashPage:" + JSON.stringify([str(collection), str(id)]);
 }
@@ -199,6 +205,10 @@ export class Actions {
   }
   #ref(ref: Ref, epoch: string, required = false) {
     const r = { ...ref };
+    // A new menu can be stored under a canonical locale such as fr instead of FR.
+    // Only resolve the provisional handle. Pinned grants retain their exact locale.
+    if (r.kind === "Menu" && !r.pin && temporary(r.id))
+      r.locale = this.#answer(r.id, epoch)?.menuLocale ?? r.locale;
     for (const key of ["id", "folder", "entry", "collection"] as const)
       if (r[key]) r[key] = str(this.#resolve(r[key], epoch, required));
     return r;
@@ -544,6 +554,10 @@ export class Actions {
       if (x.method === "call") answer.result = { state: "complete", ...d };
       else {
         answer.id = resume && ref.kind === "Export" ? str(record(d).id) : keyFor(x.method, d, args);
+        if (x.method === "createMenu") {
+          const locale = record(d).locale;
+          if (typeof locale === "string" && locale) answer.menuLocale = locale;
+        }
         if (createsEntry(x)) answer.revision = typeof d._rev === "string" && d._rev ? d._rev : null;
       }
       this.storage.transactionSync(() => {

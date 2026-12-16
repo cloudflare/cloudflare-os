@@ -966,7 +966,22 @@ function rowIdentity(row: unknown) {
 // exactly, including the number of occurrences of duplicate values.
 function removesValue(saved: unknown, next: unknown): boolean {
   if (typeof saved === "string" && saved.trim()) return typeof next !== "string" || !next.trim();
-  if (!Array.isArray(saved) || !saved.length) return false;
+  if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+    const before = obj(saved);
+    const after = next && typeof next === "object" && !Array.isArray(next) ? obj(next) : {};
+    // Image and file fields store their attachment identity in an object.
+    // A dark variant can independently lose or replace its own attachment.
+    if (typeof before.id === "string" && before.id && before.id !== after.id) return true;
+    return Object.entries(before).some(
+      ([name, value]) =>
+        name !== "_type" &&
+        name !== "_version" &&
+        name !== "_key" &&
+        removesValue(value, after[name]),
+    );
+  }
+  if (!Array.isArray(saved)) return saved != null && saved !== "" && next == null;
+  if (!saved.length) return false;
   if (!Array.isArray(next) || next.length < saved.length) return true;
   const matches = new Map<string, unknown[]>();
   for (const row of next) {
@@ -980,15 +995,7 @@ function removesValue(saved: unknown, next: unknown): boolean {
     const bucket = matches.get(id);
     if (!bucket?.length) return true;
     const retained = bucket.pop();
-    if (!id.startsWith("key:")) return false;
-    const block = obj(retained);
-    return Object.entries(obj(row)).some(
-      ([name, value]) =>
-        name !== "_type" &&
-        name !== "_version" &&
-        name !== "_key" &&
-        removesValue(value, block[name]),
-    );
+    return id.startsWith("key:") && removesValue(row, retained);
   });
 }
 

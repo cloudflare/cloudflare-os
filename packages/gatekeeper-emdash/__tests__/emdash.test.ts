@@ -2420,6 +2420,30 @@ describe("domain behavior and observer coverage", () => {
       true,
     ]);
   });
+  it("uses the saved menu locale for provisional handles and their queued edits only", async () => {
+    const { session, queue, get, send, actions } = setup();
+    const layout = await session({ kind: "Layout" });
+    const input = { name: "main", label: "Accueil", locale: "FR" };
+    const created = { ...input, id: "menu-fr", locale: "fr" };
+    const id = await layout.write("createMenu", { input });
+    const handle = layout.child("Menu", id, input.locale);
+    await handle.write("rename", { label: "Navigation" });
+    send.mockResolvedValueOnce(created);
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    get.mockResolvedValue({ ...created, items: [] });
+    expect(await handle.read("read")).toMatchObject({ locale: "fr", label: "Navigation" });
+    expect(get).toHaveBeenCalledWith("menus/main", { locale: "fr" });
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    expect(send).toHaveBeenLastCalledWith(
+      "PUT",
+      "menus/main",
+      { label: "Navigation" },
+      { locale: "fr" },
+    );
+    const pinned = await session({ kind: "Menu", id: "main", locale: "FR", pin: created.id });
+    await expect(pinned.read("read")).rejects.toThrow("locale changed");
+    expect(get).toHaveBeenLastCalledWith("menus/main", { locale: "FR" });
+  });
   it("reviews creation of localized navigation that may displace a fallback menu", async () => {
     const { session, queue } = setup();
     const layout = await session({ kind: "Layout" });
@@ -2535,6 +2559,58 @@ describe("domain behavior and observer coverage", () => {
     );
     expect(send).not.toHaveBeenCalled();
   });
+  it.each(["image", "file"])(
+    "requires review when a retained block drops a saved %s",
+    async (type) => {
+      const { session, queue, get, send, actions } = setup();
+      const entry = await session(collectionEntry);
+      const media: Data = { id: "asset", filename: "asset.bin" };
+      if (type === "image") media.darkVariant = { id: "dark" };
+      const card = { _key: "one", _type: "card", _version: 1 };
+      let block: Data = { ...card, asset: media };
+      const definition = {
+        slug: "cards",
+        type: "blocks",
+        blockTypes: [
+          {
+            slug: "card",
+            currentVersion: 1,
+            versions: [{ version: 1, fields: [{ slug: "asset", type }] }],
+          },
+        ],
+      };
+      get.mockImplementation(async (path) =>
+        path.startsWith("schema/")
+          ? { item: { ...model, fields: [definition] } }
+          : { item: { ...story, data: { cards: [block] } }, _rev: "1" },
+      );
+      const keep = { ...card, asset: { ...media }, title: "New" };
+      const write = (next: Data) =>
+        entry.write("update", { revision: "1", changes: { fields: { cards: [next] } } });
+      for (const next of [
+        card,
+        { ...card, asset: null },
+        { ...card, asset: { ...media, id: "another" } },
+        keep,
+      ])
+        await write(next);
+      expect(queue.submitAction.mock.calls.map(([, d]) => d.autoApprovable)).toEqual([
+        false,
+        false,
+        false,
+        true,
+      ]);
+      if (type === "image") {
+        await write({ ...card, asset: { id: "asset", filename: "asset.bin" } });
+        expect(queue.submitAction.mock.calls.at(-1)?.[1].autoApprovable).toBe(false);
+      }
+      block = { ...card, asset: { ...media, id: "replaced" } };
+      await expect(actions.apply(queue.submitAction.mock.calls[3][0])).rejects.toThrow(
+        "manual review",
+      );
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
   it("requires review to remove saved blocks while allowing edits that preserve keys", async () => {
     const { session, queue, get } = setup();
     const entry = await session(collectionEntry);
