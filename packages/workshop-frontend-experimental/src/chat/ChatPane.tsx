@@ -396,6 +396,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onDenyWebFetch: answering(actions.denyWebFetch),
       onSendSuggestion: sendSuggestion,
       compactionSummary: actions.compactionSummary,
+      onActivityVisible: actions.markActivityVisible,
       blocked: () => connection?.blocked() ?? false,
       onRetry: () => (model.status === 'ready' ? actions.retry(model.id) : setProblem(describeModelProblem(model))),
       onContinue: () => setCreditsShown((shown) => ({ ...shown, open: true })),

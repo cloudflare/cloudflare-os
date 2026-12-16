@@ -110,6 +110,7 @@ const fakeOverseer = (chats: Promise<AiChatMetadata[]>, histories: Record<number
     markChatRead: vi.fn<Overseer['markChatRead']>(async () => {}),
     markChatUnread: vi.fn<Overseer['markChatUnread']>(async () => true),
     viewChat: vi.fn<Overseer['viewChat']>(async () => ({ [Symbol.dispose]: viewDispose }) as unknown as RpcStub<{}>),
+    nameChatActivity: vi.fn<Overseer['nameChatActivity']>(async () => ({})),
   }
 
   const broken = new Set<(error: unknown) => void>()
@@ -2199,6 +2200,69 @@ describe('ChatSession', () => {
 
       await expect(session.compactionSummary(6)).rejects.toThrow('can’t be reached')
       expect(fake.getChatHistory).toHaveBeenCalledOnce()
+    })
+  })
+
+  describe('lazy quick-model activity titles', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    const workMessage = (sequence: number): AiChatMessage => ({
+      chatId: 0,
+      sequence,
+      timestamp: new Date(0),
+      author: agentAuthor,
+      type: 'message',
+      message: '',
+      toolCalls: [
+        { toolCallId: `c${sequence}a`, toolName: 'readFile', input: { filename: 'src/a.ts' } },
+        { toolCallId: `c${sequence}b`, toolName: 'readFile', input: { filename: 'src/b.ts' } },
+      ],
+    })
+
+    it('hydrates activityTitles from history pages without calling nameChatActivity', async () => {
+      vi.useFakeTimers()
+      const historyPage: AiChatHistoryPage = {
+        messages: [userMessage(0, 'Check'), workMessage(1), agentMessage(2, 'Done.')],
+        activityTitles: { 'p:1:1': 'Inspected source modules' },
+      }
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]), { 0: historyPage })
+      const session = await started(fake)
+      const snap = session.getSnapshot()
+      expect(snap.status).toBe('ready')
+      if (snap.status !== 'ready') return
+      const reply = snap.items.find((item) => item.kind === 'assistant')
+      expect(reply?.traceTitle).toBe('Inspected source modules')
+      session.markActivityVisible({ kind: 'phase', firstSequence: 1, lastSequence: 1 })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(fake.nameChatActivity).not.toHaveBeenCalled()
+    })
+
+    it('defers nameChatActivity while active, batches visible spans once idle, and updates the reply', async () => {
+      vi.useFakeTimers()
+      const fake = fakeOverseer(
+        Promise.resolve([chat(0, 'Chat', 1, agentAuthor)]),
+        { 0: page(userMessage(0, 'Check'), workMessage(1), agentMessage(2, 'Done.')) },
+      )
+      fake.nameChatActivity.mockResolvedValue({ 'p:1:1': 'Checked webhook handlers' })
+      const session = await started(fake)
+
+      session.markActivityVisible({ kind: 'phase', firstSequence: 1, lastSequence: 1 })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(fake.nameChatActivity).not.toHaveBeenCalled()
+
+      // Turn finishes -> idle metadata flushes the pending visible span.
+      fake.server().metadata(chat(0, 'Chat', 2))
+      await vi.advanceTimersByTimeAsync(100)
+      expect(fake.nameChatActivity).toHaveBeenCalledTimes(1)
+      expect(fake.nameChatActivity).toHaveBeenCalledWith(0, [{ kind: 'phase', firstSequence: 1, lastSequence: 1 }])
+
+      const snap = session.getSnapshot()
+      expect(snap.status).toBe('ready')
+      if (snap.status !== 'ready') return
+      const reply = snap.items.find((item) => item.kind === 'assistant')
+      expect(reply?.traceTitle).toBe('Checked webhook handlers')
     })
   })
 })

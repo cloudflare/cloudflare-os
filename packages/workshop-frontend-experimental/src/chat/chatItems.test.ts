@@ -773,6 +773,28 @@ describe('toChatFeed', () => {
       expect(after.pinned).toMatchObject([{ kind: 'hook', enabled: false }])
       expect(after.pinned[0]).not.toBe(before.pinned[0])
     })
+
+    it('attaches traceSpan for multi-step traces, skips single-step traces, and hydrates traceTitle from activityTitles', () => {
+      const messages = history([
+        user('Check webhook'),
+        agent({ toolCalls: [read('a.ts'), read('b.ts')] }),
+        agent({ text: 'Checked both files.' }),
+        user('Read one more'),
+        agent({ toolCalls: [read('c.ts')] }),
+        agent({ text: 'Checked one file.' }),
+      ])
+      const unnamed = toChatFeed(messages, viewer)
+      const replies = unnamed.items.filter((item) => item.kind === 'assistant')
+      expect(replies[0].traceSpan).toEqual({ kind: 'phase', firstSequence: 1, lastSequence: 1 })
+      expect(replies[0].traceTitle).toBeUndefined()
+      expect(replies[1].traceSpan).toBeUndefined()
+
+      const named = toChatFeed(messages, { ...viewer, activityTitles: new Map([['p:1:1', 'Checked webhook modules']]) }, unnamed)
+      const namedReplies = named.items.filter((item) => item.kind === 'assistant')
+      expect(namedReplies[0].traceTitle).toBe('Checked webhook modules')
+      expect(namedReplies[0]).not.toBe(replies[0])
+      expect(namedReplies[1]).toBe(replies[1])
+    })
   })
 
   describe('recorded chats', () => {

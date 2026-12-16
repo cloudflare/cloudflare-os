@@ -1,5 +1,6 @@
 import { memo } from 'react'
-import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID } from '@gadgets/workshop-shared/api'
+import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ChatActivitySpan } from '@gadgets/workshop-shared/api'
+import { activityTitleKey } from '@gadgets/workshop-shared/chat-activity'
 import { ActionCard } from '@/blocks/ActionCard'
 import type { FormatIconName } from '@/components/FormatIcon'
 import type { PinSource } from '@/blocks/pinDrag'
@@ -77,6 +78,8 @@ export type ChatItemHandlers = {
   blocked?: () => boolean
   onRetry: () => ActionResult
   onContinue: () => ActionResult
+  /** Notifies the session when a settled unnamed multi-step trace enters the viewport. */
+  onActivityVisible?: (span: ChatActivitySpan) => void
 }
 
 export type ChatItemViewProps = {
@@ -111,7 +114,8 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
   // A reply's row also remembers whether how it came about was shown or put away, and which steps behind it
   // were opened or put away, for when its details are shown.
   const thinking = thinkingKeys(item.key)
-  const open = useOpenKeys(disclosure, item.kind === 'assistant' ? [item.key, thinking.shown, thinking.hidden, ...item.trace.map(({ key }) => key)] : [item.key])
+  const summaryKey = `trace-summary:${item.key}`
+  const open = useOpenKeys(disclosure, item.kind === 'assistant' ? [item.key, thinking.shown, thinking.hidden, summaryKey, ...item.trace.map(({ key }) => key)] : [item.key])
   const isOpen = open.has(item.key)
   const toggle = () => disclosure.toggle(item.key)
   const joins = { above: joinsAbove, below: joinsBelow }
@@ -174,7 +178,25 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
             ? {
                 open: isThinkingShown(open, thinking, thinkingByDefault),
                 onToggle: () => toggleThinking(disclosure, thinking, thinkingByDefault),
-                content: thinkingOf({ steps: item.trace, toggledSteps: open, onToggleStep: disclosure.toggle, startOpen: stepsOpen }),
+                content: thinkingOf({
+                  steps: item.trace,
+                  toggledSteps: open,
+                  onToggleStep: disclosure.toggle,
+                  startOpen: stepsOpen,
+                  summary: item.traceSpan
+                    ? {
+                        label: item.traceTitle ?? `Worked through ${item.trace.length} steps`,
+                        stepCount: item.traceTitle ? item.trace.length : undefined,
+                        animated: Boolean(item.traceTitle),
+                        open: open.has(summaryKey) !== stepsOpen,
+                        onToggle: () => disclosure.toggle(summaryKey),
+                        seenKey: activityTitleKey(item.traceSpan),
+                        onSeen: !item.traceTitle && handlers.onActivityVisible
+                          ? () => handlers.onActivityVisible?.(item.traceSpan!)
+                          : undefined,
+                      }
+                    : undefined,
+                }),
                 shownAlready: tracedWhileShown,
               }
             : undefined}

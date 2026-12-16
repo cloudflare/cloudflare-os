@@ -1,7 +1,7 @@
 import type { RpcStub } from 'capnweb'
 import type { ActionKind } from '@gadgets/workshop-shared/gatekeeper'
-import type { ActionLogEntry, AiChatMessage, AiChatMetadata, AiChatStreamEvent, AiToolCall, ChatCodeBase, ChatMode, Overseer, CapsuleSpecifier, MessageFocus, MessageFormatRef, SlashCommandChoice, SlashCommandRequest } from '@gadgets/workshop-shared/api'
-import { extractThoughtSummary } from '@gadgets/workshop-shared/chat-activity'
+import type { ActionLogEntry, AiChatMessage, AiChatMetadata, AiChatStreamEvent, AiToolCall, ChatActivitySpan, ChatCodeBase, ChatMode, Overseer, CapsuleSpecifier, MessageFocus, MessageFormatRef, SlashCommandChoice, SlashCommandRequest } from '@gadgets/workshop-shared/api'
+import { activityTitleKey, extractThoughtSummary } from '@gadgets/workshop-shared/chat-activity'
 import {
   EMPTY_FEED,
   itemFocus,
@@ -141,6 +141,7 @@ type Calls =
   | 'markChatRead'
   | 'markChatUnread'
   | 'viewChat'
+  | 'nameChatActivity'
 
 /**
  * The part of a workspace's Overseer a session uses, and the lease that must be disposed. The
@@ -282,6 +283,10 @@ export class ChatSession {
   #liveMetadata = false
   #messages = new Map<number, AiChatMessage>()
   #feed: ChatFeed = EMPTY_FEED
+  #activityTitles = new Map<string, string>()
+  #visibleSpans = new Map<string, ChatActivitySpan>()
+  #askedSpans = new Set<string>()
+  #namingTimer: ReturnType<typeof setTimeout> | undefined
   // The chat's actions that wait on a decision, wherever their messages are: read on loading
   // (undefined until then), and kept up here.
   #pendingActions: ActionLogEntry[] | undefined
@@ -404,6 +409,8 @@ export class ChatSession {
     clearTimeout(this.#codeRetry)
     this.#codeRetry = undefined
     this.#codeRetryDelay = 0
+    clearTimeout(this.#namingTimer)
+    this.#namingTimer = undefined
   }
 
   /**
@@ -618,6 +625,78 @@ export class ChatSession {
     if (this.#sendError === undefined) return
     this.#sendError = undefined
     this.#publishReady()
+  }
+
+  /** Records a settled multi-step trace span as visible and lazily requests its quick-model title once idle. */
+  markActivityVisible = (span: ChatActivitySpan) => {
+    const key = activityTitleKey(span)
+    if (this.#activityTitles.has(key) || this.#askedSpans.has(key)) return
+    this.#visibleSpans.set(key, span)
+    this.#scheduleActivityTitles()
+  }
+
+  #mergeActivityTitles(titles: Record<string, string> | undefined): boolean {
+    if (!titles) return false
+    let changed = false
+    for (const [key, title] of Object.entries(titles)) {
+      if (this.#activityTitles.get(key) !== title) {
+        this.#activityTitles.set(key, title)
+        changed = true
+      }
+    }
+    return changed
+  }
+
+  #scheduleActivityTitles() {
+    const overseer = this.#overseer
+    if (
+      !overseer ||
+      !this.#loaded ||
+      this.#deleted ||
+      this.#agentActive ||
+      this.#title === undefined ||
+      typeof overseer.nameChatActivity !== 'function'
+    ) {
+      return
+    }
+    let hasPending = false
+    for (const key of this.#visibleSpans.keys()) {
+      if (!this.#activityTitles.has(key) && !this.#askedSpans.has(key)) {
+        hasPending = true
+        break
+      }
+    }
+    if (!hasPending || this.#namingTimer !== undefined) return
+    const run = this.#run
+    this.#namingTimer = setTimeout(() => {
+      this.#namingTimer = undefined
+      if (run !== this.#run || this.#deleted || !this.#loaded || this.#agentActive || this.#title === undefined) return
+      const currentOverseer = this.#overseer
+      if (!currentOverseer || typeof currentOverseer.nameChatActivity !== 'function') return
+      const batch: ChatActivitySpan[] = []
+      const keys: string[] = []
+      for (const [key, span] of this.#visibleSpans) {
+        if (batch.length >= 16) break
+        if (this.#activityTitles.has(key) || this.#askedSpans.has(key)) continue
+        batch.push(span)
+        keys.push(key)
+        this.#askedSpans.add(key)
+      }
+      if (batch.length === 0) return
+      void Promise.resolve(currentOverseer.nameChatActivity(this.chatId, batch)).then(
+        (titles) => {
+          if (run !== this.#run || this.#deleted) return
+          if (this.#mergeActivityTitles(titles)) {
+            this.#rebuildFeed()
+            this.#publishReady()
+          }
+        },
+        () => {
+          if (run !== this.#run) return
+          for (const key of keys) this.#askedSpans.delete(key)
+        },
+      )
+    }, 50)
   }
 
   /**
@@ -1045,6 +1124,7 @@ export class ChatSession {
       for (const message of page.messages) {
         if (!this.#messages.has(message.sequence)) this.#messages.set(message.sequence, message)
       }
+      this.#mergeActivityTitles(page.activityTitles)
       this.#nextBeforeSequence = page.nextBeforeSequence
       this.#rebuildFeed()
     } catch (error) {
@@ -1076,6 +1156,7 @@ export class ChatSession {
       outputFormats: this.#outputFormats,
       waitingBefore,
       isRun: this.#agent !== undefined,
+      activityTitles: this.#activityTitles,
     }
     this.#feed = toChatFeed(loaded, context, this.#feed)
     this.#work = undefined
@@ -1185,6 +1266,11 @@ export class ChatSession {
     this.#keep = undefined
     this.#codeBase = { known: false }
     this.#codeFed = ''
+    this.#activityTitles = new Map()
+    this.#visibleSpans = new Map()
+    this.#askedSpans = new Set()
+    clearTimeout(this.#namingTimer)
+    this.#namingTimer = undefined
   }
 
   #publish(snapshot: ChatSnapshot) {
@@ -1284,6 +1370,8 @@ export class ChatSession {
       let messages = history.messages
       let earlier: AiChatMessage[] = []
       let nextBeforeSequence = history.nextBeforeSequence
+      const pageTitles: Record<string, string>[] = []
+      if (history.activityTitles) pageTitles.push(history.activityTitles)
       if (refreshing) {
         const shownFrom = this.#nextBeforeSequence
         const cached = [...this.#messages.values()]
@@ -1295,6 +1383,7 @@ export class ChatSession {
             const page = await overseer.getChatHistory(this.chatId, before, MAX_HISTORY_PAGE_SIZE)
             if (run !== this.#run) return
             messages = [...page.messages, ...messages]
+            if (page.activityTitles) pageTitles.push(page.activityTitles)
             nextBeforeSequence = page.nextBeforeSequence
           }
         } catch {
@@ -1313,6 +1402,7 @@ export class ChatSession {
       }
       this.#messages = new Map([...earlier, ...messages].map((message) => [message.sequence, message]))
       this.#nextBeforeSequence = nextBeforeSequence
+      for (const titles of pageTitles) this.#mergeActivityTitles(titles)
       this.#rebuildFeed()
       this.#loaded = true
       this.#retryDelay = 0
@@ -1322,6 +1412,7 @@ export class ChatSession {
       this.#feedCode()
       // What failed to be sent over the old connection goes over this one.
       this.#code?.retry()
+      this.#scheduleActivityTitles()
     } catch (error) {
       this.#lost(run, error)
     }
@@ -1358,6 +1449,8 @@ export class ChatSession {
         if (run !== this.#run || chatId !== this.chatId) return
         this.#deleted = true
         clearTimeout(this.#keepTimer)
+        clearTimeout(this.#namingTimer)
+        this.#namingTimer = undefined
         this.#publish(DELETED)
       },
     }
@@ -1373,6 +1466,7 @@ export class ChatSession {
     this.#feedCode()
     this.#offerKeep(run, chat, false)
     void this.#seekWaiting(run)
+    this.#scheduleActivityTitles()
   }
 
   #applyMetadata(run: number, chat: AiChatMetadata) {
@@ -1391,6 +1485,7 @@ export class ChatSession {
     this.#feedCode()
     this.#offerKeep(run, chat, turnEnded)
     void this.#seekWaiting(run)
+    this.#scheduleActivityTitles()
   }
 
   /**

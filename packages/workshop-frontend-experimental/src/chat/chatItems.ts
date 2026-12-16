@@ -1,5 +1,5 @@
-import { AI_MODEL_CONNECTION_ID, type ActionLogEntry, type AiChatAuthorInfo, type AiChatMessage, type AiToolCall, type GadgetFocus, type MessageFocus, type ModelKind, type OutputIcon } from '@gadgets/workshop-shared/api'
-import { extractThoughtSummary } from '@gadgets/workshop-shared/chat-activity'
+import { AI_MODEL_CONNECTION_ID, type ActionLogEntry, type AiChatAuthorInfo, type AiChatMessage, type AiToolCall, type ChatActivitySpan, type GadgetFocus, type MessageFocus, type ModelKind, type OutputIcon } from '@gadgets/workshop-shared/api'
+import { activityTitleKey, extractThoughtSummary } from '@gadgets/workshop-shared/chat-activity'
 import type { ActionField, ActionKind } from '@gadgets/workshop-shared/gatekeeper'
 import type { AnswerPart } from '@/blocks/AssistantMessage'
 import { webUrl } from '@gadgets/ui'
@@ -106,6 +106,10 @@ export type AssistantItem = Row & {
    * before it was said. Not part of the conversation; there for whoever asks about the message.
    */
   trace: TraceEntry[]
+  /** Sequence span for settled multi-step work in `trace` (2+ tool/observation steps). */
+  traceSpan?: ChatActivitySpan
+  /** Quick-model summary title for `traceSpan`, when persisted or resolved by the server. */
+  traceTitle?: string
 }
 export type OutputItem = Row & {
   kind: 'output'
@@ -313,6 +317,8 @@ export type FeedContext = {
   automatic?: boolean
   /** The agent waits on a person's decision (`AiChatMetadata.awaitingDecision`), which Auto did not make for it. */
   awaited?: boolean
+  /** Persisted or lazily resolved quick-model titles keyed by `activityTitleKey()`. */
+  activityTitles?: ReadonlyMap<string, string>
   /** Formats seen while their `createGadget` call streamed, by tool call id. */
   outputFormats?: ReadonlyMap<string, OutputFormat>
   /**
@@ -694,6 +700,12 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   let acts: DividerItem[] = []
   // The steps since the last message. They are never rows: the next message leaves them behind.
   let work: ToolEntry[] = []
+  let workFirstSeq: number | undefined
+  let workLastSeq: number | undefined
+  const markWorkSeq = (seq: number) => {
+    if (workFirstSeq === undefined) workFirstSeq = seq
+    workLastSeq = seq
+  }
   // When a person last sent something, or the agent last said something: where its next reply's work began.
   let workBegan: number | undefined
 
@@ -727,6 +739,8 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
     pinned = []
     acts = []
     work = []
+    workFirstSeq = undefined
+    workLastSeq = undefined
     turn = String(opener)
     steers = 0
   }
@@ -831,7 +845,12 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
               ]
             : work
           const began = workBegan
-          items.push(emit<AssistantItem>(`assistant:${id}`, [message, began, ...trace], () => ({
+          const traceSpan: ChatActivitySpan | undefined =
+            work.length >= 2 && workFirstSeq !== undefined && workLastSeq !== undefined
+              ? { kind: 'phase', firstSequence: workFirstSeq, lastSequence: workLastSeq }
+              : undefined
+          const traceTitle = traceSpan ? context.activityTitles?.get(activityTitleKey(traceSpan)) : undefined
+          items.push(emit<AssistantItem>(`assistant:${id}`, [message, began, traceSpan?.firstSequence, traceSpan?.lastSequence, traceTitle, ...trace], () => ({
             kind: 'assistant',
             id,
             text,
@@ -840,9 +859,13 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
             sentAt: message.timestamp,
             workedFor: began === undefined ? undefined : Math.max(0, message.timestamp.getTime() - began),
             trace,
+            ...(traceSpan ? { traceSpan } : {}),
+            ...(traceTitle ? { traceTitle } : {}),
           })))
           workBegan = message.timestamp.getTime()
           work = []
+          workFirstSeq = undefined
+          workLastSeq = undefined
         }
         // The thinking behind a step that said nothing is kept with the first thing it did.
         let reasoning = text ? undefined : thought
@@ -852,6 +875,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
           if (!created) {
             const before = reasoning
             work.push(emitStep<CallEntry>(call.toolCallId, [call, before], () => callEntry(call, before)))
+            markWorkSeq(id)
             reasoning = undefined
             continue
           }
@@ -870,7 +894,10 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
         carryOn()
         const log = message.actionLog
         if (!log) notice(message, 'unknown', 'An action whose details are not available')
-        else if (log.type === 'observation') work.push(emitStep<ObservationEntry>(`observation:${id}`, [message], () => observationEntry(log)))
+        else if (log.type === 'observation') {
+          work.push(emitStep<ObservationEntry>(`observation:${id}`, [message], () => observationEntry(log)))
+          markWorkSeq(id)
+        }
         else if (log.type === 'bindHook') {
           pinned.push(emit<HookItem>(`hook:${id}`, [message], () => ({
             kind: 'hook',
@@ -941,6 +968,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
         const last = work.at(-1)
         if (last?.type !== 'call' || last.icon !== 'plug') {
           work.push(emitStep<CallEntry>(`gadget:${id}`, [], () => ({ type: 'call', icon: 'plug', label: 'Used the gadget', sections: [] })))
+          markWorkSeq(id)
         }
         break
       }
@@ -965,6 +993,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
           label: `Received ${methodName}()`,
           sections: argsSummary ? [{ label: 'Arguments', text: argsSummary }] : [],
         })))
+        markWorkSeq(id)
         break
       }
 
