@@ -5,6 +5,7 @@ import { useApi } from '@/rpc/ApiContext'
 import { outputKey } from './libraryList'
 import {
   clearOutputThumbnailCache,
+  deleteCachedOutputThumbnail,
   getCachedOutputThumbnail,
   outputThumbnailCacheKey,
   putCachedOutputThumbnail,
@@ -149,9 +150,13 @@ export const useLibraryThumbnails = ({
     if (accountChanged || apiChanged || reconnecting) {
       clearOutputThumbnailCache()
     }
-    // Always drop shared authorization metadata when leaving Cards mode too so returning never
-    // flashes pre-redaction pixels before a fresh live authorization response arrives.
+    // Drop shared metadata AND shared cached bytes when leaving Cards mode so re-entering always
+    // runs the server's last-handoff authorization check in getOutputThumbnail() before showing pixels.
     if (sharedMetaRef.current.size > 0) {
+      for (const sharedKey of sharedMetaRef.current.keys()) {
+        const out = outputsByKeyRef.current.get(sharedKey)
+        if (out && user?.id) deleteCachedOutputThumbnail(user.id, out.workspaceId, out.workpieceId)
+      }
       sharedMetaRef.current.clear()
       bump()
     }
@@ -455,8 +460,12 @@ export const useLibraryThumbnails = ({
     visibilityEpochRef.current.set(key, (visibilityEpochRef.current.get(key) ?? 0) + 1)
     resolvedSignatureRef.current.delete(key)
     sharedPollCountsRef.current.delete(key)
-    // Require fresh live authorization when a shared card re-enters the viewport (cached WebP
-    // bytes stay in LRU for instant reuse once the fresh resolve confirms the same digest).
+    // Require a fresh last-handoff getOutputThumbnail() check when a shared card re-enters view
+    // so cached pre-redaction bytes can never be reused from a stale batched resolve response.
+    const out = outputsByKeyRef.current.get(key)
+    if (out?.owner && user?.id) {
+      deleteCachedOutputThumbnail(user.id, out.workspaceId, out.workpieceId)
+    }
     if (sharedMetaRef.current.delete(key)) {
       bump()
     }
@@ -465,7 +474,7 @@ export const useLibraryThumbnails = ({
       clearTimeout(timer)
       pendingTimersRef.current.delete(key)
     }
-  }, [bump])
+  }, [bump, user?.id])
 
   const observerForRoot = useCallback((root: Element | null): IntersectionObserver => {
     const existing = observersByRootRef.current.get(root)

@@ -39,6 +39,18 @@ export const putCachedOutputThumbnail = (key: string, bytes: Uint8Array): void =
   }
 }
 
+/** Drops cached entries for one output (used when shared cards leave view so re-entry rechecks auth). */
+export const deleteCachedOutputThumbnail = (
+  userId: string,
+  workspaceId: string,
+  workpieceId: number,
+): void => {
+  const prefix = `${userId}:${workspaceId}:${workpieceId}:`
+  for (const key of cache.keys()) {
+    if (key.startsWith(prefix)) cache.delete(key)
+  }
+}
+
 /** Drops every cached thumbnail (called on sign-out, account switch, or RPC reconnect). */
 export const clearOutputThumbnailCache = (): void => {
   cache.clear()

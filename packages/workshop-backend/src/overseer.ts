@@ -9735,7 +9735,12 @@ class OverseerImpl implements AgentHooks {
     if (existing.captureId) {
       this.#journalThumbnailDeletesLocked(workspaceId, gadgetId, existing.captureId, existing.hasDark, now);
     }
-    this.storage.gadgetThumbnails.delete(gadgetId);
+    // Preserve monotonic generation in a metadata-free row so restoring client.js later can never
+    // reuse an in-flight pre-removal generation counter.
+    this.storage.gadgetThumbnails.put({
+      workpieceId: gadgetId,
+      generation: existing.generation + 1,
+    });
     this.#cancelPoolThumbnailsBestEffort(workspaceId, gadgetId);
     this.markListingDirty("outputs");
     this.#updateAlarm();
@@ -9755,6 +9760,11 @@ class OverseerImpl implements AgentHooks {
       if (!this.#isGadgetThumbnailable(gadgetId)) return;
       let rec = this.#getOrInitThumbnailRecord(gadgetId);
       if (rec.capturedGeneration === rec.generation || rec.failedGeneration === rec.generation) return;
+      // Persist the generation row before enqueuing so any mutable hold during the first capture
+      // durably bumps generation and fences pre-edit pixels.
+      if (!this.storage.gadgetThumbnails.get(gadgetId)) {
+        this.storage.gadgetThumbnails.put(rec);
+      }
       let dueAt = this.#computeThumbnailDueAt(rec, Date.now(), "eager");
       try {
         let pool = this.ctx.exports.ThumbnailPoolDurableObject.getByName("");
@@ -10053,6 +10063,11 @@ class OverseerImpl implements AgentHooks {
     }
     if (!bundle) return { kind: "skip" };
 
+    // Ensure the generation row exists durably before cloning so a mutable hold opening and closing
+    // while this first capture runs always bumps the persisted generation counter.
+    if (!this.storage.gadgetThumbnails.get(workpieceId)) {
+      this.storage.gadgetThumbnails.put(initial);
+    }
     // Local cloned zero-capability snapshot: always deleted in finally on this same Overseer DO.
     let snapshot = this.createGadgetSnapshot(workpieceId);
     let captureResult;
