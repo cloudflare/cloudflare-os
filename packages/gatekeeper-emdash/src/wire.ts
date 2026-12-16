@@ -261,7 +261,7 @@ export interface Source {
 }
 
 /** Discover once before dispatch. A failed or timed-out write is never retried over REST. */
-export async function supports(api: Source, name: string) {
+export async function supports(api: Source, name: string, requiresMcp = false) {
   // A one-time transfer grant works only through MCP. Falling back on
   // a catalog outage would turn a retryable read into a refused REST write.
   const transfer = name.startsWith("site_import_") || name.startsWith("site_export_");
@@ -279,7 +279,7 @@ export async function supports(api: Source, name: string) {
       error.method === "tools/list"
     )
       return true;
-    if (transfer) throw error;
+    if (transfer || requiresMcp) throw error;
     return false;
   }
 }

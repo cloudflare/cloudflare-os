@@ -2274,6 +2274,12 @@ export async function lookup(
     case "Taxonomy.listTerms":
     case "Taxonomy.getTerm":
     case "Taxonomy.termTranslations": {
+      // Term routes resolve a name, not a taxonomy family ID. Recheck
+      // the pin after the last read even for a slug or translation lookup.
+      const termResult = async (value: unknown) => {
+        if (r.pin) await ensureParent(api, r);
+        return result(value);
+      };
       const path = "taxonomies/" + id() + "/terms";
       add("term-list", r.id, options.locale ?? locale);
       const { changes } = await effectiveTermChanges(api, r, pending);
@@ -2319,27 +2325,24 @@ export async function lookup(
         !additions(preview).some((row) => row.slug === a.slug)
       ) {
         const row = obj((await api.get(path + "/" + seg(a.slug), { locale })).term);
-        return result(visibleTerms((view) => edited(view, [row]))[0]);
+        return termResult(visibleTerms((view) => edited(view, [row]))[0]);
       }
       if (method === "termTranslations") {
         const requested = str(a.id);
         if (preview?.deleted.has(requested)) throw new Error("The term is pending deletion.");
         const member = temporary(requested) ? preview?.anchors.get(requested) : requested;
-        const translations: Data[] = [];
+        let translations: Data[] = [];
         if (member) {
-          // Check live membership first. REST also resolves a localized
-          // slug, which can be reassigned before the translations read.
-          const term = inventory ? inventory.get(member) : await memberTerm(api, str(r.id), member);
+          // The membership inventory already includes every locale and
+          // group. Reopening a legacy locale by slug can select a newer
+          // canonical row. Use the same snapshot for both transports.
+          const terms = inventory ?? (await termInventory(api, str(r.id)));
+          const term = terms.get(member);
           if (!term) throw new Error("The term is outside the selected taxonomy.");
-          const data = await route(api, "taxonomy_term_translations", { id: member }, async () => {
-            const target = await selectedTermRoute(api, str(r.id), term);
-            if (!target) throw new Error("This URL no longer selects the requested term.");
-            return api.get(target.resource + "/translations", target.query);
-          });
-          const family = rows(data.translations);
-          if (!family.some((row) => row.id === member))
-            throw new Error("The term translation family changed. Reopen the term.");
-          translations.push(...family);
+          const group = taxonomyGroup(term);
+          translations = [...terms.values()]
+            .filter((row) => taxonomyGroup(row) === group)
+            .toSorted((left, right) => str(left.locale).localeCompare(str(right.locale)));
         }
         const visible = visibleTerms((view) => {
           const group = view?.groups.get(requested);
@@ -2349,7 +2352,7 @@ export async function lookup(
         });
         if (!member && !visible.length)
           throw new Error("Wait for EmDash to create the term before opening its translations.");
-        return result(visible);
+        return termResult(visible);
       }
       // EmDash resolves locale aliases and older stored locale codes.
       const terms =
@@ -2402,9 +2405,9 @@ export async function lookup(
         if (view) filtered.sort((left, right) => view.position(left) - view.position(right));
         return filtered;
       });
-      if (method !== "getTerm") return result(visible);
+      if (method !== "getTerm") return termResult(visible);
       if (!visible.length) throw new Error("No term with that slug in this preview.");
-      return result(visible[0]);
+      return termResult(visible[0]);
     }
     case "Layout.listMenus":
     case "Layout.menuTranslations": {

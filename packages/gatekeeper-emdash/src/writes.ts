@@ -1275,7 +1275,9 @@ export async function contentTransport(
   const hasText =
     markdown.size > 0 ||
     Object.values(fields).some((v) => typeof v === "string" || (!model && Array.isArray(v)));
-  if (!restOnly && hasText && (await supports(api, tool))) return normalized;
+  // Only Markdown requires MCP conversion. Plain field changes can still
+  // use REST if discovery is unavailable.
+  if (!restOnly && hasText && (await supports(api, tool, markdown.size > 0))) return normalized;
   if (markdown.size)
     throw new ActionApplyError(
       "Use a Portable Text array for this write. Markdown needs the MCP content tool.",

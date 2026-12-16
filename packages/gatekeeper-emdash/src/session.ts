@@ -724,14 +724,6 @@ export class Actions {
           : ["library"],
       );
     }
-    // Terms carry only a taxonomy name. Make sure that name still refers
-    // to the same family after fetching its tree or translated terms.
-    if (
-      r.kind === "Taxonomy" &&
-      r.pin &&
-      ["listTerms", "getTerm", "termTranslations"].includes(method)
-    )
-      await ensureParent(this.api, r);
     // Recheck provisional IDs until approval supplies the saved ID. Only
     // carry forward delivered rows, even when authorization has to retry.
     const previous = typeof cursor === "object" ? cursor.preview : undefined;

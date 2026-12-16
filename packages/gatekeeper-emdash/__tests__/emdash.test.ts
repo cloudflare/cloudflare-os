@@ -223,7 +223,6 @@ function termRoutes(terms: Data[]) {
 
 function hierarchicalTerms() {
   const fixture = setup();
-  fixture.api.tools = async () => [{ name: "taxonomy_term_translations" }];
   fixture.api.get = async (path, query) =>
     path === "taxonomies/topics"
       ? { taxonomy: { name: "topics", id: "family", hierarchical: true } }
@@ -4976,34 +4975,46 @@ describe("domain behavior and observer coverage", () => {
       expect(send).not.toHaveBeenCalled();
     },
   );
-  it.each(["current", "shadowed", "reassigned"])(
-    "checks the localized REST translation anchor before and after reading the family (%s)",
-    async (state) => {
-      const { session, get, tool, queue } = setup();
-      const term = { id: "one", slug: "actualité", locale: "fr-FR", label: "Actualité" };
-      const other = { id: "two", slug: "news", locale: "en", label: "News" };
+  it("reads a legacy term's translations from the same inventory despite a shadowed slug", async () => {
+    const { session, api, get, tool, queue } = setup();
+    const term = {
+      id: "one",
+      slug: "actualité",
+      locale: "fr",
+      label: "Actualité",
+      translationGroup: "a",
+    };
+    const other = { id: "two", slug: "news", locale: "en", label: "News", translationGroup: "a" };
+    const canonical = { ...term, id: "three", locale: "fr-FR", translationGroup: "b" };
+    get.mockResolvedValueOnce({ terms: [canonical, { ...term, children: [other] }] });
+    api.tools = vi.fn().mockRejectedValue(new McpResponseLimitError("tools/list", "large"));
+    const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
+    expect(await taxonomy.read("termTranslations", { id: "one" })).toEqual([
+      { id: "two", slug: "news", locale: "en", label: "News" },
+      { id: "one", slug: "actualité", locale: "fr", label: "Actualité" },
+    ]);
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+      requirements(origin, [["term-list", "topics"]]),
+    );
+    expect(get).toHaveBeenCalledExactlyOnceWith("taxonomies/topics/terms");
+    expect(api.tools).not.toHaveBeenCalled();
+    expect(tool).not.toHaveBeenCalled();
+  });
+  it.each(["listTerms", "getTerm", "termTranslations"])(
+    "checks the taxonomy pin inside %s after the final term read",
+    async (method) => {
+      const { api, get } = setup();
+      const ref: Ref = { kind: "Taxonomy", id: "topics", pin: "family" };
+      const term = { id: "one", slug: "news", locale: "en", label: "Other" };
       get
-        .mockResolvedValueOnce({ terms: [term] })
-        .mockResolvedValueOnce({ term: state === "shadowed" ? other : term })
-        .mockResolvedValueOnce({ translations: state === "reassigned" ? [other] : [term, other] });
-      const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
-      const read = taxonomy.read("termTranslations", { id: "one" });
-      if (state === "current") {
-        await expect(read).resolves.toEqual([term, other]);
-        expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
-          requirements(origin, [["term-list", "topics"]]),
-        );
-      } else {
-        await expect(read).rejects.toThrow(
-          state === "shadowed" ? "requested term" : "family changed",
-        );
-        expect(queue.authorizeObservation).not.toHaveBeenCalled();
-      }
-      const path = "taxonomies/topics/terms/actualit%C3%A9";
-      expect(get).toHaveBeenNthCalledWith(2, path, { locale: term.locale });
-      if (state === "shadowed") expect(get).toHaveBeenCalledTimes(2);
-      else expect(get).toHaveBeenLastCalledWith(path + "/translations", { locale: term.locale });
-      expect(tool).not.toHaveBeenCalled();
+        .mockResolvedValueOnce({ taxonomy: { translationGroup: "family" } })
+        .mockResolvedValueOnce(method === "getTerm" ? { term } : { terms: [term] })
+        .mockResolvedValueOnce({ taxonomy: { translationGroup: "replacement" } });
+      await expect(
+        lookup(api, { ...grant, ref }, ref, method, { id: "one", slug: "news" }),
+      ).rejects.toThrow("taxonomy changed");
+      expect(get).toHaveBeenCalledTimes(3);
+      expect(get.mock.calls[2][0]).toBe("taxonomies/topics");
     },
   );
   it("keeps term identity across renames and fallback locales and checks a taxonomy only once", async () => {
@@ -5033,8 +5044,6 @@ describe("domain behavior and observer coverage", () => {
     expect(api.binary).toHaveBeenCalledWith("taxonomies");
     expect(await taxonomy.read("getTerm", { slug: "after" })).toEqual(child);
     expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(inventory);
-    api.tools = async () => [{ name: "taxonomy_term_translations" }];
-    tool.mockResolvedValueOnce({ translations: [child] });
     expect(await taxonomy.read("termTranslations", { id: child.id })).toMatchObject([
       { id: child.id },
     ]);
@@ -5048,7 +5057,7 @@ describe("domain behavior and observer coverage", () => {
     );
     terms[0].children = [];
     await expect(taxonomy.read("termTranslations", { id: child.id })).rejects.toThrow("outside");
-    expect(tool).toHaveBeenCalledTimes(1);
+    expect(tool).not.toHaveBeenCalled();
     const history = [...inventory, ...old, ...ids];
     expect(await canRead(api, history)).toEqual(history.map(() => true));
     vi.mocked(api.binary).mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
@@ -5826,7 +5835,6 @@ describe("domain behavior and observer coverage", () => {
     get.mockImplementation(async (_, params) => ({
       terms: terms.filter((term) => !params?.locale || term.locale === params.locale),
     }));
-    tool.mockResolvedValue({ translations: [en] });
     const id = await editing.write("createTerm", {
       input: {
         translationOf: en.id,
@@ -5853,7 +5861,7 @@ describe("domain behavior and observer coverage", () => {
       { id, parentId: "new" },
     ]);
     expect(await editing.read("termTranslations", { id })).toEqual(saved);
-    expect(tool).toHaveBeenLastCalledWith("taxonomy_term_translations", { id: en.id }, false);
+    expect(tool).not.toHaveBeenCalled();
     expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toContain(
       requirements(origin, [["term-list", "topics"]])[0],
     );
@@ -5881,7 +5889,7 @@ describe("domain behavior and observer coverage", () => {
     expect(JSON.stringify(queue.authorizeObservation.mock.calls)).not.toContain("pending:");
   });
   it("keeps provider locale aliases and pending term parents through previews", async () => {
-    const { session, get, tool } = hierarchicalTerms();
+    const { session, get } = hierarchicalTerms();
     const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
     const child = { id: "child", slug: "enfant", label: "Enfant", locale: "fr", parentId: null };
     const sibling = { ...child, id: "other", slug: "other", label: "Other", locale: "en" };
@@ -5895,7 +5903,6 @@ describe("domain behavior and observer coverage", () => {
         ),
       };
     });
-    tool.mockResolvedValue({ translations: [sibling] });
     const options = { locale: "FR" };
     expect(await taxonomy.read("listTerms", { options })).toEqual([child]);
     const parent = await taxonomy.write("createTerm", {
@@ -5947,6 +5954,44 @@ describe("domain behavior and observer coverage", () => {
       expect(send).not.toHaveBeenCalled();
     },
   );
+  it.each(["createDraft", "update"] as const)(
+    "keeps approved Markdown %s pending across a discovery outage",
+    async (method) => {
+      const { session, api, get, tool, send, queue, actions } = setup();
+      const fields = [{ type: "portableText", slug: "body", translatable: true }];
+      get.mockImplementation(async (path) =>
+        path.startsWith("schema/") ? { item: { ...model, fields } } : { item: story, _rev: "1" },
+      );
+      const name = method === "createDraft" ? "content_create" : "content_update";
+      const list = vi.fn<Source["tools"]>().mockResolvedValue([{ name }]);
+      api.tools = list;
+      const posts = await session({ kind: "Collection", id: "posts" });
+      const input = { fields: { body: "**Markdown**" } };
+      if (method === "createDraft") await posts.write(method, { input });
+      else await posts.child("Entry", story.id).write(method, { revision: "1", changes: input });
+      const id = queue.submitAction.mock.calls[0][0];
+      list.mockRejectedValueOnce(new Error("temporary discovery failure"));
+      expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+      expect(tool).not.toHaveBeenCalled();
+      tool.mockResolvedValue({ item: { ...story, data: input.fields }, _rev: "2" });
+      await actions.apply(id);
+      expect(tool).toHaveBeenCalledExactlyOnceWith(
+        name,
+        expect.objectContaining({ data: input.fields }),
+        true,
+      );
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+  it("uses REST for ordinary fields when discovery is temporarily unavailable", async () => {
+    const { session, api, send, tool, queue, actions } = setup();
+    api.tools = vi.fn().mockRejectedValue(new Error("outage"));
+    const posts = await session({ kind: "Collection", id: "posts" });
+    await posts.write("createDraft", { input: { fields: { title: "News" } } });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(tool).not.toHaveBeenCalled();
+  });
   it("rejects Markdown before queuing REST-only creates and updates with known Portable Text fields", async () => {
     const { session, api, get, queue } = setup();
     const fields = [{ type: "portableText", slug: "body", translatable: true }];
