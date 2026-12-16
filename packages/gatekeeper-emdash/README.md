@@ -27,7 +27,7 @@ Workshop requests the permissions for the selected card. If you connect all reso
 
 To add permissions while keeping existing bindings on a connection that cannot verify your identity, close the reconnect window and select **Connect new account** in Workshop. EmDash 1.7.1 generally requires admin scope to identify the user with a bearer token. The reconnect form explains whether existing bindings will need replacing.
 
-Disconnecting asks EmDash to revoke the OAuth access and refresh tokens before Workshop removes the account. If the site is unavailable, revoke the grant there. Manage personal access tokens in your EmDash profile.
+After Workshop confirms an OAuth reconnect, it asks EmDash to revoke the previous grant. Disconnecting asks EmDash to revoke the OAuth access and refresh tokens before Workshop removes the account. If the site is unavailable, revoke the grant there. Manage personal access tokens in your EmDash profile.
 
 On OAuth reconnect, the permissions selected last time are checked by default. You can change them before continuing. Workshop activates the new credentials only after it confirms the handoff. The site stays fixed. When EmDash can return a stable user ID from `auth/me`, the same user can continue using existing bindings. A different user, or a token without access to that ID, needs fresh bindings. Reconnect never transfers pending actions or cached results to the new credentials.
 

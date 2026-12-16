@@ -54,6 +54,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
         const form = new URLSearchParams(await req.text());
         const granted = new Map([
           ["asset-only", "media:read media:write"],
+          ["replacement", "media:read media:write"],
           ["admin-only", "admin"],
           ["writer", "content:read content:write"],
           ["subscriber", "content:read media:read"],
@@ -62,17 +63,25 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           throw Error("missing PKCE verifier or unknown code");
         return Response.json({
           access_token:
-            form.get("code") === "subscriber" ? "subscriber-token" : "fake-access-token",
+            form.get("code") === "subscriber"
+              ? "subscriber-token"
+              : form.get("code") === "replacement"
+                ? "replacement-token"
+                : "fake-access-token",
           token_type: "Bearer",
-          refresh_token: "fake-refresh-token",
+          refresh_token:
+            form.get("code") === "replacement" ? "replacement-refresh" : "fake-refresh-token",
           scope: granted,
           expires_in: 3600,
         });
       }
       if (
-        !["Bearer fake-access-token", "Bearer subscriber-token"].includes(
-          req.headers.get("Authorization"),
-        )
+        revoked.some(({ token }) => req.headers.get("Authorization") === "Bearer " + token) ||
+        ![
+          "Bearer fake-access-token",
+          "Bearer subscriber-token",
+          "Bearer replacement-token",
+        ].includes(req.headers.get("Authorization"))
       )
         return new Response(null, {
           status: 401,
@@ -344,7 +353,10 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       "media/one": {
         item: {
           ...resource,
-          filename: "x.png",
+          filename:
+            req.headers.get("Authorization") === "Bearer replacement-token"
+              ? "replacement.png"
+              : "x.png",
           storageKey: "images/x.png",
           mimeType: "image/png",
           size: 1,
@@ -406,7 +418,12 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
     denied: true,
     verified: true,
   });
-  assert.deepEqual(revoked, [{ token: "fake-access-token" }, { token: "fake-refresh-token" }]);
+  assert.deepEqual(revoked, [
+    { token: "fake-access-token" },
+    { token: "fake-refresh-token" },
+    { token: "replacement-token" },
+    { token: "replacement-refresh" },
+  ]);
   assert.equal(titles.site, "B");
   assert.equal(titles.writer, "New title");
   assert.equal(writerSlug, "edited");

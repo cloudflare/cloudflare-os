@@ -559,15 +559,21 @@ export class Test extends DurableObject {
     const finalGrants = (await expanding.describe()).grantedResourceTypeIds;
     if (!finalGrants.includes("collection") || !finalGrants.includes("asset"))
       throw Error("reopened consent lost a resource");
-    const oauthAccount = async (resourceTypeIds, scopes, code) => {
-      const o = await vendor.connectAccount(this.ctx.exports.Callback({}), {
-        resourceTypeIds,
-      });
+    const oauthAccount = async (resourceTypeIds, scopes, code, reconnect) => {
+      const o =
+        reconnect ??
+        (await vendor.connectAccount(this.ctx.exports.Callback({}), {
+          resourceTypeIds,
+        }));
       const redirect = await worker.fetch(
         new Request(o.url, {
           method: "POST",
           headers: { Origin: url.origin },
-          body: new URLSearchParams({ site: "https://login.example.org", scope: "settings:read" }),
+          body: new URLSearchParams({
+            site: "https://login.example.org",
+            scope: "settings:read",
+            ...(reconnect && { replace: "yes" }),
+          }),
         }),
         this.env,
         this.ctx,
@@ -585,11 +591,15 @@ export class Test extends DurableObject {
       finish.searchParams.set("state", qargs.get("state"));
       finish.searchParams.set("code", code);
       const oauth = await worker.fetch(new Request(finish), this.env, this.ctx);
-      if (oauth.status !== 200 || !(await oauth.text()).includes("/connect/handoff"))
+      if (
+        oauth.status !== 200 ||
+        !(await oauth.text()).includes(reconnect ? "fake-reconnect" : "/connect/handoff")
+      )
         throw Error("OAuth handoff failed " + oauth.status);
       const replay = await worker.fetch(new Request(finish), this.env, this.ctx);
       if (replay.status === 200 && (await replay.text()).includes("/connect/handoff"))
         throw Error("code replayed");
+      if (reconnect) return;
       return this.ctx.exports.GatekeeperUserImpl({
         props: { accountObjectId: new URL(o.url).pathname.split("/").at(-2) },
       });
@@ -773,6 +783,18 @@ export class Test extends DurableObject {
     const form = await worker.fetch(new Request(again.url), this.env, this.ctx);
     if (!(await form.text()).includes('value="settings:read" checked'))
       throw Error("OAuth reconnect lost selected scopes");
+    await oauthAccount(["asset", "users"], "media:read media:write admin", "replacement", again);
+    const readPhoto = async (name) => {
+      const bound = await oauthUser.getGatekeeperClassFor(editablePhoto);
+      const binding = this.ctx.facets.get(name, () => ({ class: bound.class }));
+      using assetSession = await binding.startSession(new Queue());
+      return (await assetSession.read()).filename;
+    };
+    if ((await readPhoto("before-confirmation")) !== "x.png")
+      throw Error("premature OAuth replacement");
+    await oauthUser.commitReconnect(await this.env.TEST.getByName("reconnect").stage());
+    if ((await readPhoto("after-confirmation")) !== "replacement.png")
+      throw Error("lost replacement grant");
     await oauthUser.revoke();
     return {
       reconnected: true,

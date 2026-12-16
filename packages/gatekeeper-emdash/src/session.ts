@@ -295,8 +295,14 @@ export class Actions {
       if (!temporary(destination)) await ensureParent(this.api, r);
     }
     let base: Result;
-    if (temporary(r.id)) {
-      const create = relevant.find((x) => x.key === r.id);
+    const redirect = r.kind === "Redirects" && method === "get";
+    const provisional = redirect ? args.id : r.id;
+    if (temporary(provisional)) {
+      const create = relevant.find(
+        (x) =>
+          x.key === provisional &&
+          (!redirect || (x.ref.kind === "Redirects" && x.method === "create")),
+      );
       if (!create)
         throw new Error("The creating action is no longer pending. Reopen the resource.");
       const titleField =

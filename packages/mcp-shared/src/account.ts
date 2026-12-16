@@ -767,6 +767,9 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     if (tokens && discovery && client) await this.revokeTokens(tokens, discovery, client);
   }
 
+  /** Opt in only when revoking an old grant cannot also invalidate a new grant. */
+  protected readonly independentOAuthGrants: boolean = false;
+
   /** Connectors with a provider-specific revocation API can use the same guarded OAuth fetch. */
   protected async revokeOAuthToken(...args: Parameters<typeof revokeToken>): Promise<void> {
     await revokeToken(...args);
@@ -825,14 +828,17 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     }
     this.validateReconnectGrant?.(staged.server.serverId, staged.tokens?.scope);
     const kv = this.ctx.storage.kv;
-    // The reconnect observed a server that takes no OAuth credential, so the live grant is retired
-    // rather than replaced. It is revoked below, with the discovery and client it was issued under,
-    // which this commit drops -- after which revoke() could no longer reach it.
-    const retired = staged.tokens ? null : {
-      tokens: kv.get<OAuthTokens>("tokens"),
+    // Keep the original discovery and client until the replacement is live. Some servers
+    // revoke all grants for a client at once, so replacing OAuth is opt-in for revocation.
+    const previous = kv.get<OAuthTokens>("tokens");
+    const retire = previous && (!staged.tokens || (this.independentOAuthGrants
+      && previous.access_token !== staged.tokens.access_token
+      && (!previous.refresh_token || previous.refresh_token !== staged.tokens.refresh_token)));
+    const retired = retire ? {
+      tokens: previous,
       discovery: kv.get<OAuthDiscoveryState>("oauthDiscovery"),
       client: kv.get<StoredOAuthClientInformation>("oauthClient"),
-    };
+    } : null;
     // Live reads can start a refresh after the reconnect began. Invalidate those reads
     // at the handoff too, even when the new user connects to the same endpoint.
     this.advanceLiveGeneration();

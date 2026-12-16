@@ -574,6 +574,47 @@ describe("queued changes", () => {
     );
     expect(send).not.toHaveBeenCalled();
   });
+  it("opens a provisional redirect only in its branch and follows edits through approval", async () => {
+    const { session, queue, get, send, actions } = setup();
+    const ref = { kind: "Redirects" } as const;
+    const routes = await session(ref, "editing");
+    const other = await session(ref, "reviewing");
+    const rule = { source: "/old", destination: "/new", enabled: false };
+    const id = await routes.write("create", { rule });
+    const pending = { ...rule, id, type: 301, hits: 0, groupName: null };
+    expect(await routes.read("get", { id })).toEqual(pending);
+    await routes.write("update", { id, patch: { destination: "/changed" } });
+    const edited = { ...pending, destination: "/changed" };
+    expect(await routes.read("get", { id })).toEqual(edited);
+    await expect(other.read("get", { id })).rejects.toThrow("no longer pending");
+    expect(get).not.toHaveBeenCalled();
+    expect(queue.authorizeObservation).toHaveBeenCalledTimes(2);
+    for (const [observation] of queue.authorizeObservation.mock.calls)
+      expect(observation).toMatchObject({ containsRestrictedData: false, subresources: [] });
+    get.mockResolvedValueOnce({ items: [] });
+    expect(await routes.read("list")).toEqual([edited]);
+    const saved = { ...pending, id: "r1" };
+    send.mockResolvedValueOnce(saved);
+    await actions.apply(queue.submitAction.mock.calls[0][0], "editing");
+    get.mockResolvedValueOnce(saved);
+    expect(await routes.read("get", { id })).toEqual({ ...edited, id: saved.id });
+    expect(get).toHaveBeenLastCalledWith("redirects/r1");
+    expect(queue.authorizeObservation.mock.calls.at(-1)?.[0]).toMatchObject({
+      containsRestrictedData: true,
+      subresources: requirements(origin, [["restricted-Redirects"]]),
+    });
+  });
+  it("does not query EmDash after a pending redirect is deleted or rejected", async () => {
+    const { session, get, queue, actions } = setup();
+    const routes = await session({ kind: "Redirects" });
+    const id = await routes.write("create", { rule: { source: "/old", type: 410 } });
+    await routes.write("delete", { id });
+    await expect(routes.read("get", { id })).rejects.toThrow("deleted");
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    await expect(routes.read("get", { id })).rejects.toThrow("no longer pending");
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+  });
   it("distinguishes an inactive new route from modifying a deployed route", () => {
     const routes: Ref = { kind: "Redirects" };
     expect(verdict(routes, "create", { rule: { enabled: false } }, false)).toBe(true);

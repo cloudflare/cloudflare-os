@@ -70,10 +70,25 @@ function edit(value: Data, x: Change, titleField?: string) {
   value.revision = revisionFor(x);
 }
 
+function pendingRedirect(change: Change) {
+  const rule = obj(change.args.rule);
+  return {
+    id: change.key,
+    hits: 0,
+    source: rule.source,
+    type: rule.type ?? 301,
+    destination: rule.type === 410 || rule.type === 451 ? "" : (rule.destination ?? ""),
+    enabled: rule.enabled ?? true,
+    groupName: rule.groupName ?? null,
+  };
+}
+
 export function localRead(r: Ref, method: string, change: Change, titleField?: string): Result {
   const needs: Need[] =
     r.kind === "Entry" ? [["editorial", String(r.collection)]] : [privateNeed(r)];
   const a = change.args;
+  if (r.kind === "Redirects" && method === "get")
+    return { needs: [], value: pendingRedirect(change) };
   // No provider data is present in the local transfer receipt.
   if (method === "status")
     return { needs: [], value: { state: "pending", id: change.key, stage: null, progress: null } };
@@ -448,7 +463,7 @@ function simulateList(
       if (op === "CollectionModel.listFields" && x.method === "addField")
         items.push({ ...obj(a.field), id: x.key });
       if (op === "Redirects.list" && x.method === "create" && !Object.keys(options).length)
-        items.unshift({ ...obj(a.rule), id: x.key, hits: 0 });
+        items.unshift(pendingRedirect(x));
       if (
         op === "Bylines.list" &&
         x.method === "create" &&

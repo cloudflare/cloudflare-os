@@ -32,6 +32,9 @@ export class EmDashAccount extends McpAccountBase<Env> {
   protected log() {
     return logger;
   }
+  /** EmDash issues an independent refresh grant for each authorization code. */
+  protected override readonly independentOAuthGrants = true;
+
   /**
    * EmDash 1.7 omits revocation_endpoint and reads a JSON body. Use this
    * convention only for EmDash's own issuer and token endpoint.
@@ -222,7 +225,7 @@ export class EmDashAccount extends McpAccountBase<Env> {
   override async commitReconnect(stageId: string) {
     const old = this.requireServer().serverId;
     await super.commitReconnect(stageId);
-    if (this.requireServer().serverId !== old) this.#forget(old);
+    if (this.server()?.serverId !== old) this.#forget(old);
   }
   protected override async probe(server: ConnectedServer, accessToken: string | null) {
     const result = await this.#probeAccess(server, accessToken);
