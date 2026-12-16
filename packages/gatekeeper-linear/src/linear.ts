@@ -2691,14 +2691,15 @@ function describeParent(
 
 function fieldTextValue(description: ActionDescription, label: string): string | undefined {
   const field = description.fields?.find(f => f.label === label);
-  if (!field) return undefined;
+  if (!field || field.truncated !== undefined) return undefined;
   if (field.kind === "inline" || field.kind === "text") return field.value;
   return undefined;
 }
 
 function fieldListValue(description: ActionDescription, label: string): string[] | undefined {
   const field = description.fields?.find(f => f.label === label);
-  return field?.kind === "list" ? field.items : undefined;
+  if (!field || field.truncated !== undefined) return undefined;
+  return field.kind === "list" ? field.items : undefined;
 }
 
 // On-demand approval card rendered strictly from the gatekeeper's pending `StoredAction` and the

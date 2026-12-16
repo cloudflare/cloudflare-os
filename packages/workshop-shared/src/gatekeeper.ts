@@ -1385,9 +1385,10 @@ export interface Gatekeeper<Session> extends DurableObject {
    * Called on demand by the Overseer when a client displays a pending approval card; never stored
    * in the action log. Called with no session, so nothing here is an observation: return only data
    * from the pending action record and `description` that `description` (its prose and fields) may
-   * show, never unguarded provider reads. Gatekeeper scripts, network requests, popups, and link
-   * navigation are blocked by frame policy, so emit plain text rather than `<a href>` and escape
-   * all untrusted values (see `@gadgets/gatekeeper-kit/action-card`).
+   * show, never unguarded provider reads. Gatekeeper scripts, network requests, popups, and
+   * top-level navigation are blocked by frame policy (and parent CSP makes `<a href>` unusable
+   * inside the frame), so emit plain text rather than `<a href>` and escape all untrusted values
+   * (see `@gadgets/gatekeeper-kit/action-card`).
    */
   renderActionCard?(action: number, description: ActionDescription): Promise<string | null>;
 

@@ -2,8 +2,9 @@
  * Safe, Kumo-tokenized static HTML builders for `Gatekeeper.renderActionCard()`.
  *
  * Approval cards run inside an opaque-origin sandboxed frame where gatekeeper scripts, network
- * requests, and popups are blocked, and link navigation is disallowed by host frame policy (do not
- * emit `<a href>`). The Workshop host provides these Kumo CSS custom properties on `:root`
+ * requests, popups, and top-level navigation are blocked (and parent CSP makes `<a href>` unusable
+ * inside the frame; emit plain text instead). The Workshop host provides these Kumo CSS custom
+ * properties on `:root`
  * (switched automatically between light and dark):
  *
  * - Surfaces & borders: `--color-kumo-base`, `--color-kumo-elevated`, `--color-kumo-tint`,

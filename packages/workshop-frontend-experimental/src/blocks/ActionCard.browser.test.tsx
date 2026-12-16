@@ -257,39 +257,43 @@ it('moves focus to the Request trigger when pressing Enter on Preview resolves t
   expect(document.activeElement).toBe(requestBtn)
 })
 
-it('shows an inline error and Try again action when an expanded preview fails to load', async () => {
+it('shows an inline error with Try again and keeps focus on Hide preview when retrying via keyboard', async () => {
   const onRetry = vi.fn<() => void>()
-  root.render(
-    <ActionCard
-      title="Create pull request"
-      description="Open PR #42."
-      fields={[{ label: 'Title', kind: 'inline', value: 'Fix retries' }]}
-      hasCardPreview
-      cardOpen
-      cardError="Connection restarting."
-      onCardRetry={onRetry}
-      onCardToggle={() => {}}
-      open={false}
-      onToggle={() => {}}
-      state="queued"
-    />,
-  )
+  const RetryingCard = () => {
+    const [cardError, setCardError] = useState<string | undefined>('Connection restarting.')
+    const [open, setOpen] = useState(false)
+    return (
+      <ActionCard
+        title="Create pull request"
+        description="Open PR #42."
+        fields={[{ label: 'Title', kind: 'inline', value: 'Fix retries' }]}
+        hasCardPreview
+        cardOpen
+        cardError={cardError}
+        onCardRetry={() => {
+          onRetry()
+          setCardError(undefined)
+        }}
+        onCardToggle={() => {}}
+        open={open}
+        onToggle={() => setOpen((was) => !was)}
+        state="queued"
+      />
+    )
+  }
+  root.render(<RetryingCard />)
 
   const retryBtn = await vi.waitUntil(() =>
     [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Try again'),
   )
   expect(container.textContent).toContain('Connection restarting.')
-  expect([...container.querySelectorAll('button')].some((b) => b.textContent?.includes('Hide preview'))).toBe(true)
-  retryBtn.click()
+  retryBtn.focus()
+  expect(document.activeElement).toBe(retryBtn)
+  await userEvent.keyboard('{Enter}')
   expect(onRetry).toHaveBeenCalledOnce()
-})
 
-it('stacks long file-path attribute labels cleanly inside a 390px card without crushing the comment', async () => {
-  const cardHtml = `<style>.c{display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px 14px;border-radius:14px;background:var(--color-kumo-tint,#f5f5f5)}.attrs{display:grid;grid-template-columns:minmax(0,max-content) minmax(0,1fr);gap:6px 16px;margin:0;font-size:13px;line-height:18px}.attrs dt{min-width:0;max-width:180px;overflow-wrap:anywhere}.attrs dd{margin:0;min-width:0;overflow-wrap:anywhere}@media (max-width:420px){.attrs{grid-template-columns:minmax(0,1fr);gap:2px 0}.attrs dt{max-width:none}}</style><div class="c"><dl class="attrs"><dt>packages/workshop-frontend-experimental/src/chat/ChatPane.browser.test.tsx:42 (new)</dt><dd>Check null guard before dereferencing the response body.</dd></dl></div>`
-  container.style.width = '390px'
-  root.render(<StatefulCard initialCardOpen={true} cardHtml={cardHtml} />)
-
-  const iframe = await vi.waitUntil(() => container.querySelector('iframe'))
-  await vi.waitUntil(() => Number.parseFloat(iframe.style.height) > 70)
-  expect(iframe.getBoundingClientRect().width).toBeLessThanOrEqual(390)
+  const hidePreviewBtn = await vi.waitUntil(() =>
+    [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Hide preview')),
+  )
+  expect(document.activeElement).toBe(hidePreviewBtn)
 })

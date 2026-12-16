@@ -1123,6 +1123,28 @@ describe("pending commit walk", () => {
     expect(reviewCard).toContain("src/app.ts:42 (new)");
     expect(reviewCard).toContain("Check null &lt;guard&gt; before dereferencing.");
 
+    // Large inline review batches cap rows in the preview card and note remaining comments.
+    const bigReview: PostReviewActionData = {
+      ...reviewAction,
+      approvalId: 102,
+      provisionalReviewId: "~r2",
+      review: {
+        decision: "comment",
+        revision: { baseSha: BASE, headSha: HEAD1 },
+        diffComments: Array.from({ length: 10 }, (_, idx) => ({
+          provisionalCommentId: `~bc${idx}`,
+          target: { subjectType: "line" as const, path: `src/f${idx}.ts`, line: idx + 1, side: "new" as const },
+          bodyMarkdown: `Comment ${idx}`,
+        })),
+      },
+    };
+    const bigReviewQueue = new TestApprovalQueue();
+    await gk.submitReview(bigReviewQueue, bigReview);
+    const bigReviewCard = await gk.renderActionCard(bigReview.approvalId, bigReviewQueue.submitted[0].description);
+    expect(bigReviewCard).toContain("src/f7.ts:8 (new)");
+    expect(bigReviewCard).not.toContain("src/f8.ts:9 (new)");
+    expect(bigReviewCard).toContain("+2 more diff comments");
+
     // removeLabels warns that it replaces the full label set from a submission-time snapshot.
     const removeSome: GitHubActionData = {
       type: "removeLabels",

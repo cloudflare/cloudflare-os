@@ -131,7 +131,10 @@ export const ActionCard = (props: ActionCardProps) => {
   const [saidAuto, setSaidAuto] = useState(false)
   if (automatic && !saidAuto) setSaidAuto(true)
   const showPreviewTrigger = Boolean(hasCard && onCardToggle)
+  const showCardError = Boolean(hasCard && cardOpen && !loadedCardHtml && cardError)
+  const previewButtonRef = useRef<HTMLButtonElement>(null)
   const previewFocusedRef = useRef(false)
+  const retryFocusedRef = useRef(false)
   const requestTriggerRef = useRef<HTMLButtonElement>(null)
   // If a focused `Preview` trigger disappears (for example, when an on-demand renderer answers
   // `null` for an individual action), hand keyboard focus to the `Request` trigger instead of
@@ -142,10 +145,19 @@ export const ActionCard = (props: ActionCardProps) => {
       requestTriggerRef.current?.focus()
     }
   }, [showPreviewTrigger])
+  // When pressing Enter on `Try again` clears the error box to start a retry, move focus to the
+  // stable `Hide preview` trigger rather than dropping it to `document.body`.
+  useLayoutEffect(() => {
+    if (!showCardError && retryFocusedRef.current) {
+      retryFocusedRef.current = false
+      ;(previewButtonRef.current ?? requestTriggerRef.current)?.focus()
+    }
+  }, [showCardError])
   // One stable toggle trigger for `cardHtml` keeps keyboard focus intact across expand/collapse,
   // and sits on the same quiet row as `Exact request` so collapsed cards mount zero iframes.
   const previewTrigger = showPreviewTrigger && (
     <button
+      ref={previewButtonRef}
       type="button"
       aria-expanded={cardOpen}
       onClick={onCardToggle}
@@ -243,10 +255,19 @@ export const ActionCard = (props: ActionCardProps) => {
       <section aria-labelledby={`${id}-title`} className="contents">
         {heading}
         {hasCard && cardOpen && loadedCardHtml && <ActionCardFrame html={loadedCardHtml} title={title} />}
-        {hasCard && cardOpen && !loadedCardHtml && cardError && (
+        {showCardError && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-kumo-tint px-3.5 py-2.5 text-sm text-kumo-subtle">
             <p className="min-w-0 flex-1">{cardError}</p>
-            {onCardRetry && <Button variant="ghost" onClick={onCardRetry}>Try again</Button>}
+            {onCardRetry && (
+              <Button
+                variant="ghost"
+                onClick={onCardRetry}
+                onFocus={() => { retryFocusedRef.current = true }}
+                onBlur={() => { retryFocusedRef.current = false }}
+              >
+                Try again
+              </Button>
+            )}
           </div>
         )}
         {hasSidebar && (

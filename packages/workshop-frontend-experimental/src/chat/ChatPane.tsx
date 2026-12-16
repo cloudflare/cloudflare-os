@@ -413,7 +413,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
         },
       )
     }
-  }, [wantedCardIds, actions])
+  }, [wantedCardIds, actions, cardEpoch])
   // In Auto, what it still asks about is what its organization requires approval for.
   const automatic = chat.status === 'ready' && chat.mode === 'auto'
   // Review until the chat's own is read, as a new chat is.

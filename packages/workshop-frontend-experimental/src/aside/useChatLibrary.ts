@@ -81,16 +81,23 @@ export const useChatLibrary = (beside: BesideRef | undefined): ChatLibrary => {
     ],
     [items, fromChat, workspaceId, connections, branch],
   )
-  return {
-    items,
-    outputs: outputs ?? NONE,
-    known,
-    reading: beside !== undefined && library.status === 'loading',
-    problem: library.status === 'failed' ? library.message : undefined,
-    retry: library.status === 'failed' ? library.retry : undefined,
-    connections,
-    previews,
-    actionCards,
-    settledCapabilities,
-  }
+  const reading = beside !== undefined && library.status === 'loading'
+  const problem = library.status === 'failed' ? library.message : undefined
+  const retry = library.status === 'failed' ? library.retry : undefined
+  const resolvedOutputs = outputs ?? NONE
+  return useMemo(
+    () => ({
+      items,
+      outputs: resolvedOutputs,
+      known,
+      reading,
+      problem,
+      retry,
+      connections,
+      previews,
+      actionCards,
+      settledCapabilities,
+    }),
+    [items, resolvedOutputs, known, reading, problem, retry, connections, previews, actionCards, settledCapabilities],
+  )
 }

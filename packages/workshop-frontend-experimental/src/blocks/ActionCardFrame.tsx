@@ -3,7 +3,7 @@ import { ArrowUpRight01Icon } from '@/components/icons'
 import { readInlineViewTheme, type InlineViewTheme } from './inlineViewFrame'
 
 export type ActionCardFrameProps = {
-  /** Trusted gatekeeper-authored static HTML fragment (`ActionDescription.cardHtml`). */
+  /** Trusted gatekeeper-authored static HTML fragment (from `Gatekeeper.renderActionCard()`). */
   html: string
   /** Accessible name for the sandboxed iframe. */
   title: string

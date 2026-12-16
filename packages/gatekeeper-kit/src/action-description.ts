@@ -14,11 +14,11 @@ import type {
   ActionDescription, ActionField, ActionFieldSyntax,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
-  BIDI_CONTROLS, byteLength, escapeDisplayableText, hasInexactLineBreaks, hasUndisplayable,
+  BIDI_CONTROLS, byteLength, hasInexactLineBreaks, hasUndisplayable,
   INVISIBLE, INVISIBLE_GLOBAL, truncateToBytes,
 } from "./text-budget";
 
-export { escapeDisplayableText, truncateToBytes };
+export { truncateToBytes };
 
 /**
  * Longest description the builder renders, in UTF-8 bytes of prose and fields together. The

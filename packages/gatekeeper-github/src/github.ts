@@ -576,7 +576,9 @@ function renderGitHubActionCard(action: GitHubAction) {
       });
     case "postReview": {
       const { review } = action;
-      const commentAttrs: ItemCardAttribute[] = (review.diffComments ?? []).map(({ target, bodyMarkdown }) => {
+      const MAX_REVIEW_COMMENT_ROWS = 8;
+      const comments = review.diffComments ?? [];
+      const commentAttrs: ItemCardAttribute[] = comments.slice(0, MAX_REVIEW_COMMENT_ROWS).map(({ target, bodyMarkdown }) => {
         const where = target.subjectType === "file"
           ? `${target.path} (whole file)`
           : `${target.path}:${target.startLine !== undefined
@@ -584,6 +586,13 @@ function renderGitHubActionCard(action: GitHubAction) {
             : ""}${target.line} (${target.side})`;
         return { label: where, value: cardExcerpt(bodyMarkdown, 180) };
       });
+      if (comments.length > MAX_REVIEW_COMMENT_ROWS) {
+        const extra = comments.length - MAX_REVIEW_COMMENT_ROWS;
+        commentAttrs.push({
+          label: "More comments",
+          value: `+${extra} more diff ${extra === 1 ? "comment" : "comments"}; review all below.`,
+        });
+      }
       return itemCard({
         iconUrl: GITHUB_PR_ICON,
         key: `${repo}#${action.pullId}`,

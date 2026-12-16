@@ -241,7 +241,7 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
       const cardDefault = cardPreview?.defaultOpen === true
       const cardOpen = hasCardPreview && actionCardKeys ? isCardExpanded(open, actionCardKeys, cardDefault) : undefined
       const onCardToggle = hasCardPreview && actionCardKeys ? () => toggleCardExpanded(disclosure, actionCardKeys, cardDefault) : undefined
-      const sidebarPreview = !hasCardPreview && onPreview
+      const sidebarPreview = item.state === 'pending' && !item.kept && !item.goesAhead && !hasCardPreview && onPreview
         ? {
             headline: sidebarSummaryHeadline(item.description, item.title),
             detail: resource?.title,
