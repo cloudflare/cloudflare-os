@@ -134,6 +134,8 @@ describe('WorkspaceNav', () => {
       expect(found).not.toBeNull()
       return found!
     })
+    // A list that was scrolled keeps its place, which scrolls the tiles away once they scroll with it.
+    nav().lastElementChild!.scrollTop = 120
     focus(tile)
     elsewhere.focus()
     expect(document.activeElement).toBe(elsewhere)
@@ -199,5 +201,32 @@ describe('WorkspaceNav', () => {
     await new Promise((resolve) => setTimeout(resolve, 800))
     expect(scrolls()).toBe(true)
     expect(Math.abs(top(row) - was)).toBeLessThanOrEqual(1)
+  })
+
+  it('stays at its top, on the tiles, when there was nothing but tiles to see', async () => {
+    // Ten lines of compact tiles, which fill the nav: no chat is in sight.
+    const { nav, render, scrolls, rows, top } = mount(true, 60)
+    await vi.waitFor(() => expect(scrolls()).toBe(true))
+    expect(top(rows()[0]!)).toBeGreaterThanOrEqual(nav().clientHeight)
+
+    render(false)
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    expect(nav().scrollTop).toBe(0)
+  })
+
+  it('leaves the list where the user scrolls it to while the tiles are still growing', async () => {
+    const { nav, render, scrolls, rows } = mount(true, 30)
+    await vi.waitFor(() => expect(scrolls()).toBe(true))
+    nav().style.overflowAnchor = 'none'
+    // Into the chats, with room left to scroll.
+    nav().scrollTop = rows()[2]!.offsetTop
+
+    render(false)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    nav().dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 220 }))
+    nav().scrollTop += 220
+    const taken = nav().scrollTop
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    expect(nav().scrollTop).toBe(taken)
   })
 })

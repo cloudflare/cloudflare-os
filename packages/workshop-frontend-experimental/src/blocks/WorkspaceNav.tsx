@@ -73,6 +73,16 @@ type MenuTarget = { kind: 'chat'; chat: SidebarChat } | { kind: 'workspace'; wor
 /** Whether the tiles' area is taller than half the nav, when it scrolls with the list. */
 const pinsAreTall = (area: HTMLElement, nav: HTMLElement) => area.offsetHeight > nav.clientHeight / 2
 
+const OWN_SCROLL = ['wheel', 'touchmove', 'pointerdown', 'keydown'] as const
+
+/** Hears of the user scrolling `scroller` themselves, or about to, by a wheel, a finger, its scrollbar or a key. */
+const onOwnScroll = (scroller: HTMLElement, heard: () => void) => {
+  for (const event of OWN_SCROLL) scroller.addEventListener(event, heard, { passive: true })
+  return () => {
+    for (const event of OWN_SCROLL) scroller.removeEventListener(event, heard)
+  }
+}
+
 const RowGroup = ({ rows, rail, children }: { rows: string; rail: boolean; children: ReactNode }) => {
   const { listRef, underlayRef, hoverUnderlayRef } = useWorkspaceUnderlay(rows)
   useRowSlide(listRef, rows, [underlayRef, hoverUnderlayRef])
@@ -279,10 +289,16 @@ const WorkspaceNavList = ({
     }
     if (settle()) return undefined
     const observer = new ResizeObserver(() => {
-      if (settle()) observer.disconnect()
+      if (settle()) stop()
     })
+    // The list is theirs once they scroll it themselves: it is not put back from where they took it.
+    const unlisten = onOwnScroll(scroller, () => stop())
+    const stop = () => {
+      observer.disconnect()
+      unlisten()
+    }
     observer.observe(growing)
-    return () => observer.disconnect()
+    return stop
   }
   const density = useRef(compactPins)
   useLayoutEffect(() => {
@@ -292,7 +308,11 @@ const WorkspaceNavList = ({
     if (density.current === compactPins || rail || !area || !nav) return
     // Now, rather than once the area is seen to have another size, which is after it is drawn:
     // the list is still scrolled as it was, and the tiles' area has yet to start for its new height.
-    const to = listTop(pinsTall ? nav : scrollRef.current)
+    const scroller = pinsTall ? nav : scrollRef.current
+    const top = listTop(scroller)
+    // Only a list that was scrolled, and in sight: one at its top stays there, under the tiles, and
+    // while there is nothing but tiles to see, a row that is not seen has no place to be kept.
+    const to = scroller && scroller.scrollTop > 0 && top !== undefined && top < scroller.clientHeight ? top : undefined
     const tall = pinsAreTall(area, nav)
     // Still scrolling with the list, they are taller or shorter over it all the same, and not
     // every browser keeps what is under them where it was.
@@ -321,10 +341,16 @@ const WorkspaceNavList = ({
     const observer = new ResizeObserver(() => {
       const active = document.activeElement
       if (active && nav.contains(active) && active.matches(':focus-visible')) sight.current(active)
-      if (growing.offsetHeight === pins.offsetHeight) observer.disconnect()
+      if (growing.offsetHeight === pins.offsetHeight) stop()
     })
+    // Scrolled away from by hand meanwhile, it is left where they took the list from.
+    const unlisten = onOwnScroll(nav, () => stop())
+    const stop = () => {
+      observer.disconnect()
+      unlisten()
+    }
     observer.observe(growing)
-    return () => observer.disconnect()
+    return stop
   }, [compactPins, rail])
   // Faded where they scroll, the tiles with the list or the list alone (below).
   useScrollFadeFallback(navRef, pinsTall)
