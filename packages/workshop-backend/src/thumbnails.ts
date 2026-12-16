@@ -31,6 +31,8 @@ export const UPLOAD_CLAIM_TTL_MS = 90_000;
 
 /** Maximum capture attempts per generation before suppressing retries until the next edit. */
 export const THUMBNAIL_MAX_ATTEMPTS = 3;
+/** Maximum browser-replacement (`browser_dead`) retries per queued job before dropping stale demand. */
+const MAX_INFRA_ATTEMPTS = 5;
 
 const CLAIM_LEASE_MS = 60_000;
 const DEFAULT_MAX_LANES = 16;
@@ -53,9 +55,6 @@ const INFRA_BASE_BACKOFF_MS = 5_000;
 const INFRA_MAX_BACKOFF_MS = 60_000;
 const ALARM_BUDGET_MS = 10 * 60_000;
 
-const CACHE_ORIGIN = "https://thumbnails.cfos.internal";
-const CONTENT_TYPE_WEBP = "image/webp";
-const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 
 type ThumbnailLogFields = {
   event?: string;
@@ -97,39 +96,21 @@ export function outputThumbnailR2Key(
 }
 
 /**
- * Reads an immutable WebP thumbnail through `caches.default` -> `BLUEPRINT_CONTENT`.
- * Callers MUST authorize the requesting user before invoking this helper.
+ * Reads a private WebP thumbnail directly from `BLUEPRINT_CONTENT` R2 (never retaining private
+ * screenshots in unpurgeable per-PoP `caches.default` after deletion). Callers MUST authorize
+ * the requesting user before invoking this helper.
  */
-export async function readCachedOutputThumbnail(
+export async function readOutputThumbnail(
   env: Pick<Cloudflare.Env, "BLUEPRINT_CONTENT">,
-  ctx: Pick<ExecutionContext, "waitUntil">,
   workspaceId: string,
   workpieceId: WorkpieceId,
   captureId: string,
   dark?: boolean,
 ): Promise<Uint8Array | null> {
   const key = outputThumbnailR2Key(workspaceId, workpieceId, captureId, dark);
-  const cacheUrl = `${CACHE_ORIGIN}/${key}`;
-  const cache = typeof caches !== "undefined" ? caches.default : undefined;
-  if (cache) {
-    const cached = await cache.match(cacheUrl);
-    if (cached) {
-      return new Uint8Array(await cached.arrayBuffer());
-    }
-  }
   const object = await env.BLUEPRINT_CONTENT.get(key);
   if (!object) return null;
-  const bytes = new Uint8Array(await object.arrayBuffer());
-  if (cache) {
-    const response = new Response(bytes, {
-      headers: {
-        "Content-Type": CONTENT_TYPE_WEBP,
-        "Cache-Control": IMMUTABLE_CACHE_CONTROL,
-      },
-    });
-    ctx.waitUntil(cache.put(cacheUrl, response).catch(() => {}));
-  }
-  return bytes;
+  return new Uint8Array(await object.arrayBuffer());
 }
 
 /** Next UTC midnight (epoch ms), when Workers Free Browser Run daily limits reset. */
@@ -225,6 +206,7 @@ type PendingCaptureRow = {
   requested_at: number;
   due_at: number;
   attempts: number;
+  infra_attempts: number;
   claim_id: string | null;
   claimed_at: number | null;
 };
@@ -294,6 +276,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
         requested_at INTEGER NOT NULL,
         due_at INTEGER NOT NULL,
         attempts INTEGER NOT NULL DEFAULT 0,
+        infra_attempts INTEGER NOT NULL DEFAULT 0,
         claim_id TEXT,
         claimed_at INTEGER,
         PRIMARY KEY (workspace_id, workpiece_id)
@@ -323,6 +306,11 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
       INSERT OR IGNORE INTO scheduler_state (id, next_acquire_allowed_at, quota_blocked_until, infra_error_streak)
       VALUES (1, 0, 0, 0);
     `);
+    try {
+      this.#sql.exec(`ALTER TABLE pending_captures ADD COLUMN infra_attempts INTEGER NOT NULL DEFAULT 0`);
+    } catch {
+      // Column already exists on fresh or migrated tables.
+    }
   }
 
   #configuredMaxLanes(): number {
@@ -351,7 +339,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
     const now = Date.now();
     const clampedDue = Math.max(0, Math.trunc(dueAt));
     const existing = this.#sql.exec<PendingCaptureRow>(
-      `SELECT workspace_id, workpiece_id, generation, requested_at, due_at, attempts, claim_id, claimed_at
+      `SELECT workspace_id, workpiece_id, generation, requested_at, due_at, attempts, infra_attempts, claim_id, claimed_at
        FROM pending_captures WHERE workspace_id = ? AND workpiece_id = ?`,
       workspaceId,
       workpieceId,
@@ -360,8 +348,8 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
     let effectiveRowDue = clampedDue;
     if (!existing) {
       this.#sql.exec(
-        `INSERT INTO pending_captures (workspace_id, workpiece_id, generation, requested_at, due_at, attempts)
-         VALUES (?, ?, ?, ?, ?, 0)`,
+        `INSERT INTO pending_captures (workspace_id, workpiece_id, generation, requested_at, due_at, attempts, infra_attempts)
+         VALUES (?, ?, ?, ?, ?, 0, 0)`,
         workspaceId,
         workpieceId,
         generation,
@@ -373,7 +361,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
       // completion fence sees the mismatch cleanly and never deletes the new generation.
       this.#sql.exec(
         `UPDATE pending_captures
-         SET generation = ?, due_at = ?, attempts = 0
+         SET generation = ?, due_at = ?, attempts = 0, infra_attempts = 0
          WHERE workspace_id = ? AND workpiece_id = ?`,
         generation,
         clampedDue,
@@ -381,17 +369,23 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
         workpieceId,
       );
     } else if (generation === existing.generation) {
-      // Viewport demand can pull forward an ordinary debounce/cooldown (`attempts === 0`), but
-      // must NEVER shorten an active failure retry backoff (`attempts > 0`).
+      // Fresh demand resets the infrastructure retry budget; pull forward ordinary debounce/cooldown
+      // (`attempts === 0`), never an active gadget failure retry backoff (`attempts > 0`).
       if (existing.attempts === 0 && clampedDue < existing.due_at && !existing.claim_id) {
         this.#sql.exec(
-          `UPDATE pending_captures SET due_at = ?
+          `UPDATE pending_captures SET due_at = ?, infra_attempts = 0
            WHERE workspace_id = ? AND workpiece_id = ? AND claim_id IS NULL AND attempts = 0`,
           clampedDue,
           workspaceId,
           workpieceId,
         );
       } else {
+        this.#sql.exec(
+          `UPDATE pending_captures SET infra_attempts = 0
+           WHERE workspace_id = ? AND workpiece_id = ?`,
+          workspaceId,
+          workpieceId,
+        );
         effectiveRowDue = existing.due_at;
       }
     } else {
@@ -993,7 +987,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
       if (remainingDue > 0 && !excessUpperLane) {
         while (lane.inFlight < SLOTS_PER_LANE && remainingDue > 0) {
           const job = this.#sql.exec<PendingCaptureRow>(
-            `SELECT workspace_id, workpiece_id, generation, requested_at, due_at, attempts, claim_id, claimed_at
+            `SELECT workspace_id, workpiece_id, generation, requested_at, due_at, attempts, infra_attempts, claim_id, claimed_at
              FROM pending_captures
              WHERE claim_id IS NULL AND due_at <= ?
              ORDER BY due_at ASC, requested_at ASC
@@ -1120,7 +1114,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
 
     const doneNow = Date.now();
     const currentRow = this.#sql.exec<PendingCaptureRow>(
-      `SELECT workspace_id, workpiece_id, generation, requested_at, due_at, attempts, claim_id, claimed_at
+      `SELECT workspace_id, workpiece_id, generation, requested_at, due_at, attempts, infra_attempts, claim_id, claimed_at
        FROM pending_captures WHERE workspace_id = ? AND workpiece_id = ?`,
       job.workspace_id,
       job.workpiece_id,
@@ -1180,15 +1174,29 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
         );
       }
     } else if (result.kind === "browser_dead") {
-      // Release claim without burning gadget attempts and retire this browser session once any
-      // sibling slots finish, counting browser death at most once per lane.
-      this.#sql.exec(
-        `UPDATE pending_captures SET claim_id = NULL, claimed_at = NULL
-         WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ?`,
-        job.workspace_id,
-        job.workpiece_id,
-        claimId,
-      );
+      // Bound infrastructure retries separately from gadget-failure attempts: drop unrefreshed
+      // demand after MAX_INFRA_ATTEMPTS without marking `failedGeneration` so a persistent Browser
+      // Run outage cannot keep launching browsers after the user leaves Library.
+      const nextInfraAttempts = currentRow.infra_attempts + 1;
+      if (!newerGenerationQueued && nextInfraAttempts >= MAX_INFRA_ATTEMPTS) {
+        this.#sql.exec(
+          `DELETE FROM pending_captures
+           WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ? AND generation = ?`,
+          job.workspace_id,
+          job.workpiece_id,
+          claimId,
+          job.generation,
+        );
+      } else {
+        this.#sql.exec(
+          `UPDATE pending_captures SET claim_id = NULL, claimed_at = NULL, infra_attempts = ?
+           WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ?`,
+          newerGenerationQueued ? 0 : nextInfraAttempts,
+          job.workspace_id,
+          job.workpiece_id,
+          claimId,
+        );
+      }
       this.#retireDeadLane(lane, doneNow);
     } else {
       if (newerGenerationQueued) {

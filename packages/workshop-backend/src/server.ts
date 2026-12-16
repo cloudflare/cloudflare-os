@@ -28,7 +28,7 @@ import { UserDirectoryDurableObject } from "./user-directory.js";
 import { AdminAuditDurableObject } from "./admin-audit.js";
 import { FeedbackReportsDurableObject } from "./feedback-reports.js";
 import {
-  readCachedOutputThumbnail,
+  readOutputThumbnail,
   ThumbnailPoolDurableObject,
 } from "./thumbnails.js";
 import { feedbackReportsEnabled } from "./admin-access.js";
@@ -476,6 +476,7 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     }
 
     let resolved = new Map<string, OutputThumbnailStatus>();
+    let failedWorkspaces = new Set<string>();
     let entries = Array.from(byWorkspace.entries());
     let settled = await Promise.allSettled(entries.map(async ([workspaceId, workpieceIds]) => {
       let overseerId: DurableObjectId;
@@ -495,8 +496,10 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
         resolved.set(`${status.workspaceId}:${status.workpieceId}`, status);
       }
     }));
-    for (let result of settled) {
+    for (let i = 0; i < settled.length; i++) {
+      let result = settled[i];
       if (result.status === "rejected") {
+        failedWorkspaces.add(entries[i][0]);
         logger.warn("failed to resolve thumbnails for workspace", {
           event: "thumbnails.resolve.workspace.failed",
           error: result.reason,
@@ -504,11 +507,22 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
       }
     }
 
-    return bounded.map(target =>
-      resolved.get(`${target.workspaceId}:${target.workpieceId}`) ?? {
+    return bounded.map(target => {
+      let status = resolved.get(`${target.workspaceId}:${target.workpieceId}`);
+      if (status) return status;
+      if (failedWorkspaces.has(target.workspaceId)) {
+        return {
+          workspaceId: target.workspaceId,
+          workpieceId: target.workpieceId,
+          pending: true,
+          retryAfterMs: 5_000,
+        };
+      }
+      return {
         workspaceId: target.workspaceId,
         workpieceId: target.workpieceId,
-      });
+      };
+    });
   }
 
   async getOutputThumbnail(
@@ -542,9 +556,8 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
       );
     }
     if (!key) return null;
-    let bytes = await readCachedOutputThumbnail(
+    let bytes = await readOutputThumbnail(
       this.env,
-      this.ctx,
       workspaceId,
       workpieceId,
       key.captureId,
