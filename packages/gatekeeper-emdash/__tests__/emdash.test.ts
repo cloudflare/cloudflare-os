@@ -2667,6 +2667,32 @@ describe("MCP and REST adapters", () => {
       expect(api.uploadTarget).not.toHaveBeenCalled();
     },
   );
+  it.each([
+    [413, "PAYLOAD_TOO_LARGE", "Use a smaller file"],
+    [413, "HTTP_ERROR", "may or may not have taken effect"],
+    [503, "PAYLOAD_TOO_LARGE", "may or may not have taken effect"],
+  ] as const)(
+    "classifies multipart HTTP %i %s without replaying the file",
+    async (status, code, message) => {
+      const { session, queue, send, actions, store, api } = setup();
+      const folder = await session({ kind: "MediaFolder", id: "f1" });
+      const size = 1024 * 1024 + 1;
+      await folder.write("upload", {
+        file: {
+          filename: "photo.jpg",
+          contentType: "image/jpeg",
+          bytes: new Uint8Array(size),
+          size,
+        },
+      });
+      send.mockRejectedValueOnce(new ProviderError(status, code));
+      await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(message);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith("POST", "media", expect.any(FormData));
+      expect(api.uploadTarget).not.toHaveBeenCalled();
+      expect(store.get("allocation:totalBytes")).toBe(0);
+    },
+  );
   it("confirms a large staged upload only after approval and releases the file", async () => {
     const { api, session, actions, queue, send, store } = setup();
     const bytes = new Uint8Array(1024 * 1024 + 1);
@@ -4125,6 +4151,11 @@ describe("domain behavior and observer coverage", () => {
     const { session, queue, get } = setup();
     const direct = (await session(article)).child("Discussion");
     expect(sessionTypes(source, "Entry")).not.toContain("start(");
+    expect(sessionTypes(source, "Entry")).not.toContain("getThread(");
+    expect(sessionTypes(source, "Entry")).not.toContain("reply(");
+    expect(sessionTypes(source, "Collection")).toContain("getThread(");
+    expect(allowedKinds({ ...grant, ref: article })).toEqual([]);
+    expect(() => direct.child("Thread", "other")).toThrow("through its collection");
     expect(sessionTypes(source, "Collection")).toContain("interface EmDashCollectionDiscussion ");
     await expect(direct.write("start", { body: "Draft note" })).rejects.toThrow(
       "through its collection",
@@ -4153,6 +4184,38 @@ describe("domain behavior and observer coverage", () => {
     await posts.child("Entry", story.id).child("Discussion").write("start", { body: "Draft note" });
     expect(queue.submitAction).toHaveBeenCalledTimes(1);
   });
+  it.each(["reply", "editComment", "deleteComment", "setStatus", "delete"])(
+    "requires collection access to %s on a thread even with an older handle or queued action",
+    async (method) => {
+      const binding: Grant = { ...grant, ref: article };
+      const { api, get, session, queue, send } = setup(binding);
+      const ref: Ref = {
+        kind: "Thread",
+        single: true,
+        collection: "posts",
+        entry: story.id,
+        id: "thread",
+      };
+      const thread = await session(ref);
+      const args = { id: "comment", body: "Message", status: "resolved" };
+      await expect(thread.write(method, args)).rejects.toThrow("through its collection");
+      await expect(checkEdit(api, ref, method, args)).rejects.toThrow("through its collection");
+      await expect(
+        sendChange(api, binding, {
+          ref,
+          method,
+          args,
+          createdAt: "",
+          key: "key",
+          epoch: "first",
+          auto: false,
+        }),
+      ).rejects.toThrow("through its collection");
+      expect(queue.submitAction).not.toHaveBeenCalled();
+      expect(get).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
   it.each(["start", "reply", "editComment"])(
     "checks and trims %s text before queueing",
     async (method) => {

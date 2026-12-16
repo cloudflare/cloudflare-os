@@ -845,6 +845,10 @@ export class Session {
   }
   child(kind: Kind, id?: string, locale?: string) {
     const parent = this.ref;
+    if (kind === "Thread" && parent.single)
+      throw new Error(
+        "Open this entry through its collection to reply to or change editorial threads.",
+      );
     if (id !== undefined) segment(id);
     const ref: Ref = { kind, id, locale };
     if (kind === "Entry" || kind === "TrashedEntry" || kind === "Discussion" || kind === "Thread") {

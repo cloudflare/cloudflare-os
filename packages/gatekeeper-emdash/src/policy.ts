@@ -130,6 +130,7 @@ function kindFor(kind: Kind, method: string): ActionKind {
 export function allowedKinds(grant: Grant) {
   if (
     grant.ref.collectionId ||
+    grant.ref.kind === "Entry" ||
     grant.ref.kind === "Taxonomy" ||
     children.Layout?.includes(grant.ref.kind)
   )
@@ -139,7 +140,6 @@ export function allowedKinds(grant: Grant) {
   for (const k of seen) {
     for (const child of children[k] ?? []) seen.add(child);
     for (const m of eligible[k]?.split(" ") ?? []) {
-      if (grant.ref.kind === "Entry" && (k === "Entry" || k === "Discussion")) continue;
       actions.push(kindFor(k, m));
     }
   }

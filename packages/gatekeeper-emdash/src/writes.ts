@@ -139,9 +139,11 @@ function requireWriteAccess(ref: Ref, method: string, args: Data) {
     throw new ActionApplyError(
       "Open this entry through its collection to edit, publish, schedule, restore a revision, discard, trash or change locks and terms.",
     );
-  if (ref.single && ref.kind === "Discussion" && (method === "start" || method === "updateAnchors"))
+  // EmDash checks the thread against the entry it resolves at write time,
+  // which may be a different entry that now uses the pinned ID as a slug.
+  if (ref.single && (ref.kind === "Discussion" || ref.kind === "Thread"))
     throw new ActionApplyError(
-      "Open this entry through its collection to start threads or reattach anchors.",
+      "Open this entry through its collection to start, reply to or change editorial threads.",
     );
   if (ref.pin && ["Menu", "Section", "WidgetArea"].includes(ref.kind))
     throw new ActionApplyError("Edit menus, sections and widget areas through Layout.");
@@ -360,7 +362,18 @@ async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
   data.set("file", new Blob([Uint8Array.from(bytes)], { type: contentType }), filename);
   for (const [k, v] of Object.entries(metadata)) if (v !== undefined) data.set(k, String(v));
   if (needsNewAsset) data.set("deduplicate", "false");
-  const d = await api.send("POST", "media", data);
+  const d = await api.send("POST", "media", data).catch((error: unknown) => {
+    // EmDash rejects the multipart length or file size before storing any bytes.
+    if (
+      error instanceof ProviderError &&
+      error.status === 413 &&
+      error.code === "PAYLOAD_TOO_LARGE"
+    )
+      throw new ActionApplyError(
+        "EmDash rejected the upload size. Use a smaller file or raise the site's upload limit to include multipart overhead.",
+      );
+    throw error;
+  });
   if (folderId && record(d).folderId !== folderId)
     throw new Error("The site did not store the upload in this folder.");
   return d;

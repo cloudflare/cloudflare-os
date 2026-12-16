@@ -105,7 +105,7 @@ export interface EmDashCollectionEntry extends EmDashEntry {
    */
   getId(): Promise<string>;
 
-  /** Opens the discussion with permission to start threads on this collection's entries. */
+  /** Opens the discussion to start threads, reply and manage comments on this collection's entries. */
   discussion(): Promise<EmDashCollectionDiscussion>;
 
   /**
@@ -214,7 +214,7 @@ export interface EmDashEntry {
   /** Reports who holds the edit lock, including a co-editing room. */
   lockStatus(): Promise<EmDashLock>;
 
-  /** Opens private editorial review threads on this entry. */
+  /** Reads private editorial threads on this entry. Open the entry through its collection to reply or edit. */
   discussion(): Promise<EmDashDiscussion>;
 
   /** Lists publicly visible visitor comments and replies to this entry. */
@@ -444,13 +444,13 @@ export interface EmDashDiscussion {
 
   /** Finds people mentionable on this entry by display name. */
   findPeople(query: string): Promise<EmDashPerson[]>;
-
-  /** Opens a thread belonging to this entry. */
-  getThread(id: string): Promise<EmDashThread>;
 }
 
 /** Editorial discussion accessed through the collection that owns the entry. */
 export interface EmDashCollectionDiscussion extends EmDashDiscussion {
+  /** Opens a thread belonging to this entry. */
+  getThread(id: string): Promise<EmDashThread>;
+
   /** Starts a thread at the entry, a field, a block or an exact passage. */
   start(
     body: string,

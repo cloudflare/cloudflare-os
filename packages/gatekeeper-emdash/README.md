@@ -42,7 +42,7 @@ await article.update(before.revision, { fields: { title: "An editor's guide" } }
 const preview = await article.compare();
 ```
 
-Open an entry through its collection to restore a revision, start an editorial thread, reattach anchors, move it to trash, cancel a scheduled publication, acquire or release an edit lock, read or change term assignments, edit shared reference links, or change publication status. EmDash can resolve term requests by slug and omits the resolved entry ID from its response. Use the name and locale returned by listMenus() when opening a menu. Direct Menu, Section and Widget Area grants are read-only. EmDash writes by name or slug, so use Layout to edit or delete these resources. Rebind direct section links after a rename.
+Open an entry through its collection to restore a revision, start, reply to or change editorial threads, reattach anchors, move it to trash, cancel a scheduled publication, acquire or release an edit lock, read or change term assignments, edit shared reference links, or change publication status. EmDash can resolve term requests by slug and omits the resolved entry ID from its response. Use the name and locale returned by listMenus() when opening a menu. Direct Menu, Section and Widget Area grants are read-only. EmDash writes by name or slug, so use Layout to edit or delete these resources. Rebind direct section links after a rename.
 
 Acquiring an edit lock always requires approval. EmDash can replace a lock held by another chat or browser on the same account. Explicit takeover can also displace a different user. Only the chat that holds the current lease can release it through this binding.
 
