@@ -275,7 +275,7 @@ describe('fillHybridShortcuts', () => {
       { key: 'app:w/2', lastActive: 500 },
     ]
     const result = fillHybridShortcuts({
-      starred: [],
+      starred: [] as Array<{ key: string }>,
       candidates: mixedCandidates,
       frequentVisits: visits,
       dismissed: [],
