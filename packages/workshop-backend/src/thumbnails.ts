@@ -37,6 +37,8 @@ const MAX_INFRA_ATTEMPTS = 5;
 const DEMAND_TTL_MS = 30 * 60_000;
 
 const CLAIM_LEASE_MS = 60_000;
+/** Strictly below CLAIM_LEASE_MS so live slot timeouts resolve and apply backoff before lease reclaim. */
+const SLOT_RPC_TIMEOUT_MS = CLAIM_LEASE_MS - 5_000;
 const DEFAULT_MAX_LANES = 16;
 /**
  * Maximum concurrent incognito BrowserContexts per acquired Chromium lane. Each capture opens
@@ -131,6 +133,7 @@ export type OverseerThumbnailCaptureResult =
   | { kind: "skip" }
   | { kind: "busy" }
   | { kind: "non_capturable" }
+  | { kind: "blank_frame" }
   | { kind: "browser_dead" }
   | { kind: "retryable_error" }
   | { kind: "retarget"; generation: number; dueAt: number };
@@ -268,6 +271,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
   // clobber a newly acquired lane reusing the same numeric `lane_id`.
   #liveLanes = new Map<string, LiveLane>();
   #activeSlots = new Set<Promise<void>>();
+  #liveClaimIds = new Set<string>();
   #closingLeases = new Set<string>();
   #recoveredOnWake = false;
   #maxConcurrentObserved = 200;
@@ -604,12 +608,23 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
 
   async #reconcileAndScale(): Promise<void> {
     const now = Date.now();
-    // 1. Recover expired claims from crashed/stalled captures.
-    this.#sql.exec(
-      `UPDATE pending_captures SET claim_id = NULL, claimed_at = NULL
+    // 1. Recover abandoned claims from crashed DO instances; claims owned by a live slot in this
+    // isolate are released by #executeSlot's SLOT_RPC_TIMEOUT_MS with proper retry/backoff.
+    const expiredClaims = this.#sql.exec<{ workspace_id: string; workpiece_id: number; claim_id: string }>(
+      `SELECT workspace_id, workpiece_id, claim_id FROM pending_captures
        WHERE claim_id IS NOT NULL AND claimed_at <= ?`,
       now - CLAIM_LEASE_MS,
-    );
+    ).toArray();
+    for (const row of expiredClaims) {
+      if (this.#liveClaimIds.has(row.claim_id)) continue;
+      this.#sql.exec(
+        `UPDATE pending_captures SET claim_id = NULL, claimed_at = NULL
+         WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ?`,
+        row.workspace_id,
+        row.workpiece_id,
+        row.claim_id,
+      );
+    }
 
     // 2. Recover persisted leases left behind by a previous DO instance (never touch live lanes
     // owned by this instance's `#instanceRunId`).
@@ -1084,7 +1099,9 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   #startSlotExecution(lane: LiveLane, job: PendingCaptureRow, claimId: string, claimedAt: number): void {
+    this.#liveClaimIds.add(claimId);
     const slotPromise = this.#executeSlot(lane, job, claimId, claimedAt).finally(() => {
+      this.#liveClaimIds.delete(claimId);
       lane.inFlight = Math.max(0, lane.inFlight - 1);
       const nextState = lane.laneId === 0 && lane.inFlight === 0 && !lane.retiring && !lane.closing
         ? "idle"
@@ -1132,7 +1149,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
             queueWaitMs,
           ),
           new Promise<never>((_, reject) => {
-            slotTimer = setTimeout(() => reject(new Error("Thumbnail slot RPC timed out")), CLAIM_LEASE_MS);
+            slotTimer = setTimeout(() => reject(new Error("Thumbnail slot RPC timed out")), SLOT_RPC_TIMEOUT_MS);
           }),
         ]);
       } finally {
@@ -1253,10 +1270,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
       } else {
         const nextAttempts = currentRow.attempts + 1;
         if (nextAttempts >= THUMBNAIL_MAX_ATTEMPTS) {
-          // Reserve markThumbnailFailed() for confirmed non_capturable gadget errors; transient
-          // retryable errors (e.g. R2 outages) simply drop the queued job so fresh demand recovers
-          // once infrastructure is healthy.
-          this.#sql.exec(
+          const deleted = this.#sql.exec(
             `DELETE FROM pending_captures
              WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ? AND generation = ?`,
             job.workspace_id,
@@ -1264,6 +1278,18 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
             claimId,
             job.generation,
           );
+          // Suppress consistently blank renders after THUMBNAIL_MAX_ATTEMPTS across backoff so
+          // shared polling stops looping on blank gadgets; keep transport/R2 retryable_error unsuppressed.
+          if (result.kind === "blank_frame" && deleted.rowsWritten > 0) {
+            try {
+              const overseer = this.ctx.exports.OverseerDurableObject.get(
+                this.ctx.exports.OverseerDurableObject.idFromString(job.workspace_id),
+              );
+              await overseer.markThumbnailFailed(job.workpiece_id, job.generation);
+            } catch {
+              // Best-effort.
+            }
+          }
         } else {
           const backoffMs = EAGER_DEBOUNCE_MS * (2 ** (nextAttempts - 1));
           this.#sql.exec(

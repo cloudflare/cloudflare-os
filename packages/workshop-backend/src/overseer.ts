@@ -9862,8 +9862,15 @@ class OverseerImpl implements AgentHooks {
       .filter(item => !this.#inFlightThumbnailUploads.has(item.key));
     if (pending.length === 0) return;
     let keys = pending.map(item => item.key);
+    let deleteTimer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await this.env.BLUEPRINT_CONTENT.delete(keys);
+      // Bound R2 DELETE so a stalled storage call never wedges the workspace alarm pass.
+      await Promise.race([
+        this.env.BLUEPRINT_CONTENT.delete(keys),
+        new Promise<never>((_, reject) => {
+          deleteTimer = setTimeout(() => reject(new Error("Thumbnail R2 delete timed out")), 10_000);
+        }),
+      ]);
       // Acknowledge only the exact journal entry handled by this DELETE so a newer re-journaled
       // cleanup for the same key is never erased.
       this.ctx.storage.transactionSync(() => {
@@ -9881,6 +9888,8 @@ class OverseerImpl implements AgentHooks {
         error,
       });
       throw new Error("Pending thumbnail R2 cleanup incomplete.", { cause: error });
+    } finally {
+      clearTimeout(deleteTimer);
     }
   }
 
@@ -10159,6 +10168,9 @@ class OverseerImpl implements AgentHooks {
 
     if (captureResult.kind === "browser_dead") {
       return { kind: "browser_dead" };
+    }
+    if (captureResult.kind === "blank_frame") {
+      return { kind: "blank_frame" };
     }
     if (captureResult.kind === "retryable_error") {
       return { kind: "retryable_error" };

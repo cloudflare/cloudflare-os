@@ -449,6 +449,7 @@ export type GadgetThumbnailCaptureResult =
       renderMs: number;
     }
   | { kind: "non_capturable" }
+  | { kind: "blank_frame" }
   | { kind: "retryable_error" }
   | { kind: "browser_dead" };
 
@@ -623,9 +624,9 @@ export async function captureGadgetThumbnailInBrowser(
       if (moduleError || await page.evaluate(isThumbnailUnavailable)) {
         return { kind: "non_capturable" };
       }
-      // Treat a still-blank frame (without an error or explicit opt-out) as retryable rather than
-      // permanently suppressing the generation on a slow initial load.
-      if (!hasContent) return { kind: "retryable_error" };
+      // Return a distinct `blank_frame` outcome so the scheduler retries up to THUMBNAIL_MAX_ATTEMPTS
+      // across backoff before suppressing a genuinely blank generation (leaving transport/R2 errors unsuppressed).
+      if (!hasContent) return { kind: "blank_frame" };
 
       const light = await page.screenshot({ type: "webp", quality: 80 });
       await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
