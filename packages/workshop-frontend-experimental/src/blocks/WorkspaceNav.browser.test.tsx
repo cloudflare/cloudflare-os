@@ -179,4 +179,25 @@ describe('WorkspaceNav', () => {
     await new Promise((resolve) => setTimeout(resolve, 300))
     expect(nav().scrollTop).toBe(was)
   })
+
+  it('keeps the row at the top of what is seen there where the tiles are tall either way, in a browser that does not', async () => {
+    // Ten lines of tiles, and five once compact: both taller than half the nav.
+    const { nav, render, scrolls, top, rows } = mount(false, 30)
+    await vi.waitFor(() => expect(scrolls()).toBe(true))
+    // As a browser with no scroll anchoring has it.
+    nav().style.overflowAnchor = 'none'
+    nav().scrollTop = nav().scrollHeight - nav().clientHeight - 200
+    const row = rows().find((each) => top(each) >= 0)!
+    const was = top(row)
+
+    render(true)
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    expect(scrolls()).toBe(true)
+    expect(Math.abs(top(row) - was)).toBeLessThanOrEqual(1)
+
+    render(false)
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    expect(scrolls()).toBe(true)
+    expect(Math.abs(top(row) - was)).toBeLessThanOrEqual(1)
+  })
 })

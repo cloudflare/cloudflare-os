@@ -260,44 +260,50 @@ const WorkspaceNavList = ({
     const row = scrollRef.current?.querySelector('[data-chat-key], [data-workspace-id]')
     return row && scroller ? row.getBoundingClientRect().top - scroller.getBoundingClientRect().top : undefined
   }
-  useLayoutEffect(() => {
-    const area = dropRef.current
-    const nav = navRef.current
-    if (rail || !area || !nav) return
-    // Now, rather than once the area is seen to have another size, which is after it is drawn:
-    // the list is still scrolled as it was, and the tiles' area has yet to start for its new height.
-    const tall = pinsAreTall(area, nav)
-    if (tall === pinsTall) return
-    keepPlace.current = listTop(pinsTall ? nav : scrollRef.current)
-    setPinsTall(tall)
-    // Only as the tiles are made compact or not: what else makes them tall leaves the list at its top.
-  }, [compactPins])
-  useLayoutEffect(() => {
-    const to = keepPlace.current
-    keepPlace.current = undefined
+  // Holds the list's first row as far under the top of what scrolls as `to`, until the tiles' area
+  // has reached its new height (`PinnedWorkspaces`): scrolling with the list, it takes the list
+  // with it all the way there, and what scrolls may be too short at first to be scrolled as far.
+  const hold = (to: number | undefined) => {
     const scroller = pinsTall ? navRef.current : scrollRef.current
     const pins = dropRef.current?.parentElement
     const growing = pins?.parentElement
-    if (to === undefined || !scroller || !pins || !growing) return
+    if (to === undefined || !scroller || !pins || !growing) return undefined
     const settle = () => {
       const at = listTop(scroller)
       if (at === undefined) return true
-      // Scrolling with the list, the tiles' area is on its way to its new height (`PinnedWorkspaces`)
-      // and takes the list with it: where the list will be is what counts, and until the area is
-      // there, what scrolls may be too short to be scrolled that far yet.
-      const still = pinsTall ? growing.offsetHeight - pins.offsetHeight : 0
-      scroller.scrollTop += at - to - still
-      if (still !== 0) return false
+      scroller.scrollTop += at - to
+      if (pinsTall && growing.offsetHeight !== pins.offsetHeight) return false
       // What has the focus comes before the list's place: a tile that is now scrolled away, too.
       if (document.activeElement) intoSight(document.activeElement)
       return true
     }
-    if (settle()) return
+    if (settle()) return undefined
     const observer = new ResizeObserver(() => {
       if (settle()) observer.disconnect()
     })
     observer.observe(growing)
     return () => observer.disconnect()
+  }
+  const density = useRef(compactPins)
+  useLayoutEffect(() => {
+    const area = dropRef.current
+    const nav = navRef.current
+    // Only as the tiles are made compact or not: what else makes them tall leaves the list at its top.
+    if (density.current === compactPins || rail || !area || !nav) return
+    // Now, rather than once the area is seen to have another size, which is after it is drawn:
+    // the list is still scrolled as it was, and the tiles' area has yet to start for its new height.
+    const to = listTop(pinsTall ? nav : scrollRef.current)
+    const tall = pinsAreTall(area, nav)
+    // Still scrolling with the list, they are taller or shorter over it all the same, and not
+    // every browser keeps what is under them where it was.
+    if (tall === pinsTall) return hold(to)
+    keepPlace.current = to
+    setPinsTall(tall)
+  }, [compactPins])
+  useLayoutEffect(() => {
+    const to = keepPlace.current
+    keepPlace.current = undefined
+    return hold(to)
   }, [pinsTall])
   // The tiles' area takes a moment to reach the height its new density gives it, and the room left
   // the list changes with it: a row or a tile the keyboard gave the focus is kept in sight until it
@@ -305,7 +311,6 @@ const WorkspaceNavList = ({
   // growing by a chat, say, leaves what was scrolled away from where it is.
   const sight = useRef(intoSight)
   sight.current = intoSight
-  const density = useRef(compactPins)
   useLayoutEffect(() => {
     if (density.current === compactPins) return
     density.current = compactPins

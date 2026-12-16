@@ -1748,7 +1748,7 @@ at once as an app's is on the rail, its icon as big as a workspace's is by defau
 one for its name, so a compact tile's menu starts with it; and switching it leaves the tiles and
 the list the ones they were, with their focus, the highlights alone starting over for the new
 corners (`useWorkspaceUnderlay`'s `look`), and where it changes whether the tiles scroll with the
-list, the list is put back where it was in what is seen of it, the row at its top still there and
+list, or they stay tall and scroll with it at another height, the list is held where it was in what is seen of it, the row at its top still there and
 one with the focus kept in sight (`WorkspaceNav`'s `keepPlace`), as is a row or a tile the
 focus is given back to by the keyboard, which search does once it closes (`intoSight`), and for
 as long after as the tiles' area takes to reach its new height, and no longer: the list growing by
