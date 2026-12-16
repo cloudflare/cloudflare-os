@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
 import { Banner, Button, Dialog, Select } from '@gadgets/ui'
+import { SecurityWarningIcon } from '@/components/icons'
 import { ServiceDialogHeader } from './ServiceDialogHeader'
 
 /** One of the user's accounts on the service, to connect with. */
@@ -167,6 +168,7 @@ export const SetUpConnectionDialog = ({
             {usable && !onGrant && notice && (
               <Banner
                 tone="warning"
+                icon={<SecurityWarningIcon aria-hidden="true" className="size-5" />}
                 title={typeof notice === 'string' ? notice : notice.title}
                 description={typeof notice === 'string' ? undefined : notice.description}
               />

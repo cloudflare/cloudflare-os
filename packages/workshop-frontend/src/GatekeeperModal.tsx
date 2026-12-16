@@ -10,6 +10,7 @@ import {
   Robot,
   ShieldCheck,
   Sparkle,
+  ShieldWarning,
   Warning,
   X,
 } from '@phosphor-icons/react'
@@ -1266,8 +1267,8 @@ export default function GatekeeperModal({
               )}
 
               {ownerOnlyNotice && (
-                <div role="alert" className="mb-4 flex items-start gap-2 rounded-lg border border-l-2 border-l-kumo-warning border-y-kumo-line border-r-kumo-line bg-kumo-base px-3 py-2 text-[12px] leading-[18px] font-normal tracking-[-0.2px] text-kumo-default">
-                  <Warning size={14} weight="fill" className="mt-0.5 shrink-0 text-kumo-warning" />
+                <div role="alert" className="mb-4 flex items-start gap-2.5 rounded-2xl bg-kumo-warning-tint px-3 py-2.5 text-[12px] leading-[18px] text-kumo-default">
+                  <ShieldWarning size={18} weight="duotone" className="mt-0.5 shrink-0 text-kumo-warning" />
                   <div className="min-w-0">
                     <p className="font-medium">{ownerOnlyNotice.title}</p>
                     {ownerOnlyNotice.description && <p className="text-kumo-subtle">{ownerOnlyNotice.description}</p>}

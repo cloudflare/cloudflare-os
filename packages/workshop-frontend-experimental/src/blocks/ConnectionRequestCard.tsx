@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Badge } from '@cloudflare/kumo'
-import { AiMagicIcon, ConnectIcon, RoboticIcon } from '@/components/icons'
+import { AiMagicIcon, ConnectIcon, RoboticIcon, SecurityWarningIcon } from '@/components/icons'
 import { Banner, Button } from '@gadgets/ui'
 import { Card } from '@/components/Card'
 import { usePending, type ActionResult } from './usePending'
@@ -57,7 +57,12 @@ export const ConnectionRequestCard = ({ vendorName, own, logoUrl, scope, reason,
         </div>
       </div>
       {props.state === 'pending' && warning && (
-        <Banner tone="warning" title={warning.title} description={warning.description} />
+        <Banner
+          tone="warning"
+          icon={<SecurityWarningIcon aria-hidden="true" className="size-5" />}
+          title={warning.title}
+          description={warning.description}
+        />
       )}
       {props.state === 'pending' && (
         <div className="flex justify-end gap-2">
