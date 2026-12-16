@@ -9596,6 +9596,9 @@ class OverseerImpl implements AgentHooks {
   // O(1) workspace-wide count of active hook firings: fences first on-demand captures even when
   // no thumbnail rows exist yet without scanning every gadget on routine automations.
   #activeWorkspaceHookHolds = 0;
+  // Gadgets whose capture demand was deferred by an active hold (including shared viewers without
+  // an owner eager demand lease); flushed immediately when the last hold releases.
+  #deferredThumbnailDemand = new Set<WorkpieceId>();
   // Bound to the specific live turn context (not just chatId) so tearing down or deleting a chat
   // mid-turn still releases every hold unconditionally when the turn settles.
   #agentThumbnailHolds = new Map<object, Map<WorkpieceId, () => void>>();
@@ -9644,9 +9647,15 @@ class OverseerImpl implements AgentHooks {
       released = true;
       this.#activeWorkspaceHookHolds = Math.max(0, this.#activeWorkspaceHookHolds - 1);
       if (this.#activeWorkspaceHookHolds === 0) {
+        let toEnqueue = new Set<WorkpieceId>();
         for (let rec of Array.from(this.storage.gadgetThumbnails.list())) {
           this.markThumbnailDirty(rec.workpieceId, { codeChanged: false });
-          this.#scheduleEagerThumbnailEnqueue(rec.workpieceId);
+          toEnqueue.add(rec.workpieceId);
+        }
+        for (let id of this.#deferredThumbnailDemand) toEnqueue.add(id);
+        for (let id of toEnqueue) {
+          let forceDemand = this.#deferredThumbnailDemand.delete(id);
+          this.#scheduleEagerThumbnailEnqueue(id, forceDemand);
         }
       }
     };
@@ -9736,7 +9745,9 @@ class OverseerImpl implements AgentHooks {
         if (this.storage.gadgetThumbnails.get(gadgetId)) {
           this.markThumbnailDirty(gadgetId, { codeChanged: false });
         }
-        this.#scheduleEagerThumbnailEnqueue(gadgetId);
+        let forceDemand = !this.#hasActiveMutableThumbnailHold(gadgetId) &&
+            this.#deferredThumbnailDemand.delete(gadgetId);
+        this.#scheduleEagerThumbnailEnqueue(gadgetId, forceDemand);
       } else {
         this.#activeMutableThumbnailHolds.set(gadgetId, next);
       }
@@ -10000,8 +10011,10 @@ class OverseerImpl implements AgentHooks {
       } else {
         let nextAttempts = after.attempts + 1;
         if (nextAttempts >= THUMBNAIL_MAX_ATTEMPTS) {
+          // Reserve #markThumbnailFailed() for confirmed non_capturable gadget errors; transient
+          // retryable errors (e.g. R2 outages) simply drop the queued job so fresh demand recovers
+          // once infrastructure is healthy.
           this.storage.pendingThumbnailCaptures.delete(job.workpieceId);
-          this.#markThumbnailFailed(job.workpieceId, job.generation);
         } else {
           let backoffMs = EAGER_DEBOUNCE_MS * (2 ** (nextAttempts - 1));
           this.storage.pendingThumbnailCaptures.put({
@@ -10016,20 +10029,20 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
-  #scheduleEagerThumbnailEnqueue(gadgetId: WorkpieceId): void {
+  #scheduleEagerThumbnailEnqueue(gadgetId: WorkpieceId, forceDemand = false): void {
     if (this.storage.deleting.get() || !this.#hasThumbnailBrowser()) return;
-    if (Date.now() > this.storage.thumbnailDemandUntil.get()) return;
+    if (!forceDemand && Date.now() > this.storage.thumbnailDemandUntil.get()) return;
     if (this.#hasActiveMutableThumbnailHold(gadgetId)) return;
     this.ctx.waitUntil(Promise.resolve().then(() => {
       if (this.storage.deleting.get() || this.#hasActiveMutableThumbnailHold(gadgetId)) return;
-      if (Date.now() > this.storage.thumbnailDemandUntil.get()) return;
+      if (!forceDemand && Date.now() > this.storage.thumbnailDemandUntil.get()) return;
       if (!this.#isGadgetThumbnailable(gadgetId)) return;
       let rec = this.#getOrInitThumbnailRecord(gadgetId);
       if (rec.capturedGeneration === rec.generation || rec.failedGeneration === rec.generation) return;
       if (!this.storage.gadgetThumbnails.get(gadgetId)) {
         this.storage.gadgetThumbnails.put(rec);
       }
-      let dueAt = this.#computeThumbnailDueAt(rec, Date.now(), "eager");
+      let dueAt = this.#computeThumbnailDueAt(rec, Date.now(), forceDemand ? "demand" : "eager");
       this.#enqueueLocalThumbnailCapture(gadgetId, rec.generation, dueAt);
     }));
   }
@@ -10240,6 +10253,7 @@ class OverseerImpl implements AgentHooks {
         if (!this.storage.gadgetThumbnails.get(workpieceId)) {
           this.storage.gadgetThumbnails.put(rec);
         }
+        this.#deferredThumbnailDemand.add(workpieceId);
         results.push({
           workspaceId,
           workpieceId,

@@ -45,10 +45,10 @@ const makeOutput = (overrides: Partial<OutputSummary> & Pick<OutputSummary, 'wor
   ...overrides,
 })
 
-const Harness = ({ outputs, enabled }: { outputs: OutputSummary[]; enabled: boolean }) => {
+const Harness = ({ outputs, enabled, gridKey }: { outputs: OutputSummary[]; enabled: boolean; gridKey?: string }) => {
   const { bytesOf, observeCard } = useLibraryThumbnails({ outputs, enabled })
   return (
-    <div>
+    <div key={gridKey}>
       {outputs.map((output) => (
         <CardProbe
           key={`${output.workspaceId}:${output.workpieceId}`}
@@ -228,11 +228,11 @@ it('discards an in-flight shared byte read after output removal and re-addition 
   await new Promise(resolve => setTimeout(resolve, 60))
   expect(getOutputThumbnail).toHaveBeenCalledTimes(2)
 
-  // Keyed remount of the same visible output (e.g. sort/tab change in CardGrid) keeps the ref
-  // callback stable and performs exactly one fresh fetch rather than looping.
+  // Keyed remount of the inner grid while keeping useLibraryThumbnails mounted (matching
+  // LibraryPane + LibraryView sort/tab changes) keeps ref callbacks stable and performs one fetch.
   await act(async () => root.render(
     <ApiContext value={session}>
-      <div key="remounted-grid"><Harness outputs={[shared]} enabled /></div>
+      <Harness outputs={[shared]} enabled gridKey="remounted-grid" />
     </ApiContext>,
   ))
   await vi.waitFor(() => {
