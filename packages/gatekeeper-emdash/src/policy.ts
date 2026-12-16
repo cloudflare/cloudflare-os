@@ -14,7 +14,7 @@ const eligible: Partial<Record<Kind, string>> = {
   TrashedEntry: "restore",
   Discussion: "start updateAnchors",
   Thread: "editComment setStatus",
-  Schema: "createCollection reorderCollections registerOrphan createBlockType",
+  Schema: "reorderCollections registerOrphan createBlockType",
   CollectionModel: "update addField updateField reorderFields",
   BlockType: "update",
   MediaLibrary: "upload move createFolder",
@@ -48,7 +48,8 @@ const reviewOnly: Partial<Record<Kind, string>> = {
   TrashedEntry: "deletePermanently",
   // Rule 2 covers email to earlier participants, even on replies without mentions.
   Thread: "reply deleteComment delete",
-  Schema: "deleteCollection",
+  // Rule 1. Creation can finish deleting an older collection at the same slug.
+  Schema: "createCollection deleteCollection",
   CollectionModel: "deleteField",
   MediaFolder: "delete",
   Asset: "replaceImage delete",
@@ -315,6 +316,9 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (x.method === "deleteField")
     summary =
       "Delete this field and all its stored values. This can clear the title or date setting and disable public search for the collection.";
+  if (x.method === "createCollection")
+    summary =
+      "Create this collection. EmDash may first finish a pending deletion at the same slug and permanently drop the previous content table and shared records, even if creation fails.";
   if (x.method === "deleteCollection")
     summary =
       "Permanently delete this collection, all its relations and the reference fields bound to them, including fields in other collections. This requires an empty collection and empty Trash.";

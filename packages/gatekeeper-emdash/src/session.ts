@@ -1156,6 +1156,10 @@ export class Actions {
             "The collection deletion changed or is no longer available. Read the job state again before retrying.",
           );
       }
+      if (dispatched && x.method === "createCollection")
+        throw new ActionOutcomeUnknownError(
+          "EmDash may have finished a pending deletion at this slug even if creation failed. Check the collection and its deletion jobs before retrying.",
+        );
       // EmDash checks for content both before and after removing relations.
       // Even COLLECTION_HAS_CONTENT can mean a partial deletion.
       if (dispatched && x.method === "deleteCollection")

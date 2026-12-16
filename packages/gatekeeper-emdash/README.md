@@ -64,6 +64,7 @@ Duplicates and new translations appear after EmDash copies the stored source row
 
 ## Actions that need a decision
 
+- Creating a collection requires review. EmDash can finish a pending deletion at the same slug and remove the old table and shared records even if creation fails.
 - Posting a visitor comment requires review and explicit OAuth content:write or admin access. Personal tokens do not expose their scopes, so use the site’s form with those connections. The author name, email, and text are supplied by the caller. A site can publish the comment immediately. If it requires a browser submission, use the site's own form.
 - Publishing, replying to editorial threads (which may email participants), changing deployed redirects, replacing menus and executing imports require review. Replacing a taxonomy’s collection list also requires review because EmDash hides links to deleted collections. EmDash checks the revision when setting a schedule. Later edits can go live at the scheduled time. Restoring a trashed entry returns it to an unscheduled draft.
 - A plugin call or transfer step needs a response before work can continue. For a plugin call, save `await call.getId()` before yielding. On the next turn, use `await tools.getCall(id).result()`. For a transfer, save its `getId()` result before yielding. On the next turn, reopen it with `getExport(id)` or `getImport(id)` and read `status()`. A pending response is a reason to wait. Repeating the call would create another action.

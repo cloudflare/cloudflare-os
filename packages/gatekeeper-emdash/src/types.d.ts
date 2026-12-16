@@ -510,7 +510,8 @@ export interface EmDashSchema {
   /** Opens the schema of one collection. */
   getCollection(slug: string): Promise<EmDashCollectionModel>;
 
-  /** Creates an empty collection. */
+  /** Creates an empty collection after review. EmDash may first finish a pending deletion at the
+   * same slug and permanently drop the old content table, even if creating the new collection fails. */
   createCollection(slug: string, options: EmDashNewCollection): Promise<EmDashCollectionModel>;
 
   /** Deletes a collection with no active or trashed entries, its relations and the related reference fields in other collections. Requires review, draft access and access to EmDash's relation inventory. */

@@ -1319,6 +1319,29 @@ describe("queued changes", () => {
     expect(missing.failed?.outcomeUnknown).toBeFalsy();
     expect(send).not.toHaveBeenCalled();
   });
+  it("reviews creation because a previous collection can be deleted even on failure", async () => {
+    const { session, queue, send, actions } = setup();
+    const schema = await session({ kind: "Schema" });
+    expect(allowedKinds({ ...grant, ref: { kind: "Schema" } }).map((k) => k.tag)).not.toContain(
+      "emdash-schema-createcollection",
+    );
+    await schema.write("createCollection", { slug: "news", options: { label: "News" } });
+    const [id, approval] = queue.submitAction.mock.calls[0];
+    expect(approval.autoApprovable).toBe(false);
+    expect(JSON.stringify(approval)).toContain("news");
+    expect(JSON.stringify(approval)).toContain("pending deletion at the same slug");
+    expect(JSON.stringify(approval)).toContain("even if creation fails");
+    expect(send).not.toHaveBeenCalled();
+    send.mockRejectedValueOnce(new ProviderError(409, "CONFLICT"));
+    const { failed } = await actions.applyResult(id);
+    expect(failed?.outcomeUnknown).toBe(true);
+    expect(failed?.message).toContain("pending deletion");
+    expect(send.mock.calls[0].slice(0, 3)).toEqual([
+      "POST",
+      "schema/collections",
+      { slug: "news", label: "News" },
+    ]);
+  });
   it("keeps a replacement model visible during a stale collection deletion", async () => {
     const { session, get, queue, actions, send } = setup();
     const schema = await session({ kind: "Schema" });
