@@ -930,6 +930,17 @@ whether the previous owner stays): see
   name the accounts, their sessions, the new owner and the reason. Unlike a content grant, the
   workspace's members also see who its new owner is.
 
+**In the Workshop.** The admin page's Workspaces tab lists the deployment's workspaces
+(`listWorkspaces()`), by owner or by id and title, and transfers those selected, or one from its
+row, each by its own request. Its dialog asks for the new owner, what becomes of the previous one
+and the reason, and says what a transfer does. The tab lists the transfers waiting for approval
+with Approve, offered to a super admin, beside Deny, or Withdraw on the
+admin's own. A workspace whose transfer waits for approval says so and cannot be put in another;
+one held for a new owner to open says that, and a new transfer of it replaces the held one. The
+Audit tab decides a pending transfer from its record too, and marks each step of one **Ownership
+transfer**. Whether admin writes are on is not sent to the page, so a transfer asked for while they
+are off is refused there.
+
 ### What the workspace does
 
 `OverseerDurableObject.transferOwnership()`, which only `AdminApiImpl` calls for a claimed

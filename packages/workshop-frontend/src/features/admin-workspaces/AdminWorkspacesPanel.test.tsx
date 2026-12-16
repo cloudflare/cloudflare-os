@@ -1,0 +1,274 @@
+// @vitest-environment jsdom
+/* eslint-disable react/react-in-jsx-scope */
+
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RpcStub } from 'capnweb'
+import { ADMIN_GRANT_ERROR_CODES, createAdminGrantError } from '@gadgets/workshop-shared/api'
+import type { AdminApi, AdminContentRequest, AdminWorkspaceRecord } from '@gadgets/workshop-shared/api'
+
+const { addToast } = vi.hoisted(() => ({
+  addToast: vi.fn<(toast: { title: string; description?: string; variant: string }) => void>(),
+}))
+
+vi.mock('@cloudflare/kumo', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@cloudflare/kumo')>()),
+  useKumoToastManager: () => ({ add: addToast }),
+}))
+
+import { AdminWorkspacesPanel } from './AdminWorkspacesPanel'
+
+const testGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+const previousActEnvironment = testGlobal.IS_REACT_ACT_ENVIRONMENT
+testGlobal.IS_REACT_ACT_ENVIRONMENT = true
+afterAll(() => {
+  if (previousActEnvironment === undefined) delete testGlobal.IS_REACT_ACT_ENVIRONMENT
+  else testGlobal.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment
+})
+
+const OWNER = { id: 'owner@example.test', name: 'Owen' }
+
+const workspace = (id: string, title: string, patch: Partial<AdminWorkspaceRecord> = {}): AdminWorkspaceRecord =>
+  ({ id, title, owner: OWNER, ...patch })
+
+const LAUNCH = workspace('ws-launch', 'Launch tracker')
+const STANDUP = workspace('ws-standup', 'Standup notes')
+
+const transferRequest = (patch: Partial<AdminContentRequest> = {}): AdminContentRequest => ({
+  id: 'request-1',
+  workspaceId: LAUNCH.id,
+  workspaceTitle: LAUNCH.title,
+  workspaceOwner: OWNER.id,
+  transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true },
+  reason: 'Its owner moved teams',
+  requestedBy: 'carol@example.test',
+  via: 'api',
+  requestedAt: new Date('2026-10-21T11:45:00Z'),
+  expiresAt: new Date('2026-10-22T11:45:00Z'),
+  state: 'pending',
+  ...patch,
+})
+
+const fakeAdmin = (workspaces = [LAUNCH, STANDUP], requests: AdminContentRequest[] = []) => ({
+  listWorkspaces: vi.fn<AdminApi['listWorkspaces']>(async () => ({ workspaces })),
+  listContentAccessRequests: vi.fn<AdminApi['listContentAccessRequests']>(async () => requests),
+  requestOwnershipTransfer: vi.fn<AdminApi['requestOwnershipTransfer']>(
+    async (workspaceId, newOwner, keepPreviousOwner) => transferRequest({
+      id: `request-${workspaceId}`, workspaceId, state: 'approved',
+      transfer: { newOwner, keepPreviousOwner, completed: true },
+    })),
+  approveOwnershipTransfer: vi.fn<AdminApi['approveOwnershipTransfer']>(async (id) => transferRequest({
+    id, state: 'approved', transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true, completed: false },
+  })),
+  denyOwnershipTransfer: vi.fn<AdminApi['denyOwnershipTransfer']>(async () => {}),
+})
+
+const type = (element: HTMLInputElement | HTMLTextAreaElement, value: string) => act(() => {
+  const prototype = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+  Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(element, value)
+  element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }))
+})
+
+const click = (element: HTMLElement) => act(async () => { element.click() })
+
+const named = (element: Element) => element.getAttribute('aria-label') ?? element.textContent?.trim()
+
+const buttons = (name: string) => [...document.body.querySelectorAll('button')].filter((b) => named(b) === name)
+
+const button = (name: string) => {
+  const [element] = buttons(name)
+  if (!element) throw new Error(`no button ${name}`)
+  return element
+}
+
+// The field labelled `label`, in the dialog when one is open.
+const field = <T extends HTMLInputElement | HTMLTextAreaElement>(label: string) => {
+  const scope = document.body.querySelector('[role="dialog"]') ?? document.body
+  const element = [...scope.querySelectorAll<T>('input, textarea')]
+    .find((input) => input.labels?.[0]?.textContent?.includes(label))
+  if (!element) throw new Error(`no field ${label}`)
+  return element
+}
+
+const checkbox = (name: string) => {
+  const element = [...document.body.querySelectorAll<HTMLElement>('[role="checkbox"]')]
+    .find((box) => named(box) === name)
+  if (!element) throw new Error(`no checkbox ${name}`)
+  return element
+}
+
+// Fills in the open dialog and asks.
+const ask = async (newOwner: string, submit = 'Transfer') => {
+  await type(field('New owner'), newOwner)
+  await type(field<HTMLTextAreaElement>('Reason'), 'Its owner moved teams')
+  await click(button(submit))
+}
+
+describe('AdminWorkspacesPanel', () => {
+  let container: HTMLDivElement
+  let root: Root
+
+  const render = async (admin = fakeAdmin(), { userId = 'bob@example.test', superAdmin = true } = {}) => {
+    await act(async () => {
+      root.render(
+        <AdminWorkspacesPanel admin={admin as unknown as RpcStub<AdminApi>} userId={userId} superAdmin={superAdmin} />,
+      )
+    })
+    return admin
+  }
+
+  beforeEach(() => {
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+  })
+
+  afterEach(() => {
+    act(() => root.unmount())
+    container.remove()
+    document.body.innerHTML = ''
+    addToast.mockClear()
+  })
+
+  it('lists the workspaces of the owner searched for', async () => {
+    const admin = await render()
+    expect(admin.listWorkspaces).toHaveBeenLastCalledWith({ limit: 50 })
+    expect(container.textContent).toContain('Launch tracker')
+
+    await type(field('Owner'), ` ${OWNER.id} `)
+    await click(button('Search'))
+    expect(admin.listWorkspaces).toHaveBeenLastCalledWith({ owner: OWNER.id, limit: 50 })
+  })
+
+  it('asks for one transfer per workspace selected, and lists again', async () => {
+    const admin = await render()
+    await click(checkbox('Select Launch tracker'))
+    await click(checkbox('Select Standup notes'))
+    await click(button('Transfer 2 selected'))
+    await ask('alice@example.test')
+
+    expect(admin.requestOwnershipTransfer.mock.calls).toEqual([
+      [LAUNCH.id, 'alice@example.test', true, 'Its owner moved teams'],
+      [STANDUP.id, 'alice@example.test', true, 'Its owner moved teams'],
+    ])
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+    expect(admin.listWorkspaces).toHaveBeenCalledTimes(2)
+    expect(addToast).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'Transferred 2 workspaces', description: '2 owned by alice@example.test now.', variant: 'success',
+    }))
+  })
+
+  it('asks for nothing until a new owner and a reason are given', async () => {
+    const admin = await render()
+    await click(button('Transfer ownership'))
+    expect(container.textContent).toContain('Select the workspaces to transfer first.')
+
+    await click(button('Transfer Launch tracker'))
+    await click(button('Transfer'))
+    expect(document.body.textContent).toContain('Enter the new owner.')
+    expect(document.body.textContent).toContain('Enter a reason.')
+    expect(admin.requestOwnershipTransfer).not.toHaveBeenCalled()
+  })
+
+  it('keeps the dialog open on a new owner who has no account, asking for no other workspace', async () => {
+    const admin = fakeAdmin()
+    admin.requestOwnershipTransfer.mockRejectedValue(
+      createAdminGrantError(ADMIN_GRANT_ERROR_CODES.newOwnerNotFound))
+    await render(admin)
+    await click(checkbox('Select Launch tracker'))
+    await click(checkbox('Select Standup notes'))
+    await click(button('Transfer 2 selected'))
+    await ask('nobody@example.test')
+
+    expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(1)
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('No user has that id')
+    expect(addToast).not.toHaveBeenCalled()
+  })
+
+  it('says a transfer waits for approval when its requester is not a super admin', async () => {
+    const admin = fakeAdmin()
+    admin.requestOwnershipTransfer.mockImplementation(
+      async (workspaceId) => transferRequest({ id: 'request-own', workspaceId }))
+    await render(admin, { userId: 'carol@example.test', superAdmin: false })
+    await click(button('Transfer Launch tracker'))
+    await ask('alice@example.test', 'Request transfer')
+
+    expect(addToast).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'Requested the transfer of Launch tracker', variant: 'success',
+    }))
+  })
+
+  it('marks a workspace whose transfer is under way, and takes no other while one waits', async () => {
+    const held = transferRequest({
+      id: 'request-2', workspaceId: STANDUP.id, state: 'approved',
+      transfer: { newOwner: 'alice@example.test', keepPreviousOwner: false, completed: false },
+    })
+    await render(fakeAdmin([LAUNCH, STANDUP], [transferRequest(), held]))
+
+    expect(container.textContent).toContain('Transfer pending')
+    expect(buttons('Transfer Launch tracker')).toEqual([])
+    expect(checkbox('Select Launch tracker').getAttribute('aria-disabled')).toBe('true')
+    // One held for a new owner to open can be replaced by another.
+    expect(container.textContent).toContain('Waiting for alice@example.test to open it')
+    expect(buttons('Transfer Standup notes')).toHaveLength(1)
+  })
+
+  it('shows no transfer as under way once the workspace has left the owner it was held for', async () => {
+    const taken = workspace(STANDUP.id, STANDUP.title, { owner: { id: 'alice@example.test', name: 'Alice' } })
+    await render(fakeAdmin([taken], [
+      transferRequest({
+        id: 'request-2', workspaceId: STANDUP.id, state: 'approved',
+        transfer: { newOwner: 'alice@example.test', keepPreviousOwner: false, completed: false },
+      }),
+    ]))
+
+    expect(container.textContent).not.toContain('Waiting for')
+    expect(buttons('Transfer Standup notes')).toHaveLength(1)
+  })
+
+  it('says so, as an error, when a transfer the workspace refused comes back failed', async () => {
+    const admin = fakeAdmin()
+    admin.requestOwnershipTransfer.mockImplementation(async (workspaceId) => transferRequest({
+      id: 'request-failed', workspaceId, state: 'failed', error: 'This workspace changed owner.',
+    }))
+    await render(admin)
+    await click(button('Transfer Launch tracker'))
+    await ask('alice@example.test')
+
+    expect(addToast).toHaveBeenLastCalledWith({
+      title: 'Couldn’t transfer Launch tracker', description: 'This workspace changed owner.', variant: 'error',
+    })
+  })
+
+  it('stops asking once a refusal is not about the workspace asked for', async () => {
+    const admin = fakeAdmin()
+    admin.requestOwnershipTransfer.mockRejectedValue(new Error('connection lost'))
+    await render(admin)
+    await click(checkbox('Select Launch tracker'))
+    await click(checkbox('Select Standup notes'))
+    await click(button('Transfer 2 selected'))
+    await ask('alice@example.test')
+
+    expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(1)
+    expect(addToast).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers a pending transfer’s approval to a super admin, its new owner included', async () => {
+    const admin = await render(fakeAdmin([LAUNCH], [transferRequest()]), { userId: 'alice@example.test' })
+    await click(button('Approve'))
+    expect(admin.approveOwnershipTransfer).toHaveBeenCalledWith('request-1')
+    expect(addToast).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'Approved: Launch tracker',
+      description: 'It becomes alice@example.test’s when they open it, within 24 hours.',
+    }))
+  })
+
+  it('lets any admin deny a pending transfer', async () => {
+    const admin = await render(
+      fakeAdmin([LAUNCH], [transferRequest()]), { userId: 'dave@example.test', superAdmin: false })
+    expect(buttons('Approve')).toEqual([])
+    await click(button('Deny'))
+    expect(admin.denyOwnershipTransfer).toHaveBeenCalledWith('request-1')
+  })
+})

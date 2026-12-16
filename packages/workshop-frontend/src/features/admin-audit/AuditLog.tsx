@@ -4,7 +4,7 @@ import { CaretLeft, CaretRight } from '@phosphor-icons/react'
 import type { RpcStub } from 'capnweb'
 import type { AdminApi, AdminAuditPage, AdminAuditRecord, AdminContentRequest } from '@gadgets/workshop-shared/api'
 import { logRpcFailure } from '../../rpcErrors'
-import { isFiltered, targetUserOf, type AuditFilter } from './auditFilter'
+import { filesRequest, isFiltered, targetUserOf, type AuditFilter } from './auditFilter'
 import { AuditFilters } from './AuditFilters'
 import { AUDIT_LOG_COLUMNS, AuditLogRow } from './AuditLogRow'
 import { ColumnResizeHandle } from './ColumnResizeHandle'
@@ -116,8 +116,7 @@ export const AuditLog = ({
     // A failed listing, as from a backend older than the requests, leaves the log as it was, with
     // no request offered for a decision.
     const listPending = (page: AdminAuditPage) => {
-      const ids = page.records.flatMap((record) =>
-        record.kind === 'grant' && record.method === 'requestContentAccess' ? [record.requestId] : [])
+      const ids = page.records.flatMap((record) => filesRequest(record) ? [record.requestId] : [])
       if (ids.length === 0) {
         setListed({ request, pending: new Map() })
         return
@@ -159,7 +158,7 @@ export const AuditLog = ({
   // error, not an older backend: its requests would otherwise look as if none could be decided.
   // Said until a listing answers, a retry's included, so that Retry keeps the focus it holds.
   const listingFailed = listed?.failed === true &&
-    page?.records.some((record) => record.kind === 'grant' && record.method === 'requestContentAccess')
+    page?.records.some(filesRequest)
   const keys = rowKeys(page?.records ?? [])
   const busy = answer?.request !== request
   const failed = answer !== null && 'failed' in answer && !busy
@@ -336,9 +335,7 @@ export const AuditLog = ({
                     </Table.Row>
                   )
                   : page.records.map((record, index) => {
-                    const pendingRequest = record.kind === 'grant' && record.method === 'requestContentAccess'
-                      ? pendingRequests?.get(record.requestId)
-                      : undefined
+                    const pendingRequest = filesRequest(record) ? pendingRequests?.get(record.requestId) : undefined
                     return (
                       <AuditLogRow
                         key={`${cursor ?? ''}:${keys[index]}`}
@@ -349,7 +346,8 @@ export const AuditLog = ({
                             admin={admin}
                             request={pendingRequest}
                             userId={userId}
-                            approvable={contentLevel}
+                            // A transfer is bounded by the write switch, not the level.
+                            approvable={pendingRequest.transfer !== undefined || contentLevel}
                             superAdmin={superAdmin}
                             onDecided={decide}
                           />

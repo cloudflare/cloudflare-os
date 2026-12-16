@@ -15,6 +15,7 @@ import AdminFormatsPanel from './components/format/AdminFormatsPanel'
 import { AdminModelsPanel } from './features/ai-models/AdminModelsPanel'
 import { AdminUpdatesPanel } from './features/deployment-updates/AdminUpdatesPanel'
 import { AdminAuditPanel } from './features/admin-audit/AdminAuditPanel'
+import { AdminWorkspacesPanel } from './features/admin-workspaces/AdminWorkspacesPanel'
 import { auditFilterOf } from './features/admin-audit/auditFilter'
 import { auditSettingsOf, type AuditSettings } from './features/admin-audit/auditSettings'
 import { AdminReportsPanel } from './features/admin-reports/AdminReportsPanel'
@@ -532,6 +533,7 @@ export default function AdminPage() {
           { value: 'formats', label: 'Formats' },
           { value: 'models', label: 'Models' },
           { value: 'access', label: 'Access' },
+          { value: 'workspaces', label: 'Workspaces' },
           ...(auditSettings !== null ? [{ value: 'audit', label: 'Audit' }] : []),
           ...(reportsTab !== null ? [{ value: 'reports', label: 'Reports' }] : []),
           // Also listed while a requested Updates tab waits for the status, so it shows as selected.
@@ -556,6 +558,15 @@ export default function AdminPage() {
               onChanged={() => reloadUpdateStatus(() => admin.api.getUpdateStatus())}
             />
           )
+      )}
+
+      {/* The deployment's workspaces, and their transfer to a new owner */}
+      {activeTab === 'workspaces' && (
+        <AdminWorkspacesPanel
+          admin={admin.api}
+          userId={isCurrentUserConfirmed ? currentUser?.id : undefined}
+          superAdmin={auditSettings?.superAdmin}
+        />
       )}
 
       {/* Admin audit log, inspection access and retention */}

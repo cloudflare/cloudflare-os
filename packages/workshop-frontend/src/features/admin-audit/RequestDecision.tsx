@@ -3,6 +3,7 @@ import { Button, useKumoToastManager } from '@cloudflare/kumo'
 import type { RpcStub } from 'capnweb'
 import {
   ADMIN_GRANT_LIFETIME_SECONDS,
+  ADMIN_TRANSFER_LIFETIME_SECONDS,
   getAdminAccessErrorCode,
   getAdminGrantErrorCode,
   type AdminApi,
@@ -25,8 +26,25 @@ const adminRefusalMessage = (err: unknown): string | undefined => {
 type Decision = 'approve' | 'deny'
 
 /**
- * Approve and Deny for a pending request to read a workspace's content without its owner, in its
- * audit record's details. Only a super admin approves, so Approve is offered to one alone, on any
+ * What an approved transfer came to, for whoever approved or requested it: the workspace changed
+ * hands, or is held for its new owner to open. Undefined for a request that is not an approved
+ * transfer the workspace has answered.
+ */
+export const transferOutcome = ({ state, transfer }: AdminContentRequest): string | undefined =>
+  state !== 'approved' || transfer?.completed === undefined
+    ? undefined
+    : transfer.completed
+      ? `${transfer.newOwner} now owns it.`
+      : `It becomes ${transfer.newOwner}’s when they open it, within ` +
+        `${ADMIN_TRANSFER_LIFETIME_SECONDS / 3600} hours.`
+
+/**
+ * Approve and Deny for a pending request to read a workspace's content without its owner, or to
+ * transfer the workspace to a new owner, in its audit record's details and in the Workspaces
+ * tab. A transfer is approved by a super admin, at any level: `approvable` is the caller's to
+ * say.
+ *
+ * For a content access request: Only a super admin approves, so Approve is offered to one alone, on any
  * request, their own included; an admin who is not one is told the request waits for one. A
  * backend older than super admins says neither (`superAdmin` undefined) and lets any admin but the
  * requester approve, so there Approve is offered on another admin's request once `userId` is
@@ -56,34 +74,39 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
   const own = userId !== undefined && asciiLowerCase(request.requestedBy) === asciiLowerCase(userId)
   const title = request.workspaceTitle || 'Untitled'
   const denial = own ? 'Withdraw' : 'Deny'
+  const { transfer } = request
   const mayApprove = approvable && (superAdmin ?? (!own && userId !== undefined))
 
   const decide = async (decision: Decision) => {
     setDeciding(decision)
     try {
       if (decision === 'approve') {
-        const approved = await admin.approveContentAccess(request.id)
+        const approved = transfer
+          ? await admin.approveOwnershipTransfer(request.id)
+          : await admin.approveContentAccess(request.id)
         toasts.add(approved.state === 'failed'
           ? {
             // "failed" also covers a reply lost after the workspace may have given the grant, so the
             // title rules nothing out and the server's error says which it was.
             title: `Approval not confirmed: ${title}`,
-            description: approved.error ?? 'The workspace gave no grant.',
+            description: approved.error ??
+              (transfer ? 'The workspace was not transferred.' : 'The workspace gave no grant.'),
             variant: 'error',
           }
           : {
             title: `Approved: ${title}`,
-            description: `Admins can read its content for ${ADMIN_GRANT_LIFETIME_SECONDS / 3600} hours.`,
+            description: transferOutcome(approved) ??
+              `Admins can read its content for ${ADMIN_GRANT_LIFETIME_SECONDS / 3600} hours.`,
             variant: 'success',
           })
       } else {
-        await admin.denyContentAccess(request.id)
+        await (transfer ? admin.denyOwnershipTransfer(request.id) : admin.denyContentAccess(request.id))
         toasts.add({ title: `${own ? 'Withdrawn' : 'Denied'}: ${title}`, variant: 'success' })
       }
       setDecided(true)
     } catch (err) {
       const refusal = adminRefusalMessage(err)
-      if (refusal === undefined) logRpcFailure('Failed to decide a content access request:', err)
+      if (refusal === undefined) logRpcFailure('Failed to decide an admin’s request:', err)
       toasts.add({
         title: `Couldn’t ${decision === 'approve' ? 'approve' : denial.toLowerCase()} the request`,
         description: refusal ?? rpcFailureDescription(err),

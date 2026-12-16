@@ -196,6 +196,10 @@ const fakeAdmin = () => ({
   approveContentAccess: vi.fn<AdminApi['approveContentAccess']>(
     async (id) => contentRequest({ id, state: 'approved', grantId: 'grant-1' })),
   denyContentAccess: vi.fn<AdminApi['denyContentAccess']>(async () => {}),
+  approveOwnershipTransfer: vi.fn<AdminApi['approveOwnershipTransfer']>(async (id) => contentRequest({
+    id, state: 'approved', transfer: { newOwner: 'new-owner@example.test', keepPreviousOwner: false, completed: true },
+  })),
+  denyOwnershipTransfer: vi.fn<AdminApi['denyOwnershipTransfer']>(async () => {}),
   setAdminWorkspaceAccess: vi.fn<AdminApi['setAdminWorkspaceAccess']>(async () => {}),
   setAdminAuditRetentionDays: vi.fn<AdminApi['setAdminAuditRetentionDays']>(async () => {}),
 })
@@ -1568,6 +1572,30 @@ describe('AdminAuditPanel', () => {
       expect(denyContentAccess).toHaveBeenCalledExactlyOnceWith('request-1')
       expect(approveContentAccess).not.toHaveBeenCalled()
       expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Withdrawn: Quarterly report' }))
+    })
+
+    it('decides a pending transfer from its record, below Content too, by the transfer’s own methods', async () => {
+      const transfer = { newOwner: 'new-owner@example.test', keepPreviousOwner: false }
+      const admin = fakeAdmin()
+      admin.listAdminAudit.mockResolvedValue(testPage([
+        grantRecord({ method: 'requestOwnershipTransfer', transfer }),
+      ]))
+      admin.listContentAccessRequests.mockResolvedValue([contentRequest({ transfer })])
+      await render(settingsWith({ superAdmin: true }), admin, {}, 'second-admin')
+
+      expect(admin.listContentAccessRequests).toHaveBeenLastCalledWith({ pending: true, ids: ['request-1'] })
+      expect(kindCell(0).textContent).toContain('Ownership transfer')
+      expect(kindCell(0).textContent).toContain('Pending')
+      const details = await expand(0)
+      expect(detail(details, 'New owner')).toBe('new-owner@example.test')
+      expect(detail(details, 'Previous owner')).toBe('Left with no access')
+
+      await click(within(details, 'Approve'))
+      expect(admin.approveOwnershipTransfer).toHaveBeenCalledExactlyOnceWith('request-1')
+      expect(admin.approveContentAccess).not.toHaveBeenCalled()
+      expect(addToast).toHaveBeenCalledWith(expect.objectContaining({
+        title: 'Approved: Quarterly report', description: 'new-owner@example.test now owns it.',
+      }))
     })
 
     it('offers a super admin Approve on their own request too', async () => {

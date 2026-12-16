@@ -6,8 +6,8 @@ import { Button, DropdownMenu, OptionPicker, SettingsCard } from '@gadgets/ui'
 import { messageOf } from '../../useAttempt'
 import type { AdminCapability } from '../AdminContext'
 import {
-  AUDIT_EXPOSURES, AUDIT_KINDS, AUDIT_METHOD_GROUPS, filterKey, isFiltered, targetUserOf, withoutUnmatchedPending,
-  withPendingRequests, type AuditFilter,
+  AUDIT_EXPOSURES, AUDIT_KINDS, AUDIT_METHOD_GROUPS, filesRequest, filterKey, isFiltered, targetUserOf,
+  withoutUnmatchedPending, withPendingRequests, type AuditFilter,
 } from './auditFilter'
 import { AuditRecordRow } from './AuditRecordRow'
 import { EXPOSURE_FILTER_NAMES, KIND_NAMES } from './auditText'
@@ -31,9 +31,7 @@ type Answer = { request: string } & ({ page: AdminAuditPage } | { failed: string
 // apart from its page.
 type Listed = { request: string; pending: Map<string, AdminContentRequest>; failed?: true }
 
-// Whether `record` files a request to read a workspace's content, which may still be pending.
-const isRequest = (record: AdminAuditRecord): record is Extract<AdminAuditRecord, { kind: 'grant' }> =>
-  record.kind === 'grant' && record.method === 'requestContentAccess'
+const isRequest = filesRequest
 
 // Keys that stay with their records when a load puts newer records above them, so that a row keeps
 // its details open, and a decision made in them can give focus back to the row.
@@ -334,7 +332,7 @@ export const AuditLog = ({ admin, userId, contentLevel, superAdmin, onDecided, f
                             key={`${cursor ?? ''}:${keys[index]}`}
                             record={record}
                             decision={pendingRequest && (
-                              <RequestDecision admin={admin} request={pendingRequest} userId={userId} approvable={contentLevel} superAdmin={superAdmin} onDecided={decide} />
+                              <RequestDecision admin={admin} request={pendingRequest} userId={userId} approvable={pendingRequest.transfer !== undefined || contentLevel} superAdmin={superAdmin} onDecided={decide} />
                             )}
                             onFilterBy={(added) => onFilterChange({ ...filter, ...added })}
                           />

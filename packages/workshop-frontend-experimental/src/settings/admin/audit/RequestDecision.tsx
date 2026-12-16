@@ -1,5 +1,7 @@
 import { useState } from 'react'
-import { ADMIN_GRANT_LIFETIME_SECONDS, type AdminContentRequest } from '@gadgets/workshop-shared/api'
+import {
+  ADMIN_GRANT_LIFETIME_SECONDS, ADMIN_TRANSFER_LIFETIME_SECONDS, type AdminContentRequest,
+} from '@gadgets/workshop-shared/api'
 import { Button } from '@gadgets/ui'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { messageOf } from '../../useAttempt'
@@ -40,6 +42,9 @@ export type RequestDecisionProps = {
  * (`approvable` false), where the server refuses an approval, only Deny or Withdraw is offered, so
  * a request left from before the level was lowered can still be cleared. Ported from main's Audit tab, which said each outcome in a toast:
  * here it goes to `onDecided`, as the row may be gone once the log loads again.
+ *
+ * A request to transfer the workspace (`request.transfer`) is decided here too, by its own
+ * methods: a super admin approves it, at any level.
  */
 export const RequestDecision = ({ admin, request, userId, approvable, superAdmin, onDecided }: RequestDecisionProps) => {
   const notice = useConnectionNotice()
@@ -49,6 +54,7 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
   const own = asciiLowerCase(request.requestedBy) === asciiLowerCase(userId)
   const title = request.workspaceTitle || 'Untitled'
   const denial = own ? 'Withdraw' : 'Deny'
+  const { transfer } = request
   const mayApprove = approvable && (superAdmin ?? !own)
 
   const decide = async (decision: Decision) => {
@@ -57,14 +63,21 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
     let outcome: DecisionOutcome
     try {
       if (decision === 'approve') {
-        const approved = await admin.approveContentAccess(request.id)
+        const approved = transfer
+          ? await admin.approveOwnershipTransfer(request.id)
+          : await admin.approveContentAccess(request.id)
+        const given = approved.transfer === undefined
+          ? `admins can read its content for ${ADMIN_GRANT_LIFETIME_SECONDS / 3600} hours.`
+          : approved.transfer.completed
+            ? `${approved.transfer.newOwner} now owns it.`
+            : `it becomes ${approved.transfer.newOwner}’s when they open it, within ${ADMIN_TRANSFER_LIFETIME_SECONDS / 3600} hours.`
         // "failed" also covers a reply lost after the workspace may have given the grant, so this
         // rules nothing out, and the server's error says which it was.
         outcome = approved.state === 'failed'
-          ? { text: `Approval of ${title} not confirmed: ${approved.error ?? 'the workspace gave no grant.'}`, failed: true }
-          : { text: `Approved ${title}: admins can read its content for ${ADMIN_GRANT_LIFETIME_SECONDS / 3600} hours.`, failed: false }
+          ? { text: `Approval of ${title} not confirmed: ${approved.error ?? (transfer ? 'the workspace was not transferred.' : 'the workspace gave no grant.')}`, failed: true }
+          : { text: `Approved ${title}: ${given}`, failed: false }
       } else {
-        await admin.denyContentAccess(request.id)
+        await (transfer ? admin.denyOwnershipTransfer(request.id) : admin.denyContentAccess(request.id))
         outcome = { text: `${own ? 'Withdrew' : 'Denied'} the request for ${title}.`, failed: false }
       }
       setDecided(true)

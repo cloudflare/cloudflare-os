@@ -1,0 +1,137 @@
+import { useState } from 'react'
+import { Button, Dialog, Input, Radio, Textarea } from '@cloudflare/kumo'
+import { ADMIN_TRANSFER_LIFETIME_SECONDS, type AdminWorkspaceRecord } from '@gadgets/workshop-shared/api'
+
+/** What the dialog asks for: who takes the workspaces over, what becomes of their owners, and why. */
+export type TransferRequest = { newOwner: string; keepPreviousOwner: boolean; reason: string }
+
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+
+/**
+ * Asks who takes over the chosen workspaces, what becomes of their owners, and why, and says what
+ * a transfer does before it is asked for. A super admin's transfer is approved as it is asked
+ * for, to themself included; anyone else's waits for a super admin.
+ *
+ * `onRequest` makes the requests and resolves once they are made, with what is wrong with the new
+ * owner when that is why none could be: the dialog then stays open and says so beside the field.
+ */
+export const TransferOwnershipDialog = ({ workspaces, superAdmin, onCancel, onRequest }: {
+  workspaces: AdminWorkspaceRecord[]
+  /** Whether the signed-in admin is a super admin, whose transfer needs nobody else. */
+  superAdmin: boolean | undefined
+  onCancel: () => void
+  onRequest: (request: TransferRequest) => Promise<string | undefined>
+}) => {
+  const [to, setTo] = useState('')
+  const [previousOwner, setPreviousOwner] = useState<'keep' | 'remove'>('keep')
+  const [reason, setReason] = useState('')
+  const [submitted, setSubmitted] = useState(false)
+  const [busy, setBusy] = useState(false)
+  // What the server said of the new owner last asked for, until the field changes.
+  const [refused, setRefused] = useState<string>()
+
+  const newOwner = to.trim()
+  const toError = newOwner === '' ? 'Enter the new owner.' : refused
+  const reasonError = reason.trim() === '' ? 'Enter a reason. Admins read it in the audit log.' : undefined
+
+  const owners = [...new Map(workspaces.map(({ owner }) => [owner.id, owner])).values()]
+  const from = owners.length === 1 ? owners[0].name : 'their owners'
+  const recipient = newOwner || 'The new owner'
+  const atOnce = superAdmin === true
+
+  const request = async () => {
+    setSubmitted(true)
+    if (newOwner === '' || reasonError) return
+    setBusy(true)
+    try {
+      setRefused(await onRequest({
+        newOwner, keepPreviousOwner: previousOwner === 'keep', reason: reason.trim(),
+      }))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog.Root open onOpenChange={(open) => { if (!open && !busy) onCancel() }}>
+      <Dialog className="responsive-dialog overflow-y-auto p-6" size="lg">
+        <form
+          className="grid grid-cols-1 gap-5"
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault()
+            void request()
+          }}
+        >
+          <div className="space-y-1">
+            <Dialog.Title className="text-lg font-semibold text-kumo-strong">
+              Transfer {count(workspaces.length, 'workspace', 'workspaces')}
+            </Dialog.Title>
+            <Dialog.Description className="break-words text-sm text-kumo-subtle">
+              {owners.length === 1
+                ? `From ${owners[0].name} (${owners[0].id}).`
+                : `From ${owners.length} owners.`}{' '}
+              {atOnce
+                ? 'You are a super admin, so this is approved as you ask for it.'
+                : 'Nothing changes until a super admin approves it.'}
+            </Dialog.Description>
+          </div>
+
+          <Input
+            label="New owner"
+            placeholder="name@company.com"
+            value={to}
+            onChange={(event) => { setTo(event.target.value); setRefused(undefined) }}
+            error={submitted ? toError : undefined}
+          />
+
+          <Radio.Group
+            legend="Previous owner"
+            value={previousOwner}
+            onValueChange={(value) => setPreviousOwner(value)}
+          >
+            <Radio.Item label="Keep as a collaborator who can edit" value="keep" />
+            <Radio.Item label="Remove from the workspace" value="remove" />
+          </Radio.Group>
+
+          <Textarea
+            label="Reason"
+            rows={2}
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+            error={submitted ? reasonError : undefined}
+          />
+
+          <section className="rounded-lg bg-kumo-recessed p-4" aria-label="What a transfer does">
+            <h3 className="text-sm font-semibold text-kumo-default">Once approved</h3>
+            <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-kumo-subtle">
+              <li>{recipient} can open, share and delete each workspace.</li>
+              <li>
+                {previousOwner === 'keep'
+                  ? `Everyone keeps their access, ${from} included.`
+                  : `Everyone but ${from} keeps their access.`}
+              </li>
+              <li>
+                Connections people added keep running on the accounts that created them until
+                replaced. Built-in ones switch to the new owner&rsquo;s.
+              </li>
+              <li>
+                A workspace whose connections ask the new owner to choose an account changes hands
+                when they open it. If they don&rsquo;t within {ADMIN_TRANSFER_LIFETIME_SECONDS / 3600} hours,
+                it stays where it is.
+              </li>
+              <li>Everyone&rsquo;s open sessions reconnect, and members see who the new owner is.</li>
+            </ul>
+          </section>
+
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" disabled={busy} onClick={onCancel}>Cancel</Button>
+            <Button type="submit" variant="primary" loading={busy}>
+              {atOnce ? 'Transfer' : 'Request transfer'}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+    </Dialog.Root>
+  )
+}
