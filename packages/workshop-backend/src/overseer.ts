@@ -9593,6 +9593,9 @@ class OverseerImpl implements AgentHooks {
   // Count of live mutable holds per gadget (open UI facets, agent tool sessions, hook firings).
   // Kept in memory alongside a durable pre-open generation bump so DO resets fail closed too.
   #activeMutableThumbnailHolds = new Map<WorkpieceId, number>();
+  // O(1) workspace-wide count of active hook firings: fences first on-demand captures even when
+  // no thumbnail rows exist yet without scanning every gadget on routine automations.
+  #activeWorkspaceHookHolds = 0;
   // Bound to the specific live turn context (not just chatId) so tearing down or deleting a chat
   // mid-turn still releases every hold unconditionally when the turn settles.
   #agentThumbnailHolds = new Map<object, Map<WorkpieceId, () => void>>();
@@ -9629,28 +9632,28 @@ class OverseerImpl implements AgentHooks {
    * call forges callbacks targeting multiple gadgets.
    */
   enterWorkspaceThumbnailsHold(): () => void {
-    // Skip workspace-wide gadget enumeration when no thumbnail records exist and eager capture is
-    // inactive/disabled so routine automations pay O(1) cost.
-    let hasAnyThumbnail = [...this.storage.gadgetThumbnails.list({ limit: 1 })].length > 0;
-    if (!hasAnyThumbnail && (!this.#hasThumbnailBrowser() || Date.now() > this.storage.thumbnailDemandUntil.get())) {
-      return () => {};
-    }
-    let releases: Array<() => void> = [];
-    for (let gadget of this.storage.gadgets.list()) {
-      if (gadget.type === "gadget" && !gadget.pending) {
-        releases.push(this.enterMutableThumbnailHold(gadget.id));
-      }
+    // Always hold O(1) workspace hook fence in memory (fences first on-demand captures even before
+    // any thumbnail row exists) and bump only existing thumbnail rows (O(thumbnails), never O(gadgets)).
+    this.#activeWorkspaceHookHolds += 1;
+    for (let rec of Array.from(this.storage.gadgetThumbnails.list())) {
+      this.markThumbnailDirty(rec.workpieceId, { codeChanged: false });
     }
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      for (let release of releases) release();
+      this.#activeWorkspaceHookHolds = Math.max(0, this.#activeWorkspaceHookHolds - 1);
+      if (this.#activeWorkspaceHookHolds === 0) {
+        for (let rec of Array.from(this.storage.gadgetThumbnails.list())) {
+          this.markThumbnailDirty(rec.workpieceId, { codeChanged: false });
+          this.#scheduleEagerThumbnailEnqueue(rec.workpieceId);
+        }
+      }
     };
   }
 
   #hasActiveMutableThumbnailHold(gadgetId: WorkpieceId): boolean {
-    return (this.#activeMutableThumbnailHolds.get(gadgetId) ?? 0) > 0;
+    return this.#activeWorkspaceHookHolds > 0 || (this.#activeMutableThumbnailHolds.get(gadgetId) ?? 0) > 0;
   }
 
   #getOrInitThumbnailRecord(gadgetId: WorkpieceId): GadgetThumbnailRecord {

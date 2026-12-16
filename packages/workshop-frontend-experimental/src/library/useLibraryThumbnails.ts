@@ -84,6 +84,8 @@ export const useLibraryThumbnails = ({
   // Tracks the last signature already resolved per visible card so re-renders with new OutputSummary
   // array identities do not re-trigger resolves, while scrolling away/back or new staleness does.
   const resolvedSignatureRef = useRef(new Map<string, string>())
+  // Global monotonic epoch counter so removing and re-adding an output can never reuse an old epoch.
+  const nextVisibilityEpochRef = useRef(1)
   const visibilityEpochRef = useRef(new Map<string, number>())
   const sharedPollCountsRef = useRef(new Map<string, number>())
   const pendingTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>())
@@ -122,12 +124,20 @@ export const useLibraryThumbnails = ({
   const reconnectingRef = useRef(reconnecting)
   reconnectingRef.current = reconnecting
 
-  // Keep current outputs indexed and prune state for removed outputs.
+  // Keep current outputs indexed and prune state for removed outputs. Because
+  // `nextVisibilityEpochRef` is globally monotonic (starting at 1), deleting a removed key
+  // guarantees neither the absent state (0) nor any later re-entry can ever match an earlier epoch.
+  const prevByKey = outputsByKeyRef.current
   const nextByKey = new Map<string, OutputSummary>()
   for (const output of outputs) nextByKey.set(outputKey(output), output)
   outputsByKeyRef.current = nextByKey
-  for (const key of Array.from(resolvedSignatureRef.current.keys())) {
+  for (const key of Array.from(visibilityEpochRef.current.keys())) {
     if (!nextByKey.has(key)) {
+      const removed = prevByKey.get(key)
+      if (removed?.owner && user?.id) {
+        deleteCachedOutputThumbnail(user.id, removed.workspaceId, removed.workpieceId)
+      }
+      visibleKeysRef.current.delete(key)
       sharedMetaRef.current.delete(key)
       resolvedSignatureRef.current.delete(key)
       visibilityEpochRef.current.delete(key)
@@ -479,7 +489,7 @@ export const useLibraryThumbnails = ({
 
   const leaveVisibility = useCallback((key: string) => {
     visibleKeysRef.current.delete(key)
-    visibilityEpochRef.current.set(key, (visibilityEpochRef.current.get(key) ?? 0) + 1)
+    visibilityEpochRef.current.set(key, nextVisibilityEpochRef.current++)
     resolvedSignatureRef.current.delete(key)
     sharedPollCountsRef.current.delete(key)
     // Require a fresh last-handoff getOutputThumbnail() check when a shared card re-enters view
@@ -507,7 +517,10 @@ export const useLibraryThumbnails = ({
           const key = keysByElementRef.current.get(entry.target)
           if (!key) continue
           if (entry.isIntersecting) {
-            visibleKeysRef.current.add(key)
+            if (!visibleKeysRef.current.has(key)) {
+              visibleKeysRef.current.add(key)
+              visibilityEpochRef.current.set(key, nextVisibilityEpochRef.current++)
+            }
             processVisibleKey(key)
           } else {
             leaveVisibility(key)
