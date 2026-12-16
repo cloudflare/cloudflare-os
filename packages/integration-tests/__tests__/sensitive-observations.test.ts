@@ -29,7 +29,7 @@ import {
 import type { TestSession } from "../fixtures/gatekeeper-test/src/test-gatekeeper.js";
 import {
   accountLabel, connect, listConnectedAccounts, logIn, MAX_OBSERVER_PROMPTS, nextUsernames,
-  ObserverConfigRecorder, signUp, stubFor, waitFor, type ConnectedAccount,
+  ObserverConfigRecorder, signUp, stubFor, waitFor, workspaceUrlId, type ConnectedAccount,
 } from "../src/rpc-client.js";
 import { NetworkInterceptor } from "../src/network-interceptor.js";
 
@@ -294,12 +294,13 @@ describe("sensitive observations", () => {
     await withSession(async publicApi => {
       const ws = await newWorkspace(publicApi, "owner-invites-only");
       await ws.overseer.setLinkPolicy("workspace", "join", []);
+      const link = await workspaceUrlId(ws.overseer);
       const [dave, erin, carol] = nextUsernames("dave", "erin", "carol");
       const opens = async (api: RpcStub<AuthenticatedApi>, account: ConnectedAccount) => {
         const callback = stubFor(
             new ObserverConfigRecorder().alwaysChoose(account.id, MAX_OBSERVER_PROMPTS));
         try {
-          return await api.openWorkspace(ws.gadgetId, undefined, callback);
+          return await api.openWorkspace(link, undefined, callback);
         } finally {
           callback[Symbol.dispose]();
         }
@@ -550,6 +551,7 @@ describe("sensitive observations", () => {
       const ws = await newWorkspace(publicApi, "refused-link");
       await expect(ws.session.readValue(true)).resolves.toBe(42);
       await ws.overseer.setLinkPolicy("workspace", "join", []);
+      const link = await workspaceUrlId(ws.overseer);
 
       const [dave] = nextUsernames("dave");
       const daveApi = await signUp(publicApi, dave);
@@ -560,7 +562,7 @@ describe("sensitive observations", () => {
         const callback = stubFor(
             new ObserverConfigRecorder().alwaysChoose(daveAccount.id, MAX_OBSERVER_PROMPTS));
         try {
-          return await daveApi.openWorkspace(ws.gadgetId, undefined, callback);
+          return await daveApi.openWorkspace(link, undefined, callback);
         } finally {
           callback[Symbol.dispose]();
         }
@@ -591,6 +593,7 @@ describe("sensitive observations", () => {
     await withSession(async publicApi => {
       const ws = await newWorkspace(publicApi, "raced");
       await ws.overseer.setLinkPolicy("workspace", "join", []);
+      const link = await workspaceUrlId(ws.overseer);
 
       const [dave] = nextUsernames("dave");
       const daveApi = await signUp(publicApi, dave);
@@ -602,7 +605,7 @@ describe("sensitive observations", () => {
         // Each open records what the policy gives unless the other already has, and is verified,
         // so neither is turned away.
         const overseers = await Promise.all(
-            callbacks.map(cb => daveApi.openWorkspace(ws.gadgetId, undefined, cb)));
+            callbacks.map(cb => daveApi.openWorkspace(link, undefined, cb)));
         for (const overseer of overseers) overseer[Symbol.dispose]();
       } finally {
         for (const cb of callbacks) cb[Symbol.dispose]();

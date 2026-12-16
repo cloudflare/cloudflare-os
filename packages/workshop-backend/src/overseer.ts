@@ -15171,8 +15171,11 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
 
         // A link policy that is on admits whoever opens its target's link: record what it gives
         // them, as a share key's redemption is recorded, so that everything below reads their
-        // access from the permission graph alone. A link naming no gadget here has no policy.
-        if (linkGadget !== null) {
+        // access from the permission graph alone. A link names its target by a url id: the
+        // workspace's own id is no link to it, as every session is told that id, a gadget link's
+        // included, whose holder the workspace's policy must not thereby let in. A link naming no
+        // gadget here has no policy.
+        if (named && linkGadget !== null) {
           admittedByLink = await sharing.recordLinkAdmission({
             target: linkGadget === undefined ? "workspace" : {gadgetId: linkGadget},
             profileId,

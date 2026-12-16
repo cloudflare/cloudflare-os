@@ -9,7 +9,7 @@ import { settleRestart, type Harness, startHarness } from "../src/harness.js";
 import { mockChatCompletion } from "../src/mock-model.js";
 import { NetworkInterceptor } from "../src/network-interceptor.js";
 import {
-  connect, logIn, nextUsernames, signUp, stubFor, waitFor, WorkpieceRecorder,
+  connect, logIn, nextUsernames, signUp, stubFor, waitFor, WorkpieceRecorder, workspaceUrlId,
 } from "../src/rpc-client.js";
 
 let harness: Harness | undefined;
@@ -400,8 +400,12 @@ it.concurrent("turning the workspace's link off keeps only the joiners the share
     const id = await activate(workspace);
 
     await workspace.setLinkPolicy("workspace", "join", []);
+    // The workspace's link is its address by its url id. Its own id, which a gadget link's session
+    // is told too, admits no one.
+    const link = await workspaceUrlId(workspace);
+    await expectOpenDenied(bob, id);
     for (const joiner of [bob, carol]) {
-      using joined = await joiner.openWorkspace(id);
+      using joined = await joiner.openWorkspace(link);
       expect(await joined.getMetadata()).toMatchObject({ role: "build" });
     }
     const joinedVia = (await workspace.listCollaborators())
@@ -463,7 +467,7 @@ it.concurrent("turning the workspace's link off cuts off whom a joiner invited, 
     // Bob joins through the link and invites Carol and Dave himself.
     await workspace.setLinkPolicy("workspace", "join", []);
     {
-      using bobWorkspace = await bob.openWorkspace(id);
+      using bobWorkspace = await bob.openWorkspace(await workspaceUrlId(workspace));
       for (const name of [carolName, daveName]) {
         expect(await bobWorkspace.addCollaborator(name, "workspace")).toMatchObject({
           addedBy: [expect.objectContaining({ type: "user", sharer: bobName })],
