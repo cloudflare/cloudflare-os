@@ -29,6 +29,7 @@ const MAX_SPAN_DIGEST_CHARS = 400;
 const MAX_ASK_LOOKBACK = 40;
 const MAX_SCAN_WINDOW_ROWS = 40;
 const MAX_LIMITED_NAMING_CALLS_PER_CHAT = 16;
+const MAX_OUTPUT_TOKENS = 1024;
 const QUICK_MODEL_TIMEOUT_MS = 15_000;
 
 // Strip credentials, paths, queries, and fragments from URLs (including share-link bearer
@@ -159,8 +160,8 @@ function describeToolCall(call: AiToolCall): string {
       return `${name ? `${verb} ${name}` : `${verb} file`}${err}`;
     }
     case "grep": {
-      const pat = typeof call.input.pattern === "string" ? clipClean(call.input.pattern, 40) : undefined;
-      return `${pat ? `Searched "${pat}"` : "Searched files"}${err}`;
+      const scope = basenameOf(call.input.path);
+      return `${scope ? `Searched ${scope}` : "Searched files"}${err}`;
     }
     case "webFetch": {
       let host: string | undefined;
@@ -467,6 +468,7 @@ export async function nameChatActivitySpans(
         }),
         {
           signal: AbortSignal.timeout(QUICK_MODEL_TIMEOUT_MS),
+          maxTokens: MAX_OUTPUT_TOKENS,
           prompt: `${PROMPT_PREAMBLE}\n\n${sections.join("\n\n")}`,
         },
       );

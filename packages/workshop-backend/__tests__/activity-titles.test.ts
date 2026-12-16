@@ -29,7 +29,7 @@ const AGENT: AiChatAuthorInfo = { type: "agent", id: "model-1", name: "Agent" };
 const QUICK_CONFIG: AiModelConfig = {
   provider: "openai",
   model: "gpt-6-luna",
-  apiToken: "test-key",
+  apiToken: "sk-test-key",
 };
 
 function makeSseResponse(text: string): Response {
@@ -106,12 +106,14 @@ function extractPromptFromRequest(init?: RequestInit): string {
 
 function spyFetch(responder: (prompt: string) => Promise<Response> | Response) {
   const prompts: string[] = [];
+  const bodies: string[] = [];
   const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+    if (typeof init?.body === "string") bodies.push(init.body);
     const prompt = extractPromptFromRequest(init);
     prompts.push(prompt);
     return responder(prompt);
   });
-  return { spy, prompts };
+  return { spy, prompts, bodies };
 }
 
 function seedChat(storage: OverseerStorage, chatId = 1, activeAgent?: AiChatAuthorInfo) {
@@ -290,11 +292,12 @@ describe("activity-titles", () => {
       message: "Opened https://workshop.example/share?tok=abc#fragCap123 for review",
       toolCalls: [
         { toolCallId: "c1", toolName: "executeCode", input: { code: "// Use sk-ant-secret12345678901234567890\nexport default async function() {}" } },
-        { toolCallId: "c2", toolName: "editFile", input: { filename: "config.ts", textToReplace: "a", replacement: "b" } },
+        { toolCallId: "c2", toolName: "grep", input: { workpiece: "app", pattern: "opaqueInternalSecret987654", path: "src/auth" } },
+        { toolCallId: "c3", toolName: "editFile", input: { filename: "config.ts", textToReplace: "a", replacement: "b" } },
       ],
     });
 
-    const { prompts } = spyFetch(() =>
+    const { prompts, bodies } = spyFetch(() =>
       makeSseResponse(JSON.stringify({ "r:2:2": "Rotated credentials safely" })),
     );
     const res = await nameChatActivitySpans(makeCtx(storage, { nextSequence: 3 }), 1, [
@@ -302,11 +305,14 @@ describe("activity-titles", () => {
     ]);
     expect(res).toEqual({ "r:2:2": "Rotated credentials safely" });
     expect(prompts[0]).not.toContain("sk-ant-secret");
+    expect(prompts[0]).not.toContain("opaqueInternalSecret987654");
+    expect(prompts[0]).toContain("Searched auth");
     expect(prompts[0]).not.toContain("bearerShareCap99");
     expect(prompts[0]).not.toContain("fragCap123");
     expect(prompts[0]).not.toContain("tok=abc");
     expect(prompts[0]).not.toContain("raw-slash-arg");
     expect(prompts[0]).not.toContain("secret-cmd");
+    expect(JSON.parse(bodies[0] ?? "{}")).toMatchObject({ max_output_tokens: 1024 });
   });
 
   it("blocks non-deployment quick models on restricted chats, bounds limited-deployment titles per chat, and avoids buffering wide spans", async () => {
