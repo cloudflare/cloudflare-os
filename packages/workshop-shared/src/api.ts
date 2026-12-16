@@ -7238,8 +7238,8 @@ export interface Overseer extends RpcTarget {
 
   /**
    * Which existing collaborators would be blocked if a connection were added to this workspace
-   * (or to `opts.gadgetId`, including gadgets that transitively reach it)? When `opts.resource`
-   * is omitted, returns the collaborators in scope for a static `ownerOnly` resource without
+   * (or to one target workpiece and any that transitively reach it)? When `opts.resource` is
+   * omitted, returns the collaborators in scope for a static `ownerOnly` resource without
    * calling any provider. Advisory only: observer verification remains authoritative.
    */
   preflightConnect(opts?: PreflightConnectOptions): Promise<PreflightConnectResult>;
