@@ -514,6 +514,20 @@ export function overlay(
   const stale = base.staleActions;
   if (stale) changes = changes.filter((change) => !stale.has(change.key));
   const result = structuredClone(base);
+  if (r.kind === "Collection" && method === "listTrash") {
+    const leaving = new Set(
+      changes
+        .filter(
+          ({ ref, method: operation }) =>
+            ref.kind === "TrashedEntry" &&
+            ref.collection === r.id &&
+            (operation === "restore" || operation === "deletePermanently"),
+        )
+        .map(({ ref }) => ref.id),
+    );
+    result.value = rows(result.value).filter((item) => !leaving.has(str(item.id)));
+    return result;
+  }
   if (r.kind === "Collection" && method === "listEntries" && Array.isArray(result.value)) {
     const items = rows(result.value);
     const options = obj(args.options ?? {});

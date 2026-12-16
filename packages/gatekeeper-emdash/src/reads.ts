@@ -668,7 +668,7 @@ export async function lookup(
       // Empty pages and rows containing only a conventional title need no
       // schema lookup. Pending edits and supplemental pages can add other fields.
       if (
-        pending.length ||
+        (method === "listEntries" && pending.length) ||
         rows(main.items).some((row) =>
           Object.keys(obj(row.data ?? {})).some((key) => key !== "title"),
         )

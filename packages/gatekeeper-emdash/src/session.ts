@@ -260,12 +260,14 @@ export class Actions {
     if (r.kind === "PluginCall") {
       const answer = this.#answer(str(r.id), epoch);
       if (answer?.result) return privateResult(answer.result);
-      if (relevant.some((x) => x.key === r.id && x.method === "call"))
-        return privateResult({ state: "pending" });
-      return privateResult({
-        state: "failed",
-        message: "This plugin call is no longer available.",
-      });
+      // Journal status discloses no plugin data. Only provider results are private.
+      const pending = relevant.some((x) => x.key === r.id && x.method === "call");
+      return {
+        needs: [],
+        value: pending
+          ? { state: "pending" }
+          : { state: "failed", message: "This plugin call is no longer available." },
+      };
     }
     if (method === "status") {
       const review = this.storage.kv.get<Data>(reviewKey(r));
@@ -474,6 +476,14 @@ export class Actions {
       createdAt: new Date().toISOString(),
     };
     if (r.kind === "TrashedEntry") {
+      for (const {
+        action: { payload },
+      } of view.handle.pending()) {
+        if (payload.epoch !== epoch || payload.ref.kind !== "TrashedEntry") continue;
+        const target = this.#ref(payload.ref, epoch);
+        if (target.collection === r.collection && target.id === r.id)
+          throw new ActionApplyError("Wait for the pending Trash decision for this entry.");
+      }
       change.trashPage = this.storage.kv.get<TrashPage>(trashPageKey(r.collection, r.id));
     }
     if (method === "acquireLock" || method === "releaseLock") {

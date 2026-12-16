@@ -249,6 +249,9 @@ export class Test extends DurableObject {
           callId = await call.getId();
           if (
             (await call.result()).state !== "pending" ||
+            queue.observations.length !== 2 ||
+            queue.observations[1].containsRestrictedData ||
+            queue.observations[1].subresources.length !== 0 ||
             queue.actions[0].autoApprovable !== false ||
             !queue.actions[0].awaitDecision
           )
@@ -265,6 +268,13 @@ export class Test extends DurableObject {
           next.actions.length
         )
           throw Error("plugin result unavailable to the next execution");
+        using rejected = await session.call("extra__check", {});
+        await facet.rejectAction(queue.actions[1].id);
+        if (
+          (await rejected.result()).state !== "failed" ||
+          queue.observations.at(-1).subresources.length
+        )
+          throw Error("rejected plugin call restricted the workspace");
       }
     }
   }

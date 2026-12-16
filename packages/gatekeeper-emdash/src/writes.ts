@@ -198,7 +198,8 @@ export function projectChange(ref: Ref, method: string, args: Data) {
       throw new ActionApplyError(
         "Start the byline slug with a lowercase letter and use only lowercase letters, digits and hyphens.",
       );
-    if (value.displayName === "") throw new ActionApplyError("Enter a byline display name.");
+    if (typeof value.displayName === "string" && !value.displayName.trim())
+      throw new ActionApplyError("Enter a byline display name.");
     if (value.translationOf && !value.locale)
       throw new ActionApplyError("Choose a locale for the byline translation.");
   }

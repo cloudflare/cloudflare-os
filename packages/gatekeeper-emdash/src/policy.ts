@@ -155,9 +155,13 @@ export function verdict(ref: Ref, method: string, args: Data, requiresReview: bo
     )
   )
     return false;
-  // Rule 1 covers whole-section replacements and assignments shared by translations.
-  if (ref.kind === "Section" && method === "update" && Object.hasOwn(obj(args.patch), "content"))
-    return false;
+  // Rule 1. A theme can lose a whole section when the slug it uses disappears.
+  if (ref.kind === "Section" && method === "update") {
+    const patch = obj(args.patch);
+    if (Object.hasOwn(patch, "content") || (patch.slug !== undefined && patch.slug !== ref.id))
+      return false;
+  }
+  // Rule 1 also covers replacing assignments shared by translations.
   if (method === "createTranslation" && replacesSharedLists(args)) return false;
   // Rule 1. EmDash hides links to deleted collections on read but still
   // stores them, so even an apparent addition can remove a saved link.
@@ -268,6 +272,12 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (x.method === "createTranslation" && replacesSharedLists(x.args))
     summary =
       "Create a draft translation and replace the supplied term or reference lists across all translations, including published entries.";
+  if (x.ref.kind === "Section" && x.method === "update") {
+    const patch = obj(x.args.patch);
+    if (patch.slug !== undefined && patch.slug !== x.ref.id)
+      summary =
+        "Change the section slug. Live pages that still use the old slug may stop showing this section. EmDash does not keep an alias.";
+  }
   if (x.method === "createMenu")
     summary =
       "Create a menu for this locale. It may immediately replace fallback navigation, even if empty.";

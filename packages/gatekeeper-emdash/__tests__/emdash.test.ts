@@ -830,6 +830,36 @@ describe("queued changes", () => {
     ]);
     pager.close();
   });
+  it.each(["restore", "deletePermanently"])(
+    "filters a pending %s only from this chat's Trash and keeps the cursor",
+    async (method) => {
+      const { session, queue, get, actions } = setup();
+      const ref = { kind: "Collection", id: "posts" } as const;
+      const editing = await session(ref, "editing");
+      const other = await session(ref, "other");
+      const pages = await session({ ...ref, id: "pages" }, "editing");
+      get.mockImplementation(async (_path, params) =>
+        params?.cursor
+          ? { items: [{ id: "remaining" }] }
+          : { items: [{ id: story.id }], nextCursor: "more" },
+      );
+      const entry = editing.child("TrashedEntry", story.id);
+      await entry.write(method);
+      const trash = editing.pages("listTrash");
+      expect(await trash.next()).toEqual([]);
+      expect(queue.authorizeObservation.mock.calls.at(-1)?.[0].subresources).toEqual(
+        requirements(origin, [["editorial", "posts"]]),
+      );
+      expect(await trash.next()).toMatchObject([{ id: "remaining" }]);
+      expect(await trash.next()).toBeNull();
+      trash.close();
+      await expect(entry.write("restore")).rejects.toThrow("pending Trash decision");
+      expect(await other.read("listTrash")).toMatchObject([{ id: story.id }]);
+      expect(await pages.read("listTrash")).toMatchObject([{ id: story.id }]);
+      await actions.reject(queue.submitAction.mock.calls[0][0]);
+      expect(await editing.read("listTrash")).toMatchObject([{ id: story.id }]);
+    },
+  );
   it("preserves Trash observations after a restore while still requiring draft access", async () => {
     const { get, session, queue, api } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
@@ -3670,6 +3700,9 @@ describe("domain behavior and observer coverage", () => {
     const change = { patch: { slug: "intro" } };
     const layout = await session({ kind: "Layout" });
     await layout.child("Section", "hero").write("update", change);
+    const review = queue.submitAction.mock.calls[0][1];
+    expect(review.autoApprovable).toBe(false);
+    expect(JSON.stringify(review)).toContain("Live pages that still use the old slug");
     await actions.apply(queue.submitAction.mock.calls[0][0]);
     expect(send.mock.calls[0].slice(0, 3)).toEqual(["PUT", "sections/hero", change.patch]);
   });
@@ -3822,6 +3855,14 @@ describe("domain behavior and observer coverage", () => {
         directory.write("create", { input: { slug, displayName: "Sam" } }),
       ).rejects.toThrow("byline slug");
     const input = { slug: "sam-2", displayName: "Sam" };
+    for (const displayName of ["", "   ", "\n\t "]) {
+      await expect(directory.write("create", { input: { ...input, displayName } })).rejects.toThrow(
+        "display name",
+      );
+      await expect(
+        directory.child("Byline", "person").write("update", { patch: { displayName } }),
+      ).rejects.toThrow("display name");
+    }
     await expect(
       directory.write("create", { input: { ...input, translationOf: "author" } }),
     ).rejects.toThrow("locale");
