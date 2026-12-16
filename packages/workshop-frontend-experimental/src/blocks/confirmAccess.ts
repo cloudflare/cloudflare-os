@@ -67,7 +67,8 @@ export type ConfirmAccessService = {
 export const accessServices = (rows: readonly ConfirmAccessRow[]): ConfirmAccessService[] => {
   const byService = new Map<string, ConfirmAccessRow[]>()
   for (const row of rows) byService.set(row.service.id, [...(byService.get(row.service.id) ?? []), row])
-  return [...byService.values()].map((read) => {
+  return [...byService.values()].map((raw) => {
+    const read = raw.map((row) => (row.ownerOnly && row.issue ? { ...row, issue: undefined } : row))
     const [first] = read
     const selectable = read.filter((row) => !row.ownerOnly)
     const allPrivate = selectable.length === 0

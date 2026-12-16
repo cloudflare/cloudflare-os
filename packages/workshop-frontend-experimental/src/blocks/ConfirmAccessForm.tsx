@@ -228,8 +228,8 @@ const ServiceAccount = ({ service, onChooseForService, issue = service.issue, co
 const ServiceCard = ({ service, onChoose, onChooseForService, onTint }: { service: ConfirmAccessService; onTint: boolean } & Choosing) => {
   const { name, rows, accounts, connect, allPrivate } = service
   const each = accounts.length > 1
-  const hurt = rows.filter((row) => !row.ownerOnly && row.issue)
-  const refused = rows.find((row) => !row.ownerOnly && row.issue?.kind === 'refused')?.issue
+  const hurt = rows.filter((row) => row.issue)
+  const refused = rows.find((row) => row.issue?.kind === 'refused')?.issue
   // With one account, what it was refused for has no line of its own to say so: it is said here, of all it was refused for.
   const issue = service.issue ?? (!each && refused ? { kind: 'refused' as const, reason: issueWords(refused, hurt.length) } : undefined)
   const current = accounts.find(({ id }) => id === service.chosen)
@@ -258,10 +258,10 @@ const ServiceCard = ({ service, onChoose, onChooseForService, onTint }: { servic
             <ul aria-label={`What it reads at ${name}`} className="flex flex-wrap gap-1.5">
               {rows.map((row) => (
                 <li key={row.key} className={cn('flex max-w-full items-center gap-1 rounded-full px-3 py-1 text-sm', row.ownerOnly ? 'bg-kumo-tint text-kumo-subtle' : row.issue ? 'bg-kumo-warning-tint text-kumo-warning' : onTint ? 'bg-kumo-tint text-kumo-default' : 'bg-kumo-base text-kumo-default')}>
-                  {!row.ownerOnly && row.issue && <AlertCircleIcon aria-hidden="true" className="size-3.5 shrink-0" />}
+                  {row.issue && <AlertCircleIcon aria-hidden="true" className="size-3.5 shrink-0" />}
                   <span className="truncate">{row.title}</span>
                   {row.ownerOnly && <span className="shrink-0 text-xs text-kumo-subtle">· Private</span>}
-                  {!row.ownerOnly && row.issue && <span className="sr-only">: {issueWords(row.issue, 1)}</span>}
+                  {row.issue && <span className="sr-only">: {issueWords(row.issue, 1)}</span>}
                 </li>
               ))}
             </ul>
