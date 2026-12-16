@@ -33,6 +33,8 @@ export const UPLOAD_CLAIM_TTL_MS = 90_000;
 export const THUMBNAIL_MAX_ATTEMPTS = 3;
 /** Maximum browser-replacement (`browser_dead`) retries per queued job before dropping stale demand. */
 const MAX_INFRA_ATTEMPTS = 5;
+/** Drop unrefreshed queued demand after 30 minutes so persistent limits()/acquire() outages do not loop forever. */
+const DEMAND_TTL_MS = 30 * 60_000;
 
 const CLAIM_LEASE_MS = 60_000;
 const DEFAULT_MAX_LANES = 16;
@@ -361,28 +363,31 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
       // completion fence sees the mismatch cleanly and never deletes the new generation.
       this.#sql.exec(
         `UPDATE pending_captures
-         SET generation = ?, due_at = ?, attempts = 0, infra_attempts = 0
+         SET generation = ?, requested_at = ?, due_at = ?, attempts = 0, infra_attempts = 0
          WHERE workspace_id = ? AND workpiece_id = ?`,
         generation,
+        now,
         clampedDue,
         workspaceId,
         workpieceId,
       );
     } else if (generation === existing.generation) {
-      // Fresh demand resets the infrastructure retry budget; pull forward ordinary debounce/cooldown
-      // (`attempts === 0`), never an active gadget failure retry backoff (`attempts > 0`).
+      // Fresh demand refreshes the demand TTL and resets infra_attempts; pull forward ordinary
+      // debounce/cooldown (`attempts === 0`), never an active gadget failure retry backoff (`attempts > 0`).
       if (existing.attempts === 0 && clampedDue < existing.due_at && !existing.claim_id) {
         this.#sql.exec(
-          `UPDATE pending_captures SET due_at = ?, infra_attempts = 0
+          `UPDATE pending_captures SET requested_at = ?, due_at = ?, infra_attempts = 0
            WHERE workspace_id = ? AND workpiece_id = ? AND claim_id IS NULL AND attempts = 0`,
+          now,
           clampedDue,
           workspaceId,
           workpieceId,
         );
       } else {
         this.#sql.exec(
-          `UPDATE pending_captures SET infra_attempts = 0
+          `UPDATE pending_captures SET requested_at = ?, infra_attempts = 0
            WHERE workspace_id = ? AND workpiece_id = ?`,
+          now,
           workspaceId,
           workpieceId,
         );
@@ -655,6 +660,13 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
         }
       }
     }
+
+    // 2b. Drop unrefreshed queued demand past DEMAND_TTL_MS so persistent limits()/acquire()
+    // failures cannot keep waking the pool forever after the viewer leaves Library.
+    this.#sql.exec(
+      `DELETE FROM pending_captures WHERE claim_id IS NULL AND requested_at < ?`,
+      now - DEMAND_TTL_MS,
+    );
 
     // 3. Reconcile orphaned or failed closing lanes and expired unknown-acquire reservations.
     const binding = this.env.BROWSER;

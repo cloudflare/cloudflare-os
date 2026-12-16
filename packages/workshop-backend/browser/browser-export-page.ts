@@ -141,6 +141,22 @@ export async function prepareThumbnailLightFrame(
     const rect = el.getBoundingClientRect();
     if (rect.width > 1 && rect.height > 1) return true;
   }
+  // Accept visible CSS-only layouts (styled divs, color palettes, gradients, borders) up to a
+  // bounded element walk while still rejecting empty/transparent white error frames.
+  let checked = 0;
+  for (const el of body.querySelectorAll("*")) {
+    if (++checked > 200) break;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 1 || rect.height <= 1) continue;
+    const style = getComputedStyle(el);
+    if (style.visibility === "hidden" || style.opacity === "0") continue;
+    const hasBg = style.backgroundColor !== "rgba(0, 0, 0, 0)" && style.backgroundColor !== "transparent";
+    const hasBgImg = style.backgroundImage !== "none";
+    const hasBorder =
+      (Number.parseFloat(style.borderTopWidth) > 0 && style.borderTopStyle !== "none") ||
+      (Number.parseFloat(style.borderLeftWidth) > 0 && style.borderLeftStyle !== "none");
+    if (hasBg || hasBgImg || hasBorder) return true;
+  }
   return false;
 }
 

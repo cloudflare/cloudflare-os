@@ -227,4 +227,18 @@ it('discards an in-flight shared byte read after output removal and re-addition 
   // Card remains mounted once bytes arrive (no remount refetch loop).
   await new Promise(resolve => setTimeout(resolve, 60))
   expect(getOutputThumbnail).toHaveBeenCalledTimes(2)
+
+  // Keyed remount of the same visible output (e.g. sort/tab change in CardGrid) keeps the ref
+  // callback stable and performs exactly one fresh fetch rather than looping.
+  await act(async () => root.render(
+    <ApiContext value={session}>
+      <div key="remounted-grid"><Harness outputs={[shared]} enabled /></div>
+    </ApiContext>,
+  ))
+  await vi.waitFor(() => {
+    expect(getOutputThumbnail).toHaveBeenCalledTimes(3)
+    expect(container.querySelectorAll('img')).toHaveLength(1)
+  })
+  await new Promise(resolve => setTimeout(resolve, 80))
+  expect(getOutputThumbnail).toHaveBeenCalledTimes(3)
 })

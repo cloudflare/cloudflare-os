@@ -9966,8 +9966,12 @@ class OverseerImpl implements AgentHooks {
         continue;
       }
 
-      // Do not enqueue while a mutable session/agent/hook hold is active; defer until quiescence.
+      // Do not enqueue while a mutable session/agent/hook hold is active; persist first-capture
+      // demand so hook/session release automatically enqueues even if client polling stops first.
       if (hasActiveHold) {
+        if (!this.storage.gadgetThumbnails.get(workpieceId)) {
+          this.storage.gadgetThumbnails.put(rec);
+        }
         results.push({
           workspaceId,
           workpieceId,

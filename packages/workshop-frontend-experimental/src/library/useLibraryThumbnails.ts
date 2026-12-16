@@ -142,6 +142,7 @@ export const useLibraryThumbnails = ({
       resolvedSignatureRef.current.delete(key)
       visibilityEpochRef.current.delete(key)
       sharedPollCountsRef.current.delete(key)
+      refCallbacksRef.current.delete(key)
       const timer = pendingTimersRef.current.get(key)
       if (timer) {
         clearTimeout(timer)
@@ -545,10 +546,9 @@ export const useLibraryThumbnails = ({
         elementsByKeyRef.current.delete(key)
         leaveVisibility(key)
       }
-      if (!element) {
-        refCallbacksRef.current.delete(key)
-        return
-      }
+      // Keep the cached ref callback stable across keyed remounts (sort/tab changes); only prune
+      // `refCallbacksRef` when the output actually leaves the feed.
+      if (!element) return
       elementsByKeyRef.current.set(key, element)
       keysByElementRef.current.set(element, key)
       if (typeof IntersectionObserver === 'undefined') {
