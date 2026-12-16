@@ -2169,8 +2169,11 @@ changed once only the owner may invite. Turned off, its `link` edges go, and nar
 confer only a view, which would cascade to whoever its joiners let in; everyone who would lose
 anything keeps it as the viewer's (`"everyone"`), decided by the server in the same step. A viewer
 whose own access depends on the link could keep no one, so the server refuses to turn it off for
-them, and the dialog says why. The workspace opens as any other (`openWorkspace(id)`): a policy
-that admits the viewer lets them in, and records it when they open it, before they are verified.
+them, and the dialog says why. A policy that admits the viewer lets them in as they open what
+the link names by its url id, and records it then, before they are verified: the workspace's own
+id is no link to it (`AuthenticatedApi.openWorkspace()`), which is why Copy link waits for a
+workspace's url id, and why its pages are not all it takes to be let in (`WorkspaceUrlIdPage`,
+below).
 
 Share links made before link policies can no longer be made, but still let in whoever opens one:
 its key in the fragment (`#share=<key>`, kept by `routes/-legacy.ts` as it takes an old address
@@ -2227,7 +2230,13 @@ the workspace by it (`openWorkspace` takes either), once, to hear which it is
 (`useWorkspaceUrlId`), saying where it finds nothing, with Try again, as one only just made may
 not be found for a moment, or is not let in. The router reads a path's params once for as long
 as the path stays, so the page is then gone to by the workspace's id and from there back to its
-address (`workspaceAddress.ts`), each in place. A shared link's key is sent only by
+address (`workspaceAddress.ts`), each in place. A workspace whose url id this browser knows, but
+which is not among those the viewer builds in (the list read, and it not on it, or only for an
+app of it), is opened by its url id in the page's place too, once (`useWorkspaceUrlId`'s
+`admit`), before any of its pages is: its link lets in only whoever opens it so, and everything
+on its pages opens it by its id. Let in, or with access all along, its pages are shown, and it
+is not asked again while the page lasts (`letIn`); refused, it says so, with Try again. A shared
+link's key is sent only by
 `ShareLinkGate`, which remembers what its open said, so that nothing is opened after it to ask.
 Item pages (`/app/`, `/library/`) and a new chat's `?workspace=` still name the workspace by
 its id.

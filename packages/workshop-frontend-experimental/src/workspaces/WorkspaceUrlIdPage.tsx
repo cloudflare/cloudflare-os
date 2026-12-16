@@ -15,16 +15,23 @@ import { useWorkspaceUrlId } from './useWorkspaceUrlId'
  * place (`openByWorkspaceId`). An address that finds nothing says so, with Try again, as one only
  * just made finds nothing for a moment; so does a workspace that does not let the viewer in, as
  * they may be let in meanwhile.
+ *
+ * Also in the place of a page of a workspace this browser knows the url id of (`known`), but
+ * which the viewer does not build in: it is opened by its url id all the same, as its link lets
+ * in only whoever opens it so, and the page is already at its address. `onFound` is told the
+ * workspace once it has let the viewer in, so that its pages are shown without asking again.
  */
-export const WorkspaceUrlIdPage = ({ urlId }: { urlId: string }) => {
-  const { state, retry } = useWorkspaceUrlId(urlId)
+export const WorkspaceUrlIdPage = ({ urlId, known = false, onFound }: { urlId: string; known?: boolean; onFound: (workspaceId: string) => void }) => {
+  const { state, retry } = useWorkspaceUrlId(urlId, known)
   const router = useRouter()
   const askAgain = useAskAccessAgain()
   useDocumentTitle('Workspace')
   const found = state.status === 'found' ? state.workspaceId : undefined
   useEffect(() => {
-    if (found !== undefined) void openByWorkspaceId(router, urlId, found)
-  }, [router, urlId, found])
+    if (found === undefined) return
+    onFound(found)
+    if (!known) void openByWorkspaceId(router, urlId, found)
+  }, [router, urlId, found, known, onFound])
 
   if (state.status !== 'failed') return <PaneNotice title="Loading…" />
   if (state.reason === 'unconfirmed') {
