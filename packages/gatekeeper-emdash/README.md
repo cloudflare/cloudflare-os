@@ -67,6 +67,8 @@ Duplicates and new translations appear after EmDash copies the stored source row
 
 ## Provider behavior
 
+For a block type, combine field and metadata edits in one update. Wait for a decision on field edits or activation and read the block again before making another change. Activation approval includes the target version’s fingerprint. The gatekeeper rechecks it before sending the request. EmDash only checks the active fingerprint atomically, so avoid concurrent edits during activation.
+
 - The Worker uses [MCP](https://docs.emdashcms.com/reference/mcp-server/) with dynamic OAuth registration and PKCE. A REST-only site can connect with a personal token. Markdown reads, revision history, bylines, some translation and menu operations, and plugins require the corresponding MCP tools.
 - The [REST API](https://docs.emdashcms.com/reference/rest-api/) supplies additional routes, conditional list edits and binary transfers. An ambiguous write is never replayed on a different transport. Check the site before resubmitting an interrupted write. Operations without an atomic precondition can race with edits made in EmDash.
 - Transfers require explicit source and destination access. When status is `awaitingReview`, an administrator reviews the request on the site. Resume the same operation after approval. Downloading a package still requires download access. Visitor challenges and decisions on transfer approval requests stay with EmDash.

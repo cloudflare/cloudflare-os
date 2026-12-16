@@ -674,7 +674,8 @@ export interface EmDashBlockTypeDetails extends EmDashBlockDefinition {
   versions: { version: number; fields: EmDashBlockField[]; fingerprint: string }[];
 }
 
-/** One reusable block type. Mutations require the fingerprint from read(). */
+/** One reusable block type. Both writes require the active fingerprint from read().
+ * After changing fields or activating a version, wait for the decision and read again before editing. */
 export interface EmDashBlockType {
   /** Returns saved fields and fingerprints for the active and retained versions.
    * Pending edits only preview metadata. Read again after approval to see new versions. */
@@ -687,7 +688,7 @@ export interface EmDashBlockType {
     patch: Partial<EmDashBlockDefinition> & { breaking?: boolean },
   ): Promise<void>;
 
-  /** Selects a retained version for newly created blocks. */
+  /** Selects a retained version for newly created blocks. Approval includes the target fingerprint. */
   activate(version: number, expectedFingerprint: string): Promise<void>;
 }
 

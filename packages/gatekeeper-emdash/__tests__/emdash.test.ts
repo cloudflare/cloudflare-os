@@ -1376,6 +1376,9 @@ describe("queued changes", () => {
         versions: [active],
       });
       expect(preview).not.toHaveProperty("breaking");
+      await expect(
+        block.write("update", { expectedFingerprint: "original", patch: { label: "Other" } }),
+      ).rejects.toThrow("block schema change is pending");
       if (!breaking) return;
       await actions.apply(queue.submitAction.mock.calls[0][0]);
       saved.versions.push(next);
@@ -1395,6 +1398,65 @@ describe("queued changes", () => {
       });
     },
   );
+  it("checks the reviewed target version even when the active block fingerprint is unchanged", async () => {
+    const { session, get, send, actions, queue } = setup();
+    const target = { version: 2, fields: [], fingerprint: "reviewed-target" };
+    get.mockResolvedValue({
+      item: {
+        id: "bt",
+        slug: "card",
+        currentVersion: 1,
+        versions: [{ version: 1, fields: [], fingerprint: "original" }, target],
+      },
+    });
+    const block = await session({ kind: "BlockType", id: "card" }, "edit");
+    const activate = { version: 2, expectedFingerprint: "original" };
+    await expect(block.write("activate", { ...activate, version: 3 })).rejects.toThrow(
+      "target version is missing",
+    );
+    await block.write("activate", activate);
+    const [id, approval] = queue.submitAction.mock.calls[0];
+    expect(approval.autoApprovable).toBe(false);
+    expect(JSON.stringify(approval)).toContain("reviewed-target");
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+      requirements(origin, [["block", "card", "bt"]]),
+    );
+    const update = { expectedFingerprint: "original", patch: { label: "Other" } };
+    await expect(block.write("activate", activate)).rejects.toThrow(
+      "block schema change is pending",
+    );
+    await expect(block.write("update", update)).rejects.toThrow("block schema change is pending");
+    const other = await session({ kind: "BlockType", id: "card" }, "other");
+    await other.write("update", update);
+    target.fingerprint = "changed-in-place";
+    await expect(actions.apply(id, "edit")).rejects.toThrow("target block changed");
+    expect(send).not.toHaveBeenCalled();
+    await block.write("activate", activate);
+    await actions.apply(queue.submitAction.mock.calls[2][0], "edit");
+    expect(send).toHaveBeenCalledWith(
+      "POST",
+      "schema/block-types/card/versions/2/activate",
+      { expectedFingerprint: "original" },
+      undefined,
+    );
+  });
+  it("serializes overlapping block schema submissions in the same branch", async () => {
+    const { session, get, queue } = setup();
+    get.mockResolvedValue({
+      item: {
+        id: "bt",
+        slug: "card",
+        currentVersion: 1,
+        versions: [{ version: 1, fields: [], fingerprint: "original" }],
+      },
+    });
+    const block = await session({ kind: "BlockType", id: "card" }, "edit");
+    const write = () =>
+      block.write("update", { expectedFingerprint: "original", patch: { fields: [] } });
+    const results = await Promise.allSettled([write(), write()]);
+    expect(results.map((result) => result.status).toSorted()).toEqual(["fulfilled", "rejected"]);
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+  });
   it("previews queued collection order with unspecified collections at the alphabetical tail", async () => {
     const { session, get } = setup();
     const schema = await session({ kind: "Schema" });
@@ -6417,14 +6479,18 @@ describe("domain behavior and observer coverage", () => {
         source: "user",
         title: "Hero",
         content: [],
-        previewUrl: "/_emdash/media/image.png",
+        previewUrl: "/_emdash/media/uploads/hero #1.png",
       };
       get.mockImplementation(async (path) =>
         path === "sections" ? { items: [saved] } : { item: saved },
       );
       const hero = layout.child("Section", saved.slug);
-      expect(await hero.read("read")).toEqual(saved);
-      expect(await layout.read("listSections")).toEqual([saved]);
+      const visible = { ...saved, previewUrl: "/_emdash/api/media/file/uploads/hero%20%231.png" };
+      expect(await hero.read("read")).toEqual(visible);
+      expect(await layout.read("listSections")).toEqual([visible]);
+      saved.previewUrl = visible.previewUrl;
+      expect(await hero.read("read")).toEqual(visible);
+      expect(await layout.read("listSections")).toEqual([visible]);
       await hero.write("update", { patch: { previewMediaId } });
       const { previewUrl: _old, ...rest } = saved;
       expect(await hero.read("read")).toEqual({ ...rest, previewMediaId });

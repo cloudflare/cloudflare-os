@@ -30,6 +30,7 @@ import {
 } from "./access";
 import {
   record,
+  blockDetails,
   collectionDeletion,
   collectRows,
   matchesCollectionDeletion,
@@ -70,6 +71,7 @@ export interface ChangePreview {
   restoreScheduledAt?: string;
   cancelScheduledAt?: string;
   targetId?: string;
+  targetFingerprint?: string;
   previousBylineSlug?: string;
   previousTerm?: { slug: string; locale: string };
   restoreState?: string;
@@ -614,6 +616,23 @@ async function restoreState(api: Source, r: Ref, selected: Data) {
   }
 }
 
+// EmDash checks only the active fingerprint on either write. An inactive
+// version may have been edited in place between two changes of active version.
+async function blockTarget(api: Source, r: Ref, method: string, args: Data) {
+  const data = await currentRow(api.get("schema/block-types/" + seg(r.id)));
+  if (!data) throw new ActionApplyError("The block is missing. Read the schema again.");
+  const row = record(data);
+  const block = blockDetails(row);
+  if ((r.pin && row.id !== r.pin) || block.fingerprint !== args.expectedFingerprint)
+    throw new ActionApplyError("The active block changed. Read the block again.");
+  const targetId = str(row.id);
+  if (method !== "activate") return { targetId };
+  const version = block.versions.find((v) => v.version === args.version);
+  if (!version?.fingerprint)
+    throw new ActionApplyError("The target version is missing. Read the block again.");
+  return { targetId, targetFingerprint: str(version.fingerprint) };
+}
+
 export async function sendChange(
   api: Source,
   grant: Grant,
@@ -885,11 +904,20 @@ export async function sendChange(
     case "CollectionModel.reorderFields":
       return post(fields() + "/reorder", { fieldSlugs: a.slugs });
     case "BlockType.update":
-      return put(block(), { ...patch, expectedFingerprint: a.expectedFingerprint });
-    case "BlockType.activate":
-      return post(block() + "/versions/" + seg(String(a.version)) + "/activate", {
-        expectedFingerprint: a.expectedFingerprint,
-      });
+    case "BlockType.activate": {
+      const target = await blockTarget(api, r, method, a);
+      if (
+        target.targetId !== change.targetId ||
+        target.targetFingerprint !== change.targetFingerprint
+      )
+        throw new ActionApplyError(
+          "The target block changed. Review the block again before resubmitting.",
+        );
+      const guard = { expectedFingerprint: a.expectedFingerprint };
+      return method === "update"
+        ? put(block(), { ...patch, ...guard })
+        : post(block() + "/versions/" + seg(String(a.version)) + "/activate", guard);
+    }
     case "MediaFolder.upload":
     case "MediaLibrary.upload":
       return upload(api, r, a, file());
@@ -1309,6 +1337,8 @@ export async function checkEdit(
       return fieldEditNeedsReview(field, patch);
     }
   }
+  if (preview && r.kind === "BlockType")
+    Object.assign(preview, await blockTarget(api, r, method, a));
   if (preview && targetsTaxonomy(r, method))
     preview.targetId = taxonomyGroup(record(await api.get("taxonomies/" + seg(r.id))));
   if (preview && layoutChild(r)) preview.targetId = str((await layoutRow(api, r, method)).id);

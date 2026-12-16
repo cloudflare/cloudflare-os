@@ -369,7 +369,18 @@ export function details(item: Data, revision?: string, titleField?: string) {
     bylines: savedCredits(item),
   };
 }
-function block(b: Data) {
+function sectionInfo(row: Data) {
+  const section = pick(row, "id slug title content keywords description previewUrl source themeId");
+  // EmDash 1.7.1 embeds the raw storage key under a legacy delivery route.
+  const legacy = "/_emdash/media/";
+  if (typeof section.previewUrl === "string" && section.previewUrl.startsWith(legacy)) {
+    const key = section.previewUrl.slice(legacy.length);
+    section.previewUrl =
+      "/_emdash/api/media/file/" + key.split("/").map(encodeURIComponent).join("/");
+  }
+  return section;
+}
+export function blockDetails(b: Data) {
   const versions = rows(b.versions);
   const current =
     versions.find((v) => v.active) ?? versions.find((v) => v.version === b.currentVersion);
@@ -388,7 +399,7 @@ function projectField(f: Data) {
       f,
       "id slug label type required unique defaultValue validation widget options sortOrder searchable indexed translatable",
     ),
-    blockTypes: f.blockTypes ? rows(f.blockTypes).map(block) : undefined,
+    blockTypes: f.blockTypes ? rows(f.blockTypes).map(blockDetails) : undefined,
   };
 }
 /** Read the same relation inventory as EmDash's deletion dialog, including unbound relations. */
@@ -1171,7 +1182,7 @@ export async function lookup(
       const x = record(await api.get("schema/block-types/" + id()));
       if (r.pin) assertId(x, r.pin);
       add("block", r.id, x.id);
-      return result(block(x));
+      return result(blockDetails(x));
     }
     case "Site.search":
     case "Site.suggest":
@@ -1936,13 +1947,7 @@ export async function lookup(
         { ...data, items: visible },
         // Each inventory has one site-wide permission, including section
         // content. Direct reads below still verify the selected identity.
-        (x) =>
-          pick(
-            x,
-            sections
-              ? "id slug title content keywords description previewUrl source themeId"
-              : "name label",
-          ),
+        (x) => (sections ? sectionInfo(x) : pick(x, "name label")),
       );
     }
     case "Section.read":
@@ -1952,14 +1957,7 @@ export async function lookup(
       if (r.pin) assertId(x, r.pin);
       checkLayoutTarget(x);
       add(section ? "sections" : "widget-areas");
-      return result(
-        pick(
-          x,
-          section
-            ? "id slug title content keywords description previewUrl source themeId"
-            : "name label widgets",
-        ),
-      );
+      return result(section ? sectionInfo(x) : pick(x, "name label widgets"));
     }
     case "PluginTools.list":
     case "PluginTools.getTool": {

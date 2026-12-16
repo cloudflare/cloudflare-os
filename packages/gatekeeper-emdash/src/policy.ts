@@ -346,6 +346,7 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (folder) preview.inline("Media folder", folder);
   if (id) preview.inline(words(x.ref.kind) + " ID", id);
   if (locale) preview.inline("Locale", locale);
+  if (x.targetFingerprint) preview.inline("Target fingerprint", x.targetFingerprint);
   const scheduledAt = x.restoreScheduledAt ?? x.cancelScheduledAt;
   if (scheduledAt) preview.inline("Scheduled publication", scheduledAt);
   if (bylineRename && x.previousBylineSlug) preview.inline("Previous slug", x.previousBylineSlug);

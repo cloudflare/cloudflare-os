@@ -346,6 +346,22 @@ export class Actions {
       if (branch === null || branch === view.branch) pending.push(change);
     return pending;
   }
+  #checkPendingBlock(view: View, ref: Ref, epoch: string) {
+    if (temporary(ref.id))
+      throw new ActionApplyError("Wait for the block to be saved, then read its fingerprint.");
+    for (const prior of this.#pendingAndSubmitting(view)) {
+      if (
+        prior.epoch !== epoch ||
+        prior.ref.kind !== "BlockType" ||
+        this.#ref(prior.ref, epoch).id !== ref.id
+      )
+        continue;
+      if (prior.method === "activate" || obj(prior.args.patch).fields !== undefined)
+        throw new ActionApplyError(
+          "A block schema change is pending. Combine compatible edits or wait for the decision, then read the block again for its fingerprint.",
+        );
+    }
+  }
   #checkSectionRename(view: View, change: Change) {
     const { epoch } = change;
     const pending = this.#pendingAndSubmitting(view);
@@ -635,6 +651,7 @@ export class Actions {
       throw new ActionApplyError("Change term assignments through the collection.");
     const epoch = await this.#writeEpoch(method);
     const r = this.#ref(ref, epoch);
+    if (r.kind === "BlockType") this.#checkPendingBlock(view, r, epoch);
     if (method === "restoreRevision" && temporary(r.id))
       throw new ActionApplyError("Wait for the entry to be saved before restoring a revision.");
     if (method === "setTerms" && temporary(r.id))
@@ -789,6 +806,15 @@ export class Actions {
         subresources: requirements(this.grant.origin, [["term-list", str(r.id)]]),
         containsRestrictedData: false,
       });
+    if (preview.targetFingerprint)
+      await authorize(view.queue, {
+        title: "Review EmDash block activation",
+        description: "Show the fingerprint of the version selected for activation.",
+        subresources: requirements(this.grant.origin, [
+          ["block", str(r.id), str(preview.targetId)],
+        ]),
+        containsRestrictedData: false,
+      });
     if (preview.restoreScheduledAt || preview.cancelScheduledAt)
       await authorize(view.queue, {
         title: "Review scheduled EmDash publication",
@@ -848,7 +874,10 @@ export class Actions {
         throw new ActionApplyError("The declared size differs from the supplied file.");
       if ((await this.#writeEpoch(method)) !== epoch)
         throw new ActionApplyError("EmDash reconnected. Review this change again.");
-      if (r.kind === "Section") {
+      if (r.kind === "BlockType") {
+        this.#checkPendingBlock(view, r, epoch);
+        this.#submitting.set(change, view.branch);
+      } else if (r.kind === "Section") {
         this.#checkSectionRename(view, change);
         this.#submitting.set(change, view.branch);
       } else if (
