@@ -1236,6 +1236,38 @@ export class Actions {
         });
         return;
       }
+      if (
+        dispatched &&
+        x.ref.kind === "Transfers" &&
+        x.method === "createImport" &&
+        e instanceof ProviderError
+      ) {
+        // EmDash parses the manifest and inspects the destination before
+        // allocating an operation. Storage failures after that can leave one.
+        if (e.status === 409 && e.code === "TRANSFER_TARGET_NOT_EMPTY")
+          throw new ActionApplyError(
+            "EmDash did not create the import. Use an empty destination site.",
+          );
+        if ((e.status === 400 || e.status === 422) && e.code === "TRANSFER_MANIFEST_INVALID")
+          throw new ActionApplyError(
+            "EmDash could not read the manifest. Submit the original manifest.json bytes from the export.",
+          );
+        if (
+          e.status === 422 &&
+          (e.code === "TRANSFER_UNSUPPORTED_FORMAT" || e.code === "TRANSFER_UNSUPPORTED_FEATURE")
+        )
+          throw new ActionApplyError(
+            "This EmDash site does not support the export format or its required features. Check capabilities() before importing.",
+          );
+        if (e.status === 413 && e.code === "TRANSFER_LIMIT_EXCEEDED")
+          throw new ActionApplyError(
+            "The manifest exceeds the destination’s size limit. Check capabilities() before importing.",
+          );
+        if (e.status === 403 && e.code === "INSUFFICIENT_SCOPE")
+          throw new ActionApplyError(
+            "EmDash refused to create the import. Reconnect with transfer:analyze access.",
+          );
+      }
       // A pending decision and an expired approval have the same code.
       // EmDash did not start the transfer. Preserve the request for a later decision.
       if (

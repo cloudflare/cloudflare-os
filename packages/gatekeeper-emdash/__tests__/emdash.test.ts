@@ -3684,6 +3684,38 @@ describe("MCP and REST adapters", () => {
     },
   );
   it.each([
+    [409, "TRANSFER_TARGET_NOT_EMPTY", "empty destination"],
+    [400, "TRANSFER_MANIFEST_INVALID", "manifest.json"],
+    [422, "TRANSFER_MANIFEST_INVALID", "manifest.json"],
+    [422, "TRANSFER_UNSUPPORTED_FORMAT", "format"],
+    [422, "TRANSFER_UNSUPPORTED_FEATURE", "features"],
+    [413, "TRANSFER_LIMIT_EXCEEDED", "size limit"],
+    [403, "INSUFFICIENT_SCOPE", "transfer:analyze"],
+    [500, "TRANSFER_TARGET_NOT_EMPTY", null],
+    [409, "CONFLICT", null],
+    [500, "TRANSFER_STORAGE_ERROR", null],
+    [0, "interrupted", null],
+  ] as const)(
+    "classifies import creation %i %s without replaying the manifest",
+    async (http, code, reason) => {
+      const { session, actions, queue, send, store } = setup();
+      const transfers = await session({ kind: "Transfers" });
+      const bytes = new Uint8Array([1]);
+      const id = await transfers.write("createImport", { manifest: bytes });
+      send.mockRejectedValueOnce(http ? new ProviderError(http, code) : new Error(code));
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+      expect(failed).toBeDefined();
+      expect(!!failed?.outcomeUnknown).toBe(reason === null);
+      expect(failed?.retryable).toBe(false);
+      if (reason) expect(failed?.message).toContain(reason);
+      expect(send).toHaveBeenCalledExactlyOnceWith("POST", "admin/transfer/imports", bytes);
+      expect(store.get("allocation:totalBytes")).toBe(0);
+      await expect(transfers.child("Import", id).read("status")).rejects.toThrow(
+        "no longer pending",
+      );
+    },
+  );
+  it.each([
     ["execute", 409, "TRANSFER_PACKAGE_DIGEST_MISMATCH", false],
     ["execute", 409, "TRANSFER_PLAN_DIGEST_MISMATCH", false],
     ["execute", 500, "TRANSFER_PLAN_DIGEST_MISMATCH", true],

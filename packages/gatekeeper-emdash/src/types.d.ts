@@ -1476,7 +1476,7 @@ export interface EmDashTransfers {
   /** Reopens an import by the saved request ID or its EmDash operation ID. */
   getImport(id: string): Promise<EmDashImport>;
 
-  /** Requires transfer:analyze. Stages an import using the original manifest.json bytes, up to 8 MiB. */
+  /** Requires transfer:analyze and an empty destination site. Stages the original manifest.json bytes, up to 8 MiB. */
   createImport(manifest: Uint8Array): Promise<EmDashImport>;
 }
 
