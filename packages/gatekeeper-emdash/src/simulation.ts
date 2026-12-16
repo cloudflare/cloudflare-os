@@ -255,7 +255,9 @@ function simulateMedia(
 ) {
   const folders = method === "listFolders";
   const options = obj(args.options ?? {});
-  const query = String(args.query ?? options.query ?? "").toLowerCase();
+  const query = String(args.query ?? options.query ?? "")
+    .trim()
+    .toLowerCase();
   const folder = r.kind === "MediaFolder" ? r.id : undefined;
   for (const x of changes) {
     if (folders) {

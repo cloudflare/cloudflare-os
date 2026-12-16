@@ -1,5 +1,32 @@
 import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { assert, test, vi } from "vitest";
+
+test("only exposes a fixed diagnostic for server-written MCP probe failures", async () => {
+  const request = vi.fn(async (url, init) => {
+    const { id } = await new Request(url, init).json();
+    return Response.json({
+      jsonrpc: "2.0",
+      id,
+      error: { code: -32603, message: "private provider detail" },
+    });
+  });
+  vi.stubGlobal("fetch", request);
+  const account = env.ACCOUNT.get(env.ACCOUNT.newUniqueId());
+  await runInDurableObject(account, async (instance) => {
+    const server = { endpoint: "https://login.example.org/_emdash/api/mcp", auth: "oauth" };
+    for (const token of [null, "callback-token"]) {
+      try {
+        await instance.probe(server, token);
+        assert.fail("probe unexpectedly succeeded");
+      } catch (error) {
+        assert.equal(error.message, "The EmDash MCP connection check failed.");
+        assert.isUndefined(error.cause);
+      }
+    }
+  });
+  assert.equal(request.mock.calls.length, 2);
+});
 
 test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", async (mode) => {
   let writerSlug = "one";

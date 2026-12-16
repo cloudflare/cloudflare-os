@@ -404,9 +404,13 @@ describe("observations", () => {
     });
     const search = (query: string) =>
       posts.read("listEntries", { options: { status: "draft", query } });
-    expect(await search("ssue")).toMatchObject([{ id: story.id }]);
+    expect(await search(" ssue ")).toMatchObject([{ id: story.id }]);
     expect(await search("edition")).toEqual([]);
-    expect(await search("  ")).toMatchObject([{ id }]);
+    for (const query of ["  ", ""]) {
+      expect(await search(query)).toMatchObject([{ id }]);
+      const request = get.mock.calls.findLast(([path]) => path === "content/posts")!;
+      expect(request[1]).not.toHaveProperty("q");
+    }
   });
   it("authorizes every page of an array read and rejects repeating cursors", async () => {
     const { session, get, queue } = setup();

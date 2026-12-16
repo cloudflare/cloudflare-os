@@ -158,6 +158,12 @@ export async function entryModel(api: Source, r: Ref, withFields = false) {
   }
 }
 
+// The content and media list APIs reject q when it trims to an empty string.
+function listSearch(value: unknown) {
+  const q = String(value ?? "").trim();
+  return q ? { q } : {};
+}
+
 function configuredTitle(model?: Data) {
   return typeof model?.titleField === "string" ? model.titleField : undefined;
 }
@@ -807,7 +813,7 @@ export async function lookup(
         // EmDash ignores direction unless the sort field is also present.
         ...(options.order && !options.orderBy ? { orderBy: "createdAt" } : {}),
         status: allStatuses ? undefined : options.status,
-        q: options.query,
+        ...listSearch(options.query),
         bylines: Array.isArray(options.bylines) ? options.bylines.join(",") : options.bylines,
         dateField: date.field,
         dateFrom: date.from,
@@ -1162,7 +1168,7 @@ export async function lookup(
       else add("library");
       const d = await api.get("media", {
         ...query,
-        q: options.query,
+        ...listSearch(options.query),
         mimeType: options.mimeType,
         folderId: folder ?? (options.unfiledOnly ? "unfiled" : undefined),
       });
@@ -1174,7 +1180,7 @@ export async function lookup(
     }
     case "MediaLibrary.listFolders":
       add("folders");
-      return page(await api.get("media/folders", { ...query, q: a.query }), (x) => {
+      return page(await api.get("media/folders", { ...query, ...listSearch(a.query) }), (x) => {
         add("folder", x.id);
         return pick(x, "id name");
       });

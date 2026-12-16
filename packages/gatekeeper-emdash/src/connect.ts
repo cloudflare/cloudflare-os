@@ -15,7 +15,7 @@ import {
   PAGE_STYLE,
 } from "@gadgets/mcp-shared/html";
 import { readTextCapped } from "@gadgets/gatekeeper-kit/response-body";
-import { McpClient } from "@gadgets/mcp-shared/client";
+import { McpAuthRequiredError, McpClient } from "@gadgets/mcp-shared/client";
 import { resources, site, requestedScopes, type Root } from "./resources";
 import { canRead } from "./access";
 import { EmDashApi, endpoint, parseJson, obj, type WritePermission } from "./wire";
@@ -59,6 +59,15 @@ const tokenReads: Record<Root, string[]> = {
   Import: ["admin/transfer/imports"],
   PluginTools: [],
 };
+
+// The MCP client can include server-written JSON-RPC messages in its errors.
+// Only the initial 401 challenge is needed by the OAuth discovery flow.
+function probeMcp<T>(request: Promise<T>, discover = false) {
+  return request.catch((error: unknown) => {
+    if (discover && error instanceof McpAuthRequiredError) throw error;
+    throw new Error("The EmDash MCP connection check failed.");
+  });
+}
 
 export class EmDashAccount extends McpAccountBase<Env> {
   protected baseUrl() {
@@ -305,7 +314,7 @@ export class EmDashAccount extends McpAccountBase<Env> {
             result.sessionId,
             this.fetchOptions(),
           );
-          if ((await client.callTool(path, { limit: 1 })).isError)
+          if ((await probeMcp(client.callTool(path, { limit: 1 }))).isError)
             throw new Error("Cannot verify EmDash byline access.");
         } else if (!(await this.#tokenRead(server, token, path)))
           throw new Error("Cannot verify EmDash access for this permission expansion.");
@@ -344,7 +353,10 @@ export class EmDashAccount extends McpAccountBase<Env> {
   }
   async #probeAccess(server: ConnectedServer, accessToken: string | null) {
     try {
-      const result = await super.probe(server, accessToken);
+      const result = await probeMcp(
+        super.probe(server, accessToken),
+        !accessToken && server.auth !== "token",
+      );
       if (!accessToken && server.auth !== "token")
         throw new Error("This site did not require authentication.");
       return { ...result, info: {} };
