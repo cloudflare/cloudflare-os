@@ -311,7 +311,7 @@ export const ConnectResource = ({
   const kind = findResourceType(resources, resourceTypeId, pattern)
   const ownerOnlyNotice = useWorkspaceConnectWarning({
     workspaceId,
-    candidate: open && !create && !save && vendorId
+    candidate: open && !create && !save && !lockResourceType && vendorId
       ? { vendorId, resourceTypeId, urlPattern: pattern }
       : undefined,
     ownerOnly: kind?.ownerOnly === true,

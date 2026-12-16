@@ -55,5 +55,9 @@ export const useOverseerConnectWarning = ({ overseer, viewerId, candidate, owner
     return () => { current = false }
   }, [overseer, viewerId, vendorId, resourceTypeId, urlPattern, accountId, resourceUrl, ownerOnly, gadgetId])
 
-  return candidate ? notice : undefined
+  const staticNotice = candidate && ownerOnly && viewerId
+    ? connectNotice({ ownerOnly: true, blocked: [], unknown: [] }, viewerId, gadgetId !== undefined)
+    : undefined
+
+  return candidate ? (notice ?? staticNotice) : undefined
 }
