@@ -96,10 +96,32 @@ export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Pr
   const observer = new MutationObserver(() => {
     clearTimeout(quietTimer);
     quietTimer = setTimeout(() => {
-      const hasEarlyContent =
-        Boolean(document.body && ((document.body.innerText ?? "").trim().length > 0 ||
-          document.body.querySelector("svg, canvas, img") !== null));
-      if (!hasEarlyContent) return;
+      const b = document.body;
+      let ready = Boolean(b && (b.innerText ?? "").trim().length > 0);
+      if (!ready && b) {
+        for (const el of b.querySelectorAll("svg, canvas, img")) {
+          const r = el.getBoundingClientRect();
+          if (r.width > 1 && r.height > 1) { ready = true; break; }
+        }
+      }
+      if (!ready && b) {
+        let n = 0;
+        for (const el of b.querySelectorAll("*")) {
+          if (++n > 200) break;
+          const r = el.getBoundingClientRect();
+          if (r.width <= 1 || r.height <= 1) continue;
+          const s = getComputedStyle(el);
+          if (s.visibility === "hidden" || s.opacity === "0") continue;
+          if ((s.backgroundColor !== "rgba(0, 0, 0, 0)" && s.backgroundColor !== "transparent") ||
+              s.backgroundImage !== "none" ||
+              (Number.parseFloat(s.borderTopWidth) > 0 && s.borderTopStyle !== "none") ||
+              (Number.parseFloat(s.borderLeftWidth) > 0 && s.borderLeftStyle !== "none")) {
+            ready = true;
+            break;
+          }
+        }
+      }
+      if (!ready) return;
       clearTimeout(maxTimer);
       observer.disconnect();
       resolve();
@@ -112,10 +134,32 @@ export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Pr
     characterData: true,
   });
   quietTimer = setTimeout(() => {
-    const hasEarlyContent =
-      Boolean(document.body && ((document.body.innerText ?? "").trim().length > 0 ||
-        document.body.querySelector("svg, canvas, img") !== null));
-    if (!hasEarlyContent) return;
+    const b = document.body;
+    let ready = Boolean(b && (b.innerText ?? "").trim().length > 0);
+    if (!ready && b) {
+      for (const el of b.querySelectorAll("svg, canvas, img")) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 1 && r.height > 1) { ready = true; break; }
+      }
+    }
+    if (!ready && b) {
+      let n = 0;
+      for (const el of b.querySelectorAll("*")) {
+        if (++n > 200) break;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 1 || r.height <= 1) continue;
+        const s = getComputedStyle(el);
+        if (s.visibility === "hidden" || s.opacity === "0") continue;
+        if ((s.backgroundColor !== "rgba(0, 0, 0, 0)" && s.backgroundColor !== "transparent") ||
+            s.backgroundImage !== "none" ||
+            (Number.parseFloat(s.borderTopWidth) > 0 && s.borderTopStyle !== "none") ||
+            (Number.parseFloat(s.borderLeftWidth) > 0 && s.borderLeftStyle !== "none")) {
+          ready = true;
+          break;
+        }
+      }
+    }
+    if (!ready) return;
     clearTimeout(maxTimer);
     observer.disconnect();
     resolve();

@@ -543,52 +543,61 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     digest: string,
     dark?: boolean,
   ): Promise<Uint8Array | null> {
-    let auth = await retryOnDoReset(() =>
-      this.#user.authorizeOutputThumbnailRead(workspaceId, workpieceId, digest));
-    if (!auth) return null;
+    // Bound server-side byte read lifetime so stalled Overseer/R2 calls cannot accumulate.
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        (async (): Promise<Uint8Array | null> => {
+          let auth = await retryOnDoReset(() =>
+            this.#user.authorizeOutputThumbnailRead(workspaceId, workpieceId, digest));
+          if (!auth) return null;
 
-    let key: { captureId: string; hasDark?: true } | null;
-    if (auth.kind === "owned") {
-      key = auth.captureId ? { captureId: auth.captureId, ...(auth.hasDark ? { hasDark: true } : {}) } : null;
-    } else {
-      // Shared path: always verify live sharing, observer scope, and freshness against Overseer
-      // before touching caches.default or R2.
-      let overseerId: DurableObjectId;
-      try {
-        overseerId = this.overseers.idFromString(workspaceId);
-      } catch {
-        return null;
-      }
-      let overseer = this.overseers.get(overseerId);
-      key = await overseer.authorizeSharedThumbnailRead(
-        this.#userId.toString(),
-        this.#userId.name!,
-        workpieceId,
-        digest,
-      );
+          let key: { captureId: string; hasDark?: true } | null;
+          if (auth.kind === "owned") {
+            key = auth.captureId ? { captureId: auth.captureId, ...(auth.hasDark ? { hasDark: true } : {}) } : null;
+          } else {
+            let overseerId: DurableObjectId;
+            try {
+              overseerId = this.overseers.idFromString(workspaceId);
+            } catch {
+              return null;
+            }
+            let overseer = this.overseers.get(overseerId);
+            key = await overseer.authorizeSharedThumbnailRead(
+              this.#userId.toString(),
+              this.#userId.name!,
+              workpieceId,
+              digest,
+            );
+          }
+          if (!key) return null;
+          let bytes = await readOutputThumbnail(
+            this.env,
+            workspaceId,
+            workpieceId,
+            key.captureId,
+            Boolean(dark && key.hasDark),
+          );
+          if (!bytes) return null;
+          if (auth.kind === "shared") {
+            let overseer = this.overseers.get(this.overseers.idFromString(workspaceId));
+            let stillAuthorized = await overseer.authorizeSharedThumbnailRead(
+              this.#userId.toString(),
+              this.#userId.name!,
+              workpieceId,
+              digest,
+            );
+            if (!stillAuthorized || stillAuthorized.captureId !== key.captureId) return null;
+          }
+          return bytes;
+        })(),
+        new Promise<never>((_, reject) => {
+          timeoutTimer = setTimeout(() => reject(new Error("Thumbnail read timed out")), 10_000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeoutTimer);
     }
-    if (!key) return null;
-    let bytes = await readOutputThumbnail(
-      this.env,
-      workspaceId,
-      workpieceId,
-      key.captureId,
-      Boolean(dark && key.hasDark),
-    );
-    if (!bytes) return null;
-    if (auth.kind === "shared") {
-      // Last-handoff recheck (docs/observers.md §10): re-verify live access, observer scope, and
-      // quiescence after awaiting Cache/R2 so concurrent revocation or editing cannot leak bytes.
-      let overseer = this.overseers.get(this.overseers.idFromString(workspaceId));
-      let stillAuthorized = await overseer.authorizeSharedThumbnailRead(
-        this.#userId.toString(),
-        this.#userId.name!,
-        workpieceId,
-        digest,
-      );
-      if (!stillAuthorized || stillAuthorized.captureId !== key.captureId) return null;
-    }
-    return bytes;
   }
 
   subscribeToWorkspaceSummaries(subscriber: RpcStub<WorkspaceSummarySubscriber>): Promise<RpcStub<{}>> {

@@ -429,6 +429,7 @@ export type GadgetThumbnailCaptureResult =
       renderMs: number;
     }
   | { kind: "non_capturable" }
+  | { kind: "blank_frame" }
   | { kind: "retryable_error" };
 
 async function sha256Hex(first: Uint8Array, second?: Uint8Array): Promise<string> {
@@ -540,7 +541,7 @@ export async function captureGadgetThumbnailInBrowser(
       if (await page.evaluate(isThumbnailUnavailable)) return { kind: "non_capturable" };
       const hasContent = await isolatedRealm.evaluate(prepareThumbnailCapture);
       if (moduleError) return { kind: "non_capturable" };
-      if (!hasContent) return { kind: "retryable_error" };
+      if (!hasContent) return { kind: "blank_frame" };
 
       const light = await page.screenshot({ type: "webp", quality: 80 });
       await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);

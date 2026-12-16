@@ -9960,7 +9960,7 @@ class OverseerImpl implements AgentHooks {
 
       let queueWaitMs = Math.max(0, claimNow - live.dueAt);
       let outcome:
-        | { kind: "captured" | "unchanged" | "skip" | "busy" | "non_capturable" | "retryable_error" }
+        | { kind: "captured" | "unchanged" | "skip" | "busy" | "non_capturable" | "blank_frame" | "retryable_error" }
         | { kind: "retarget"; generation: number; dueAt: number }
         | { kind: "quota_limited"; blockedUntil: number };
       try {
@@ -10013,10 +10013,12 @@ class OverseerImpl implements AgentHooks {
       } else {
         let nextAttempts = after.attempts + 1;
         if (nextAttempts >= THUMBNAIL_MAX_ATTEMPTS) {
-          // Reserve #markThumbnailFailed() for confirmed non_capturable gadget errors; transient
-          // retryable errors (e.g. R2 outages) simply drop the queued job so fresh demand recovers
-          // once infrastructure is healthy.
           this.storage.pendingThumbnailCaptures.delete(job.workpieceId);
+          // Suppress consistently blank renders after THUMBNAIL_MAX_ATTEMPTS across backoff so
+          // shared polling stops looping; keep transport/R2 retryable_error unsuppressed.
+          if (outcome.kind === "blank_frame") {
+            this.#markThumbnailFailed(job.workpieceId, job.generation);
+          }
         } else {
           let backoffMs = EAGER_DEBOUNCE_MS * (2 ** (nextAttempts - 1));
           this.storage.pendingThumbnailCaptures.put({
@@ -10115,8 +10117,14 @@ class OverseerImpl implements AgentHooks {
       .filter(item => !this.#inFlightThumbnailUploads.has(item.key));
     if (pending.length === 0) return;
     let keys = pending.map(item => item.key);
+    let deleteTimer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await this.env.BLUEPRINT_CONTENT.delete(keys);
+      await Promise.race([
+        this.env.BLUEPRINT_CONTENT.delete(keys),
+        new Promise<never>((_, reject) => {
+          deleteTimer = setTimeout(() => reject(new Error("Thumbnail R2 delete timed out")), 10_000);
+        }),
+      ]);
       // Acknowledge only the exact journal entry handled by this DELETE so a newer re-journaled
       // cleanup for the same key is never erased.
       this.ctx.storage.transactionSync(() => {
@@ -10134,6 +10142,8 @@ class OverseerImpl implements AgentHooks {
         error,
       });
       throw new Error("Pending thumbnail R2 cleanup incomplete.", { cause: error });
+    } finally {
+      clearTimeout(deleteTimer);
     }
   }
 
@@ -10312,7 +10322,7 @@ class OverseerImpl implements AgentHooks {
     claimId: string,
     queueWaitMs: number,
   ): Promise<
-    | { kind: "captured" | "unchanged" | "skip" | "busy" | "non_capturable" | "retryable_error" }
+    | { kind: "captured" | "unchanged" | "skip" | "busy" | "non_capturable" | "blank_frame" | "retryable_error" }
     | { kind: "retarget"; generation: number; dueAt: number }
     | { kind: "quota_limited"; blockedUntil: number }
   > {
@@ -10391,6 +10401,9 @@ class OverseerImpl implements AgentHooks {
       this.deleteGadgetSnapshots([snapshot.facetName]);
     }
 
+    if (captureResult.kind === "blank_frame") {
+      return { kind: "blank_frame" };
+    }
     if (captureResult.kind === "retryable_error") {
       return { kind: "retryable_error" };
     }

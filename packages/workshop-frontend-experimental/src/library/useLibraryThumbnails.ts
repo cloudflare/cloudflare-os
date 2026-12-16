@@ -87,6 +87,8 @@ export const useLibraryThumbnails = ({
   // Global monotonic epoch counter so removing and re-adding an output can never reuse an old epoch.
   const nextVisibilityEpochRef = useRef(1)
   const visibilityEpochRef = useRef(new Map<string, number>())
+  const nextResolveSeqRef = useRef(1)
+  const latestResolveSeqRef = useRef(new Map<string, number>())
   const sharedPollCountsRef = useRef(new Map<string, number>())
   const pendingTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>())
   const fetchRetryCountsRef = useRef(new Map<string, number>())
@@ -141,6 +143,7 @@ export const useLibraryThumbnails = ({
       sharedMetaRef.current.delete(key)
       resolvedSignatureRef.current.delete(key)
       visibilityEpochRef.current.delete(key)
+      latestResolveSeqRef.current.delete(key)
       sharedPollCountsRef.current.delete(key)
       refCallbacksRef.current.delete(key)
       const timer = pendingTimersRef.current.get(key)
@@ -225,17 +228,22 @@ export const useLibraryThumbnails = ({
         continue
       }
       activeFetchesRef.current += 1
+      const rpcPromise = apiRef.current.getOutputThumbnail(
+        next.workspaceId,
+        next.workpieceId,
+        next.digest,
+        next.wantDark,
+      )
+      // Keep the dedupe key held until the underlying RPC actually settles so timed-out calls
+      // cannot pile up duplicate backend reads while still freeing the client concurrency slot.
+      void rpcPromise.finally(() => {
+        inFlightKeysRef.current.delete(next.inFlightKey)
+      }).catch(() => {})
       void (async () => {
         let fetchTimer: ReturnType<typeof setTimeout> | undefined
         try {
-          // Bound each byte RPC so stalled reads in one workspace cannot occupy all fetch slots.
           const bytes = await Promise.race([
-            apiRef.current.getOutputThumbnail(
-              next.workspaceId,
-              next.workpieceId,
-              next.digest,
-              next.wantDark,
-            ),
+            rpcPromise,
             new Promise<never>((_, reject) => {
               fetchTimer = setTimeout(() => reject(new Error('Thumbnail byte fetch timed out')), 10_000)
             }),
@@ -292,7 +300,6 @@ export const useLibraryThumbnails = ({
           }
         } finally {
           clearTimeout(fetchTimer)
-          inFlightKeysRef.current.delete(next.inFlightKey)
           activeFetchesRef.current -= 1
           drainFetchQueue()
         }
@@ -344,11 +351,15 @@ export const useLibraryThumbnails = ({
       const sliceKeys = keys.slice(i, i + MAX_OUTPUT_THUMBNAIL_TARGETS)
       const targets: OutputThumbnailTarget[] = []
       const targetEpochs = new Map<string, number>()
+      const targetSeqs = new Map<string, number>()
       for (const key of sliceKeys) {
         const output = outputsByKeyRef.current.get(key)
         if (!output) continue
         targets.push({ workspaceId: output.workspaceId, workpieceId: output.workpieceId })
         targetEpochs.set(key, visibilityEpochRef.current.get(key) ?? 0)
+        const seq = nextResolveSeqRef.current++
+        latestResolveSeqRef.current.set(key, seq)
+        targetSeqs.set(key, seq)
       }
       if (targets.length === 0) continue
 
@@ -361,8 +372,11 @@ export const useLibraryThumbnails = ({
             const key = outputKey(status)
             const output = outputsByKeyRef.current.get(key)
             if (!output) continue
-            // Discard completions from a prior visibility epoch (card scrolled away and came back).
-            if ((visibilityEpochRef.current.get(key) ?? 0) !== targetEpochs.get(key)) continue
+            // Discard completions from a prior visibility epoch or superseded overlapping resolve.
+            if (
+              (visibilityEpochRef.current.get(key) ?? 0) !== targetEpochs.get(key) ||
+              latestResolveSeqRef.current.get(key) !== targetSeqs.get(key)
+            ) continue
 
             if (output.owner) {
               const prev = sharedMetaRef.current.get(key)
@@ -436,7 +450,10 @@ export const useLibraryThumbnails = ({
           if (scope !== sessionScopeRef.current) return
           let clearedShared = false
           for (const key of sliceKeys) {
-            if ((visibilityEpochRef.current.get(key) ?? 0) !== targetEpochs.get(key)) continue
+            if (
+              (visibilityEpochRef.current.get(key) ?? 0) !== targetEpochs.get(key) ||
+              latestResolveSeqRef.current.get(key) !== targetSeqs.get(key)
+            ) continue
             resolvedSignatureRef.current.delete(key)
             const output = outputsByKeyRef.current.get(key)
             if (!output) continue
