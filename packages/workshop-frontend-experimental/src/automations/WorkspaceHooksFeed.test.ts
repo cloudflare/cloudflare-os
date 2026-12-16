@@ -147,4 +147,33 @@ describe('WorkspaceHooksFeed', () => {
     store.stop()
     vi.useRealTimers()
   })
+
+  it('keeps failure.retry working even after an automatic backoff retry has started', async () => {
+    vi.useFakeTimers()
+    let calls = 0
+    const pendingSecond = Promise.withResolvers<Disposable>()
+    const conn = connection(() => {
+      calls++
+      if (calls === 1) return Promise.reject(new Error('Hooks unavailable'))
+      if (calls === 2) return pendingSecond.promise
+      return Promise.resolve({ [Symbol.dispose]: () => {} })
+    })
+    const store = new WorkspaceHooksFeed()
+    store.start(conn)
+    await flush()
+
+    const retry = store.getSnapshot().failure!.retry
+    // Let the automatic backoff timer fire while attempt #2 stays pending.
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(conn.subscribe).toHaveBeenCalledTimes(2)
+
+    // Clicking the previously published retry button still starts a fresh attempt.
+    retry()
+    expect(conn.subscribe).toHaveBeenCalledTimes(3)
+    await conn.server().snapshot([{ workspaceId: 'a', hooks: [hook(1)] }])
+    expect(store.getSnapshot().known).toBe(true)
+    expect(store.getSnapshot().failure).toBeUndefined()
+    store.stop()
+    vi.useRealTimers()
+  })
 })

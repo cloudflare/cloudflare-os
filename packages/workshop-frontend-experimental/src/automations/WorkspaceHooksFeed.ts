@@ -81,6 +81,8 @@ export class WorkspaceHooksFeed {
   #retryDelay = 0
   // Bumped by every subscription and stop(), so a call from an earlier one can tell it is stale.
   #run = 0
+  // Bumped only by start() and stop(), so a failure's retry stays callable across backoff retries.
+  #session = 0
 
   subscribe = (listener: () => void) => {
     this.#listeners.add(listener)
@@ -92,11 +94,13 @@ export class WorkspaceHooksFeed {
   getSnapshot = () => this.#snapshot
 
   start(backend: HooksBackend) {
+    this.#session++
     this.#retryDelay = 0
     this.#subscribe(backend)
   }
 
   stop() {
+    this.#session++
     this.#run++
     clearTimeout(this.#retry)
     this.#releaseLease()
@@ -104,6 +108,7 @@ export class WorkspaceHooksFeed {
 
   #subscribe(backend: HooksBackend) {
     const run = ++this.#run
+    const session = this.#session
     clearTimeout(this.#retry)
     this.#releaseLease()
     let live = false
@@ -152,7 +157,7 @@ export class WorkspaceHooksFeed {
         if (!this.#snapshot.known) {
           const message = error instanceof Error ? error.message : String(error)
           const retry = () => {
-            if (run !== this.#run) return
+            if (session !== this.#session) return
             this.#retryDelay = 0
             this.#subscribe(backend)
           }

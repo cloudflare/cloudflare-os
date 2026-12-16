@@ -63,6 +63,8 @@ export const LibraryCard = ({ title, kind, icon, variant = 'tile', workspace, st
   const [menuOpen, setMenuOpen] = useState(false)
   const { onRename } = more ?? {}
   const editing = renaming && onRename !== undefined
+  const accessibleName = [title, kind, workspace.title, waiting > 0 ? `${waiting} waiting` : undefined].filter(Boolean).join(', ')
+  const fullTitle = workspace.title ? `${title} — ${workspace.title}` : title
   const menuItems = { href, ...more, onRename: onRename && (() => setRenaming(true)), sidebar, star: { starred, onStarredChange } }
 
   if (variant === 'card') {
@@ -95,7 +97,8 @@ export const LibraryCard = ({ title, kind, icon, variant = 'tile', workspace, st
             <LinkButton
               href={href}
               onClick={onSelect}
-              title={title}
+              aria-label={accessibleName}
+              title={fullTitle}
               data-result
               className={cn(CARD, 'cursor-pointer outline-none')}
             >
@@ -144,7 +147,6 @@ export const LibraryCard = ({ title, kind, icon, variant = 'tile', workspace, st
       </span>
     </>
   )
-  const accessibleName = [title, kind, workspace.title, waiting > 0 ? `${waiting} waiting` : undefined].filter(Boolean).join(', ')
   const card = (
     <div className="group relative flex flex-col rounded-2xl [-webkit-touch-callout:none] hover:bg-kumo-contrast/5 has-focus-visible:bg-kumo-contrast/5 data-popup-open:bg-kumo-contrast/5 has-data-popup-open:bg-kumo-contrast/5">
       {editing ? (
@@ -159,7 +161,7 @@ export const LibraryCard = ({ title, kind, icon, variant = 'tile', workspace, st
             href={href}
             onClick={onSelect}
             aria-label={accessibleName}
-            title={workspace.title ? `${title} — ${workspace.title}` : title}
+            title={fullTitle}
             data-result
             className={cn(TILE, 'cursor-pointer outline-none')}
           >

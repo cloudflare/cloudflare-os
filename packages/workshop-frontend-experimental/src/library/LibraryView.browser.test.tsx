@@ -288,8 +288,9 @@ describe('LibraryView', () => {
     const outputsTab = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((el) => el.textContent?.includes('Outputs'))!
     await userEvent.click(outputsTab)
     await vi.waitFor(() => expect(container.textContent).toContain('Morning Notes'))
-    // Outputs tab uses the larger preview cards with workspace badge and plain type subtitle (no floating type icon or date).
+    // Outputs tab uses the larger preview cards with workspace badge, workspace in accessible name, and plain type subtitle.
     expect(container.querySelector('[aria-label="Open Finance"]')).not.toBeNull()
+    expect(container.querySelector('[data-result][aria-label="Morning Notes, Finance"]')).not.toBeNull()
     expect(container.querySelector('[role="img"][aria-label="Document"]')).toBeNull()
     expect(container.textContent).toContain('Document')
     expect(container.textContent).not.toContain('hours ago')

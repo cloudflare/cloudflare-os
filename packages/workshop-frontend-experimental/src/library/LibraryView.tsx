@@ -30,7 +30,6 @@ export const AUTOMATIONS_TAB = 'automations'
 
 const TYPE = 'type:'
 
-const typeOf = (output: OutputSummary) => (output.output ?? APP).id
 const isApp = (output: OutputSummary) => output.output === undefined
 
 /** The Automations tab (and global search section) inside Library. */
@@ -116,13 +115,13 @@ export const LibraryView = ({
   const starredKeys = new Set(stars)
   const waitingCount = (output: OutputSummary) => waitingOf?.(output) ?? 0
 
-  // Ordered output types (Apps first, then declared formats) for global search grouping.
-  const orderedTypes: BlueprintOutput[] = []
-  const seenTypes = new Set<string>()
-  for (const type of [APP, ...formats, ...all.map((output) => output.output ?? APP)]) {
-    if (!seenTypes.has(type.id)) {
-      seenTypes.add(type.id)
-      orderedTypes.push(type)
+  // Ordered declared formats (separate from custom Apps where `output === undefined`) for global search grouping.
+  const orderedFormats: BlueprintOutput[] = []
+  const seenFormats = new Set<string>()
+  for (const type of [...formats, ...formattedOutputs.map((output) => output.output!)]) {
+    if (!seenFormats.has(type.id)) {
+      seenFormats.add(type.id)
+      orderedFormats.push(type)
     }
   }
   const appsWaiting = apps.reduce((sum, output) => sum + waitingCount(output), 0)
@@ -149,7 +148,7 @@ export const LibraryView = ({
     ? tab
     : tab === APP.id
       ? APPS_TAB
-      : tab && orderedTypes.some(({ id }) => id !== APP.id && id === tab)
+      : tab && orderedFormats.some(({ id }) => id === tab)
         ? OUTPUTS_TAB
         : APPS_TAB
 
@@ -230,19 +229,31 @@ export const LibraryView = ({
   const matchedOutputs = searching
     ? all.filter((output) => matchesSearch(outputSearchText(output), activeSearchValue))
     : []
+  const matchedApps = matchedOutputs.filter(isApp).toSorted((a, b) => b.lastActive.getTime() - a.lastActive.getTime())
   const searchOutputGroups = searching
-    ? orderedTypes
-        .map((type) => {
-          const ofType = matchedOutputs
-            .filter((output) => typeOf(output) === type.id)
-            .toSorted((a, b) => b.lastActive.getTime() - a.lastActive.getTime())
-          return {
-            key: `search:${type.id}`,
-            label: type.plural,
-            entries: ofType.map((value) => ({ value, time: formatActivity(value.lastActive) })),
-          }
-        })
-        .filter(({ entries }) => entries.length > 0)
+    ? [
+        ...(matchedApps.length > 0
+          ? [{
+              key: 'search:apps',
+              label: APP.plural,
+              isApps: true,
+              entries: matchedApps.map((value) => ({ value, time: formatActivity(value.lastActive) })),
+            }]
+          : []),
+        ...orderedFormats
+          .map((type) => {
+            const ofType = matchedOutputs
+              .filter((output) => output.output?.id === type.id)
+              .toSorted((a, b) => b.lastActive.getTime() - a.lastActive.getTime())
+            return {
+              key: `search:format:${type.id}`,
+              label: type.plural,
+              isApps: false,
+              entries: ofType.map((value) => ({ value, time: formatActivity(value.lastActive) })),
+            }
+          })
+          .filter(({ entries }) => entries.length > 0),
+      ]
     : []
   const searchAutomationRows = searching ? (automations?.searchRows ?? []) : []
   const totalSearchMatches = matchedOutputs.length + searchAutomationRows.length
@@ -347,7 +358,7 @@ export const LibraryView = ({
   )
 
   const renderOutputGroups = (
-    outputGroups: Array<{ key: string; label: string; labelHidden?: boolean; entries: Array<{ value: OutputSummary; time: string }> }>,
+    outputGroups: Array<{ key: string; label: string; labelHidden?: boolean; isApps?: boolean; entries: Array<{ value: OutputSummary; time: string }> }>,
     renderKey: string,
     cardStyle: 'tiles' | 'cards' | 'by-kind',
   ) => {
@@ -374,11 +385,11 @@ export const LibraryView = ({
           : cardStyle === 'by-kind'
             ? (
                 <div className="flex flex-col gap-5">
-                  {outputGroups.some(({ key }) => key === `search:${APP.id}`) && (
-                    <CardGrid tiles groups={toGridGroups(outputGroups.filter(({ key }) => key === `search:${APP.id}`), 'tile')} />
+                  {outputGroups.some(({ isApps }) => isApps) && (
+                    <CardGrid tiles groups={toGridGroups(outputGroups.filter(({ isApps }) => isApps), 'tile')} />
                   )}
-                  {outputGroups.some(({ key }) => key !== `search:${APP.id}`) && (
-                    <CardGrid large groups={toGridGroups(outputGroups.filter(({ key }) => key !== `search:${APP.id}`), 'card')} />
+                  {outputGroups.some(({ isApps }) => !isApps) && (
+                    <CardGrid large groups={toGridGroups(outputGroups.filter(({ isApps }) => !isApps), 'card')} />
                   )}
                 </div>
               )
@@ -390,28 +401,29 @@ export const LibraryView = ({
   }
 
   return (
-    <PageLayout
-      fill={activeTabEmpty && !searching}
-      footer={narrow && !hideControlsForEmpty ? toolbar : undefined}
-      header={(
-        <>
-          <HeaderBubble>
-            <h1 className="flex h-(--control-size) items-center gap-2 rounded-full bg-kumo-base pr-(--control-pad) pl-(--control-pad-icon) text-(length:--control-text) font-medium text-kumo-default ring-1 ring-kumo-line [&>svg]:size-[1.125em]">
-              <LibrariesIcon aria-hidden="true" />
-              Library
-            </h1>
-          </HeaderBubble>
-          {/* Apart as a breadcrumb's bubbles are: the header has no gap of its own between them. */}
-          <div className="ms-auto flex items-center gap-1.5">
-            <HeaderBubble origin="end">
-              <Button variant="ghost" icon={DiscoverCircleIcon} onClick={onExplore} className="prism-button">Explore</Button>
+    <div onKeyDown={resultKeys} className="flex min-h-0 flex-1 flex-col">
+      <PageLayout
+        fill={activeTabEmpty && !searching}
+        footer={narrow && !hideControlsForEmpty ? toolbar : undefined}
+        header={(
+          <>
+            <HeaderBubble>
+              <h1 className="flex h-(--control-size) items-center gap-2 rounded-full bg-kumo-base pr-(--control-pad) pl-(--control-pad-icon) text-(length:--control-text) font-medium text-kumo-default ring-1 ring-kumo-line [&>svg]:size-[1.125em]">
+                <LibrariesIcon aria-hidden="true" />
+                Library
+              </h1>
             </HeaderBubble>
-            {(narrow || hideControlsForEmpty) && <HeaderBubble origin="end">{startNew}</HeaderBubble>}
-          </div>
-        </>
-      )}
-    >
-      <div onKeyDown={resultKeys} className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-2.5 pt-2 pb-8">
+            {/* Apart as a breadcrumb's bubbles are: the header has no gap of its own between them. */}
+            <div className="ms-auto flex items-center gap-1.5">
+              <HeaderBubble origin="end">
+                <Button variant="ghost" icon={DiscoverCircleIcon} onClick={onExplore} className="prism-button">Explore</Button>
+              </HeaderBubble>
+              {(narrow || hideControlsForEmpty) && <HeaderBubble origin="end">{startNew}</HeaderBubble>}
+            </div>
+          </>
+        )}
+      >
+        <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-2.5 pt-2 pb-8">
         {showDesktopSearchRow && (
           <div className="flex items-center gap-2">
             <SearchField
@@ -568,6 +580,7 @@ export const LibraryView = ({
           </Tabs>
         )}
       </div>
-    </PageLayout>
+      </PageLayout>
+    </div>
   )
 }

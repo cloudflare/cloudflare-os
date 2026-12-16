@@ -17,7 +17,7 @@ export const Route = createFileRoute('/_app/library/')({
 
 function Library() {
   const { tab, q } = Route.useSearch()
-  const navKey = useLocation({ select: (location) => location.state.__TSR_key })
+  const navKey = useLocation({ select: (location) => `${location.state.__TSR_key ?? ''}:${location.state.resetLibrarySearch ?? ''}` })
   const navigate = useNavigate()
   const router = useRouter()
   return (

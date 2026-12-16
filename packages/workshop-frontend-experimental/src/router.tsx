@@ -33,6 +33,8 @@ declare module '@tanstack/react-router' {
     fromLibraryTab?: string
     /** The Library search query active when opening this item, restored on narrow-screen Back. */
     fromLibraryQuery?: string
+    /** Set by explicit navigation commands (such as ⌘K) so Library clears local search even on the same URL. */
+    resetLibrarySearch?: number
     /**
      * This step opened the settings, from the user's own menu in the sidebar, so the settings'
      * way out leaves them by going back.
