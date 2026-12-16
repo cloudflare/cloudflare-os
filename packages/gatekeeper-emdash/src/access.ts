@@ -215,7 +215,6 @@ async function probe(
   ids: string[],
   targets: Map<string, Awaited<ReturnType<typeof menuAccess>>>,
   inventories: Map<string, ReturnType<typeof termInventory>>,
-  sections: ReturnType<typeof pagedAccess>,
 ): Promise<boolean> {
   const [a, b, c] = ids;
   const read = async (path: string, params?: Data) => {
@@ -294,8 +293,6 @@ async function probe(
       const d = await api.tool("byline_get", { id: a });
       return obj(d.item ?? d).id === a;
     }
-    case "sections":
-      return read(kind, { limit: 1 });
     case "menus":
     case "taxonomies":
       return read(kind, { locale: a });
@@ -311,25 +308,17 @@ async function probe(
       return allowed(b);
     }
     case "section":
-      if (ids.length === 1) return sections(a); // Earlier observations stored only an ID.
-      if (ids.length !== 2) return false;
-      // Slugs are lookup hints. Only the original ID proves visibility.
-      try {
-        if ((await api.get("sections/" + seg(a))).id === b) return true;
-      } catch (error) {
-        if (
-          !(error instanceof ProviderError && error.status === 404) &&
-          !(error instanceof ResponseTooLargeError)
-        )
-          throw error;
-      }
-      return sections(b);
+    case "sections":
     case "area":
     case "widget-areas": {
-      // The inventory and the detail route have one permission. The
-      // inventory includes all widgets and has no pagination or size bound.
-      if (ids.length !== (kind === "area" ? 2 : 0)) return false;
-      const response = await api.binary("widget-areas");
+      // Both inventories include the full contents under the same permission
+      // as their detail route. Old observations used an ID or a name and ID.
+      if (kind === "section" && ids.length !== 1 && ids.length !== 2) return false;
+      if (kind === "area" && ids.length !== 2) return false;
+      if ((kind === "sections" || kind === "widget-areas") && ids.length !== 0) return false;
+      const response = await api.binary(
+        kind === "section" || kind === "sections" ? "sections" : "widget-areas",
+      );
       await response.body?.cancel();
       return response.ok;
     }
@@ -356,7 +345,7 @@ async function probe(
 }
 
 /** Each account Durable Object request gets its own subrequest budget.
- * Allow for 100 pages per menu collection and a shared section scan. */
+ * Allow for 100 pages per menu collection. */
 export async function checkObserverBatches(
   ids: readonly string[],
   check: (
@@ -393,10 +382,6 @@ export async function canRead(api: Source, ids: string[], generation?: string) {
   const epoch = generation ?? (await api.epoch());
   const results: boolean[] = [];
   const inventories = new Map<string, ReturnType<typeof termInventory>>();
-  const sections = pagedAccess(
-    (cursor) => sizedPage(api, "sections", { cursor }, 20),
-    (row) => [str(row.id)],
-  );
   const targets = new Map<string, Awaited<ReturnType<typeof menuAccess>>>();
   for (const id of ids) {
     let decoded;
@@ -419,7 +404,6 @@ export async function canRead(api: Source, ids: string[], generation?: string) {
           args.map((a) => a.id),
           targets,
           inventories,
-          sections,
         ),
       );
     } catch (e) {

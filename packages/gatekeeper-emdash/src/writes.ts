@@ -29,6 +29,8 @@ import {
   record,
   mediaFolderName,
   memberTerm,
+  currentRow,
+  selectedTermRoute,
   termPreview,
   effectiveTermChanges,
   bylineConflict,
@@ -417,6 +419,15 @@ export async function checkTermParent(
     );
 }
 
+async function requireTermRoute(api: Source, r: Ref, term: Data) {
+  const target = await selectedTermRoute(api, str(r.id), term);
+  if (!target)
+    throw new ActionApplyError(
+      "This URL no longer selects the requested term. Reopen the term before editing it.",
+    );
+  return target;
+}
+
 export async function checkTermDeletion(api: Source, r: Ref, id: unknown, pending: Change[] = []) {
   const terms = temporary(r.id) ? new Map<string, Data>() : await termInventory(api, str(r.id));
   const { changes } = await effectiveTermChanges(api, r, pending);
@@ -427,23 +438,12 @@ export async function checkTermDeletion(api: Source, r: Ref, id: unknown, pendin
       "Move or remove child terms in every locale before deleting this term.",
     );
   if (issue) throw new ActionApplyError("The term is unavailable in this taxonomy.");
-  return terms.get(str(id));
+  const term = terms.get(str(id));
+  if (term) return requireTermRoute(api, r, term);
 }
 
-function definitionWrite(r: Ref, method: string) {
-  return r.kind === "Taxonomy" && (method === "delete" || method === "update");
-}
-
-/** Resolve an approved name immediately before dispatch. A missing target
- * cannot be retried safely after another editor reuses its name. */
-async function currentRow(request: Promise<Data>) {
-  try {
-    return await request;
-  } catch (error) {
-    if (error instanceof ProviderError && error.status === 404 && error.code === "NOT_FOUND")
-      return undefined;
-    throw error;
-  }
+function targetsTaxonomy(r: Ref, method: string) {
+  return r.kind === "Taxonomy" && ["delete", "update", "createTerm"].includes(method);
 }
 
 function layoutChild(r: Ref) {
@@ -616,7 +616,7 @@ export async function sendChange(
     if (!change.targetId || layout?.id !== change.targetId)
       throw new ActionApplyError("The layout resource changed. Select it again before editing it.");
   }
-  if (definitionWrite(r, method)) {
+  if (targetsTaxonomy(r, method)) {
     const current = await currentRow(api.get(taxonomy()));
     if (!current || taxonomyGroup(record(current)) !== change.targetId)
       throw new ActionApplyError(
@@ -887,14 +887,15 @@ export async function sendChange(
       if (input.translationOf) await memberTerm(api, str(r.id), input.translationOf);
       return post(taxonomy() + "/terms", input);
     }
-    case "Taxonomy.updateTerm":
     case "Taxonomy.deleteTerm": {
+      const target = await checkTermDeletion(api, r, a.id);
+      if (!target)
+        throw new ActionApplyError("Wait for EmDash to save the term before deleting it.");
+      return del(target.resource, target.query);
+    }
+    case "Taxonomy.updateTerm": {
       if (patch.parentId) await memberTerm(api, str(r.id), patch.parentId);
-      const term =
-        method === "deleteTerm"
-          ? await checkTermDeletion(api, r, a.id)
-          : await memberTerm(api, str(r.id), a.id);
-      if (!term) throw new ActionApplyError("Wait for EmDash to save the term before deleting it.");
+      const term = await memberTerm(api, str(r.id), a.id);
       if (patch.slug !== undefined && !termUrlMatches(change, term))
         throw new ActionApplyError(
           "The saved term URL changed. Read the term again and submit a new rename for review.",
@@ -903,16 +904,8 @@ export async function sendChange(
         throw new ActionApplyError(
           "Changing the term slug or clearing its description requires manual review.",
         );
-      const resource = taxonomy() + "/terms/" + seg(term.slug);
-      const query = { locale: str(term.locale) };
-      // Locale aliases can match several rows. The slug route, unlike
-      // the family inventory, tells us which one EmDash will mutate.
-      const target = await currentRow(api.get(resource, query));
-      if (!target || obj(target.term).id !== a.id)
-        throw new ActionApplyError(
-          "This URL no longer selects the requested term. Reopen the term before editing it.",
-        );
-      return method === "updateTerm" ? put(resource, patch, query) : del(resource, query);
+      const { resource, query } = await requireTermRoute(api, r, term);
+      return put(resource, patch, query);
     }
     case "Taxonomy.reorderTerms":
       return post(
@@ -1233,13 +1226,14 @@ export async function checkEdit(
       "Custom fields may affect other translations. Open this credit through Bylines.",
     );
   await ensureParent(api, r);
-  if (preview && definitionWrite(r, method))
+  if (preview && targetsTaxonomy(r, method))
     preview.targetId = taxonomyGroup(record(await api.get("taxonomies/" + seg(r.id))));
   if (preview && layoutChild(r)) preview.targetId = str((await layoutRow(api, r, method)).id);
   if (r.kind === "Taxonomy" && method === "updateTerm") {
     const patch = obj(a.patch);
-    if (!termEditNeedsReview(patch)) return false;
+    if (!preview && !termEditNeedsReview(patch)) return false;
     const term = await memberTerm(api, str(r.id), a.id);
+    if (preview) await requireTermRoute(api, r, term);
     if (preview && patch.slug !== undefined)
       preview.previousTerm = { slug: str(term.slug), locale: str(term.locale) };
     return termEditNeedsReview(patch, term);

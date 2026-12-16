@@ -388,6 +388,27 @@ function field(f: Data) {
     blockTypes: f.blockTypes ? rows(f.blockTypes).map(block) : undefined,
   };
 }
+/** Resolve an approved name immediately before dispatch. A missing target
+ * cannot be retried safely after another editor reuses its name. */
+export async function currentRow(request: Promise<Data>) {
+  try {
+    return await request;
+  } catch (error) {
+    if (error instanceof ProviderError && error.status === 404 && error.code === "NOT_FOUND")
+      return undefined;
+    throw error;
+  }
+}
+
+/** EmDash resolves locale aliases on the slug route. A row in the complete
+ * inventory can be shadowed by another translation at that same URL. */
+export async function selectedTermRoute(api: Source, taxonomy: string, term: Data) {
+  const resource = "taxonomies/" + seg(taxonomy) + "/terms/" + seg(term.slug);
+  const query = { locale: str(term.locale) };
+  const target = await currentRow(api.get(resource, query));
+  if (target && obj(target.term).id === term.id) return { resource, query };
+}
+
 export async function memberTerm(api: Source, taxonomy: string, id: unknown) {
   const term = (await termInventory(api, taxonomy)).get(str(id));
   if (!term) throw new Error("The term is outside the selected taxonomy.");
@@ -620,12 +641,19 @@ export async function effectiveTermChanges(
   pending: Change[],
   checkParent = false,
 ) {
-  const family = pending.filter((x) => x.ref.kind === "Taxonomy" && x.ref.id === r.id);
+  const family = pending.filter(
+    (x) =>
+      x.ref.kind === "Taxonomy" &&
+      x.ref.id === r.id &&
+      (x.method !== "createTerm" || !termInputIssue(obj(x.args.input))),
+  );
   let hierarchical = false;
   let definitionId: string | undefined;
   if (
     checkParent ||
-    family.some((x) => x.method === "delete" || setsTermParent(x.method, x.args))
+    family.some(
+      (x) => x.method === "delete" || x.method === "createTerm" || setsTermParent(x.method, x.args),
+    )
   ) {
     if (temporary(r.id)) {
       const create = pending.find(
@@ -635,8 +663,7 @@ export async function effectiveTermChanges(
     } else {
       const definition = record(await api.get("taxonomies/" + seg(r.id)));
       hierarchical = definition.hierarchical === true;
-      if (family.some((x) => x.method === "update" || x.method === "delete"))
-        definitionId = taxonomyGroup(definition);
+      definitionId = taxonomyGroup(definition);
       if (definitionId && family.some((x) => x.method === "delete" && x.targetId === definitionId))
         throw new Error("Wait for the taxonomy deletion decision before using its terms.");
     }
@@ -651,7 +678,7 @@ export async function effectiveTermChanges(
     )
       hierarchical = obj(args.patch).hierarchical === true;
     if (!["updateTerm", "createTerm", "reorderTerms", "deleteTerm"].includes(method)) continue;
-    if (method === "createTerm" && termInputIssue(obj(args.input))) continue;
+    if (method === "createTerm" && change.targetId !== definitionId) continue;
     if (!hierarchical && setsTermParent(method, args)) continue;
     changes.push(change);
   }
@@ -666,6 +693,19 @@ export async function termPreview(
   changes: Change[],
   requested?: unknown,
 ) {
+  // One slug check per saved row and preview. Ignore the whole operation
+  // when it can no longer reach that row, including any effect on parents.
+  const selected = new Map<string, boolean>();
+  for (const change of changes) {
+    if (change.method !== "updateTerm" && change.method !== "deleteTerm") continue;
+    const id = str(change.args.id);
+    const term = terms.get(id);
+    if (term && !selected.has(id))
+      selected.set(id, !!(await selectedTermRoute(api, str(change.ref.id), term)));
+  }
+  changes = changes.filter(
+    (x) => typeof x.args.id !== "string" || selected.get(x.args.id) !== false,
+  );
   const locales = changes.some(
     (x) =>
       x.method === "createTerm" ||
@@ -1517,16 +1557,15 @@ export async function lookup(
       const path = "taxonomies/" + id() + "/terms";
       add("term-list", r.id, options.locale ?? locale);
       const { changes } = await effectiveTermChanges(api, r, pending);
-      // Moves can span locales. Renames must still match the saved slug and
-      // locale before we preview any part of the patch.
+      // A saved row must still be addressable by slug and locale.
+      // Moves and translations can affect siblings across locales.
       const needsInventory = changes.some(
         ({ method: operation, args }) =>
           operation === "deleteTerm" ||
           operation === "reorderTerms" ||
           (operation === "createTerm"
             ? !!(obj(args.input).translationOf || obj(args.input).parentId || obj(args.input).slug)
-            : operation === "updateTerm" &&
-              (obj(args.patch).parentId !== undefined || obj(args.patch).slug !== undefined)),
+            : operation === "updateTerm"),
       );
       const inventory = needsInventory ? await termInventory(api, str(r.id)) : undefined;
       const termLocale = method === "getTerm" ? locale : options.locale;
@@ -1729,8 +1768,7 @@ export async function lookup(
       const x = record(await api.get((section ? "sections/" : "widget-areas/") + id()));
       if (r.pin) assertId(x, r.pin);
       checkLayoutTarget(x);
-      if (section) add("section", str(x.slug), str(x.id));
-      else add("widget-areas");
+      add(section ? "sections" : "widget-areas");
       return result(
         pick(
           x,

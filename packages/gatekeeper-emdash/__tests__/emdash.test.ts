@@ -137,11 +137,25 @@ function setup(binding: Grant = grant) {
   return { api, actions, session, queue, epoch, get, send, tool, store, alternativeEdit };
 }
 
+function termRoutes(terms: Data[]) {
+  return async (path: string, query?: Data) => {
+    const rows = terms.filter(
+      (row) => !query?.locale || row.locale === String(query.locale).toLowerCase(),
+    );
+    if (path.startsWith("taxonomies/topics/terms/")) {
+      const term = rows.find((row) => path.endsWith("/" + row.slug));
+      if (!term) throw new ProviderError(404, "NOT_FOUND");
+      return { term };
+    }
+    return { terms: rows };
+  };
+}
+
 function hierarchicalTerms() {
   const fixture = setup();
   fixture.api.get = async (path, query) =>
     path === "taxonomies/topics"
-      ? { taxonomy: { name: "topics", hierarchical: true } }
+      ? { taxonomy: { name: "topics", id: "family", hierarchical: true } }
       : fixture.get(path, query);
   return fixture;
 }
@@ -2858,7 +2872,7 @@ describe("domain behavior and observer coverage", () => {
     expect(queue.submitAction).toHaveBeenCalledTimes(1);
   });
   it("reviews public term slug changes and rechecks a no-op just before applying it", async () => {
-    const { session, get, queue, actions, send } = setup();
+    const { session, get, queue, actions, send } = hierarchicalTerms();
     const term = { id: "term1", slug: "archive", locale: "en" };
     const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
     const rename = (slug: string) => taxonomy.write("updateTerm", { id: term.id, patch: { slug } });
@@ -2940,14 +2954,20 @@ describe("domain behavior and observer coverage", () => {
       const { session, actions, get, send, queue } = setup();
       const legacy = { id: "old", slug: "news", locale: "fr-FR" };
       const canonical = { id: "current", slug: "news", locale: "fr" };
+      let target = legacy;
       get.mockImplementation(async (path) =>
-        path.endsWith("/news") ? { term: canonical } : { terms: [legacy, canonical] },
+        path.endsWith("/news") ? { term: target } : { terms: [legacy, canonical] },
       );
       const family = await session({ kind: "Taxonomy", id: "topics" });
-      await family.write(method, {
-        id: "old",
-        ...(method === "updateTerm" && { patch: { label: "New" } }),
-      });
+      const edit = () =>
+        family.write(method, {
+          id: "old",
+          ...(method === "updateTerm" && { patch: { label: "New" } }),
+        });
+      await edit();
+      target = canonical;
+      await expect(edit()).rejects.toThrow("requested term");
+      expect(queue.submitAction).toHaveBeenCalledTimes(1);
       await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
         "requested term",
       );
@@ -3025,6 +3045,7 @@ describe("domain behavior and observer coverage", () => {
       { id: "new-" + locale, locale, translationGroup: "new", label: "New" },
       {
         id: "child-" + locale,
+        slug: "child",
         locale,
         translationGroup: "child",
         parentId: "old",
@@ -3032,11 +3053,7 @@ describe("domain behavior and observer coverage", () => {
         description: "Existing",
       },
     ]);
-    get.mockImplementation(async (_path, params) => ({
-      terms: params?.locale
-        ? terms.filter((t) => t.locale === String(params.locale).toLowerCase())
-        : terms,
-    }));
+    get.mockImplementation(termRoutes(terms));
     const ref: Ref = { kind: "Taxonomy", id: "topics" };
     const taxonomy = await session(ref, "editing");
     const other = await session(ref, "reading");
@@ -3107,7 +3124,8 @@ describe("domain behavior and observer coverage", () => {
     ];
     get.mockImplementation(async (path, params) => {
       if (path === "manifest") return { i18n: { defaultLocale: "en", locales: ["en", "fr"] } };
-      if (path.endsWith("/news")) return { term: rows[1] };
+      if (path.endsWith("/news")) return { term: params?.locale === "en" ? rows[3] : rows[1] };
+      if (path.endsWith("/other")) return { term: rows[2] };
       if (params?.locale === "fr") return { terms: rows.slice(0, 2) };
       if (params?.locale === "en") return { terms: rows.slice(2) };
       return { terms: rows };
@@ -3158,16 +3176,14 @@ describe("domain behavior and observer coverage", () => {
     expect(await editing.read("getTerm", { slug: "old", locale })).toEqual(terms[1]);
   });
   it("inserts a translation in its existing slot and keeps unlisted siblings in place", async () => {
-    const { session, get } = setup();
+    const { session, get } = hierarchicalTerms();
     const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
     const terms = [
       { id: "en", locale: "en", slug: "first", translationGroup: "first" },
       { id: "middle", locale: "fr", slug: "middle" },
       { id: "last", locale: "fr", slug: "last" },
     ];
-    get.mockImplementation(async (_, params) => ({
-      terms: terms.filter((term) => !params?.locale || term.locale === params.locale),
-    }));
+    get.mockImplementation(termRoutes(terms));
     const locale = "fr";
     const id = await taxonomy.write("createTerm", {
       input: { translationOf: "en", locale, label: "Premier", slug: "premier" },
@@ -3185,14 +3201,14 @@ describe("domain behavior and observer coverage", () => {
   it("rejects deleted reorder members while preserving the remaining translation group's slot", async () => {
     const { session, get } = setup();
     const family = await session({ kind: "Taxonomy", id: "topics" });
-    get.mockResolvedValue({
-      terms: [
+    get.mockImplementation(
+      termRoutes([
         { id: "one", locale: "en" },
-        { id: "fr", translationGroup: "middle", locale: "fr" },
-        { id: "en", translationGroup: "middle", locale: "en" },
+        { id: "fr", translationGroup: "middle", locale: "fr", slug: "middle" },
+        { id: "en", translationGroup: "middle", locale: "en", slug: "middle" },
         { id: "three", locale: "en" },
-      ],
-    });
+      ]),
+    );
     const ids = async () => (await family.read<Data[]>("listTerms")).map((row) => row.id);
     const order = (member: string) =>
       family.write("reorderTerms", {
@@ -3220,9 +3236,9 @@ describe("domain behavior and observer coverage", () => {
     const terms = [
       { id: "parent", translationGroup: "p", locale },
       { id: "other", translationGroup: "q", locale },
-      ...["one", "two", "three"].map((id) => ({ id, parentId: "p", locale })),
+      ...["one", "two", "three"].map((id) => ({ id, slug: id, parentId: "p", locale })),
     ];
-    get.mockResolvedValue({ terms });
+    get.mockImplementation(termRoutes(terms));
     const children = async () =>
       (await family.read<Data[]>("listTerms", { options: { locale, parentId: "parent" } })).map(
         (term) => term.id,
@@ -3247,9 +3263,7 @@ describe("domain behavior and observer coverage", () => {
     get.mockImplementation(async (path, params) =>
       path === "manifest"
         ? { i18n: { defaultLocale: "en", locales: ["en", "fr"] } }
-        : path.endsWith("/child")
-          ? { term: terms[1] }
-          : { terms: terms.filter((row) => !params?.locale || row.locale === params.locale) },
+        : termRoutes(terms)(path, params),
     );
     await family.write("updateTerm", {
       id: "child",
@@ -3323,7 +3337,7 @@ describe("domain behavior and observer coverage", () => {
     },
   );
   it("checks implicit slugs and records the default locale only when it changes the visible result", async () => {
-    const { session, get, queue } = setup();
+    const { session, get, queue } = hierarchicalTerms();
     const family = await session({ kind: "Taxonomy", id: "topics" });
     const saved = { id: "saved", locale: "en", slug: "news", label: "Saved label" };
     const manifest = { contentLocale: { defaultLocale: "en", implicit: true } };
@@ -3388,7 +3402,7 @@ describe("domain behavior and observer coverage", () => {
     await expect(family.write("deleteTerm", { id: "old" })).rejects.toThrow("child terms");
   });
   it("uses configured locale paths for new terms when only a legacy alias is stored", async () => {
-    const { session, get } = setup();
+    const { session, get } = hierarchicalTerms();
     const family = await session({ kind: "Taxonomy", id: "topics" });
     const original = { id: "source", slug: "source", locale: "en" };
     const legacy = { id: "legacy", slug: "ancien", locale: "fr-FR" };
@@ -3471,8 +3485,65 @@ describe("domain behavior and observer coverage", () => {
       { id: "child", parentId: null },
     ]);
   });
+  it.each(["saved", "provisional"])(
+    "pins a root term creation to its %s taxonomy family",
+    async (mode) => {
+      const { session, queue, actions, get, send } = setup();
+      const directory = await session({ kind: "Taxonomies" });
+      const input = { name: "topics", label: "Topics", locale: "en" };
+      const row = { ...input, id: "en", translationGroup: "first" };
+      get.mockImplementation(async (path) => {
+        if (path === "taxonomies/topics") return { taxonomy: row };
+        if (path === "manifest") return { contentLocale: { defaultLocale: "en", implicit: true } };
+        return { terms: [] };
+      });
+      const key = mode === "saved" ? "topics" : await directory.write("create", { input });
+      const family = directory.child("Taxonomy", key);
+      const id = await family.write("createTerm", {
+        input: { label: "News", slug: "news", locale: "en" },
+      });
+      if (mode === "provisional") {
+        send.mockResolvedValueOnce({ taxonomy: row });
+        await actions.apply(queue.submitAction.mock.calls[0][0]);
+        send.mockClear();
+      }
+      row.id = "fr";
+      expect(await family.read("listTerms")).toMatchObject([{ id }]);
+      row.translationGroup = "second";
+      expect(await family.read("listTerms")).toEqual([]);
+      await expect(actions.apply(queue.submitAction.mock.calls.at(-1)![0])).rejects.toThrow(
+        "taxonomy family changed",
+      );
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+  it("keeps a parent when a locale alias shadows a queued child move", async () => {
+    const { session, queue, get } = setup();
+    const family = await session({ kind: "Taxonomy", id: "topics" });
+    const parent = { id: "parent", slug: "root", locale: "fr" };
+    const legacy = { id: "child", slug: "news", locale: "fr-FR", parentId: parent.id };
+    const other = { id: "canonical", slug: "news", locale: "fr" };
+    let target = legacy.id;
+    get.mockImplementation(async (path, query) => {
+      if (path.endsWith("/news")) {
+        expect(query?.locale).toBe("fr-FR");
+        return { term: target === legacy.id ? legacy : other };
+      }
+      return termRoutes([parent, legacy, other])(path, query);
+    });
+    const move = () => family.write("updateTerm", { id: legacy.id, patch: { parentId: null } });
+    await move();
+    await family.write("deleteTerm", { id: parent.id });
+    expect(await family.read("listTerms")).not.toContainEqual(parent);
+    target = other.id;
+    await expect(move()).rejects.toThrow("requested term");
+    expect(await family.read("listTerms")).toEqual([parent, legacy, other]);
+    await expect(family.write("deleteTerm", { id: parent.id })).rejects.toThrow("child terms");
+    expect(queue.submitAction).toHaveBeenCalledTimes(2);
+  });
   it("creates a taxonomy through REST and resolves follow-up edits to the saved name", async () => {
-    const { session, queue, actions, send, tool } = setup();
+    const { session, queue, actions, send, tool, get } = setup();
+    get.mockResolvedValue({ taxonomy: { id: "definition-id" } });
     const directory = await session({ kind: "Taxonomies" });
     const input = {
       name: "topics",
@@ -3554,9 +3625,7 @@ describe("domain behavior and observer coverage", () => {
       slug: "enfant",
     };
     const terms = [parent, child];
-    get.mockImplementation(async (_, params) => ({
-      terms: terms.filter((term) => !params?.locale || term.locale === params.locale),
-    }));
+    get.mockImplementation(termRoutes(terms));
     const remove = () => editing.write("deleteTerm", { id: "en" });
     await expect(remove()).rejects.toThrow("Move or remove child terms");
     expect(queue.submitAction).not.toHaveBeenCalled();
@@ -3579,11 +3648,12 @@ describe("domain behavior and observer coverage", () => {
     const parent = { id: "parent", locale: "en", slug: "parent" };
     const children = ["en", "fr"].map((locale) => ({
       id: locale,
+      slug: "child",
       translationGroup: "child",
       locale,
       parentId: "parent",
     }));
-    get.mockResolvedValue({ terms: [parent, ...children] });
+    get.mockImplementation(termRoutes([parent, ...children]));
     const remove = (id: string) => family.write("deleteTerm", { id });
     await remove("en");
     await expect(remove("parent")).rejects.toThrow("child terms");
@@ -3606,7 +3676,7 @@ describe("domain behavior and observer coverage", () => {
   });
   it("explains the site-wide effect of deleting the final localized term", async () => {
     const { session, queue, get } = setup();
-    get.mockResolvedValue({ terms: [{ id: "term" }] });
+    get.mockImplementation(termRoutes([{ id: "term", slug: "term", locale: "en" }]));
     const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
     await taxonomy.write("deleteTerm", { id: "term" });
     const description = queue.submitAction.mock.calls[0][1];
@@ -3676,7 +3746,7 @@ describe("domain behavior and observer coverage", () => {
     await expect(editing.read("termTranslations", { id })).rejects.toThrow("Wait for EmDash");
   });
   it("keeps a provisional translation group local until a saved variant exists", async () => {
-    const { session, get, tool, queue } = setup();
+    const { session, get, tool, queue } = hierarchicalTerms();
     get.mockResolvedValue({ terms: [] });
     const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
     const sourceId = await taxonomy.write("createTerm", {
@@ -3699,6 +3769,7 @@ describe("domain behavior and observer coverage", () => {
     const child = { id: "child", slug: "enfant", label: "Enfant", locale: "fr", parentId: null };
     const sibling = { ...child, id: "other", slug: "other", label: "Other", locale: "en" };
     get.mockImplementation(async (path, params) => {
+      if (path.endsWith("/enfant")) return { term: child };
       if (path.endsWith("/other")) return { term: sibling };
       if (path === "manifest") throw new ProviderError(403, "FORBIDDEN");
       return {
@@ -5248,49 +5319,30 @@ describe("domain behavior and observer coverage", () => {
     await actions.reject(queue.submitAction.mock.calls[0][0]);
     expect(await layout.read("listSections")).toEqual([removed]);
   });
-  it("verifies read and listed sections after a rename without following a reused slug", async () => {
+  it("keeps section history readable after deletion and still checks the pin on live reads", async () => {
     const { api, session, get, queue } = setup();
     const section = { id: "original", slug: "hero", title: "Welcome" };
+    const selected = await session({ kind: "Section", id: "hero", pin: section.id });
     get.mockResolvedValueOnce(section).mockResolvedValueOnce({ items: [section] });
-    await (await session({ kind: "Section", id: "hero" })).read("read");
+    await selected.read("read");
     await (await session({ kind: "Layout" })).read("listSections");
     const [hinted, stable, list] = requirements(origin, [
       ["section", section.slug, section.id],
       ["section", section.id],
       ["sections"],
     ]);
-    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual([hinted]);
-    expect(queue.authorizeObservation.mock.calls[1][0].subresources).toEqual([list]);
-    get.mockResolvedValueOnce({ items: [] });
-    expect(await canRead(api, [list])).toEqual([true]);
-    get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
-    expect(await canRead(api, [list])).toEqual([false]);
-    get
-      .mockClear()
-      .mockResolvedValueOnce(section)
-      .mockResolvedValueOnce({ items: [section] });
-    expect(await canRead(api, [hinted, list])).toEqual([true, true]);
-    expect(get.mock.calls).toEqual([["sections/hero"], ["sections", { limit: 1 }]]);
-    const replacement = { ...section, id: "replacement" };
-    get
-      .mockClear()
-      .mockResolvedValueOnce(replacement)
-      .mockRejectedValueOnce(new ResponseTooLargeError())
-      .mockResolvedValueOnce({ items: [replacement], nextCursor: "next" })
-      .mockResolvedValueOnce({ items: [{ ...section, slug: "welcome" }] });
-    expect(await canRead(api, [hinted, stable])).toEqual([true, true]);
-    expect(get).toHaveBeenCalledTimes(4);
-    expect(get.mock.calls[1][1]?.limit).toBe(20);
-    expect(get.mock.calls[2][1]?.limit).toBe(10);
-    expect(get).toHaveBeenLastCalledWith("sections", expect.objectContaining({ cursor: "next" }));
-    get.mockResolvedValueOnce(replacement).mockResolvedValueOnce({ items: [replacement] });
-    expect(await canRead(api, [hinted, stable])).toEqual([false, false]);
-    get
-      .mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"))
-      .mockResolvedValueOnce({ items: [{ ...section, slug: "welcome" }] });
-    expect(await canRead(api, [hinted])).toEqual([true]);
-    get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
-    expect(await canRead(api, [hinted])).toEqual([false]);
+    for (const [d] of queue.authorizeObservation.mock.calls) expect(d.subresources).toEqual([list]);
+    get.mockResolvedValueOnce({ ...section, id: "replacement" });
+    await expect(selected.read("read")).rejects.toThrow("different resource");
+    get.mockClear().mockRejectedValue(new ProviderError(404, "NOT_FOUND"));
+    vi.mocked(api.binary).mockImplementation(async (path) => {
+      expect(path).toBe("sections");
+      return Response.json({ items: [] });
+    });
+    expect(await canRead(api, [hinted, stable, list])).toEqual([true, true, true]);
+    expect(get).not.toHaveBeenCalled();
+    vi.mocked(api.binary).mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, [hinted, stable, list])).toEqual([false, false, false]);
   });
   it.each(["Menu", "Section", "WidgetArea"] as const)(
     "checks the returned %s ID and only writes through Layout",
