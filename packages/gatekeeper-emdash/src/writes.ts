@@ -12,6 +12,7 @@ import {
 } from "./simulation";
 import { richTextFields } from "./rich-text";
 import { ActionApplyError } from "@gadgets/gatekeeper-kit/actions";
+import { ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import type { ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
 import {
   asset,
@@ -31,6 +32,7 @@ import {
 import {
   record,
   readTransferStatus,
+  verifiedImportPlan,
   blockDetails,
   collectionDeletion,
   collectRows,
@@ -94,6 +96,7 @@ export interface Change extends ChangePreview {
   lease?: string;
   trashPage?: TrashPage;
   review?: Data;
+  verifiedPlanDigest?: string;
 }
 
 // Project structured inputs before both approval and delivery. Arbitrary content
@@ -262,6 +265,11 @@ export function projectChange(ref: Ref, method: string, args: Data) {
   requireWriteAccess(ref, method, args);
   checkContentKeys(ref, method, args);
   const op = ref.kind + "." + method;
+  if (
+    op === "Maintenance.rebuildSearch" &&
+    (typeof args.collection !== "string" || !args.collection.trim())
+  )
+    throw new ActionApplyError("Check the collection slug before rebuilding search.");
   if (
     (op === "CollectionModel.updateField" || op === "CollectionModel.deleteField") &&
     temporary(ref.id)
@@ -1183,6 +1191,7 @@ export async function sendChange(
         () => post(imp() + "/analyze", { decisions: a.choices }),
       );
     case "Import.execute":
+      await checkImportStart(api, r, a, change.verifiedPlanDigest);
       return transferStep(api, "site_import_start", { operationId: r.id, ...a }, () =>
         post(imp() + "/execute", a),
       );
@@ -1196,6 +1205,8 @@ export async function sendChange(
     case "Export.resumeAfterReview":
     case "Import.resumeAfterReview": {
       if (!review) throw new Error("No transfer is awaiting EmDash review.");
+      if (r.kind === "Import")
+        await checkImportStart(api, r, obj(review.params), review.verifiedPlanDigest);
       return tool(
         r.kind === "Export" ? "site_export_start" : "site_import_start",
         obj(review.params),
@@ -1247,6 +1258,47 @@ export async function contentTransport(
       "Use a Portable Text array for this write. Markdown needs the MCP content tool.",
     );
   return undefined;
+}
+
+async function checkImportStart(api: Source, r: Ref, approved: Data, verifiedDigest: unknown) {
+  let current;
+  try {
+    current = await verifiedImportPlan(api, r);
+  } catch (error) {
+    if (error instanceof ResponseTooLargeError)
+      throw new ActionApplyError(
+        "The import plan response exceeds Workshop’s limit. Reduce the package and analyze it again.",
+      );
+    if (
+      error instanceof ProviderError &&
+      error.status === 403 &&
+      error.code === "INSUFFICIENT_SCOPE"
+    ) {
+      // A token using one-time approval can lack plan read access. Accept
+      // only the exact digest already verified to fit. EmDash checks that
+      // digest and all stored blockers before consuming an approval.
+      if (verifiedDigest && verifiedDigest === approved.planDigest) return;
+      throw new ActionApplyError(
+        "Cannot verify the import size. Use transfer:analyze access or call execute() with the original canonical plan bytes for review.",
+      );
+    }
+    throw error;
+  }
+  if (
+    current.planDigest !== approved.planDigest ||
+    current.plan.packageDigest !== approved.packageDigest
+  )
+    throw new ActionApplyError(
+      "The import package or plan changed. Read plan() and review the current digests before executing.",
+    );
+  if (current.blockers.some((blocker) => blocker.code === "plan_too_large"))
+    throw new ActionApplyError(
+      "The import plan exceeds EmDash’s 8 MiB execution limit. Reduce the package and analyze it again.",
+    );
+  if (current.blockers.length)
+    throw new ActionApplyError(
+      "Resolve the blockers returned by plan() before executing the import.",
+    );
 }
 
 async function transferStep(api: Source, name: string, args: Data, rest: () => Promise<Data>) {

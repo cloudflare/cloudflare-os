@@ -1596,8 +1596,10 @@ export interface EmDashImport {
   plan(): Promise<EmDashImportPlan>;
 
   /** Starts the reviewed import. With only transfer:analyze, use MCP to request one-time approval
-   * and check status() after Workshop approves. EmDash suspends ordinary content writes during execution. */
-  execute(packageDigest: string, planDigest: string): Promise<void>;
+   * and check status() after Workshop approves. If the token cannot read the plan, supply
+   * the original canonical UTF-8 plan file, up to 8 MiB, so Workshop can verify its size
+   * and SHA-256 digest locally. EmDash suspends ordinary content writes during execution. */
+  execute(packageDigest: string, planDigest: string, canonicalPlan?: Uint8Array): Promise<void>;
 
   /** Continues the same import request following review in EmDash. */
   resumeAfterReview(): Promise<void>;

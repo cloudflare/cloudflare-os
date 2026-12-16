@@ -52,8 +52,15 @@ const story = {
   translationGroup: "g1",
 };
 const grant: Grant = { origin, url: base, ref: { kind: "Site" } };
+const stagedPlan = { blockers: [], packageDigest: "package" };
+const stagedDigests = {
+  packageDigest: stagedPlan.packageDigest,
+  planDigest: "sha256:11067a1346359ebb016f7dc2003df4263ba325c73a6fb7ba65bad00be76bca52",
+};
+const stagedResponse = { plan: stagedPlan, planDigest: stagedDigests.planDigest };
 function setup(binding: Grant = grant) {
   const get = vi.fn(async (path: string, _options?: Data): Promise<Data> => {
+    if (path === "admin/transfer/imports/staged/plan") return stagedResponse;
     if (path === "schema/collections") return { items: [model] };
     if (path === "schema/collections/posts") return { item: model };
     if (path === "content/posts/en1") return { item: story, _rev: "1" };
@@ -3548,6 +3555,11 @@ describe("MCP and REST adapters", () => {
         "emdash-maintenance-rebuildsearch",
       );
     const maintenance = await session({ kind: "Maintenance" });
+    for (const collection of ["", "  "])
+      await expect(maintenance.write("rebuildSearch", { collection })).rejects.toThrow(
+        "collection slug",
+      );
+    expect(queue.submitAction).not.toHaveBeenCalled();
     await maintenance.write("rebuildSearch", { collection: "posts" });
     const [id, approval] = queue.submitAction.mock.calls[0];
     expect(approval.autoApprovable).toBe(false);
@@ -3567,7 +3579,8 @@ describe("MCP and REST adapters", () => {
     [503, "SEARCH_UNAVAILABLE", "unavailable"],
     [500, "SEARCH_NOT_ENABLED", null],
     [500, "REBUILD_ERROR", null],
-    [400, "VALIDATION_ERROR", null],
+    [400, "VALIDATION_ERROR", "collection slug"],
+    [500, "VALIDATION_ERROR", null],
   ] as const)(
     "distinguishes search preflight refusals from rebuild failures (%i %s)",
     async (status, code, reason) => {
@@ -3681,8 +3694,9 @@ describe("MCP and REST adapters", () => {
     async (method, status, code, unknown) => {
       const { session, actions, queue, send, get } = setup();
       const job = await session({ kind: "Import", id: "staged" });
-      const digests = { packageDigest: "package", planDigest: "plan" };
-      get.mockResolvedValue({ operation: { id: "staged", state: "running", ...digests } });
+      const digests = stagedDigests;
+      if (method === "advance")
+        get.mockResolvedValue({ operation: { id: "staged", state: "running", ...digests } });
       await job.write(method, digests);
       send.mockRejectedValueOnce(new ProviderError(status, code));
       const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
@@ -3700,7 +3714,7 @@ describe("MCP and REST adapters", () => {
     const { api, session, actions, queue, tool } = setup();
     api.tools = async () => [{ name: "site_import_start" }, { name: "site_import_status" }];
     const job = await session({ kind: "Import", id: "staged" });
-    const digests = { packageDigest: "package", planDigest: "plan" };
+    const digests = stagedDigests;
     const saved = { id: "staged", state: "planned", ...digests };
     tool
       .mockRejectedValueOnce(
@@ -3733,7 +3747,7 @@ describe("MCP and REST adapters", () => {
       const { api, session, actions, queue, tool, epoch, store } = setup();
       api.tools = async () => [{ name: "site_import_start" }, { name: "site_import_status" }];
       const job = await session({ kind: "Import", id: "staged" });
-      const digests = { packageDigest: "package", planDigest: "plan" };
+      const digests = stagedDigests;
       const expiresAt = "2001-01-01T00:00:00Z";
       const approval = { approvalId: "one", expiresAt };
       tool.mockRejectedValueOnce(new ProviderError(403, "TRANSFER_APPROVAL_REQUIRED", approval));
@@ -3785,7 +3799,7 @@ describe("MCP and REST adapters", () => {
         expiresAt: "2099-12-25T00:00:00Z",
       }),
     );
-    await job.write("execute", { packageDigest: "package", planDigest: "plan" });
+    await job.write("execute", stagedDigests);
     await actions.apply(queue.submitAction.mock.calls[0][0]);
     get.mockResolvedValue({
       operation: { id: "staged", state: "planned", packageDigest: "package", planDigest: "new" },
@@ -3801,8 +3815,12 @@ describe("MCP and REST adapters", () => {
     "classifies import approval errors %i %s without discarding the request",
     async (status, code, unknown) => {
       const { api, session, actions, queue, tool, get } = setup();
-      const digests = { packageDigest: "package", planDigest: "plan" };
-      get.mockResolvedValue({ operation: { id: "staged", state: "planned", ...digests } });
+      const digests = stagedDigests;
+      get.mockImplementation(async (path) =>
+        path.endsWith("/plan")
+          ? stagedResponse
+          : { operation: { id: "staged", state: "planned", ...digests } },
+      );
       api.tools = async () => [{ name: "site_import_start" }];
       const job = await session({ kind: "Import", id: "staged" });
       tool
@@ -3833,9 +3851,13 @@ describe("MCP and REST adapters", () => {
   );
   it("retires a stale EmDash import review on a confirmed digest refusal", async () => {
     const { api, session, actions, queue, tool, get } = setup();
-    get.mockResolvedValue({
-      operation: { id: "staged", state: "planned", packageDigest: "package", planDigest: "plan" },
-    });
+    get.mockImplementation(async (path) =>
+      path.endsWith("/plan")
+        ? stagedResponse
+        : {
+            operation: { id: "staged", state: "planned", ...stagedDigests },
+          },
+    );
     api.tools = async () => [{ name: "site_import_start" }];
     const job = await session({ kind: "Import", id: "staged" });
     tool.mockRejectedValueOnce(
@@ -3844,7 +3866,7 @@ describe("MCP and REST adapters", () => {
         expiresAt: "tomorrow",
       }),
     );
-    await job.write("execute", { packageDigest: "package", planDigest: "plan" });
+    await job.write("execute", stagedDigests);
     await actions.apply(queue.submitAction.mock.calls[0][0]);
     await job.write("resumeAfterReview");
     tool.mockRejectedValueOnce(new ProviderError(409, "TRANSFER_PLAN_DIGEST_MISMATCH"));
@@ -3876,12 +3898,14 @@ describe("MCP and REST adapters", () => {
     "pins the reviewed %s, even when execute reserved a different plan",
     async (key) => {
       const { session, actions, queue, get, send, epoch } = setup();
-      const digests = { packageDigest: "old-package", planDigest: "old-plan" };
+      const digests = stagedDigests;
       const reserved = { ...digests, [key]: "new-digest" };
       const ref = { kind: "Import" as const, id: "staged" };
       const operation = { id: ref.id, state: "planned", stage: "reserve", ...reserved };
       send.mockResolvedValue({ operation });
-      get.mockResolvedValue({ operation });
+      get.mockImplementation(async (path) =>
+        path.endsWith("/plan") ? stagedResponse : { operation },
+      );
       const job = await session(ref);
       await job.write("execute", digests);
       await actions.apply(queue.submitAction.mock.calls[0][0]);
@@ -3912,7 +3936,7 @@ describe("MCP and REST adapters", () => {
   );
   it("keeps the approved import digests after one-time MCP consent", async () => {
     const { session, actions, queue, api, tool } = setup();
-    const digests = { packageDigest: "one-package", planDigest: "one-plan" };
+    const digests = stagedDigests;
     const operation = { id: "staged", state: "planned", stage: "plan", ...digests };
     api.tools = async () =>
       ["site_import_status", "site_import_start", "site_import_resume"].map((name) => ({ name }));
@@ -3928,7 +3952,7 @@ describe("MCP and REST adapters", () => {
     await job.write("execute", digests);
     await actions.apply(queue.submitAction.mock.calls[0][0]);
     await job.write("resumeAfterReview");
-    expect(JSON.stringify(queue.submitAction.mock.calls[1][1])).toContain("one-plan");
+    expect(JSON.stringify(queue.submitAction.mock.calls[1][1])).toContain(stagedDigests.planDigest);
     await actions.apply(queue.submitAction.mock.calls[1][0]);
     await expect(job.write("advance")).rejects.toThrow("not active");
     operation.stage = "reserve";
@@ -3961,6 +3985,74 @@ describe("MCP and REST adapters", () => {
     get.mockResolvedValueOnce({ planDigest, plan });
     expect(await job.read("plan")).toMatchObject({ planDigest, choices: plan.decisions });
     expect(queue.authorizeObservation).toHaveBeenCalledTimes(1);
+  });
+  it.each(["execute", "resumeAfterReview"] as const)(
+    "checks an oversized plan even when %s is submitted without plan()",
+    async (method) => {
+      const { api, session, get, send, tool, store, queue, actions } = setup();
+      const job = await session({ kind: "Import", id: "staged" });
+      const plan = { packageDigest: "package", padding: "x".repeat(8 * 1024 * 1024) };
+      const planDigest = "sha256:" + (await sha256Hex(JSON.stringify(plan)));
+      const params = { planDigest, packageDigest: plan.packageDigest };
+      get.mockImplementation(async (path) =>
+        path.endsWith("/plan")
+          ? { plan, planDigest }
+          : { operation: { id: "staged", state: "planned", ...params } },
+      );
+      if (method === "resumeAfterReview") {
+        api.tools = async () => [{ name: "site_import_start" }];
+        store.set("review:Import:staged", {
+          epoch: "first",
+          state: "awaitingReview",
+          params: { ...params, approvalId: "old", operationId: "staged" },
+        });
+      }
+      await job.write(method, method === "execute" ? params : {});
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+      expect(failed?.message).toContain("8 MiB");
+      expect(failed?.outcomeUnknown).toBeFalsy();
+      expect(send).not.toHaveBeenCalled();
+      expect(tool).not.toHaveBeenCalled();
+      expect(queue.authorizeObservation).not.toHaveBeenCalled();
+    },
+  );
+  it("checks a caller-supplied plan locally for a one-time grant without plan read access", async () => {
+    const { api, session, get, queue, actions, tool } = setup();
+    const job = await session({ kind: "Import", id: "staged" });
+    get.mockRejectedValue(new ProviderError(403, "INSUFFICIENT_SCOPE"));
+    api.tools = async () => [{ name: "site_import_start" }];
+    tool
+      .mockRejectedValueOnce(
+        new ProviderError(403, "TRANSFER_APPROVAL_REQUIRED", {
+          approvalId: "one",
+          expiresAt: "tomorrow",
+        }),
+      )
+      .mockResolvedValue({ operation: { id: "staged", state: "planned", stage: "reserve" } });
+    await job.write("execute", stagedDigests);
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "canonical plan bytes",
+    );
+    expect(tool).not.toHaveBeenCalled();
+    await expect(
+      job.write("execute", { ...stagedDigests, canonicalPlan: new Uint8Array([1]) }),
+    ).rejects.toThrow("do not match");
+    await expect(
+      job.write("execute", {
+        ...stagedDigests,
+        canonicalPlan: new Uint8Array(8 * 1024 * 1024 + 1),
+      }),
+    ).rejects.toThrow("8 MiB");
+    const canonicalPlan = new TextEncoder().encode(JSON.stringify(stagedPlan));
+    await job.write("execute", { ...stagedDigests, canonicalPlan });
+    expect(JSON.stringify(queue.submitAction.mock.calls[1][1])).not.toContain("canonicalPlan");
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    await job.write("resumeAfterReview");
+    await actions.apply(queue.submitAction.mock.calls[2][0]);
+    expect(tool.mock.calls).toEqual([
+      ["site_import_start", { operationId: "staged", ...stagedDigests }, true],
+      ["site_import_start", { operationId: "staged", ...stagedDigests, approvalId: "one" }, true],
+    ]);
   });
   it("keeps bounded package and target settings in the private import plan", async () => {
     const { session, queue, get } = setup();

@@ -59,6 +59,7 @@ import {
 import {
   digest,
   maxManifestBytes,
+  sha256Hex,
   obj,
   pick,
   PluginDefinitionError,
@@ -820,6 +821,20 @@ export class Actions {
       );
     const key = "pending:" + crypto.randomUUID();
     const a = { ...args };
+    let verifiedPlanDigest: string | undefined;
+    if (r.kind === "Import" && method === "execute") {
+      const plan = a.canonicalPlan;
+      delete a.canonicalPlan;
+      if (plan !== undefined) {
+        if (!(plan instanceof Uint8Array) || plan.byteLength > maxManifestBytes)
+          throw new ActionApplyError("Provide the original canonical import plan, up to 8 MiB.");
+        verifiedPlanDigest = "sha256:" + (await sha256Hex(plan));
+        if (verifiedPlanDigest !== a.planDigest)
+          throw new ActionApplyError(
+            "The original import plan bytes do not match the reviewed digest.",
+          );
+      }
+    }
     if (
       r.kind === "Import" &&
       method === "advance" &&
@@ -1000,6 +1015,7 @@ export class Actions {
       });
     const change: Change = {
       ...preview,
+      verifiedPlanDigest,
       ref: r,
       method,
       args: input,
@@ -1182,6 +1198,7 @@ export class Actions {
       });
     } catch (e) {
       if (
+        dispatched &&
         e instanceof ProviderError &&
         e.code === "TRANSFER_APPROVAL_REQUIRED" &&
         e.details?.approvalId &&
@@ -1192,6 +1209,7 @@ export class Actions {
         this.storage.kv.put(reviewKey(target), {
           epoch: x.epoch,
           state: "awaitingReview",
+          verifiedPlanDigest: isExport ? undefined : x.args.planDigest,
           adminUrl: this.api.origin + "/_emdash/admin/settings/transfer",
           expiresAt: e.details.expiresAt,
           params: {
@@ -1350,6 +1368,10 @@ export class Actions {
         )
           throw new ActionApplyError(
             "EmDash did not start the rebuild. Check the collection’s search configuration and enable at least one searchable field.",
+          );
+        if (e.status === 400 && e.code === "VALIDATION_ERROR")
+          throw new ActionApplyError(
+            "EmDash did not start the rebuild. Check the collection slug.",
           );
         if (e.status === 503 && e.code === "SEARCH_UNAVAILABLE")
           throw new ActionApplyError(

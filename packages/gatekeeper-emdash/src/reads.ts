@@ -544,6 +544,28 @@ function canonicalPlanJson(value: unknown, depth = 0): string {
   return "{" + entries.join(",") + "}";
 }
 
+export async function verifiedImportPlan(api: Source, r: Ref) {
+  const d = await api.get(transfer + "imports/" + seg(r.id) + "/plan");
+  const plan = obj(d.plan);
+  // The staged file and the operation row are read and updated separately.
+  // Check the entire file, including fields omitted from the public result.
+  const bytes = new TextEncoder().encode(canonicalPlanJson(plan));
+  if ("sha256:" + (await sha256Hex(bytes)) !== d.planDigest)
+    throw new ActionApplyError(
+      "The import plan does not match its digest. Reread plan() before editing or executing.",
+    );
+  const blockers = rows(plan.blockers ?? []);
+  // The response includes space for its envelope. Execution reads only
+  // the canonical file and cannot use that extra space.
+  if (bytes.byteLength > maxManifestBytes)
+    blockers.push({
+      code: "plan_too_large",
+      message:
+        "This plan exceeds EmDash’s 8 MiB execution limit. Reduce the package and analyze it again before executing.",
+    });
+  return { plan, planDigest: d.planDigest, blockers };
+}
+
 function importSetting(value: unknown) {
   const setting = obj(value ?? {});
   return {
@@ -2694,29 +2716,12 @@ export async function lookup(
         pick(x, "path bytes sha256"),
       );
     case "Import.plan": {
-      const d = await api.get(operation() + "/plan");
-      const plan = obj(d.plan);
-      // The staged file and the operation row are read and updated separately.
-      // Check the entire file, including fields omitted from the public result.
-      const bytes = new TextEncoder().encode(canonicalPlanJson(plan));
-      if ("sha256:" + (await sha256Hex(bytes)) !== d.planDigest)
-        throw new Error(
-          "The import plan does not match its digest. Reread plan() before editing or executing.",
-        );
+      const { plan, planDigest, blockers } = await verifiedImportPlan(api, r);
       const settings = obj(plan.settings ?? {});
-      const blockers = rows(plan.blockers ?? []);
-      // The response includes space for its envelope. Execution reads only
-      // the canonical file and cannot use that extra space.
-      if (bytes.byteLength > maxManifestBytes)
-        blockers.push({
-          code: "plan_too_large",
-          message:
-            "This plan exceeds EmDash’s 8 MiB execution limit. Reduce the package and analyze it again before executing.",
-        });
       return result({
         ...pick(plan, "packageDigest counts warnings transformations"),
         blockers,
-        planDigest: d.planDigest,
+        planDigest,
         settings: {
           title: importSetting(settings.title),
           tagline: importSetting(settings.tagline),
