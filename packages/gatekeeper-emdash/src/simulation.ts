@@ -1056,7 +1056,13 @@ export function overlay(
     } else if (method === "read" || method === "settings") {
       const value = obj(result.value);
       if (x.method === "delete") throw new Error("This resource was deleted.");
-      if (r.kind === "Byline" && x.method === "update" && !bylineUrlMatches(x, value)) continue;
+      if (r.kind === "Byline" && x.method === "update") {
+        if (bylineUrlMatches(x, value)) {
+          const { customFields: _fields, ...patch } = obj(x.args.patch);
+          Object.assign(value, patch);
+        }
+        continue;
+      }
       if (r.kind === "BlockType" && x.method === "update") {
         // EmDash decides whether the fields change in place or become an
         // inactive version. Only preview metadata, never mix schema versions.

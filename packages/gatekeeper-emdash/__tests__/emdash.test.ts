@@ -7283,7 +7283,10 @@ describe("domain behavior and observer coverage", () => {
     ).rejects.toThrow("Wait for the byline");
   });
   it("resolves saved and pending byline families without sending provisional IDs", async () => {
-    const { session, tool, queue } = setup();
+    const { session, tool, queue, get } = setup();
+    get.mockResolvedValue({
+      i18n: { defaultLocale: "en", locales: ["en", "de", "fr", "es", "it"] },
+    });
     const directory = await session({ kind: "Bylines" }, "editing");
     const other = await session({ kind: "Bylines" }, "other");
     const en = { id: "one", locale: "en", slug: "one", userId: "linked" };
@@ -7325,6 +7328,86 @@ describe("domain behavior and observer coverage", () => {
     expect(await translations(local)).toMatchObject([{ id: local }, { id: variant }]);
     expect(tool.mock.calls).toHaveLength(before);
     expect(unrelated).not.toEqual(variant);
+  });
+  it("claims one locale per family in queue order and excludes children of a conflicting variant", async () => {
+    const { session, get, tool } = setup();
+    const directory = await session({ kind: "Bylines" });
+    const en = { id: "one", locale: "en", slug: "one" };
+    const fr = { id: "two", locale: "fr", slug: "two" };
+    get.mockResolvedValue({ i18n: { defaultLocale: "en", locales: ["en", "fr", "it"] } });
+    tool.mockImplementation(async (name, args) => {
+      if (name === "byline_list") return { items: args.locale === "fr-CA" ? [fr] : [] };
+      return { items: [en, fr] };
+    });
+    const create = (locale: string, translationOf: string) =>
+      directory.write("create", {
+        input: { locale, translationOf, displayName: "Credit", slug: "other" },
+      });
+    const translations = (id: string) => directory.read("translations", { id });
+    const duplicate = await create("fr-CA", "one");
+    const child = await create("it", duplicate);
+    await create("xx", "one");
+    expect(await translations("one")).toEqual([en, fr]);
+    await expect(translations(child)).rejects.toThrow("unavailable");
+    await directory.write("delete", { id: "two" });
+    expect(await translations("one")).toEqual([en]);
+    const replacement = await create("fr", "one");
+    await create("FR", "one");
+    expect(await translations(replacement)).toMatchObject([en, { id: replacement, locale: "fr" }]);
+  });
+  it("previews shared and local byline fields per key and defers when the schema is unavailable", async () => {
+    const { session, get, tool, queue, api } = setup();
+    const directory = await session({ kind: "Bylines" });
+    const en = {
+      id: "one",
+      locale: "en",
+      slug: "one",
+      customFields: { region: "Old", homepage: "en", temporary: "yes" },
+    };
+    const fr = {
+      id: "two",
+      locale: "fr",
+      slug: "two",
+      customFields: { region: "Old", homepage: "fr", temporary: "yes" },
+    };
+    const saved = [en, fr];
+    tool.mockImplementation(async (name, args) =>
+      name === "byline_get" ? saved.find((row) => row.id === args.id)! : { items: saved },
+    );
+    get.mockImplementation(async (path) => {
+      expect(path).toBe("admin/byline-fields");
+      return {
+        items: [
+          { slug: "region", translatable: false },
+          { slug: "temporary", translatable: false },
+          { slug: "homepage", translatable: true },
+        ],
+      };
+    });
+    await directory
+      .child("Byline", "one")
+      .write("update", {
+        patch: { bio: "New", customFields: { region: "West", temporary: null } },
+      });
+    await directory
+      .child("Byline", "two")
+      .write("update", { patch: { customFields: { homepage: "nouveau" } } });
+    const expected = [
+      { ...en, bio: "New", customFields: { region: "West", homepage: "en" } },
+      { ...fr, customFields: { region: "West", homepage: "nouveau" } },
+    ];
+    const translations = () => directory.read("translations", { id: "one" });
+    expect(await translations()).toEqual(expected);
+    const needs = queue.authorizeObservation.mock.calls.at(-1)![0].subresources!;
+    expect(needs).toEqual(requirements(origin, [["bylines"], ["byline-fields"]]));
+    expect(await directory.read("list")).toEqual(expected);
+    expect(await directory.child("Byline", "two").read("read")).toEqual(expected[1]);
+    get.mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
+    expect(await translations()).toEqual([{ ...en, bio: "New" }, fr]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["bylines"]]),
+    );
+    expect(await canRead(api, needs)).toContain(false);
   });
   it("shrinks oversized MCP byline pages on the same cursor and preserves all filters", async () => {
     const api = new EmDashApi(origin, {

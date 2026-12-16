@@ -21,6 +21,7 @@ import { ensureParent, privateNeed, requirements, taxonomyGroup, type TrashPage 
 import {
   prepareEntryRead,
   pendingByline,
+  previewBylineFields,
   collectionDeletion,
   entryModel,
   includeIncomingMedia,
@@ -609,6 +610,8 @@ export class Actions {
         if (typeof item.folderId === "string" && removedFolders.has(item.folderId))
           item.folderId = null;
     }
+    if (r.kind === "Byline" || (r.kind === "Bylines" && method === "list"))
+      await previewBylineFields(this.api, result, relevant);
     if (r.kind === "Collection" && method === "listEntries")
       await filterDraftLocales(this.api, result, str(r.id), obj(args.options ?? {}).locale);
     if ((await this.api.epoch()) !== epoch)

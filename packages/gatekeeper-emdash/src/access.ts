@@ -240,6 +240,8 @@ async function probe(
       return read("schema/collections");
     case "content-locales":
       return read("manifest");
+    case "byline-fields":
+      return ids.length === 0 && read("admin/byline-fields");
     case "relations":
       return read("relations", { collection: str(a) });
     case "model":

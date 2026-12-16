@@ -857,7 +857,9 @@ export interface EmDashBylines {
   /** Deletes one variant. Deleting the last removes its credits and clears primary bylines across the site, including published entries. */
   delete(id: string): Promise<void>;
 
-  /** Lists the locale variants of a saved or pending credit, including pending translations in this chat. */
+  /** Lists saved and pending variants in this chat. New translations wait for a
+   * confirmed source and an available locale. Custom changes wait for approval
+   * when the connection cannot read the byline field definitions. */
   translations(id: string): Promise<EmDashBylineInfo[]>;
 }
 

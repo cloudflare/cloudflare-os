@@ -709,22 +709,12 @@ async function siteLocales(api: Source) {
   return { resolve, fallback, canonical };
 }
 
-/**
- * Resolve locales after the other filters and pending actions have run.
- * Saved pages already match the site's query. A restricted manifest must
- * never make them depend on admin access or on a draft that was filtered out.
- */
-async function filterPendingLocales(api: Source, items: Data[], locale: unknown, bylines = false) {
-  const localized = new Set<Data>();
-  if (!locale || !items.some((item) => temporary(item.id))) return { visible: items, localized };
-  const requested = str(locale);
-  const { resolve, fallback, canonical } = await siteLocales(api);
+function bylineLocaleResolver(api: Source, canonical: Map<string, string>) {
   // EmDash 1.7.1 publishes locale paths but omits Astro's alias map.
   // A saved canonical byline returned by the locale filter proves an alias.
   // Without that evidence, wait for approval instead of guessing a path.
   const deferred = new Set<string>();
   async function path(code: string) {
-    if (!bylines) return resolve(code);
     const lower = code.toLowerCase();
     if (canonical.has(lower)) return canonical.get(lower);
     if (!canonical.size || deferred.has(lower)) return;
@@ -743,6 +733,20 @@ async function filterPendingLocales(api: Source, items: Data[], locale: unknown,
       // Optional evidence for the pending row cannot invalidate the saved page.
     }
   }
+  return path;
+}
+
+/**
+ * Resolve locales after the other filters and pending actions have run.
+ * Saved pages already match the site's query. A restricted manifest must
+ * never make them depend on admin access or on a draft that was filtered out.
+ */
+async function filterPendingLocales(api: Source, items: Data[], locale: unknown, bylines = false) {
+  const localized = new Set<Data>();
+  if (!locale || !items.some((item) => temporary(item.id))) return { visible: items, localized };
+  const requested = str(locale);
+  const { resolve, fallback, canonical } = await siteLocales(api);
+  const path = bylines ? bylineLocaleResolver(api, canonical) : resolve;
   const target = await path(requested);
   const visible = [];
   for (const item of items) {
@@ -808,23 +812,109 @@ async function bylineTranslations(api: Source, id: string, pending: Change[]): P
     : rows((await api.tool("byline_translations", { id: anchor })).items).map((row) =>
         pick(row, bylineKeys),
       );
-  const family = new Set(saved.map((row) => str(row.id)));
-  if (temporary(anchor)) family.add(anchor);
-  for (const [key, source] of sources) {
-    if (source && family.has(source)) family.add(key);
-  }
   const result: Result = { value: saved, needs: [["bylines"]] };
-  // This list is the complete saved family. A missing source must not
-  // be recovered through a different family or an unrelated pending edit.
-  const changes = pending.filter((change) => !sources.has(change.key) || family.has(change.key));
-  await previewBylinePage(api, result, {}, changes, true);
+  const family = new Set(saved.map((row) => str(row.id)));
+  const changes: Change[] = [];
+  const localized = new Set<string>();
+  // The provider checks locale uniqueness at the point of insertion. A
+  // later delete cannot make an earlier conflicting create or its children valid.
+  const occupied = new Map<string, string | undefined>();
+  let locales: Awaited<ReturnType<typeof siteLocales>> | undefined;
+  let path: ReturnType<typeof bylineLocaleResolver> | undefined;
+  for (const change of pending) {
+    if (change.ref.kind === "Byline") {
+      if (family.has(str(change.ref.id))) changes.push(change);
+      continue;
+    }
+    if (change.ref.kind !== "Bylines") continue;
+    if (change.method === "delete") {
+      const key = change.args.id;
+      if (typeof key === "string" && family.delete(key)) {
+        occupied.delete(key);
+        changes.push(change);
+      }
+      continue;
+    }
+    if (change.method !== "create") continue;
+    const source = sources.get(change.key);
+    if (source ? !family.has(source) : change.key !== anchor) continue;
+    if (!path) {
+      locales = await siteLocales(api).catch(() => undefined);
+      path = bylineLocaleResolver(api, locales?.canonical ?? new Map());
+      for (const row of saved) {
+        const key = str(row.id);
+        if (family.has(key))
+          occupied.set(key, row.locale ? await path(str(row.locale)) : undefined);
+      }
+    }
+    const input = obj(change.args.input);
+    const code = input.locale ?? locales?.fallback;
+    const locale = code ? await path(str(code)) : undefined;
+    if (!locale || [...occupied.values()].some((other) => !other || other === locale)) continue;
+    if (input.locale !== locale) localized.add(change.key);
+    family.add(change.key);
+    occupied.set(change.key, locale);
+    changes.push({ ...change, args: { ...change.args, input: { ...input, locale } } });
+  }
+  await previewBylinePage(api, result, {}, changes, true, undefined, true);
+  if ([...localized].some((key) => family.has(key))) result.needs.push(["content-locales"]);
   const items = rows(result.value);
   if (!items.some((row) => row.id === id))
-    throw new Error("This byline or its translation source was deleted.");
+    throw new Error(
+      "This byline translation is unavailable. Check its source and locale after approval.",
+    );
   result.value = items.toSorted((a, b) =>
     String(a.locale ?? "").localeCompare(String(b.locale ?? "")),
   );
   return result;
+}
+
+function bylineFieldPatch(change: Change) {
+  if (change.ref.kind === "Byline" && change.method === "update")
+    return obj(change.args.patch).customFields;
+  if (change.ref.kind === "Bylines" && change.method === "create")
+    return obj(change.args.input).customFields;
+}
+
+/** Project shared field changes only from a verified complete family. A
+ * directory page alone cannot establish which credits are siblings. */
+export async function previewBylineFields(api: Source, result: Result, pending: Change[]) {
+  const changes = pending.filter(bylineFieldPatch);
+  if (!changes.length) return;
+  const page = Array.isArray(result.value) ? rows(result.value) : [obj(result.value)];
+  if (!page.length) return;
+  const seen = new Set<string>();
+  for (const change of changes) {
+    const id = change.method === "create" ? change.key : str(change.ref.id);
+    if (seen.has(id)) continue;
+    const family = await bylineTranslations(api, id, pending).catch(() => undefined);
+    if (!family) continue;
+    const members = new Map(rows(family.value).map((row) => [str(row.id), row]));
+    for (const key of members.keys()) seen.add(key);
+    if (!family.needs.some(([key]) => key === "byline-fields")) continue;
+    for (const row of page) {
+      const variant = members.get(str(row.id));
+      if (!variant || JSON.stringify(variant.customFields) === JSON.stringify(row.customFields))
+        continue;
+      if (variant.customFields !== undefined) row.customFields = variant.customFields;
+      else delete row.customFields;
+      for (const [key] of family.needs)
+        if (!result.needs.some(([existing]) => existing === key)) result.needs.push([key]);
+    }
+  }
+}
+
+async function bylineFieldScopes(api: Source) {
+  const scopes = new Map<string, boolean>();
+  try {
+    const fields = rows((await api.get("admin/byline-fields")).items);
+    for (const field of fields)
+      if (typeof field.translatable === "boolean") scopes.set(str(field.slug), field.translatable);
+  } catch {
+    // The directory can be readable without schema permissions.
+    return new Map<string, boolean>();
+  }
+  return scopes;
 }
 
 // Fold changes against the working slug. Restore saved filter fields only
@@ -836,8 +926,24 @@ async function previewBylinePage(
   pending: Change[],
   first: boolean,
   only?: string,
+  family = false,
 ) {
   const saved = rows(result.value);
+  const scopes =
+    family && pending.some(bylineFieldPatch) ? await bylineFieldScopes(api) : undefined;
+  const shared = new Map<string, unknown>();
+  const fields = new Map<string, Map<string, unknown>>();
+  function updateFields(id: string, custom: unknown) {
+    if (!scopes || !custom) return;
+    for (const [key, value] of Object.entries(obj(custom))) {
+      if (!scopes.has(key)) continue;
+      if (!scopes.get(key)) shared.set(key, value);
+      else {
+        if (!fields.has(id)) fields.set(id, new Map());
+        fields.get(id)!.set(key, value);
+      }
+    }
+  }
   const unavailable = unavailableBylines(pending);
   const working = new Map(saved.map((item) => [str(item.id), { ...item }]));
   const added: string[] = [];
@@ -847,13 +953,18 @@ async function previewBylinePage(
   for (const [index, change] of pending.entries()) {
     if (change.ref.kind === "Byline" && change.method === "update") {
       const row = working.get(str(change.ref.id));
-      if (row && bylineUrlMatches(change, row)) Object.assign(row, obj(change.args.patch));
+      if (row && bylineUrlMatches(change, row)) {
+        const { customFields, ...patch } = obj(change.args.patch);
+        Object.assign(row, patch);
+        updateFields(str(row.id), customFields);
+      }
     }
     if (change.ref.kind !== "Bylines") continue;
     if (change.method === "delete" && typeof change.args.id === "string")
       working.delete(change.args.id);
     if (first && change.method === "create") {
-      const { translationOf, ...input } = obj(change.args.input);
+      const { translationOf, customFields, ...input } = obj(change.args.input);
+      updateFields(change.key, customFields);
       if (typeof translationOf === "string" && translationOf.trim()) {
         const source = working.get(translationOf);
         const link = inherited.get(translationOf);
@@ -921,6 +1032,32 @@ async function previewBylinePage(
     if (options.userId === undefined || options.userId === row.userId) visible.push(row);
   }
   if (visible.some((row) => candidates.localized.has(row))) result.needs.push(["content-locales"]);
+  if (scopes?.size) {
+    for (const row of working.values()) {
+      const original = obj(row.customFields ?? {});
+      const values = new Map(Object.entries(original));
+      for (const [key, local] of scopes) {
+        const changes = local ? fields.get(str(row.id)) : shared;
+        if (changes?.has(key)) {
+          const value = changes.get(key);
+          if (value === null) values.delete(key);
+          else values.set(key, value);
+        } else if (!local && temporary(row.id)) {
+          const existing = saved.find(
+            (item) => item.customFields && Object.hasOwn(obj(item.customFields), key),
+          );
+          if (existing) values.set(key, obj(existing.customFields)[key]);
+        }
+      }
+      const preview = Object.fromEntries(values);
+      if (JSON.stringify(original) !== JSON.stringify(preview)) {
+        if (values.size) row.customFields = preview;
+        else delete row.customFields;
+        if (!result.needs.some(([kind]) => kind === "byline-fields"))
+          result.needs.push(["byline-fields"]);
+      }
+    }
+  }
   const filtered = [
     ...(search ? ["displayName", "slug"] : []),
     ...(options.isGuest !== undefined ? ["isGuest"] : []),
