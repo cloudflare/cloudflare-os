@@ -504,8 +504,14 @@ const StartShortcutsInner = ({ shortcuts, addable = [], autoSlots = 4, onSelect,
               <DropdownMenu
                 triggerVariant="ghost"
                 aria-label="Add shortcut"
-                label={<PlusSignIcon aria-hidden="true" className="size-5" />}
-                triggerClassName="grid size-12 place-items-center rounded-2xl bg-kumo-fill/60 p-0 text-kumo-subtle transition-colors hover:bg-kumo-fill hover:text-kumo-default"
+                label={(
+                  // Kept on the label rather than the trigger button so the in-place morph's ghost
+                  // copy retains the medallion fill as the menu surface fades out on close.
+                  <span className="grid size-full place-items-center rounded-[inherit] bg-kumo-fill/60 text-kumo-subtle transition-colors group-hover/add:bg-kumo-fill group-hover/add:text-kumo-default">
+                    <PlusSignIcon aria-hidden="true" className="size-5" />
+                  </span>
+                )}
+                triggerClassName="group/add size-12 rounded-2xl p-0 not-data-disabled:hover:bg-transparent"
                 picker="wide"
                 align="center"
                 inPlace

@@ -90,6 +90,11 @@ describe('StartShortcuts', () => {
       expect(found).not.toBeNull()
       return found!
     })
+    const medallion = addButton.firstElementChild as HTMLElement
+    const restBg = getComputedStyle(medallion).backgroundColor
+    expect(restBg).not.toBe('rgba(0, 0, 0, 0)')
+    expect(addButton.getBoundingClientRect().width).toBe(48)
+    expect(addButton.getBoundingClientRect().height).toBe(48)
     await userEvent.click(addButton)
 
     const input = await vi.waitFor(() => {
@@ -98,6 +103,11 @@ describe('StartShortcuts', () => {
       return found!
     })
     expect(input).not.toBeNull()
+
+    // The in-place morph's ghost copy retains the medallion fill so closing does not snap it back.
+    const ghostMedallion = document.querySelector<HTMLElement>('.dropdown-menu-ghost button > span')
+    expect(ghostMedallion).not.toBeNull()
+    expect(getComputedStyle(ghostMedallion!).backgroundColor).toBe(restBg)
 
     const otherPill = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((el) => el.textContent === 'Other')!
     await userEvent.click(otherPill)
