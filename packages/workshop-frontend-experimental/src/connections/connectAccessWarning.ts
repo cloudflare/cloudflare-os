@@ -78,11 +78,11 @@ export const useWorkspaceConnectWarning = ({ workspaceId, candidate, ownerOnly, 
     return () => { current = false }
   }, [api, viewerId, reconnecting, workspaceId, vendorId, resourceTypeId, urlPattern, accountId, resourceUrl, ownerOnly, gadgetId])
 
-  const fallbackNotice = candidate && ownerOnly && viewerId
+  const staticNotice = candidate && ownerOnly && viewerId
     ? connectNotice({ ownerOnly: true, blocked: [], unknown: [] }, viewerId, gadgetId !== undefined)
     : undefined
 
-  return candidate ? (notice ?? fallbackNotice) : undefined
+  return candidate ? (notice ?? staticNotice) : undefined
 }
 
 export type PendingConnectRequest = {
