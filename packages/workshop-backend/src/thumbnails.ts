@@ -219,6 +219,7 @@ type PendingCaptureRow = {
   requested_at: number;
   due_at: number;
   attempts: number;
+  blank_attempts: number;
   infra_attempts: number;
   claim_id: string | null;
   claimed_at: number | null;
@@ -290,6 +291,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
         requested_at INTEGER NOT NULL,
         due_at INTEGER NOT NULL,
         attempts INTEGER NOT NULL DEFAULT 0,
+        blank_attempts INTEGER NOT NULL DEFAULT 0,
         infra_attempts INTEGER NOT NULL DEFAULT 0,
         claim_id TEXT,
         claimed_at INTEGER,
@@ -320,10 +322,12 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
       INSERT OR IGNORE INTO scheduler_state (id, next_acquire_allowed_at, quota_blocked_until, infra_error_streak)
       VALUES (1, 0, 0, 0);
     `);
-    try {
-      this.#sql.exec(`ALTER TABLE pending_captures ADD COLUMN infra_attempts INTEGER NOT NULL DEFAULT 0`);
-    } catch {
-      // Column already exists on fresh or migrated tables.
+    for (const col of ["infra_attempts", "blank_attempts"]) {
+      try {
+        this.#sql.exec(`ALTER TABLE pending_captures ADD COLUMN ${col} INTEGER NOT NULL DEFAULT 0`);
+      } catch {
+        // Column already exists on fresh or migrated tables.
+      }
     }
   }
 
@@ -353,7 +357,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
     const now = Date.now();
     const clampedDue = Math.max(0, Math.trunc(dueAt));
     const existing = this.#sql.exec<PendingCaptureRow>(
-      `SELECT workspace_id, workpiece_id, generation, requested_at, due_at, attempts, infra_attempts, claim_id, claimed_at
+      `SELECT workspace_id, workpiece_id, generation, requested_at, due_at, attempts, blank_attempts, infra_attempts, claim_id, claimed_at
        FROM pending_captures WHERE workspace_id = ? AND workpiece_id = ?`,
       workspaceId,
       workpieceId,
@@ -362,8 +366,8 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
     let effectiveRowDue = clampedDue;
     if (!existing) {
       this.#sql.exec(
-        `INSERT INTO pending_captures (workspace_id, workpiece_id, generation, requested_at, due_at, attempts, infra_attempts)
-         VALUES (?, ?, ?, ?, ?, 0, 0)`,
+        `INSERT INTO pending_captures (workspace_id, workpiece_id, generation, requested_at, due_at, attempts, blank_attempts, infra_attempts)
+         VALUES (?, ?, ?, ?, ?, 0, 0, 0)`,
         workspaceId,
         workpieceId,
         generation,
@@ -375,7 +379,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
       // completion fence sees the mismatch cleanly and never deletes the new generation.
       this.#sql.exec(
         `UPDATE pending_captures
-         SET generation = ?, requested_at = ?, due_at = ?, attempts = 0, infra_attempts = 0
+         SET generation = ?, requested_at = ?, due_at = ?, attempts = 0, blank_attempts = 0, infra_attempts = 0
          WHERE workspace_id = ? AND workpiece_id = ?`,
         generation,
         now,
@@ -385,11 +389,11 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
       );
     } else if (generation === existing.generation) {
       // Fresh demand refreshes the demand TTL and resets infra_attempts; pull forward ordinary
-      // debounce/cooldown (`attempts === 0`), never an active gadget failure retry backoff (`attempts > 0`).
-      if (existing.attempts === 0 && clampedDue < existing.due_at && !existing.claim_id) {
+      // debounce/cooldown, never an active retry backoff (`attempts > 0 || blank_attempts > 0`).
+      if (existing.attempts === 0 && existing.blank_attempts === 0 && clampedDue < existing.due_at && !existing.claim_id) {
         this.#sql.exec(
           `UPDATE pending_captures SET requested_at = ?, due_at = ?, infra_attempts = 0
-           WHERE workspace_id = ? AND workpiece_id = ? AND claim_id IS NULL AND attempts = 0`,
+           WHERE workspace_id = ? AND workpiece_id = ? AND claim_id IS NULL AND attempts = 0 AND blank_attempts = 0`,
           now,
           clampedDue,
           workspaceId,
@@ -1033,7 +1037,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
       if (remainingDue > 0 && !excessUpperLane) {
         while (lane.inFlight < SLOTS_PER_LANE && remainingDue > 0) {
           const job = this.#sql.exec<PendingCaptureRow>(
-            `SELECT workspace_id, workpiece_id, generation, requested_at, due_at, attempts, infra_attempts, claim_id, claimed_at
+            `SELECT workspace_id, workpiece_id, generation, requested_at, due_at, attempts, blank_attempts, infra_attempts, claim_id, claimed_at
              FROM pending_captures
              WHERE claim_id IS NULL AND due_at <= ?
              ORDER BY due_at ASC, requested_at ASC
@@ -1174,7 +1178,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
 
     const doneNow = Date.now();
     const currentRow = this.#sql.exec<PendingCaptureRow>(
-      `SELECT workspace_id, workpiece_id, generation, requested_at, due_at, attempts, infra_attempts, claim_id, claimed_at
+      `SELECT workspace_id, workpiece_id, generation, requested_at, due_at, attempts, blank_attempts, infra_attempts, claim_id, claimed_at
        FROM pending_captures WHERE workspace_id = ? AND workpiece_id = ?`,
       job.workspace_id,
       job.workpiece_id,
@@ -1224,7 +1228,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
       } else {
         this.#sql.exec(
           `UPDATE pending_captures
-           SET generation = ?, due_at = ?, attempts = 0, claim_id = NULL, claimed_at = NULL
+           SET generation = ?, due_at = ?, attempts = 0, blank_attempts = 0, claim_id = NULL, claimed_at = NULL
            WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ?`,
           result.generation,
           result.dueAt,
@@ -1268,8 +1272,15 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
           claimId,
         );
       } else {
-        const nextAttempts = currentRow.attempts + 1;
-        if (nextAttempts >= THUMBNAIL_MAX_ATTEMPTS) {
+        // Track blank-frame attempts separately from transient transport/R2 errors so mixed
+        // failures never permanently suppress a generation after fewer than THUMBNAIL_MAX_ATTEMPTS
+        // actual blank frames.
+        const isBlank = result.kind === "blank_frame";
+        const nextBlankAttempts = currentRow.blank_attempts + (isBlank ? 1 : 0);
+        const nextTransientAttempts = currentRow.attempts + (isBlank ? 0 : 1);
+        const exhaustedBlank = isBlank && nextBlankAttempts >= THUMBNAIL_MAX_ATTEMPTS;
+        const exhaustedTransient = !isBlank && nextTransientAttempts >= THUMBNAIL_MAX_ATTEMPTS;
+        if (exhaustedBlank || exhaustedTransient) {
           const deleted = this.#sql.exec(
             `DELETE FROM pending_captures
              WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ? AND generation = ?`,
@@ -1278,25 +1289,40 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
             claimId,
             job.generation,
           );
-          // Suppress consistently blank renders after THUMBNAIL_MAX_ATTEMPTS across backoff so
-          // shared polling stops looping on blank gadgets; keep transport/R2 retryable_error unsuppressed.
-          if (result.kind === "blank_frame" && deleted.rowsWritten > 0) {
-            try {
-              const overseer = this.ctx.exports.OverseerDurableObject.get(
-                this.ctx.exports.OverseerDurableObject.idFromString(job.workspace_id),
-              );
-              await overseer.markThumbnailFailed(job.workpiece_id, job.generation);
-            } catch {
-              // Best-effort.
-            }
+          // Release the browser slot immediately before recording terminal blank failure so a slow
+          // Overseer write can never occupy `lane.inFlight` past the slot deadline.
+          if (exhaustedBlank && deleted.rowsWritten > 0) {
+            const wsId = job.workspace_id;
+            const wpId = job.workpiece_id;
+            const gen = job.generation;
+            this.ctx.waitUntil((async () => {
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              try {
+                const overseer = this.ctx.exports.OverseerDurableObject.get(
+                  this.ctx.exports.OverseerDurableObject.idFromString(wsId),
+                );
+                await Promise.race([
+                  overseer.markThumbnailFailed(wpId, gen),
+                  new Promise<void>((resolve) => {
+                    timer = setTimeout(resolve, 5_000);
+                  }),
+                ]);
+              } catch {
+                // Best-effort.
+              } finally {
+                clearTimeout(timer);
+              }
+            })());
           }
         } else {
-          const backoffMs = EAGER_DEBOUNCE_MS * (2 ** (nextAttempts - 1));
+          const attemptCount = isBlank ? nextBlankAttempts : nextTransientAttempts;
+          const backoffMs = EAGER_DEBOUNCE_MS * (2 ** (attemptCount - 1));
           this.#sql.exec(
             `UPDATE pending_captures
-             SET attempts = ?, due_at = ?, claim_id = NULL, claimed_at = NULL
+             SET attempts = ?, blank_attempts = ?, due_at = ?, claim_id = NULL, claimed_at = NULL
              WHERE workspace_id = ? AND workpiece_id = ? AND claim_id = ? AND generation = ?`,
-            nextAttempts,
+            nextTransientAttempts,
+            nextBlankAttempts,
             doneNow + backoffMs,
             job.workspace_id,
             job.workpiece_id,

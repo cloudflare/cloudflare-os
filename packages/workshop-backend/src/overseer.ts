@@ -9591,6 +9591,9 @@ class OverseerImpl implements AgentHooks {
   #deferredThumbnailDemand = new Set<WorkpieceId>();
   // Latest active pool claimId per gadget so a slow replaced attempt cannot overwrite a newer capture.
   #activeThumbnailClaims = new Map<WorkpieceId, string>();
+  // Single-flight R2 delete sweep so deletes that settle past the alarm wait still acknowledge
+  // their journal rows without issuing duplicate DELETE requests.
+  #r2DeleteInFlight?: Promise<void>;
   // Bound to the specific live turn context (not just chatId) so tearing down or deleting a chat
   // mid-turn still releases every hold unconditionally when the turn settles.
   #agentThumbnailHolds = new Map<object, Map<WorkpieceId, () => void>>();
@@ -9858,29 +9861,38 @@ class OverseerImpl implements AgentHooks {
         this.storage.pendingThumbnailUploads.delete(upload.key);
       }
     }
-    let pending = Array.from(this.storage.pendingThumbnailDeletes.list({limit: 100}))
-      .filter(item => !this.#inFlightThumbnailUploads.has(item.key));
-    if (pending.length === 0) return;
-    let keys = pending.map(item => item.key);
+    if (!this.#r2DeleteInFlight) {
+      let pending = Array.from(this.storage.pendingThumbnailDeletes.list({limit: 100}))
+        .filter(item => !this.#inFlightThumbnailUploads.has(item.key));
+      if (pending.length === 0) return;
+      let keys = pending.map(item => item.key);
+      let deleteOp = (async () => {
+        await this.env.BLUEPRINT_CONTENT.delete(keys);
+        // Acknowledge only the exact journal entry handled by this DELETE even if it settles
+        // after the alarm wait deadline so slow deletes never block workspace wipe.
+        this.ctx.storage.transactionSync(() => {
+          for (let item of pending) {
+            let current = this.storage.pendingThumbnailDeletes.get(item.key);
+            if (current && current.createdAt === item.createdAt) {
+              this.storage.pendingThumbnailDeletes.delete(item.key);
+            }
+          }
+        });
+      })();
+      let tracked = deleteOp.finally(() => {
+        if (this.#r2DeleteInFlight === tracked) this.#r2DeleteInFlight = undefined;
+      });
+      this.#r2DeleteInFlight = tracked;
+      this.ctx.waitUntil(tracked.catch(() => {}));
+    }
     let deleteTimer: ReturnType<typeof setTimeout> | undefined;
     try {
-      // Bound R2 DELETE so a stalled storage call never wedges the workspace alarm pass.
       await Promise.race([
-        this.env.BLUEPRINT_CONTENT.delete(keys),
+        this.#r2DeleteInFlight,
         new Promise<never>((_, reject) => {
           deleteTimer = setTimeout(() => reject(new Error("Thumbnail R2 delete timed out")), 10_000);
         }),
       ]);
-      // Acknowledge only the exact journal entry handled by this DELETE so a newer re-journaled
-      // cleanup for the same key is never erased.
-      this.ctx.storage.transactionSync(() => {
-        for (let item of pending) {
-          let current = this.storage.pendingThumbnailDeletes.get(item.key);
-          if (current && current.createdAt === item.createdAt) {
-            this.storage.pendingThumbnailDeletes.delete(item.key);
-          }
-        }
-      });
     } catch (error) {
       thumbnailLogger.warn("failed to batch-delete orphaned thumbnail R2 objects", {
         event: "thumbnails.r2.delete.failed",
