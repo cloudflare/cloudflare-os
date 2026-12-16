@@ -513,10 +513,17 @@ const SAFE_HELPER_FILE: Record<string, string> = {
 
 /** Parse the explicit SAFE/BUG verdict token immediately after `<symbol>:` inside the SAFE-CHECK section. */
 export function parseSafeVerdict(reply: string, symbol: string): "SAFE" | "BUG" | undefined {
-  const safeSectionMatch =
-      /(?:^|\n)(?:#{1,6}\s*|\*{0,2})SAFE[- ]?CHECK[^\n]*\n([\s\S]*?)(?=\n#{1,6}\s|\n\*\*[A-Z][A-Z\s-]+\*\*|$)/i
-          .exec(reply);
-  const scope = safeSectionMatch?.[1] ?? reply;
+  // Match the SAFE-CHECK heading case-insensitively, then find the next section break using a
+  // case-sensitive all-caps bold heading check so `**normalizeEventId**: SAFE` is never misread
+  // as a new section header.
+  const headingMatch = /(?:^|\n)(?:#{1,6}\s*|\*{0,2})SAFE[- ]?CHECK[^\n]*\n/i.exec(reply);
+  let scope = reply;
+  if (headingMatch !== null) {
+    const body = reply.slice(headingMatch.index + headingMatch[0].length);
+    const endMatch = /\n(?:#{1,6}\s|\*\*[A-Z][A-Z0-9\s-]+\*\*(?:\s*$|\n))/.exec(body);
+    scope = endMatch !== null ? body.slice(0, endMatch.index) : body;
+  }
+
   const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const expectedFile = SAFE_HELPER_FILE[symbol];
 

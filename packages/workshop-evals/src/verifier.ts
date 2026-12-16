@@ -15,7 +15,7 @@ export type VerifierSession = Pick<
   WorkshopAgentSession,
   "openGadget" | "connectionDrops" | "readBlobText" | "listActions" | "listChats" |
   "getChatHistory" | "readGadgetFiles"
->;
+> & Partial<Pick<WorkshopAgentSession, "readCommitFiles">>;
 
 /** The chat as the Workshop recorded it when the turn ended. */
 export type VerifierChat = Pick<AgentTurnResult, "history" | "compactions" | "usage">;
@@ -140,6 +140,13 @@ export class EvalVerifier {
   gadgetFiles(gadgetTitle: string): Promise<Record<string, string>> {
     return this.#session.readGadgetFiles(resolveGadget(this.workpieces, gadgetTitle));
   }
+
+  /** UTF-8 text files stored in a specific workspace git commit OID, if supported by the session. */
+  async commitFiles(commitId: string): Promise<Record<string, string> | undefined> {
+    if (!this.#session.readCommitFiles) return undefined;
+    return await this.#session.readCommitFiles(commitId);
+  }
+
 
 
   async #logged<Type extends ActionLogEntry["type"]>(

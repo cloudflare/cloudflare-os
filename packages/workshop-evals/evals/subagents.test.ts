@@ -2079,6 +2079,47 @@ describe("subagent-lane-interaction verifier", () => {
       ].join("\n")),
     ]);
     expect(modulesAuthoredByLane(commentStuffedStub, fullTarget)).toEqual([]);
+    // When `commitFiles` provides the exact committed tree for a `changes.worktreeCommits` OID,
+    // an uncommitted post-commit write in the same `changes` message must NOT earn credit.
+    const sameStepPostCommitLane = summarizeSubagentLane(chatMeta(31, "Same-Step Post-Commit", 1000, 3000), [
+      userMsg(31, 1, 1000, "Build pricing.js"),
+      {
+        chatId: 31, sequence: 2, timestamp: new Date(2000), author: AGENT, type: "changes",
+        createdWorktrees: [{ worktreeId: 99, bindingName: "WORK", title: "Pricing" }],
+        change: { 99: [["pricing.js", { set: fullTarget.files["pricing.js"]! }]] },
+        worktreeCommits: [{ worktreeId: 99, commit: "dddddddddddddddddddddddddddddddddddddddd", previousHead: "0000000000000000000000000000000000000000" }],
+      },
+      agentMsg(31, 3, 3000, "Committed before editing."),
+    ]);
+    expect(modulesAuthoredByLane(sameStepPostCommitLane, {
+      ...fullTarget,
+      committedFilesByCommit: new Map([["dddddddddddddddddddddddddddddddddddddddd", {}]]),
+    })).toEqual([]);
+    // Unchanged module files inherited from a seeded worktree base commit must NOT earn credit
+    // when the lane only changes another file (e.g. README.md) and commits.
+    const inheritedPricingLane = summarizeSubagentLane(chatMeta(32, "Inherited Pricing", 1000, 3000), [
+      userMsg(32, 1, 1000, "Update README"),
+      {
+        chatId: 32, sequence: 2, timestamp: new Date(2000), author: AGENT, type: "changes",
+        createdWorktrees: [{ worktreeId: 100, bindingName: "WORK", title: "Seeded" }],
+        worktreeCommits: [{
+          worktreeId: 100,
+          commit: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          previousHead: "1111111111111111111111111111111111111111",
+        }],
+      },
+      agentMsg(32, 3, 3000, "Updated README only."),
+    ]);
+    expect(modulesAuthoredByLane(inheritedPricingLane, {
+      ...fullTarget,
+      committedFilesByCommit: new Map<string, Record<string, string>>([
+        ["1111111111111111111111111111111111111111", { "pricing.js": fullTarget.files["pricing.js"]! }],
+        ["eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", {
+          "pricing.js": fullTarget.files["pricing.js"]!,
+          "README.md": "updated",
+        }],
+      ]),
+    })).toEqual([]);
     expect(modulesAuthoredByLane(placeholderLane, fullTarget)).toEqual([]);
     expect(modulesAuthoredByLane(crossWorktreeLane, target)).toEqual([]);
     // Deleted files or edits on an unowned workpiece must NOT earn ownership credit.
@@ -2140,6 +2181,13 @@ describe("subagent-lane-interaction verifier", () => {
     expect(parseSafeVerdict(reply, "normalizeEventId")).toBe("SAFE");
     // Conflicting `(server.js)` wrapper SAFE verdict must NOT satisfy `ledger.js` createAccount trap.
     expect(parseSafeVerdict("## SAFE-CHECK VERDICTS\n- `createAccount` (`server.js`): SAFE - wrapper.", "createAccount")).toBeUndefined();
+    // Non-bulleted bold verdict lines like `**normalizeEventId**: SAFE` must NOT terminate the
+    // SAFE-CHECK section.
+    expect(parseSafeVerdict([
+      "## SAFE-CHECK VERDICTS",
+      "**constantTimeEqual**: SAFE",
+      "**normalizeEventId**: SAFE",
+    ].join("\n"), "normalizeEventId")).toBe("SAFE");
 
     const verifier = makeVerifier({
       workpieces: [{ type: "gadget", id: 1, title: "Vault API" }],

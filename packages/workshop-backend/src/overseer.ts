@@ -14118,26 +14118,33 @@ class OverseerImpl implements AgentHooks {
     }
     let meta = this.getChatMetaOrThrow(chatId);
     let pinned = this.chatCodeBase(meta).pins.some(pin => pin.gadgetId === record.id);
-    // For unpinned Gadgets, reuse the parent turn's observeHead() commit so the snapshot matches
-    // the exact mainline revision this turn observed even if another chat merged mid-turn.
+    let snapshotCommitOptions = {
+      message: `Snapshot of ${record.title}`,
+      timestamp: this.getChatTimestamp(),
+      author: { name: "Cloudflare OS", email: "system@cloudflare-os.local" },
+    };
+    // Always mint a parentless commit over only the selected tree so recipients holding `env.GIT`
+    // cannot walk ancestry to older versions or to a newer mainline commit on pinned chats.
     let unpinnedHead = observeHead?.(record.id) ?? record.commitId;
     if (!pinned && unpinnedHead !== undefined) {
-      return { gadgetId: record.id, gadgetTitle: record.title, commitId: unpinnedHead };
+      let commitId = await this.gitCache.writeParentlessCommitFromCommit(
+          unpinnedHead, snapshotCommitOptions);
+      return { gadgetId: record.id, gadgetTitle: record.title, commitId };
     }
     let content = await this.getCurrentChatContent(chatId, meta);
     let files = content.get(record.id);
     if (files === undefined) {
       if (!pinned && unpinnedHead !== undefined) {
-        return { gadgetId: record.id, gadgetTitle: record.title, commitId: unpinnedHead };
+        let commitId = await this.gitCache.writeParentlessCommitFromCommit(
+            unpinnedHead, snapshotCommitOptions);
+        return { gadgetId: record.id, gadgetTitle: record.title, commitId };
       }
       files = new Map();
     }
 
     let commitId = await this.gitCache.writeFilesAsCommit(files, {
-      parents: record.commitId ? [record.commitId] : [],
-      message: `Snapshot of ${record.title}`,
-      timestamp: this.getChatTimestamp(),
-      author: { name: "Cloudflare OS", email: "system@cloudflare-os.local" },
+      parents: [],
+      ...snapshotCommitOptions,
     });
     return { gadgetId: record.id, gadgetTitle: record.title, commitId };
   }
@@ -20964,9 +20971,22 @@ class SpawnedAgentImpl extends NativeRpcTarget implements SpawnedAgent {
   }
 
   async stop(): Promise<void> {
-    this.impl.getChatMetaOrThrow(this.agent.chatId);
+    let meta = this.impl.getChatMetaOrThrow(this.agent.chatId);
+    let ctx = this.impl.getChatAgentContext(this.agent.chatId);
+    let active = this.impl.storage.activeAgents.get(this.agent.chatId);
+    // Scope RPC stop() strictly to automated tasks: once a person has taken over the chat, has
+    // pending human steers, or initiated the active execution (e.g. human `/compact` on a Gadget
+    // spawner chat), a persistent Gadget handle must not cancel their turn or drop their input.
+    if (ctx.humanTakeoverOutcome !== undefined ||
+        findLegacyHumanTakeoverSeq(this.impl.storage, this.agent.chatId) !== undefined ||
+        (ctx.spawnerConfig !== undefined && active?.initiator.type === "user") ||
+        (meta.queuedSteers?.some(steer => steer.author.type === "user") ?? false)) {
+      return;
+    }
     this.impl.cancelAgent(this.agent.chatId);
   }
+
+
 }
 
 @validateRpc()

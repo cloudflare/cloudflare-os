@@ -693,9 +693,12 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
       impl.storage.chatMeta.put({
         id: snapChatId, title: "Snapshot Parent", started: snapTs, lastActive: snapTs, mode: "review",
       });
+      const rootCommit = await impl.gitCache.writeFilesAsCommit(
+          new Map([["server.js", "export const v = 0;"]]),
+          { parents: [], message: "v0", timestamp: snapTs, author: { name: "Test", email: "t@t" } });
       const oldCommit = await impl.gitCache.writeFilesAsCommit(
           new Map([["server.js", "export const v = 1;"]]),
-          { parents: [], message: "v1", timestamp: snapTs, author: { name: "Test", email: "t@t" } });
+          { parents: [rootCommit], message: "v1", timestamp: snapTs, author: { name: "Test", email: "t@t" } });
       const newCommit = await impl.gitCache.writeFilesAsCommit(
           new Map([["server.js", "export const v = 2;"]]),
           { parents: [oldCommit], message: "v2", timestamp: snapTs, author: { name: "Test", email: "t@t" } });
@@ -709,7 +712,93 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
           { VAULT_API: { type: "workpiece", id: snapGadgetId } },
           "VAULT_API",
           id => (id === snapGadgetId ? oldCommit : undefined));
-      expect(snap.commitId).toBe(oldCommit);
+      // Unpinned snapshot must be a fresh parentless commit (stripping rootCommit ancestry and
+      // excluding newer mainline newCommit) while preserving oldCommit's exact file tree.
+      expect(snap.commitId).not.toBe(oldCommit);
+      expect(snap.commitId).not.toBe(newCommit);
+      const snapLog = await impl.gitCache.readCommitLog(snap.commitId);
+      expect(snapLog.length).toBe(1);
+      expect(snapLog[0]!.parents).toEqual([]);
+      const snapFiles = await impl.gitCache.readFilesAtCommit(snap.commitId, ["server.js"]);
+      expect(snapFiles).toEqual([["server.js", { kind: "text", text: "export const v = 1;" }]]);
+
+      // Pinned snapshot must also be parentless (never parented on newer mainline newCommit).
+      impl.storage.chatMeta.put({
+        ...impl.getChatMetaOrThrow(snapChatId),
+        codeBase: { pins: [{ gadgetId: snapGadgetId, baseCommit: oldCommit }], generation: 0, revision: 1 },
+      });
+      impl.storage.chats.put({
+        chatId: snapChatId, sequence: impl.nextChatSequence(snapChatId),
+        timestamp: impl.getChatTimestamp(), author: AGENT, type: "changes",
+        pins: [{ gadgetId: snapGadgetId, baseCommit: oldCommit }],
+        change: { [snapGadgetId]: [["server.js", { set: "export const v = 99;" }]] },
+      });
+      const pinnedSnap = await impl.snapshotGadgetForCodeMode(
+          snapChatId,
+          { VAULT_API: { type: "workpiece", id: snapGadgetId } },
+          "VAULT_API");
+      const pinnedLog = await impl.gitCache.readCommitLog(pinnedSnap.commitId);
+      expect(pinnedLog.length).toBe(1);
+      expect(pinnedLog[0]!.parents).toEqual([]);
+      const pinnedFiles = await impl.gitCache.readFilesAtCommit(pinnedSnap.commitId, ["server.js"]);
+      expect(pinnedFiles).toEqual([["server.js", { kind: "text", text: "export const v = 99;" }]]);
+
+      // SpawnedAgent.stop() must NOT cancel a human-owned turn or discard queued human steers
+      // after human takeover.
+      const takeoverStopChatId = impl.nextChatId();
+      const tsStop = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: takeoverStopChatId, title: "Human Takeover Stop", started: tsStop, lastActive: tsStop,
+        spawnerName: "Triage", mode: "review",
+        activeAgent: AGENT,
+        queuedSteers: [{ author: USER, text: "keep this human steer" }],
+      });
+      impl.storage.chatContext.put({
+        chatId: takeoverStopChatId, bindings: {}, alwaysAvailableCapsuleIds: [],
+        spawnerConfig: { modelId: null, creatorUserId: impl.ownerId! },
+        humanTakeoverOutcome: { frozenAtSeq: 3, outcome: { status: "idle", lastReply: "Automated." } },
+      });
+      const spawnedHandle = impl.restore({
+        type: "spawnedAgent",
+        chatId: takeoverStopChatId,
+        spawnerId: 1,
+        types: "",
+        mainType: "Agent",
+      });
+      if (!("stop" in spawnedHandle)) throw new Error("Expected SpawnedAgentImpl");
+      await spawnedHandle.stop();
+      const metaAfterRpcStop = impl.storage.chatMeta.get(takeoverStopChatId);
+      expect(metaAfterRpcStop?.activeAgent).toBeDefined();
+      expect(metaAfterRpcStop?.queuedSteers).toEqual([{ author: USER, text: "keep this human steer" }]);
+
+      // SpawnedAgent.stop() must also refuse cancelling a human-initiated execution (e.g. human
+      // `/compact` on a Gadget spawner chat) even before any human message/takeover exists.
+      const compactChatId = impl.nextChatId();
+      const tsCompact = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: compactChatId, title: "Human Compact Stop", started: tsCompact, lastActive: tsCompact,
+        spawnerName: "Triage", mode: "review", activeAgent: AGENT,
+      });
+      impl.storage.chatContext.put({
+        chatId: compactChatId, bindings: {}, alwaysAvailableCapsuleIds: [],
+        spawnerConfig: { modelId: null, creatorUserId: impl.ownerId! },
+      });
+      impl.storage.activeAgents.put({
+        chatId: compactChatId, initiator: USER, initiatorUserId: impl.ownerId!,
+        modelId: "test-model", mode: "review",
+      });
+      const compactHandle = impl.restore({
+        type: "spawnedAgent",
+        chatId: compactChatId,
+        spawnerId: 1,
+        types: "",
+        mainType: "Agent",
+      });
+      if (!("stop" in compactHandle)) throw new Error("Expected SpawnedAgentImpl");
+      await compactHandle.stop();
+      expect(impl.storage.chatMeta.get(compactChatId)?.activeAgent).toBeDefined();
+
+
 
       // Human takeover on a long multi-turn delegated lane must bound persisted humanTakeoverOutcome
       // well below DO storage's 2 MB single-value limit so follow-up sends never roll back.

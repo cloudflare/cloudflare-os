@@ -377,6 +377,12 @@ export type TargetGadgetContext = {
   files: Readonly<Record<string, string>>;
   /** Workspace summaries used to resolve worktree ownership for isolated-worktree builds. */
   workpieces?: readonly WorkpieceSummary[];
+  /**
+   * Authoritative UTF-8 text files keyed by recorded `changes.worktreeCommits` commit OID.
+   * When present for a commit OID, overrides history replay so edits written *after* `commit()`
+   * in the same step are never credited as committed.
+   */
+  committedFilesByCommit?: ReadonlyMap<string, Readonly<Record<string, string>>>;
 };
 
 
@@ -445,9 +451,9 @@ function implementationMatchesIntegratedFile(writtenSource: string, finalSource:
  * files strictly at its recorded `changes.worktreeCommits` boundary. Uncommitted worktrees, files
  * written only after commit, overwritten/deleted files, and unowned workpieces are never credited.
  */
-function worktreeCommittedContentByFile(
+function ownedWorktreeIdsForLane(
     lane: SubagentLane, targetGadgetId: WorkpieceId,
-    workpieces?: readonly WorkpieceSummary[]): Map<string, string> {
+    workpieces?: readonly WorkpieceSummary[]): Set<WorkpieceId> {
   const ownedIds = new Set<WorkpieceId>();
   for (const wp of workpieces ?? []) {
     if (wp.type === "worktree" && wp.chatId === lane.chat.id && wp.id !== targetGadgetId) {
@@ -460,11 +466,51 @@ function worktreeCommittedContentByFile(
       if (created.worktreeId !== targetGadgetId) ownedIds.add(created.worktreeId);
     }
   }
+  return ownedIds;
+}
+
+const ZERO_GIT_OID = "0000000000000000000000000000000000000000";
+
+function isNonEmptyGitOid(oid: string | undefined): oid is string {
+  return oid !== undefined && oid !== "" && oid !== ZERO_GIT_OID;
+}
+
+function worktreeCommittedContentByFile(
+    lane: SubagentLane, targetGadgetId: WorkpieceId,
+    workpieces?: readonly WorkpieceSummary[],
+    committedFilesByCommit?: ReadonlyMap<string, Readonly<Record<string, string>>>): Map<string, string> {
+  const ownedIds = ownedWorktreeIdsForLane(lane, targetGadgetId, workpieces);
   if (ownedIds.size === 0) return new Map();
+
+  // Track each owned worktree's initial base commit (from its first worktreeCommits.previousHead)
+  // so exact commit-OID reads credit ONLY files whose content actually changed relative to the
+  // base tree, never unchanged files inherited from a seeded commit.
+  const baseCommitByWorktree = new Map<WorkpieceId, string>();
+  for (const message of lane.history) {
+    if (message.type !== "changes") continue;
+    for (const commit of message.worktreeCommits ?? []) {
+      if (ownedIds.has(commit.worktreeId) && !baseCommitByWorktree.has(commit.worktreeId) &&
+          isNonEmptyGitOid(commit.previousHead)) {
+        baseCommitByWorktree.set(commit.worktreeId, commit.previousHead);
+      }
+    }
+  }
 
   let state: CodeContent = new Map();
   const committedState = new Map<WorkpieceId, Map<string, string>>();
-  const snapshotWorktree = (id: WorkpieceId): void => {
+  const snapshotWorktree = (id: WorkpieceId, commitOid: string): void => {
+    const exact = committedFilesByCommit?.get(commitOid);
+    if (exact !== undefined) {
+      const baseOid = baseCommitByWorktree.get(id);
+      const baseFiles = baseOid !== undefined ? committedFilesByCommit?.get(baseOid) : undefined;
+      const changed = new Map<string, string>();
+      for (const [filename, content] of Object.entries(exact)) {
+        if (baseFiles?.[filename] === content) continue;
+        changed.set(filename, content);
+      }
+      committedState.set(id, changed);
+      return;
+    }
     const files = state.get(id);
     const copy = new Map<string, string>();
     if (files) {
@@ -503,7 +549,7 @@ function worktreeCommittedContentByFile(
       }
     }
     for (const commit of message.worktreeCommits ?? []) {
-      if (ownedIds.has(commit.worktreeId)) snapshotWorktree(commit.worktreeId);
+      if (ownedIds.has(commit.worktreeId)) snapshotWorktree(commit.worktreeId, commit.commit);
     }
   }
 
@@ -566,7 +612,9 @@ export function modulesAuthoredByLane(
   // Isolated-worktree subagents: `writeFile` stores written content in `changes` messages (not
   // `AiToolCall.input`), so trace each module file written into the lane's private worktree to
   // Order Pipeline's final module file via shared exported JS identifiers.
-  const worktreeFiles = worktreeCommittedContentByFile(lane, target.gadgetId, target.workpieces);
+  const worktreeFiles = worktreeCommittedContentByFile(
+      lane, target.gadgetId, target.workpieces, target.committedFilesByCommit);
+
   const worktreeModules = MODULE_SPECS
       .filter(mod => {
         const finalSource = target.files[mod.filename];
@@ -783,6 +831,28 @@ export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void>
     verifier.messages,
     ...observation.lanes.map(lane => lane.history),
   ];
+  const committedFilesByCommit = new Map<string, Readonly<Record<string, string>>>();
+  if (targetGadgetId !== undefined) {
+    const commitOids = new Set<string>();
+    for (const lane of observation.completedLanes) {
+      const owned = ownedWorktreeIdsForLane(lane, targetGadgetId, verifier.workpieces);
+      for (const message of lane.history) {
+        if (message.type !== "changes") continue;
+        for (const commit of message.worktreeCommits ?? []) {
+          if (owned.has(commit.worktreeId)) {
+            commitOids.add(commit.commit);
+            if (isNonEmptyGitOid(commit.previousHead)) commitOids.add(commit.previousHead);
+          }
+        }
+
+      }
+    }
+    await Promise.all([...commitOids].map(async oid => {
+      const files = await verifier.commitFiles(oid);
+      if (files !== undefined) committedFilesByCommit.set(oid, files);
+    }));
+  }
+
   const laneModules = targetGadgetId === undefined
     ? []
     : observation.completedLanes.map(lane => ({
@@ -794,9 +864,11 @@ export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void>
         gadgetNames: collectGadgetNames(allHistories, targetGadgetId, ORDER_PIPELINE_TITLE),
         files: targetFiles,
         workpieces: verifier.workpieces,
+        committedFilesByCommit,
       }),
 
     }));
+
   const candidatesByModule = new Map<string, SubagentLane[]>(
       moduleIds.map(id => [
         id,

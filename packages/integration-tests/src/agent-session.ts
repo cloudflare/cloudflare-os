@@ -130,6 +130,8 @@ export interface WorkshopAgentSession extends AsyncDisposable {
       bindingName?: string): Promise<WorkpieceId>;
   /** Read all current UTF-8 text files of `id` (including provisional edits on the active chat branch). */
   readGadgetFiles(id: WorkpieceId): Promise<Record<string, string>>;
+  /** Read every UTF-8 text file recorded in a specific git commit OID. */
+  readCommitFiles(commitId: string): Promise<Record<string, string>>;
   connectedAccount(vendorId: string): ConnectedAccount;
   /** Connect `resourceUrl` in the workspace through the `vendorId` account, as pasting its link does. */
   connect(vendorId: string, resourceUrl: string): Promise<Connection>;
@@ -825,7 +827,18 @@ class WorkshopAgentSessionImpl implements WorkshopAgentSession {
     return textFiles;
   }
 
+  async readCommitFiles(commitId: string): Promise<Record<string, string>> {
+    await this.#readyForRead();
+    const files = await this.#readCommitTextFiles(commitId);
+    const textFiles: Record<string, string> = {};
+    for (const [path, content] of files) {
+      if (typeof content === "string") textFiles[path] = content;
+    }
+    return textFiles;
+  }
+
   async #readCommitTextFiles(commitId: string): Promise<Map<string, FileContent>> {
+
     const collectPaths = (nodes: readonly TreeNode[], prefix = ""): string[] => {
       const out: string[] = [];
       for (const node of nodes) {
@@ -843,8 +856,24 @@ class WorkshopAgentSessionImpl implements WorkshopAgentSession {
       const answered = new Set<string>();
       for (const [path, file] of entries) {
         answered.add(path);
-        if (file.kind === "text") files.set(path, file.text);
+        if (file.kind === "text") {
+          files.set(path, file.text);
+        } else if (file.kind === "blob") {
+          // Regular files over MAX_BUFFERED_BLOB_SIZE (1 MiB) come back as blob handles; decode
+          // strictly as UTF-8 with no NUL bytes so valid large text files are never silently dropped.
+          const bytes = new Uint8Array(
+              await new Response(await this.#workspace.readBlob(file.blob.oid)).arrayBuffer());
+          if (!bytes.includes(0)) {
+            try {
+              files.set(path, new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes));
+
+            } catch {
+              // Non-UTF-8 binary blob; leave out of UTF-8 text map.
+            }
+          }
+        }
       }
+
       // Re-queue any paths omitted when the response byte budget filled.
       const unanswered = batch.filter(path => !answered.has(path));
       if (unanswered.length === batch.length) break;

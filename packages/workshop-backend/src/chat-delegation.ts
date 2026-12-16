@@ -73,14 +73,7 @@ export type DecisionSummary =
   | undefined;
 
 /**
- * Derive a spawned chat's current task-scoped outcome from authoritative storage state.
- *
- * When a human has prompted this chat directly after the last automated task started, returns the
- * frozen outcome captured before that human prompt so earlier SpawnedAgent handles never read
- * subsequent human conversation.
- *
  * Locate the earliest human takeover boundary on a genuinely pre-upgrade Gadget-spawned chat (one
-
  * lacking both `humanTakeoverOutcome` and `lastAutomatedTaskSeq`). Treats both direct human
  * messages and pre-upgrade human-authored Retry/Continue `agentNudge`s as takeover boundaries,
  * returning `undefined` immediately on post-upgrade chats so their live fast path stays O(1).
@@ -104,6 +97,13 @@ export function findLegacyHumanTakeoverSeq(
   return undefined;
 }
 
+/**
+ * Derive a spawned chat's current task-scoped outcome from authoritative storage state.
+ *
+ * When a human has prompted, steered, or retried this chat directly, returns the frozen outcome
+ * captured before that human takeover so earlier `SpawnedAgent` handles never read subsequent
+ * human conversation.
+ */
 export function deriveSpawnedAgentOutcome(
     storage: OverseerStorage,
     chatId: number,
@@ -426,8 +426,9 @@ export const CHAT_AGENTS_EXECUTE_CODE_DOCS = `
 * \`env.AGENTS\` lets this chat spawn parallel specialist agents using this chat's model without requesting a connection:
   - Workers cannot see this chat's history. Include every relevant requirement, exact constant, schema, rate table, and expected output format directly in each lane's prompt.
   - \`const lane = env.AGENTS.create(title)\` creates a provisional handle with \`lane.sender()\` (a send-only peer capability for other lanes) and \`lane.start({ prompt, grants })\`.
-  - \`grants\` MUST be a plain object mapping binding names to capabilities (NOT an array):
+  - \`grants\` MUST be a plain object mapping binding names to capabilities (NOT an array). Workers already receive \`env.GIT\` automatically, so do not pass \`GIT: env.GIT\` in \`grants\`:
     \`laneA.start({ prompt: "...", grants: { CONTEXT: env.CONTEXT, VAULT_CODE: await env.VAULT_API.code.snapshot(), peerB: laneB.sender() } });\`
+
   - Shorthand for independent lanes: \`env.AGENTS.spawn(title, { prompt, grants: { CONTEXT: env.CONTEXT } })\`.
   - For code-authoring builds, ask each worker to write named ES modules (\`export function ...\`) in its private worktree, commit with \`await env.<WORKTREE>.commit(message)\`, and return the commit OID so you can read via \`(await env.GIT.newWorktree(oid)).readFile(path)\` and integrate into the Gadget.
   - After spawning in \`executeCode\`, call \`waitForAgents\` in your next step to collect outcomes.

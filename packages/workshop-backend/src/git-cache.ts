@@ -617,6 +617,18 @@ export class WorkspaceGitCache {
     }));
   }
 
+  /**
+   * Write a parentless commit pointing at the exact tree of an existing commit, stripping its
+   * ancestry so recipients with `env.GIT` can read only the selected file tree.
+   */
+  async writeParentlessCommitFromCommit(
+      commitOid: GitOid, options: Omit<WriteCommitOptions, "parents">): Promise<GitOid> {
+    let commit = await this.ensureObject(commitOid, { type: "commit", eagerTree: true });
+    let tree = parseGitCommitRefs(commit.payload, commitOid).tree;
+    return this.writeCommitForTree(tree, { ...options, parents: [] });
+  }
+
+
   // Rebuilds one tree level for the writers above: base entries are copied through untouched
   // (mode + oid verbatim) except where the change node names them. Returns the new tree oid, or
   // undefined when the resulting tree is empty (the entry is then pruned).
