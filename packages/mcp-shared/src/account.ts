@@ -1100,6 +1100,21 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
         fetchFn: sdkFetch(this.fetchOptions()),
       });
       if (!this.isCurrentGrant(server.endpoint, generation)) {
+        // A refresh may have minted an access token after the old grant was
+        // revoked. Opening a popup also supersedes the request, but leaves
+        // the original refresh grant live until confirmation.
+        if (this.independentOAuthGrants) {
+          const live = this.ctx.storage.kv.get<OAuthTokens>("tokens");
+          const rotated = live?.refresh_token !== refreshToken && refreshed.refresh_token !== refreshToken;
+          await this.revokeUnusedGrant({
+            tokens: {
+              access_token: refreshed.access_token,
+              token_type: refreshed.token_type,
+              refresh_token: rotated ? refreshed.refresh_token : undefined,
+            },
+            discovery, client,
+          });
+        }
         throw new Error("Discarded credentials refreshed for a previous MCP connection.");
       }
       // Servers may or may not rotate the refresh token; keep the old one when they don't.

@@ -4475,6 +4475,48 @@ describe("domain behavior and observer coverage", () => {
     expect(await posts.read("listEntries", draft)).toEqual([]);
     expect(await posts.read("listEntries")).toMatchObject([{ title: "News", status: "published" }]);
   });
+  it.each([true, false])(
+    "lists live fields while an edit is pending with revisions = %s",
+    async (revisions) => {
+      const { session, get, queue } = setup();
+      const live = { ...story, status: "published" };
+      const fields = { title: "New headline" };
+      get.mockImplementation(async (path) => {
+        if (path.endsWith("/trash")) return { items: [] };
+        if (path === "content/posts") return { items: [live] };
+        if (path.endsWith("/compare")) return { live: live.data, draft: null, hasChanges: false };
+        if (path.startsWith("schema/"))
+          return { item: { ...model, supports: revisions ? ["revisions"] : [] } };
+        return { item: live, _rev: "1" };
+      });
+      const posts = await session({ kind: "Collection", id: "posts" });
+      const entry = posts.child("Entry", story.id);
+      await entry.write("update", {
+        revision: "1",
+        changes: { fields, slug: "new", allowLiveChanges: !revisions },
+      });
+      const expected = revisions
+        ? { title: story.data.title, slug: story.slug }
+        : { title: fields.title, slug: "new" };
+      expect(await posts.read("listEntries")).toMatchObject([expected]);
+      expect(await posts.read("listEntries", { options: { status: "published" } })).toMatchObject([
+        expected,
+      ]);
+      expect(queue.authorizeObservation.mock.calls.at(-1)?.[0].subresources).toEqual(
+        requirements(origin, [
+          ["list", "posts"],
+          ["published", "posts", story.id],
+        ]),
+      );
+      expect(await entry.read("read")).toMatchObject({ fields, slug: "new" });
+      if (revisions)
+        expect(await entry.read("compare")).toMatchObject({
+          published: live.data,
+          draft: fields,
+          hasChanges: true,
+        });
+    },
+  );
   it("previews the matching working title and slug only in a republishing branch", async () => {
     const { session, get, queue, actions } = setup();
     const live = { ...story, status: "published" };

@@ -192,7 +192,7 @@ const server = (endpoint: string): ConnectedServer => ({
   auth: "oauth",
 });
 
-async function startOldRefresh() {
+async function startOldRefresh(independent = false) {
   const context = fakeContext();
   const old = { ...server("https://old.example/mcp"), auth: "oauth" as const };
   context.storage.kv.put("server", old);
@@ -209,21 +209,25 @@ async function startOldRefresh() {
       issuer: "https://auth.old.example",
       authorization_endpoint: "https://auth.old.example/authorize",
       token_endpoint: "https://auth.old.example/token",
+      revocation_endpoint: "https://auth.old.example/revoke",
     },
   });
   context.storage.kv.put("oauthClient", {
     client_id: "old-client", issuer: "https://auth.old.example",
   });
-  const account = new InterleavingAccount(context as never, {});
+  class RefreshAccount extends InterleavingAccount {
+    protected override readonly independentOAuthGrants = independent;
+  }
+  const account = new RefreshAccount(context as never, {});
 
   let answerRefresh: ((response: Response) => void) | undefined;
   vi.stubGlobal("fetch", () => new Promise<Response>(resolve => { answerRefresh = resolve; }));
   const refreshing = account.getConnection(old.endpoint);
   await vi.waitFor(() => expect(answerRefresh).toBeDefined());
 
-  async function finishRefresh() {
+  async function finishRefresh(refresh = "late-old-refresh") {
     answerRefresh!(Response.json({
-      access_token: "late-old-access", refresh_token: "late-old-refresh", token_type: "Bearer",
+      access_token: "late-old-access", refresh_token: refresh, token_type: "Bearer",
     }));
     await expect(refreshing).rejects.toThrow(/previous MCP connection|connection changed/);
   }
@@ -333,6 +337,37 @@ describe("connect initiation nonce", () => {
       authorization: "new-user", sessionId: "new-session",
     });
   });
+
+  it.each(["popup", "commit", "disconnect", "rotation"])(
+    "retires late access from an independent grant after %s", async step => {
+      const { context, account, old, finishRefresh } = await startOldRefresh(true);
+      const revoked: string[] = [];
+      vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+        if (String(input) === "https://auth.old.example/revoke") {
+          revoked.push(new URLSearchParams(String(init?.body)).get("token")!);
+        }
+        return new Response(null);
+      });
+      if (step === "disconnect") await account.revoke();
+      else if (step === "popup") await account.prepareReconnect("4".repeat(64));
+      else {
+        const stageId = stageCredentials(context.storage.kv, {
+          tokens: { access_token: "replacement", refresh_token: "current", token_type: "Bearer" },
+          sessionId: null, server: { ...old, serverId: "new" },
+        }, Date.now());
+        await account.commitReconnect(stageId);
+      }
+      await finishRefresh(step === "rotation" ? "late-old-refresh" : "old-refresh");
+      expect(revoked).toEqual([
+        ...(step === "popup" ? [] : ["expired", "old-refresh"]),
+        "late-old-access",
+        ...(step === "rotation" ? ["late-old-refresh"] : []),
+      ]);
+      const tokens = context.storage.kv.get<{ refresh_token: string }>("tokens");
+      expect(tokens?.refresh_token).toBe(step === "popup" ? "old-refresh" :
+        step === "disconnect" ? undefined : "current");
+    },
+  );
 
   it("does not let an old in-flight refresh restore tokens after repoint", async () => {
     const { context, account, finishRefresh } = await startOldRefresh();

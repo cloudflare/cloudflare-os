@@ -614,6 +614,10 @@ export function overlay(
           items.splice(i, 1);
           continue;
         }
+        // Published rows keep their live columns until publication. The
+        // working copy is still visible through read() and compare().
+        if (change.method === "update" && change.stagesDraft && items[i].status === "published")
+          continue;
         const id = str(change.ref.id);
         const item: Data = { ...items[i], fields: sources.get(id) };
         // Lists overlay draft fields on unpublished rows. The base title
