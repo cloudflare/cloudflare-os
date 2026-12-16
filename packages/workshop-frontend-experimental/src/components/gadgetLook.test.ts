@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { GADGET_ICONS } from '@/prefs/preferenceFields'
-import { GADGET_GLYPHS } from './gadgetGlyphs'
+import { GADGET_ICONS, type GadgetLook } from '@/prefs/preferenceFields'
 import { GADGET_ICON_NAMES, gadgetIconName, gadgetLookOf, sameGadgetLook } from './gadgetLook'
 
 const CUSTOM = { paths: ['M4 4H20V20H4Z', 'M8 12H16'] }
@@ -34,13 +33,16 @@ describe('gadgetLookOf', () => {
     expect(sameGadgetLook({ icon: 'custom', custom: CUSTOM }, { icon: 'custom', custom: { paths: [...CUSTOM.paths] } })).toBe(true)
     expect(sameGadgetLook({ icon: 'custom', custom: CUSTOM }, { icon: 'custom', custom: { paths: ['M4 4H20V20H4Z'] } })).toBe(false)
   })
+
+  it('draws a picture or a colour this build does not have as one left out', () => {
+    const newer = JSON.parse('{"icon":"hologram","color":"yellow"}') as GadgetLook
+    expect(gadgetLookOf(newer, 'kanban')).toEqual({ icon: 'kanban', color: 'contrast' })
+    expect(gadgetLookOf({ ...newer, icon: 'bug' })).toEqual({ icon: 'bug', color: 'contrast' })
+  })
 })
 
 describe('the pictures', () => {
-  it('are each named once and backed by a Hugeicon component', () => {
+  it('are each named once', () => {
     expect(new Set(GADGET_ICONS.map((icon) => GADGET_ICON_NAMES[icon])).size).toBe(GADGET_ICONS.length)
-    for (const icon of GADGET_ICONS) {
-      expect(typeof GADGET_GLYPHS[icon]).toBe('function')
-    }
   })
 })

@@ -5,6 +5,8 @@
 
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
+import { CredentialCoordinator } from "@gadgets/gatekeeper-kit/credentials";
 import {
   ALICE, BOB, CAROL, DAVE, FakePagerDuty, POLICY, SCHEDULE, SERVICE, SHIFT_SCHEDULE, TEAM, accountStub, failure, hooks, json,
   seedAccount, sub, unwrap,
@@ -159,6 +161,35 @@ describe("verifyObserverAccess", () => {
     const observers = [{ id: "bob", userObjectId: await seedAccount(t.pd, BOB) }];
     expect(failure(await hooks().verifyObserverAccess(t.unread.name, t.unread.props, observers, [sub()])))
       .toMatch(/has not read anything yet/);
+  });
+
+  it("rejects an observer check when the account reconnects while a probe is in flight", async () => {
+    const t = await setup();
+    const bob = await seedAccount(t.pd, BOB);
+    // Warm the account-level check first, then pause the service probe mid-flight.
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    t.pd.on("GET", /^\/services\/PSVC001$/, async () => {
+      entered.resolve();
+      await release.promise;
+      return json({ service: { id: "PSVC001" } });
+    });
+
+    const checking = t.verify([{ id: "bob", userObjectId: bob }], [sub(), SERVICE_ID]);
+    await entered.promise;
+    await runInDurableObject(accountStub(bob), async (instance, state) => {
+      const current = new CredentialCoordinator(state.storage.kv).stored() as Record<string, unknown>;
+      const startedUnder = new CredentialCoordinator(state.storage.kv).connectionGeneration();
+      const stageId = stageCredentials(state.storage.kv, {
+        grant: { ...current, accessToken: "reconnected-token" },
+        identity: state.storage.kv.get("identity"),
+        startedUnder,
+      }, Date.now());
+      await instance.commitReconnect(stageId);
+    });
+    release.resolve();
+
+    expect(failure(await checking)).toMatch(/authority changed/i);
   });
 
   it("has no legacy history to export", async () => {

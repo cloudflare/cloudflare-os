@@ -15,7 +15,7 @@ export const GADGET_ICON_NAMES = {
   timer: 'Timer',
   gauge: 'Dashboard',
   chart: 'Chart',
-  pulse: 'Monitor',
+  pulse: 'Activity',
   target: 'Target',
   database: 'Database',
   flow: 'Workflow',
@@ -55,6 +55,21 @@ export const GADGET_ICON_NAMES = {
   globe: 'Globe',
 } as const satisfies Record<GadgetIcon, string>
 
+/**
+ * The class that draws a gadget's glyph, a line, in each colour (`theme.css`). The first has none:
+ * it is the colour of the text the icon is in, as any glyph is.
+ */
+export const GADGET_LINES = {
+  contrast: undefined,
+  red: 'text-(--color-gadget-red)',
+  orange: 'text-(--color-gadget-orange)',
+  green: 'text-(--color-gadget-green)',
+  teal: 'text-(--color-gadget-teal)',
+  blue: 'text-(--color-gadget-blue)',
+  purple: 'text-(--color-gadget-purple)',
+  pink: 'text-(--color-gadget-pink)',
+} as const satisfies Record<IconColor, string | undefined>
+
 // The picture nearest each format's glyph, for a gadget made as one.
 const FORMAT_ICONS = {
   fileText: 'document',
@@ -78,7 +93,7 @@ export type ResolvedGadgetLook = {
 
 /** Display label for any gadget icon selection, including server-generated custom artwork. */
 export const gadgetIconName = (icon: GadgetLookIcon): string =>
-  (icon === 'custom' ? 'Custom' : (GADGET_ICON_NAMES[icon] ?? GADGET_ICON_NAMES.app))
+  (icon === 'custom' ? 'Custom' : (Object.hasOwn(GADGET_ICON_NAMES, icon) ? GADGET_ICON_NAMES[icon] : GADGET_ICON_NAMES.app))
 
 /** Structural equality for `GadgetLook`, including custom SVG paths. */
 export const sameGadgetLook = (a: GadgetLook | undefined, b: GadgetLook | undefined): boolean => {
@@ -91,20 +106,25 @@ export const sameGadgetLook = (a: GadgetLook | undefined, b: GadgetLook | undefi
   return ap.every((d, index) => d === bp[index])
 }
 
+// A name this build has, or none: a newer server may say a picture or a colour it does not.
+const known = <Name extends string>(names: Record<Name, unknown>, name: string | undefined): Name | undefined =>
+  name !== undefined && Object.hasOwn(names, name) ? (name as Name) : undefined
+
 /**
- * How a gadget's icon is drawn, whole: as `look` has it, and for what that leaves out, as the
- * format it was made as (a Document, …), or else as an app, in the page's opposite. Available
- * `custom` artwork is preserved regardless of the active preset so the picker can switch back.
+ * How a gadget's icon is drawn, whole: as `look` has it, and for what that leaves out or this
+ * build does not have, as the format it was made as (a Document, …), or else as an app, in the
+ * page's opposite. Available `custom` artwork is preserved regardless of the active preset so the
+ * picker can switch back.
  */
 export const gadgetLookOf = (look: GadgetLook | undefined, format?: FormatIconName): ResolvedGadgetLook => {
   const custom = look?.custom && look.custom.paths.length > 0 ? look.custom : undefined
   const fallback: GadgetIcon = format && Object.hasOwn(FORMAT_ICONS, format) ? FORMAT_ICONS[format] : 'app'
   const icon: GadgetLookIcon = look?.icon === 'custom'
     ? (custom ? 'custom' : fallback)
-    : (look?.icon ?? fallback)
+    : (known(GADGET_ICON_NAMES, look?.icon) ?? fallback)
   return {
     icon,
-    color: look?.color ?? 'contrast',
+    color: known(GADGET_LINES, look?.color) ?? 'contrast',
     ...(custom ? { custom } : {}),
   }
 }

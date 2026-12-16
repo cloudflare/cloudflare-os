@@ -54,8 +54,8 @@ export const LibraryRow = ({ title, detail, icon, look, time, starred, onStarred
   const { onRename } = more ?? {}
   const content = (name: ReactNode) => (
     <>
-      <span data-pin-icon className="grid size-10 shrink-0 place-items-center">
-        <GadgetIcon {...gadgetLookOf(look, icon)} />
+      <span data-pin-icon className="grid size-10 shrink-0 place-items-center rounded-xl bg-kumo-fill text-kumo-subtle">
+        <GadgetIcon {...gadgetLookOf(look, icon)} className="size-5" />
       </span>
       <span className="min-w-0 flex-1 leading-snug">
         {name}

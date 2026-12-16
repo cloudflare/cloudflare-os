@@ -11,6 +11,7 @@ import { useDevMode } from '@/hooks/useDevMode'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { accessNameProblem, agentAccessChoices, agentEnv, type ConnectionGadget } from './agentAccess'
+import { useWorkspaceConnectWarning } from './connectAccessWarning'
 import { openConnectWindow } from './connectHandoff'
 import { accountLabel, groupedKinds, isGranted, newAccountOf } from './connectionList'
 import { ResourceConfiguratorFrame } from './ResourceConfiguratorFrame'
@@ -190,6 +191,7 @@ const SetUpService = ({ workspaceId, request, open, onOpenChange }: SetUpConnect
     <ConnectResource
       open={open}
       onOpenChange={onOpenChange}
+      workspaceId={workspaceId}
       vendorId={request.vendorId}
       name={request.vendorName}
       logoUrl={request.logoUrl}
@@ -274,8 +276,12 @@ export type ConnectResourceProps = Making & {
   title?: string
   /** Primary button label override (defaults to "Connect" / "Connecting…"). */
   accept?: { label: string; pending: string }
+  /** Workspace being connected to; used to warn when adding an `ownerOnly` resource to a shared workspace. */
+  workspaceId?: string
+  /** Gadget being bound to, if any (also checks live gadget users for `ownerOnly` warnings). */
+  gadgetId?: number
   /** Optional warning banner shown above the configurator (e.g. existing hooks that editing won't update). */
-  notice?: string
+  notice?: string | { title: string; description?: string }
   /** Restrict grouped configurators to this binding's exact resource type (e.g. when editing). */
   lockResourceType?: boolean
   /** Why the agent asked for it. */
@@ -293,7 +299,7 @@ export type ConnectResourceProps = Making & {
  * account, then where, in that form opened for saving.
  */
 export const ConnectResource = ({
-  open, onOpenChange, vendorId, name, logoUrl, resourceTypeId, resourceUrlPattern: pattern, resourceUrl, initialAccountId, resource, title, accept, notice, lockResourceType = false, reason, onBack, onConnect, create, save,
+  open, onOpenChange, workspaceId, gadgetId, vendorId, name, logoUrl, resourceTypeId, resourceUrlPattern: pattern, resourceUrl, initialAccountId, resource, title, accept, notice, lockResourceType = false, reason, onBack, onConnect, create, save,
 }: ConnectResourceProps) => {
   const { api, reconnecting } = useApi()
   const connection = useConnectionNotice()
@@ -303,6 +309,14 @@ export const ConnectResource = ({
   const vendor = listed?.[0]?.vendor
   const resources = listed?.[0]?.resources ?? []
   const kind = findResourceType(resources, resourceTypeId, pattern)
+  const ownerOnlyNotice = useWorkspaceConnectWarning({
+    workspaceId,
+    candidate: open && !create && !save && vendorId
+      ? { vendorId, resourceTypeId, urlPattern: pattern }
+      : undefined,
+    ownerOnly: kind?.ownerOnly === true,
+    gadgetId,
+  })
   const resolvedPattern = kind?.urlPattern ?? pattern
   // The kinds its form may choose: those shown with it, or just this type when creating, saving,
   // or editing an existing binding (so grouped pickers can't swap in an incompatible interface).
@@ -400,7 +414,7 @@ export const ConnectResource = ({
       noAccount={save ? `Connect your ${name} account first. It’s saved there.` : create && `Connect your ${name} account first. It’s created there.`}
       resource={resource ?? kind?.title}
       reason={reason}
-      notice={notice}
+      notice={notice ?? ownerOnlyNotice}
       unavailable={unavailable ? 'This connection type is no longer available.' : undefined}
       onBack={onBack}
       accounts={accounts?.map((account) => ({

@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { actedThrough } from '@/aside/asideItems'
+import { usePendingConnectWarnings } from '@/connections/connectAccessWarning'
 import { useConnectionPreviews } from '@/connections/useConnectionPreviews'
-import type { ChatMode } from '@gadgets/workshop-shared/api'
+import {
+  AGENT_SPAWNER_CONNECTION_ID,
+  AI_MODEL_CONNECTION_ID,
+  type ChatMode,
+} from '@gadgets/workshop-shared/api'
 import { AssistantPresence } from '@/blocks/AssistantPresence'
 import { appPinSource } from '@/blocks/pinDrag'
 import { ChatHeader } from '@/blocks/ChatHeader'
@@ -166,6 +171,20 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     : []
   // The services they go through, for their logos, read only while there are some.
   const queuedServices = useWorkspaceConnections(workspaceId, queued.length > 0)
+  // Warn directly on pending connection requests that would block existing collaborators.
+  const pendingConnectionRequests = useMemo(() =>
+    chat.status === 'ready'
+      ? [...chat.items, ...chat.pinned].flatMap((item) =>
+          item.kind === 'connection'
+            && item.state === 'pending'
+            && item.vendorId !== AI_MODEL_CONNECTION_ID
+            && item.vendorId !== AGENT_SPAWNER_CONNECTION_ID
+            ? [{ id: item.id, candidate: { vendorId: item.vendorId, urlPattern: item.resourceUrlPattern } }]
+            : [])
+      : [],
+    [chat],
+  )
+  const connectionWarningFor = usePendingConnectWarnings(workspaceId, pendingConnectionRequests)
   // What an action changes, shown beside the chat where its connection draws it: one that names
   // the item it changes always does, and any other connection says whether it draws what it reaches.
   const acted = useMemo(() => actedThrough(chat), [chat])
@@ -404,6 +423,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onHookEnabledChange: actions.setHookEnabled,
       onSetUpConnection: onSetUpConnection ?? unavailable('Setting up connections'),
       onDenyConnection: answering(actions.denyConnection),
+      connectionWarning: (request) => connectionWarningFor(request.id),
       onApproveWebFetch: answering(actions.approveWebFetches),
       onDenyWebFetch: answering(actions.denyWebFetch),
       onSendSuggestion: sendSuggestion,
@@ -412,7 +432,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onRetry: () => (model.status === 'ready' ? actions.retry(model.id) : setProblem(describeModelProblem(model))),
       onContinue: () => setCreditsShown((shown) => ({ ...shown, open: true })),
     }
-  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, onOpenFocus, openFocus, focusLooks, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, inReview, onApproveCreation, sendSuggestion, answering, outputLook])
+  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, onOpenFocus, openFocus, focusLooks, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, inReview, onApproveCreation, sendSuggestion, answering, outputLook, connectionWarningFor])
 
   const messages = useMemo(() => {
     // An artefact is shown at the end of its turn, after rows from later messages, so a row's

@@ -26,6 +26,6 @@ export const libraryEntries = (
     keywords: [output.output?.noun ?? 'app'],
     // A workspace named after the one thing made in it would only say the title again.
     detail: output.workspaceTitle === output.title && output.title ? (output.output?.noun ?? APP.noun) : output.workspaceTitle || 'Untitled workspace',
-    icon: <GadgetIcon {...gadgetLookOf(lookOf(output), output.output?.icon)} bare />,
+    icon: <GadgetIcon {...gadgetLookOf(lookOf(output), output.output?.icon)} />,
     onSelect: () => onOpen(output),
   }))

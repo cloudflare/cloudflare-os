@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { GadgetLookChange } from '@/prefs/preferenceFields'
 import { GadgetIcon } from '@/components/GadgetIcon'
+import { AppPinIcon } from './AppPinIcon'
 import { GadgetIconPicker } from './GadgetIconPicker'
 import '@/styles.css'
 
@@ -34,14 +35,14 @@ const CUSTOM = {
   ],
 }
 
-it('renders custom stroke paths inside a framed tile by default and as a bare svg when bare', async () => {
+it('renders custom stroke paths as an outline svg directly and inside AppPinIcon tiles', async () => {
   root.render(
     <>
-      <div data-testid="framed">
-        <GadgetIcon icon="custom" color="contrast" custom={CUSTOM} />
+      <div data-testid="tile">
+        <AppPinIcon look={{ icon: 'custom', color: 'contrast', custom: CUSTOM }} />
       </div>
       <div data-testid="bare">
-        <GadgetIcon icon="custom" color="blue" custom={CUSTOM} bare />
+        <GadgetIcon icon="custom" color="blue" custom={CUSTOM} className="size-4" />
       </div>
       <div data-testid="fallback">
         <GadgetIcon icon="custom" color="teal" />
@@ -50,15 +51,16 @@ it('renders custom stroke paths inside a framed tile by default and as a bare sv
   )
   await flush()
 
-  const framed = container.querySelector('[data-testid="framed"]')!
-  expect(framed.firstElementChild?.tagName).toBe('SPAN')
-  const framedSvg = framed.querySelector('svg')!
-  expect(framedSvg.getAttribute('fill')).toBe('none')
-  expect(framedSvg.getAttribute('stroke-width')).toBe('1.5')
-  expect(framedSvg.querySelectorAll('path')).toHaveLength(CUSTOM.paths.length)
+  const tile = container.querySelector('[data-testid="tile"]')!
+  expect(tile.firstElementChild?.tagName).toBe('SPAN')
+  const tileSvg = tile.querySelector('svg')!
+  expect(tileSvg.getAttribute('fill')).toBe('none')
+  expect(tileSvg.getAttribute('stroke-width')).toBe('1.5')
+  expect(tileSvg.querySelectorAll('path')).toHaveLength(CUSTOM.paths.length)
 
   const bare = container.querySelector('[data-testid="bare"]')!
   expect(bare.firstElementChild?.tagName).toBe('svg')
+  expect(bare.firstElementChild?.getAttribute('class')).toContain('text-(--color-gadget-blue)')
 
   const fallback = container.querySelector('[data-testid="fallback"]')!
   expect(fallback.querySelector('svg')).not.toBeNull()

@@ -7,7 +7,7 @@ import { generateKeyPair } from "jose";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { generateNonce } from "@gadgets/gatekeeper-kit/connect-nonce";
 import { getRedirectUri, RESOURCES, type Env } from "../../src/pagerduty-env";
-import { ACME, ALICE, BOB, DAVE, EURO, FakePagerDuty, accountStub, failure, hooks, seedAccount, unwrap, type FakeUser } from "./fake-pagerduty";
+import { ACME, ALICE, BOB, DAVE, EURO, FakePagerDuty, accountStub, failure, hooks, json, seedAccount, unwrap, type FakeUser } from "./fake-pagerduty";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -152,6 +152,61 @@ describe("connecting", () => {
     const { userObjectId, result } = await reconnect(pd, ALICE, BOB);
     expect(result).toMatchObject({ refused: { title: "That's a different PagerDuty user" } });
     expect(await accountStub(userObjectId).getIdentity()).toMatchObject({ userId: ALICE.id });
+  });
+
+  it("does not resurrect identity storage when revoke() lands during a getIdentity() refresh", async () => {
+    const pd = new FakePagerDuty().install();
+    const userObjectId = await seedAccount(pd, ALICE);
+    let revoked = false;
+    pd.on("GET", /^\/users\/me$/, async () => {
+      if (!revoked) {
+        revoked = true;
+        await runInDurableObject(accountStub(userObjectId), instance => instance.revoke());
+      }
+      return json({
+        user: { id: ALICE.id, name: "Alice Refreshed", email: ALICE.email, role: ALICE.role },
+      });
+    });
+
+    const outcome = await runInDurableObject(accountStub(userObjectId), instance =>
+      instance.getIdentity({ maxAgeMs: 0 }).then(
+        () => ({ ok: true }),
+        (error: Error) => ({ error: error.message }),
+      ));
+    expect(outcome).toEqual({ error: expect.stringMatching(/Reconnect the PagerDuty account/) });
+    const remainingKeys = await runInDurableObject(accountStub(userObjectId),
+      (_instance, state) => [...state.storage.kv.list()].map(([k]) => k));
+    expect(remainingKeys).toEqual([]);
+  });
+
+  it("does not let a slower older reconnect clobber a newer reconnect's staged grant", async () => {
+    const pd = new FakePagerDuty().install();
+    const userObjectId = await seedAccount(pd, ALICE);
+    await hooks().installCallback(userObjectId, generateNonce());
+
+    // Reconnect B runs to staging while Reconnect A, its code exchanged, is reading its user.
+    const { url: urlA } = unwrap(await hooks().user(userObjectId, "reconnect")) as { url: string };
+    let stageBTicket: string | undefined;
+    let enteredB = false;
+    pd.on("GET", /^\/users\/me$/, async () => {
+      if (!enteredB) {
+        enteredB = true;
+        pd.users.get(ALICE.id)!.name = "Alice Reconnect B";
+        const { url: urlB } = unwrap(await hooks().user(userObjectId, "reconnect")) as { url: string };
+        const resultB = await authorize(pd, userObjectId, ALICE, urlB.split("/").at(-1)!);
+        if (!resultB || !("handoff" in resultB)) throw new Error("Reconnect B did not stage a grant");
+        stageBTicket = resultB.handoff.ticket;
+      }
+      return undefined;
+    });
+
+    const outcomeA = await authorize(pd, userObjectId, ALICE, urlA.split("/").at(-1)!);
+    expect(outcomeA).toEqual({ error: expect.stringMatching(/reconnected again/i) });
+    expect(stageBTicket).toBeTruthy();
+
+    // Reconnect B's staged ticket must still commit cleanly.
+    unwrap(await hooks().user(userObjectId, "commitReconnect", stageBTicket!));
+    expect(await accountStub(userObjectId).getIdentity()).toMatchObject({ name: "Alice Reconnect B" });
   });
 });
 

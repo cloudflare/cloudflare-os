@@ -2176,7 +2176,7 @@ any other's the deletion: its Settings tab opens it there.
 
 A workspace's icon is a folder with its initials until it has a look: one of the preset shapes or a
 server-generated `"custom"` icon (`WorkspaceLook.custom`, drawn once in the background from chat
-0's opening prompt in the same `IconLayers` style, with no letters) and one of the colours of the
+0's opening prompt in the same layered style, with no letters) and one of the colours of the
 shared API (`WorkspaceLook`), named and filled by `components/workspaceLook.ts`. The look is the
 workspace's (`WorkspaceMetadata.look`), the same for everyone who sees it, as its title is. The
 server guesses a preset shape when the workspace is named and upgrades it to the custom icon once
@@ -2197,22 +2197,28 @@ what the others do. The letters are on its lightest layer and what is behind tha
 both themes and in every colour. `workspace-icons/` has each as an SVG, beside the folder's
 `workspace.svg`.
 
-A gadget has an icon of its own (`GadgetIcon`): a crisp `1.5`-stroke `24x24` outline glyph inside
-a framed rounded tile (`bg-kumo-base ring-1 ring-kumo-line`, matching `FormatIcon`'s Hugeicons
-regular weight), so gadgets stay visually distinct from solid `WorkspaceIcon` silhouettes beside
-them even without titles. Its glyph is either a server-generated custom stroke icon
-(`GadgetLook.custom`, drawn once in the background from the gadget's title for scratch-built
-gadgets), or one of fifty Hugeicons presets (`GADGET_ICONS`, mapped in `components/gadgetGlyphs.ts`
-via `components/icons.ts`), monochrome by default (`text-kumo-default`) or tinted in one of the
-workspace colours. Containers that already frame or size `[&>svg]` (`LibraryCard`, `OutputCard`,
-`LibraryRail`, `FileListItem`, `SidePaneTitle`, `LibraryPicker`, `SearchDialog`) pass `bare`, and
-inline focus mentions (`ComposerFocusLine`, `SentFocus`) pass `inline`. The look is the gadget's
-(`GadgetSummary.look`), the same for everyone who sees it: whoever may rename it may change icon
-or colour (`GadgetClient.setLook()` partial patches, preserving generated custom artwork), and one
-with none is drawn as its format or as an app (`gadgetLookOf`). `useGadgetLooks` supplies live
-library looks and `ChatSession.workpieceLooks` supplies live provisional looks before acceptance.
-It is changed on the icon at the top of the gadget's settings (`GadgetIconPicker`), which opens
-with `Custom` above the preset grid whenever custom artwork exists (`pickingIcon` in route state).
+A gadget has an icon of its own, of another kind, so that the two are told apart where they are
+pinned side by side: a workspace's is a solid shape with letters on it, a gadget's is a glyph in
+line (`GadgetIcon`), on a tile of its own where it is pinned (`AppPinIcon`). Its glyph is either a
+server-generated custom stroke icon (`GadgetLook.custom`, drawn once in the background from the
+gadget's title for scratch-built gadgets), or one of fifty pictures (`GADGET_ICONS`), each of them
+one of the Hugeicons the rest of the app is drawn with (`components/GadgetIcon.tsx` says which, and
+draws the two the set has none good enough for, in its manner), in the colour of the text it is in
+or, once one is chosen, in one of a workspace's colours as a line (`--color-gadget-*`, each deeper
+than the fill on light and lighter on dark, as a thin line of the fill's own colour is faint on a
+tile). The look is the gadget's (`GadgetSummary.look`), the same for everyone who sees it: the
+agent that creates a gadget says which picture, and no colour (`createGadget`'s `icon`), whoever
+may rename it may change icon or colour (`GadgetClient.setLook()` partial patches, preserving
+generated custom artwork), and one with none is drawn as its format, or as an app (`gadgetLookOf`).
+Whatever draws a gadget from something other than its own summary takes its look from
+`useGadgetLooks` (with `ChatSession.workpieceLooks` supplying live provisional looks before
+acceptance): a pinned tile, a card in a chat, search, the tab beside a page. It is changed where a
+workspace's is, on the icon at the top of the gadget's settings (`GadgetIconPicker`), which opens
+with `Custom` above the preset grid whenever custom artwork exists (`pickingIcon` in the route's
+state), from a pinned gadget's menu and from an output's more menu in the Library. A new picture is
+a glyph of that set that is still itself at the size of the rail's tile (14px) and weighs what the
+others do, and a format's own glyph where it pictures one; check it beside the rest in the gallery
+(Workspace icons).
 
 Pages other than a chat (`PageLayout`) float their header over the content, unfilled, with the
 content fading under it as a conversation's does (`.chat-fade`).

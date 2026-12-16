@@ -25,7 +25,7 @@ export const asideItemIcon = (item: AsideItem, lookOf?: (gadget: OutputRef) => G
   }
   if (item.kind === 'output') {
     if (item.output.type === 'worktree') return <GitBranchIcon aria-hidden="true" />
-    return <GadgetIcon {...asideGadgetLook(item.output, lookOf)} bare />
+    return <GadgetIcon {...asideGadgetLook(item.output, lookOf)} />
   }
   const Glyph = ATTACHMENT_KIND_ICONS[attachmentKind({ name: item.file.name, type: item.file.mimeType })]
   return <Glyph aria-hidden="true" />

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   GitHubApi,
+  GitHubApiError,
   revokeOAuthToken,
   type GitHubIssueResponse,
 } from "../src/github-api";
@@ -432,5 +433,35 @@ describe("revokeOAuthToken", () => {
     expect(JSON.parse(String(init?.body))).toEqual({ access_token: "gho_token" });
     expect(new Headers(init?.headers).get("Authorization"))
       .toBe(`Basic ${btoa("client/id:client-secret")}`);
+  });
+
+  it.each([
+    ["a JSON refusal", () => Response.json({ message: "SECRET_REVOCATION_BODY", errors: ["SECRET_REVOCATION_BODY"] }, { status: 422 }), 422],
+    ["a malformed JSON refusal", () => new Response("{SECRET_REVOCATION_BODY", { status: 422, headers: { "Content-Type": "application/json" } }), 422],
+    ["a redirect", () => new Response(null, { status: 302, headers: { Location: "https://evil.example/?q=SECRET_REVOCATION_BODY" } }), 302],
+  ])("keeps only the status of %s, never GitHub's answer", async (_name, answer, status) => {
+    const fetchMock = vi.fn(async () => answer());
+    vi.stubGlobal("fetch", fetchMock);
+
+    const error = await revokeOAuthToken("gho_token", "client-id", "client-secret").catch(e => e);
+
+    expect((fetchMock.mock.calls[0] as unknown[])[1]).toMatchObject({ redirect: "manual" });
+    expect(error).toBeInstanceOf(GitHubApiError);
+    expect(error.httpStatus).toBe(status);
+    expect(error.details).toBeUndefined();
+    expect(error.cause).toBeUndefined();
+    expect(`${error.message}\n${error.stack}`).not.toContain("SECRET_REVOCATION_BODY");
+  });
+
+  it("keeps only the kind of a transport failure, never its message", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      throw new TypeError("SECRET_REVOCATION_BODY");
+    }));
+
+    const error = await revokeOAuthToken("gho_token", "client-id", "client-secret").catch(e => e);
+
+    expect(error.name).toBe("TypeError");
+    expect(error.cause).toBeUndefined();
+    expect(`${error.message}\n${error.stack}`).not.toContain("SECRET_REVOCATION_BODY");
   });
 });

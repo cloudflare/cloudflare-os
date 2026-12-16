@@ -42,8 +42,8 @@ export const OutputCard = ({ title, kind, draft, waits = true, format, look, hre
       onClick={onOpen}
       className={cn(CARD, 'group flex w-fit max-w-[min(100%,28rem)] min-w-[min(100%,20rem)] items-center gap-3 p-2 pe-4 text-left text-base/5 hover:bg-kumo-tint')}
     >
-      <span data-pin-icon className={cn('grid size-14 shrink-0 place-items-center rounded-[13px]', kind === 'worktree' ? 'bg-kumo-fill text-kumo-subtle' : 'bg-kumo-base text-kumo-default ring-1 ring-kumo-line')}>
-        {kind === 'worktree' ? <GitBranchIcon aria-hidden="true" className="size-6" /> : <GadgetIcon {...gadgetLookOf(look, format?.icon)} bare className="size-6" />}
+      <span data-pin-icon className="grid size-14 shrink-0 place-items-center rounded-[13px] bg-kumo-fill text-kumo-subtle">
+        {kind === 'worktree' ? <GitBranchIcon aria-hidden="true" className="size-6" /> : <GadgetIcon {...gadgetLookOf(look, format?.icon)} className="size-6" />}
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex min-w-0 items-center gap-2">

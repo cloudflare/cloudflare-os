@@ -74,7 +74,7 @@ export const LibraryCard = ({ title, kind, icon, look, workspace, owner, time, s
         {/* After the workspace's, which is over it, outside the link. */}
         <Tooltip delay={TOOLTIP_DELAY} content={kind}>
           <span role="img" aria-label={kind} data-pin-icon className="absolute bottom-2 left-[2.625rem] grid size-7 place-items-center rounded-lg bg-kumo-base text-kumo-subtle ring-1 ring-kumo-line">
-            <GadgetIcon {...gadgetLookOf(look, icon)} bare className="size-4" />
+            <GadgetIcon {...gadgetLookOf(look, icon)} className="size-4" />
           </span>
         </Tooltip>
       </span>
@@ -133,8 +133,7 @@ export const LibraryCard = ({ title, kind, icon, look, workspace, owner, time, s
             // Darkened when pointed at, icon and all, as the icon leaves little of the tile to shade.
             className="pointer-events-auto absolute bottom-2 left-2 grid size-7 cursor-pointer place-items-center rounded-lg bg-kumo-base ring-1 ring-kumo-line transition-[filter] duration-75 hover:brightness-90 focus-visible:brightness-90"
           >
-            <WorkspaceIcon label={workspace.label} shape={workspace.shape} color={workspace.color} custom={workspace.custom} small />
-
+            <WorkspaceIcon label={workspace.label} shape={workspace.shape} color={workspace.color} small />
           </LinkButton>
         </Tooltip>
       </span>

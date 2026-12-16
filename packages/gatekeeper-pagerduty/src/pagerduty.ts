@@ -29,7 +29,9 @@ import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
 import {
   connectHandoffPageHtml, errorPageHtml, htmlResponse, INVALID_LINK_HTML,
 } from "@gadgets/gatekeeper-kit/connect-pages";
-import { NONCE_KEY, advanceToOAuth, claimOAuth, putInitiation } from "@gadgets/gatekeeper-kit/connect-handshake";
+import {
+  advanceToOAuth, claimOAuth, isCurrentConnectAttempt, putInitiation,
+} from "@gadgets/gatekeeper-kit/connect-handshake";
 import { CONNECT_TIMEOUT_MS, NONCE_BYTES, generateNonce } from "@gadgets/gatekeeper-kit/connect-nonce";
 import {
   CredentialCoordinator,
@@ -332,10 +334,11 @@ export class UserAccount extends DurableObject<Env> {
   });
 
   // This account's answers about its own access to subresources, partitioned by the connection
-  // that learned them, so none outlives a disconnect or survives a reconnect. Bypassed while the
-  // account holds no grant.
+  // that learned them and read through its live credentials on every use, so a disconnected
+  // account or a dead grant serves no cached answer but throws.
   readonly #access = new KvTtlCache(this.ctx.storage.kv,
-    () => this.#creds.stored() ? this.#creds.connectionGeneration() : undefined, { name: "access" });
+    async () => (await this.getCredentials()).generation,
+    { name: "access", onAuthorityChange: "throw" });
 
   async setCallback(callback: Fetcher<GatekeeperConnectCallback>, initiationNonce: string): Promise<void> {
     if (!this.#creds.stored()) await this.ctx.storage.setAlarm(Date.now() + CONNECT_TIMEOUT_MS);
@@ -352,14 +355,12 @@ export class UserAccount extends DurableObject<Env> {
   /** Swaps the initiation nonce for the OAuth-stage nonce and mints this flow's PKCE verifier. */
   async beginOAuthFlow(initiationNonce: string, redirectUri: string):
       Promise<{ oauthNonce: string; codeChallenge: string } | null> {
-    // Reading the generation below writes one, which an old link to a deleted account must not.
-    if (this.ctx.storage.kv.get(NONCE_KEY) === undefined) return null;
     const pkce = await createPkce();
-    const oauthNonce = advanceToOAuth<ConnectAttempt>(this.ctx.storage.kv, initiationNonce, Date.now(), {
+    const oauthNonce = advanceToOAuth<ConnectAttempt>(this.ctx.storage.kv, initiationNonce, Date.now(), () => ({
       codeVerifier: pkce.codeVerifier,
       redirectUri,
       startedUnder: this.#creds.connectionGeneration(),
-    });
+    }));
     return oauthNonce === null ? null : { oauthNonce, codeChallenge: pkce.codeChallenge };
   }
 
@@ -421,6 +422,11 @@ export class UserAccount extends DurableObject<Env> {
               "connect the other user as a separate account.",
           },
         };
+      }
+      if (!isCurrentConnectAttempt(kv, oauthNonce)
+        || !this.#creds.isCurrentConnection(attempt.startedUnder)) {
+        throw new Error("This PagerDuty account was reconnected again while this reconnect was finishing, " +
+          "so this one was discarded.");
       }
       // The reconnect URL is a bearer capability, so the new grant is only staged until the
       // Workshop has confirmed the browser that finished the flow is the owner's.
@@ -497,12 +503,14 @@ export class UserAccount extends DurableObject<Env> {
     if (stored === undefined || !this.#creds.stored()) throw new CredentialsExpiredError(RECONNECT_MESSAGE);
     const recent = options?.maxAgeMs !== undefined;
     if (Date.now() - stored.fetchedAt < (options?.maxAgeMs ?? IDENTITY_TTL_MS)) return stored;
+    const generation = this.#creds.connectionGeneration();
     try {
       const fresh = await this.#source.run(creds => fetchUser(creds.accessToken, stored), { replayable: true });
+      if (!this.#creds.isCurrentConnection(generation)) throw new CredentialsExpiredError(RECONNECT_MESSAGE);
       this.ctx.storage.kv.put<Identity>("identity", fresh);
       return fresh;
     } catch (error) {
-      if (recent) throw error;
+      if (recent || !this.#creds.isCurrentConnection(generation)) throw error;
       logger.warn("failed to refresh the PagerDuty identity", { event: "pagerduty.identity.refresh.failed", error });
       return stored;
     }
@@ -519,25 +527,25 @@ export class UserAccount extends DurableObject<Env> {
   async checkSubresourceAccess(subresources: string[]): Promise<boolean[]> {
     // Parsed before anything is asked, so an ID this account can't check is refused outright.
     const parsed = subresources.map(parseSubresource);
-    // A connection that is gone fails the check outright, rather than serve answers it cached.
-    await this.getCredentials();
-    const accounts = new Map<string, boolean>();
-    for (const key of parsed) {
-      const id = subresourceId(key);
-      if (!accounts.has(id)) accounts.set(id, await this.#access.cached(id, accessTtl, () => this.#ownsAccount(key)));
-    }
-    // An object in an account the observer can't read is denied without asking about it.
-    const objects = [...new Set(parsed.filter(key => key.object && accounts.get(subresourceId(key)))
-      .map(key => subresourceId(key, key.object)))];
-    const allowed = new Map<string, boolean>();
-    for (let start = 0; start < objects.length; start += PROBE_CONCURRENCY) {
-      await Promise.all(objects.slice(start, start + PROBE_CONCURRENCY).map(async id => {
-        allowed.set(id, await this.#access.cached(id, accessTtl, () =>
-          this.#source.run(creds => probe(creds.accessToken, parseSubresource(id)), { replayable: true })));
-      }));
-    }
-    return parsed.map(key =>
-      accounts.get(subresourceId(key))! && (!key.object || allowed.get(subresourceId(key, key.object))!));
+    return await this.#access.fenced(async access => {
+      const accounts = new Map<string, boolean>();
+      for (const key of parsed) {
+        const id = subresourceId(key);
+        if (!accounts.has(id)) accounts.set(id, await access.cached(id, accessTtl, () => this.#ownsAccount(key)));
+      }
+      // An object in an account the observer can't read is denied without asking about it.
+      const objects = [...new Set(parsed.filter(key => key.object && accounts.get(subresourceId(key)))
+        .map(key => subresourceId(key, key.object)))];
+      const allowed = new Map<string, boolean>();
+      for (let start = 0; start < objects.length; start += PROBE_CONCURRENCY) {
+        await Promise.all(objects.slice(start, start + PROBE_CONCURRENCY).map(async id => {
+          allowed.set(id, await access.cached(id, accessTtl, () =>
+            this.#source.run(creds => probe(creds.accessToken, parseSubresource(id)), { replayable: true })));
+        }));
+      }
+      return parsed.map(key =>
+        accounts.get(subresourceId(key))! && (!key.object || allowed.get(subresourceId(key, key.object))!));
+    });
   }
 
   /** Whether `key` is this connection's account and its user's role sees the account's objects. */

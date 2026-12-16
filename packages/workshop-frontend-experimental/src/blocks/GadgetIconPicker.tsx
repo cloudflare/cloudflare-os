@@ -3,7 +3,7 @@ import { cn } from '@cloudflare/kumo/utils'
 import { GADGET_ICONS, ICON_COLORS, type GadgetLookChange } from '@/prefs/preferenceFields'
 import { DropdownMenu } from '@gadgets/ui'
 import { GadgetIcon } from '@/components/GadgetIcon'
-import { GADGET_ICON_NAMES, gadgetIconName, type ResolvedGadgetLook } from '@/components/gadgetLook'
+import { GADGET_ICON_NAMES, GADGET_LINES, gadgetIconName, type ResolvedGadgetLook } from '@/components/gadgetLook'
 import { WORKSPACE_COLORS } from '@/components/workspaceLook'
 
 export type GadgetIconPickerProps = {
@@ -13,6 +13,9 @@ export type GadgetIconPickerProps = {
   /** Open from the start, for a page come to in order to change the icon. */
   startsOpen?: boolean
 }
+
+/** The tile a gadget's icon is on at the top of its settings, where it is changed. */
+export const GADGET_TILE = 'grid size-11 place-items-center rounded-2xl bg-kumo-tint text-kumo-default'
 
 // What is chosen, said beside what it is a choice of, as the pictures have no words of their own.
 const Chosen = ({ of, name }: { of: string; name: string }) => (
@@ -31,13 +34,14 @@ export const GadgetIconPicker = ({ look, onLookChange, startsOpen = false }: Gad
     <DropdownMenu
       open={open}
       onOpenChange={setOpen}
-      // In a span, so that it keeps its own size rather than taking the Button's size for an icon.
-      icon={<span className="grid"><GadgetIcon {...look} large /></span>}
+      // On a tile of its own size, rather than the Button's size for an icon.
+      icon={<span className={GADGET_TILE}><GadgetIcon {...look} className="size-5.5" /></span>}
       aria-label="Gadget icon"
       triggerVariant="ghost"
-      // As a title that can be renamed is: a rounded surface when pointed at. Its room is taken
-      // back out, so that the icon is where one that cannot be changed would be.
-      triggerClassName="-m-1.5 h-auto w-auto rounded-xl p-1.5 not-data-disabled:hover:bg-kumo-contrast/5 data-popup-open:bg-kumo-contrast/5"
+      // As a title that can be renamed is: a rounded surface when pointed at, round as the tile
+      // in it is. Its room is taken back out, so that the icon is where one that cannot be
+      // changed would be.
+      triggerClassName="-m-1.5 h-auto w-auto rounded-[1.375rem] p-1.5 not-data-disabled:hover:bg-kumo-contrast/5 data-popup-open:bg-kumo-contrast/5"
       keepTrigger
       align="center"
       // Taller than a menu is, so that the colours under fifty pictures are seen without scrolling.
@@ -47,12 +51,12 @@ export const GadgetIconPicker = ({ look, onLookChange, startsOpen = false }: Gad
       <DropdownMenu.SwatchGroup value={look.icon} onValueChange={(icon) => onLookChange({ icon })} aria-label="Icon" wide>
         {look.custom && (
           <DropdownMenu.Swatch value="custom" label="Custom" caption="Custom">
-            <GadgetIcon icon="custom" color={look.color} custom={look.custom} />
+            <GadgetIcon icon="custom" color={look.color} custom={look.custom} className="size-6" />
           </DropdownMenu.Swatch>
         )}
         {GADGET_ICONS.map((id) => (
           <DropdownMenu.Swatch key={id} value={id} label={GADGET_ICON_NAMES[id]}>
-            <GadgetIcon icon={id} color={look.color} bare className="size-5 text-kumo-default" />
+            <GadgetIcon icon={id} color={look.color} className="size-6" />
           </DropdownMenu.Swatch>
         ))}
       </DropdownMenu.SwatchGroup>
@@ -61,7 +65,8 @@ export const GadgetIconPicker = ({ look, onLookChange, startsOpen = false }: Gad
       <DropdownMenu.SwatchGroup value={look.color} onValueChange={(color) => onLookChange({ color })} aria-label="Color" wide>
         {ICON_COLORS.map((id) => (
           <DropdownMenu.Swatch key={id} value={id} label={WORKSPACE_COLORS[id].name}>
-            <svg viewBox="0 0 24 24" aria-hidden="true" className={cn('size-6', WORKSPACE_COLORS[id].fill)}>
+            {/* The colour the glyph's line is in, which is deeper than a workspace's fill of the same name. */}
+            <svg viewBox="0 0 24 24" aria-hidden="true" className={cn('size-6 fill-current', GADGET_LINES[id] ?? 'text-kumo-default')}>
               <circle cx="12" cy="12" r="12" />
             </svg>
           </DropdownMenu.Swatch>

@@ -275,8 +275,9 @@ const AppFrame = () => {
       return navigate({ to: '.', search: (search: Record<string, unknown>) => search, state: (state) => ({ ...state, pickingIcon: asked }), replace: true })
     }
     // To change its icon is asked from the sidebar, wherever the user is, so the way back from
-    // there is to the gadget, not a step back.
-    return navigate({ ...page, search: {}, state: { fromItem: !pickingIcon, gadgetTitle: title, pickingIcon: asked } })
+    // there is to the gadget, not a step back, unless the gadget is where they are.
+    const onItem = itemPage?.params.itemId === page.params.itemId
+    return navigate({ ...page, search: {}, state: { fromItem: !pickingIcon || onItem, gadgetTitle: title, pickingIcon: asked } })
   }
   // The chat an update from a gadget's template was proposed in, with the gadget beside it, showing it.
   const openUpdate = (output: AsideOutput, chatId: number) =>

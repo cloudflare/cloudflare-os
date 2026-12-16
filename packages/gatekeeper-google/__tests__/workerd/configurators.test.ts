@@ -610,7 +610,7 @@ describe("Google resource configurators", () => {
     await expect(ui.listCalendars(" reader@example.com ")).resolves.toEqual([{
       value: "reader@example.com", title: "Colleague", subtitle: "reader@example.com", meta: "reader",
     }]);
-    await expect(ui.canReadCalendar("reader@example.com")).resolves.toBe(true);
+    await expect(ui.getCalendarAccess("reader@example.com")).resolves.toBe("read");
     // Free/busy alone, or no access at all, offers nothing to connect, though not over what the list
     // matched.
     await expect(ui.listCalendars("busy@example.com")).resolves.toEqual([]);
@@ -635,7 +635,7 @@ describe("Google resource configurators", () => {
     }));
 
     let lookup = new CalendarConfiguratorUI(vi.fn(async () => token("access-token")))
-      .canReadCalendar("colleague@example.com");
+      .getCalendarAccess("colleague@example.com");
 
     await expect(lookup).rejects.toThrow(/^Google Calendar's response was not valid JSON\.$/);
   });
@@ -714,12 +714,12 @@ describe("Google resource configurators", () => {
   });
 
   it.each([
-    ["owner", true, true],
-    ["writer", true, true],
-    ["writerWithoutPrivateAccess", true, true],
-    ["reader", true, false],
-    ["freeBusyReader", false, false],
-  ] as const)("reports %s access accurately for an exact calendar", async (accessRole, readable, writable) => {
+    ["owner", "write"],
+    ["writer", "write"],
+    ["writerWithoutPrivateAccess", "write"],
+    ["reader", "read"],
+    ["freeBusyReader", "none"],
+  ] as const)("reports %s access accurately for an exact calendar", async (accessRole, expected) => {
     let getToken = vi.fn(async () => token("access-token"));
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({
       id: "shared@example.com",
@@ -727,25 +727,23 @@ describe("Google resource configurators", () => {
       accessRole,
     })));
 
-    await expect(new CalendarConfiguratorUI(getToken).canReadCalendar("shared@example.com"))
-      .resolves.toBe(readable);
-    await expect(new CalendarConfiguratorUI(getToken).canWriteCalendar("shared@example.com"))
-      .resolves.toBe(writable);
+    await expect(new CalendarConfiguratorUI(getToken).getCalendarAccess("shared@example.com"))
+      .resolves.toBe(expected);
   });
 
   it("treats inaccessible exact calendars as unavailable", async () => {
     let getToken = vi.fn(async () => token("access-token"));
     vi.stubGlobal("fetch", vi.fn(async () => new Response("not found", { status: 404 })));
 
-    await expect(new CalendarConfiguratorUI(getToken).canReadCalendar("private@example.com"))
-      .resolves.toBe(false);
+    await expect(new CalendarConfiguratorUI(getToken).getCalendarAccess("private@example.com"))
+      .resolves.toBe("none");
   });
 
   it("surfaces transient exact-calendar failures", async () => {
     let getToken = vi.fn(async () => token("access-token"));
     vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 500 })));
 
-    await expect(new CalendarConfiguratorUI(getToken).canReadCalendar("shared@example.com"))
+    await expect(new CalendarConfiguratorUI(getToken).getCalendarAccess("shared@example.com"))
       .rejects.toThrow("Google Calendar API request failed: 500");
   });
 
@@ -753,7 +751,7 @@ describe("Google resource configurators", () => {
     let getToken = vi.fn(async () => token("access-token"));
     vi.stubGlobal("fetch", vi.fn(async () => new Response("rate limit", { status: 403 })));
 
-    await expect(new CalendarConfiguratorUI(getToken).canReadCalendar("shared@example.com"))
+    await expect(new CalendarConfiguratorUI(getToken).getCalendarAccess("shared@example.com"))
       .rejects.toThrow("Google Calendar API request failed: 403");
   });
 

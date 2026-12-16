@@ -806,13 +806,24 @@ type RawTokenResponse = {
   error_description?: string;
 };
 
+/** POSTs `form` to `path`, refusing a redirect (see `throwOnRedirect`). */
 async function postForm(
   instance: GitLabInstance,
   path: string,
   form: Record<string, string>,
 ): Promise<Response> {
-  const url = new URL(path, instance.apiOrigin);
-  const response = await fetch(url.toString(), {
+  const response = await sendForm(instance, path, form);
+  await throwOnRedirect(response, new URL(path, instance.apiOrigin));
+  return response;
+}
+
+/** POSTs `form` to `path`, handing back whatever answers, a redirect included. */
+async function sendForm(
+  instance: GitLabInstance,
+  path: string,
+  form: Record<string, string>,
+): Promise<Response> {
+  return await fetch(new URL(path, instance.apiOrigin).toString(), {
     method: "POST",
     headers: {
       Accept: "application/json",
@@ -824,8 +835,6 @@ async function postForm(
     redirect: "manual",
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
-  await throwOnRedirect(response, url);
-  return response;
 }
 
 function grantFromResponse(parsed: unknown, now: number): GitLabOAuthGrant {
@@ -896,22 +905,31 @@ export async function refreshAccessToken(
   return grantFromResponse(await parseBody(response), now);
 }
 
-/** `POST /oauth/revoke`. Returns 200 with `{}` on success; a failure throws. */
+/**
+ * `POST /oauth/revoke`. Returns 200 with `{}` on success. The answer is never read, and a failure
+ * keeps only its HTTP status or the kind of transport error: the error gets logged, and neither
+ * GitLab's body or redirect target nor the runtime's message belongs in a log.
+ */
 export async function revokeToken(
   instance: GitLabInstance,
   params: { token: string; clientId: string; clientSecret: string },
 ): Promise<void> {
-  const response = await postForm(instance, "/oauth/revoke", {
-    token: params.token,
-    client_id: params.clientId,
-    client_secret: params.clientSecret,
-  });
-  if (!response.ok) {
-    const parsed = await parseErrorBody(response);
-    throw new GitLabApiError(response.status,
-      errorMessageFromBody(parsed, "GitLab OAuth token revocation failed"), { details: parsed });
+  let response: Response;
+  try {
+    response = await sendForm(instance, "/oauth/revoke", {
+      token: params.token,
+      client_id: params.clientId,
+      client_secret: params.clientSecret,
+    });
+  } catch (error) {
+    const failed = new Error("GitLab OAuth token revocation got no answer.");
+    failed.name = error instanceof Error || error instanceof DOMException ? error.name : typeof error;
+    throw failed;
   }
   await response.body?.cancel().catch(() => {});
+  if (!response.ok) {
+    throw new GitLabApiError(response.status, `GitLab OAuth token revocation failed (HTTP ${response.status}).`);
+  }
 }
 
 // ---------------------------------------------------------------------------

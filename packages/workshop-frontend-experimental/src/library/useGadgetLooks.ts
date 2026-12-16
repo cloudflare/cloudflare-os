@@ -25,9 +25,9 @@ const sameLooksMap = (a: ReadonlyMap<string, GadgetLook>, b: ReadonlyMap<string,
 export const useGadgetLooks = () => {
   const { library } = useLibrarySnapshot()
   const outputs = library.status === 'ready' ? library.outputs : undefined
-  // Rebuild only when the library's outputs array changes, and keep the previous lookup identity
-  // whenever no gadget's look actually changed (avoiding serializing 1 KiB custom SVG paths on
-  // every render or streaming message update).
+  // Read once per library snapshot (not per chat render) and keep the previous lookup identity
+  // whenever no gadget's look actually changed, regardless of output order, without serializing
+  // custom SVG paths on every update.
   const prev = useRef<{ map: ReadonlyMap<string, GadgetLook>; lookup: (gadget: OutputRef) => GadgetLook | undefined }>({
     map: EMPTY_LOOKS,
     lookup: () => undefined,

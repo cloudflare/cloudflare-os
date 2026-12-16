@@ -3,6 +3,7 @@ import {
   advanceToOAuth,
   claimOAuth,
   isConnectAttempted,
+  isCurrentConnectAttempt,
   markConnectAttempted,
   NONCE_KEY,
   peekOAuth,
@@ -115,7 +116,31 @@ describe("two-stage connect handshake", () => {
     expect(claimOAuth(kv, "oauth", 100)).not.toBeNull();
     // ...and is single-use, so a replay of the same URL finds nothing.
     expect(claimOAuth(kv, "oauth", 100)).toBeNull();
-    expect(kv.get("nonce")).toBeUndefined();
+    expect(kv.get<StoredNonce>("nonce")).toEqual({ value: "oauth", expiresAt: 0, stage: "claimed" });
+  });
+
+  it("tracks the claimed OAuth nonce past claimOAuth so a newer initiation supersedes an in-flight exchange", () => {
+    const kv = fakeKv();
+    putInitiation(kv, "init-a", 100);
+    const oauthA = advanceToOAuth(kv, "init-a", 101, { verifier: "secret" })!;
+    expect(claimOAuth<{ verifier: string }>(kv, oauthA, 102)).toMatchObject({ verifier: "secret" });
+    // Claiming strips provider metadata like PKCE verifiers while retaining the claimed nonce.
+    expect(kv.get<StoredNonce>(NONCE_KEY)).toEqual({ value: oauthA, expiresAt: 0, stage: "claimed" });
+    expect(isCurrentConnectAttempt(kv, oauthA)).toBe(true);
+
+    // Attempt B begins while A's token exchange is still in flight.
+    putInitiation(kv, "init-b", 103);
+    expect(isCurrentConnectAttempt(kv, oauthA)).toBe(false);
+
+    const oauthB = advanceToOAuth(kv, "init-b", 104)!;
+    expect(claimOAuth(kv, oauthB, 105)).not.toBeNull();
+    expect(isCurrentConnectAttempt(kv, oauthB)).toBe(true);
+    expect(isCurrentConnectAttempt(kv, oauthA)).toBe(false);
+
+    // After deleteAll() wipes the DO, isCurrentConnectAttempt fails closed with zero writes.
+    for (const key of kv.keys()) kv.delete(key);
+    expect(isCurrentConnectAttempt(kv, oauthB)).toBe(false);
+    expect(kv.keys()).toEqual([]);
   });
 });
 
@@ -200,7 +225,8 @@ describe("checking an attempt before claiming it", () => {
     expect(peekOAuth(kv, nonce, 102)).not.toBeNull();
     expect(claimOAuth(kv, nonce, 103)).not.toBeNull();
     expect(claimOAuth(kv, nonce, 103)).toBeNull();
-    expect(kv.get(NONCE_KEY)).toBeUndefined();
+    expect(peekOAuth(kv, nonce, 103)).toBeNull();
+    expect(kv.get<StoredNonce>(NONCE_KEY)).toEqual({ value: nonce, expiresAt: 0, stage: "claimed" });
   });
 
   it("returns the stored metadata at the claim, whatever was done to the checked copy", () => {
@@ -211,5 +237,35 @@ describe("checking an attempt before claiming it", () => {
     checked.expiresAt = EXPIRY + 60_000;
     expect(claimOAuth(kv, nonce, EXPIRY)).toBeNull();
     expect(claimOAuth<{ startedUnder: string }>(kv, nonce, EXPIRY - 1)?.startedUnder).toBe("g1");
+  });
+
+  it("evaluates an advanceToOAuth metadata factory only when the initiation nonce is valid", () => {
+    const kv = makeKv();
+    let calls = 0;
+    const build = () => {
+      calls += 1;
+      return { startedUnder: "gen-1" };
+    };
+
+    // Missing nonce -> factory never runs.
+    expect(advanceToOAuth(kv, "missing", 101, build)).toBeNull();
+    expect(calls).toBe(0);
+
+    // Wrong or expired nonce -> factory never runs.
+    putInitiation(kv, "init", 100);
+    expect(advanceToOAuth(kv, "wrong", 101, build)).toBeNull();
+    expect(advanceToOAuth(kv, "init", 100 + INITIATION_NONCE_LIFETIME_MS, build)).toBeNull();
+    expect(calls).toBe(0);
+
+    // Valid nonce -> factory runs once and its metadata is stored.
+    const oauth = advanceToOAuth(kv, "init", 101, build);
+    expect(oauth).not.toBeNull();
+    expect(calls).toBe(1);
+    expect(claimOAuth<{ startedUnder: string }>(kv, oauth!, 102)?.startedUnder).toBe("gen-1");
+
+    // Reserved key returned from factory is still rejected.
+    putInitiation(kv, "init2", 200);
+    expect(() => advanceToOAuth(kv, "init2", 201, () => ({ stage: "forged" }) as never))
+      .toThrow(/reserved key "stage"/);
   });
 });
