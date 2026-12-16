@@ -2,7 +2,7 @@ import { buildDescription } from "@gadgets/gatekeeper-kit/action-description";
 import type { ActionPresentation } from "@gadgets/gatekeeper-kit/actions";
 import type { ActionKind } from "@gadgets/workshop-shared/gatekeeper";
 import { obj, type Data } from "./wire";
-import type { Grant, Kind, Ref } from "./resources";
+import { needsImportAnalysis, type Grant, type Kind, type Ref } from "./resources";
 import type { Change } from "./writes";
 
 // Each method that can be eligible has a separate stable rule. Descendant
@@ -133,7 +133,7 @@ function kindFor(kind: Kind, method: string): ActionKind {
     label: label[0].toUpperCase() + label.slice(1) + " (" + words(kind) + ")",
   };
 }
-export function allowedKinds(grant: Grant) {
+export function allowedKinds(grant: Grant, canAnalyze = true) {
   if (
     grant.ref.collectionId ||
     grant.ref.kind === "Entry" ||
@@ -146,7 +146,7 @@ export function allowedKinds(grant: Grant) {
   for (const k of seen) {
     for (const child of children[k] ?? []) seen.add(child);
     for (const m of eligible[k]?.split(" ") ?? []) {
-      actions.push(kindFor(k, m));
+      if (canAnalyze || !needsImportAnalysis(k, m)) actions.push(kindFor(k, m));
     }
   }
   return actions;

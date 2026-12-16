@@ -1476,7 +1476,7 @@ export interface EmDashTransfers {
   /** Reopens an import by the saved request ID or its EmDash operation ID. */
   getImport(id: string): Promise<EmDashImport>;
 
-  /** Stages an import using the original manifest.json bytes, up to 8 MiB. */
+  /** Requires transfer:analyze. Stages an import using the original manifest.json bytes, up to 8 MiB. */
   createImport(manifest: Uint8Array): Promise<EmDashImport>;
 }
 
@@ -1507,7 +1507,7 @@ export type EmDashTransferStatus =
       errorCode?: string;
       packageDigest?: string;
       planDigest?: string;
-      /** Minimum wait before another step, when EmDash supplies one. */
+      /** Wait this many milliseconds before another step. On status(), this includes any remaining delay from the last step on this binding. */
       nextRequestInMs?: number | null;
     };
 
@@ -1569,13 +1569,13 @@ export interface EmDashImport {
   missingFiles(): Promise<EmDashCursor<{ path: string; bytes: number; sha256: string }>>;
 
   /**
-   * Uploads the exact path returned by missingFiles(). EmDash accepts an identical verified upload.
+   * Requires transfer:analyze. Uploads the exact path returned by missingFiles(). EmDash accepts an identical verified upload.
    * Workshop queues at most 16 MiB per file, including streams. Check capabilities().limits.maxBlobBytes
    * before creating an import because the destination may allow less.
    */
   uploadFile(path: string, bytes: Uint8Array | ReadableStream<Uint8Array>): Promise<void>;
 
-  /** Runs a step of analysis. Repeat until planned, then read plan(). New choices change the digest. */
+  /** Requires transfer:analyze. Run one step and check status() next turn until planned, then read plan(). New choices change the digest. */
   analyze(choices?: EmDashImportChoices): Promise<void>;
 
   /** Reads the analyzed plan, including blockers and both digests needed to execute it. */
@@ -1591,10 +1591,10 @@ export interface EmDashImport {
   /** Runs one step of an executing import. Stop after one step. Read status() on the next turn before advancing again. */
   advance(): Promise<void>;
 
-  /** Requests cancellation. */
+  /** Requests cancellation. Requires transfer:execute. */
   cancel(): Promise<void>;
 
-  /** Releases a failed or cancelled import. Already imported data can remain on the site. */
+  /** Requires transfer:execute. Releases a failed or cancelled import. Already imported data can remain on the site. */
   abandon(): Promise<void>;
 
   /** Reads the verification receipt of a completed import. */

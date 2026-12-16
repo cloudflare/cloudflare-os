@@ -3810,6 +3810,59 @@ describe("MCP and REST adapters", () => {
     await expect(actions.apply(queue.submitAction.mock.calls[1][0])).rejects.toThrow("plan()");
     await expect(job.write("resumeAfterReview")).rejects.toThrow("No review");
   });
+  it.each([
+    ["Export", "advance", "running", "site_export_status"],
+    ["Import", "advance", "verifying", "site_import_resume"],
+    ["Import", "analyze", "analyzing", "site_import_analyze"],
+  ] as const)(
+    "remembers the %s %s retry deadline across turns",
+    async (kind, method, state, stepTool) => {
+      const { session, actions, queue, epoch, api, tool } = setup();
+      const statusTool = kind === "Export" ? "site_export_status" : "site_import_status";
+      api.tools = async () => [...new Set([stepTool, statusTool])].map((name) => ({ name }));
+      const ref = { kind, id: "job" };
+      const operation = { id: ref.id, state };
+      const response = { operation, ...(kind === "Export" && { nextRequestInMs: 0 }) };
+      tool.mockResolvedValueOnce({ operation, nextRequestInMs: 5000 }).mockResolvedValue(response);
+      using now = vi.spyOn(Date, "now").mockReturnValue(100000);
+      const first = await session(ref);
+      await first.write(method);
+      first.close();
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      now.mockReturnValue(101000);
+      const next = await session(ref);
+      expect(await next.read("status")).toMatchObject({ nextRequestInMs: 4000 });
+      tool.mockResolvedValueOnce({ ...response, nextRequestInMs: 7000 });
+      expect(await next.read("status")).toMatchObject({ nextRequestInMs: 7000 });
+      epoch.mockResolvedValue("second");
+      expect(await next.read("status")).toMatchObject({
+        nextRequestInMs: kind === "Export" ? 0 : null,
+      });
+      epoch.mockResolvedValue("first");
+      now.mockReturnValue(105001);
+      expect(await next.read("status")).toMatchObject({
+        nextRequestInMs: kind === "Export" ? 0 : null,
+      });
+      next.close();
+    },
+  );
+  it("drops a REST retry delay after progress or completion", async () => {
+    const { session, actions, queue, send, get } = setup();
+    const exp = await session({ kind: "Export", id: "job" });
+    const operation = { id: "job", state: "running" };
+    get.mockResolvedValue({ operation });
+    for (const nextRequestInMs of [5000, 0, 5000]) {
+      send.mockResolvedValueOnce({ operation, nextRequestInMs });
+      await exp.write("advance");
+      await actions.apply(queue.submitAction.mock.calls.at(-1)![0]);
+      const result = await exp.read<Data>("status");
+      if (nextRequestInMs) expect(result.nextRequestInMs).toBeGreaterThan(0);
+      else expect(result.nextRequestInMs).toBeNull();
+    }
+    get.mockResolvedValueOnce({ operation: { ...operation, state: "complete" } });
+    expect(await exp.read("status")).toMatchObject({ state: "complete", nextRequestInMs: null });
+    exp.close();
+  });
   it("keeps a transfer tied to the original approval and reads status without advancing", async () => {
     const { api, session, actions, queue, tool, send } = setup();
     api.tools = async () => [{ name: "site_export_start" }, { name: "site_export_status" }];

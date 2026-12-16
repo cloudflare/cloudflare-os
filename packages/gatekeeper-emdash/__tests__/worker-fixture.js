@@ -830,12 +830,67 @@ export class Test extends DurableObject {
         using picker = transferFrame.ui;
         if (!(await picker.browse(root)).items.length) throw Error("empty transfer picker");
       }
+      const transferUrl = "https://login.example.org/_emdash/admin/transfer";
+      const { class: transferClass } = await transferUser.getGatekeeperClassFor(transferUrl);
+      const transferBinding = this.ctx.facets.get("transfer-" + code, () => ({
+        class: transferClass,
+      }));
+      const tags = (await transferBinding.getAutoApprovableActions()).map((kind) => kind.tag);
+      const staging = [
+        "emdash-transfers-createimport",
+        "emdash-import-uploadfile",
+        "emdash-import-analyze",
+      ];
+      if (staging.some((tag) => tags.includes(tag) !== (code === "analyzer")))
+        throw Error("offered staging without analysis permission");
+      const transferQueue = new Queue();
+      using transfers = await transferBinding.startSession(transferQueue);
+      using stagedImport = await transfers.getImport("one");
+      if (code !== "analyzer") {
+        for (const attempt of [
+          () => transfers.createImport(new Uint8Array([1])),
+          () => stagedImport.uploadFile("data/a", new Uint8Array([1])),
+          () => stagedImport.analyze(),
+        ]) {
+          let refused = false;
+          try {
+            await attempt();
+          } catch (error) {
+            refused = error.message.includes("transfer:analyze");
+          }
+          if (!refused || transferQueue.actions.length)
+            throw Error("unavailable staging action queued");
+        }
+        if (code === "executor") {
+          await stagedImport.execute("package", "plan");
+          if (transferQueue.actions.length !== 1)
+            throw Error("execution-only import could not start");
+        }
+      }
       if (code === "analyzer") {
+        await stagedImport.analyze();
+        if (transferQueue.actions.length !== 1) throw Error("analysis was not queued");
+        const expandTransfer = await transferUser.ensureResources(["export"]);
+        const expansion = await worker.fetch(new Request(expandTransfer.url), this.env, this.ctx);
+        const html = await expansion.text();
+        if (html.includes('name="token"') || !html.includes("reconnect explicitly"))
+          throw Error("offered OAuth expansion with a personal token");
+        const pat = await worker.fetch(
+          new Request(expandTransfer.url, {
+            method: "POST",
+            headers: { Origin: url.origin },
+            body: new URLSearchParams({ token: "ec_pat_example", replace: "yes" }),
+          }),
+          this.env,
+          this.ctx,
+        );
+        if (pat.status !== 400 || !(await pat.text()).includes("reconnect explicitly"))
+          throw Error("accepted a personal token during OAuth expansion");
         await oauthAccount(
           [],
           "transfer:export transfer:analyze transfer:execute",
           "swapped",
-          await transferUser.ensureResources(["export"]),
+          expandTransfer,
         );
         let refusedSwap = false;
         try {

@@ -190,7 +190,12 @@ export class EmDashAccount extends McpAccountBase<Env> {
     const granted = this.grantedOAuthScope()?.split(" ");
     if (permission === "visitor" && !granted)
       return "Visitor comments require confirmed OAuth content:write access. Use the site's comment form.";
-    const scope = permission === "media" ? "media:write" : "content:write";
+    const scope =
+      permission === "media"
+        ? "media:write"
+        : permission === "content" || permission === "visitor"
+          ? "content:write"
+          : permission;
     if (granted && !granted.includes(scope) && !granted.includes("admin"))
       return "Reconnect with " + scope + " to submit changes to this resource.";
     return undefined;
@@ -214,10 +219,17 @@ export class EmDashAccount extends McpAccountBase<Env> {
       throw new Error("EmDash identity changed or could not be verified. Create a fresh binding.");
     return this.requireServer().serverId;
   }
+  #expandingOAuth() {
+    const additions = this.ctx.storage.kv.get<string[] | boolean>("requestedExpansion");
+    return (
+      this.server()?.auth === "oauth" && !!(Array.isArray(additions) ? additions.length : additions)
+    );
+  }
   async selection(nonce: string) {
     if (!this.awaitingSelection(nonce)) return null;
     return {
       origin: this.hasConnectedServer() ? new URL(this.requireServer().endpoint).origin : "",
+      oauthOnly: this.#expandingOAuth(),
       unverified: this.hasConnectedServer() && this.#identity().startsWith("connection:"),
       scopes: requestedScopes(this.ctx.storage.kv.get<string[]>("requestedTypes") ?? []),
       extra: this.hasConnectedServer()
@@ -237,6 +249,7 @@ export class EmDashAccount extends McpAccountBase<Env> {
     const id = crypto.randomUUID();
     const key = "pat:" + id;
     if (token) {
+      if (this.#expandingOAuth()) throw new Error("Use OAuth to add permissions to this account.");
       if (!/^ec_pat_[a-zA-Z0-9_-]+$/.test(token)) throw new Error("Invalid EmDash token.");
       this.ctx.storage.kv.put(key, token);
     }
@@ -278,6 +291,14 @@ export class EmDashAccount extends McpAccountBase<Env> {
     // handoff. Only an explicit reconnect may narrow the current grant.
     const additions = this.ctx.storage.kv.get<string[] | boolean>("expansion:" + serverId);
     if (!additions) return;
+    // A different popup can commit an OAuth grant while a personal token is
+    // staged. Read probes cannot prove that the token preserves write access.
+    if (this.requireServer().auth === "oauth" && this.ctx.storage.kv.get("pat:" + serverId)) {
+      this.#forget(serverId);
+      throw new Error(
+        "Use OAuth to add permissions. To switch to a personal token, reconnect explicitly or connect a separate account.",
+      );
+    }
     const next = this.#granted(this.#types(serverId), scope);
     const current = this.grantedOAuthScope();
     const live = this.#granted(this.#types(), current);
@@ -426,7 +447,13 @@ const optionalScopes = [
 ];
 function form(
   path: string,
-  selection: { origin: string; unverified: boolean; scopes: string[]; extra: string[] },
+  selection: {
+    origin: string;
+    oauthOnly: boolean;
+    unverified: boolean;
+    scopes: string[];
+    extra: string[];
+  },
   failed = false,
 ) {
   const { origin, scopes } = selection;
@@ -451,11 +478,15 @@ function form(
     summary{cursor:pointer} details{margin-top:1rem}details label{font-weight:400;margin:6px 0}input[type=checkbox]{width:auto}
     button{margin-top:20px;background:var(--contrast);color:var(--on-contrast);cursor:pointer}</style></head>
     <body><main><h1>${origin ? "Reconnect" : "Connect"} EmDash</h1>
-    <p class="sub">Sign in on your EmDash site or use a personal access token from your profile. Only connect sites you trust.</p>
-    ${failed ? '<p class="err" role="alert">Could not connect. Check the HTTPS site address and account access. To add permissions, use a token that can read both the existing and requested resources, sign in with OAuth, or connect a separate account.</p>' : ""}
+    <p class="sub">${
+      selection.oauthOnly
+        ? "Sign in with OAuth to add permissions. Workshop cannot verify that a personal token preserves existing permissions. To switch to one, reconnect explicitly or connect a separate account."
+        : "Sign in on your EmDash site or use a personal access token from your profile. Only connect sites you trust."
+    }</p>
+    ${failed ? '<p class="err" role="alert">Could not connect. Check the HTTPS site address and account access.' + (selection.oauthOnly ? "" : " To add permissions, use a token that can read both the existing and requested resources, sign in with OAuth, or connect a separate account.") + "</p>" : ""}
     <form method="post" action="${escapeHtml(path)}">
     <label for="site">EmDash site</label><input type="url" id="site" name="site" placeholder="https://example.com" required value="${escapeHtml(origin)}" ${origin ? "readonly" : "autofocus"}>
-    <label for="token">Personal access token (optional)</label><input id="token" name="token" type="password" autocomplete="off" placeholder="Leave blank to sign in">
+    ${selection.oauthOnly ? "" : '<label for="token">Personal access token (optional)</label><input id="token" name="token" type="password" autocomplete="off" placeholder="Leave blank to sign in">'}
     <details><summary>OAuth permissions</summary><p>Requested scopes include ${escapeHtml(scopes.join(", "))}.</p>${extras}</details>
     ${
       origin

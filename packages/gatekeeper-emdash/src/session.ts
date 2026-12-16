@@ -16,7 +16,13 @@ import {
   type TaggedAction,
 } from "@gadgets/gatekeeper-kit/actions";
 import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
-import { optionalWritePermission, type Grant, type Kind, type Ref } from "./resources";
+import {
+  needsImportAnalysis,
+  optionalWritePermission,
+  type Grant,
+  type Kind,
+  type Ref,
+} from "./resources";
 import { ensureParent, privateNeed, requirements, taxonomyGroup, type TrashPage } from "./access";
 import {
   prepareEntryRead,
@@ -112,6 +118,9 @@ function boundedPluginResult(result: Data) {
 }
 function trashPageKey(collection: unknown, id: unknown) {
   return "trashPage:" + JSON.stringify([str(collection), str(id)]);
+}
+function retryKey(r: Ref, epoch: string) {
+  return "transferRetry:" + JSON.stringify([epoch, r.kind, r.id]);
 }
 function reviewKey(r: Ref) {
   return "review:" + r.kind + ":" + str(r.id);
@@ -711,6 +720,24 @@ export class Actions {
       await filterDraftLocales(this.api, result, str(r.id), obj(args.options ?? {}).locale);
     if ((await this.api.epoch()) !== epoch)
       throw new Error("Your EmDash account changed during this read.");
+    if (method === "status" && (r.kind === "Export" || r.kind === "Import") && !temporary(r.id)) {
+      // MCP reports zero or omits the delay on a status-only read. Keep the
+      // last step's deadline across sessions, but never past a terminal state.
+      const key = retryKey(r, epoch);
+      const deadline = this.storage.kv.get<number>(key);
+      if (deadline !== undefined) {
+        const remaining = deadline - Date.now();
+        const operation = obj(result.value);
+        if (
+          remaining > 0 &&
+          ["pending", "running", "analyzing", "verifying"].includes(str(operation.state))
+        ) {
+          const reported = operation.nextRequestInMs;
+          operation.nextRequestInMs =
+            typeof reported === "number" ? Math.max(reported, remaining) : remaining;
+        } else this.storage.kv.delete(key);
+      }
+    }
     const trackAll =
       (r.kind === "MediaLibrary" && method === "listFolders") ||
       (r.kind === "Layout" && method === "listSections");
@@ -758,7 +785,11 @@ export class Actions {
     }
     return result;
   }
-  #writeEpoch(method: string) {
+  #writeEpoch(kind: Kind, method: string) {
+    if (needsImportAnalysis(kind, method)) return this.api.epoch("transfer:analyze");
+    // MCP permits one-time approval for starting and advancing, but not cancelling.
+    if (kind === "Import" && (method === "cancel" || method === "abandon"))
+      return this.api.epoch("transfer:execute");
     if (method === "postComment") return this.api.epoch("visitor");
     return this.api.epoch(optionalWritePermission(this.grant.ref.kind));
   }
@@ -771,7 +802,7 @@ export class Actions {
     // their assignments and are omitted from the list of live siblings.
     if (ref.single && method === "setTerms")
       throw new ActionApplyError("Change term assignments through the collection.");
-    const epoch = await this.#writeEpoch(method);
+    const epoch = await this.#writeEpoch(ref.kind, method);
     const r = this.#ref(ref, epoch);
     if (r.kind === "BlockType") this.#checkPendingBlock(view, r, epoch);
     if (method === "restoreRevision" && temporary(r.id))
@@ -999,7 +1030,7 @@ export class Actions {
     try {
       if (file && file.size !== change.file?.size)
         throw new ActionApplyError("The declared size differs from the supplied file.");
-      if ((await this.#writeEpoch(method)) !== epoch)
+      if ((await this.#writeEpoch(r.kind, method)) !== epoch)
         throw new ActionApplyError("EmDash reconnected. Review this change again.");
       if (r.kind === "Bylines") {
         const source = method === "create" ? obj(input.input).translationOf : undefined;
@@ -1053,7 +1084,7 @@ export class Actions {
     let dispatched = false;
     let releaseFile = false;
     try {
-      if (x.epoch !== (await this.#writeEpoch(x.method)))
+      if (x.epoch !== (await this.#writeEpoch(x.ref.kind, x.method)))
         throw new Error("EmDash reconnected. Review this change again.");
       const resume = x.method === "resumeAfterReview";
       const ref = this.#ref(x.ref, x.epoch, !resume);
@@ -1103,6 +1134,17 @@ export class Actions {
       }
       if (createsEntry(x)) answer.revision = typeof d._rev === "string" && d._rev ? d._rev : null;
       this.storage.transactionSync(() => {
+        if (
+          (ref.kind === "Export" || ref.kind === "Import") &&
+          (x.method === "advance" || x.method === "analyze")
+        ) {
+          const operation = record(d);
+          const delay = d.nextRequestInMs ?? operation.nextRequestInMs;
+          const key = retryKey(ref, x.epoch);
+          if (typeof delay === "number" && Number.isFinite(delay) && delay > 0)
+            this.storage.kv.put(key, Date.now() + delay);
+          else this.storage.kv.delete(key);
+        }
         if (resume && x.review && this.#sameReview(ref, x.review))
           this.storage.kv.delete(reviewKey(ref));
         if (answer.id || answer.revision)

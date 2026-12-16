@@ -224,6 +224,8 @@ export class EmDashGatekeeper extends DurableObject<Env, Props> implements Gatek
     const { grant, identity } = this.ctx.props;
     const permission = optionalWritePermission(grant.ref.kind);
     if (permission && !(await this.#account().canWrite(identity, permission))) return [];
+    if (grant.ref.kind === "Transfers" || grant.ref.kind === "Import")
+      return allowedKinds(grant, await this.#account().canWrite(identity, "transfer:analyze"));
     return allowedKinds(grant);
   }
   async startSession(queue: RpcStub<ApprovalQueue>, branch?: BranchView) {

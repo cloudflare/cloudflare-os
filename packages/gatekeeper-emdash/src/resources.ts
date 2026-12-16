@@ -79,6 +79,14 @@ export type Ref = {
 };
 export type Grant = { origin: string; ref: Ref; tools?: Record<string, string>; url: string };
 
+/** Staging requires permanent permission even when execution can use a one-time approval. */
+export function needsImportAnalysis(kind: Kind, method: string) {
+  return (
+    (kind === "Transfers" && method === "createImport") ||
+    (kind === "Import" && (method === "uploadFile" || method === "analyze"))
+  );
+}
+
 /** These grants can remain usable when EmDash narrows OAuth consent to reads. */
 export function optionalWritePermission(kind: Kind) {
   if (kind === "Entry") return "content";

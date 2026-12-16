@@ -203,7 +203,12 @@ export async function digest(parts: unknown[]) {
     n.toString(16).padStart(2, "0"),
   ).join("");
 }
-export type WritePermission = "content" | "visitor" | "media";
+export type WritePermission =
+  | "content"
+  | "visitor"
+  | "media"
+  | "transfer:analyze"
+  | "transfer:execute";
 export interface Source {
   origin: string;
   epoch(permission?: WritePermission): Promise<string>;
