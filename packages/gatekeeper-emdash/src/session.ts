@@ -762,12 +762,16 @@ export class Actions {
             ? "The term selection changed. Read terms() again and reconcile the current assignments."
             : "The byline or reference selection changed. Call read() and references() again and reconcile the current selections.",
         );
-      if (
-        x.method === "postComment" &&
-        e instanceof ProviderError &&
-        e.code === "USE_SITE_COMMENT_FORM"
-      )
-        throw new ActionApplyError("The site declined this visitor comment. Use its comment form.");
+      if (x.method === "postComment" && dispatched && e instanceof ProviderError) {
+        if (e.status === 429 && e.code === "RATE_LIMITED")
+          throw new ActionApplyError(
+            "EmDash rate-limited the comment. Wait before resubmitting it.",
+          );
+        if (e.code === "USE_SITE_COMMENT_FORM")
+          throw new ActionApplyError(
+            "The site declined this visitor comment. Use its comment form.",
+          );
+      }
       // Reselection creates a new binding. This queued call cannot acquire
       // its new fingerprint, whereas a catalog outage can still be retried.
       const changed = x.method === "call" && !dispatched && e instanceof PluginDefinitionError;

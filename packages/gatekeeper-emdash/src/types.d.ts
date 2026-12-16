@@ -441,13 +441,13 @@ export interface EmDashDiscussion {
    * for display only. List again after approval to edit or remove that comment.
    */
   list(status?: "open" | "resolved" | "all"): Promise<EmDashCursor<EmDashThreadDetails>>;
-
-  /** Finds people mentionable on this entry by display name. */
-  findPeople(query: string): Promise<EmDashPerson[]>;
 }
 
 /** Editorial discussion accessed through the collection that owns the entry. */
 export interface EmDashCollectionDiscussion extends EmDashDiscussion {
+  /** Searches the site's directory of mentionable people by display name. */
+  findPeople(query: string): Promise<EmDashPerson[]>;
+
   /** Opens a thread belonging to this entry. */
   getThread(id: string): Promise<EmDashThread>;
 

@@ -975,6 +975,23 @@ describe("queued changes", () => {
     );
     expect(send).not.toHaveBeenCalled();
   });
+  it.each([
+    [429, "RATE_LIMITED", "Wait before resubmitting"],
+    [429, "HTTP_ERROR", "may or may not have taken effect"],
+    [503, "RATE_LIMITED", "may or may not have taken effect"],
+  ] as const)(
+    "classifies a visitor comment refusal of HTTP %i %s without a retry",
+    async (status, code, message) => {
+      const { session, actions, queue, send } = setup();
+      const editor = await session(article);
+      await editor.write("postComment", {
+        input: { authorName: "Reader", authorEmail: "reader@example.org", body: "Hello" },
+      });
+      send.mockRejectedValueOnce(new ProviderError(status, code));
+      await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(message);
+      expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
   it("filters edited and created redirects on each page while retaining the provider cursor", async () => {
     const { session, get } = setup();
     const ref = { kind: "Redirects" } as const;
@@ -3561,6 +3578,28 @@ describe("domain behavior and observer coverage", () => {
       expect(desc.containsRestrictedData).toBe(false);
     },
   );
+  it.each([
+    ["listMenus", "menus", { id: "m", name: "main", label: "Main", locale: "en" }],
+    ["listWidgetAreas", "widget-areas", { name: "footer", label: "Footer" }],
+  ] as const)(
+    "authorizes %s summaries through the inventory even after deletion",
+    async (method, path, summary) => {
+      const { session, api, queue, get } = setup();
+      const layout = await session({ kind: "Layout" });
+      const menu = method === "listMenus";
+      get.mockResolvedValueOnce({
+        items: [{ id: "area", ...summary, itemCount: 5, widgets: [{}] }],
+      });
+      expect(await layout.read(method, menu ? { locale: "en" } : {})).toEqual([summary]);
+      const observed = queue.authorizeObservation.mock.calls[0][0].subresources!;
+      expect(observed).toEqual(requirements(origin, [menu ? [path, "en"] : [path]]));
+      get.mockResolvedValueOnce({ items: [] });
+      expect(await canRead(api, observed)).toEqual([true]);
+      expect(get).toHaveBeenLastCalledWith(path, { locale: menu ? "en" : undefined });
+      get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
+      expect(await canRead(api, observed)).toEqual([false]);
+    },
+  );
   it("previews a child with the saved parent ID after approving just the parent", async () => {
     const { session, get, send, queue, actions } = setup();
     const menu = await session({ kind: "Menu", id: "main", locale: "en" });
@@ -4146,6 +4185,23 @@ describe("domain behavior and observer coverage", () => {
     const action = queue.submitAction.mock.calls[0][1];
     expect(action.autoApprovable).toBe(false);
     expect(JSON.stringify(action)).toContain("no variant in this entry");
+  });
+  it("keeps site-wide mention searches out of single-entry discussions", async () => {
+    const { session, get, queue } = setup();
+    const direct = (await session(article)).child("Discussion");
+    expect(sessionTypes(source, "Entry")).not.toContain("findPeople(");
+    expect(sessionTypes(source, "Collection")).toContain("findPeople(");
+    await expect(direct.read("findPeople", { query: "Sam" })).rejects.toThrow("Collection binding");
+    expect(get).not.toHaveBeenCalled();
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
+    const discussion = (await session(collectionEntry)).child("Discussion");
+    const person = { name: "Sam", id: "writer" };
+    get
+      .mockResolvedValueOnce({ item: story, _rev: "1" })
+      .mockResolvedValueOnce({ items: [person] });
+    expect(await discussion.read("findPeople", { query: "Sam" })).toEqual([person]);
+    expect(get).toHaveBeenLastCalledWith("content/posts/en1/threads/mentionable", { q: "Sam" });
+    expect(queue.authorizeObservation.mock.calls[0][0].containsRestrictedData).toBe(true);
   });
   it("checks all returned thread parents and requires the collection to create one", async () => {
     const { session, queue, get } = setup();

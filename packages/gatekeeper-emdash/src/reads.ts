@@ -673,6 +673,10 @@ export async function lookup(
     const slug = snapshot._slug;
     return typeof slug === "string" || slug === null ? { ...item, slug } : item;
   };
+  // Mention suggestions search the whole site, including people with no
+  // connection to this entry. A direct reviewer can still read its threads.
+  if (action === "Discussion.findPeople" && r.single)
+    throw new Error("Open the entry through a Collection binding to search for people to mention.");
   // EmDash accepts a slug here and returns no resolved entry ID.
   if (action === "Entry.terms" && r.single)
     throw new Error("Open the entry through a Collection binding to read term assignments.");
@@ -1420,7 +1424,9 @@ export async function lookup(
           : await api.tool("menu_translations", { id: a.id });
       return result(
         rows(d.translations ?? d.items).map((m) => {
-          add("menu", m.name, m.id, m.locale);
+          // Summaries omit the draft-dependent count. A translation
+          // lookup also discloses which menus belong to the same group.
+          if (method === "menuTranslations") add("menu", m.name, m.id, m.locale);
           return pick(m, menuKeys);
         }),
       );
@@ -1469,8 +1475,9 @@ export async function lookup(
             )
           : await all(path),
         (x) => {
+          // Section lists include content. Area lists expose only names
+          // and labels under the inventory's widgets:read permission.
           if (sections) add("section", str(x.slug), str(x.id));
-          else add("area", x.name, x.id);
           return pick(
             x,
             sections
