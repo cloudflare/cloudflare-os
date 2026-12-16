@@ -2321,5 +2321,47 @@ describe('ChatSession', () => {
         expect(afterSnap.items.filter((i) => i.kind === 'assistant').map((i) => i.traceTitle)).toEqual(['Earlier work', 'Later work'])
       })
     })
+
+    it('publishes loaded history immediately even when metadata and pending actions are still pending', async () => {
+      const neverChats = new Promise<AiChatMetadata[]>(() => {})
+      const historyPage: AiChatHistoryPage = {
+        messages: [userMessage(0, 'Check build'), workMessage(1), agentMessage(2, 'Build is green.')],
+        activityTitles: { 'p:1:1': 'Checked build files' },
+      }
+      const fake = fakeOverseer(neverChats, { 0: historyPage })
+      fake.listActions.mockReturnValue(new Promise(() => {}))
+      const session = await started(fake)
+      const snap = session.getSnapshot()
+      expect(snap.status).toBe('ready')
+      if (snap.status !== 'ready') return
+      const reply = snap.items.find((item) => item.kind === 'assistant')
+      expect(reply?.text).toBe('Build is green.')
+      expect(reply?.traceTitle).toBe('Checked build files')
+    })
+
+    it('does not loop on a rejecting 16-span batch and still drains remaining queued spans', async () => {
+      vi.useFakeTimers()
+      const messages: AiChatMessage[] = []
+      for (let i = 0; i < 18; i++) {
+        messages.push(userMessage(i * 3, `Ask ${i}`), workMessage(i * 3 + 1), agentMessage(i * 3 + 2, `Reply ${i}`))
+      }
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1, agentAuthor)]), { 0: page(...messages) })
+      fake.nameChatActivity
+        .mockRejectedValueOnce(new Error('backend does not support nameChatActivity'))
+        .mockImplementationOnce(async (_chatId, spans) => {
+          const out: Record<string, string> = {}
+          for (const s of spans) out[`p:${s.firstSequence}:${s.lastSequence}`] = `Named ${s.firstSequence}`
+          return out
+        })
+      const session = await started(fake)
+      for (let i = 0; i < 18; i++) {
+        session.markActivityVisible({ kind: 'phase', firstSequence: i * 3 + 1, lastSequence: i * 3 + 1 })
+      }
+      fake.server().metadata(chat(0, 'Chat', 2))
+      await vi.advanceTimersByTimeAsync(250)
+      expect(fake.nameChatActivity).toHaveBeenCalledTimes(2)
+      expect(fake.nameChatActivity.mock.calls[0][1]).toHaveLength(16)
+      expect(fake.nameChatActivity.mock.calls[1][1]).toHaveLength(2)
+    })
   })
 })

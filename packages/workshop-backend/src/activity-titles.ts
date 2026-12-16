@@ -9,8 +9,9 @@ import {
   containsCredentialPattern,
   extractCodeIntent,
 } from "@gadgets/workshop-shared/chat-activity";
+import { isCloudflareLimitsEnabled } from "./ai-gateway-billing/config.js";
 import { completeText } from "./ai-invoke.js";
-import { getModel, type UserGatewayRouting } from "./ai-models.js";
+import { getModel } from "./ai-models.js";
 import { createWorkshopLogger } from "./observability.js";
 import {
   chatKey,
@@ -27,6 +28,7 @@ const MAX_ASK_CHARS = 200;
 const MAX_SPAN_DIGEST_CHARS = 400;
 const MAX_ASK_LOOKBACK = 40;
 const MAX_SCAN_WINDOW_ROWS = 40;
+const MAX_TITLES_PER_LIMITED_CHAT = 64;
 const QUICK_MODEL_TIMEOUT_MS = 15_000;
 
 // Strip credentials, paths, queries, and fragments from URLs (including share-link bearer
@@ -70,7 +72,6 @@ export type ActivityTitleContext = {
   active: boolean;
   restricted: boolean;
   getCallerQuickModel: () => Promise<ActivityTitleQuickModel | undefined>;
-  checkUsage?: () => Promise<{ allowed: boolean; userGateway?: UserGatewayRouting }>;
 };
 /**
  * Reads persisted quick-model activity titles whose first message sits in `messages` (assumed
@@ -163,8 +164,39 @@ function findPrecedingAsk(storage: OverseerStorage, chatId: number, beforeSeq: n
   return undefined;
 }
 
+function extractMsgEntries(storage: OverseerStorage, msg: StoredChatMessage, kind: "phase" | "rollup"): {
+  entries: string[];
+  hasWork: boolean;
+} {
+  const entries: string[] = [];
+  let hasWork = false;
+  if (msg.type === "message" && msg.author.type === "agent") {
+    if (kind === "rollup" && msg.message.trim().length > 0) {
+      const note = clipClean(msg.message, 120);
+      if (note) entries.push(`Note: ${note}`);
+    }
+    for (const tc of msg.toolCalls ?? []) {
+      hasWork = true;
+      entries.push(clipClean(describeToolCall(tc), 100) ?? "tool call");
+    }
+  } else if (msg.type === "action") {
+    const rec = storage.actions.get(msg.actionId);
+    if (rec?.type === "observation" && rec.caller.from === "agent") {
+      hasWork = true;
+      const title = clipClean(rec.description.title, 72) ?? "Agent observation";
+      entries.push(rec.state === "rejected" ? `${title} (failed)` : title);
+    }
+  } else if (msg.type === "useGadget") {
+    hasWork = true;
+    entries.push("Used workspace gadget");
+  }
+  return { entries, hasWork };
+}
+
 function buildSpanDigest(storage: OverseerStorage, chatId: number, span: ChatActivitySpan): string | undefined {
-  // Stream with bounded O(1) memory: keep the first 4 and last 2 entries plus total count.
+  // Stream with O(1) memory and bounded I/O: retain only up to 4 leading and 2 trailing short
+  // digest strings — never buffering full StoredChatMessage payloads — and stop scanning early
+  // once both windows are populated.
   const head: string[] = [];
   const tail: string[] = [];
   let total = 0;
@@ -179,52 +211,42 @@ function buildSpanDigest(storage: OverseerStorage, chatId: number, span: ChatAct
     }
   };
 
-  const visit = (msg: StoredChatMessage) => {
-    if (msg.type === "message" && msg.author.type === "agent") {
-      if (span.kind === "rollup" && msg.message.trim().length > 0) {
-        const note = clipClean(msg.message, 120);
-        if (note) record(`Note: ${note}`);
-      }
-      for (const tc of msg.toolCalls ?? []) {
-        hasWork = true;
-        record(clipClean(describeToolCall(tc), 100) ?? "tool call");
-      }
-    } else if (msg.type === "action") {
-      const rec = storage.actions.get(msg.actionId);
-      if (rec?.type === "observation" && rec.caller.from === "agent") {
-        hasWork = true;
-        const title = clipClean(rec.description.title, 72) ?? "Agent observation";
-        record(rec.state === "rejected" ? `${title} (failed)` : title);
-      }
-    } else if (msg.type === "useGadget") {
-      hasWork = true;
-      record("Used workspace gadget");
-    }
-  };
-
-  // Bound storage I/O on arbitrarily wide spans by reading at most MAX_SCAN_WINDOW_ROWS from the
-  // start and end of the span rather than scanning the entire chat history.
   const prefix = chatKeyPrefix(chatId);
   const start = chatKey(chatId, span.firstSequence);
   const end = chatKey(chatId, span.lastSequence + 1);
   const width = span.lastSequence - span.firstSequence + 1;
   if (width <= MAX_SCAN_WINDOW_ROWS * 2) {
     for (const msg of storage.chats.list({ prefix, start, end, limit: MAX_SCAN_WINDOW_ROWS * 2 })) {
-      visit(msg);
+      if (msg.type === "changes") continue;
+      const extracted = extractMsgEntries(storage, msg, span.kind);
+      if (extracted.hasWork) hasWork = true;
+      for (const entry of extracted.entries) record(entry);
     }
   } else {
     let lastHeadSeq = -1;
     for (const msg of storage.chats.list({ prefix, start, end, limit: MAX_SCAN_WINDOW_ROWS })) {
       lastHeadSeq = msg.sequence;
-      visit(msg);
+      if (msg.type === "changes") continue;
+      const extracted = extractMsgEntries(storage, msg, span.kind);
+      if (extracted.hasWork) hasWork = true;
+      for (const entry of extracted.entries) record(entry);
+      if (head.length >= 4 && hasWork) break;
     }
-    const tailMsgs: StoredChatMessage[] = [];
+    // Collect only up to 2 short trailing digest strings without retaining any message objects.
+    const tailRev: string[] = [];
     for (const msg of storage.chats.list({ prefix, start, end, reverse: true, limit: MAX_SCAN_WINDOW_ROWS })) {
       if (msg.sequence <= lastHeadSeq) break;
-      tailMsgs.push(msg);
+      if (msg.type === "changes") continue;
+      const extracted = extractMsgEntries(storage, msg, span.kind);
+      if (extracted.hasWork) hasWork = true;
+      for (let i = extracted.entries.length - 1; i >= 0; i--) {
+        tailRev.push(extracted.entries[i]);
+        if (tailRev.length >= 2) break;
+      }
+      if (tailRev.length >= 2) break;
     }
-    for (let i = tailMsgs.length - 1; i >= 0; i--) {
-      visit(tailMsgs[i]);
+    for (let i = tailRev.length - 1; i >= 0; i--) {
+      record(tailRev[i]);
     }
   }
   if (!hasWork || total === 0) return undefined;
@@ -332,6 +354,15 @@ export async function nameChatActivitySpans(
   // Only generate titles while the chat is idle so live phases never freeze prematurely.
   if (missing.length === 0 || ctx.active) return resolved;
 
+  // On usage-limited deployments, bound passive title spend per chat with a read-only count
+  // rather than consuming the owner's daily agent-turn allowance.
+  if (isCloudflareLimitsEnabled(ctx.env)) {
+    let existingCount = 0;
+    for (const _ of ctx.storage.chatActivityTitles.list({ prefix: chatKeyPrefix(chatId) })) {
+      existingCount++;
+      if (existingCount >= MAX_TITLES_PER_LIMITED_CHAT) return resolved;
+    }
+  }
   const sections: string[] = [];
   const eligible = new Map<string, ChatActivitySpan>();
   for (const { key, span } of missing) {
@@ -358,25 +389,13 @@ export async function nameChatActivitySpans(
     return resolved;
   }
   if (!quick || ctx.isDeleted()) return resolved;
-  // On restricted-data workspaces, never send chat excerpts passively to a viewer-configured
-  // third-party quick model (only the deployment's own AI Gateway quick model has apiToken === "").
-  if (ctx.restricted && quick.config.apiToken !== "") return resolved;
-
-  let userGateway: UserGatewayRouting | undefined;
-  if (ctx.checkUsage) {
-    try {
-      const usage = await ctx.checkUsage();
-      if (!usage.allowed) return resolved;
-      userGateway = usage.userGateway;
-    } catch (err) {
-      logger.warn("Failed to check usage for chat activity titles", {
-        event: "chat.activity_titles.usage.failed",
-        chatId,
-        statusCode: extractStatusCode(err),
-      });
-      return resolved;
-    }
-  }
+  // On restricted-data workspaces, allow passive naming only on the deployment's own Cloudflare
+  // AI Gateway quick model (never third-party tokens, keyless Ollama, or custom apiUrls).
+  const isDeploymentGateway =
+    quick.config.provider === "cloudflare" &&
+    quick.config.apiToken === "" &&
+    !quick.config.apiUrl;
+  if (ctx.restricted && !isDeploymentGateway) return resolved;
 
   if (ctx.isDeleted()) return resolved;
   const preMeta = ctx.storage.chatMeta.get(chatId);
@@ -386,7 +405,6 @@ export async function nameChatActivitySpans(
   try {
     text = await completeText(
       getModel(ctx.env, quick.config, quick.initiator, {
-        userGateway,
         metadata: { source: "activity-titles", gadgetId: ctx.gadgetId, chatId },
       }),
       {

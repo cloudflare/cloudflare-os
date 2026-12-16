@@ -82,29 +82,26 @@ export function useActivityTitles({
     if (typeof rpc.nameChatActivity !== "function") return;
 
     const batch: ChatActivitySpan[] = [];
-    const batchKeys: string[] = [];
     for (const [key, span] of visibleSpansRef.current) {
       if (cached?.has(key)) continue;
       const askedId = `${activeChatId}:${key}`;
       if (askedKeysRef.current.has(askedId)) continue;
       askedKeysRef.current.add(askedId);
       batch.push(span);
-      batchKeys.push(askedId);
       if (batch.length >= MAX_SPANS_PER_BATCH) break;
     }
 
     if (batch.length === 0) return;
 
+    // Keep attempted keys in askedKeysRef for this connection even on rejection so a failing
+    // batch cannot loop; replacing the RPC stub on reconnect clears askedKeysRef.
     void rpc.nameChatActivity(activeChatId, batch).then(
       (titles) => {
         if (titles && Object.keys(titles).length > 0) {
           onReceived(activeChatId, titles);
         }
       },
-      () => {
-        // Release keys on transport/RPC error so a subsequent reconnect or visibility pass retries.
-        for (const askedId of batchKeys) askedKeysRef.current.delete(askedId);
-      },
+      () => {},
     );
 
     // If more visible spans remained beyond one batch, schedule another pass.

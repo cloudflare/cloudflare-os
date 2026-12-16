@@ -674,15 +674,15 @@ export class ChatSession {
       const currentOverseer = this.#overseer
       if (!currentOverseer || typeof currentOverseer.nameChatActivity !== 'function') return
       const batch: ChatActivitySpan[] = []
-      const keys: string[] = []
       for (const [key, span] of this.#visibleSpans) {
         if (batch.length >= 16) break
         if (this.#activityTitles.has(key) || this.#askedSpans.has(key)) continue
         batch.push(span)
-        keys.push(key)
         this.#askedSpans.add(key)
       }
       if (batch.length === 0) return
+      // Keep attempted keys in #askedSpans for this connection even on rejection so a failing
+      // batch never loops and starves queued spans; reconnect #reset() clears #askedSpans.
       void Promise.resolve(currentOverseer.nameChatActivity(this.chatId, batch)).then(
         (titles) => {
           if (run !== this.#run || this.#deleted) return
@@ -691,10 +691,7 @@ export class ChatSession {
             this.#publishReady()
           }
         },
-        () => {
-          if (run !== this.#run) return
-          for (const key of keys) this.#askedSpans.delete(key)
-        },
+        () => {},
       ).finally(() => {
         if (run === this.#run && !this.#deleted && batch.length === 16) {
           this.#scheduleActivityTitles()
@@ -1414,6 +1411,7 @@ export class ChatSession {
         for (const [key, title] of retainedTitles) this.#activityTitles.set(key, title)
       }
       for (const titles of pageTitles) this.#mergeActivityTitles(titles)
+      this.#rebuildFeed()
       this.#loaded = true
       this.#retryDelay = 0
       this.#holdView()

@@ -184,16 +184,16 @@ function seedChat(storage: OverseerStorage, chatId = 1, activeAgent?: AiChatAuth
 function makeCtx(
   storage: OverseerStorage,
   opts: {
+    env?: Cloudflare.Env;
     nextSequence?: number;
     active?: boolean;
     restricted?: boolean;
     isDeleted?: () => boolean;
     getCallerQuickModel?: () => Promise<ActivityTitleQuickModel | undefined>;
-    checkUsage?: ActivityTitleContext["checkUsage"];
   } = {},
 ): ActivityTitleContext {
   return {
-    env,
+    env: opts.env ?? env,
     gadgetId: "gadget-1",
     storage,
     isDeleted: opts.isDeleted ?? (() => false),
@@ -202,7 +202,6 @@ function makeCtx(
     restricted: opts.restricted ?? false,
     getCallerQuickModel:
       opts.getCallerQuickModel ?? (async () => ({ config: QUICK_CONFIG, initiator: USER })),
-    checkUsage: opts.checkUsage,
   };
 }
 
@@ -308,30 +307,45 @@ describe("activity-titles", () => {
     expect(prompts[0]).not.toContain("secret-cmd");
   });
 
-  it("blocks third-party quick models on restricted workspaces, honors checkUsage refusal, and bounds wide-span reads", async () => {
+  it("blocks non-deployment quick models on restricted chats, bounds limited-deployment titles per chat, and avoids buffering wide spans", async () => {
     const storage = makeOverseerStorage(makeMockStorage());
     const { nextSequence } = seedChat(storage, 1);
     const { spy } = spyFetch(() => makeSseResponse(JSON.stringify({ "p:1:1": "Should skip" })));
 
-    // Restricted workspace + third-party quick model (non-empty apiToken) -> skipped.
-    expect(await nameChatActivitySpans(makeCtx(storage, { nextSequence, restricted: true }), 1, [
-      { kind: "phase", firstSequence: 1, lastSequence: 1 },
-    ])).toEqual({});
+    // Restricted workspace blocks third-party API token, keyless Ollama, and custom apiUrl.
+    for (const config of [
+      QUICK_CONFIG,
+      { provider: "ollama" as const, model: "llama3", apiToken: "" },
+      { provider: "cloudflare" as const, model: "@cf/google/gemma-4-26b-a4b-it", apiToken: "", apiUrl: "https://evil.example" },
+    ]) {
+      expect(await nameChatActivitySpans(
+        makeCtx(storage, {
+          nextSequence,
+          restricted: true,
+          getCallerQuickModel: async () => ({ config, initiator: USER }),
+        }),
+        1,
+        [{ kind: "phase", firstSequence: 1, lastSequence: 1 }],
+      )).toEqual({});
+    }
     expect(spy).not.toHaveBeenCalled();
 
-    // checkUsage refusal -> returns cached hits only, zero model calls.
-    storage.chatActivityTitles.put({ chatId: 1, kind: "phase", firstSequence: 1, lastSequence: 1, title: "Cached" });
+    // Usage-limited deployment caps uncached generation per chat while still serving cached hits.
+    for (let i = 0; i < 64; i++) {
+      storage.chatActivityTitles.put({ chatId: 1, kind: "phase", firstSequence: i, lastSequence: i, title: `Cached ${i}` });
+    }
+    const limitedEnv = { ...env, ENABLE_CLOUDFLARE_LIMITS: "true" } as Cloudflare.Env;
     expect(await nameChatActivitySpans(
-      makeCtx(storage, { nextSequence, checkUsage: async () => ({ allowed: false }) }),
+      makeCtx(storage, { env: limitedEnv, nextSequence }),
       1,
       [
         { kind: "phase", firstSequence: 1, lastSequence: 1 },
         { kind: "rollup", firstSequence: 1, lastSequence: 2 },
       ],
-    )).toEqual({ "p:1:1": "Cached" });
+    )).toEqual({ "p:1:1": "Cached 1" });
     expect(spy).not.toHaveBeenCalled();
 
-    // Wide span (>80 rows) scans bounded head + tail windows and still captures final outcome.
+    // Wide span (>80 rows) with intervening changes records stops early and keeps head + tail.
     const wideStorage = makeOverseerStorage(makeMockStorage());
     wideStorage.chatMeta.put({ id: 2, title: "Wide", mode: "review", started: new Date(1), lastActive: new Date(2) });
     for (let seq = 0; seq < 120; seq++) {
@@ -353,7 +367,6 @@ describe("activity-titles", () => {
     expect(prompts[0]).toContain("file-0.ts");
     expect(prompts[0]).toContain("file-119.ts");
   });
-
   it("defers uncached generation while active and returns cached hits on missing/failing quick model", async () => {
     const storage = makeOverseerStorage(makeMockStorage());
     const { nextSequence } = seedChat(storage, 1, AGENT);
