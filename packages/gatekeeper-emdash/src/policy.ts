@@ -328,6 +328,10 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (locale) preview.inline("Locale", locale);
   const scheduledAt = x.restoreScheduledAt ?? x.cancelScheduledAt;
   if (scheduledAt) preview.inline("Scheduled publication", scheduledAt);
+  if (x.previousTerm) {
+    preview.inline("Previous slug", x.previousTerm.slug);
+    preview.inline("Term locale", x.previousTerm.locale);
+  }
   if (x.method === "postComment") {
     const comment = obj(x.args.input);
     preview

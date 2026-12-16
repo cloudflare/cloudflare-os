@@ -46,6 +46,7 @@ export interface ChangePreview {
   restoreBaseline?: string;
   restoreScheduledAt?: string;
   cancelScheduledAt?: string;
+  previousTerm?: { slug: string; locale: string };
   restoreState?: string;
   assignmentGroup?: string;
   affectedReferences?: string[];
@@ -775,6 +776,13 @@ export async function sendChange(
     case "Taxonomy.deleteTerm": {
       if (patch.parentId) await memberTerm(api, str(r.id), patch.parentId);
       const term = await memberTerm(api, str(r.id), a.id);
+      if (
+        patch.slug !== undefined &&
+        (change.previousTerm?.slug !== term.slug || change.previousTerm?.locale !== term.locale)
+      )
+        throw new ActionApplyError(
+          "The saved term URL changed. Read the term again and submit a new rename for review.",
+        );
       if (change.auto && termEditNeedsReview(patch, term))
         throw new ActionApplyError(
           "Changing the term slug or clearing its description requires manual review.",
@@ -1105,10 +1113,11 @@ export async function checkEdit(
   await ensureParent(api, r);
   if (r.kind === "Taxonomy" && method === "updateTerm") {
     const patch = obj(a.patch);
-    return (
-      termEditNeedsReview(patch) &&
-      termEditNeedsReview(patch, await memberTerm(api, str(r.id), a.id))
-    );
+    if (!termEditNeedsReview(patch)) return false;
+    const term = await memberTerm(api, str(r.id), a.id);
+    if (preview && patch.slug !== undefined)
+      preview.previousTerm = { slug: str(term.slug), locale: str(term.locale) };
+    return termEditNeedsReview(patch, term);
   }
   if (r.kind === "Asset") {
     const saved = await asset(api, r);

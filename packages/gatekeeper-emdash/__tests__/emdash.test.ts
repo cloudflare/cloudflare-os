@@ -2872,9 +2872,38 @@ describe("domain behavior and observer coverage", () => {
       { locale: "en" },
     );
     const pending = await taxonomy.write("createTerm", { input: { label: "Pending" } });
-    await taxonomy.write("updateTerm", { id: pending, patch: { slug: "new" } });
-    expect(queue.submitAction.mock.calls.at(-1)![1].autoApprovable).toBe(false);
+    await expect(
+      taxonomy.write("updateTerm", { id: pending, patch: { slug: "new" } }),
+    ).rejects.toThrow("Wait for the term to be saved");
   });
+  it.each(["slug", "locale"])(
+    "requires fresh approval if the term's %s changes before dispatch",
+    async (key) => {
+      const { session, actions, queue, get, send } = setup();
+      const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
+      const term = { id: "one", slug: "news", locale: "en" };
+      get.mockResolvedValue({ terms: [term] });
+      await taxonomy.write("updateTerm", { id: term.id, patch: { slug: "updates" } });
+      expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+        requirements(origin, [["term-list", "topics"]]),
+      );
+      const [id, approval] = queue.submitAction.mock.calls[0];
+      expect(approval.fields).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ label: "Previous slug", value: "news" }),
+          expect.objectContaining({ label: "Term locale", value: "en" }),
+        ]),
+      );
+      // The change arrives between apply-time policy evaluation and dispatch.
+      get
+        .mockResolvedValueOnce({ terms: [term] })
+        .mockResolvedValueOnce({
+          terms: [{ ...term, [key]: key === "slug" ? "announcements" : "fr" }],
+        });
+      await expect(actions.apply(id)).rejects.toThrow("saved term URL changed");
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
   it("checks for saved term copy before approving or applying a description clear", async () => {
     const { session, get, queue, actions, send } = setup();
     const term = { id: "term1", slug: "tag", locale: "en", description: "" };
@@ -2907,9 +2936,8 @@ describe("domain behavior and observer coverage", () => {
       ["term", "topics", "one"],
       ["term", "topics", "two"],
     ]);
-    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
-      expect.arrayContaining(ids),
-    );
+    const inventory = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    expect(inventory).toEqual(requirements(origin, [["term-list", "topics"]]));
     child.slug = "after";
     get.mockClear();
     const old = requirements(origin, [["term", "topics", "before", "two", "fr"]]);
@@ -2929,6 +2957,9 @@ describe("domain behavior and observer coverage", () => {
       { locale: "fr" },
     );
     terms[0].children = [];
+    expect(await canRead(api, inventory)).toEqual([true]);
+    get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, inventory)).toEqual([false]);
     expect(await canRead(api, ids)).toEqual([true, false]);
   });
   it("requires review for removed repeater rows and rechecks the list on apply", async () => {
@@ -3001,7 +3032,7 @@ describe("domain behavior and observer coverage", () => {
       ]);
       expect(visible[0]).not.toHaveProperty("translationGroup");
       expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toContain(
-        requirements(origin, [["term", "topics", "child-" + locale]])[0],
+        requirements(origin, [["term-list", "topics", locale]])[0],
       );
     }
     await actions.reject(queue.submitAction.mock.calls[0][0]);
@@ -4589,6 +4620,32 @@ describe("domain behavior and observer coverage", () => {
     await expect(
       checkEdit(api, collectionEntry, "update", { changes: { fields: { title: "Local" } } }),
     ).resolves.toBe(false);
+  });
+  it("omits deleted sections only on the editing branch and keeps the provider cursor", async () => {
+    const { session, queue, actions, get } = setup();
+    const layout = await session({ kind: "Layout" }, "editing");
+    const other = await session({ kind: "Layout" }, "other");
+    const removed = { id: "one", slug: "hero", content: [{ text: "Old" }] };
+    const kept = { id: "two", slug: "footer" };
+    get.mockImplementation(async (path, query) => {
+      if (path === "sections/hero") return removed;
+      if (path !== "sections") throw Error(path);
+      return query?.cursor === "next"
+        ? { items: [kept] }
+        : { items: [removed], nextCursor: "next" };
+    });
+    await layout.child("Section", "hero").write("delete");
+    const pages = layout.pages("listSections");
+    expect(await pages.next()).toEqual([]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["sections"]]),
+    );
+    expect(await pages.next()).toEqual([kept]);
+    expect(await pages.next()).toBeNull();
+    pages.close();
+    expect(await other.read("listSections")).toEqual([removed]);
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    expect(await layout.read("listSections")).toEqual([removed]);
   });
   it("verifies read and listed sections after a rename without following a reused slug", async () => {
     const { api, session, get, queue } = setup();

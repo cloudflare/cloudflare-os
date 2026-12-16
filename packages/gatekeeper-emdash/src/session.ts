@@ -527,6 +527,8 @@ export class Actions {
     let requiresReview = false;
     const preview: ChangePreview = {};
     if (method === "updateTerm" && (temporary(r.id) || temporary(input.id))) {
+      if (obj(input.patch).slug !== undefined)
+        throw new ActionApplyError("Wait for the term to be saved before changing its slug.");
       requiresReview = termEditNeedsReview(obj(input.patch));
     } else if (
       !temporary(r.id) &&
@@ -551,6 +553,13 @@ export class Actions {
     }
     if (method === "unschedule" && !preview.cancelScheduledAt)
       throw new ActionApplyError("Wait for the schedule to be saved before cancelling it.");
+    if (preview.previousTerm)
+      await authorize(view.queue, {
+        title: "Review EmDash term URL",
+        description: "Show the saved slug and locale before replacing a term URL.",
+        subresources: requirements(this.grant.origin, [["term-list", str(r.id)]]),
+        containsRestrictedData: false,
+      });
     if (preview.restoreScheduledAt || preview.cancelScheduledAt)
       await authorize(view.queue, {
         title: "Review scheduled EmDash publication",

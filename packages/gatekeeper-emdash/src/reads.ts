@@ -1342,7 +1342,10 @@ export async function lookup(
         : undefined;
       const created = preview?.created ?? [];
       const project = (x: Data) => {
-        if (!created.some((row) => row.id === x.id)) add("term", r.id, x.id);
+        // The entire tree is returned under taxonomies:read. Keep exact
+        // IDs for single-term and translation lookups, not list history.
+        if (method !== "listTerms" && !created.some((row) => row.id === x.id))
+          add("term", r.id, x.id);
         return pick(x, termKeys);
       };
       const edit = (x: Data) => preview?.edit(x) ?? x;

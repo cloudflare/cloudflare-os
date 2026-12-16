@@ -466,6 +466,21 @@ function simulateList(
     const a = x.args;
     const input = obj(a.input ?? {});
     const owned = sameResource(r, x);
+    if (r.kind === "Layout" && x.method === "delete") {
+      const target = x.ref;
+      const index = items.findIndex(
+        (row) =>
+          (method === "listSections" && target.kind === "Section" && row.slug === target.id) ||
+          (method === "listWidgetAreas" &&
+            target.kind === "WidgetArea" &&
+            row.name === target.id) ||
+          ((method === "listMenus" || method === "menuTranslations") &&
+            target.kind === "Menu" &&
+            row.name === target.id &&
+            row.locale === target.locale),
+      );
+      if (index >= 0) items.splice(index, 1);
+    }
     if (first && owned) {
       if (op === "Schema.listCollections" && x.method === "deleteCollection") {
         const i = items.findIndex((item) => item.slug === a.slug);
