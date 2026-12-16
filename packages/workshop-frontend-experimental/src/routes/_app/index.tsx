@@ -195,13 +195,14 @@ function Home() {
       }
     }
 
-    // Unplaced stars keep oldest-first order so newly starred items land at the end beside "+ Add shortcut".
+    // Unplaced stars keep their saved order (from before `starOrder` existed), while newly starred
+    // items always append via `setShortcutStarred`.
     const starredItems = [
-      ...workspaceStars.toReversed().flatMap((id) => {
+      ...workspaceStars.flatMap((id) => {
         const workspace = workspaceById.get(id)
         return workspace ? [workspaceEntry(workspace)] : []
       }),
-      ...starredOutputs.toReversed().flatMap((ref) => {
+      ...starredOutputs.flatMap((ref) => {
         const output = outputByKey.get(outputKey(ref))
         return output ? [outputEntry(output)] : []
       }),

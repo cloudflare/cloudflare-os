@@ -395,6 +395,62 @@ describe('StartShortcuts', () => {
     expect(onAdd).toHaveBeenCalledWith('workspace:x', 3)
   })
 
+  it('commits the previewed insertion slot when releasing without moving on a single-tile row', async () => {
+    const onAdd = vi.fn<(key: string, at?: number) => void>()
+    const single: StartShortcut[] = [
+      { kind: 'workspace', workspace: { id: 'c', title: 'Custom', workspaceLabel: 'CU' } },
+    ]
+
+    function DragOntoSingle() {
+      const trigger = usePinTrigger((el) => {
+        const source = el.closest('[data-drag-source]')
+        if (!source) return undefined
+        return { key: 'workspace:x', ghost: <span>XX</span>, pinned: false, from: source }
+      })
+      return (
+        <div className="flex w-[640px] flex-col items-center gap-8 p-6">
+          <div {...trigger}>
+            <button type="button" data-drag-source className="size-10 rounded-lg bg-kumo-fill">XX</button>
+          </div>
+          <StartShortcuts
+            shortcuts={single}
+            addable={[{ kind: 'workspace', key: 'workspace:x', label: 'Extra', workspaceLabel: 'XX' }]}
+            onSelect={() => {}}
+            onAdd={onAdd}
+          />
+        </div>
+      )
+    }
+
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+    root.render(<PinDragProvider><DragOntoSingle /></PinDragProvider>)
+
+    const source = await vi.waitFor(() => {
+      const el = host!.querySelector<HTMLElement>('[data-drag-source]')
+      expect(el).not.toBeNull()
+      return el!
+    })
+    const existing = host.querySelector<HTMLElement>('[data-card="workspace:c"]')!
+    const from = source.getBoundingClientRect()
+    const target = existing.getBoundingClientRect()
+    // Right half of the existing tile: before hover it maps to slot 0, inserting the placeholder
+    // before `workspace:c` and recentering the row. Releasing at the same point must still commit 0.
+    const dropX = target.right - 6
+    const dropY = target.top + target.height / 2
+
+    source.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1, pointerType: 'mouse', clientX: from.left + 10, clientY: from.top + 10 }))
+    window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 1, pointerType: 'mouse', clientX: dropX, clientY: dropY }))
+
+    await vi.waitFor(() => {
+      const cards = Array.from(host!.querySelectorAll<HTMLElement>('[data-card]')).map((el) => el.dataset.card)
+      expect(cards.slice(0, 2)).toEqual(['shortcut:incoming', 'workspace:c'])
+    })
+
+    window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1, pointerType: 'mouse', clientX: dropX, clientY: dropY }))
+    expect(onAdd).toHaveBeenCalledWith('workspace:x', 0)
+  })
+
   it('keeps long unbroken workspace titles from widening the composer on a narrow screen', async () => {
     host = document.createElement('div')
     host.className = 'flex h-[600px] w-[360px] flex-col'

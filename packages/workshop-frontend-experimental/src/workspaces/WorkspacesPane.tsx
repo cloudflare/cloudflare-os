@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Folder02Icon, PlusSignIcon, TickDouble02Icon } from '@/components/icons'
 import type { WorkspaceMetadataWithTimestamps } from '@gadgets/workshop-shared/api'
 import { Button, EmptyState, HeaderBubble, ListToolbar, NoMatches, PageLayout, SearchField, Tabs, formatActivity, useListView, useNarrowScreen } from '@gadgets/ui'
@@ -156,6 +156,13 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace,
   // Under the list on a narrow screen, in reach of a thumb; on desktop, Row 1 has the prominent
   // search bar + New button and Row 2 pairs the filter tabs with labeled Sort and View pills.
   const narrow = useNarrowScreen()
+  const filterCount = list.controls.filter.value.length
+  const setFilter = list.controls.filter.onChange
+  // Desktop shows single-select tabs rather than the multi-facet filter menu; drop any secondary
+  // narrow-screen filter when widening so no hidden filter stays applied.
+  useEffect(() => {
+    if (!narrow && filterCount > 1) setFilter(activeTab === ALL_TAB ? [] : [activeTab])
+  }, [narrow, filterCount, activeTab, setFilter])
   const toolbar = narrow
     ? (
         <ListToolbar

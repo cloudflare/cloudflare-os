@@ -238,7 +238,12 @@ const dragging = (ghost: Ghost, zones: Set<RegisteredPinZone>, hoverTargets: Set
 
       const at = drop && last instanceof PointerEvent ? dropAt(current, { x: last.clientX, y: last.clientY }) : undefined
       const result: PinDragResult = at?.over ? 'pinned' : at && fromZone && !at.occupied ? 'gone' : 'back'
-      at?.zone?.drop(normalized, at.at)
+      // When releasing without moving after a preview shifted a centered row, commit the previewed
+      // slot rather than the re-measured post-shift slot.
+      const commitAt = at?.over && last instanceof PointerEvent && at.zone?.id === current.overZone && last.clientX === pointer.x && last.clientY === pointer.y
+        ? current.at
+        : at?.at ?? 0
+      at?.zone?.drop(normalized, commitAt)
       if (result === 'gone') home?.unpin(normalized)
       // Into the area it was let go of over, or back to the one it was a tile of.
       const into = at?.zone ?? home
