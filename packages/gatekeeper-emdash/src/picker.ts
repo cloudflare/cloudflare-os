@@ -135,19 +135,19 @@ export class Picker extends RpcTarget implements PickerApi {
     const card = this.#choice.card;
     if (card === "PluginTools") {
       const search = query.trim().toLowerCase();
-      const matches = (await plugins(this.#api)).filter((tool) =>
-        (tool.name + " " + (tool.description ?? "")).toLowerCase().includes(search),
-      );
       const offset = cursor === null ? 0 : Number(cursor);
       if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("Invalid plugin tool page.");
-      const items = matches.slice(offset, offset + 50).map((tool) => ({
+      const matches = await this.#api.pluginPage(search, offset);
+      const items = matches.slice(0, 50).map((tool) => ({
         id: encodeURIComponent(tool.name),
         title: tool.name,
         subtitle: tool.description?.slice(0, 160),
         kind: "leaf" as const,
       }));
-      const next = offset + items.length;
-      return { items, nextCursor: next < matches.length ? String(next) : null };
+      return {
+        items,
+        nextCursor: matches.length > items.length ? String(offset + items.length) : null,
+      };
     }
     if (card === "MediaLibrary") {
       const base = this.#api.origin + "/_emdash/admin/";

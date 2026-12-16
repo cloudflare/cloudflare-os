@@ -123,6 +123,12 @@ export class Test extends DurableObject {
           cursor = page.nextCursor;
         } while (cursor);
         if (names.size !== 202) throw Error("incomplete plugin catalog");
+        const byDescription = await _picker.browse({ ...request, query: "last extension" });
+        if (
+          byDescription.items.length !== 1 ||
+          byDescription.items[0].subtitle !== "Last extension"
+        )
+          throw Error("missing plugin description match");
         const found = await _picker.browse({ ...request, query: "TOOL200" });
         if (found.items.length !== 1 || found.items[0].id !== "catalog__tool200")
           throw Error("missing plugin search result");
@@ -565,12 +571,25 @@ export class Test extends DurableObject {
         (await vendor.connectAccount(this.ctx.exports.Callback({}), {
           resourceTypeIds,
         }));
+      if (!reconnect && code === "asset-only") {
+        const failure = await worker.fetch(
+          new Request(o.url, {
+            method: "POST",
+            headers: { Origin: url.origin },
+            body: new URLSearchParams({ site: "https://mistyped.example.org" }),
+          }),
+          this.env,
+          this.ctx,
+        );
+        if (!(await failure.text()).includes("Could not connect"))
+          throw Error("expected an editable form after OAuth discovery failed");
+      }
       const redirect = await worker.fetch(
         new Request(o.url, {
           method: "POST",
           headers: { Origin: url.origin },
           body: new URLSearchParams({
-            site: "https://login.example.org",
+            site: reconnect ? "https://mistyped.example.org" : "https://login.example.org",
             scope: "settings:read",
             ...(reconnect && { replace: "yes" }),
           }),

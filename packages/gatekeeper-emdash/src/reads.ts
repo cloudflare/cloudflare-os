@@ -430,7 +430,8 @@ async function inbox(api: Source, options: Data, cursor: Result["cursor"], pendi
     .filter((row) => {
       const id = str(row.id);
       if (emitted.has(id) || (decisions.get(id) ?? row.status) !== requestedStatus) return false;
-      if (incoming.delete(id)) emitted.add(id);
+      incoming.delete(id);
+      emitted.add(id);
       return true;
     })
     .map(comment);
@@ -454,14 +455,14 @@ async function inbox(api: Source, options: Data, cursor: Result["cursor"], pendi
   const next = main.nextCursor ? str(main.nextCursor) : undefined;
   const more = incoming.size && Object.keys(sources).length;
   const continuation =
-    more || (next && (emitted.size || incoming.size))
+    more || next
       ? {
           main: next,
           sources: more ? sources : {},
           emitted: [...emitted],
           remaining: [...incoming],
         }
-      : next;
+      : undefined;
   return { items, continuation };
 }
 

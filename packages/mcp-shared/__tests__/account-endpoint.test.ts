@@ -544,6 +544,16 @@ describe("connect initiation nonce", () => {
       return new Response("", { status: 404 });
     });
     const account = new AuthChallengeAccount(context as never, {});
+    const first = fakeContext();
+    const user = new AuthChallengeAccount(first as never, {});
+    const initial = "a".repeat(64);
+    await user.setCallback({} as never, initial);
+    await expect(user.beginConnect(initial, server("https://portal.example/mcp")))
+      .rejects.toThrow(/unsafe authorization URL/);
+    for (const key of ["server", "oauthClient", "oauthDiscovery", "pendingAuth", "oauthVerifier"]) {
+      expect(first.storage.kv.get(key)).toBeUndefined();
+    }
+
     const nonce = "b".repeat(64);
     await account.setCallback({} as never, nonce);
 
@@ -554,6 +564,11 @@ describe("connect initiation nonce", () => {
       ...server("https://portal.example/mcp"), auth: "none", provenance: "deployment",
     })).rejects.toThrow(/unsafe authorization URL/);
     expect(context.storage.kv.get<ConnectedServer>("server")?.auth).toBe("oauth");
+
+    stubOAuthServer();
+    expect((await user.beginConnect(initial, server("https://mcp.example/mcp"))).kind)
+      .toBe("redirect");
+    expect((await user.getServer()).endpoint).toBe("https://mcp.example/mcp");
   });
 
   it("completes OAuth after a new account instance resumes the redirect", async () => {

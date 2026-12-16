@@ -74,6 +74,7 @@ function setup() {
     send,
     tool,
     tools: async () => [],
+    pluginPage: async () => [],
     epoch,
     forAction: (_epoch, onDispatch) => ({
       ...api,
@@ -493,6 +494,33 @@ describe("observations", () => {
     expect(await pages.next()).toMatchObject([{ id: "one" }]);
     await inbox.write("bulk", { ids: ["two"], action: "approve" });
     expect(await pages.next()).toMatchObject([{ id: "last" }, { id: "two" }]);
+    expect(await pages.next()).toBeNull();
+    pages.close();
+  });
+  it("does not inject a delivered main-page comment after a new moderation decision", async () => {
+    const { session, get } = setup();
+    const inbox = await session({ kind: "Moderation" });
+    let moved = false;
+    get.mockImplementation(async (_path, params) => {
+      if (params?.status === "approved")
+        return params.cursor
+          ? { items: [{ id: "last", status: "approved" }] }
+          : { items: [{ id: "first", status: "approved" }], nextCursor: "second" };
+      return {
+        items:
+          moved && params?.status === "spam"
+            ? [
+                { id: "first", status: "spam" },
+                { id: "new", status: "spam" },
+              ]
+            : [],
+      };
+    });
+    const pages = inbox.pages("list", { options: { status: "approved" } });
+    expect(await pages.next()).toMatchObject([{ id: "first" }]);
+    moved = true;
+    await inbox.write("bulk", { ids: ["first", "new"], action: "approve" });
+    expect(await pages.next()).toMatchObject([{ id: "last" }, { id: "new" }]);
     expect(await pages.next()).toBeNull();
     pages.close();
   });

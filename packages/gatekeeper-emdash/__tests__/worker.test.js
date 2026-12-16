@@ -11,6 +11,8 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
     const owner = new URL(req.url).host === "login.example.org" ? "writer" : "site";
     let title = titles[owner];
     const path = new URL(req.url).pathname.split("/_emdash/api/")[1];
+    if (new URL(req.url).host === "mistyped.example.org")
+      return new Response(null, { status: path === "mcp" ? 401 : 404 });
     if (new URL(req.url).host === "login.example.org") {
       const issuer = "https://login.example.org/_emdash";
       const pathname = new URL(req.url).pathname;
@@ -207,7 +209,19 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
                         "extra__check",
                         ...Array.from({ length: 201 }, (_, i) => "catalog__tool" + i),
                         "site_export_start",
-                      ].map((name) => ({ name, inputSchema: { type: "object" } })),
+                      ].map((name) => ({
+                        name,
+                        description: name === "catalog__tool200" ? "Last extension" : undefined,
+                        // Together these exceed the MCP projected catalog budget.
+                        inputSchema: {
+                          type: "object",
+                          properties: {
+                            title: { type: "string", description: "t".repeat(480) },
+                            body: { type: "string" },
+                            publish: { type: "boolean" },
+                          },
+                        },
+                      })),
               },
       });
     }

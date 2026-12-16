@@ -73,14 +73,13 @@ type SiteTool = McpTool & { definitionHash?: string };
 // The shared client passes the complete wire tool to the filter before it
 // caps the description and input schema. Keep only its digest and the
 // bounded projection. Use the identical path for selection and dispatch.
-async function catalogTools(client: McpClient, selected?: string): Promise<SiteTool[]> {
+async function catalogTools(client: McpClient, names: string[]): Promise<SiteTool[]> {
+  const selected = new Set(names);
   const hashes = new Map<string, Promise<string>>();
-  const catalog = await client.listTools(selected ? 1 : 512, (tool) => {
-    if (selected && tool.name !== selected) return false;
-    if (tool.name.includes("__")) {
-      if (hashes.has(tool.name)) throw new Error("Ambiguous EmDash plugin tool.");
-      hashes.set(tool.name, digest([tool]));
-    }
+  const catalog = await client.listTools(selected.size, (tool) => {
+    if (!selected.has(tool.name) || !tool.name.includes("__")) return false;
+    if (hashes.has(tool.name)) throw new Error("Ambiguous EmDash plugin tool.");
+    hashes.set(tool.name, digest([tool]));
     return true;
   });
   if (catalog.truncated) throw new Error("This EmDash tool catalog exceeds the supported size.");
@@ -111,7 +110,8 @@ export interface Source {
   ): Promise<Data>;
   binary(path: string): Promise<Response>;
   uploadTarget(target: Data, bytes: Uint8Array): Promise<void>;
-  tools(): Promise<SiteTool[]>;
+  tools(selected?: string[]): Promise<SiteTool[]>;
+  pluginPage(search: string, offset: number): Promise<McpTool[]>;
   tool(name: string, args: Data, write?: boolean, hash?: string): Promise<Data>;
 }
 
@@ -303,7 +303,11 @@ export class EmDashApi implements Source {
     return obj(payload.data ?? {});
   }
   #catalog?: { epoch: string; expires: number; value: Promise<SiteTool[]> };
-  async tools() {
+  async tools(selected?: string[]) {
+    if (selected)
+      return withClient({}, this.account, endpoint(this.origin), (client) =>
+        catalogTools(client, selected),
+      );
     const epoch = await this.epoch();
     if (!this.#catalog || this.#catalog.epoch !== epoch || this.#catalog.expires <= Date.now()) {
       this.#catalog = { epoch, expires: Date.now() + 15000, value: this.#loadTools() };
@@ -311,7 +315,30 @@ export class EmDashApi implements Source {
     return this.#catalog.value;
   }
   async #loadTools() {
-    return withClient({}, this.account, endpoint(this.origin), (client) => catalogTools(client));
+    // Built-in routing needs names only. Installed plugins have a separate picker.
+    return withClient(
+      {},
+      this.account,
+      endpoint(this.origin),
+      async (client) =>
+        (await client.listMatchingToolIndex(512, (tool) => !tool.name.includes("__"))).tools,
+    );
+  }
+  async pluginPage(search: string, offset: number) {
+    return withClient({}, this.account, endpoint(this.origin), async (client) => {
+      // Skip matches before projection so neither earlier pages nor unrelated
+      // schemas consume the result budget. The extra match indicates another page.
+      let skipped = 0;
+      return client.listMatchingToolSummaries(
+        51,
+        (tool) =>
+          tool.name.includes("__") &&
+          (tool.name + " " + (typeof tool.description === "string" ? tool.description : ""))
+            .toLowerCase()
+            .includes(search) &&
+          skipped++ >= offset,
+      );
+    });
   }
   async tool(name: string, args: Data, write = false, hash?: string) {
     let attempted = false;
@@ -321,7 +348,7 @@ export class EmDashApi implements Source {
       endpoint(this.origin),
       async (client) => {
         if (hash) {
-          const [current] = await catalogTools(client, name);
+          const [current] = await catalogTools(client, [name]);
           if (current?.definitionHash !== hash)
             throw new Error("The selected plugin changed. Reconnect the plugin tool.");
         }
@@ -362,14 +389,11 @@ export class EmDashApi implements Source {
   }
 }
 
-export async function plugins(api: Source, names?: string[]) {
-  const tools = (await api.tools()).filter(
-    (t) => t.name.includes("__") && (!names || names.includes(t.name)),
+export async function plugins(api: Source, names: string[]) {
+  const tools = (await api.tools(names)).filter(
+    (t) => t.name.includes("__") && names.includes(t.name),
   );
-  if (
-    new Set(tools.map((t) => t.name)).size !== tools.length ||
-    (names && names.length !== tools.length)
-  )
+  if (new Set(tools.map((t) => t.name)).size !== tools.length || names.length !== tools.length)
     throw new Error("Choose existing EmDash plugin tools by their exact names.");
   return tools.map((tool) => ({
     name: tool.name,

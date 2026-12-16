@@ -694,6 +694,21 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
         this.ctx.storage.kv.put<StoredNonce>("nonce", { ...selection, stage: "initiation" });
         this.ctx.storage.kv.delete("pendingAuth");
         this.ctx.storage.kv.delete("oauthVerifier");
+        // A user-entered site is tentative until the first handoff. Allow
+        // correcting it on the restored form without reusing its registration.
+        // Deployment targets and reconnects must retain the pinned endpoint.
+        const kv = this.ctx.storage.kv;
+        if (!reconnect && server.provenance === "user" && !kv.get<boolean>("connected")) {
+          const abandoned = {
+            tokens: kv.get<OAuthTokens>("tokens"),
+            client: kv.get<StoredOAuthClientInformation>("oauthClient"),
+            discovery: kv.get<OAuthDiscoveryState>("oauthDiscovery"),
+          };
+          for (const key of ["server", "oauthClient", "oauthDiscovery", "tokens", "mcpSessionId"]) {
+            kv.delete(key);
+          }
+          if (abandoned.tokens) await this.revokeUnusedGrant(abandoned);
+        }
       }
       throw err;
     }
