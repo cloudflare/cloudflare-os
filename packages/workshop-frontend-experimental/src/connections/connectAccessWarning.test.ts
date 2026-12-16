@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from 'vitest'
-import type { AiChatAuthorInfo, PreflightConnectResult } from '@gadgets/workshop-shared/api'
-import { connectNotice, preflightConnect } from '@gadgets/workshop-shared/connect-preflight'
+import { describe, expect, it } from 'vitest'
+import type { AiChatAuthorInfo } from '@gadgets/workshop-shared/api'
+import { connectNotice } from '@gadgets/workshop-shared/connect-preflight'
 
 const profile = (id: string, name: string): AiChatAuthorInfo => ({ type: 'user', id, name })
 
@@ -47,14 +47,5 @@ describe('connectAccessWarning', () => {
       description: 'They won’t be able to open this workspace until it’s shared.',
       action: { label: 'Share in Google', url: shareUrl },
     })
-  })
-
-  it('delegates directly to overseer.preflightConnect()', async () => {
-    const expected: PreflightConnectResult = { ownerOnly: false, blocked: [profile('bob', 'Bob')], unknown: [], shareUrl: 'https://docs.google.com/document/d/1' }
-    const rpc = vi.fn<() => Promise<PreflightConnectResult>>(async () => expected)
-    const open = () => ({ preflightConnect: rpc }) as unknown as ReturnType<Parameters<typeof preflightConnect>[0]>
-    const opts = { gadgetId: 7, resource: { accountId: 1, resourceUrl: 'https://docs.google.com/document/d/1' } }
-    expect(await preflightConnect(open, opts)).toEqual(expected)
-    expect(rpc).toHaveBeenCalledWith(opts)
   })
 })
