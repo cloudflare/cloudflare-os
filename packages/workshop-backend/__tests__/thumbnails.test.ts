@@ -247,12 +247,12 @@ describe("visual Library thumbnails (Kitesurf per-workspace)", () => {
       }
     });
     await runDurableObjectAlarm(workspace);
-    await vi.waitFor(() => {
-      expect(mockState.captureCalls).toBe(3);
-    });
-    const remaining = await withImpl(workspace, impl =>
-      Array.from(impl.storage.pendingThumbnailCaptures.list()).length);
-    expect(remaining).toBe(2);
+    await vi.waitFor(async () => {
+      const remaining = await withImpl(workspace, impl =>
+        Array.from(impl.storage.pendingThumbnailCaptures.list()).length);
+      expect(remaining).toBe(2);
+    }, { timeout: 5_000 });
+    expect(mockState.captureCalls).toBe(3);
   });
 
   it("keeps normal workspaces disabled server-side when KITESURF_THUMBNAIL_WORKSPACES is unset", async () => {
