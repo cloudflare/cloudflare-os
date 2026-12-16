@@ -1,11 +1,6 @@
-import type { RpcStub } from 'capnweb'
-import type {
-  Overseer,
-  PreflightConnectOptions,
-  PreflightConnectResult,
-} from './api.js'
+import type { PreflightConnectResult } from './api.js'
 
-export type { PreflightConnectOptions, PreflightConnectResult }
+export type { PreflightConnectResult }
 
 /** Action button on a connect warning banner (e.g. "Share in Google"). */
 export type ConnectNoticeAction = {
@@ -28,14 +23,6 @@ export type ConnectNoticeContext = {
 }
 
 const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
-
-/** Calls backend `Overseer.preflightConnect(opts)`. */
-export function preflightConnect(
-  openOverseer: () => Pick<RpcStub<Overseer>, 'preflightConnect'>,
-  opts?: PreflightConnectOptions,
-): Promise<PreflightConnectResult> {
-  return openOverseer().preflightConnect(opts)
-}
 
 const formatNames = (names: readonly string[]) => {
   if (names.length === 1) return names[0]!

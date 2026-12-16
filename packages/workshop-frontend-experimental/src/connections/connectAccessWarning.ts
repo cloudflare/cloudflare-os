@@ -10,7 +10,6 @@ import {
 import { findResourceType } from '@gadgets/workshop-shared/gatekeeper'
 import {
   connectNotice,
-  preflightConnect,
   type ConnectNotice,
 } from '@gadgets/workshop-shared/connect-preflight'
 import { useApi } from '@/rpc/ApiContext'
@@ -53,25 +52,20 @@ export const useWorkspaceConnectWarning = ({ workspaceId, enabled, ownerOnly, re
       return
     }
     let current = true
-    let opened: (RpcStub<Overseer> & Disposable) | undefined
-    const openOverseer = () => {
-      if (!current) throw new Error('Advisory connect check cancelled.')
-      opened ??= api.openWorkspace(workspaceId, undefined, new NonInteractiveObserverConfig())
-      return opened
-    }
+    const opened = api.openWorkspace(workspaceId, undefined, new NonInteractiveObserverConfig())
     const resolvedResource = accountId !== undefined && resourceUrl !== undefined
       ? { accountId, resourceUrl }
       : undefined
-    preflightConnect(openOverseer, {
+    Promise.resolve(opened.preflightConnect({
       ...(gadgetId !== undefined ? { gadgetId } : {}),
       ...(resolvedResource ? { resource: resolvedResource } : {}),
-    }).then(
+    })).then(
       (result) => {
         if (!current) return
         setNotice(connectNotice(result, viewerId, { gadget: gadgetId !== undefined, serviceName, resourceKind }))
       },
       () => { if (current) setNotice(undefined) },
-    ).finally(() => opened?.[Symbol.dispose]())
+    ).finally(() => opened[Symbol.dispose]())
     return () => { current = false }
   }, [api, viewerId, reconnecting, workspaceId, active, accountId, resourceUrl, gadgetId, serviceName, resourceKind])
 
@@ -112,11 +106,6 @@ export const usePendingConnectWarnings = (
     }
     let current = true
     let opened: (RpcStub<Overseer> & Disposable) | undefined
-    const openOverseer = () => {
-      if (!current) throw new Error('Advisory connect check cancelled.')
-      opened ??= api.openWorkspace(workspaceId, undefined, new NonInteractiveObserverConfig())
-      return opened
-    }
 
     api.listGatekeeperVendors().then(async (vendors) => {
       if (!current) return
@@ -130,7 +119,8 @@ export const usePendingConnectWarnings = (
         setNotices((prev) => (prev.size === 0 ? prev : new Map()))
         return
       }
-      const result = await preflightConnect(openOverseer)
+      opened = api.openWorkspace(workspaceId, undefined, new NonInteractiveObserverConfig())
+      const result = await opened.preflightConnect()
       if (!current) return
       const notice = connectNotice(result, viewerId)
       const next = new Map<string | number, ConnectNotice>()
