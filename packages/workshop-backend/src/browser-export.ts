@@ -11,14 +11,14 @@ import {
   createStaticHtmlSnapshot,
   getValidatedScreenshotClip,
   isThumbnailUnavailable,
-  prepareThumbnailLightFrame,
+  isWebpUniformBlank,
   receiveFromBrowser,
   sendToBrowser,
   setDocumentTitle,
+  settleThumbnailFrame,
   waitForClientModule,
   waitForThumbnailClientModule,
   waitForDomSettled,
-  waitTwoAnimationFrames,
 } from "./generated/browser-export-page.js";
 import { createExportDeadline, limitExportStream, MAX_EXPORT_BYTES } from "./export-limits";
 
@@ -615,8 +615,8 @@ export async function captureGadgetThumbnailInBrowser(
       }
 
       if (moduleError) return { kind: "non_capturable" };
-      const readiness = await isolatedRealm.evaluate(
-        prepareThumbnailLightFrame,
+      await isolatedRealm.evaluate(
+        settleThumbnailFrame,
         documentTitle,
         THUMBNAIL_DOM_SETTLE_MS,
         THUMBNAIL_MAX_SETTLE_MS,
@@ -624,25 +624,33 @@ export async function captureGadgetThumbnailInBrowser(
       if (moduleError || await page.evaluate(isThumbnailUnavailable)) {
         return { kind: "non_capturable" };
       }
-      if (readiness === "inconclusive") return { kind: "retryable_error" };
-      if (readiness === "blank") return { kind: "blank_frame" };
 
       const light = await page.screenshot({ type: "webp", quality: 80 });
-      await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
-      await isolatedRealm.evaluate(waitTwoAnimationFrames);
-      const darkCandidate = await page.screenshot({ type: "webp", quality: 80 });
-
       const lightDims = parseWebpDimensions(light);
+      if (!lightDims) {
+        throw new Error("Captured light thumbnail WebP header was invalid.");
+      }
+      if (await isolatedRealm.evaluate(isWebpUniformBlank, Buffer.from(light).toString("base64"))) {
+        return { kind: "blank_frame" };
+      }
+
+      await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
+      await isolatedRealm.evaluate(settleThumbnailFrame, "", THUMBNAIL_DOM_SETTLE_MS, 800);
+      const darkCandidate = await page.screenshot({ type: "webp", quality: 80 });
       const darkDims = parseWebpDimensions(darkCandidate);
-      if (!lightDims || !darkDims || lightDims.width !== darkDims.width || lightDims.height !== darkDims.height) {
-        throw new Error("Captured thumbnail WebP header was invalid or mismatched between color schemes.");
+      if (!darkDims || lightDims.width !== darkDims.width || lightDims.height !== darkDims.height) {
+        throw new Error("Captured dark thumbnail WebP header was invalid or mismatched.");
       }
 
       const [lightHash, darkHash] = await Promise.all([
         sha256Hex(light),
         sha256Hex(darkCandidate),
       ]);
-      const hasDark = darkHash !== lightHash;
+      let hasDark = darkHash !== lightHash;
+      if (hasDark && await isolatedRealm.evaluate(isWebpUniformBlank, Buffer.from(darkCandidate).toString("base64"))) {
+        // Omit blank dark redraws so dark-mode cards fall back cleanly to the painted light capture.
+        hasDark = false;
+      }
       const digest = hasDark ? await sha256Hex(light, darkCandidate) : lightHash;
 
       return {
