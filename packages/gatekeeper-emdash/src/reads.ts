@@ -979,38 +979,50 @@ export async function lookup(
   const query = { cursor: typeof cursor === "object" ? cursor.main : cursor, limit: 40 };
   const all = (path: string, params?: Data, key?: string) =>
     collectRows((next) => api.get(path, next ? { ...params, cursor: next } : params), key);
-  // A reorder is all-or-nothing. Validate against the same branch's catalog
-  // at that point in the queue, including earlier creates and deletions.
-  const catalog = async () => {
-    add("catalog");
-    const data = await all("schema/collections");
-    const saved = rows(data.items);
-    for (const row of saved) checkCollectionTarget(row);
-    return previewCatalog(saved, pending, staleActions);
-  };
-  // A deletion can also remove fields on the other side of a relation.
-  // Reuse the dispatch check so a changed binding never hides a saved field.
-  const checkLinkedDeletions = async () => {
-    const prefix = collectionSlug() + ".";
+  // Recheck the entire reviewed deletion before hiding the target or any
+  // linked field. Catalog visibility also affects later reorder decisions.
+  const checkDeletions = async (catalogRows?: Data[]) => {
     for (const change of pending) {
-      if (
-        change.method !== "deleteCollection" ||
-        change.args.slug === collectionSlug() ||
-        !rows(change.args.removedFields).some((field) => str(field.name).startsWith(prefix))
+      if (change.method !== "deleteCollection" || staleActions.has(change.key)) continue;
+      const slug = str(change.args.slug);
+      if (catalogRows) {
+        if (!catalogRows.some((row) => row.slug === slug)) {
+          staleActions.add(change.key);
+          continue;
+        }
+      } else if (
+        slug !== collectionSlug() &&
+        !rows(change.args.removedFields).some((field) =>
+          str(field.name).startsWith(collectionSlug() + "."),
+        )
       )
         continue;
-      const slug = str(change.args.slug);
-      add("catalog");
-      add("relations", slug);
       try {
         const inventory = await collectionDeletion(api, slug);
-        if (!matchesCollectionDeletion(inventory, change.args)) staleActions.add(change.key);
+        if (!matchesCollectionDeletion(inventory, change.args)) {
+          staleActions.add(change.key);
+          continue;
+        }
+        if (!catalogRows) add("catalog");
+        add("relations", slug);
       } catch (error) {
-        if (!(error instanceof ProviderError && error.status === 404 && error.code === "NOT_FOUND"))
+        // The relation inventory may require admin even when schema reads
+        // still work. Only applying the deletion requires that access.
+        if (!(
+          error instanceof ActionApplyError ||
+          (error instanceof ProviderError && [403, 404].includes(error.status))
+        ))
           throw error;
         staleActions.add(change.key);
       }
     }
+  };
+  const catalog = async () => {
+    add("catalog");
+    const saved = rows((await all("schema/collections")).items);
+    for (const row of saved) checkCollectionTarget(row);
+    await checkDeletions(saved);
+    return previewCatalog(saved, pending, staleActions);
   };
   const locale = a.locale ?? r.locale;
   const editorial = () => add("draft", r.collection, r.id);
@@ -1074,12 +1086,12 @@ export async function lookup(
       if (r.collectionId) assertId(x, r.collectionId);
       checkCollectionTarget(x);
       add("model", collectionSlug(), x.id);
-      await checkLinkedDeletions();
       if (
         r.kind === "CollectionModel" &&
         pending.some((change) => change.method === "reorderCollections")
       )
         await catalog();
+      else await checkDeletions();
       const model =
         r.kind === "CollectionModel"
           ? pick(
@@ -1100,7 +1112,7 @@ export async function lookup(
       const collection = record(await api.get(path));
       checkCollectionTarget(collection);
       add("model", r.id, collection.id);
-      await checkLinkedDeletions();
+      await checkDeletions();
       if (method === "getField") {
         const request = api.get(path + "/fields/" + seg(a.slug));
         const added = pending.some(
@@ -1109,10 +1121,11 @@ export async function lookup(
             change.method === "addField" &&
             obj(change.args.field).slug === a.slug,
         );
-        const saved = added ? await currentRow(request) : await request;
-        if (saved) return result(projectField(record(saved)));
-        // The default position of a pending field depends on all earlier
-        // fields. Let the same list preview compute it before selecting by slug.
+        if (!added) return result(projectField(record(await request)));
+        // A pending add may replace a saved field queued for deletion. On
+        // either a hit or a confirmed miss, fold the complete list for the
+        // replacement's ID and default position. Propagate other errors.
+        await currentRow(request);
       }
       return page(await all(path + "/fields"), schemaField);
     }
