@@ -604,6 +604,10 @@ export function fieldMigrationNeeded(field: Data, patch: Data) {
   );
 }
 
+function compareKeys(a: string, b: string) {
+  return a === b ? 0 : a < b ? -1 : 1;
+}
+
 /** Only overlay values supplied by the caller. Search rankings, computed defaults,
  * translation fallbacks and other provider-only values wait for the real response. */
 function simulateList(
@@ -613,6 +617,7 @@ function simulateList(
   args: Data,
   changes: Change[],
   first: boolean,
+  createdAt?: Map<string, string>,
 ) {
   if (["MediaLibrary", "MediaFolder"].includes(r.kind) && method === "list") {
     simulateMedia(items, r, args, changes, first);
@@ -635,8 +640,28 @@ function simulateList(
         items.push({ slug: a.slug, label: obj(a.options).label });
       if (op === "Schema.listBlockTypes" && x.method === "createBlockType")
         items.push({ slug: a.slug, label: obj(a.definition).label });
-      if (op === "CollectionModel.listFields" && x.method === "addField")
-        items.push({ ...obj(a.field), id: x.key });
+      if (
+        op === "Schema.listCollections" &&
+        x.method === "reorderCollections" &&
+        Array.isArray(a.slugs)
+      ) {
+        const positions = new Map(a.slugs.map((slug, i) => [slug, i]));
+        const known = new Set(items.map((item) => item.slug));
+        if (positions.size === a.slugs.length && a.slugs.every((slug) => known.has(slug)))
+          items.sort(
+            (left, right) =>
+              (positions.get(left.slug) ?? positions.size) -
+                (positions.get(right.slug) ?? positions.size) ||
+              compareKeys(str(left.slug), str(right.slug)),
+          );
+      }
+      if (op === "CollectionModel.listFields" && x.method === "addField") {
+        const added = obj(a.field);
+        const sortOrder =
+          added.sortOrder ??
+          items.reduce((max, item, i) => Math.max(max, Number(item.sortOrder ?? i)), -1) + 1;
+        items.push({ ...added, id: x.key, sortOrder });
+      }
       if (op === "Redirects.list" && x.method === "create") items.unshift(pendingRedirect(x));
       if (
         op === "Bylines.list" &&
@@ -672,6 +697,18 @@ function simulateList(
         else if (x.method === "update") editTaxonomy(item, obj(a.patch));
       }
     }
+    if (
+      op === "CollectionModel.listFields" &&
+      owned &&
+      x.method === "reorderFields" &&
+      Array.isArray(a.slugs)
+    ) {
+      // The provider assigns positions in order. Missing slugs are ignored
+      // and unlisted fields keep their stored positions.
+      const positions = new Map(a.slugs.map((slug, i) => [slug, i]));
+      for (const item of items)
+        if (positions.has(item.slug)) item.sortOrder = positions.get(item.slug);
+    }
     if (op === "CollectionModel.listFields" && owned && x.targetId) {
       const i = items.findIndex((y) => y.slug === a.slug && y.id === x.targetId);
       if (i >= 0 && x.method === "deleteField") items.splice(i, 1);
@@ -694,6 +731,14 @@ function simulateList(
       else if (x.method === "setEnabled") items[i].disabled = !a.enabled;
       else if (x.method === "setStatus") items[i].status = a.status;
     }
+  }
+  if (op === "CollectionModel.listFields") {
+    const created = (row: Data) => createdAt?.get(String(row.id)) ?? (temporary(row.id) ? "~" : "");
+    items.sort(
+      (left, right) =>
+        Number(left.sortOrder ?? 0) - Number(right.sortOrder ?? 0) ||
+        compareKeys(created(left), created(right)),
+    );
   }
 }
 
@@ -802,7 +847,7 @@ export function overlay(
     result.value = visible;
   }
   if (Array.isArray(result.value)) {
-    simulateList(result.value, r, method, args, changes, first);
+    simulateList(result.value, r, method, args, changes, first, result.fieldCreatedAt);
     if (r.kind === "Redirects" && method === "list") {
       const options = obj(args.options ?? {});
       const edited = editedRedirectPaths(changes);
@@ -957,7 +1002,7 @@ export function overlay(
   if (r.kind === "CollectionModel" && (method === "read" || method === "getField")) {
     const value = obj(result.value);
     const fields = method === "read" ? rows(value.fields) : [value];
-    simulateList(fields, r, "listFields", {}, changes, method === "read");
+    simulateList(fields, r, "listFields", {}, changes, method === "read", result.fieldCreatedAt);
     if (method === "read") {
       // EmDash drops these pointers in the same transaction as the field.
       // Compare IDs so a stale deletion never clears the replacement's setting.

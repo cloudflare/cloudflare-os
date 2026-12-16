@@ -287,13 +287,13 @@ async function probe(
       if (data.id !== a) return false;
       return canGet(api, deliveryUrl(api, data));
     }
+    case "byline":
     case "bylines":
+      // Older translation lists recorded each variant. All three byline
+      // tools require content:read, including after a variant is removed.
+      if (ids.length !== (kind === "byline" ? 1 : 0)) return false;
       await api.tool("byline_list", { limit: 1 });
       return true;
-    case "byline": {
-      const d = await api.tool("byline_get", { id: a });
-      return obj(d.item ?? d).id === a;
-    }
     case "menus":
       return read(kind, { locale: a });
     case "menu":

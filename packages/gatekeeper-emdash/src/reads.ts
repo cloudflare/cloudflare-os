@@ -71,6 +71,8 @@ export type Result = {
   /** Rows fetched outside the status-filtered page, before the preview is filtered. */
   supplementalIds?: Set<string>;
   staleActions?: Set<string>;
+  /** EmDash breaks field position ties by creation time. Keep it out of the public field projection. */
+  fieldCreatedAt?: Map<string, string>;
   titleField?: string;
   /** Keep fallback values for pending edits separate from the RPC summary. */
   titleSources?: Map<string, Data>;
@@ -838,6 +840,22 @@ export async function lookup(
     needs.push([kind, ...ids.filter((x) => x !== undefined && x !== null).map(str)]);
   const protect = () => needs.push(privateNeed(r));
   const staleActions = new Set<string>();
+  function checkCollectionTarget(row: Data) {
+    for (const change of pending) {
+      if (
+        change.method === "deleteCollection" &&
+        change.args.slug === (row.slug ?? r.id) &&
+        (!row.id || row.id !== change.args.collectionId)
+      )
+        staleActions.add(change.key);
+    }
+  }
+  const fieldCreatedAt = new Map<string, string>();
+  function schemaField(row: Data) {
+    if (typeof row.id === "string" && row.createdAt !== undefined)
+      fieldCreatedAt.set(row.id, String(row.createdAt));
+    return field(row);
+  }
   function checkDefinitionTarget(row: Data) {
     for (const change of pending) {
       if (
@@ -882,6 +900,7 @@ export async function lookup(
       needs,
       cursor: d?.nextCursor ? str(d.nextCursor) : undefined,
       ...(staleActions.size && { staleActions }),
+      ...(fieldCreatedAt.size && { fieldCreatedAt }),
       ...(titleField && { titleField }),
       ...(titleSources.size && { titleSources }),
     };
@@ -948,7 +967,10 @@ export async function lookup(
       add("catalog");
       // Both schema indexes expose slugs and labels under site-wide
       // schema:read. A deleted row must not invalidate an earlier listing.
-      return page(await all("schema/collections"), (x) => pick(x, "slug label"));
+      return page(await all("schema/collections"), (x) => {
+        checkCollectionTarget(x);
+        return pick(x, "slug label");
+      });
     }
     case "Collection.getSchema":
     case "Entry.getSchema":
@@ -958,6 +980,7 @@ export async function lookup(
       const x = record(await api.get(modelPath(collectionSlug()), { includeFields: true }));
       if (r.single) await entry(api, r);
       if (r.collectionId) assertId(x, r.collectionId);
+      checkCollectionTarget(x);
       add("model", collectionSlug(), x.id);
       const model =
         r.kind === "CollectionModel"
@@ -970,14 +993,16 @@ export async function lookup(
         ...model,
         ...pick(x, "slug label"),
         supportsRevisions: Array.isArray(x.supports) && x.supports.includes("revisions"),
-        fields: rows(x.fields).map(field),
+        fields: rows(x.fields).map(schemaField),
       });
     }
     case "CollectionModel.listFields":
     case "CollectionModel.getField": {
       const path = modelPath(r.id);
-      add("model", r.id, record(await api.get(path)).id);
-      if (method === "listFields") return page(await all(path + "/fields"), field);
+      const collection = record(await api.get(path));
+      checkCollectionTarget(collection);
+      add("model", r.id, collection.id);
+      if (method === "listFields") return page(await all(path + "/fields"), schemaField);
       return result(field(record(await api.get(path + "/fields/" + seg(a.slug)))));
     }
     case "Schema.listOrphans": {
@@ -1501,7 +1526,6 @@ export async function lookup(
     case "Bylines.list":
     case "Bylines.translations": {
       add("bylines");
-      if (a.id) add("byline", a.id);
       return page(
         await api.tool(
           method === "list" ? "byline_list" : "byline_translations",
@@ -1509,14 +1533,11 @@ export async function lookup(
             ? { ...pick(options, "search locale isGuest userId"), ...query }
             : { id: a.id },
         ),
-        (x) => {
-          if (method === "translations") add("byline", x.id);
-          return pick(x, bylineKeys);
-        },
+        (x) => pick(x, bylineKeys),
       );
     }
     case "Byline.read":
-      add("byline", r.id);
+      add("bylines");
       return result(
         pick(assertId(record(await api.tool("byline_get", { id: r.id })), r.id), bylineKeys),
       );

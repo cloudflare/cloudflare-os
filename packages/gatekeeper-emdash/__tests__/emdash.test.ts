@@ -1246,6 +1246,80 @@ describe("queued changes", () => {
     get.mockResolvedValueOnce({ relations: [] });
     expect(await canRead(api, ids)).toEqual([true]);
   });
+  it("keeps a replacement model visible during a stale collection deletion", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const schema = await session({ kind: "Schema" });
+    const posts = schema.child("CollectionModel", "posts");
+    const saved = { ...model };
+    get.mockImplementation(async (path) => {
+      if (path === "relations") return { relations: [] };
+      if (path === "schema/collections") return { items: [saved] };
+      if (path.endsWith("/fields")) return { items: saved.fields };
+      return { item: saved };
+    });
+    await schema.write("deleteCollection", { slug: "posts" });
+    expect(await schema.read("listCollections")).toEqual([]);
+    await expect(posts.read("read")).rejects.toThrow("deleted");
+    await expect(posts.read("listFields")).rejects.toThrow("deleted");
+    saved.id = "new-id";
+    expect(await schema.read("listCollections")).toEqual([{ slug: "posts", label: "Posts" }]);
+    expect(await posts.read("read")).toMatchObject({ slug: "posts", fields: saved.fields });
+    expect(await posts.read("listFields")).toMatchObject(saved.fields);
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "linked fields changed",
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("previews queued collection order with unspecified collections at the alphabetical tail", async () => {
+    const { session, get } = setup();
+    const schema = await session({ kind: "Schema" });
+    const rows = ["posts", "events", "news"].map((slug) => ({ slug, label: slug, id: slug }));
+    get.mockResolvedValue({ items: rows });
+    await schema.write("reorderCollections", { slugs: ["news"] });
+    await schema.write("reorderCollections", { slugs: ["posts", "missing"] });
+    expect((await schema.read<Data[]>("listCollections")).map((x) => x.slug)).toEqual([
+      "news",
+      "events",
+      "posts",
+    ]);
+  });
+  it("shows field positions in the editing branch's list, model and field reads", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const ref: Ref = { kind: "CollectionModel", id: "posts" };
+    const schema = await session(ref, "edit");
+    const other = await session(ref, "other");
+    const headline = { id: "a", slug: "headline", sortOrder: 0 };
+    const body = { id: "b", slug: "body", sortOrder: 1 };
+    const fields = [
+      { ...headline, createdAt: "2025-02-01" },
+      { ...body, createdAt: "2025-01-01" },
+    ];
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/fields")) return { items: fields };
+      if (path.endsWith("/body")) return { item: fields[1] };
+      return { item: { ...model, fields } };
+    });
+    const slugs = ["body", "headline"];
+    await schema.write("reorderFields", { slugs });
+    const expected = [
+      { ...body, sortOrder: 0 },
+      { ...headline, sortOrder: 1 },
+    ];
+    expect(await schema.read("listFields")).toMatchObject(expected);
+    expect(await schema.read("read")).toMatchObject({ fields: expected });
+    expect(await schema.read("getField", { slug: "body" })).toMatchObject(expected[0]);
+    expect(await other.read("listFields")).toMatchObject([headline, body]);
+    await actions.apply(queue.submitAction.mock.calls[0][0], "edit");
+    expect(send).toHaveBeenCalledWith(
+      "POST",
+      "schema/collections/posts/fields/reorder",
+      { fieldSlugs: slugs },
+      undefined,
+    );
+    // Only named rows move. Creation time breaks sort order ties.
+    await schema.write("reorderFields", { slugs: ["body"] });
+    expect(await schema.read("listFields")).toMatchObject([{ ...body, sortOrder: 0 }, headline]);
+  });
   it("limits collection deletion to Schema and shows related fields from other collections", async () => {
     const { session, get, queue, actions, send } = setup();
     const schema = await session({ kind: "Schema" });
@@ -5877,17 +5951,22 @@ describe("domain behavior and observer coverage", () => {
     await author.write("update", { patch: { slug: "revised" } });
     await actions.reject(queue.submitAction.mock.calls[0][0]);
     await directory.read("list");
+    const translated = { id: "french", slug: "auteur" };
+    tool.mockResolvedValueOnce({ items: [row, translated] });
+    expect(await directory.read("translations", { id: row.id })).toEqual([row, translated]);
     await author.read("read");
     const observed = queue.authorizeObservation.mock.calls.map(([desc]) => desc.subresources!);
     const [inventory, member] = requirements(origin, [["bylines"], ["byline", "writer"]]);
-    expect(observed).toEqual([[inventory], [inventory], [member]]);
+    expect(observed).toEqual([[inventory], [inventory], [inventory], [inventory]]);
     tool.mockImplementation(async (name) => {
       if (name === "byline_list") return { items: [] };
       throw new ProviderError(404, "NOT_FOUND");
     });
-    expect(await canRead(api, [inventory, member])).toEqual([true, false]);
+    const old = requirements(origin, [["byline", translated.id]]);
+    await expect(author.read("read")).rejects.toThrow("NOT_FOUND");
+    expect(await canRead(api, [inventory, member, ...old])).toEqual([true, true, true]);
     tool.mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
-    expect(await canRead(api, [inventory])).toEqual([false]);
+    expect(await canRead(api, [inventory, member, ...old])).toEqual([false, false, false]);
   });
   it("reviews changes to an existing linked user and rechecks additions at apply", async () => {
     const { session, queue, actions, tool } = setup();
