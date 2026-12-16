@@ -83,6 +83,27 @@ function pendingRedirect(change: Change) {
   };
 }
 
+function updateRedirect(rule: Data, patch: Data) {
+  Object.assign(rule, patch);
+  if (rule.type === 410 || rule.type === 451) rule.destination = "";
+}
+
+// SQLite LIKE folds ASCII letters only. EmDash escapes wildcard characters.
+function redirectSearch(value: unknown) {
+  return String(value ?? "").replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
+function matchesRedirect(rule: Data, options: Data) {
+  // EmDash already filtered saved rules by auto. A local creation is always manual.
+  if (temporary(rule.id) && options.auto === true) return false;
+  if (options.group !== undefined && rule.groupName !== options.group) return false;
+  if (options.enabled !== undefined && rule.enabled !== options.enabled) return false;
+  const search = redirectSearch(options.search);
+  return (
+    !search || [rule.source, rule.destination].some((part) => redirectSearch(part).includes(search))
+  );
+}
+
 export function localRead(r: Ref, method: string, change: Change, titleField?: string): Result {
   const needs: Need[] =
     r.kind === "Entry" ? [["editorial", String(r.collection)]] : [privateNeed(r)];
@@ -462,8 +483,7 @@ function simulateList(
         items.push({ slug: a.slug, label: obj(a.definition).label });
       if (op === "CollectionModel.listFields" && x.method === "addField")
         items.push({ ...obj(a.field), id: x.key });
-      if (op === "Redirects.list" && x.method === "create" && !Object.keys(options).length)
-        items.unshift(pendingRedirect(x));
+      if (op === "Redirects.list" && x.method === "create") items.unshift(pendingRedirect(x));
       if (
         op === "Bylines.list" &&
         x.method === "create" &&
@@ -507,6 +527,8 @@ function simulateList(
       const i = items.findIndex((y) => y.id === (x.ref.kind === "Byline" ? x.ref.id : a.id));
       if (i < 0) continue;
       if (x.method === "delete") items.splice(i, 1);
+      else if (op === "Redirects.list" && x.method === "update")
+        updateRedirect(items[i], obj(a.patch));
       else if (x.method === "update") Object.assign(items[i], obj(a.patch));
       else if (x.method === "setEnabled") items[i].disabled = !a.enabled;
       else if (x.method === "setStatus") items[i].status = a.status;
@@ -596,7 +618,13 @@ export function overlay(
     );
     result.value = visible;
   }
-  if (Array.isArray(result.value)) simulateList(result.value, r, method, args, changes, first);
+  if (Array.isArray(result.value)) {
+    simulateList(result.value, r, method, args, changes, first);
+    if (r.kind === "Redirects" && method === "list") {
+      const options = obj(args.options ?? {});
+      result.value = result.value.filter((item) => matchesRedirect(item, options));
+    }
+  }
   if ((r.kind === "MediaLibrary" || r.kind === "MediaFolder") && method === "list") {
     const visible = new Set(rows(result.value).map((item) => item.id));
     result.needs = result.needs.filter(([kind, id]) => kind !== "asset" || visible.has(id));
@@ -675,7 +703,10 @@ export function overlay(
       }
     } else if (method === "get" && args.id === x.args.id) {
       if (x.method === "delete") throw new Error("This resource was deleted.");
-      if (x.method === "update") Object.assign(obj(result.value), obj(x.args.patch));
+      if (x.method === "update") {
+        if (r.kind === "Redirects") updateRedirect(obj(result.value), obj(x.args.patch));
+        else Object.assign(obj(result.value), obj(x.args.patch));
+      }
       if (x.method === "setStatus") obj(result.value).status = x.args.status;
       if (x.method === "setEnabled") obj(result.value).disabled = !x.args.enabled;
     } else if (method === "read" || method === "settings") {

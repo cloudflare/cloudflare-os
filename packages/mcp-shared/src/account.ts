@@ -770,6 +770,23 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
   /** Opt in only when revoking an old grant cannot also invalidate a new grant. */
   protected readonly independentOAuthGrants: boolean = false;
 
+  private separateGrant(tokens: OAuthTokens, kept: OAuthTokens | null | undefined): boolean {
+    return !kept || (this.independentOAuthGrants &&
+      tokens.access_token !== kept.access_token &&
+      (!tokens.refresh_token || tokens.refresh_token !== kept.refresh_token));
+  }
+
+  // Only dispose credentials removed from escrow. A refused or displaced handoff
+  // cannot be reached again through revoke(), and must never retire the live grant.
+  private async revokeUnusedStage(stage: StagedReconnect | null): Promise<void> {
+    if (!this.independentOAuthGrants || !stage?.tokens || !stage.discovery || !stage.client) return;
+    const kv = this.ctx.storage.kv;
+    if (this.separateGrant(stage.tokens, kv.get<OAuthTokens>("tokens")) &&
+        this.separateGrant(stage.tokens, peekStagedCredentials<StagedReconnect>(kv, Date.now())?.creds.tokens)) {
+      await this.revokeTokens(stage.tokens, stage.discovery, stage.client);
+    }
+  }
+
   /** Connectors with a provider-specific revocation API can use the same guarded OAuth fetch. */
   protected async revokeOAuthToken(...args: Parameters<typeof revokeToken>): Promise<void> {
     await revokeToken(...args);
@@ -818,23 +835,27 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
    * staged now.
    */
   async commitReconnect(stageId: string): Promise<void> {
-    const staged = commitStagedCredentials<StagedReconnect>(
-      this.ctx.storage.kv, Date.now(), stageId);
-    if (!staged) throw new Error("No reconnect is awaiting confirmation. Please try again.");
-    // A repoint discards the stage (see `beginConnect`); the stage's own record says which endpoint
-    // it was for, so one that somehow outlives a move still cannot restore the old server.
-    if (!sameEndpoint(staged.server.endpoint, this.requireServer().endpoint)) {
+    const kv = this.ctx.storage.kv;
+    const now = Date.now();
+    if (this.independentOAuthGrants && !peekStagedCredentials(kv, now)) {
+      // The kit drops expired stages on commit. Take one for disposal first.
+      await this.revokeUnusedStage(discardStagedCredentials<StagedReconnect>(kv));
       throw new Error("No reconnect is awaiting confirmation. Please try again.");
     }
-    this.validateReconnectGrant?.(staged.server.serverId, staged.tokens?.scope);
-    const kv = this.ctx.storage.kv;
-    // Keep the original discovery and client until the replacement is live. Some servers
-    // revoke all grants for a client at once, so replacing OAuth is opt-in for revocation.
+    const staged = commitStagedCredentials<StagedReconnect>(kv, now, stageId);
+    if (!staged) throw new Error("No reconnect is awaiting confirmation. Please try again.");
+    try {
+      if (!sameEndpoint(staged.server.endpoint, this.requireServer().endpoint)) {
+        throw new Error("No reconnect is awaiting confirmation. Please try again.");
+      }
+      this.validateReconnectGrant?.(staged.server.serverId, staged.tokens?.scope);
+    } catch (error) {
+      await this.revokeUnusedStage(staged);
+      throw error;
+    }
+    // Keep the original discovery and client until the replacement is live.
     const previous = kv.get<OAuthTokens>("tokens");
-    const retire = previous && (!staged.tokens || (this.independentOAuthGrants
-      && previous.access_token !== staged.tokens.access_token
-      && (!previous.refresh_token || previous.refresh_token !== staged.tokens.refresh_token)));
-    const retired = retire ? {
+    const retired = previous && this.separateGrant(previous, staged.tokens) ? {
       tokens: previous,
       discovery: kv.get<OAuthDiscoveryState>("oauthDiscovery"),
       client: kv.get<StoredOAuthClientInformation>("oauthClient"),
@@ -910,19 +931,26 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
       // has not been touched, and is not until the Workshop names this id in `commitReconnect`.
       const parked = this.takeParkedReconnect();
       const tokens = parked.tokens ?? null;
-      const stageId = stageCredentials<StagedReconnect>(this.ctx.storage.kv, {
+      const kv = this.ctx.storage.kv;
+      const now = Date.now();
+      const displaced = this.independentOAuthGrants ? discardStagedCredentials<StagedReconnect>(kv) : null;
+      const stageId = stageCredentials<StagedReconnect>(kv, {
         tokens,
         sessionId,
         server: observed,
         client: parked.client,
         discovery: parked.discovery,
-      }, Date.now());
+      }, now, OAUTH_NONCE_LIFETIME_MS);
+      if (this.independentOAuthGrants) {
+        await this.ctx.storage.setAlarm(now + OAUTH_NONCE_LIFETIME_MS);
+        if (displaced) await this.revokeUnusedStage(displaced);
+      }
       handoff = await callback.reconnectComplete(stageId, expiresAt);
     } else {
       this.setSessionId(sessionId);
       handoff = await callback.complete(this.mintAccount(), expiresAt);
     }
-    await this.ctx.storage.deleteAlarm();
+    if (!reconnect || !this.independentOAuthGrants) await this.ctx.storage.deleteAlarm();
     return handoff;
   }
 
@@ -1141,7 +1169,15 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
 
 
   async alarm(): Promise<void> {
-    // Armed only for a first connect, so reaching here means one never finished. The test is whether
+    const kv = this.ctx.storage.kv;
+    if (this.independentOAuthGrants && kv.get<boolean>("connected")) {
+      // A replacement stage has its own expiry. An older alarm must leave it intact.
+      if (!peekStagedCredentials(kv, Date.now())) {
+        await this.revokeUnusedStage(discardStagedCredentials<StagedReconnect>(kv));
+      }
+      return;
+    }
+    // A first connect's abandonment alarm tests whether
     // the account was ever handed to the Workshop, not whether an endpoint was recorded: a connect
     // that chose an endpoint and then failed -- a rejected authorization, a server that stopped
     // answering -- used to leave a permanent account holding no usable credentials, which the user
@@ -1153,6 +1189,9 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     const tokens = this.ctx.storage.kv.get<OAuthTokens>("tokens");
     const discovery = this.ctx.storage.kv.get<OAuthDiscoveryState>("oauthDiscovery");
     const client = this.ctx.storage.kv.get<StoredOAuthClientInformation>("oauthClient");
+    if (this.independentOAuthGrants) {
+      await this.revokeUnusedStage(discardStagedCredentials<StagedReconnect>(this.ctx.storage.kv));
+    }
     if (tokens && discovery && client) await this.revokeTokens(tokens, discovery, client);
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();

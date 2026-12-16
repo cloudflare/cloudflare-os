@@ -779,6 +779,17 @@ export class Test extends DurableObject {
       (await oauthUser.describe()).grantedResourceTypeIds.join() !== "asset"
     )
       throw Error("unconfirmed expansion displaced a working connection");
+    const mediaScopes = "media:read media:write admin";
+    await oauthAccount([], mediaScopes, "narrowed", await oauthUser.ensureResources(["users"]));
+    let refusedGrant = false;
+    try {
+      await oauthUser.commitReconnect(await this.env.TEST.getByName("reconnect").stage());
+    } catch (error) {
+      refusedGrant = error.message.includes("no longer covers");
+    }
+    if (!refusedGrant || (await oauthUser.describe()).grantedResourceTypeIds.join() !== "asset")
+      throw Error("narrowed expansion replaced live grant");
+    await oauthAccount([], mediaScopes, "displaced", await oauthUser.reconnect());
     const again = await oauthUser.reconnect();
     const form = await worker.fetch(new Request(again.url), this.env, this.ctx);
     if (!(await form.text()).includes('value="settings:read" checked'))
@@ -795,6 +806,7 @@ export class Test extends DurableObject {
     await oauthUser.commitReconnect(await this.env.TEST.getByName("reconnect").stage());
     if ((await readPhoto("after-confirmation")) !== "replacement.png")
       throw Error("lost replacement grant");
+    await oauthAccount([], mediaScopes, "unconfirmed", await oauthUser.reconnect());
     await oauthUser.revoke();
     return {
       reconnected: true,

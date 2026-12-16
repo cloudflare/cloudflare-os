@@ -1287,11 +1287,16 @@ export async function lookup(
           "title tagline url staging postsPerPage dateFormat timezone logo favicon social seo",
         ),
       );
-    case "Redirects.list":
-      return page(
-        await api.get("redirects", { ...pick(options, "search group enabled auto"), ...query }),
-        redirect,
+    case "Redirects.list": {
+      // A saved row can enter the filter after an edit. Page through the same
+      // creation order and apply mutable filters to the resulting preview.
+      const editing = pending.some(
+        (change) =>
+          sameResource(r, change) && change.method === "update" && !temporary(change.args.id),
       );
+      const filters = pick(options, editing ? "auto" : "search group enabled auto");
+      return page(await api.get("redirects", { ...filters, ...query }), redirect);
+    }
     case "Redirects.get":
       return result(redirect(record(await api.get("redirects/" + seg(a.id)))));
     case "Redirects.missingPages":

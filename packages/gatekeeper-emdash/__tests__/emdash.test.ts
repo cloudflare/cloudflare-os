@@ -574,6 +574,60 @@ describe("queued changes", () => {
     );
     expect(send).not.toHaveBeenCalled();
   });
+  it("filters edited and created redirects on each page while retaining the provider cursor", async () => {
+    const { session, get } = setup();
+    const ref = { kind: "Redirects" } as const;
+    const routes = await session(ref, "editor");
+    const other = await session(ref, "other");
+    const rule = { source: "/before", destination: "/landing", enabled: true, groupName: "old" };
+    const saved = { ...rule, id: "saved", auto: false };
+    const automatic = { ...rule, id: "automatic", auto: true };
+    get.mockImplementation(async (path, params) => {
+      expect(path).toBe("redirects");
+      const items = params?.cursor ? [automatic] : [saved];
+      return {
+        items: items.filter(
+          (row) =>
+            (params?.auto === undefined || params.auto === row.auto) &&
+            (params?.enabled === undefined || params.enabled === row.enabled),
+        ),
+        nextCursor: params?.cursor ? undefined : "second",
+      };
+    });
+    const patch = { destination: "/New%_Page", enabled: false, groupName: "marketing" };
+    const id = await routes.write("create", { rule: { ...rule, source: "/added" } });
+    for (const target of [id, saved.id, automatic.id])
+      await routes.write("update", { id: target, patch });
+    const options = { group: "marketing", enabled: false, search: "new%_" };
+    const pages = routes.pages("list", { options });
+    expect(await pages.next()).toMatchObject([
+      { id, ...patch },
+      { id: saved.id, ...patch },
+    ]);
+    expect(await pages.next()).toMatchObject([{ id: automatic.id, ...patch }]);
+    expect(get).toHaveBeenLastCalledWith(
+      "redirects",
+      expect.objectContaining({ cursor: "second" }),
+    );
+    expect(await pages.next()).toBeNull();
+    pages.close();
+    for (const filter of [
+      { enabled: true },
+      { group: "old" },
+      { search: "landing" },
+      { search: "new%X" },
+    ])
+      expect(await routes.read("list", { options: filter })).toEqual([]);
+    expect(await routes.read("list", { options: { ...options, auto: true } })).toEqual([]);
+    expect(
+      await routes.read("list", { options: { ...options, auto: false, search: "ADDED" } }),
+    ).toMatchObject([{ id }]);
+    expect(await other.read("list", { options: { enabled: false } })).toEqual([]);
+    expect(get).toHaveBeenLastCalledWith("redirects", expect.objectContaining({ enabled: false }));
+    await routes.write("update", { id, patch: { type: 410 } });
+    expect(await routes.read("get", { id })).toMatchObject({ destination: "" });
+    expect(await routes.read("list", { options })).toMatchObject([{ id: saved.id }]);
+  });
   it("opens a provisional redirect only in its branch and follows edits through approval", async () => {
     const { session, queue, get, send, actions } = setup();
     const ref = { kind: "Redirects" } as const;

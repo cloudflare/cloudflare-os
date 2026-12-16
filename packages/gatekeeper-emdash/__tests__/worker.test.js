@@ -55,22 +55,21 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
         const granted = new Map([
           ["asset-only", "media:read media:write"],
           ["replacement", "media:read media:write"],
+          ["narrowed", "content:read"],
+          ["displaced", "media:read media:write"],
+          ["unconfirmed", "media:read media:write"],
           ["admin-only", "admin"],
           ["writer", "content:read content:write"],
           ["subscriber", "content:read media:read"],
         ]).get(form.get("code"));
         if (!form.has("code_verifier") || !granted)
           throw Error("missing PKCE verifier or unknown code");
+        const code = form.get("code");
+        const distinct = ["narrowed", "displaced", "replacement", "unconfirmed"].includes(code);
         return Response.json({
-          access_token:
-            form.get("code") === "subscriber"
-              ? "subscriber-token"
-              : form.get("code") === "replacement"
-                ? "replacement-token"
-                : "fake-access-token",
+          access_token: distinct || code === "subscriber" ? code + "-token" : "fake-access-token",
           token_type: "Bearer",
-          refresh_token:
-            form.get("code") === "replacement" ? "replacement-refresh" : "fake-refresh-token",
+          refresh_token: distinct ? code + "-refresh" : "fake-refresh-token",
           scope: granted,
           expires_in: 3600,
         });
@@ -81,6 +80,9 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           "Bearer fake-access-token",
           "Bearer subscriber-token",
           "Bearer replacement-token",
+          "Bearer narrowed-token",
+          "Bearer displaced-token",
+          "Bearer unconfirmed-token",
         ].includes(req.headers.get("Authorization"))
       )
         return new Response(null, {
@@ -419,8 +421,14 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
     verified: true,
   });
   assert.deepEqual(revoked, [
+    { token: "narrowed-token" },
+    { token: "narrowed-refresh" },
+    { token: "displaced-token" },
+    { token: "displaced-refresh" },
     { token: "fake-access-token" },
     { token: "fake-refresh-token" },
+    { token: "unconfirmed-token" },
+    { token: "unconfirmed-refresh" },
     { token: "replacement-token" },
     { token: "replacement-refresh" },
   ]);

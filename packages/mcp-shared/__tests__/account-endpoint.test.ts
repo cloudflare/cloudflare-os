@@ -914,6 +914,38 @@ describe("connect initiation nonce", () => {
     expect(context.storage.kv.get("mcpSessionId")).toBe("public-session");
   });
 
+  it.each(["alarm", "commit"])("disposes an expired independent grant on %s only once", async via => {
+    class IndependentAccount extends PublicServerAccount {
+      protected override readonly independentOAuthGrants = true;
+    }
+    const context = fakeContext();
+    const { revoked } = stubOAuthServer();
+    const account = new IndependentAccount(context as never, {});
+    const kv = context.storage.kv;
+    kv.put("connected", true);
+    kv.put("tokens", { access_token: "live", refresh_token: "live-refresh" });
+    const stage = {
+      tokens: { access_token: "staged", refresh_token: "staged-refresh" },
+      client: { client_id: "client-id" },
+      discovery: { authorizationServerMetadata: { revocation_endpoint: "https://auth.example/revoke" } },
+      server: server("https://mcp.example/mcp"),
+      sessionId: null,
+    };
+    stageCredentials(kv, stage, Date.now());
+    await account.alarm();
+    await expect(account.commitReconnect("other")).rejects.toThrow(/No reconnect is awaiting/);
+    expect(revoked).toEqual([]);
+    const expired = stageCredentials(kv, stage, Date.now() - 1000, 1);
+    if (via === "alarm") await account.alarm();
+    else await expect(account.commitReconnect(expired)).rejects.toThrow(/No reconnect is awaiting/);
+    await account.alarm();
+    expect(revoked).toEqual([
+      "token=staged&token_type_hint=access_token&client_id=client-id",
+      "token=staged-refresh&token_type_hint=refresh_token&client_id=client-id",
+    ]);
+    expect(kv.get("tokens")).toMatchObject({ access_token: "live" });
+  });
+
   it("revokes the retired OAuth grant when a reconnect observes a server that takes none", async () => {
     // The stage carries no tokens and no discovery, so the commit would otherwise leave the old
     // tokens live while dropping the discovery a later revoke() needs to reach them: a grant nobody
