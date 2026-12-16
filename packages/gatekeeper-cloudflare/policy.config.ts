@@ -12,6 +12,7 @@
  */
 
 import {
+  NON_IDEMPOTENT_WRITE_OUTCOME,
   defineGatekeeperPolicy,
   type ResourceUrlParamSpec,
 } from "./src/metadata/overlay-policy.ts";
@@ -187,6 +188,7 @@ export default defineGatekeeperPolicy({
         dataExposure: "content",
       },
       autoApprovable: false,
+      executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
     },
 
     "POST /accounts/{account_id}/workers/observability/telemetry/keys": {
@@ -247,6 +249,7 @@ export default defineGatekeeperPolicy({
       },
       // Exposes or hides a public *.workers.dev endpoint -> always requires approval.
       autoApprovable: false,
+      executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
     },
 
     "GET /accounts/{account_id}/workers/scripts/{script_name}/versions": {
@@ -280,6 +283,7 @@ export default defineGatekeeperPolicy({
         dataExposure: "content",
       },
       autoApprovable: true,
+      executionOutcome: { ...NON_IDEMPOTENT_WRITE_OUTCOME, timeoutMs: 60000 },
     },
 
     "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments": {
@@ -306,6 +310,7 @@ export default defineGatekeeperPolicy({
       },
       // Production traffic shift -> always requires human approval.
       autoApprovable: false,
+      executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
     },
 
     "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets": {
@@ -332,6 +337,7 @@ export default defineGatekeeperPolicy({
       },
       autoApprovable: false,
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
+      executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
     },
 
     "DELETE /accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}": {
@@ -351,6 +357,7 @@ export default defineGatekeeperPolicy({
       },
       autoApprovable: false,
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
+      executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
     },
 
     "GET /accounts/{account_id}/workers/workers": {
@@ -377,6 +384,7 @@ export default defineGatekeeperPolicy({
       },
       autoApprovable: false,
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
+      executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
     },
 
     "GET /accounts/{account_id}/workers/workers/{worker_id}": {
@@ -416,6 +424,7 @@ export default defineGatekeeperPolicy({
         dataExposure: "content",
       },
       autoApprovable: true,
+      executionOutcome: { ...NON_IDEMPOTENT_WRITE_OUTCOME, timeoutMs: 60000 },
     },
 
     "DELETE /accounts/{account_id}/workers/scripts/{script_name}": {
@@ -435,6 +444,7 @@ export default defineGatekeeperPolicy({
       },
       autoApprovable: false,
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
+      executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
     },
 
     "DELETE /accounts/{account_id}/workers/workers/{worker_id}": {
@@ -454,6 +464,7 @@ export default defineGatekeeperPolicy({
       },
       autoApprovable: false,
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
+      executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
     },
   },
 });

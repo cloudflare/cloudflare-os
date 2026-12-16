@@ -15,7 +15,7 @@ export const FORGE_PROVENANCE: ForgeCatalogProvenance = {
   "openApiVersion": "4.0.0",
   "openApiUrl": "https://raw.githubusercontent.com/cloudflare/api-schemas/53f3f8467d4b2ee87fd90479a478735f4d287459/openapi.json",
   "openApiSha256": "016897ec570c50ceca9368032d581f16aa2284ecf43b0ea1bd6aa598ff3232cc",
-  "overlaySha256": "665d30c93834f3f67bf195d71d92cbf38d103236355beb66ac8cba84f6ac30d5",
+  "overlaySha256": "1fd4b0a8f635a3fccfbac6e1df54cf5a661ff2c3e24a3d33c7c5443a94c18e2b",
   "totalForgeGroups": 1277,
   "totalForgeMethods": 3205,
   "totalHiddenMethods": 1,
@@ -255,6 +255,24 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.script.delete"
     ],
+    "executionOutcome": {
+      "claimBeforeApply": true,
+      "retryableHttpStatuses": [
+        401,
+        429
+      ],
+      "outcomeUnknownHttpStatuses": [
+        408
+      ],
+      "retry5xx": false,
+      "unknownOnPostDispatchTransportError": true,
+      "preDispatchRetryableStatuses": [
+        401,
+        408,
+        429
+      ],
+      "timeoutMs": 30000
+    },
     "requiredOAuthScopes": [
       "workers-scripts.admin"
     ]
@@ -288,6 +306,24 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.secret.delete"
     ],
+    "executionOutcome": {
+      "claimBeforeApply": true,
+      "retryableHttpStatuses": [
+        401,
+        429
+      ],
+      "outcomeUnknownHttpStatuses": [
+        408
+      ],
+      "retry5xx": false,
+      "unknownOnPostDispatchTransportError": true,
+      "preDispatchRetryableStatuses": [
+        401,
+        408,
+        429
+      ],
+      "timeoutMs": 30000
+    },
     "requiredOAuthScopes": [
       "workers-scripts.admin"
     ]
@@ -319,6 +355,24 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.resource.delete"
     ],
+    "executionOutcome": {
+      "claimBeforeApply": true,
+      "retryableHttpStatuses": [
+        401,
+        429
+      ],
+      "outcomeUnknownHttpStatuses": [
+        408
+      ],
+      "retry5xx": false,
+      "unknownOnPostDispatchTransportError": true,
+      "preDispatchRetryableStatuses": [
+        401,
+        408,
+        429
+      ],
+      "timeoutMs": 30000
+    },
     "requiredOAuthScopes": [
       "workers-scripts.admin"
     ]
@@ -746,7 +800,25 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "dataExposure": "content",
     "actionTags": [
       "observability.telemetry_query.save"
-    ]
+    ],
+    "executionOutcome": {
+      "claimBeforeApply": true,
+      "retryableHttpStatuses": [
+        401,
+        429
+      ],
+      "outcomeUnknownHttpStatuses": [
+        408
+      ],
+      "retry5xx": false,
+      "unknownOnPostDispatchTransportError": true,
+      "preDispatchRetryableStatuses": [
+        401,
+        408,
+        429
+      ],
+      "timeoutMs": 30000
+    }
   },
   "POST /accounts/{account_id}/workers/observability/telemetry/values": {
     "key": "POST /accounts/{account_id}/workers/observability/telemetry/values",
@@ -799,7 +871,25 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "dataExposure": "none",
     "actionTags": [
       "worker.deployment.deploy"
-    ]
+    ],
+    "executionOutcome": {
+      "claimBeforeApply": true,
+      "retryableHttpStatuses": [
+        401,
+        429
+      ],
+      "outcomeUnknownHttpStatuses": [
+        408
+      ],
+      "retry5xx": false,
+      "unknownOnPostDispatchTransportError": true,
+      "preDispatchRetryableStatuses": [
+        401,
+        408,
+        429
+      ],
+      "timeoutMs": 30000
+    }
   },
   "POST /accounts/{account_id}/workers/scripts/{script_name}/subdomain": {
     "key": "POST /accounts/{account_id}/workers/scripts/{script_name}/subdomain",
@@ -830,7 +920,25 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "dataExposure": "public",
     "actionTags": [
       "worker.subdomain.update"
-    ]
+    ],
+    "executionOutcome": {
+      "claimBeforeApply": true,
+      "retryableHttpStatuses": [
+        401,
+        429
+      ],
+      "outcomeUnknownHttpStatuses": [
+        408
+      ],
+      "retry5xx": false,
+      "unknownOnPostDispatchTransportError": true,
+      "preDispatchRetryableStatuses": [
+        401,
+        408,
+        429
+      ],
+      "timeoutMs": 30000
+    }
   },
   "POST /accounts/{account_id}/workers/scripts/{script_name}/versions": {
     "key": "POST /accounts/{account_id}/workers/scripts/{script_name}/versions",
@@ -868,7 +976,25 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "dataExposure": "content",
     "actionTags": [
       "worker.version.upload"
-    ]
+    ],
+    "executionOutcome": {
+      "claimBeforeApply": true,
+      "retryableHttpStatuses": [
+        401,
+        429
+      ],
+      "outcomeUnknownHttpStatuses": [
+        408
+      ],
+      "retry5xx": false,
+      "unknownOnPostDispatchTransportError": true,
+      "preDispatchRetryableStatuses": [
+        401,
+        408,
+        429
+      ],
+      "timeoutMs": 60000
+    }
   },
   "POST /accounts/{account_id}/workers/workers": {
     "key": "POST /accounts/{account_id}/workers/workers",
@@ -897,6 +1023,24 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.script.create"
     ],
+    "executionOutcome": {
+      "claimBeforeApply": true,
+      "retryableHttpStatuses": [
+        401,
+        429
+      ],
+      "outcomeUnknownHttpStatuses": [
+        408
+      ],
+      "retry5xx": false,
+      "unknownOnPostDispatchTransportError": true,
+      "preDispatchRetryableStatuses": [
+        401,
+        408,
+        429
+      ],
+      "timeoutMs": 30000
+    },
     "requiredOAuthScopes": [
       "workers-scripts.admin"
     ]
@@ -939,7 +1083,25 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "dataExposure": "content",
     "actionTags": [
       "worker.resource.version.create"
-    ]
+    ],
+    "executionOutcome": {
+      "claimBeforeApply": true,
+      "retryableHttpStatuses": [
+        401,
+        429
+      ],
+      "outcomeUnknownHttpStatuses": [
+        408
+      ],
+      "retry5xx": false,
+      "unknownOnPostDispatchTransportError": true,
+      "preDispatchRetryableStatuses": [
+        401,
+        408,
+        429
+      ],
+      "timeoutMs": 60000
+    }
   },
   "PUT /accounts/{account_id}/workers/scripts/{script_name}/secrets": {
     "key": "PUT /accounts/{account_id}/workers/scripts/{script_name}/secrets",
@@ -978,6 +1140,24 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.secret.put"
     ],
+    "executionOutcome": {
+      "claimBeforeApply": true,
+      "retryableHttpStatuses": [
+        401,
+        429
+      ],
+      "outcomeUnknownHttpStatuses": [
+        408
+      ],
+      "retry5xx": false,
+      "unknownOnPostDispatchTransportError": true,
+      "preDispatchRetryableStatuses": [
+        401,
+        408,
+        429
+      ],
+      "timeoutMs": 30000
+    },
     "requiredOAuthScopes": [
       "workers-scripts.admin"
     ]

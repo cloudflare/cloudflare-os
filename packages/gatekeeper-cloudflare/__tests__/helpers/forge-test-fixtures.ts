@@ -123,6 +123,15 @@ export function makeTestWriteOp(
       dataExposure: "metadata",
     },
     autoApprovable: false,
+    executionOutcome: {
+      claimBeforeApply: true,
+      retryableHttpStatuses: [429],
+      outcomeUnknownHttpStatuses: [408],
+      retry5xx: false,
+      unknownOnPostDispatchTransportError: true,
+      preDispatchRetryableStatuses: [429],
+      timeoutMs: 30000,
+    },
     ...overrides,
   };
 }

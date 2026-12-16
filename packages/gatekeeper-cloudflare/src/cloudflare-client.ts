@@ -26,6 +26,7 @@ import {
   CloudflareUpstreamError,
   isCloudflareChallengeHeader,
   isStructuredCloudflareErrorEnvelope,
+  matchCloudflareOperationRoute,
   sanitizeCloudflareApiPathForError,
 } from "./metadata/remediation.js";
 import { obsContext } from "./observability.js";
@@ -365,8 +366,14 @@ export function validateCloudflareJsonEnvelope(params: {
   };
   const fail = (event: string, logMessage: string): never =>
     throwClassifiedCloudflareError({ ...baseErr, body: undefined, event, logMessage });
+  if (params.resp.status === 202) {
+    fail("cloudflare.api.incomplete_status", "Cloudflare API returned incomplete HTTP 202 Accepted");
+  }
   if (params.resp.status === 204 || params.text.trim() === "") {
-    if (matchesRoute(params.method, params.pathname, NO_BODY_ROUTES)) {
+    if (
+      (params.resp.status === 200 || params.resp.status === 204) &&
+      matchesRoute(params.method, params.pathname, NO_BODY_ROUTES)
+    ) {
       return { kind: "no-body" };
     }
     fail("cloudflare.api.empty_body", params.emptyBodyMessage);
@@ -476,7 +483,7 @@ export class CloudflareResponseBodyReadError extends Error {
  * `CloudflareResponseBodyReadError` so indeterminate transport failures are never
  * downgraded into confirmed denials or 404 absences.
  */
-async function readCloudflareResponseTextCapped(params: {
+export async function readCloudflareResponseTextCapped(params: {
   readonly response: Response;
   readonly method: string;
   readonly safePath: string;
@@ -608,7 +615,7 @@ export type CloudflareTokenProvider =
   | string
   | ((options?: CloudflareTokenRequestOptions) => Promise<string>);
 
-function isConfirmedNotFound(
+export function isConfirmedNotFound(
   classification: CloudflareUpstreamError["classification"],
   explicitEnvelopeFailure: boolean,
 ): boolean {
@@ -618,6 +625,18 @@ function isConfirmedNotFound(
     classification.confidence === "exact-code" &&
     !classification.observerIndeterminate &&
     explicitEnvelopeFailure
+  );
+}
+
+export function resolveCloudflareRequestTimeoutMs(
+  method: string,
+  pathname: string,
+  explicitTimeoutMs?: number,
+): number {
+  return (
+    explicitTimeoutMs ??
+    matchCloudflareOperationRoute(method, pathname)?.executionOutcome?.timeoutMs ??
+    CF_API_TIMEOUT_MS
   );
 }
 
@@ -711,7 +730,7 @@ export function createCloudflareClient(
 ): CloudflareApiClient {
   const baseUrl = (options?.baseUrl ?? CF_API_BASE).replace(/\/+$/, "");
   const maxResponseBytes = options?.maxResponseBytes;
-  const timeoutMs = options?.timeoutMs ?? CF_API_TIMEOUT_MS;
+  const explicitTimeoutMs = options?.timeoutMs;
   const mode: CloudflareClientMode = options?.mode ?? "read";
   const suppressNotFoundWarn = options?.suppressNotFoundWarn === true;
 
@@ -756,14 +775,20 @@ export function createCloudflareClient(
           }
         };
 
-        const send = async (req: Request, token: string): Promise<Response> => {
-          attemptDispatched = false;
-          checkPreDispatchAbort();
-          let outbound: Request;
-          try {
-            const headers = new Headers(reqInit?.headers ?? req.headers);
-            setBearerAuthorizationHeader(headers, token);
-            const timeoutSignal = AbortSignal.timeout(timeoutMs);
+      const requestTimeoutMs = resolveCloudflareRequestTimeoutMs(
+        method,
+        pathname,
+        explicitTimeoutMs,
+      );
+
+      const send = async (req: Request, token: string): Promise<Response> => {
+        attemptDispatched = false;
+        checkPreDispatchAbort();
+        let outbound: Request;
+        try {
+          const headers = new Headers(reqInit?.headers ?? req.headers);
+          setBearerAuthorizationHeader(headers, token);
+          const timeoutSignal = AbortSignal.timeout(requestTimeoutMs);
             const signals: AbortSignal[] = [timeoutSignal];
             if (reqInit?.signal) signals.push(reqInit.signal);
             if (req.signal && req.signal !== reqInit?.signal) signals.push(req.signal);

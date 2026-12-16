@@ -1,5 +1,6 @@
 import { CF_OPERATIONS } from "./generated/cf-catalog.js";
 import type {
+  GatekeeperExecutionOutcomeSpec,
   RemediationActionKind,
   SliceMetadataSpec,
   SliceRemediationMetadata,
@@ -93,12 +94,13 @@ export function sanitizeCloudflareApiPathForError(rawPath: string): string {
   return UNRECOGNIZED_CLOUDFLARE_API_PATH;
 }
 
-interface CloudflareRouteMatcher {
+export interface CloudflareRouteMatcher {
   readonly method: string;
   readonly path: string;
   readonly slice: string;
   readonly segments: readonly string[];
   readonly literalCount: number;
+  readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
 }
 
 const CLOUDFLARE_ROUTE_MATCHERS: readonly CloudflareRouteMatcher[] = Object.values(CF_OPERATIONS)
@@ -111,11 +113,12 @@ const CLOUDFLARE_ROUTE_MATCHERS: readonly CloudflareRouteMatcher[] = Object.valu
       slice: op.slice,
       segments,
       literalCount,
+      ...(op.executionOutcome !== undefined ? { executionOutcome: op.executionOutcome } : {}),
     };
   })
   .toSorted((a, b) => b.literalCount - a.literalCount || b.segments.length - a.segments.length);
 
-function matchCloudflareOperationRoute(
+export function matchCloudflareOperationRoute(
   method: string,
   path: string,
 ): CloudflareRouteMatcher | undefined {
@@ -377,6 +380,12 @@ export type ClassifyCloudflareErrorInput = {
   readonly rateLimitResetHeader?: string | null;
   /** Value of Cloudflare's `cf-mitigated` response header, when present. */
   readonly cfMitigatedHeader?: string | null;
+  /**
+   * Optional execution-outcome policy override. When omitted, resolved automatically from the
+   * compiled Cloudflare operation catalog for `(method, path)`. Pass `null` to explicitly classify
+   * a verified read-only call on a dynamic endpoint (for example a dry-run telemetry query).
+   */
+  readonly executionOutcome?: GatekeeperExecutionOutcomeSpec | null;
 };
 
 export { parseRateLimitResetSeconds, parseRetryAfterSeconds };
@@ -451,6 +460,10 @@ export function classifyCloudflareUpstreamError(
     (sanitizedPath !== UNRECOGNIZED_CLOUDFLARE_API_PATH ? sanitizedPath : undefined);
   const sliceRemediation =
     input.remediation ?? getCloudflareSliceRemediation(input.slice?.id ?? matchedRoute?.slice);
+  const executionOutcome =
+    input.executionOutcome === null
+      ? undefined
+      : (input.executionOutcome ?? matchedRoute?.executionOutcome);
   if (isCloudflareChallengeHeader(input.cfMitigatedHeader)) {
     const retryAfterSeconds = parseRetryAfterSeconds(
       input.retryAfterHeader,
@@ -492,6 +505,7 @@ export function classifyCloudflareUpstreamError(
     ...(sliceRemediation ? { remediation: sliceRemediation } : {}),
     ...(input.boundValues ? { boundValues: input.boundValues } : {}),
     ...(routeTemplate !== undefined ? { routeTemplate } : {}),
+    ...(executionOutcome ? { executionOutcome } : {}),
     validateDashboardParam: validateCloudflareDashboardParam,
     rateLimitCodes: CLOUDFLARE_RATE_LIMIT_CODES,
     authFailureCodes: GLOBAL_AUTH_FAILURE_CODES,

@@ -5,6 +5,7 @@
  */
 
 import type {
+  GatekeeperExecutionOutcomeSpec,
   RemediationActionKind,
   SliceMetadataSpec,
   SliceRemediationMetadata,
@@ -167,10 +168,26 @@ export interface ClassifyUpstreamHttpErrorInput {
   readonly boundValues?: Readonly<Record<string, string>>;
   readonly validateDashboardParam?: DashboardUrlParamValidator;
   readonly routeTemplate?: string;
+  readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
   readonly rateLimitCodes?: ReadonlySet<number>;
   readonly authFailureCodes?: ReadonlySet<number>;
   readonly extractErrorCodes?: (body: unknown) => number[];
   readonly classifyPlatformCode?: PlatformErrorCodeClassifier;
+}
+
+function isOutcomeUnknownStatus(
+  status: number,
+  executionOutcome: GatekeeperExecutionOutcomeSpec | undefined,
+): boolean {
+  if (!executionOutcome) return false;
+  if (executionOutcome.outcomeUnknownHttpStatuses.includes(status)) return true;
+  if (status === 408 && !executionOutcome.retryableHttpStatuses.includes(408)) {
+    return executionOutcome.unknownOnPostDispatchTransportError;
+  }
+  if (status >= 500 && status <= 599 && !executionOutcome.retry5xx) {
+    return true;
+  }
+  return false;
 }
 
 function makeClassification(
@@ -270,7 +287,24 @@ function classifyUpstreamHttpErrorCore(
     retryAfterSeconds,
   };
 
-  // 0. Transient HTTP statuses (408 / 429 / 5xx) always stay retryable and observerIndeterminate.
+  // 0a. Outcome-unknown mutation statuses: never retry automatically.
+  if (isOutcomeUnknownStatus(status, input.executionOutcome)) {
+    return makeClassification(base, {
+      kind: "unknown",
+      action: "verify_state",
+      confidence: "status-fallback",
+      retryable: false,
+      observerIndeterminate: true,
+      includeRetryAfter: true,
+      summary: `${providerName} API returned HTTP ${status} and may have already applied the mutation; outcome unknown.`,
+      steps: [
+        `Inspect the live ${slice ? slice.title : providerName} state before retrying; do not automatically retry to avoid duplicate mutations.`,
+        ...(baseDashboardUrl ? [`Check current state in ${baseDashboardUrl}.`] : []),
+      ],
+    });
+  }
+
+  // 0b. Transient HTTP statuses (408 / 429 / 5xx) always stay retryable and observerIndeterminate.
   if (status === 408) {
     return makeClassification(base, {
       kind: "upstream_transient",
