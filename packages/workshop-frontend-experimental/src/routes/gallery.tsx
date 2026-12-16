@@ -5,7 +5,7 @@ import {
   ArrowLeft01Icon, DashboardCircleIcon, FileTextIcon, Logout05Icon, PlusSignIcon, Presentation01Icon,
   Search01Icon, TableIcon,
 } from '@/components/icons'
-import { GADGET_ICONS, ICON_COLORS, WORKSPACE_ICON_SHAPES, type GadgetLook, type WorkspaceCustomIcon, type WorkspaceLook, type WorkspaceLookChange } from '@/prefs/preferenceFields'
+import { GADGET_ICONS, ICON_COLORS, WORKSPACE_ICON_SHAPES, type GadgetCustomIcon, type GadgetLook, type GadgetLookChange, type WorkspaceCustomIcon, type WorkspaceLook, type WorkspaceLookChange } from '@/prefs/preferenceFields'
 import { Composer, type ComposerHandle } from '@/blocks/Composer'
 import type { DraftFormat } from '@/blocks/composerDraft'
 import type { ComposerCommand } from '@/blocks/composerCommand'
@@ -165,11 +165,67 @@ const ShimmerTextPreview = () => {
   )
 }
 
+// Real model-generated custom gadget icons parsed through `parseGadgetCustomIcon()` (Hugeicons 1.5 stroke on 24x24).
+const SAMPLE_CUSTOM_GADGET_ICONS: readonly { name: string; color: (typeof ICON_COLORS)[number]; icon: GadgetCustomIcon }[] = [
+  {
+    name: 'Chess Trainer',
+    color: 'contrast',
+    icon: {
+      paths: [
+        'M4.31 22H19.69',
+        'M6.51 22C6.51 19.25 8.16 17.61 10.35 15.96C12.55 14.31 10.9 12.67 8.71 12.67C5.96 12.67 3.21 11.57 3.21 9.37C3.21 8.27 7.06 4.43 9.8 2.78C11.45 1.79 13.65 1.68 15.84 2.78C19.14 4.43 20.79 8.27 20.79 12.67C20.79 15.96 20.24 18.71 19.69 22',
+        'M13.9 7.17A0.25 0.25 0 1 0 13.4 7.17A0.25 0.25 0 1 0 13.9 7.17Z',
+      ],
+    },
+  },
+  {
+    name: 'Sourdough Calc',
+    color: 'contrast',
+    icon: {
+      paths: [
+        'M2 18.39C2 12.28 5.89 6.17 12 6.17C18.11 6.17 22 12.28 22 18.39C22 20.28 20.56 21.72 18.67 21.72H5.33C3.44 21.72 2 20.28 2 18.39Z',
+        'M9.22 10.61L7.56 13.94',
+        'M13.67 10.06L12 13.94',
+        'M17.56 11.72L15.89 15.06',
+        'M12 2.28C12 2.28 9.78 3.61 9.78 4.5C9.78 5.06 10.78 5.06 12 5.06C13.22 5.06 14.22 5.06 14.22 4.5C14.22 3.61 12 2.28 12 2.28Z',
+      ],
+    },
+  },
+  {
+    name: 'Flight Radar',
+    color: 'blue',
+    icon: {
+      paths: [
+        'M22 12A10 10 0 0 1 12 22A10 10 0 0 1 2 12A10 10 0 0 1 12 2A10 10 0 0 1 22 12Z',
+        'M16.74 12A4.74 4.74 0 0 1 12 16.74A4.74 4.74 0 0 1 7.26 12A4.74 4.74 0 0 1 12 7.26A4.74 4.74 0 0 1 16.74 12Z',
+        'M12 12L19.05 4.95',
+        'M5.16 8.32H6.21',
+        'M15.68 17.79H16.74',
+        'M12 2V3.58',
+      ],
+    },
+  },
+  {
+    name: 'Espresso Timer',
+    color: 'orange',
+    icon: {
+      paths: [
+        'M3.58 8.84H16.21V13.05C16.21 16.54 13.38 19.37 9.89 19.37C6.41 19.37 3.58 16.54 3.58 13.05V8.84Z',
+        'M16.21 9.89H17.79C19.53 9.89 20.95 11.31 20.95 13.05C20.95 14.8 19.53 16.21 17.79 16.21H15.68',
+        'M3.05 22H16.74',
+        'M7.79 2V4.63',
+        'M12 2V4.63',
+      ],
+    },
+  },
+]
+
 const GadgetIconPickerPreview = () => {
-  const [look, setLook] = useState<GadgetLook>({ icon: 'calculator', color: 'orange' })
+  const [look, setLook] = useState<GadgetLook>({ icon: 'custom', color: 'contrast', custom: SAMPLE_CUSTOM_GADGET_ICONS[0]!.icon })
+  const apply = (change: GadgetLookChange) => setLook((prev) => ({ ...prev, ...change }))
   return (
     <div className="flex w-full justify-center py-4">
-      <GadgetIconPicker look={gadgetLookOf(look)} onLookChange={setLook} />
+      <GadgetIconPicker look={gadgetLookOf(look)} onLookChange={apply} />
     </div>
   )
 }
@@ -483,8 +539,26 @@ const WorkspaceIconsPage = () => (
       <WorkspaceIconPickerPreview />
     </Section>
 
-    <Section title="GadgetIcon (every picture, in each colour in turn; as a tile and small; as each format is pictured)">
+    <Section title="GadgetIcon (generated stroke icons beside solid workspaces; presets in framed tiles; compact & rail sizes)">
       <div className="flex w-full flex-col gap-4">
+        <div className="flex flex-wrap items-end gap-5">
+          {SAMPLE_CUSTOM_ICONS.slice(0, 3).map(({ name, color, icon }) => (
+            <div key={`ws-${name}`} className="flex flex-col items-center gap-1.5">
+              <WorkspaceIcon label={name.slice(0, 2).toUpperCase()} shape="custom" color={color} custom={icon} />
+              <span className="text-xs text-kumo-subtle">{name}</span>
+            </div>
+          ))}
+          {SAMPLE_CUSTOM_GADGET_ICONS.map(({ name, color, icon }) => (
+            <div key={`gd-${name}`} className="flex flex-col items-center gap-1.5">
+              <div className="flex items-end gap-2">
+                <GadgetIcon icon="custom" color={color} custom={icon} large />
+                <GadgetIcon icon="custom" color={color} custom={icon} />
+                <GadgetIcon icon="custom" color={color} custom={icon} small />
+              </div>
+              <span className="text-xs text-kumo-subtle">{name}</span>
+            </div>
+          ))}
+        </div>
         <div className="grid grid-cols-10 justify-items-center gap-4 self-start">
           {GADGET_ICONS.map((icon, index) => (
             <span key={icon} title={GADGET_ICON_NAMES[icon]} className="flex"><GadgetIcon icon={icon} color={ICON_COLORS[1 + ((index * 3 + Math.floor(index / 10)) % 7)]} large /></span>
@@ -501,7 +575,7 @@ const WorkspaceIconsPage = () => (
         </div>
       </div>
     </Section>
-    <Section title="GadgetIconPicker (a gadget’s icon on its settings page: click it to choose its picture and its colour)">
+    <Section title="GadgetIconPicker (a gadget’s icon on its settings page: click it to choose its custom icon, a preset, or its colour)">
       <GadgetIconPickerPreview />
     </Section>
   </>

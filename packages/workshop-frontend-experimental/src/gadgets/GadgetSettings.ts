@@ -10,7 +10,7 @@ import {
   type AgentSpawnerInfo,
   type BoundHookInfo,
   type GadgetBindingInfo,
-  type GadgetLook,
+  type GadgetLookChange,
   type GadgetClient,
   type GadgetSummary,
   type GatekeeperCreationSpec,
@@ -378,7 +378,7 @@ export class GadgetSettings {
   rename = (title: string) => this.#with((gadget) => gadget.setTitle(title))
 
   /** Has its icon drawn another way, for everyone. */
-  setLook = (look: GadgetLook) => this.#with((gadget) => gadget.setLook(look))
+  setLook = (look: GadgetLookChange) => this.#with((gadget) => gadget.setLook(look))
 
   /** Deletes it, for everyone. */
   remove = () => this.#with((gadget) => gadget.remove())

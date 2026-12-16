@@ -18,7 +18,7 @@ const action = (id: number, gatekeeperId: number, location?: string): ActionItem
 })
 const ready = (items: ChatItem[], pinned: Array<OutputItem | ActionItem> = []): ChatSnapshot => ({
   status: 'ready', title: undefined, notificationsRequireParticipation: false, agent: undefined, usage: {}, items, pinned, activity: undefined, work: [], agentActive: false, waiting: [],
-  sendError: undefined, keep: undefined, actionError: undefined, hasEarlier: false, loadingEarlier: false, historyError: undefined, mode: 'review',
+  sendError: undefined, keep: undefined, actionError: undefined, workpieceLooks: new Map(), hasEarlier: false, loadingEarlier: false, historyError: undefined, mode: 'review',
 })
 
 describe('aside refs', () => {

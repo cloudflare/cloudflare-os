@@ -338,7 +338,11 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   // cannot, such as a connection, which only the old app shows, or a gadget since deleted, says so.
   const library = useLibrary()
   const gadgetLook = useGadgetLooks()
-  const outputLook = useCallback((output: OutputItem) => gadgetLook({ workspaceId, workpieceId: output.workpieceId }) ?? output.look, [gadgetLook, workspaceId])
+  const liveLooks = chat.status === 'ready' ? chat.workpieceLooks : undefined
+  const outputLook = useCallback(
+    (output: OutputItem) => liveLooks?.get(output.workpieceId) ?? gadgetLook({ workspaceId, workpieceId: output.workpieceId }) ?? output.look,
+    [liveLooks, gadgetLook, workspaceId],
+  )
   const openFocus = useHandler((focus: ItemFocus) => {
     const rows = chat.status === 'ready' ? [...chat.items, ...chat.pinned] : []
     if (canShowFocus(focus, workspaceId, library.status === 'ready' ? library.outputs : undefined, rows)) return onOpenFocus?.(focus)
@@ -350,7 +354,10 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const focusRows = chat.status === 'ready' ? chat.items : undefined
   const focusPinned = chat.status === 'ready' ? chat.pinned : undefined
   const focusOutputs = library.status === 'ready' ? library.outputs : undefined
-  const looksNow = useMemo(() => focusLooksOf([...(focusRows ?? []), ...(focusPinned ?? [])], workspaceId, focusOutputs), [focusRows, focusPinned, workspaceId, focusOutputs])
+  const looksNow = useMemo(
+    () => focusLooksOf([...(focusRows ?? []), ...(focusPinned ?? [])], workspaceId, focusOutputs, liveLooks),
+    [focusRows, focusPinned, workspaceId, focusOutputs, liveLooks],
+  )
   const [focusLooks, setFocusLooks] = useState(looksNow)
   if (JSON.stringify(focusLooks) !== JSON.stringify(looksNow)) setFocusLooks(looksNow)
 

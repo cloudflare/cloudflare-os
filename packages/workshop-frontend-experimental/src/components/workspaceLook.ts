@@ -21,16 +21,16 @@ export const WORKSPACE_SHAPES = {
 
 /**
  * The name of each colour a workspace's or a gadget's icon can be drawn in (`ICON_COLORS`, the order
- * they are offered in), and the class that fills with it. `contrast` is first: the page's opposite,
- * which the icon is in until another is chosen. The rest are `theme.css`'s.
+ * they are offered in), and the classes that fill or stroke with it. `contrast` is first: the
+ * page's opposite, which the icon is in until another is chosen. The rest are `theme.css`'s.
  */
 export const WORKSPACE_COLORS = {
-  contrast: { name: 'Default', fill: 'fill-kumo-contrast' },
-  red: { name: 'Red', fill: 'fill-(--color-workspace-red)' },
-  orange: { name: 'Orange', fill: 'fill-(--color-workspace-orange)' },
-  green: { name: 'Green', fill: 'fill-(--color-workspace-green)' },
-  teal: { name: 'Teal', fill: 'fill-(--color-workspace-teal)' },
-  blue: { name: 'Blue', fill: 'fill-(--color-workspace-blue)' },
-  purple: { name: 'Purple', fill: 'fill-(--color-workspace-purple)' },
-  pink: { name: 'Pink', fill: 'fill-(--color-workspace-pink)' },
-} as const satisfies Record<IconColor, { name: string; fill: string }>
+  contrast: { name: 'Default', fill: 'fill-kumo-contrast', text: 'text-kumo-default' },
+  red: { name: 'Red', fill: 'fill-(--color-workspace-red)', text: 'text-(--color-workspace-red)' },
+  orange: { name: 'Orange', fill: 'fill-(--color-workspace-orange)', text: 'text-(--color-workspace-orange)' },
+  green: { name: 'Green', fill: 'fill-(--color-workspace-green)', text: 'text-(--color-workspace-green)' },
+  teal: { name: 'Teal', fill: 'fill-(--color-workspace-teal)', text: 'text-(--color-workspace-teal)' },
+  blue: { name: 'Blue', fill: 'fill-(--color-workspace-blue)', text: 'text-(--color-workspace-blue)' },
+  purple: { name: 'Purple', fill: 'fill-(--color-workspace-purple)', text: 'text-(--color-workspace-purple)' },
+  pink: { name: 'Pink', fill: 'fill-(--color-workspace-pink)', text: 'text-(--color-workspace-pink)' },
+} as const satisfies Record<IconColor, { name: string; fill: string; text: string }>

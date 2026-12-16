@@ -20,13 +20,6 @@ export type IconLayersProps = IconShape & {
   small?: boolean
   /** The size for a tile, such as one pinned to the sidebar: the same, an eighth larger. */
   large?: boolean
-  /** The size for a line of text. */
-  inline?: boolean
-  /**
-   * On a surface of the first colour itself, as a sent message's bubble is: there the first
-   * colour is the surface's opposite, so that the icon is not lost on it.
-   */
-  onContrast?: boolean
   /** What else is on it, in the colour of its marks: a workspace's letters. */
   children?: ReactNode
 }
@@ -40,32 +33,30 @@ const FRONT_SHADE = 0.16
  * the layers a shape has as its lighter ones. The dark marks of a white icon (`contrast`, in
  * dark) would darken those, so there they are over the others.
  */
-export const IconLayers = ({ layers, shades, marks, color, small, large, inline, onContrast, children }: IconLayersProps) => {
+export const IconLayers = ({ layers, shades, marks, color, small, large, children }: IconLayersProps) => {
   // A colour this build does not have, as a newer server may guess one, is drawn as the first.
   const { fill } = WORKSPACE_COLORS[color] ?? WORKSPACE_COLORS.contrast
-  // Light with dark marks in both themes, as the first colour is in dark anyway.
-  const flipped = onContrast && color === 'contrast'
   return (
     <svg
-      width={inline ? 16 : small ? 22 : large ? 36 : 32}
-      height={inline ? 15 : small ? 20.625 : large ? 33.75 : 30}
+      width={small ? 22 : large ? 36 : 32}
+      height={small ? 20.625 : large ? 33.75 : 30}
       viewBox="0 0 32 30"
       fill="none"
       aria-hidden="true"
-      className={cn('shrink-0', flipped ? 'text-kumo-contrast dark:text-kumo-inverse' : color === 'contrast' ? 'text-kumo-inverse' : 'text-(--color-workspace-ink)')}
+      className={cn('shrink-0', color === 'contrast' ? 'text-kumo-inverse' : 'text-(--color-workspace-ink)')}
     >
       {layers.map((layer, index) => {
         // One layer alone is the darkest.
         const shade = shades?.[index] ?? (layers.length > 1 ? index / (layers.length - 1) : 0)
         return (
           <g key={index}>
-            <path d={layer} className={flipped ? 'fill-kumo-base dark:fill-kumo-contrast' : fill} />
+            <path d={layer} className={fill} />
 
             <path
               d={layer}
               fill="currentColor"
               style={{ '--shade': FRONT_SHADE * shade, '--shade-behind': FRONT_SHADE * (1 - shade) } as CSSProperties}
-              className={flipped ? '[fill-opacity:var(--shade-behind)]' : cn('[fill-opacity:var(--shade)]', color === 'contrast' && 'dark:[fill-opacity:var(--shade-behind)]')}
+              className={cn('[fill-opacity:var(--shade)]', color === 'contrast' && 'dark:[fill-opacity:var(--shade-behind)]')}
             />
           </g>
         )

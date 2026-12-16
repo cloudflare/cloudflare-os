@@ -20,7 +20,7 @@ import { GadgetIconPicker } from '@/blocks/GadgetIconPicker'
 import type { FormatIconName } from '@/components/FormatIcon'
 import { GadgetIcon } from '@/components/GadgetIcon'
 import { gadgetLookOf } from '@/components/gadgetLook'
-import type { GadgetLook, WorkspaceLook } from '@/prefs/preferenceFields'
+import type { GadgetLook, GadgetLookChange, WorkspaceLook } from '@/prefs/preferenceFields'
 import { agentEnvProblem, bindingNameProblem, buildAgentEnvRows, freeBindingName, groupBindings, MODEL_BINDING_NAMES, type GadgetBinding, type Listed } from './GadgetSettings'
 import type { BindingService } from './useGadgetSettings'
 
@@ -59,7 +59,7 @@ export type GadgetSettingsViewProps = {
   /** How its icon is drawn, where the gadget says, over what `icon` gives it. */
   look?: GadgetLook
   /** Has its icon drawn another way, for everyone: left out, it is only shown. */
-  onLookChange?: (look: GadgetLook) => void
+  onLookChange?: (change: GadgetLookChange) => void
   /** What its icon can be drawn as starts open, for a page opened to change it, and opens again as this changes. */
   pickingIcon?: number
   /** What its template says it is for. */

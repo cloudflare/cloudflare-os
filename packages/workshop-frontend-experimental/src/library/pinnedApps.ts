@@ -25,7 +25,12 @@ export const setAppPinned = (preferences: UserPreferences, app: PinnedAppRef, pi
   const atCap = pinned && pinnedApps.length >= MAX_PINNED_APPS
   const active = atCap && listed ? pinnedApps.filter((other) => listed.some((entry) => same(other, entry))) : pinnedApps
   if (pinned && active.length >= MAX_PINNED_APPS) return false
-  const kept: PinnedAppRef = { workspaceId: app.workspaceId, workpieceId: app.workpieceId, title: app.title.slice(0, MAX_PINNED_APP_TITLE), icon: app.icon, look: app.look }
+  // Strip server-generated SVG paths and the `'custom'` sentinel before saving to account
+  // preferences; `useGadgetLooks()` supplies the live custom icon once the library loads.
+  const storedLook = app.look && (app.look.icon && app.look.icon !== 'custom' || app.look.color)
+    ? { ...(app.look.icon && app.look.icon !== 'custom' ? { icon: app.look.icon } : {}), ...(app.look.color ? { color: app.look.color } : {}) }
+    : undefined
+  const kept: PinnedAppRef = { workspaceId: app.workspaceId, workpieceId: app.workpieceId, title: app.title.slice(0, MAX_PINNED_APP_TITLE), icon: app.icon, look: storedLook }
   preferences.change(({ pinnedApps: current }) => {
     const base = pinned && listed && current.length >= MAX_PINNED_APPS
       ? current.filter((other) => listed.some((entry) => same(other, entry)))

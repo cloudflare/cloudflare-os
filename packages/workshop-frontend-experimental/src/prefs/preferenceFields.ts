@@ -44,12 +44,17 @@ export type OutputRef = { workspaceId: string; workpieceId: number }
 // each gadget's look (`WorkspaceMetadata.look`, `GadgetSummary.look`): the app draws them.
 export {
   GADGET_ICONS, ICON_COLORS, WORKSPACE_ICON_SHAPES,
-  type GadgetIcon, type GadgetLook, type IconColor,   type WorkspaceCustomIcon,
+  type GadgetCustomIcon,
+  type GadgetIcon,
+  type GadgetLook,
+  type GadgetLookChange,
+  type GadgetLookIcon,
+  type IconColor,
+  type WorkspaceCustomIcon,
   type WorkspaceIconShape,
   type WorkspaceLook,
   type WorkspaceLookChange,
   type WorkspaceLookShape,
-
 } from '@gadgets/workshop-shared/api'
 
 /**

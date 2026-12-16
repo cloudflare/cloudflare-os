@@ -1,4 +1,5 @@
 import type { GadgetFocus, MessageFocus } from '@gadgets/workshop-shared/api'
+import { sameGadgetLook } from '@/components/gadgetLook'
 import type { GadgetLook } from '@/prefs/preferenceFields'
 
 /** A gadget the pane beside the page shows, as a message's focus names it. */
@@ -44,7 +45,7 @@ const sameSpot = (a: GadgetFocus | undefined, b: GadgetFocus | undefined) =>
   a?.anchor === b?.anchor && a?.label === b?.label && a?.context === b?.context
 
 const sameOffer = (a: FocusOffer | undefined, b: FocusOffer | undefined) =>
-  a === b || (a !== undefined && b !== undefined && a.id === b.id && a.workspaceId === b.workspaceId && a.pendingChatId === b.pendingChatId && a.look?.icon === b.look?.icon && a.look?.color === b.look?.color &&
+  a === b || (a !== undefined && b !== undefined && a.id === b.id && a.workspaceId === b.workspaceId && a.pendingChatId === b.pendingChatId && sameGadgetLook(a.look, b.look) &&
     a.focus.gadgetId === b.focus.gadgetId && a.focus.gadgetTitle === b.focus.gadgetTitle && sameSpot(a.focus.spot, b.focus.spot))
 
 /**
