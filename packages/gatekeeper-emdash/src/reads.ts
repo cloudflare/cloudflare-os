@@ -47,7 +47,9 @@ import {
 // one status filter to a query with a different filter.
 type TransitionCursor = { main?: string; scan: string; remaining: string[] };
 type OrderedEntryCursor = { main: string; allStatuses: true };
-type PreviewCursor = { main: string; previewIds: string[] };
+// The last delivered page joins the saved-ID set only when the caller resumes.
+// A denied observation must leave that page available for a retry.
+type PreviewCursor = { main: string; shown: Set<string>; previewIds: string[] };
 type InboxCursor = {
   main?: string;
   sources: Record<string, string>;

@@ -380,33 +380,39 @@ export class Actions {
       ["listTerms", "getTerm", "termTranslations"].includes(method)
     )
       await ensureParent(this.api, r);
+    // Recheck provisional IDs until approval supplies the saved ID. Only
+    // carry forward delivered rows, even when authorization has to retry.
+    const previous = typeof cursor === "object" && "previewIds" in cursor ? cursor : undefined;
+    const shown = previous?.shown ?? new Set<string>();
+    const previewIds: string[] = [];
+    if (previous) {
+      for (const id of previous.previewIds) {
+        const resolved = str(this.#resolve(id, epoch, false));
+        shown.add(resolved);
+        if (temporary(resolved)) previewIds.push(resolved);
+      }
+      // Filter before simulating moves so hidden assets cannot introduce
+      // either an asset or a destination-folder observation.
+      base.value = rows(base.value).filter((item) => !shown.has(str(item.id)));
+      base.needs = base.needs.filter(([kind, id]) => kind !== "asset" || !shown.has(id));
+    }
     const result = overlay(base, r, method, args, relevant, !cursor);
     if (r.kind === "Collection" && method === "listEntries")
       await filterDraftLocales(this.api, result, str(r.id), obj(args.options ?? {}).locale);
     if ((await this.api.epoch()) !== epoch)
       throw new Error("Your EmDash account changed during this read.");
     const folders = r.kind === "MediaLibrary" && method === "listFolders";
-    if (folders || (r.kind === "Redirects" && method === "list")) {
-      // A preview may land later in provider order on approval, possibly
-      // under a new ID. Resolve prior previews each time the cursor resumes.
-      const previous =
-        typeof cursor === "object" && "previewIds" in cursor ? cursor.previewIds : [];
-      const shown = new Set(previous.map((id) => this.#resolve(id, epoch, false)));
-      const items = rows(result.value).filter((row) => !shown.has(row.id));
-      result.value = items;
-      if (typeof result.cursor === "string") {
-        // Only page one inserts extra rows. A folder on a later page can
-        // also move if its pending rename changes the saved sort key.
-        const moved = new Set(
-          folders
-            ? relevant
-                .filter((x) => x.ref.kind === "MediaFolder" && x.method === "rename")
-                .map((x) => x.ref.id)
-            : [],
-        );
-        const added = items.map((item) => str(item.id)).filter((id) => !cursor || moved.has(id));
-        result.cursor = { main: result.cursor, previewIds: previous.concat(added) };
+    const media = (r.kind === "MediaLibrary" || r.kind === "MediaFolder") && method === "list";
+    if (
+      (folders || media || (r.kind === "Redirects" && method === "list")) &&
+      typeof result.cursor === "string"
+    ) {
+      // Every folder can move in sort order after a rename. Assets and
+      // redirects only need to remember previews inserted on the first page.
+      if (folders || !cursor) {
+        for (const item of rows(result.value)) previewIds.push(str(item.id));
       }
+      result.cursor = { main: result.cursor, shown, previewIds };
     }
     if (r.kind === "Collection" && method === "listTrash") {
       const locale = obj(args.options ?? {}).locale;
@@ -666,6 +672,17 @@ export class Actions {
       )
         throw new ActionApplyError(
           "EmDash refused this import file. Check the import status, path, size and SHA-256 digest.",
+        );
+      if (
+        dispatched &&
+        ((x.ref.kind === "MediaLibrary" && x.method === "createFolder") ||
+          (x.ref.kind === "MediaFolder" && x.method === "rename")) &&
+        e instanceof ProviderError &&
+        e.status === 409 &&
+        e.code === "CONFLICT"
+      )
+        throw new ActionApplyError(
+          "A media folder already has that name. Choose a different folder name.",
         );
       if (x.ref.kind === "Entry" && e instanceof ProviderError) {
         const conditional = [

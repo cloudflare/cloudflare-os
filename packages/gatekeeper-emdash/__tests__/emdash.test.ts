@@ -5668,6 +5668,52 @@ describe("domain behavior and observer coverage", () => {
     get.mockResolvedValue({ taxonomy: { ...current, translationGroup: "other" } });
     await expect(taxonomy.read("read")).rejects.toThrow("taxonomy changed");
   });
+  it.each(["createFolder", "rename"])(
+    "distinguishes a duplicate name from ambiguous %s failures",
+    async (method) => {
+      for (const [status, code] of [
+        [409, "CONFLICT"],
+        [409, "OTHER"],
+        [503, "CONFLICT"],
+      ] as const) {
+        const { session, actions, send, queue } = setup();
+        const library = await session({ kind: "MediaLibrary" });
+        const target =
+          method === "createFolder" ? library : library.child("MediaFolder", "current");
+        await target.write(method, { name: "Archive" });
+        send.mockRejectedValueOnce(new ProviderError(status, code));
+        const message =
+          status === 409 && code === "CONFLICT"
+            ? "Choose a different folder name"
+            : "may or may not have taken effect";
+        await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(message);
+        expect(send).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+  it("remembers every folder page when a later rename changes the sort order", async () => {
+    const { session, actions, get, queue } = setup();
+    const library = await session({ kind: "MediaLibrary" });
+    const first = { id: "a", name: "Archive" };
+    const second = { id: "b", name: "Books" };
+    const third = { id: "c", name: "Comics" };
+    get.mockImplementation(async (path, params) => {
+      if (path !== "media/folders") throw Error(path);
+      if (!params?.cursor) return { items: [first], nextCursor: "one" };
+      if (params.cursor === "one") return { items: [second], nextCursor: "two" };
+      return { items: [third, { ...second, name: "Zines" }] };
+    });
+    const pages = library.pages("listFolders");
+    expect(await pages.next()).toEqual([first]);
+    queue.authorizeObservation.mockRejectedValueOnce(new Error("Permission check interrupted"));
+    await expect(pages.next()).rejects.toThrow("Permission check interrupted");
+    expect(await pages.next()).toEqual([second]);
+    await library.child("MediaFolder", second.id).write("rename", { name: "Zines" });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(await pages.next()).toEqual([third]);
+    expect(await pages.next()).toBeNull();
+    pages.close();
+  });
   it("uses the durable inventory permission even after a listed folder is deleted", async () => {
     const { session, get, queue, api } = setup();
     const library = await session({ kind: "MediaLibrary" });
@@ -5815,6 +5861,34 @@ describe("domain behavior and observer coverage", () => {
       expect(await dest.read("list", { options: { ...options, mimeType: "video/" } })).toEqual([]);
       await actions.reject(queue.submitAction.mock.calls[2][0]);
       expect(await dest.read("list", { options })).toEqual([]);
+    },
+  );
+  it.each(["target", null])(
+    "omits an approved incoming asset and its observation on later pages of %s",
+    async (target) => {
+      const { session, actions, get, queue } = setup();
+      const library = await session({ kind: "MediaLibrary" });
+      const dest = target ? library.child("MediaFolder", target) : library;
+      const incoming = { id: "photo", folderId: "source", filename: "photo.png" };
+      const kept = { id: "kept", folderId: target, filename: "kept.png" };
+      get.mockImplementation(async (path, params) => {
+        if (path === "media/photo") return { item: incoming };
+        if (path !== "media") throw Error(path);
+        if (!params?.cursor) return { items: [], nextCursor: "more" };
+        if (params.cursor === "more") return { items: [], nextCursor: "last" };
+        return { items: [{ ...incoming, folderId: target }, kept] };
+      });
+      await library.write("move", { id: incoming.id, folderId: target });
+      const pages = dest.pages("list", { options: { unfiledOnly: !target } });
+      expect(await pages.next()).toMatchObject([{ id: incoming.id, folderId: target }]);
+      expect(await pages.next()).toEqual([]);
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      expect(await pages.next()).toMatchObject([kept]);
+      expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+        requirements(origin, [target ? ["folder", target] : ["library"], ["asset", kept.id]]),
+      );
+      expect(await pages.next()).toBeNull();
+      pages.close();
     },
   );
   it.each(["target", null])(
