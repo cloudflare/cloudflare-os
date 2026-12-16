@@ -658,8 +658,8 @@ function simulateList(
         else if (x.method === "update") editTaxonomy(item, obj(a.patch));
       }
     }
-    if (op === "CollectionModel.listFields" && owned) {
-      const i = items.findIndex((y) => y.slug === a.slug);
+    if (op === "CollectionModel.listFields" && owned && x.targetId) {
+      const i = items.findIndex((y) => y.slug === a.slug && y.id === x.targetId);
       if (i >= 0 && x.method === "deleteField") items.splice(i, 1);
       if (i >= 0 && x.method === "updateField") Object.assign(items[i], obj(a.patch));
     }
@@ -705,6 +705,13 @@ export function overlay(
   const stale = base.staleActions;
   if (stale) changes = changes.filter((change) => !stale.has(change.key));
   const result = structuredClone(base);
+  if (r.kind === "CollectionModel" && (method === "read" || method === "getField")) {
+    const value = obj(result.value);
+    const fields = method === "read" ? rows(value.fields) : [value];
+    simulateList(fields, r, "listFields", {}, changes, method === "read");
+    if (method === "read") value.fields = fields;
+    else if (!fields.length) throw new Error("This field is pending deletion.");
+  }
   if (r.kind === "Collection" && method === "listTrash") {
     const leaving = new Set(
       changes

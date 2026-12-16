@@ -318,7 +318,7 @@ export class EmDashAccount extends McpAccountBase<Env> {
           );
           if ((await probeMcp(client.callTool(path, { limit: 1 }))).isError)
             throw new Error("Cannot verify EmDash byline access.");
-        } else if (!(await this.#tokenRead(server, token, path)))
+        } else if (!(await this.#tokenRead(server, token, path, "expand")))
           throw new Error("Cannot verify EmDash access for this permission expansion.");
       }
     }
@@ -338,7 +338,12 @@ export class EmDashAccount extends McpAccountBase<Env> {
     }
     return result;
   }
-  async #tokenRead(server: ConnectedServer, token: string, path: string) {
+  async #tokenRead(
+    server: ConnectedServer,
+    token: string,
+    path: string,
+    mode: "connect" | "expand",
+  ) {
     const url = new URL("/_emdash/api/" + path, server.endpoint);
     url.searchParams.set("limit", "1");
     const response = await fetch(url, {
@@ -350,6 +355,12 @@ export class EmDashAccount extends McpAccountBase<Env> {
       await response.body?.cancel();
       if (response.status === 401) throw new Error("EmDash rejected this personal token.");
       return false;
+    }
+    // The initial probe establishes that this is EmDash. An additional
+    // permission only needs the status. Widget inventories ignore limit.
+    if (mode === "expand") {
+      await response.body?.cancel();
+      return true;
     }
     return obj(parseJson(await readTextCapped(response))).success === true;
   }
@@ -375,7 +386,8 @@ export class EmDashAccount extends McpAccountBase<Env> {
         "settings",
         "admin/transfer/capabilities",
       ]) {
-        if (await this.#tokenRead(server, token, path)) return { info: {}, sessionId: null };
+        if (await this.#tokenRead(server, token, path, "connect"))
+          return { info: {}, sessionId: null };
       }
       throw new Error("Cannot validate EmDash access.", { cause: error });
     }

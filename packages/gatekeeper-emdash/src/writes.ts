@@ -218,6 +218,13 @@ export function projectChange(ref: Ref, method: string, args: Data) {
   requireWriteAccess(ref, method, args);
   checkContentKeys(ref, method, args);
   const op = ref.kind + "." + method;
+  if (
+    (op === "CollectionModel.updateField" || op === "CollectionModel.deleteField") &&
+    temporary(ref.id)
+  )
+    throw new ActionApplyError(
+      "Wait for EmDash to save the collection before editing existing fields.",
+    );
   if (op === "MediaLibrary.createFolder" || op === "MediaFolder.rename")
     return { name: requireFolderName(args.name) };
   if (ref.kind === "Moderation") {
@@ -438,6 +445,15 @@ export async function checkTermDeletion(api: Source, r: Ref, id: unknown, pendin
   if (issue) throw new ActionApplyError("The term is unavailable in this taxonomy.");
   const term = terms.get(str(id));
   if (term) return requireTermRoute(api, r, term);
+}
+
+async function fieldTarget(api: Source, r: Ref, slug: unknown) {
+  const path = modelPath(r.id) + "/fields/" + seg(slug);
+  const data = await currentRow(api.get(path));
+  const field = data && record(data);
+  if (!field || field.slug !== slug || !field.id)
+    throw new ActionApplyError("The field is missing. Read the collection fields again.");
+  return { path, id: str(field.id) };
 }
 
 function targetsTaxonomy(r: Ref, method: string) {
@@ -818,9 +834,14 @@ export async function sendChange(
     case "CollectionModel.addField":
       return post(fields(), obj(a.field));
     case "CollectionModel.updateField":
-      return put(fields() + "/" + seg(a.slug), patch);
-    case "CollectionModel.deleteField":
-      return del(fields() + "/" + seg(a.slug));
+    case "CollectionModel.deleteField": {
+      const field = await fieldTarget(api, r, a.slug);
+      if (field.id !== change.targetId)
+        throw new ActionApplyError(
+          "The field changed. Review the current field and submit a new change.",
+        );
+      return method === "deleteField" ? del(field.path) : put(field.path, patch);
+    }
     case "CollectionModel.reorderFields":
       return post(fields() + "/reorder", { fieldSlugs: a.slugs });
     case "BlockType.update":
@@ -1226,6 +1247,12 @@ export async function checkEdit(
       "Custom fields may affect other translations. Open this credit through Bylines.",
     );
   await ensureParent(api, r);
+  if (
+    preview &&
+    r.kind === "CollectionModel" &&
+    (method === "updateField" || method === "deleteField")
+  )
+    preview.targetId = (await fieldTarget(api, r, a.slug)).id;
   if (preview && targetsTaxonomy(r, method))
     preview.targetId = taxonomyGroup(record(await api.get("taxonomies/" + seg(r.id))));
   if (preview && layoutChild(r)) preview.targetId = str((await layoutRow(api, r, method)).id);

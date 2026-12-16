@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { OAuthError, OAuthErrorCode } from "@modelcontextprotocol/client";
 
-import { isCredentialRejection, revokeToken, safeOAuthError } from "../src/oauth.js";
+import { isCredentialRejection, oauthFetch, revokeToken, safeOAuthError } from "../src/oauth.js";
 import { safeServerText } from "../src/util.js";
 
 describe("isCredentialRejection", () => {
@@ -25,6 +25,27 @@ describe("safeServerText", () => {
   it("flattens and caps server-written text", () => {
     expect(safeServerText("denied\nERROR fake entry")).toBe("denied ERROR fake entry");
     expect(safeServerText("x".repeat(10_000))!.length).toBeLessThan(250);
+  });
+});
+
+describe("oauthFetch", () => {
+  it.each([
+    [400, JSON.stringify({ error: "invalid_grant", error_description: "private" }), "invalid_grant"],
+    [200, JSON.stringify({ error: "invalid_client", reason: "private" }), "invalid_client"],
+    [400, JSON.stringify({ error: "private" }), "server_error"],
+    [503, "private", "server_error"],
+  ] as const)("filters OAuth diagnostics at HTTP %s", async (status, body, code) => {
+    vi.stubGlobal("fetch", async () => new Response(body, { status, statusText: "private" }));
+    try {
+      const response = await oauthFetch({})("https://auth.example.com/token");
+      expect(response.status).toBe(status);
+      expect(response.statusText).not.toContain("private");
+      expect(await response.json()).toEqual({
+        error: code, error_description: "The authorization server rejected the request.",
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

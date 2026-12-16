@@ -1322,6 +1322,64 @@ describe("queued changes", () => {
     );
     expect(queue.submitAction).not.toHaveBeenCalled();
   });
+  it.each(["deleteField", "updateField"])(
+    "keeps %s tied to the selected field ID through preview and dispatch",
+    async (method) => {
+      const { session, get, queue, actions, send } = setup();
+      const schema = await session({ kind: "CollectionModel", id: "posts" });
+      const field = { id: "original", slug: "summary", label: "Summary", type: "string" };
+      const path = "schema/collections/posts/fields/summary";
+      const deleting = method === "deleteField";
+      let missing = false;
+      get.mockImplementation(async (p) => {
+        if (p === path) {
+          if (missing) throw new ProviderError(404, "NOT_FOUND");
+          return { item: field };
+        }
+        if (p.endsWith("/fields")) return { items: [field] };
+        return { item: { ...model, fields: [field] } };
+      });
+      const edit = () =>
+        schema.write(method, {
+          slug: field.slug,
+          ...(!deleting && { patch: { label: "Edited" } }),
+        });
+      await edit();
+      const preview = deleting ? [] : [{ ...field, label: "Edited" }];
+      expect(await schema.read("listFields")).toMatchObject(preview);
+      expect(await schema.read("read")).toMatchObject({ fields: preview });
+      const detail = () => schema.read("getField", { slug: field.slug });
+      if (deleting) await expect(detail()).rejects.toThrow("pending deletion");
+      else expect(await detail()).toMatchObject(preview[0]);
+      field.id = "replacement";
+      expect(await schema.read("listFields")).toMatchObject([field]);
+      expect(await schema.read("read")).toMatchObject({ fields: [field] });
+      expect(await detail()).toMatchObject(field);
+      await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+        "field changed",
+      );
+      await edit();
+      missing = true;
+      await expect(actions.apply(queue.submitAction.mock.calls[1][0])).rejects.toThrow(
+        "field is missing",
+      );
+      await expect(edit()).rejects.toThrow("field is missing");
+      expect(send).not.toHaveBeenCalled();
+      missing = false;
+      await edit();
+      const id = queue.submitAction.mock.calls[2][0];
+      get.mockRejectedValueOnce(new ProviderError(503, "UNAVAILABLE"));
+      await expect(actions.apply(id)).rejects.toThrow("503");
+      expect(send).not.toHaveBeenCalled();
+      await actions.apply(id);
+      expect(send).toHaveBeenCalledWith(
+        deleting ? "DELETE" : "PUT",
+        path,
+        deleting ? undefined : { label: "Edited" },
+        undefined,
+      );
+    },
+  );
   it("allows editorial settings and refuses undeclared properties before submission", async () => {
     const { session, queue } = setup();
     const schema = await session({ kind: "CollectionModel", id: "posts" });

@@ -624,6 +624,9 @@ export class Test extends DurableObject {
     await expanding.commitReconnect(await stage(await expanding.ensureResources(["maintenance"])));
     if (!(await expanding.describe()).grantedResourceTypeIds.includes("maintenance"))
       throw Error("adding Maintenance required full-text search");
+    await expanding.commitReconnect(await stage(await expanding.ensureResources(["widget-area"])));
+    if (!(await expanding.describe()).grantedResourceTypeIds.includes("widget-area"))
+      throw Error("adding Widget Area buffered the complete inventory");
     const oauthAccount = async (resourceTypeIds, scopes, code, reconnect) => {
       const o =
         reconnect ??

@@ -1071,7 +1071,9 @@ describe("connect initiation nonce", () => {
     const upstream = globalThis.fetch;
     vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
       if (String(input) !== "https://auth.example/token") return upstream(input, init);
-      return Response.json({ error: "invalid_client" }, { status: 401 });
+      return Response.json({
+        error: "invalid_client", error_description: "private provider diagnostic",
+      }, { status: 401 });
     });
     const liveClient = { client_id: "old-client", issuer: "https://auth.example" };
     context.storage.kv.put("server", server("https://mcp.example/mcp"));
@@ -1087,8 +1089,15 @@ describe("connect initiation nonce", () => {
     const outcome = await account.beginConnect(nonce, null);
     expect(outcome.kind).toBe("redirect");
     const state = new URL((outcome as { url: string }).url).searchParams.get("state")!;
-    await expect(account.acceptAuthCode("code", state.slice(state.indexOf(":") + 1)))
-      .rejects.toThrow();
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(account.acceptAuthCode("code", state.slice(state.indexOf(":") + 1)))
+        .rejects.toThrow();
+      expect(JSON.stringify(warning.mock.calls)).toContain("invalid_client");
+      expect(JSON.stringify(warning.mock.calls)).not.toContain("private provider diagnostic");
+    } finally {
+      warning.mockRestore();
+    }
 
     expect(context.storage.kv.get("oauthClient")).toEqual(liveClient);
     expect(context.storage.kv.get<{ access_token: string }>("tokens")?.access_token)

@@ -634,7 +634,7 @@ export interface EmDashCollectionModel {
   /** Changes the supplied properties of an existing field. */
   updateField(slug: string, patch: Partial<Omit<EmDashFieldDefinition, "slug">>): Promise<void>;
 
-  /** Deletes a field and its stored values. */
+  /** Deletes the selected field and its stored values. A replacement under the same slug requires a new decision. */
   deleteField(slug: string): Promise<void>;
 
   /** Sets the order of fields in the editor. */

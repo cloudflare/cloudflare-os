@@ -1,10 +1,41 @@
 import {
   OAuthError,
+  OAuthErrorCode,
   type FetchLike,
   type OAuthDiscoveryState,
   type StoredOAuthClientInformation,
   type StoredOAuthTokens,
 } from "@modelcontextprotocol/client";
+
+import { sdkFetch, type FetchOptions } from "./fetch.js";
+
+const oauthCodes = new Set<string>(Object.values(OAuthErrorCode));
+
+/** The SDK logs the server's error description before retrying some OAuth failures.
+ * Filter it before auth() sees it, including OAuth errors returned with HTTP 200.
+ * sdkFetch still verifies every redirect and bounds the body before this point.
+ */
+export function oauthFetch(options: FetchOptions): FetchLike {
+  const request = sdkFetch(options);
+  return async (url, init) => {
+    const response = await request(url, init);
+    if (!response.body) return new Response(null, { status: response.status });
+    const body = await response.text();
+    let code: unknown;
+    try {
+      const data: unknown = JSON.parse(body);
+      if (data && typeof data === "object" && "error" in data) code = data.error;
+      else if (response.ok) return new Response(body, response);
+    } catch {
+      // A malformed error body would also be included in the SDK's diagnostic.
+    }
+    const error = typeof code === "string" && oauthCodes.has(code)
+      ? code : OAuthErrorCode.ServerError;
+    return Response.json({
+      error, error_description: "The authorization server rejected the request.",
+    }, { status: response.status });
+  };
+}
 
 /** SDK tokens plus the absolute expiry used by the account's hot path. */
 export type OAuthTokens = StoredOAuthTokens & { expiresAt?: number };

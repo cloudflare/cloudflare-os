@@ -42,6 +42,7 @@ import {
 } from "./connect-nonce.js";
 import {
   isCredentialRejection,
+  oauthFetch,
   revokeToken,
   safeOAuthError,
   type OAuthTokens,
@@ -675,7 +676,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
         result = await auth(provider, {
           serverUrl: server.endpoint,
           resourceMetadataUrl: resourceMetadataUrl ? new URL(resourceMetadataUrl) : undefined,
-          fetchFn: sdkFetch(this.fetchOptions()),
+          fetchFn: oauthFetch(this.fetchOptions()),
         });
       } catch (err) {
         throw safeOAuthError(err);
@@ -758,7 +759,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
         serverUrl: server.endpoint,
         authorizationCode: code,
         iss: issuer,
-        fetchFn: sdkFetch(this.fetchOptions()),
+        fetchFn: oauthFetch(this.fetchOptions()),
       });
     } catch (err) {
       // The generation is local, unlike every word of the SDK diagnostic.
@@ -1120,7 +1121,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
         clientInformation: client,
         refreshToken,
         resource: new URL(server.endpoint),
-        fetchFn: sdkFetch(this.fetchOptions()),
+        fetchFn: oauthFetch(this.fetchOptions()),
       });
       if (!this.isCurrentGrant(server.endpoint, generation)) {
         // A refresh may have minted an access token after revocation.

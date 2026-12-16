@@ -315,6 +315,12 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
         });
       }
     }
+    if (path === "widget-areas") {
+      return Response.json({
+        success: true,
+        data: { items: [{ name: "footer", widgets: [{ content: "x".repeat(2 * 1024 * 1024) }] }] },
+      });
+    }
     if (path === "sections") {
       const params = new URL(req.url).searchParams;
       assert.equal(params.get("search"), "Footer");
