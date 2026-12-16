@@ -150,6 +150,11 @@ export function sizedPage(api: Source, path: string, params: Data, limit: number
   return retryPage(limit, (size) => api.get(path, { ...params, limit: size }));
 }
 
+/** Check directory access without fetching a real author's hydrated biography. */
+export function bylineProbe() {
+  return { userId: crypto.randomUUID(), limit: 1 };
+}
+
 /** MCP returns hydrated credits including biographies and custom fields. */
 export function bylinePage(api: Source, params: Data, limit: number) {
   return retryPage(limit, (size) => api.tool("byline_list", { ...params, limit: size }));
@@ -329,7 +334,7 @@ async function probe(
       // Older translation lists recorded each variant. All three byline
       // tools require content:read, including after a variant is removed.
       if (ids.length !== (kind === "byline" ? 1 : 0)) return false;
-      await api.tool("byline_list", { limit: 1 });
+      await api.tool("byline_list", bylineProbe());
       return true;
     case "menus":
       return read(kind, { locale: a });

@@ -9,6 +9,7 @@ import { type Grant, parseGrant, resources } from "./resources";
 import {
   entry,
   bylinePage,
+  bylineProbe,
   sizedPage,
   modelPath,
   taxonomyGroup,
@@ -247,10 +248,13 @@ export class Picker extends RpcTarget implements PickerApi {
           cursor: cursor ?? undefined,
         },
         50,
-      );
-      const nextCursor = data.nextCursor ? str(data.nextCursor) : null;
+      ).catch((error: unknown) => {
+        if (error instanceof ResponseTooLargeError) return undefined;
+        throw error;
+      });
+      const nextCursor = data?.nextCursor ? str(data.nextCursor) : null;
       if (nextCursor && nextCursor === cursor) throw new Error("EmDash repeated a byline page.");
-      const items = rows(data.items)
+      const items = rows(data ? data.items : [])
         .filter((row) => supportsResourceKey(row.id))
         .map((row) => ({
           id: base + "/" + segment(row.id),
@@ -258,14 +262,20 @@ export class Picker extends RpcTarget implements PickerApi {
           subtitle: [row.slug, row.locale, row.id].filter(Boolean).join(" · "),
           kind: "leaf" as const,
         }));
-      if (directory && !cursor && !query.trim())
+      if (directory && (!data || (!cursor && !query.trim())))
         items.unshift({
           id: base,
           title: directory.resource.title,
           subtitle: directory.resource.description,
           kind: "leaf",
         });
-      return { items, nextCursor };
+      return {
+        items,
+        nextCursor,
+        notice: data
+          ? undefined
+          : "An author credit exceeds the 2 MiB preview limit. Search by name or slug for another credit or choose Use a link.",
+      };
     }
     if (card === "Section" || card === "Import" || card === "Export") {
       const section = card === "Section";
@@ -433,7 +443,7 @@ export class Picker extends RpcTarget implements PickerApi {
     const root = api.origin + "/_emdash/admin";
     if (!path.includes(":")) {
       let note = resource.description;
-      if (kind === "Bylines") await pickerBylines(api, {}, 1);
+      if (kind === "Bylines") await pickerBylines(api, bylineProbe(), 1);
       if (kind === "Site") {
         const tools = await api.tools("content_get").catch(() => undefined);
         if (tools && !tools.some((t) => t.name === "content_get"))

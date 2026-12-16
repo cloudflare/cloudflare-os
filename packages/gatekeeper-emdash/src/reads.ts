@@ -2327,14 +2327,19 @@ export async function lookup(
         const member = temporary(requested) ? preview?.anchors.get(requested) : requested;
         const translations: Data[] = [];
         if (member) {
-          // The MCP call only takes an ID. Check live membership in the bound
-          // taxonomy even though history uses the site-wide read permission.
-          if (inventory) {
-            if (!inventory.has(member))
-              throw new Error("The term is outside the selected taxonomy.");
-          } else await memberTerm(api, str(r.id), member);
-          const data = await api.tool("taxonomy_term_translations", { id: member });
-          translations.push(...rows(data.translations));
+          // Check live membership first. REST also resolves a localized
+          // slug, which can be reassigned before the translations read.
+          const term = inventory ? inventory.get(member) : await memberTerm(api, str(r.id), member);
+          if (!term) throw new Error("The term is outside the selected taxonomy.");
+          const data = await route(api, "taxonomy_term_translations", { id: member }, async () => {
+            const target = await selectedTermRoute(api, str(r.id), term);
+            if (!target) throw new Error("This URL no longer selects the requested term.");
+            return api.get(target.resource + "/translations", target.query);
+          });
+          const family = rows(data.translations);
+          if (!family.some((row) => row.id === member))
+            throw new Error("The term translation family changed. Reopen the term.");
+          translations.push(...family);
         }
         const visible = visibleTerms((view) => {
           const group = view?.groups.get(requested);

@@ -984,7 +984,14 @@ export class Test extends DurableObject {
       const expanded = await partial.startResourceConfigurator("bylines");
       using expandedPicker = expanded.ui;
       const combined = await expandedPicker.browse(root);
-      if (!combined.items.some((item) => item.id.endsWith("/bylines/one")))
+      if (
+        !combined.items.some((item) => item.id.endsWith("/admin/bylines")) ||
+        !combined.notice?.includes("2 MiB") ||
+        combined.nextCursor
+      )
+        throw Error("large author biography hid the directory");
+      const searched = await expandedPicker.browse({ ...root, query: "alex" });
+      if (!searched.items.some((item) => item.id.endsWith("/bylines/one")))
         throw Error("large MCP catalog hid individual bylines");
       const directory = await expandedPicker.browse(root, [
         specs.find((spec) => spec.id === "bylines").urlPattern,

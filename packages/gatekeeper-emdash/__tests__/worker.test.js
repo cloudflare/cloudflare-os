@@ -289,7 +289,11 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           return result({ id: "one", displayName: "Alex", slug: "alex" });
         if (msg.params.name === "byline_list") {
           const { search, cursor, limit } = msg.params.arguments;
-          if (largeBylines) bylineRequests.push(limit);
+          if (largeBylines) {
+            bylineRequests.push(msg.params.arguments.userId ? "probe" : limit);
+            if (!search && !msg.params.arguments.userId)
+              return result({ items: [{ id: "large", bio: "x".repeat(2 * 1024 * 1024) }] });
+          }
           const late = cursor === "more-credits";
           if (late && limit === 50)
             return result({
@@ -665,7 +669,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
     denied: true,
     verified: true,
   });
-  assert.deepEqual(bylineRequests, mode === "MCP" ? [50, 1] : []);
+  assert.deepEqual(bylineRequests, mode === "MCP" ? [50, 25, 12, 6, 3, 1, 50, "probe"] : []);
   assert.deepEqual(revoked, [
     { token: "swapped-token" },
     { token: "swapped-refresh" },

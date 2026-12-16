@@ -17,7 +17,7 @@ import {
 import { readTextCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import { McpAuthRequiredError, McpClient } from "@gadgets/mcp-shared/client";
 import { resources, site, requestedScopes, type Root } from "./resources";
-import { canRead } from "./access";
+import { bylineProbe, canRead } from "./access";
 import { EmDashApi, endpoint, parseJson, obj, type WritePermission } from "./wire";
 
 export const baseUrl = (env: Env) =>
@@ -395,7 +395,7 @@ export class EmDashAccount extends McpAccountBase<Env> {
             result.sessionId,
             this.fetchOptions(),
           );
-          if ((await probeMcp(client.callTool(path, { limit: 1 }))).isError)
+          if ((await probeMcp(client.callTool(path, bylineProbe()))).isError)
             throw new Error("Cannot verify EmDash byline access.");
         } else if (!(await this.#tokenRead(server, token, path, "expand")))
           throw new Error("Cannot verify EmDash access for this permission expansion.");

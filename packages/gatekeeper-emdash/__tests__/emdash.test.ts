@@ -1,4 +1,5 @@
 import { ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
+import { McpResponseLimitError } from "@gadgets/mcp-shared/client";
 import { describe, it, expect, vi } from "vitest";
 import { Actions, Session } from "../src/session";
 import {
@@ -222,6 +223,7 @@ function termRoutes(terms: Data[]) {
 
 function hierarchicalTerms() {
   const fixture = setup();
+  fixture.api.tools = async () => [{ name: "taxonomy_term_translations" }];
   fixture.api.get = async (path, query) =>
     path === "taxonomies/topics"
       ? { taxonomy: { name: "topics", id: "family", hierarchical: true } }
@@ -4974,6 +4976,36 @@ describe("domain behavior and observer coverage", () => {
       expect(send).not.toHaveBeenCalled();
     },
   );
+  it.each(["current", "shadowed", "reassigned"])(
+    "checks the localized REST translation anchor before and after reading the family (%s)",
+    async (state) => {
+      const { session, get, tool, queue } = setup();
+      const term = { id: "one", slug: "actualité", locale: "fr-FR", label: "Actualité" };
+      const other = { id: "two", slug: "news", locale: "en", label: "News" };
+      get
+        .mockResolvedValueOnce({ terms: [term] })
+        .mockResolvedValueOnce({ term: state === "shadowed" ? other : term })
+        .mockResolvedValueOnce({ translations: state === "reassigned" ? [other] : [term, other] });
+      const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
+      const read = taxonomy.read("termTranslations", { id: "one" });
+      if (state === "current") {
+        await expect(read).resolves.toEqual([term, other]);
+        expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+          requirements(origin, [["term-list", "topics"]]),
+        );
+      } else {
+        await expect(read).rejects.toThrow(
+          state === "shadowed" ? "requested term" : "family changed",
+        );
+        expect(queue.authorizeObservation).not.toHaveBeenCalled();
+      }
+      const path = "taxonomies/topics/terms/actualit%C3%A9";
+      expect(get).toHaveBeenNthCalledWith(2, path, { locale: term.locale });
+      if (state === "shadowed") expect(get).toHaveBeenCalledTimes(2);
+      else expect(get).toHaveBeenLastCalledWith(path + "/translations", { locale: term.locale });
+      expect(tool).not.toHaveBeenCalled();
+    },
+  );
   it("keeps term identity across renames and fallback locales and checks a taxonomy only once", async () => {
     const { session, api, get, tool, queue, actions, send } = setup();
     const parent = { id: "one", slug: "parent", locale: "en" };
@@ -5001,6 +5033,7 @@ describe("domain behavior and observer coverage", () => {
     expect(api.binary).toHaveBeenCalledWith("taxonomies");
     expect(await taxonomy.read("getTerm", { slug: "after" })).toEqual(child);
     expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(inventory);
+    api.tools = async () => [{ name: "taxonomy_term_translations" }];
     tool.mockResolvedValueOnce({ translations: [child] });
     expect(await taxonomy.read("termTranslations", { id: child.id })).toMatchObject([
       { id: child.id },
@@ -5820,7 +5853,7 @@ describe("domain behavior and observer coverage", () => {
       { id, parentId: "new" },
     ]);
     expect(await editing.read("termTranslations", { id })).toEqual(saved);
-    expect(tool).toHaveBeenLastCalledWith("taxonomy_term_translations", { id: en.id });
+    expect(tool).toHaveBeenLastCalledWith("taxonomy_term_translations", { id: en.id }, false);
     expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toContain(
       requirements(origin, [["term-list", "topics"]])[0],
     );
@@ -5890,6 +5923,30 @@ describe("domain behavior and observer coverage", () => {
         child,
       ]);
   });
+  it.each(["createDraft", "update"] as const)(
+    "uses the built-in Markdown tool once when plugin schemas overflow discovery for %s",
+    async (method) => {
+      const { session, api, get, tool, send, queue, actions } = setup();
+      const fields = [{ type: "portableText", slug: "body", translatable: true }];
+      get.mockImplementation(async (path) =>
+        path.startsWith("schema/") ? { item: { ...model, fields } } : { item: story, _rev: "1" },
+      );
+      api.tools = vi.fn().mockRejectedValue(new McpResponseLimitError("tools/list", "limit"));
+      const posts = await session({ kind: "Collection", id: "posts" });
+      const input = { fields: { body: "**Markdown**" } };
+      if (method === "createDraft") await posts.write(method, { input });
+      else await posts.child("Entry", story.id).write(method, { revision: "1", changes: input });
+      tool.mockRejectedValueOnce(new Error("lost reply"));
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+      expect(failed?.outcomeUnknown).toBe(true);
+      expect(tool).toHaveBeenCalledExactlyOnceWith(
+        method === "createDraft" ? "content_create" : "content_update",
+        expect.objectContaining({ data: input.fields }),
+        true,
+      );
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
   it("rejects Markdown before queuing REST-only creates and updates with known Portable Text fields", async () => {
     const { session, api, get, queue } = setup();
     const fields = [{ type: "portableText", slug: "body", translatable: true }];

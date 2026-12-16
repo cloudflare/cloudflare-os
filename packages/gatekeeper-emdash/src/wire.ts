@@ -265,13 +265,16 @@ export async function supports(api: Source, name: string) {
   // A one-time transfer grant works only through MCP. Falling back on
   // a catalog outage would turn a retryable read into a refused REST write.
   const transfer = name.startsWith("site_import_") || name.startsWith("site_export_");
+  const contentWrite = name === "content_create" || name === "content_update";
   try {
-    return (await api.tools(transfer ? name : undefined)).some((t) => t.name === name);
+    return (await api.tools(transfer || contentWrite ? name : undefined)).some(
+      (t) => t.name === name,
+    );
   } catch (error) {
     // EmDash registers the built-in tools independently of the plugin
     // schemas that can overflow tools/list. Never guess a plugin name.
     if (
-      restTransferScopes.has(name) &&
+      (restTransferScopes.has(name) || contentWrite) &&
       error instanceof McpResponseLimitError &&
       error.method === "tools/list"
     )
