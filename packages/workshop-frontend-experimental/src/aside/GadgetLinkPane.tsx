@@ -7,7 +7,7 @@ import { useGadgetLink } from './useGadgetLink'
 import type { SpotAddress } from './useGadgetFocus'
 
 export type GadgetLinkPaneProps = {
-  /** The gadget's link id, which is all its link names it by (`gadgetLinkOfPath`). */
+  /** The gadget's url id, which is all its link names it by (`gadgetLinkOfPath`). */
   urlId: string
   /** An address for the page, to copy. */
   address?: string
@@ -63,12 +63,9 @@ export const GadgetLinkPane = ({ urlId, address, spot, fullScreen, onFullScreenC
 
   // Access granted later is found by trying again, and so is a link too new for the server to
   // have found yet, which it refuses as it does one whose app is gone.
-  const action = { label: 'Try again', onClick: retry }
-  const notice = state.status === 'missing'
-    ? { title: 'Couldn’t open this app', description: 'It isn’t shared with you, or it was deleted. Ask whoever sent you the link to share it with you, then try again.', action }
-    : state.status === 'failed'
-      ? { title: 'Couldn’t open this app', description: state.gone ? 'The link may be too new to work yet, or the app was deleted. If it was only just shared with you, try again in a moment.' : state.message, action }
-      : undefined
+  const notice = state.status === 'failed'
+    ? { title: 'Couldn’t open this app', description: state.description, action: { label: 'Try again', onClick: retry } }
+    : undefined
   return (
     <SidePane placement="page" narrow={narrow} onBack={onBack}>
       {notice ? <PaneNotice onTint icon={AlertCircleIcon} {...notice} /> : <PaneNotice title="Loading…" />}

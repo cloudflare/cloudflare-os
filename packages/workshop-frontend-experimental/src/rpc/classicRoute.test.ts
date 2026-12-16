@@ -46,16 +46,10 @@ describe('classicRoute', () => {
     expect(classicRoute(page, '?at=sheet%2Fq3%2Fcell%2FB7')).toBe(`${page}?at=sheet%2Fq3%2Fcell%2FB7`)
     // A spot that is all digits is written so that it is read back as the words it is.
     expect(classicRoute(page, '?at=%2242%22')).toBe(`${page}?at=%2242%22`)
-    // A link id names no gadget on an app's page here.
+    // A url id names no gadget on an app's page here.
     expect(classicRoute('/app/0123456789abcdef0123456789abcdef', '')).toBe('/')
     expect(classicRoute(`${page}/more`, '')).toBe('/')
     expect(classicRoute('/gadget/%', '')).toBe('/')
-  })
-
-  it('keeps a workspace’s pages as their address names it, by its url id too, which the old UI reads as well', () => {
-    const urlId = '0123456789abcdef0123456789abcdef'
-    expect(classicRoute(`/workspace/${urlId}`, '?open=12')).toBe(`/workspace/${urlId}?w=12`)
-    expect(classicRoute(`/workspace/${urlId}/chat/4`, '')).toBe(`/workspace/${urlId}?chat=4`)
   })
 
   it('goes to the old UI’s page of the same name', () => {

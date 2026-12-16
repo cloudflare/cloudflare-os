@@ -47,7 +47,7 @@ const fakeOverseer = ({ collaborators = [] as CollaboratorInfo[], own = undefine
     revokeShareLink: vi.fn<Overseer['revokeShareLink']>(async () => []),
     previewRevokeShareLink: vi.fn<Overseer['previewRevokeShareLink']>(async () => lost),
     changeDefaultShareLink: vi.fn<Overseer['changeDefaultShareLink']>(async () => ({ key: 'swapped', linkId: 'new', affected: [] })),
-    // Lists the budget, with its link id.
+    // Lists the budget, with its url id.
     subscribeToWorkpieces: vi.fn<SharingOverseer['subscribeToWorkpieces']>(async (subscriber) => {
       const listener = subscriber as unknown as WorkpiecesSubscriber
       listener.entry({ type: 'gadget', id: 3, urlId: URL_ID, title: 'Budget', commitId: 'c' })
@@ -250,7 +250,7 @@ describe('SharingSession', () => {
     expect(await session.linkToCopy(PAGE)).toBe(`${PAGE}#share=swapped`)
   })
 
-  it('reads a shared gadget’s link id over the workspace it already has open', async () => {
+  it('reads a shared gadget’s url id over the workspace it already has open', async () => {
     const { overseer } = fakeOverseer()
     const open = vi.fn<() => SharingOverseer>(() => overseer)
     const session = new SharingSession({ ...sharing(overseer, BUDGET), open })
@@ -259,7 +259,7 @@ describe('SharingSession', () => {
     expect(open).toHaveBeenCalledOnce()
   })
 
-  it('reads no link id of a workspace', async () => {
+  it('reads no url id of a workspace', async () => {
     const { overseer } = fakeOverseer()
     const session = new SharingSession(sharing(overseer, WHOLE))
     session.start()
@@ -267,7 +267,7 @@ describe('SharingSession', () => {
     expect(overseer.subscribeToWorkpieces).not.toHaveBeenCalled()
   })
 
-  it('says a gadget’s link id could not be read, and reads it again on retry over the same session', async () => {
+  it('says a gadget’s url id could not be read, and reads it again on retry over the same session', async () => {
     const { overseer } = fakeOverseer()
     overseer.subscribeToWorkpieces.mockRejectedValueOnce(new Error('No listing'))
     const open = vi.fn<() => SharingOverseer>(() => overseer)

@@ -129,7 +129,7 @@ describe('links', () => {
     expect(shareKeyOf('#other')).toBeUndefined()
   })
 
-  it('links to a gadget alone at its page in both apps once its link id is known, with nothing of its workspace', () => {
+  it('links to a gadget alone at its page in both apps once its url id is known, with nothing of its workspace', () => {
     const gadget: ShareTarget = { kind: 'gadget', gadgetId: 3, title: 'Budget' }
     const page = sharedPage('https://os.example/app/ws1-3?chat=2', gadget, URL_ID)
     expect(page).toBe(`https://os.example/gadget/${URL_ID}`)
@@ -149,7 +149,6 @@ describe('links', () => {
     expect(workspaceOfPath(`/workspace/${URL_ID}/chat/2`)).toBe(URL_ID)
     expect(workspaceOfPath('/app/ws1-3')).toBe('ws1')
     expect(workspaceOfPath('/app/ws1-3/settings')).toBe('ws1')
-    expect(workspaceOfPath(`/app/ws1-${URL_ID}`)).toBeUndefined()
     expect(workspaceOfPath('/library/ws1-file-abc')).toBe('ws1')
     expect(workspaceOfPath('/library/templates/t1')).toBeUndefined()
     expect(workspaceOfPath('/library')).toBeUndefined()

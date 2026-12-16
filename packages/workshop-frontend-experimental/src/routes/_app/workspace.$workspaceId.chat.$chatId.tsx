@@ -16,7 +16,6 @@ import { SetUpConnection, type ConnectionRequest } from '@/connections/SetUpConn
 import { usePreferences } from '@/prefs/UserPreferencesContext'
 import { setChatPinned } from '@/workspaces/pinnedChats'
 import { recentChatKey } from '@/workspaces/recentChats'
-import { workspaceAddressOf, workspaceIdOf } from '@/workspaces/workspaceUrlIds'
 
 /**
  * One chat in a workspace, and what is shown beside it (`?open=`, see `asideItems`), which the
@@ -24,14 +23,13 @@ import { workspaceAddressOf, workspaceIdOf } from '@/workspaces/workspaceUrlIds'
  * the user was in it.
  */
 export const Route = createFileRoute('/_app/workspace/$workspaceId/chat/$chatId')({
-  // The workspace as every page of it has it: named by its id or its url id, and read as its id.
   params: {
-    parse: ({ workspaceId, chatId }) => {
+    parse: ({ chatId }) => {
       const id = Number(chatId)
       if (!Number.isSafeInteger(id) || id < 0) throw notFound()
-      return { workspaceId: workspaceIdOf(workspaceId) ?? workspaceId, chatId: id }
+      return { chatId: id }
     },
-    stringify: ({ workspaceId, chatId }) => ({ workspaceId: workspaceAddressOf(workspaceId), chatId: String(chatId) }),
+    stringify: ({ chatId }) => ({ chatId: String(chatId) }),
   },
   validateSearch: (search: Record<string, unknown>): { open?: string; at?: string } => {
     const open = validateAsideParam(search.open)

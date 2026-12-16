@@ -62,7 +62,7 @@ const legacyPage = (pathname: string, search: Record<string, unknown>): string |
   if (app) return `/apps/${app[1]}${app[2] ?? ''}`
 
   // A link to one gadget alone, `/gadget/<urlId>`, is the same page in this app and the old one
-  // (`sharedPage`), and is current: only a `/gadget/` address without a link id is old.
+  // (`sharedPage`), and is current: only a `/gadget/` address without a url id is old.
   if (gadgetLinkOfPath(path)) return undefined
 
   // A workspace was once at /gadget/<id>, and a chat in it was ?chat=, with ?w= the gadget shown

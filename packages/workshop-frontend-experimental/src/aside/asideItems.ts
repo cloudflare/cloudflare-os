@@ -13,7 +13,7 @@ export type AsideOutput = {
   /** The chat it is shown from: it is shown with the changes proposed there. */
   chatId?: number
   /**
-   * Its link id (`GadgetSummary.urlId`), where it was come to by a link to it alone (see
+   * Its url id (`GadgetSummary.urlId`), where it was come to by a link to it alone (see
    * `gadgetLinkOfPath`): it is opened through that link (`openGadget`), and nothing of the rest
    * of its workspace is opened, whatever else of it the viewer holds.
    */
@@ -150,8 +150,8 @@ export const parseItemPageId = (id: string): { workspaceId: string; ref: AsideRe
 
 /**
  * The gadget a link page (`/gadget/<urlId>`, the whole path) opens alone, as its link names it,
- * at the same address in this app and the old one, which both hand it out: its link id
- * (`GadgetSummary.urlId`, a url id, `isUrlId`), fixed for the gadget's life, which says nothing
+ * at the same address in this app and the old one, which both hand it out: its url id
+ * (`GadgetSummary.urlId`, `isUrlId`), fixed for the gadget's life, which says nothing
  * of its workspace. Nothing where the path is no link page, malformed escapes included. Only link
  * pages take these: an item's page (`/app/`, `/library/`) takes an item's id instead.
  */

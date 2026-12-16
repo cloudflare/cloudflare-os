@@ -2,7 +2,7 @@
  * What a question of the user's access is for: a workspace as a whole, or one gadget of it. The
  * workspace is as the open that asks named it: by its id, by its url id (`workspaceUrlIds`), or,
  * for a gadget opened by its link alone (`openGadget`), which says nothing of its workspace, by
- * the link's id.
+ * the gadget's url id.
  */
 export type AccessQuestionPlace = { workspaceId: string; gadgetId?: number }
 

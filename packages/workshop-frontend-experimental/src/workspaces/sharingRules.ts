@@ -11,7 +11,7 @@ import type {
 } from '@gadgets/workshop-shared/api'
 import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
 import { resolveBindingResource } from '@gadgets/workshop-shared/gatekeeper'
-import { parseItemPageId } from '@/aside/asideItems'
+import { gadgetLinkOfPath, parseItemPageId } from '@/aside/asideItems'
 
 /** What a workspace's metadata says of who may share it, as the viewer. */
 export type ShareStanding = {
@@ -114,7 +114,7 @@ const SHARE = 'share='
 /**
  * The page a link to `target` lets people in to, given `page`, the one it is shared from, and
  * `urlId`, what its address names it by, once that is known. A gadget's is the gadget alone
- * (`/gadget/<urlId>`), named by its link id (`GadgetSummary.urlId`), with nothing of its
+ * (`/gadget/<urlId>`), named by its url id (`GadgetSummary.urlId`), with nothing of its
  * workspace, the same page in this app and the old one, so that the link works for whoever is
  * served either, and opens that gadget alone whatever else of its workspace they are given later;
  * unknown until that id is. Its own page here (`/app/`, `/library/`) is unknown to the old one.
@@ -159,6 +159,17 @@ export const workspaceOfPath = (pathname: string) => {
   if (first === 'workspace') return id
   if (first === 'app' || first === 'library') return parseItemPageId(id)?.workspaceId
   return undefined
+}
+
+/**
+ * What a page's path opens: one gadget alone, on a link page, by its url id (`gadgetLinkOfPath`),
+ * else the workspace the page is in, as the path names it (`workspaceOfPath`).
+ */
+export const openedByPath = (pathname: string): { gadget: string } | { workspace: string } | undefined => {
+  const gadget = gadgetLinkOfPath(pathname)
+  if (gadget !== undefined) return { gadget }
+  const workspace = workspaceOfPath(pathname)
+  return workspace === undefined ? undefined : { workspace }
 }
 
 /** What taking someone's access away would do, from the server's preview of it. */

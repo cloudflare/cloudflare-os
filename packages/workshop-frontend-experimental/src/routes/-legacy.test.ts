@@ -37,11 +37,10 @@ describe('legacyTarget', () => {
     const urlId = '0123456789abcdef0123456789abcdef'
     expect(legacyTarget(`/gadget/${urlId}`, {})).toBeUndefined()
     expect(legacyTarget(`/gadget/${urlId}/`, { at: 'slide-3' }, 'share=k3y')).toBeUndefined()
-    // Anything else is no link id, and is the workspace's address it always was: a workspace's
+    // Anything else is no url id, and is the workspace's address it always was: a workspace's
     // own id, which is longer, with what it showed and the key it carried.
     const workspaceId = 'a'.repeat(64)
     expect(legacyTarget(`/gadget/${workspaceId}`, { w: 12 }, 'share=k3y')).toEqual({ href: `/workspace/${workspaceId}?open=12#share=k3y` })
-    expect(legacyTarget('/gadget/abc-12', {}, 'share=k3y')).toEqual({ href: '/workspace/abc-12#share=k3y' })
     // Nor is a path with more after it, or with malformed escapes, which are never read as one.
     expect(legacyTarget(`/gadget/${urlId}/more`, {})).toBeUndefined()
     expect(legacyTarget('/gadget/%', {})).toEqual({ href: '/workspace/%' })

@@ -32,15 +32,12 @@ const reasonOf = (error: unknown): 'gone' | 'refused' | 'unconfirmed' | undefine
  * asked about as the page (`ObserverAccessProvider`); a shared link's key is not sent here, but
  * with the one open that lets its holder in (`ShareLinkGate`), which is before this and
  * remembers what that says, so that this opens nothing after it. A failure is read again on
- * `retry`.
+ * `retry`. One address for as long as it is mounted: what uses it is keyed by `urlId`.
  */
 export const useWorkspaceUrlId = (urlId: string) => {
   const { api, reconnecting } = useApi()
-  const [attempt, setAttempt] = useState(0)
-  const key = `${urlId}/${attempt}`
-  const [read, setRead] = useState<{ key: string; state: WorkspaceUrlIdState }>()
+  const [opened, setOpened] = useState<WorkspaceUrlIdState>()
   const remembered = workspaceIdOf(urlId)
-  const opened = read !== undefined && read.key === key ? read.state : undefined
   const known = remembered !== undefined || opened !== undefined
 
   useEffect(() => {
@@ -59,18 +56,18 @@ export const useWorkspaceUrlId = (urlId: string) => {
     overseer.getMetadata().then(
       ({ id }) => {
         rememberWorkspaceUrlId(id, urlId)
-        if (!left) setRead({ key, state: { status: 'found', workspaceId: id } })
+        if (!left) setOpened({ status: 'found', workspaceId: id })
       },
       (error: unknown) => {
-        if (!left) setRead({ key, state: { status: 'failed', message: messageOf(error), reason: reasonOf(error) } })
+        if (!left) setOpened({ status: 'failed', message: messageOf(error), reason: reasonOf(error) })
       },
     ).finally(release)
     return () => {
       left = true
       release()
     }
-  }, [api, reconnecting, known, key, urlId])
+  }, [api, reconnecting, known, urlId])
 
   const state: WorkspaceUrlIdState = remembered !== undefined ? { status: 'found', workspaceId: remembered } : opened ?? OPENING
-  return { state, retry: () => setAttempt((was) => was + 1) }
+  return { state, retry: () => setOpened(undefined) }
 }

@@ -82,21 +82,20 @@ describe('aside refs', () => {
     for (const id of ['3f9a0c2e', '3f9a0c2e-', '3f9a0c2e-abc', '-12', '3f9a0c2e-file-']) expect(parseItemPageId(id)).toBeUndefined()
   })
 
-  it('finds the gadget a link page opens alone by its link id, and only on a link page', () => {
+  it('finds the gadget a link page opens alone by its url id, and only on a link page', () => {
     const urlId = '0123456789abcdef0123456789abcdef'
     expect(gadgetLinkOfPath(`/gadget/${urlId}`)).toBe(urlId)
     expect(gadgetLinkOfPath(`/gadget/${urlId}/`)).toBe(urlId)
-    // Anything else there is the old app's workspace: its id, or the link as it was once written, its workspace first.
-    for (const id of ['ws1', 'ws1-3', urlId.repeat(2), `ws1-${urlId}`, `ws1-${urlId.slice(16)}`, urlId.toUpperCase(), `${urlId}0`, urlId.slice(1)]) {
+    // Anything else there is no url id, and is the old app's workspace.
+    for (const id of ['ws1', 'ws1-3', urlId.repeat(2), urlId.toUpperCase(), `${urlId}0`, urlId.slice(1)]) {
       expect(gadgetLinkOfPath(`/gadget/${id}`)).toBeUndefined()
     }
     expect(gadgetLinkOfPath(`/app/${urlId}`)).toBeUndefined()
     expect(gadgetLinkOfPath(`/library/${urlId}`)).toBeUndefined()
     expect(gadgetLinkOfPath(`/gadget/${urlId}/more`)).toBeUndefined()
     expect(gadgetLinkOfPath('/gadget/%')).toBeUndefined()
-    // A link id is no item's: an item's page takes a gadget's number or a file, after its workspace.
+    // A url id is no item's: an item's page takes a gadget's number or a file, after its workspace.
     expect(parseItemPageId(urlId)).toBeUndefined()
-    expect(parseItemPageId(`3f9a0c2e-${urlId}`)).toBeUndefined()
   })
 })
 

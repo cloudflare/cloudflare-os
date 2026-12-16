@@ -3,7 +3,7 @@ import { isUrlId, MAX_FOCUS_ANCHOR_LENGTH } from '@gadgets/workshop-shared/api'
 import GadgetEditor from '../GadgetEditor'
 
 /**
- * A link to one gadget: `/gadget/<urlId>`, its link id (GadgetSummary.urlId) and nothing of its
+ * A link to one gadget: `/gadget/<urlId>`, its url id (GadgetSummary.urlId) and nothing of its
  * workspace. It opens the editor's use-only view of that gadget alone, whatever the visitor's
  * access to the rest of the workspace (see GadgetEditor's `linkedUrlId`). The gadget share
  * dialog hands these out; /workspace/$id?w= opens the whole workspace on a gadget. Of the
@@ -18,7 +18,6 @@ export const Route = createFileRoute('/gadget/$id')({
   params: {
     // `urlId` marks a link for the editor, which both routes render.
     parse: ({ id }: { id: string }): { id: string; urlId?: string } => isUrlId(id) ? { id, urlId: id } : { id },
-    stringify: ({ id }: { id: string }) => ({ id }),
   },
   validateSearch: (search: Record<string, unknown>): { at?: string } => ({
     at: typeof search.at === 'string' && search.at.length <= MAX_FOCUS_ANCHOR_LENGTH ? search.at : undefined,

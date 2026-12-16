@@ -76,7 +76,7 @@ export type SharingSnapshot =
       /** Unknown to whoever cannot share it, and where it is not being shared. */
       link?: LinkState
       /**
-       * A shared gadget's link id (`GadgetSummary.urlId`), which its link names it by, once read,
+       * A shared gadget's url id (`GadgetSummary.urlId`), which its link names it by, once read,
        * or why it could not be (`retryUrlId`).
        */
       urlId?: { status: 'ready'; urlId: string } | { status: 'failed'; message: string }
@@ -115,7 +115,7 @@ export class SharingSession {
   // Bumped by every start() and stop(), so a read from an earlier one can tell it is stale.
   #run = 0
   #retry: ReturnType<typeof setTimeout> | undefined
-  // Abandons the run's lookup of a gadget's link id, whose listing may never finish once the
+  // Abandons the run's lookup of a gadget's url id, whose listing may never finish once the
   // workspace is let go.
   #left: AbortController | undefined
 
@@ -204,7 +204,7 @@ export class SharingSession {
     void this.#loadLink(run, overseer, sharing)
   }
 
-  // A shared gadget's link id, which Copy link needs, from the listing of the workspace already
+  // A shared gadget's url id, which Copy link needs, from the listing of the workspace already
   // open, rather than opening it again, which would verify the viewer's access all over. Whoever
   // only uses the gadget copies its link too.
   #loadUrlId(run: number, overseer: SharingOverseer) {
@@ -221,7 +221,7 @@ export class SharingSession {
     )
   }
 
-  /** Reads a shared gadget's link id again, after it could not be. */
+  /** Reads a shared gadget's url id again, after it could not be. */
   retryUrlId() {
     if (this.#overseer) this.#loadUrlId(this.#run, this.#overseer)
   }

@@ -26,7 +26,7 @@ describe('old addresses', () => {
     const router = await opened(`/gadget/${urlId}?at=cell%2FB7#share=k3y`)
     const { pathname, search, hash } = router.state.location
     expect({ pathname, search, hash }).toEqual({ pathname: `/gadget/${urlId}`, search: { at: 'cell/B7' }, hash: 'share=k3y' })
-    expect(router.state.matches.at(-1)!.routeId).toBe('/_app/gadget/$linkId')
+    expect(router.state.matches.at(-1)!.routeId).toBe('/_app/gadget/$urlId')
     expect(router.history.location.hash).toBe('#share=k3y')
   })
 
@@ -37,11 +37,6 @@ describe('old addresses', () => {
     expect({ pathname, search, hash }).toEqual({ pathname: `/workspace/${workspaceId}`, search: { open: '3' }, hash: 'share=k3y' })
     expect(router.state.matches.at(-1)!.routeId).toBe('/_app/workspace/$workspaceId/')
     expect(router.state.matches.at(-1)!.params).toMatchObject({ workspaceId })
-  })
-
-  it('has no app page for a link id', async () => {
-    const router = await opened('/app/abc-0123456789abcdef0123456789abcdef')
-    expect(router.state.matches.find(({ routeId }) => routeId === '/_app/app/$itemId')?.status).toBe('notFound')
   })
 
   it('shows a template’s shared link outside the signed-in app', async () => {

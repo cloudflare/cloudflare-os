@@ -56,11 +56,12 @@ export const findGadget = async (overseer: ListingOverseer, matches: (gadget: Ga
   })
   signal?.addEventListener('abort', listed, { once: true })
   const reader = new ListingReader(matches, listed)
-  const subscription = await overseer.subscribeToWorkpieces(reader)
+  let subscription: Disposable | undefined
   try {
+    subscription = await overseer.subscribeToWorkpieces(reader)
     await all
   } finally {
-    subscription[Symbol.dispose]()
+    subscription?.[Symbol.dispose]()
     signal?.removeEventListener('abort', listed)
   }
   signal?.throwIfAborted()

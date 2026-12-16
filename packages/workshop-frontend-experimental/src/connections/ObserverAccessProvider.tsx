@@ -10,11 +10,10 @@ import {
   type ObserverBindingNeed,
   type ObserverConfigCallback,
 } from '@gadgets/workshop-shared/api'
-import { gadgetLinkOfPath } from '@/aside/asideItems'
 import { ConfirmAccessForm, type ConfirmAccessIssue, type ConfirmAccessRow } from '@/blocks/ConfirmAccessForm'
 import { ApiContext, useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
-import { protectedResources, workspaceOfPath } from '@/workspaces/sharingRules'
+import { openedByPath, protectedResources } from '@/workspaces/sharingRules'
 import { workspaceIdOf } from '@/workspaces/workspaceUrlIds'
 import { openConnectWindow } from './connectHandoff'
 import { ConnectedAccounts } from './ConnectedAccounts'
@@ -53,7 +52,7 @@ const withGadgetAccess = <Overseer extends object>(overseer: Overseer, workspace
  * The API, with every workspace it opens, and every gadget got from one, ready to ask the user to
  * confirm their access where the overseer needs that of them (`ObserverConfigCallback`): so that
  * nothing that opens one has to know to. A gadget's link (`openGadget`) opens nothing to ask
- * about, and asks only as its gadget is got, which is known by the link's id, as the link says
+ * about, and asks only as its gadget is got, which is known by its url id, as the link says
  * nothing of its workspace.
  */
 export const withObserverAccess = (api: RpcStub<AuthenticatedApi>, configure: Configure): RpcStub<AuthenticatedApi> =>
@@ -91,7 +90,7 @@ const askingKey = (workspaceId: string, gadgetId: number | undefined, needs: rea
 // Whether an open's workspace (see `AccessQuestionPlace`) is the one on screen, as that is named:
 // a workspace's id and its url id are the same workspace, once this browser knows which it is.
 const sameWorkspace = (workspaceId: string, onScreen: string | undefined) =>
-  onScreen !== undefined && (workspaceId === onScreen || (workspaceIdOf(workspaceId) ?? workspaceId) === (workspaceIdOf(onScreen) ?? onScreen))
+  onScreen !== undefined && (workspaceIdOf(workspaceId) ?? workspaceId) === (workspaceIdOf(onScreen) ?? onScreen)
 
 // Forgets what the user cancelled, so that the next open asks them again.
 const AskAgainContext = createContext<() => void>(() => {})
@@ -183,12 +182,16 @@ export const ObserverAccessProvider = ({ children, viewing: shown }: {
   // its first message opens.
   const newChatIn = useMatch({ from: '/_app/', shouldThrow: false, select: ({ search }) => search.workspace })
   // A link page opens its gadget alone (`openGadget`), and says nothing of its workspace: what is
-  // on screen there is known by the link's id, as an open through it is, so that only what getting
-  // that gadget asks is asked. A whole-workspace open still made there, such as muting one of its
-  // chats from the sidebar, is refused as not asked, rather than asked over the gadget it was
-  // never needed for.
-  const addressed = useRouterState({ select: ({ location }) => gadgetLinkOfPath(location.pathname) ?? workspaceOfPath(location.pathname) }) ?? newChatIn
-  viewing.current = shown ?? addressed
+  // on screen there is known by the gadget's url id, as an open through it is, so that only what
+  // getting that gadget asks is asked. A whole-workspace open still made there, such as muting
+  // one of its chats from the sidebar, is refused as not asked where it would ask, rather than
+  // asked over the gadget it was never needed for.
+  const addressed = useRouterState({ select: ({ location }) => {
+    const opened = openedByPath(location.pathname)
+    return opened && ('gadget' in opened ? opened.gadget : opened.workspace)
+  } })
+  const onScreen = shown ?? addressed ?? newChatIn
+  viewing.current = onScreen
   const ask = useCallback((what: string, workspaceId: string, gadgetId: number | undefined, needs: ObserverBindingNeed[]) => new Promise<ObserverAccountChoice[]>((resolve, reject) => {
     const key = askingKey(workspaceId, gadgetId, needs)
     if (!sameWorkspace(workspaceId, viewing.current) || declined.current.has(key)) {
@@ -216,7 +219,6 @@ export const ObserverAccessProvider = ({ children, viewing: shown }: {
 
   // Going to another workspace leaves what was asked of this one unanswered, which is not to decline
   // it: coming back asks again. So does going to a link page of it, which asks nothing of the whole.
-  const onScreen = shown ?? addressed
   useEffect(() => {
     const stays = ({ workspaceId }: Asking) => sameWorkspace(workspaceId, onScreen)
     const left = queue.current.filter((each) => !stays(each))

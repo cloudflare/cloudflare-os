@@ -20,7 +20,7 @@ import {
 } from '@gadgets/workshop-shared/api'
 import WorkspaceOpenErrorPage from './components/WorkspaceOpenErrorPage'
 import { reportIssue } from './errorReporting'
-import { useWorkspaceOpen } from './useWorkspaceOpen'
+import { useWorkspaceOpen, type WorkspaceOpenTarget } from './useWorkspaceOpen'
 import { workspaceIdOf } from './workspaceUrlIds'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -82,7 +82,7 @@ const need = (gatekeeperId: number): ObserverBindingNeed =>
 
 function WorkspaceProbe({ authenticatedApi }: { authenticatedApi: RpcStub<AuthenticatedApi> }) {
   const state = useWorkspaceOpen({
-    id: 'workspace-1',
+    target: { workspace: 'workspace-1' },
     authenticatedApi,
     onInvalidShareKey: () => {},
     onMetadata: () => {},
@@ -126,7 +126,7 @@ describe('useWorkspaceOpen', () => {
 
     function Probe() {
       useWorkspaceOpen({
-        id: 'workspace-1',
+        target: { workspace: 'workspace-1' },
         authenticatedApi,
         onInvalidShareKey: () => {},
         onMetadata: () => {},
@@ -279,7 +279,7 @@ describe('useWorkspaceOpen', () => {
       const authenticatedApi = api(overseer)
       function Probe() {
         const workspace = useWorkspaceOpen({
-          id: 'workspace-1',
+          target: { workspace: 'workspace-1' },
           authenticatedApi,
           onInvalidShareKey: () => {},
           onMetadata: () => {},
@@ -333,11 +333,11 @@ describe('useWorkspaceOpen', () => {
 
   describe('url ids', () => {
     let workspaceId: string | undefined
-    function Probe({ id, gadgetUrlId, authenticatedApi }: {
-      id?: string; gadgetUrlId?: string; authenticatedApi: RpcStub<AuthenticatedApi>
+    function Probe({ target, authenticatedApi }: {
+      target: WorkspaceOpenTarget; authenticatedApi: RpcStub<AuthenticatedApi>
     }) {
       const state = useWorkspaceOpen({
-        id, gadgetUrlId, authenticatedApi,
+        target, authenticatedApi,
         onInvalidShareKey: () => {}, onMetadata: () => {},
         // As the editor does: the key leaves the address as soon as it is read.
         onShareKeyConsumed: () => window.history.replaceState(null, '', window.location.pathname),
@@ -365,16 +365,16 @@ describe('useWorkspaceOpen', () => {
       const id = 'a'.repeat(64), urlId = 'a'.repeat(32)
       const openWorkspace = vi.fn<(id: string) => RpcStub<Overseer>>(() => sessionOf(id, urlId))
       const authenticatedApi = { openWorkspace } as unknown as RpcStub<AuthenticatedApi>
-      await render({ id, authenticatedApi })
+      await render({ target: { workspace: id }, authenticatedApi })
       expect(openWorkspace.mock.calls.map(([opened]) => opened)).toEqual([id])
 
-      await render({ id: urlId, authenticatedApi })
+      await render({ target: { workspace: urlId }, authenticatedApi })
       expect(openWorkspace).toHaveBeenCalledOnce()
       expect(workspaceId).toBe(id)
 
       // Another workspace is another session, opened by the name the address has.
       const other = 'b'.repeat(32)
-      await render({ id: other, authenticatedApi })
+      await render({ target: { workspace: other }, authenticatedApi })
       expect(openWorkspace.mock.calls.map(([opened]) => opened)).toEqual([id, other])
     })
 
@@ -382,30 +382,30 @@ describe('useWorkspaceOpen', () => {
       const id = 'c'.repeat(64), urlId = 'c'.repeat(32)
       expect(workspaceIdOf(urlId)).toBeUndefined()
       const openWorkspace = vi.fn<(id: string) => RpcStub<Overseer>>(() => sessionOf(id))
-      await render({ id: urlId, authenticatedApi: { openWorkspace } as unknown as RpcStub<AuthenticatedApi> })
+      await render({ target: { workspace: urlId }, authenticatedApi: { openWorkspace } as unknown as RpcStub<AuthenticatedApi> })
       expect(openWorkspace.mock.calls.map(([opened]) => opened)).toEqual([urlId])
       expect(workspaceIdOf(urlId)).toBe(id)
       expect(workspaceId).toBe(id)
     })
 
-    it('opens a link to one gadget by its link id alone, and says its workspace without naming it by the link', async () => {
+    it('opens a link to one gadget by its url id alone, and says its workspace without naming it by the link', async () => {
       const id = 'd'.repeat(64), gadgetUrlId = 'd'.repeat(32)
       const openGadget = vi.fn<(urlId: string, shareKey?: string) => RpcStub<Overseer>>(() => sessionOf(id))
-      await render({ gadgetUrlId, authenticatedApi: { openGadget } as unknown as RpcStub<AuthenticatedApi> })
+      await render({ target: { gadget: gadgetUrlId }, authenticatedApi: { openGadget } as unknown as RpcStub<AuthenticatedApi> })
       expect(openGadget).toHaveBeenCalledExactlyOnceWith(gadgetUrlId, undefined)
       expect(workspaceId).toBe(id)
-      // A gadget's link id is no name for its workspace.
+      // A gadget's url id is no name for its workspace.
       expect(workspaceIdOf(gadgetUrlId)).toBeUndefined()
     })
 
     it('offers to try again where a url id finds nothing, which a missing workspace id does not', async () => {
       vi.spyOn(console, 'error').mockImplementation(() => {})
       const missing = api(failingOverseer(createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound)))
-      await render({ id: 'e'.repeat(64), authenticatedApi: missing })
+      await render({ target: { workspace: 'e'.repeat(64) }, authenticatedApi: missing })
       expect(container!.textContent).toContain('Workspace not found')
       expect(container!.textContent).not.toContain('Try again')
 
-      await render({ id: 'e'.repeat(32), authenticatedApi: missing })
+      await render({ target: { workspace: 'e'.repeat(32) }, authenticatedApi: missing })
       expect(container!.textContent).toContain('Nothing found at this link')
       expect(container!.textContent).toContain('Try again')
     })
@@ -420,7 +420,7 @@ describe('useWorkspaceOpen', () => {
       const openWorkspace = vi.fn<(id: string, shareKey?: string) => RpcStub<Overseer>>()
         .mockReturnValueOnce(failingOverseer(failure))
         .mockImplementation(() => sessionOf(id))
-      await render({ id: urlId, authenticatedApi: { openWorkspace } as unknown as RpcStub<AuthenticatedApi> })
+      await render({ target: { workspace: urlId }, authenticatedApi: { openWorkspace } as unknown as RpcStub<AuthenticatedApi> })
       expect(window.location.hash).toBe('')
       expect(container!.textContent!.replaceAll("'", '’')).toContain(notice)
 
@@ -429,7 +429,7 @@ describe('useWorkspaceOpen', () => {
       expect(workspaceId).toBe(id)
 
       // The server has answered for the key: a later open, as after a reconnect, goes without it.
-      await render({ id: urlId, authenticatedApi: { openWorkspace } as unknown as RpcStub<AuthenticatedApi> })
+      await render({ target: { workspace: urlId }, authenticatedApi: { openWorkspace } as unknown as RpcStub<AuthenticatedApi> })
       expect(openWorkspace.mock.calls.map(([, shareKey]) => shareKey)).toEqual(['k3y', 'k3y', undefined])
     })
 
@@ -438,7 +438,7 @@ describe('useWorkspaceOpen', () => {
       window.history.replaceState(null, '', '#share=k3y')
       const openWorkspace = vi.fn<(id: string, shareKey?: string) => RpcStub<Overseer>>(() =>
         failingOverseer(createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied)))
-      await render({ id: '9'.repeat(32), authenticatedApi: { openWorkspace } as unknown as RpcStub<AuthenticatedApi> })
+      await render({ target: { workspace: '9'.repeat(32) }, authenticatedApi: { openWorkspace } as unknown as RpcStub<AuthenticatedApi> })
       const tryAgain = [...container!.querySelectorAll('button')].find(button => button.textContent === 'Try again')!
       await act(async () => tryAgain.click())
       expect(openWorkspace.mock.calls.map(([, shareKey]) => shareKey)).toEqual(['k3y', undefined])

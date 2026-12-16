@@ -55,7 +55,7 @@ const mocks = vi.hoisted(() => {
     workspaceId: 'workspace',
     // What the address names the workspace by, where not by its id: its url id.
     workspaceUrlId: undefined as string | undefined,
-    // The link id of a /gadget/<urlId> address, on one.
+    // The url id of a /gadget/<urlId> address, on one.
     urlId: undefined as string | undefined,
     // The editor's handler for its gadget UI's host.openAgentChat(), as last rendered.
     onOpenAgentChat: null as null | ((chatToken: string, signal: AbortSignal) => Promise<void>),
@@ -753,6 +753,8 @@ describe('GadgetEditor, admitting a use-only collaborator to gadgets', () => {
   let viewOnly: ReadonlySet<WorkpieceId>
   // What getGadgetSnapshot() rejects with, as the server refuses while it forbids snapshots.
   let snapshotRefusal: Error | null
+  // The gadgets the session lists: one opened by a link to one gadget lists that gadget alone.
+  let listed: GadgetSummary[]
   type SnapshotClient = Client & Disposable & { refresh: () => Promise<Date> }
   const shownClient = () => mocks.useView?.gadget as Client | null | undefined
 
@@ -763,8 +765,7 @@ describe('GadgetEditor, admitting a use-only collaborator to gadgets', () => {
       stub: {
         ...original.overseer.stub,
         subscribeToWorkpieces: async (subscriber: WorkpiecesSubscriber) => {
-          await subscriber.entry(GADGET)
-          await subscriber.entry(BUDGET)
+          for (const gadget of listed) await subscriber.entry(gadget)
           await subscriber.ready()
           return disposable
         },
@@ -804,6 +805,7 @@ describe('GadgetEditor, admitting a use-only collaborator to gadgets', () => {
     snapshots = []
     viewOnly = new Set()
     snapshotRefusal = null
+    listed = [GADGET, BUDGET]
     mocks.useView = null
     mocks.observerModal = null
     workspace.metadata = { ...original.metadata, role: 'use' } as WorkspaceMetadata
@@ -817,24 +819,17 @@ describe('GadgetEditor, admitting a use-only collaborator to gadgets', () => {
     mocks.urlId = undefined
   })
 
-  it("leaves the editor's saved pane alone when following a link to one gadget", async () => {
+  it("opens a link to one gadget on it alone, leaving the workspace's saved pane and parameters alone", async () => {
     const key = 'gadgets:workshop:workspaceVisibility:workspace'
     localStorage.setItem(key, JSON.stringify({ mode: 'app', appId: GADGET.id }))
-    mocks.search = {}
+    mocks.navigate.mockClear()
+    mocks.search = { showChat: true, w: GADGET.id, chat: PROPOSAL_CHAT_ID }
     mocks.urlId = BUDGET.urlId
+    listed = [BUDGET]
     await openEditor('desktop')
     await act(async () => admissions.at(-1)!.resolve())
     expect(shownClient()).toMatchObject({ gadgetId: BUDGET.id })
     expect(localStorage.getItem(key)).toBe(JSON.stringify({ mode: 'app', appId: GADGET.id }))
-  })
-
-  it("ignores the workspace's own parameters on a link to one gadget", async () => {
-    mocks.navigate.mockClear()
-    mocks.search = { showChat: true, w: GADGET.id, chat: PROPOSAL_CHAT_ID }
-    mocks.urlId = BUDGET.urlId
-    await openEditor('desktop')
-    await act(async () => admissions.at(-1)!.resolve())
-    expect(shownClient()).toMatchObject({ gadgetId: BUDGET.id })
     expect(mocks.navigate.mock.calls.filter(([options]) => 'to' in options && options.to === '/workspace/$id'))
       .toEqual([])
   })

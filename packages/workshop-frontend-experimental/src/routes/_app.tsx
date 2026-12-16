@@ -213,8 +213,8 @@ const AppFrame = () => {
   const itemPage = appPage ?? libraryItemPage
   const pageItem = itemPage && parseItemPageId(itemPage.params.itemId)
   // A link to one gadget (`/gadget/<urlId>`), which opens it alone, and nothing else of its
-  // workspace (`GadgetLinkPane`), which the link does not say: the route takes only link ids.
-  const linkPage = useMatch({ from: '/_app/gadget/$linkId', shouldThrow: false })
+  // workspace (`GadgetLinkPane`), which the link does not say: the route takes only url ids.
+  const linkPage = useMatch({ from: '/_app/gadget/$urlId', shouldThrow: false })
   // The page is an item, or a linked gadget, on its own.
   const ownPage = pageItem !== undefined || linkPage !== undefined
   // The workspace that is open, whose title and the viewer's role in it are kept live. Not a
@@ -378,14 +378,14 @@ const AppFrame = () => {
       />
     )
   } else if (linkPage) {
-    const { linkId } = linkPage.params
+    const { urlId } = linkPage.params
     asideElement = (
       <GadgetLinkPane
         // Keyed, so that one link's gadget is never shown as another's.
-        key={linkId}
-        urlId={linkId}
+        key={urlId}
+        urlId={urlId}
         // Its own address, which the old UI opens too, at the spot it is at.
-        address={absolute(router.buildLocation({ to: '/gadget/$linkId', params: { linkId }, search: { at: spot.anchor } }).href)}
+        address={absolute(router.buildLocation({ to: '/gadget/$urlId', params: { urlId }, search: { at: spot.anchor } }).href)}
         spot={spot}
         fullScreen={fullScreen}
         onFullScreenChange={setFullScreen}

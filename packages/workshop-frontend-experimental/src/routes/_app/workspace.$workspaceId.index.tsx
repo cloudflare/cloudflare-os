@@ -3,7 +3,6 @@ import { carriedOpen, outputPage, outputSettings, spotFor, validateAsideParam } 
 import { asideFor, carryAside, useAsideNavigation } from '@/aside/useAsideNavigation'
 import { usePreferences } from '@/prefs/UserPreferencesContext'
 import { WORKSPACE_TABS, WorkspacePane, type WorkspaceTab } from '@/workspaces/WorkspacePane'
-import { workspaceAddressOf, workspaceIdOf } from '@/workspaces/workspaceUrlIds'
 
 const validateTab = (value: unknown): WorkspaceTab | undefined =>
   WORKSPACE_TABS.find((tab) => tab.value === value && value !== 'chats')?.value
@@ -15,18 +14,8 @@ const validateTab = (value: unknown): WorkspaceTab | undefined =>
  * the frame lays out (`_app`). The old app's `?chat=`, which a notification opens, goes to that
  * chat's own page before this (`legacyTarget`). `?invite` asks for the dialog to invite people, which
  * search does, and is forgotten once it has been.
- *
- * Its address, like that of every page under it, names the workspace by its url id wherever this
- * browser knows it (`workspaceUrlIds`), and by its id otherwise: either is read as the
- * workspace's id, which is what everything here is given, and its id is written as its url id.
- * A url id this browser is yet to learn is left as it is, for the frame to ask the server which
- * workspace it is before any of this is shown (`WorkspaceUrlIdPage`).
  */
 export const Route = createFileRoute('/_app/workspace/$workspaceId/')({
-  params: {
-    parse: ({ workspaceId }) => ({ workspaceId: workspaceIdOf(workspaceId) ?? workspaceId }),
-    stringify: ({ workspaceId }) => ({ workspaceId: workspaceAddressOf(workspaceId) }),
-  },
   validateSearch: (search: Record<string, unknown>): { tab?: WorkspaceTab; open?: string; at?: string; invite?: true } => {
     const open = validateAsideParam(search.open)
     return {

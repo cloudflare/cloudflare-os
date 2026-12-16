@@ -92,7 +92,7 @@ describe("/gadget/ and /workspace/ addresses", () => {
     expect(router.state.location.hash).toBe("");
   });
 
-  it("stays on a link to one gadget, which its link id alone names", async () => {
+  it("stays on a link to one gadget, which its url id alone names", async () => {
     const router = await renderAt(`/gadget/${URL_ID}?at=x#share=k3y`);
 
     expect(router.state.location.pathname).toBe(`/gadget/${URL_ID}`);

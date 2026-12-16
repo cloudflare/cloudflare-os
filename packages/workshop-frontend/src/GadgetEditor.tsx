@@ -477,7 +477,7 @@ function NoGadgetPlaceholder({ height }: { height: string }) {
 export default function GadgetEditor() {
   const params = useParams({ strict: false }) as { id?: string; urlId?: string }
   // Set on a link to one gadget (/gadget/<urlId>; see routes/gadget.$id.tsx), which names it
-  // by its link id (GadgetSummary.urlId) and opens it alone, as a "use" session whatever the
+  // by its url id (GadgetSummary.urlId) and opens it alone, as a "use" session whatever the
   // visitor's access (see AuthenticatedApi.openGadget()), so that being given the rest of the
   // workspace never takes the gadget away.
   const linkedUrlId = params.urlId ?? null
@@ -499,6 +499,7 @@ export default function GadgetEditor() {
   const atParam = search.at
   const urlChatId = chatParam !== undefined ? chatParam : null
   const agentChatId = agentParam !== undefined ? agentParam : null
+  const urlWorkpieceId = workpieceParam !== undefined ? workpieceParam : null
 
   // ── toasts ─────────────────────────────────────────────────────────────────────
   const toasts = useKumoToastManager()
@@ -517,7 +518,6 @@ export default function GadgetEditor() {
     }
     return null
   }, [linkedUrlId, workpieces])
-  const urlWorkpieceId = linkedUrlId === null ? workpieceParam ?? null : linkedGadgetId
   const knownWorkpieceIdsRef = useRef<Set<WorkpieceId> | null>(null)
   // GadgetClient stub for the currently-selected gadget workpiece. Per-gadget operations (UI
   // bundle, RPC connection, bindings, blueprints) go through this stub. Null while the workspace
@@ -538,14 +538,13 @@ export default function GadgetEditor() {
 
   const rpcConnectionLost = useConnectionLost()
   const session = useWorkspaceOpen({
-    id: routeId,
-    gadgetUrlId: linkedUrlId ?? undefined,
+    target: linkedUrlId !== null ? { gadget: linkedUrlId }
+      : routeId !== undefined ? { workspace: routeId } : undefined,
     authenticatedApi,
     onMetadata: nextMetadata => {
       if (!isEditingTitleRef.current) setTitleInput(nextMetadata.title)
     },
     onShareKeyConsumed: () => {
-      if (routeId === undefined && linkedUrlId === null) return
       // Stay on the page the link opened, and on its gadget, and where in it; drop the rest of the
       // address. A link to one gadget names its gadget in its path.
       navigate({
@@ -830,13 +829,15 @@ export default function GadgetEditor() {
       .map(w => w.id)
   ), [allGadgets, workingChatId])
 
-  const selectedWorkpieceId = useMemo(() => selectWorkpiece({
+  // A link to one gadget shows that gadget, whatever the workspace was last left on.
+  const selectedWorkpieceId = useMemo(() => linkedUrlId !== null ? linkedGadgetId : selectWorkpiece({
     urlWorkpieceId,
     view: workspaceView,
     visibleWorkpieces,
     visibleGadgets,
     defaultGadgetId: metadata?.defaultGadgetId,
-  }), [urlWorkpieceId, workspaceView, visibleWorkpieces, visibleGadgets, metadata?.defaultGadgetId])
+  }), [linkedUrlId, linkedGadgetId, urlWorkpieceId, workspaceView, visibleWorkpieces, visibleGadgets,
+    metadata?.defaultGadgetId])
   // For leaving the pane's view without moving the selection. The workspace reset clears it, so a
   // view built before the next render can't name the previous workspace's workpiece.
   const selectedWorkpieceIdRef = useRef(selectedWorkpieceId)
@@ -1097,21 +1098,21 @@ export default function GadgetEditor() {
   // stored view is what decides whether the pane shows an app at all.
   //
   // Honoured once per workpiece so it doesn't reopen the pane when the user closes it while the
-  // parameter is still in the URL. A link to one gadget selects it without opening the editor's
-  // pane, which it doesn't show.
+  // parameter is still in the URL.
   const openedWorkpieceParamRef = useRef<WorkpieceId | null>(null)
   useEffect(() => {
-    if (linkedUrlId !== null || !workpiecesReady || urlWorkpieceId === null) return
+    if (!workpiecesReady || urlWorkpieceId === null) return
     if (openedWorkpieceParamRef.current === urlWorkpieceId) return
     if (!visibleWorkpieces.some(g => g.id === urlWorkpieceId)) return
     openedWorkpieceParamRef.current = urlWorkpieceId
     setWorkspaceVisibility('open', urlWorkpieceId)
-  }, [linkedUrlId, workpiecesReady, urlWorkpieceId, visibleWorkpieces, setWorkspaceVisibility])
+  }, [workpiecesReady, urlWorkpieceId, visibleWorkpieces, setWorkspaceVisibility])
 
   // ── focus ─────────────────────────────────────────────────────────────────────
   const focusUrl = useFocusUrl({
     workspaceId: id,
-    urlWorkpieceId,
+    // The gadget `at` is a spot in: the one `w` names, or the one a link to one gadget does.
+    urlWorkpieceId: linkedUrlId === null ? urlWorkpieceId : linkedGadgetId,
     at: atParam,
     selectedGadgetId,
     // A use-only view has no chats, and no pending gadgets to wait for. The editor stays mounted

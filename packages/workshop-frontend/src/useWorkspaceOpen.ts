@@ -68,12 +68,14 @@ export function observerOpenFailureMessage(caught: unknown, subject: 'workspace'
   return null
 }
 
+/**
+ * What to open: a workspace, named as its address names it, by its id or its url id (see
+ * workspaceUrlIds.ts), or one gadget alone, by its url id (see AuthenticatedApi.openGadget()).
+ */
+export type WorkspaceOpenTarget = { workspace: string } | { gadget: string }
+
 type Options = {
-  // The workspace the address names, by its id or its url id (see workspaceUrlIds.ts). None on a
-  // link to one gadget.
-  id: string | undefined
-  // Open only the gadget with this link id (see AuthenticatedApi.openGadget()).
-  gadgetUrlId?: string
+  target: WorkspaceOpenTarget | undefined
   authenticatedApi: RpcStub<AuthenticatedApi>
   onMetadata: (metadata: WorkspaceMetadata) => void
   onShareKeyConsumed: () => void
@@ -81,23 +83,22 @@ type Options = {
 }
 
 export function useWorkspaceOpen({
-  id: named,
-  gadgetUrlId,
+  target: wanted,
   authenticatedApi,
   onMetadata,
   onShareKeyConsumed,
   onInvalidShareKey,
 }: Options) {
-  // The name the workspace in the address was opened by. The address coming to name the same
-  // workspace its other way, as it does once the session says its url id, is no reason to open it
-  // again.
+  const linked = wanted !== undefined && 'gadget' in wanted
+  const named = wanted === undefined ? undefined : 'gadget' in wanted ? wanted.gadget : wanted.workspace
+  // The name the workspace or gadget in the address was opened by. The address coming to name
+  // the same workspace its other way, as it does once the session says its url id, is no reason
+  // to open it again. A gadget's url id names no workspace, so a link is never so renamed.
   const [openedBy, setOpenedBy] = useState(named)
   const renamed = named !== undefined && openedBy !== undefined && named !== openedBy &&
     workspaceIdOf(named) !== undefined && workspaceIdOf(named) === workspaceIdOf(openedBy)
   if (named !== openedBy && !renamed) setOpenedBy(named)
-  // What is opened: one gadget by its link id, else the workspace.
-  const target = gadgetUrlId ?? (renamed ? openedBy : named)
-  const linked = gadgetUrlId !== undefined
+  const target = renamed ? openedBy : named
   // The workspace the session opened for `target` turned out to be of.
   const [session, setSession] = useState<{ target: string; workspaceId: string }>()
   const [overseer, setOverseer] = useState<{ stub: RpcStub<Overseer> } | null>(null)

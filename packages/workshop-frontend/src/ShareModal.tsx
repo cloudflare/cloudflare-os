@@ -64,7 +64,7 @@ function holdsOnlyView(access: CollaboratorAccess, gadgetId: WorkpieceId): boole
 
 // Where a recipient lands: the workspace, as its address names it (its url id, which the session
 // this dialog was opened from said; see workspaceUrlIds.ts), or the shared gadget alone, named
-// by its link id (GadgetSummary.urlId; see routes/gadget.$id.tsx) and nothing of its workspace,
+// by its url id (GadgetSummary.urlId; see routes/gadget.$id.tsx) and nothing of its workspace,
 // which a link to it keeps opening whatever wider access they are given later. A share link
 // carries its key in the fragment, which browsers never send to a server.
 function destinationUrl(workspaceId: string, gadgetUrlId: string | undefined, key?: string): string {

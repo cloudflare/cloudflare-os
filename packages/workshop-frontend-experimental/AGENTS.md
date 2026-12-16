@@ -2141,16 +2141,14 @@ the dialog is open: people are invited one at a time, a name that would change n
 without asking, and access is taken away from a person's row, the server first saying what that
 does to whom (`RemovalDialog`); from a gadget, they lose that gadget alone. The viewer's own link
 (each sharer has one default link for what they share) lets anyone in the deployment get it from
-the page it was copied on (from a gadget, that gadget alone, `/gadget/<urlId>`, by
-its link id, `GadgetSummary.urlId`, and nothing of its workspace, which `SharingSession` reads
-from the listing of the workspace it already holds, and which only Copy link waits for: people
-and the link's access are shown and changed without it, and a read that fails says so, with Try
-again (`retryUrlId`). It is the same page in this app and the old one, so that
-whoever is served either UI is let in; a workspace's is its own page, by its url id once its
-metadata has said it, `sharedPage`), its key in the fragment, which `ShareLinkGate` sends
-with the one call that opens the workspace (`openWorkspace(id, key)`, by its id or its url id, as
-the address names it), or on a link page the
-gadget alone (`openGadget(urlId, key)`), before anything is shown, forgetting it from
+the page it was copied on (from a gadget, its gadget link, `/gadget/<urlId>`, whose url id
+`SharingSession` reads from the listing of the workspace it already holds, and which only Copy
+link waits for: people and the link's access are shown and changed without it, and a read that
+fails says so, with Try again (`retryUrlId`); a workspace's is its own page, by its url id once
+its metadata has said it, `sharedPage`), its key in the fragment, which `ShareLinkGate` sends
+with the one call that opens what the address names (`openedByPath`: the workspace,
+`openWorkspace(id, key)`, by its id or its url id, or on a link page the gadget alone,
+`openGadget(urlId, key)`), before anything is shown, forgetting it from
 the address once the server has said what it did, so that a dead link (the workspace takes no
 links, `shareLinksDisabled`, or refuses the viewer even with the key, as an unknown or turned-off
 one comes to), a confirmation declined, which is asked only of someone the key has let in, and a
@@ -2161,41 +2159,39 @@ found among `listShareLinks()` (the viewer's `default` link for what is shared),
 (`SharingSession.linkToCopy`). Turned off, whoever came in by it keeps what it gave them, decided
 by the server as it turns it off (`revokeShareLink(linkId, "everyone")`).
 
-A link to one gadget opens it alone, at its link page, `/gadget/<urlId>`, the same
-address as the old UI's (`routes/_app/gadget.$linkId.tsx`, which takes only a url id, `isUrlId`:
-32 lowercase hex digits, the gadget's link id and nothing of its workspace, `gadgetLinkOfPath`;
-`/app/` and `/library/` take item ids only,
-never a link id; any other `/gadget/<id>` is the old UI's workspace, which the
-root's `beforeLoad` takes to `/workspace/<id>`, `routes/-legacy.ts`), so that someone later given the
-whole workspace still opens a gadget shared with them however much the rest of the workspace would
-ask of them (an unrelated Google Drive connection, say). The frame shows it in an app's place
-(`aside/GadgetLinkPane`): it opens the link once (`openGadget(urlId)`, `useGadgetLink` over
-`aside/gadgetLink.ts`, plain and tested) to find which workspace it is of, as the session says
-(`getMetadata().id`), and the gadget among what the session lists, then
+What a url id is, what a link to one gadget lets whom in to, and how each open fails are in
+`docs/sharing.md` ("Url ids", "Gadget links"); here is only this app's part. The link page is
+`routes/_app/gadget.$urlId.tsx`, which takes only a url id (`isUrlId`, `gadgetLinkOfPath`);
+`/app/` and `/library/` take item ids only. Any other `/gadget/<id>` is the old UI's workspace,
+which the root's `beforeLoad` takes to where the old address meant (`routes/-legacy.ts`): the
+workspace's page, or `/workspace/<id>/chat/<n>` for its `?chat=` or `?agent=`, with `?w=` as
+`?open=` and its `?at=`, the fragment kept. The frame shows a link in an app's place
+(`aside/GadgetLinkPane`, keyed by the url id): it opens the link once (`openGadget(urlId)`,
+`useGadgetLink` over `aside/gadgetLink.ts`, plain and tested) to find which workspace it is of,
+as the session says (`getMetadata().id`), and the gadget among what the session lists, then
 shows it through a `GadgetConnection` of its own whose output carries the `urlId`, so that it, and
-its exports, open the link again (`overseerFor`), never the workspace. Everyone, the owner too, is
-given a session to use that gadget alone (`role === 'use'`, `isViewOnly` asked of every one), so
+its exports, open the link again (`overseerFor`), never the workspace. The session is to use
+that gadget alone, the owner's too (`isViewOnly` asked of every one), so
 the page is an app to use: no settings, code, asks, chats, sharing, templates, pin or storage
 notice (`AsidePane`, for an output with a `urlId`), nothing that would open the rest; the frame
-leaves its workspace unopened (`useLiveWorkspace`), and on that page only what getting the gadget
-asks is asked (`ObserverAccessProvider`, which wraps `openGadget` too, and knows what is asked
-through a link, and the link page on screen, by the link's id, `gadgetPlace`, as neither says the
-workspace: so it refuses as not asked a
-whole-workspace open made there, such as muting one of its chats from the sidebar). Its Copy link is its own address, with `?at=` where
-the user is in it. The owner sees the page as whoever they share it with does. A gadget the
-session does not list, as their access does not
-include it or the link names none, says it can't be opened, as does a workspace that refuses them
-and a link that finds nothing, as one whose app is gone does and one only just made may for a
-moment; each offers Try again, which opens the link afresh, as
-access may be given meanwhile. Switching to the classic design from it stays on the same page, `?at=` and all
-(`classicRoute`).
+leaves its workspace unopened (`useLiveWorkspace`). `ObserverAccessProvider` wraps `openGadget`
+too, and knows what is asked through a link, and the link page on screen, by the gadget's url id
+(`gadgetPlace`, `openedByPath`), as neither says the workspace: so the link page hosts only its
+gadget's admission questions, in its pane, and declines any workspace-level prompt. A
+whole-workspace open made there, such as muting one of its chats from the sidebar, still goes
+through where it asks nothing, and is refused as not asked where it would ask. Its Copy link is
+its own address, with `?at=` where the user is in it. A link that can't be opened says why, with
+Try again, which opens it afresh, as access may be given meanwhile: `useGadgetLink` gives the one
+failure with its description, for a session that lists no gadget, a link that finds nothing
+(`workspaceNotFound`), or else the error's own message. Switching to the classic design from it
+stays on the same page, `?at=` and all (`classicRoute`).
 
 A workspace's pages name it in their address by its url id (`/workspace/<urlId>/…`,
-`WorkspaceMetadata.urlId`, 32 hex digits, which it tells only whoever builds in it), not its
+`WorkspaceMetadata.urlId`, which it tells only whoever builds in it), not its
 id, which is what everything in the app is kept by: lists, what is kept on the device, every
 call. `workspaces/workspaceUrlIds.ts` (plain and tested) is which is which, as far as this
-browser has learned, kept between visits; each route under `/workspace/$workspaceId` reads either
-as the workspace's id (`params.parse`) and writes its id as its url id once that is known
+browser has learned, kept between visits; the routes under `/workspace/$workspaceId` read either
+as the workspace's id (`params.parse`) and write its id as its url id once that is known
 (`params.stringify`), so that every link and `navigate` to one is written by it with nothing
 else changed. It is learned as the open workspace says it (`useLiveWorkspace`), when the address
 is written again in place, the page as it was (`useWorkspaceAddress`), and as a workspace is
@@ -2242,7 +2238,8 @@ line, with the way to switch it, and a service starts on the account that was re
 its resources (`defaultChoices`). The overseer is still answered with an account for each
 connection. On a phone, a card for each service instead, its account under its name and what is
 to be done about it at its end, the resources chips under it, or lines where there is more than
-one account to show each with. Only the workspace on screen asks (`workspaceOfPath`): those the sidebar and the
+one account to show each with. Only what is on screen asks (`openedByPath`; a link page hosts
+only its gadget's admission questions, and declines any workspace-level prompt): those the sidebar and the
 sweeps open in the background are refused as not asked, as is what the user cancelled, until they ask again, and
 going to another workspace leaves what it asked unanswered, which is asked again on coming back; a
 cancelled question is refused as cancelled (`ACCESS_CONFIRMATION_ERROR_CODES`, which the overseer

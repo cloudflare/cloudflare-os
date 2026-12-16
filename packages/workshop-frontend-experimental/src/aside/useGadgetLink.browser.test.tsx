@@ -75,14 +75,14 @@ describe('a link page', () => {
     expect(disposed).toHaveBeenCalled()
   })
 
-  it('finds nothing where the session lists nothing', async () => {
+  it('says so where the session lists nothing', async () => {
     await mount(sessionOf([]))
-    expect(seen()).toEqual({ status: 'missing' })
+    expect(seen()).toEqual({ status: 'failed', description: expect.stringContaining('isn’t shared with you') })
   })
 
-  it('says a link that finds nothing is gone, and opens it afresh on trying again, as one just made is found a moment later', async () => {
+  it('says a link that finds nothing may be too new, and opens it afresh on trying again, as one just made is found a moment later', async () => {
     const api = await mount(unfound(), sessionOf([BUDGET]))
-    expect(seen()).toMatchObject({ status: 'failed', gone: true })
+    expect(seen()).toEqual({ status: 'failed', description: expect.stringContaining('too new') })
     await act(async () => retry())
     expect(seen()).toEqual({ status: 'found', workspaceId: 'w1', gadget: BUDGET })
     expect(api.openGadget).toHaveBeenCalledTimes(2)

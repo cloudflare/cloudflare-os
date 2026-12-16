@@ -109,7 +109,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
 
   const ready = snapshot.status === 'ready' ? snapshot : undefined
   // A gadget's link is to it as both this app and the old one name it, which is served to whoever
-  // has not moved to this one, and is unknown until its link id is read. A workspace's names it
+  // has not moved to this one, and is unknown until its url id is read. A workspace's names it
   // by its url id, which its own metadata says to whoever builds in it.
   const linkPage = sharedPage(page, target, target.kind === 'gadget' ? (ready?.urlId?.status === 'ready' ? ready.urlId.urlId : undefined) : ready?.metadata.urlId)
   const title = ready?.metadata.title || knownTitle
