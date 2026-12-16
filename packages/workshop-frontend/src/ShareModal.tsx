@@ -1302,10 +1302,14 @@ export default function ShareModal({
             </ShareWarning>
           ) : (
             <div className="mt-2 flex items-center gap-2 px-1 text-[12px]">
-              <Check size={14} weight="bold" className="shrink-0 text-kumo-success" />
-              <span className="text-kumo-success">
-                Can open all {preflightSummary.checkedCount} protected {preflightSummary.checkedCount === 1 ? 'resource' : 'resources'}
-              </span>
+              {preflightSummary.allAllowed && (
+                <>
+                  <Check size={14} weight="bold" className="shrink-0 text-kumo-success" />
+                  <span className="text-kumo-success">
+                    Can open all {preflightSummary.checkedCount} protected {preflightSummary.checkedCount === 1 ? 'resource' : 'resources'}
+                  </span>
+                </>
+              )}
               <WorkshopButton tone="primary" size="sm" disabled={confirmationBusy || !checkReady} onClick={() => {
                 setConfirmationTarget(null)
                 void handleChangeAccess(profile, 'use')
