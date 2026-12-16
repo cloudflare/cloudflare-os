@@ -59,16 +59,28 @@ describe('accessServices', () => {
     const [google] = accessServices([row('doc', { chosen: 2, ready: false, issue: SIGNED_OUT }), row('sheet')])
     expect(google!.issue).toBeUndefined()
   })
+
+  it('marks a service allPrivate when every row is ownerOnly, and ignores ownerOnly rows for mixed services', () => {
+    const [privateOnly] = accessServices([row('gmail', { ownerOnly: true, ready: false, connect: undefined })])
+    expect(privateOnly).toMatchObject({ allPrivate: true, chosen: undefined, several: false, connect: undefined })
+
+    const [mixed] = accessServices([
+      row('gmail', { ownerOnly: true, chosen: undefined, ready: false, connect: undefined }),
+      row('sheet', { chosen: 1 }),
+    ])
+    expect(mixed).toMatchObject({ allPrivate: false, chosen: 1, several: false, connect: idle })
+  })
 })
 
 // Where the one service the resources are read at comes among others.
 const standing = (...rows: ConfirmAccessRow[]) => serviceStanding(accessServices(rows)[0]!)
 
 describe('serviceStanding', () => {
-  it('puts a service with no account first, then one whose account will not do for something, then the rest', () => {
+  it('puts a service with no account or an ownerOnly row first, then one whose account will not do, then the rest', () => {
     const none = standing(row('channel', { accounts: [], chosen: undefined, ready: false }))
+    const priv = standing(row('gmail', { ownerOnly: true, ready: false }))
     const hurt = standing(row('doc'), row('sheet', { ready: false, issue: REFUSED }))
     const fine = standing(row('doc'), row('sheet'))
-    expect([none, hurt, fine]).toEqual([0, 1, 2])
+    expect([none, priv, hurt, fine]).toEqual([0, 0, 1, 2])
   })
 })
