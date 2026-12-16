@@ -1470,8 +1470,8 @@ class Import extends RpcTarget implements T.EmDashImport {
     await this.#s.write("uploadFile", { path, bytes });
   }
 
-  async analyze(choices?: T.EmDashImportChoices): Promise<void> {
-    await this.#s.write("analyze", { choices });
+  async analyze(edit?: { planDigest: string; choices: T.EmDashImportChoices }): Promise<void> {
+    await this.#s.write("analyze", { planDigest: edit?.planDigest, choices: edit?.choices });
   }
 
   async plan(): Promise<T.EmDashImportPlan> {

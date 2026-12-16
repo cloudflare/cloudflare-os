@@ -3815,7 +3815,14 @@ describe("MCP and REST adapters", () => {
     const job = await session({ kind: "Import", id: "staged" });
     const operation = { id: "staged", state: "planned", planDigest: "original-plan" };
     get.mockResolvedValue({ operation });
-    await job.write("analyze", { choices: { principalMappings: { author: "user" } } });
+    const choices = { principalMappings: { author: "user" } };
+    await expect(job.write("analyze", { choices })).rejects.toThrow("digest");
+    await expect(job.write("analyze", { planDigest: "earlier", choices })).rejects.toThrow(
+      "reconcile",
+    );
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
+    await job.write("analyze", { planDigest: "original-plan", choices });
     expect(JSON.stringify(queue.submitAction.mock.calls[0][1])).toContain("original-plan");
     expect(queue.authorizeObservation.mock.calls[0][0]).toMatchObject({
       subresources: requirements(origin, [["restricted-Import", "staged"]]),
@@ -3889,6 +3896,30 @@ describe("MCP and REST adapters", () => {
     await job.write("advance");
     await actions.apply(queue.submitAction.mock.calls[2][0]);
     expect(tool).toHaveBeenLastCalledWith("site_import_resume", { operationId: "staged" }, true);
+    await expect(job.write("resumeAfterReview")).rejects.toThrow("No review");
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
+  });
+  it("keeps bounded package and target settings in the private import plan", async () => {
+    const { session, queue, get } = setup();
+    const job = await session({ kind: "Import", id: "staged" });
+    const settings = {
+      title: { package: "Incoming title", target: "Current title", unrelated: 123 },
+      tagline: { package: "", target: "a".repeat(4097) },
+      unrelated: true,
+    };
+    get.mockResolvedValue({
+      planDigest: "revision",
+      plan: { settings, decisions: { siteTitle: "package" } },
+    });
+    const plan = await job.read<Data>("plan");
+    expect(plan.settings).toEqual({
+      title: { package: "Incoming title", target: "Current title" },
+      tagline: { package: "", target: "a".repeat(4096) },
+    });
+    expect(queue.authorizeObservation.mock.calls[0][0]).toMatchObject({
+      containsRestrictedData: true,
+      subresources: requirements(origin, [["restricted-Import", "staged"]]),
+    });
   });
   it("allows import choices only after a saved plan and before execution", async () => {
     const { session, queue, get, send, actions } = setup();
@@ -3896,26 +3927,32 @@ describe("MCP and REST adapters", () => {
     const transfers = await session({ kind: "Transfers" });
     const key = await transfers.write("createImport", { manifest: new Uint8Array([1]) });
     const pending = transfers.child("Import", key);
-    await expect(pending.write("analyze", { choices })).rejects.toThrow("without choices");
+    await expect(pending.write("analyze", { choices, planDigest: "before" })).rejects.toThrow(
+      "without choices",
+    );
     await actions.reject(queue.submitAction.mock.calls[0][0]);
     const job = await session({ kind: "Import", id: "job" });
     const operation = { id: "job", state: "uploading", stage: "upload", planDigest: "before" };
     get.mockImplementation(async () => ({ operation }));
     for (const state of ["uploading", "analyzing", "running", "complete"]) {
       operation.state = state;
-      await expect(job.write("analyze", { choices })).rejects.toThrow("without choices");
+      await expect(job.write("analyze", { choices, planDigest: "before" })).rejects.toThrow(
+        "without choices",
+      );
     }
     expect(queue.submitAction).toHaveBeenCalledTimes(1);
     operation.state = "planned";
     operation.stage = "plan";
-    await job.write("analyze", { choices });
+    await job.write("analyze", { choices, planDigest: "before" });
     operation.stage = "reserve";
     const refused = await actions.applyResult(queue.submitAction.mock.calls[1][0]);
     expect(refused.failed?.message).toContain("before execution");
     expect(send).not.toHaveBeenCalled();
-    await expect(job.write("analyze", { choices })).rejects.toThrow("before execution");
+    await expect(job.write("analyze", { choices, planDigest: "before" })).rejects.toThrow(
+      "before execution",
+    );
     operation.stage = "plan";
-    await job.write("analyze", { choices });
+    await job.write("analyze", { choices, planDigest: "before" });
     send.mockResolvedValueOnce({ operation, planDigest: "updated" });
     await actions.apply(queue.submitAction.mock.calls[2][0]);
     expect(send).toHaveBeenCalledWith(
@@ -3943,7 +3980,7 @@ describe("MCP and REST adapters", () => {
         return { operation: { id: "staged", state: "planned", planDigest: "current" } };
       throw new ProviderError(http, code);
     });
-    await job.write("analyze", { choices: { siteTitle: "target" } });
+    await job.write("analyze", { planDigest: "current", choices: { siteTitle: "target" } });
     const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
     expect(failed).toBeDefined();
     expect(!!failed?.outcomeUnknown).toBe(unknown);

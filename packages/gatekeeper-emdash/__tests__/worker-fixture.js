@@ -870,6 +870,12 @@ export class Test extends DurableObject {
       if (code === "analyzer") {
         await stagedImport.analyze();
         if (transferQueue.actions.length !== 1) throw Error("analysis was not queued");
+        using plannedImport = await transfers.getImport("planned");
+        const { settings, planDigest } = await plannedImport.plan();
+        if (settings.title.package !== "New" || settings.title.target !== "Old")
+          throw Error("import settings missing");
+        await plannedImport.analyze({ planDigest, choices: { siteTitle: "package" } });
+        if (transferQueue.actions.length !== 2) throw Error("checked choices were not queued");
         const expandTransfer = await transferUser.ensureResources(["export"]);
         const expansion = await worker.fetch(new Request(expandTransfer.url), this.env, this.ctx);
         const html = await expansion.text();

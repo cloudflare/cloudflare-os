@@ -1373,15 +1373,15 @@ export async function checkEdit(
     const operation = await readTransferStatus(api, r);
     if (operation.state !== "planned" || operation.stage === "reserve")
       throw new ActionApplyError(
-        "Choices require a planned import before execution. Run analyze() without choices until status() reports planned. Then submit analyze(choices) separately and reread plan() for the new digest.",
+        "Choices require a planned import before execution. Run analyze() without choices until status() reports planned. Then read plan(), submit analyze({ planDigest, choices }) separately and reread plan() for the new digest.",
       );
     if (
       typeof operation.planDigest !== "string" ||
       !operation.planDigest ||
-      (!preview && operation.planDigest !== check.replacedPlanDigest)
+      operation.planDigest !== (preview ? a.planDigest : check.replacedPlanDigest)
     )
       throw new ActionApplyError(
-        "The import plan changed or has no digest. Reread plan() and reconcile all choices before submitting them again.",
+        "The import plan changed or its digest is missing. Reread plan(), reconcile all choices and submit analyze({ planDigest, choices }) with that digest.",
       );
     if (preview) preview.replacedPlanDigest = operation.planDigest;
   }

@@ -525,6 +525,14 @@ export async function memberTerm(api: Source, taxonomy: string, id: unknown) {
   if (!term) throw new Error("The term is outside the selected taxonomy.");
   return term;
 }
+function importSetting(value: unknown) {
+  const setting = obj(value ?? {});
+  return {
+    ...(typeof setting.package === "string" && { package: setting.package.slice(0, 4096) }),
+    ...(typeof setting.target === "string" && { target: setting.target.slice(0, 4096) }),
+  };
+}
+
 export async function readTransferStatus(api: Source, r: Ref): Promise<Data> {
   const exporting = r.kind === "Export";
   const d = await route(
@@ -2669,9 +2677,14 @@ export async function lookup(
     case "Import.plan": {
       const d = await api.get(operation() + "/plan");
       const plan = obj(d.plan);
+      const settings = obj(plan.settings ?? {});
       return result({
         ...pick(plan, "packageDigest counts warnings blockers transformations"),
         planDigest: d.planDigest,
+        settings: {
+          title: importSetting(settings.title),
+          tagline: importSetting(settings.tagline),
+        },
         choices: plan.decisions ?? plan.choices,
         principals: rows(plan.principals ?? []).map((p) =>
           pick(p, "id displayName suggestedUserId references"),

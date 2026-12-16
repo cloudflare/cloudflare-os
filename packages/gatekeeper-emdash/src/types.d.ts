@@ -1549,6 +1549,11 @@ export interface EmDashImportPlan {
   planDigest: string;
   counts: Record<string, number>;
   principals: { id: string; displayName: string; suggestedUserId?: string; references: number }[];
+  /** Source and destination values when analyzed, up to 4096 characters each. */
+  settings: {
+    title: { package?: string; target?: string };
+    tagline: { package?: string; target?: string };
+  };
   choices: EmDashImportChoices;
   warnings: { code: string; message: string }[];
   blockers: { code: string; message: string }[];
@@ -1578,11 +1583,12 @@ export interface EmDashImport {
 
   /**
    * Requires transfer:analyze. Run analyze() without choices, one step per turn, until
-   * status() reports planned. Read plan(), then submit analyze(choices) separately
-   * before execution. Include all choices to keep. EmDash resets omitted values to
+   * status() reports planned. Read plan() and compare settings and author mappings.
+   * Submit analyze({ planDigest, choices }) separately using the digest from that read.
+   * Include all choices to keep before execution. EmDash resets omitted values to
    * defaults. Reread plan() after approval for the new digest before executing.
    */
-  analyze(choices?: EmDashImportChoices): Promise<void>;
+  analyze(edit?: { planDigest: string; choices: EmDashImportChoices }): Promise<void>;
 
   /** Reads the analyzed plan, including blockers and both digests needed to execute it. */
   plan(): Promise<EmDashImportPlan>;

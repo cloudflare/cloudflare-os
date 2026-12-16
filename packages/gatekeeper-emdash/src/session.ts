@@ -991,16 +991,17 @@ export class Actions {
         ]),
         containsRestrictedData: false,
       });
-    if (
-      r.kind === "Import" &&
-      (preview.replacedPlanDigest || method === "advance" || method === "resumeAfterReview")
-    )
+    if (preview.replacedPlanDigest) {
+      // The approval shows the saved plan being replaced. Other import steps
+      // show caller-supplied digests and use status only to validate the action.
+      delete input.planDigest;
       await authorize(view.queue, {
         title: "Review EmDash import plan",
-        description: "Show the import digests for this approval.",
+        description: "Show the digest of the plan being replaced.",
         subresources: requirements(this.grant.origin, [privateNeed(r)]),
         containsRestrictedData: true,
       });
+    }
     if (preview.restoreScheduledAt || preview.cancelScheduledAt)
       await authorize(view.queue, {
         title: "Review scheduled EmDash publication",

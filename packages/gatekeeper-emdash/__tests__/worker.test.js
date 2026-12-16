@@ -582,6 +582,16 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       "admin/transfer/exports": empty,
       "admin/transfer/exports/one": operation,
       "admin/transfer/imports/one": operation,
+      "admin/transfer/imports/planned": {
+        operation: { id: "planned", state: "planned", planDigest: "edit-plan" },
+      },
+      "admin/transfer/imports/planned/plan": {
+        planDigest: "edit-plan",
+        plan: {
+          settings: { title: { package: "New", target: "Old" }, tagline: {} },
+          decisions: { siteTitle: "target" },
+        },
+      },
     };
     if (Object.hasOwn(responses, path))
       return Response.json({ success: true, data: responses[path] });
