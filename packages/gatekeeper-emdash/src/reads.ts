@@ -91,7 +91,7 @@ export const maxQueuedFileBytes = 16 * 1024 * 1024;
 export const transfer = "admin/transfer/";
 export const usage = "admin/media-usage/";
 export const record = (d: Data) => obj(d.item ?? d.operation ?? d.taxonomy ?? d);
-export const assetKeys = "id filename size alt caption folderId";
+export const assetKeys = "id filename size alt caption focalX focalY folderId";
 function publicMediaUrl(api: Source, item: Data) {
   // Lists include a relative URL, but the single-asset route returns only
   // a storage key. Never substitute a public link for an explicit signed URL.

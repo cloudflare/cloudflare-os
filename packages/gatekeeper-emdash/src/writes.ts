@@ -1,5 +1,6 @@
 import {
   bylineUrlMatches,
+  sameRedirect,
   fieldMigrationNeeded,
   fieldUpdate,
   bindsReference,
@@ -78,6 +79,7 @@ export interface ChangePreview {
   targetId?: string;
   targetFingerprint?: string;
   previousBylineSlug?: string;
+  previousRedirect?: Data;
   previousTerm?: { slug: string; locale: string };
   restoreState?: string;
   assignmentGroup?: string;
@@ -1117,9 +1119,18 @@ export async function sendChange(
     case "Redirects.create":
       return post("redirects", obj(a.rule));
     case "Redirects.update":
-      return put("redirects/" + argId(), patch);
-    case "Redirects.delete":
-      return del("redirects/" + argId());
+    case "Redirects.delete": {
+      // The REST routes expose no conditional update or delete. Recheck
+      // immediately before dispatch, including for an enable-only patch.
+      const target = "redirects/" + argId();
+      const current = await currentRow(api.get(target));
+      const saved = current && record(current);
+      if (!saved || saved.id !== a.id || !sameRedirect(saved, change))
+        throw new ActionApplyError(
+          "The redirect changed or was removed. Read the current rule and submit a fresh decision.",
+        );
+      return method === "update" ? put(target, patch) : del(target);
+    }
     case "Redirects.pruneMissingPages":
       return post("redirects/404s", { olderThan: a.olderThan });
     case "Redirects.clearMissingPages":
@@ -1529,10 +1540,16 @@ export async function checkEdit(
   }
   if (r.kind === "Asset") {
     const saved = await asset(api, r);
-    return (
-      method === "update" &&
-      clearedKeys(obj(a.changes), ["alt", "caption"]).some((key) => !!saved[key])
-    );
+    if (method !== "update") return false;
+    const changes = obj(a.changes);
+    // Rule 1. Both nulls remove the saved crop, including an edge at zero.
+    if (
+      changes.focalX === null &&
+      changes.focalY === null &&
+      (saved.focalX != null || saved.focalY != null)
+    )
+      return true;
+    return clearedKeys(changes, ["alt", "caption"]).some((key) => !!saved[key]);
   }
   if (r.kind === "Byline" && method === "update") {
     const patch = obj(a.patch);

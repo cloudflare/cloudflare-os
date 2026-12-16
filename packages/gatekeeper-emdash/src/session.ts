@@ -77,6 +77,7 @@ import {
   localRead,
   mediaMoves,
   overlay,
+  redirectConfig,
   revisionFor,
   unavailableBylines,
 } from "./simulation";
@@ -967,7 +968,21 @@ export class Actions {
     }
     let requiresReview = false;
     const preview: ChangePreview = {};
-    if (r.kind === "Section" && method === "update") {
+    if (r.kind === "Redirects" && (method === "update" || method === "delete")) {
+      // Use this branch's view so a second decision can depend on the first,
+      // including a rule that still has a provisional ID.
+      const rule = await this.read(view, r, "get", { id: input.id });
+      if (rule.needs.length)
+        await authorize(view.queue, {
+          title: "Review EmDash redirect",
+          description: "Show the current rule before changing or removing it.",
+          subresources: requirements(this.grant.origin, rule.needs),
+          containsRestrictedData: true,
+        });
+      const saved = obj(rule.value);
+      if (saved.id !== input.id) throw new ActionApplyError("Reopen the selected redirect.");
+      preview.previousRedirect = redirectConfig(saved);
+    } else if (r.kind === "Section" && method === "update") {
       // Classify against this chat's view, including any earlier patches
       // to the current saved ID. Dispatch independently checks the live row.
       const section = obj((await this.read(view, r, "read", {})).value);

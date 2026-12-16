@@ -721,6 +721,9 @@ export interface EmDashMediaDetails {
   url: string | null;
   alt: string | null;
   caption: string | null;
+  /** Saved crop coordinates. Both are null if there is no custom focal point. */
+  focalX?: number | null;
+  focalY?: number | null;
   width?: number;
   height?: number;
   folderId: string | null;
@@ -1306,7 +1309,7 @@ export interface EmDashRedirects {
   /** Creates a rule and returns its ID. */
   create(rule: EmDashRedirectRule): Promise<string>;
 
-  /** Changes one rule. */
+  /** Changes one rule. Submit a fresh decision if its configuration changes before approval. */
   update(id: string, patch: Partial<EmDashRedirectRule>): Promise<void>;
 
   /** Removes a rule. */
@@ -1347,7 +1350,7 @@ export interface EmDashUserInfo {
 
 /** Site access and signup policies. */
 export interface EmDashUsers {
-  /** Lists matching users. */
+  /** Role and search filters use saved profiles until pending changes apply. */
   list(options?: { search?: string; role?: EmDashRole }): Promise<EmDashCursor<EmDashUserInfo>>;
 
   /** Reads an individual account's profile and login metadata. */

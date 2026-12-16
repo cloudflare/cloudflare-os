@@ -379,6 +379,7 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
     preview.inline("Package digest", String(params.packageDigest));
     preview.inline("Plan digest", String(params.planDigest));
   }
+  if (x.previousRedirect) preview.json("Current redirect", x.previousRedirect);
   if (x.targetFingerprint) preview.inline("Target fingerprint", x.targetFingerprint);
   const scheduledAt = x.restoreScheduledAt ?? x.cancelScheduledAt;
   if (scheduledAt) preview.inline("Scheduled publication", scheduledAt);

@@ -1122,6 +1122,67 @@ describe("queued changes", () => {
       expect(send).toHaveBeenCalledTimes(1);
     },
   );
+  it.each(["update", "delete"])("rechecks the reviewed rule before redirect %s", async (method) => {
+    const { session, get, send, queue, actions } = setup();
+    const routes = await session({ kind: "Redirects" });
+    const rule = {
+      id: "route",
+      source: "/old",
+      destination: "/approved",
+      type: 301,
+      enabled: false,
+      groupName: null,
+    };
+    const args = method === "update" ? { id: rule.id, patch: { enabled: true } } : { id: rule.id };
+    for (const patch of [
+      { source: "/other" },
+      { destination: "/changed" },
+      { type: 307 },
+      { enabled: true },
+      { groupName: "other" },
+    ]) {
+      get.mockResolvedValueOnce(rule);
+      await routes.write(method, args);
+      const [id, approval] = queue.submitAction.mock.calls.at(-1)!;
+      expect(approval.autoApprovable).toBe(false);
+      expect(JSON.stringify(approval)).toContain("/approved");
+      expect(queue.authorizeObservation.mock.calls.at(-1)?.[0]).toMatchObject({
+        containsRestrictedData: true,
+        subresources: requirements(origin, [["restricted-Redirects"]]),
+      });
+      const changed = { ...rule, ...patch };
+      get.mockResolvedValue(changed);
+      expect(await routes.read("get", { id: rule.id })).toMatchObject(changed);
+      const { failed } = await actions.applyResult(id);
+      expect(failed?.retryable).toBe(false);
+      expect(failed?.message).toContain("redirect changed");
+    }
+    expect(send).not.toHaveBeenCalled();
+    get.mockResolvedValueOnce(rule);
+    await routes.write(method, args);
+    const id = queue.submitAction.mock.calls.at(-1)![0];
+    get.mockRejectedValueOnce(new Error("timeout")).mockResolvedValueOnce({ ...rule, hits: 99 });
+    expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+    await actions.apply(id);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0].slice(0, 2)).toEqual([
+      method === "update" ? "PUT" : "DELETE",
+      "redirects/route",
+    ]);
+  });
+  it("keeps a chained redirect approval tied to the preceding patch", async () => {
+    const { session, get, send, actions, queue } = setup();
+    const routes = await session({ kind: "Redirects" });
+    const saved = { id: "one", source: "/a", destination: "/b", enabled: false, type: 302 };
+    get.mockResolvedValue(saved);
+    await routes.write("update", { id: "one", patch: { destination: "/c" } });
+    await routes.write("update", { id: "one", patch: { enabled: true } });
+    const [[first], [second, approval]] = queue.submitAction.mock.calls;
+    expect(JSON.stringify(approval)).toContain("/c");
+    await actions.reject(first);
+    await expect(actions.apply(second)).rejects.toThrow("redirect changed");
+    expect(send).not.toHaveBeenCalled();
+  });
   it("filters edited and created redirects on each page while retaining the provider cursor", async () => {
     const { session, get } = setup();
     const ref = { kind: "Redirects" } as const;
@@ -1194,6 +1255,7 @@ describe("queued changes", () => {
     get.mockImplementation(async (path, query) => {
       if (path === "redirects/injected") return injected;
       if (path === "redirects/hidden") return hidden;
+      if (path === "redirects/later") return later;
       return query?.cursor === "next"
         ? { items: [injected, later, hidden] }
         : { items: [], nextCursor: "next" };
@@ -1218,10 +1280,12 @@ describe("queued changes", () => {
     ];
     get.mockImplementation(async (path, query) => {
       if (path === "redirects/edited") return paths[2];
+      if (path === "redirects/lower") return paths[0];
       return { items: paths.filter((row) => row.source.includes(String(query?.search ?? ""))) };
     });
     await routes.write("update", { id: "lower", patch: { enabled: false } });
     await routes.write("update", { id: "edited", patch: { destination: "/News" } });
+    get.mockClear();
     expect(await routes.read("list", { options: { search: "News" } })).toMatchObject([
       { id: "upper" },
       { id: "edited", destination: "/News" },
@@ -9422,6 +9486,29 @@ describe("domain behavior and observer coverage", () => {
     await actions.reject(queue.submitAction.mock.calls[0][0]);
     expect(await entry.read("read")).toMatchObject({ fields: draft });
   });
+  it("requires review to remove a saved focal point, including zero coordinates", async () => {
+    const { session, queue, get, actions, send } = setup();
+    const asset = await session({ kind: "Asset", id: "a" });
+    const saved = { id: "a", focalX: 0, focalY: 0 };
+    const changes = { focalX: null, focalY: null };
+    get.mockResolvedValue({ item: saved });
+    expect(await asset.read("read")).toMatchObject(saved);
+    await asset.write("update", { changes });
+    await asset.write("update", { changes: { focalX: 0.5, focalY: 0.5 } });
+    get.mockResolvedValueOnce({ item: { id: "a", ...changes } });
+    await asset.write("update", { changes });
+    expect(queue.submitAction.mock.calls.map(([, d]) => d.autoApprovable)).toEqual([
+      false,
+      true,
+      true,
+    ]);
+    await expect(actions.apply(queue.submitAction.mock.calls[2][0])).rejects.toThrow(
+      "manual review",
+    );
+    expect(send).not.toHaveBeenCalled();
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(send).toHaveBeenCalledWith("PUT", "media/a", changes, undefined);
+  });
   it.each(["alt", "caption"])(
     "reviews removal of saved %s at submission and apply",
     async (key) => {
@@ -10590,6 +10677,33 @@ describe("domain behavior and observer coverage", () => {
       ),
     ).rejects.toThrow("different resource");
     expect(get).toHaveBeenCalledTimes(1);
+  });
+  it("keeps filtered user pages on saved profiles through pending role and name changes", async () => {
+    const { session, get } = setup();
+    const users = await session({ kind: "Users" });
+    const editor = { id: "p", name: "Editor", role: 40, disabled: false };
+    const second = { ...editor, id: "q" };
+    get.mockImplementation(async (_path, options) =>
+      options?.role === 10
+        ? { items: [] }
+        : options?.cursor
+          ? { items: [second] }
+          : { items: [editor], nextCursor: "more" },
+    );
+    await users.write("update", { id: "p", patch: { role: "subscriber", name: "New" } });
+    const pages = users.pages("list", { options: { role: "editor" } });
+    expect(await pages.next()).toMatchObject([{ id: "p", role: "editor", name: "Editor" }]);
+    expect(await pages.next()).toMatchObject([{ id: "q", role: "editor" }]);
+    expect(get).toHaveBeenLastCalledWith(
+      "admin/users",
+      expect.objectContaining({ cursor: "more", role: 40 }),
+    );
+    pages.close();
+    expect(await users.read("list", { options: { role: "subscriber" } })).toEqual([]);
+    expect(await users.read("list", { options: { search: "Editor" } })).toMatchObject([
+      { name: "Editor" },
+    ]);
+    expect(await users.read("list")).toMatchObject([{ role: "subscriber", name: "New" }]);
   });
   it("projects search statistics and excludes unrequested account information", async () => {
     const { session, get, queue } = setup();

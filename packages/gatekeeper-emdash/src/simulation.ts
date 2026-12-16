@@ -81,6 +81,21 @@ function pendingRedirect(change: Change) {
   };
 }
 
+/** Pin the routing decision, excluding hit counters and timestamps. */
+export function redirectConfig(rule: Data) {
+  return {
+    source: str(rule.source),
+    destination: rule.destination ?? "",
+    type: rule.type ?? 301,
+    enabled: rule.enabled ?? true,
+    groupName: rule.groupName ?? null,
+  };
+}
+
+export function sameRedirect(rule: Data, change: Change) {
+  return JSON.stringify(redirectConfig(rule)) === JSON.stringify(change.previousRedirect);
+}
+
 function updateRedirect(rule: Data, patch: Data) {
   Object.assign(rule, patch);
   if (rule.type === 410 || rule.type === 451) rule.destination = "";
@@ -686,6 +701,12 @@ function simulateList(
   changes: Change[],
   first: boolean,
 ) {
+  if (r.kind === "Users" && method === "list") {
+    // EmDash applies both filters before pagination. Keep the saved rows
+    // and cursor together until a pending role or profile edit is applied.
+    const options = obj(args.options ?? {});
+    if (options.role || options.search) return;
+  }
   if (["MediaLibrary", "MediaFolder"].includes(r.kind) && method === "list") {
     simulateMedia(items, r, args, changes, first);
     return;
@@ -740,6 +761,7 @@ function simulateList(
     if (owned && ["Redirects.list", "Users.list"].includes(op)) {
       const i = items.findIndex((y) => y.id === a.id);
       if (i < 0) continue;
+      if (op === "Redirects.list" && !sameRedirect(items[i], x)) continue;
       if (x.method === "delete") items.splice(i, 1);
       else if (op === "Redirects.list" && x.method === "update")
         updateRedirect(items[i], obj(a.patch));
@@ -1043,6 +1065,7 @@ export function overlay(
         }
       }
     } else if (method === "get" && args.id === x.args.id) {
+      if (r.kind === "Redirects" && !sameRedirect(obj(result.value), x)) continue;
       if (x.method === "delete") throw new Error("This resource was deleted.");
       if (x.method === "update") {
         if (r.kind === "Redirects") updateRedirect(obj(result.value), obj(x.args.patch));
