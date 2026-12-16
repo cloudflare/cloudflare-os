@@ -393,7 +393,9 @@ function projectField(f: Data) {
 }
 /** Read the same relation inventory as EmDash's deletion dialog, including unbound relations. */
 export async function collectionDeletion(api: Source, slug: string) {
-  const target = record(await api.get(modelPath(slug), { includeFields: true }));
+  const saved = await currentRow(api.get(modelPath(slug), { includeFields: true }));
+  if (!saved) throw new ActionApplyError("The collection is missing. Review the schema again.");
+  const target = record(saved);
   const models = new Map([[slug, target]]);
   let inventory: Data;
   try {
@@ -1281,29 +1283,38 @@ export async function lookup(
               ),
           );
           if (!changes.length) continue;
-          const working = await entry(api, changes[0].ref);
-          for (const change of changes) {
-            if (!working.revision || (await isStale(change, working.item, working.revision))) {
-              staleActions.add(change.key);
-              continue;
+          try {
+            const working = await entry(api, changes[0].ref);
+            for (const change of changes) {
+              if (!working.revision || (await isStale(change, working.item, working.revision))) {
+                staleActions.add(change.key);
+                continue;
+              }
+              // Keep saved sort keys in their provider-assigned positions.
+              // The working version remains available on the entry itself.
+              if (!customSort && (change.method === "publish" || change.method === "unpublish")) {
+                const preview =
+                  change.method === "publish"
+                    ? await publication(change.ref, working.item)
+                    : working.item;
+                workingSummaries.set(str(row.id), summary(preview, titleField));
+              }
+              if (change.method === "update") {
+                const data = obj(row.data ?? {});
+                titleSources.set(str(row.id), {
+                  title: data.title,
+                  name: data.name,
+                  ...(titleField && { [titleField]: data[titleField] }),
+                });
+              }
             }
-            // Keep saved sort keys in their provider-assigned positions.
-            // The working version remains available on the entry itself.
-            if (!customSort && (change.method === "publish" || change.method === "unpublish")) {
-              const preview =
-                change.method === "publish"
-                  ? await publication(change.ref, working.item)
-                  : working.item;
-              workingSummaries.set(str(row.id), summary(preview, titleField));
-            }
-            if (change.method === "update") {
-              const data = obj(row.data ?? {});
-              titleSources.set(str(row.id), {
-                title: data.title,
-                name: data.name,
-                ...(titleField && { [titleField]: data[titleField] }),
-              });
-            }
+          } catch (error) {
+            if (!(error instanceof ResponseTooLargeError)) throw error;
+            // The live summary fits even when an editor's working copy
+            // or a publication snapshot does not. Skip only this overlay.
+            for (const change of changes) staleActions.add(change.key);
+            workingSummaries.delete(str(row.id));
+            titleSources.delete(str(row.id));
           }
         }
       };
@@ -1853,6 +1864,8 @@ export async function lookup(
     }
     case "Layout.listMenus":
     case "Layout.menuTranslations": {
+      if (method === "menuTranslations" && temporary(a.id))
+        throw new Error("Wait for EmDash to save the menu before listing translations.");
       add("menus", locale);
       const d: Data =
         method === "listMenus"

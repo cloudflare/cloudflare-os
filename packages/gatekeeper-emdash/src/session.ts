@@ -70,6 +70,8 @@ const reread =
 type Answer = {
   epoch: string;
   id?: string;
+  /** Named resources use id for handle routing and rowId for references. */
+  rowId?: string;
   menuLocale?: string;
   targetId?: string;
   revision?: string | null;
@@ -315,7 +317,23 @@ export class Actions {
     return r;
   }
   #arguments(ref: Ref, method: string, args: Data, epoch: string, required = false) {
-    return mapReferences(ref, method, args, (id) => str(this.#resolve(id, epoch, required)));
+    return mapReferences(ref, method, args, (id) => {
+      // A menu or taxonomy handle routes by name. Translation sources
+      // refer to a specific row, never the name or the translation group.
+      if (temporary(id)) {
+        const saved = this.#answer(id, epoch);
+        if (saved?.rowId) return saved.rowId;
+        if (
+          saved?.id &&
+          ((ref.kind === "Layout" && (method === "createMenu" || method === "menuTranslations")) ||
+            (ref.kind === "Taxonomies" && method === "create"))
+        ) {
+          if (ref.kind === "Layout" && saved.targetId) return saved.targetId;
+          throw new ActionApplyError("Read the saved translation source again for its row ID.");
+        }
+      }
+      return str(this.#resolve(id, epoch, required));
+    });
   }
   // submit() awaits Workshop before pending() includes the action. Cover
   // overlapping calls in this branch while that decision is outstanding.
@@ -844,10 +862,16 @@ export class Actions {
         answer.id = resume && ref.kind === "Export" ? str(record(d).id) : keyFor(x.method, d, args);
         if (["createMenu", "createSection", "createWidgetArea"].includes(x.method)) {
           const id = record(d).id;
-          if (typeof id === "string" && id) answer.targetId = id;
+          if (typeof id === "string" && id) {
+            answer.rowId = id;
+            answer.targetId = id;
+          }
         }
-        if (x.ref.kind === "Taxonomies" && x.method === "create")
-          answer.targetId = taxonomyGroup(record(d));
+        if (x.ref.kind === "Taxonomies" && x.method === "create") {
+          const taxonomy = record(d);
+          answer.targetId = taxonomyGroup(taxonomy);
+          if (typeof taxonomy.id === "string" && taxonomy.id) answer.rowId = taxonomy.id;
+        }
         if (x.method === "createMenu") {
           const locale = record(d).locale;
           if (typeof locale === "string" && locale) answer.menuLocale = locale;

@@ -1302,6 +1302,21 @@ describe("queued changes", () => {
     get.mockResolvedValueOnce({ relations: [] });
     expect(await canRead(api, ids)).toEqual([true]);
   });
+  it("settles a missing collection but retries transport failures before deletion", async () => {
+    const { get, queue, actions, send } = await pendingDeletion();
+    const id = queue.submitAction.mock.calls[0][0];
+    get.mockRejectedValueOnce(new ProviderError(503, "UNAVAILABLE"));
+    const transient = await actions.applyResult(id, "edit");
+    expect(transient.failed?.retryable).toBe(true);
+    get.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
+    const missing = await actions.applyResult(id, "edit");
+    expect(missing.failed).toMatchObject({
+      retryable: false,
+      message: expect.stringContaining("collection is missing"),
+    });
+    expect(missing.failed?.outcomeUnknown).toBeFalsy();
+    expect(send).not.toHaveBeenCalled();
+  });
   it("keeps a replacement model visible during a stale collection deletion", async () => {
     const { session, get, queue, actions, send } = setup();
     const schema = await session({ kind: "Schema" });
@@ -4264,6 +4279,55 @@ describe("domain behavior and observer coverage", () => {
     await expect(family.write("deleteTerm", { id: parent.id })).rejects.toThrow("child terms");
     expect(queue.submitAction).toHaveBeenCalledTimes(2);
   });
+  it.each(["Layout", "Taxonomies"] as const)(
+    "resolves %s translation sources to row IDs while keeping handles named",
+    async (kind) => {
+      const { session, queue, send, actions, get, tool } = setup();
+      const root = await session({ kind });
+      const menu = kind === "Layout";
+      const method = menu ? "createMenu" : "create";
+      const input = { name: "main", label: "Main", locale: "en" };
+      const saved = { ...input, id: "row-en", translationGroup: "family" };
+      const key = await root.write(method, { input });
+      const handle = root.child(menu ? "Menu" : "Taxonomy", key, menu ? input.locale : undefined);
+      const original = await handle.read<{ id: string }>("read");
+      expect(original.id).toBe(key);
+      const translation = {
+        name: "principal",
+        label: "Principal",
+        locale: "fr",
+        translationOf: original.id,
+      };
+      await root.write(method, { input: translation });
+      if (menu)
+        await expect(root.read("menuTranslations", { id: original.id })).rejects.toThrow(
+          "save the menu",
+        );
+      send.mockResolvedValueOnce(menu ? saved : { taxonomy: saved });
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      if (menu) {
+        tool.mockResolvedValueOnce({ translations: [saved] });
+        expect(await root.read("menuTranslations", { id: original.id })).toMatchObject([
+          { id: saved.id },
+        ]);
+        expect(tool).toHaveBeenCalledWith("menu_translations", { id: saved.id });
+      }
+      get.mockResolvedValue(menu ? { ...saved, items: [] } : { taxonomy: saved });
+      expect(await handle.read("read")).toMatchObject({ id: saved.id, name: saved.name });
+      expect(
+        get.mock.calls.some(([path]) => path === (menu ? "menus/main" : "taxonomies/main")),
+      ).toBe(true);
+      const translated = { ...translation, id: "row-fr" };
+      send.mockResolvedValueOnce(menu ? translated : { taxonomy: translated });
+      await actions.apply(queue.submitAction.mock.calls[1][0]);
+      expect(send).toHaveBeenLastCalledWith(
+        "POST",
+        menu ? "menus" : "taxonomies",
+        { ...translation, translationOf: saved.id },
+        undefined,
+      );
+    },
+  );
   it("creates a taxonomy through REST and resolves follow-up edits to the saved name", async () => {
     const { session, queue, actions, send, tool, get } = setup();
     get.mockResolvedValue({ taxonomy: { id: "definition-id" } });
@@ -6568,6 +6632,39 @@ describe("domain behavior and observer coverage", () => {
     get.mockResolvedValue({ item: { ...story, status: "published" } });
     expect(await canRead(api, ids)).toEqual([false, false]);
     expect(get.mock.calls.every(([path]) => path === "content/posts/en1")).toBe(true);
+  });
+  it("keeps saved summaries and other edits when a working copy exceeds the response limit", async () => {
+    const { session, get, queue } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const live = { ...story, status: "published", data: { title: "Live" } };
+    const other = { ...story, id: "en2", data: { title: "Other" } };
+    let oversized = false;
+    get.mockImplementation(async (path) => {
+      if (path === "schema/collections/posts") return { item: model };
+      if (path.endsWith("/trash")) return { items: [] };
+      if (path === "content/posts") return { items: [live, other] };
+      if (path.endsWith("/en2")) return { item: other, _rev: "2" };
+      if (oversized) throw new ResponseTooLargeError();
+      return { item: live, _rev: "1" };
+    });
+    await posts.child("Entry", live.id).write("unpublish", { revision: "1" });
+    await posts
+      .child("Entry", other.id)
+      .write("update", { revision: "2", changes: { fields: { title: "Edited" } } });
+    oversized = true;
+    expect(await posts.read("listEntries")).toMatchObject([
+      { id: live.id, status: "published", title: "Live" },
+      { id: other.id, status: "draft", title: "Edited" },
+    ]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toContain(
+      requirements(origin, [["draft", "posts", other.id]])[0],
+    );
+    await expect(posts.child("Entry", live.id).read("read")).rejects.toThrow(ResponseTooLargeError);
+    oversized = false;
+    expect(await posts.read("listEntries")).toMatchObject([
+      { id: live.id, status: "draft" },
+      { id: other.id, title: "Edited" },
+    ]);
   });
   it("uses custom title fields for saved, edited and newly created entries", async () => {
     const { session, get } = setup();
