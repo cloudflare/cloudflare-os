@@ -283,8 +283,12 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
     if (patch.slug !== undefined && patch.slug !== x.ref.id)
       summary =
         "Change the section slug. Live pages that still use the old slug may stop showing this section. EmDash does not keep an alias.";
-    if (x.sectionRemovals?.length)
+    if (x.sectionRemovals?.length) {
       summary += " Remove saved section content (" + x.sectionRemovals.join(", ") + ").";
+      if (patch.previewMediaId && x.sectionRemovals.includes("preview image"))
+        summary +=
+          " If the replacement media is unavailable the section will have no preview image.";
+    }
   }
   if (x.method === "createMenu")
     summary =

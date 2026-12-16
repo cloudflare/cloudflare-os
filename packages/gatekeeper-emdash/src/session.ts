@@ -340,11 +340,38 @@ export class Actions {
   // submit() awaits Workshop before pending() includes the action. Cover
   // overlapping calls in this branch while that decision is outstanding.
   readonly #submitting = new Map<Change, View["branch"]>();
-  #checkPendingEntry(view: View, ref: Ref, epoch: string, revision?: unknown, method?: string) {
-    if (ref.kind !== "Entry" && ref.kind !== "Discussion" && ref.kind !== "TrashedEntry") return;
+  #pendingAndSubmitting(view: View) {
     const pending = view.handle.pending().map(({ action }) => action.payload);
     for (const [change, branch] of this.#submitting)
       if (branch === null || branch === view.branch) pending.push(change);
+    return pending;
+  }
+  #checkSectionRename(view: View, change: Change) {
+    const { epoch } = change;
+    const pending = this.#pendingAndSubmitting(view);
+    const target = this.#ref(change.ref, epoch);
+    for (const prior of pending) {
+      if (prior.epoch !== epoch || prior.ref.kind !== "Section" || prior.method !== "update")
+        continue;
+      const slug = obj(prior.args.patch).slug;
+      if (
+        slug === undefined ||
+        this.#ref(prior.ref, epoch).id !== target.id ||
+        this.#targetId(prior, epoch) !== this.#targetId(change, epoch)
+      )
+        continue;
+      const create = temporary(target.id)
+        ? pending.find((x) => x.key === target.id && x.method === "createSection")
+        : undefined;
+      if (slug !== (create ? obj(create.args.input).slug : target.id))
+        throw new ActionApplyError(
+          "A section rename is pending. Combine the edits or reopen the section after the rename saves.",
+        );
+    }
+  }
+  #checkPendingEntry(view: View, ref: Ref, epoch: string, revision?: unknown, method?: string) {
+    if (ref.kind !== "Entry" && ref.kind !== "Discussion" && ref.kind !== "TrashedEntry") return;
+    const pending = this.#pendingAndSubmitting(view);
     const kind = ref.kind === "TrashedEntry" ? "TrashedEntry" : "Entry";
     const target = this.#ref(ref, epoch);
     for (const change of pending) {
@@ -818,7 +845,10 @@ export class Actions {
         throw new ActionApplyError("The declared size differs from the supplied file.");
       if ((await this.#writeEpoch(method)) !== epoch)
         throw new ActionApplyError("EmDash reconnected. Review this change again.");
-      if (
+      if (r.kind === "Section") {
+        this.#checkSectionRename(view, change);
+        this.#submitting.set(change, view.branch);
+      } else if (
         r.kind === "TrashedEntry" ||
         input.revision !== undefined ||
         method === "restoreRevision" ||

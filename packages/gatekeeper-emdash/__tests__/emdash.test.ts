@@ -6300,6 +6300,7 @@ describe("domain behavior and observer coverage", () => {
     { description: "" },
     { description: "   " },
     { previewMediaId: null },
+    { previewMediaId: "unverified-id" },
     { keywords: ["kept"] },
   ])("checks section removals at submission and dispatch for %j", async (patch) => {
     const { session, queue, get, send, actions } = setup();
@@ -6347,8 +6348,10 @@ describe("domain behavior and observer coverage", () => {
       const { previewUrl: _old, ...rest } = saved;
       expect(await hero.read("read")).toEqual({ ...rest, previewMediaId });
       expect(await layout.read("listSections")).toEqual([{ ...rest, previewMediaId }]);
-      if (previewMediaId === null)
-        expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(false);
+      const review = queue.submitAction.mock.calls[0][1];
+      expect(review.autoApprovable).toBe(false);
+      if (previewMediaId)
+        expect(JSON.stringify(review)).toContain("replacement media is unavailable");
     },
   );
   it("keeps section search on saved matches and the listed slug usable before a rename", async () => {
@@ -6419,6 +6422,57 @@ describe("domain behavior and observer coverage", () => {
       "layout resource changed",
     );
     expect(send).toHaveBeenCalledTimes(1);
+  });
+  it("omits a null preview when creating a section but sends it when clearing an image", async () => {
+    const { session, queue, actions, get, send } = setup();
+    const layout = await session({ kind: "Layout" });
+    const input = { slug: "hero", title: "Hero", content: [] };
+    const key = await layout.write("createSection", { input: { ...input, previewMediaId: null } });
+    const section = layout.child("Section", key);
+    expect(await section.read("read")).not.toHaveProperty("previewMediaId");
+    const saved = { ...input, id: "hero-row", source: "user" };
+    send.mockResolvedValueOnce(saved);
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(send).toHaveBeenCalledWith("POST", "sections", input, undefined);
+    get.mockResolvedValue({ ...saved, previewUrl: "/_emdash/media/cover.png" });
+    const patch = { previewMediaId: null };
+    await section.write("update", { patch });
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    expect(send).toHaveBeenLastCalledWith("PUT", "sections/hero", patch, undefined);
+  });
+  it("blocks writes behind a rename only for the affected section and branch", async () => {
+    const { session, queue, get, actions } = setup();
+    const saved = { id: "hero-1", slug: "hero", title: "Hero", source: "user", content: [] };
+    get.mockImplementation(async (path) => (path === "sections" ? { items: [saved] } : saved));
+    const layout = await session({ kind: "Layout" }, "edit");
+    const hero = layout.child("Section", "hero");
+    await hero.write("update", { patch: { slug: "intro", title: "New" } });
+    const [row] = await layout.read<{ slug: string }[]>("listSections");
+    const reopened = layout.child("Section", row.slug);
+    const edit = { patch: { description: "Intro" } };
+    await expect(reopened.write("update", edit)).rejects.toThrow("rename is pending");
+    await expect(reopened.write("delete")).rejects.toThrow("rename is pending");
+    expect(queue.submitAction).toHaveBeenCalledOnce();
+    const other = await session({ kind: "Layout" }, "other");
+    await other.child("Section", "hero").write("update", edit);
+    saved.id = "replacement";
+    await reopened.write("update", edit);
+    saved.id = "hero-1";
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    await hero.write("update", edit);
+    expect(queue.submitAction).toHaveBeenCalledTimes(4);
+  });
+  it("guards follow-up edits after renaming a newly created section", async () => {
+    const { session } = setup();
+    const layout = await session({ kind: "Layout" });
+    const input = { slug: "hero", title: "Hero", content: [] };
+    const key = await layout.write("createSection", { input });
+    const hero = layout.child("Section", key);
+    await hero.write("update", { patch: { slug: "hero" } });
+    await hero.write("update", { patch: { slug: "intro" } });
+    await expect(hero.write("update", { patch: { title: "Title" } })).rejects.toThrow(
+      "rename is pending",
+    );
   });
   it("renames sections through Layout", async () => {
     const { session, queue, actions, send, get } = setup();

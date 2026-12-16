@@ -1111,7 +1111,8 @@ export interface EmDashSectionInput {
   content: EmDashObject[];
   keywords?: string[];
   description?: string;
-  /** Set the preview image by media ID. Pending edits show the ID until EmDash returns its URL. */
+  /** Set the preview image by media ID. Null means no image on creation. Pending edits show
+   * the ID until EmDash returns its URL. */
   previewMediaId?: string | null;
   source?: "user" | "import";
   themeId?: string;
@@ -1133,7 +1134,8 @@ export interface EmDashSection {
 
 /** A section opened through Layout. EmDash addresses writes by the current slug. */
 export interface EmDashLayoutSection extends EmDashSection {
-  /** Updates its definition. Reopen it by the new slug after renaming. */
+  /** Replacing a saved preview requires review. Pass null to clear it. Combine edits with
+   * a rename or wait and reopen by the new slug before submitting another change. */
   update(patch: Partial<Omit<EmDashSectionInput, "source" | "themeId">>): Promise<void>;
 
   /** Deletes a saved user or imported section. Theme sections cannot be deleted. */

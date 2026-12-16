@@ -265,6 +265,7 @@ export function projectChange(ref: Ref, method: string, args: Data) {
   if (!shape || args[shape[0]] === undefined) return args;
   const [param, keys] = shape;
   const value = only(args[param], keys);
+  if (op === "Layout.createSection" && value.previewMediaId === null) delete value.previewMediaId;
   if ((op === "Taxonomy.updateTerm" || op === "Taxonomy.createTerm") && value.parentId === "")
     delete value.parentId;
   if (op === "Bylines.create" || op === "Byline.update") {
@@ -521,13 +522,15 @@ export async function checkTranslationSource(
 /** Rule 1. Clearing saved copy, keywords or a preview removes content. */
 export function sectionRemovals(saved: Data, patch: Data) {
   const removed: string[] = [];
-  for (const key of ["title", "description", "previewMediaId"]) {
+  for (const key of ["title", "description"]) {
     const next = patch[key];
-    const present =
-      key === "previewMediaId" ? saved.previewUrl || saved.previewMediaId : saved[key];
-    if (present && (next === null || (typeof next === "string" && !next.trim())))
-      removed.push(key === "previewMediaId" ? "preview image" : key);
+    if (saved[key] && (next === null || (typeof next === "string" && !next.trim())))
+      removed.push(key);
   }
+  // EmDash accepts even a nonexistent media ID. A layout grant cannot
+  // verify the replacement and the selection can disappear before apply.
+  if (patch.previewMediaId !== undefined && (saved.previewUrl || saved.previewMediaId))
+    removed.push("preview image");
   const keywords = patch.keywords;
   if (
     Array.isArray(keywords) &&
@@ -973,8 +976,12 @@ export async function sendChange(
       );
     case "Layout.createMenu":
       return post("menus", input);
-    case "Layout.createSection":
-      return post("sections", input);
+    case "Layout.createSection": {
+      // Older pending actions may still contain the update-only null.
+      const body = { ...input };
+      if (body.previewMediaId === null) delete body.previewMediaId;
+      return post("sections", body);
+    }
     case "Layout.createWidgetArea":
       return post("widget-areas", input);
     case "Menu.rename":
