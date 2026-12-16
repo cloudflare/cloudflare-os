@@ -131,16 +131,72 @@ function searchLink(api: Source, path: unknown) {
   }
   return {};
 }
-/** An editorial account can read entries without access to the collection schema. */
-export async function entryTitleField(api: Source, r: Ref) {
+// A content grant need not include schema discovery. Keep title fallback
+// and rendition checks on the same read of the current collection.
+async function entryModel(api: Source, r: Ref, withFields = false) {
   try {
-    const model = record(await api.get(modelPath(r.collection ?? r.id)));
+    const path = modelPath(r.collection ?? r.id);
+    const model = record(
+      withFields ? await api.get(path, { includeFields: true }) : await api.get(path),
+    );
     if (r.collectionId) assertId(model, r.collectionId);
-    return typeof model.titleField === "string" ? model.titleField : undefined;
+    return model;
   } catch (error) {
     if (!(error instanceof ProviderError && error.status === 403)) throw error;
     return undefined;
   }
+}
+
+function configuredTitle(model?: Data) {
+  return typeof model?.titleField === "string" ? model.titleField : undefined;
+}
+
+/** EmDash converts rich text on the server. A pending field can only be read as supplied. */
+export async function prepareEntryRead(
+  api: Source,
+  r: Ref,
+  options: Data,
+  pending: Change[],
+  stale?: Set<string>,
+) {
+  const fields = new Map<string, unknown>();
+  for (const change of pending) {
+    if (stale?.has(change.key)) continue;
+    const patch =
+      change.method === "createDraft" && change.key === r.id
+        ? change.args.input
+        : change.method === "update" && sameResource(r, change)
+          ? change.args.changes
+          : undefined;
+    if (patch)
+      for (const [name, value] of Object.entries(obj(obj(patch).fields ?? {})))
+        fields.set(name, value);
+  }
+  const model = await entryModel(api, r, fields.size > 0);
+  if (fields.size) {
+    const markdown = options.richText === "markdown";
+    const types = new Map(
+      rows(model?.fields ?? []).map((definition) => [definition.slug, definition.type]),
+    );
+    const unavailable = [];
+    for (const [name, value] of fields) {
+      const type = types.get(name);
+      if (
+        markdown
+          ? Array.isArray(value) && (!type || type === "portableText" || type === "blocks")
+          : typeof value === "string" && type === "portableText"
+      )
+        unavailable.push(name);
+    }
+    if (unavailable.length)
+      throw new Error(
+        (markdown ? "Markdown" : "Portable Text") +
+          " is unavailable for pending fields " +
+          unavailable.join(", ") +
+          ". Read the supplied format or wait for EmDash to save the edit.",
+      );
+  }
+  return configuredTitle(model);
 }
 
 const summary = (x: Data, titleField?: string) => {
@@ -613,7 +669,7 @@ export async function lookup(
           Object.keys(obj(row.data ?? {})).some((key) => key !== "title"),
         )
       )
-        titleField = await entryTitleField(api, r);
+        titleField = configuredTitle(await entryModel(api, r));
       // EmDash lists live columns even with a newer working copy. Only
       // substitute the draft that matches the publication under review.
       const publishing = new Map<string, ReturnType<typeof summary>>();
@@ -755,7 +811,7 @@ export async function lookup(
           pending.some(
             (x) => sameResource(r, x) && x.method === "publish" && x.args.revision === revision,
           );
-        titleField = await entryTitleField(api, r);
+        titleField = await prepareEntryRead(api, r, options, pending, staleActions);
         return result(
           details(publishing ? await publication(r, item) : item, revision, titleField),
         );

@@ -822,27 +822,15 @@ export async function sendChange(
       );
     case "Import.uploadFile": {
       const relative = filePath(a.path);
-      // Catch mismatches locally when the file is still missing. EmDash omits
-      // already verified files and checks their bytes again on the exact PUT.
-      let cursor: string | undefined;
-      const seen = new Set<string>();
-      do {
-        const page = await api.get(imp() + "/missing", { cursor, limit: 100 });
-        const wanted = rows(page.items).find((x) => x.path === a.path);
-        if (wanted) {
-          if (
-            !change.file ||
-            wanted.bytes !== file().length ||
-            wanted.sha256 !== change.file.digest
-          )
-            throw new ActionApplyError("Import file size or SHA-256 mismatch.");
-          break;
-        }
-        if (!page.nextCursor) break;
-        cursor = str(page.nextCursor);
-        if (seen.has(cursor)) throw new Error("EmDash repeated a missing files page.");
-        seen.add(cursor);
-      } while (cursor);
+      // One page catches common mismatches before sending bytes. Files on
+      // later pages and already verified uploads are checked by the exact PUT.
+      const page = await api.get(imp() + "/missing", { limit: 100 });
+      const wanted = rows(page.items).find((x) => x.path === a.path);
+      if (
+        wanted &&
+        (!change.file || wanted.bytes !== file().length || wanted.sha256 !== change.file.digest)
+      )
+        throw new ActionApplyError("Import file size or SHA-256 mismatch.");
       return api.send("PUT", imp() + "/files/" + relative, file());
     }
     case "Import.analyze":

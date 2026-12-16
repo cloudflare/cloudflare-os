@@ -106,8 +106,32 @@ export class Test extends DurableObject {
           .replace(":collection", "posts")
           .replace(":locale", "en")
           .replace(":id", "one") + (spec.id === "plugin-tools" ? "#tool=extra__check" : "");
-      if (spec.id === "plugin-tools" && (await _picker.selected("extra__check")) !== link)
-        throw Error("plugin selection lost the connected port");
+      if (spec.id === "plugin-tools") {
+        if ((await _picker.selected("extra__check")) !== link)
+          throw Error("plugin selection lost the connected port");
+        const request = { parentId: "root", query: "", cursor: null };
+        const names = new Set();
+        let cursor = null;
+        do {
+          const page = await _picker.browse({ ...request, cursor });
+          if (!page.items.length || page.items.length > 50)
+            throw Error("unexpected plugin page size");
+          for (const tool of page.items) {
+            if (names.has(tool.id)) throw Error("repeated plugin tool");
+            names.add(tool.id);
+          }
+          cursor = page.nextCursor;
+        } while (cursor);
+        if (names.size !== 202) throw Error("incomplete plugin catalog");
+        const found = await _picker.browse({ ...request, query: "TOOL200" });
+        if (found.items.length !== 1 || found.items[0].id !== "catalog__tool200")
+          throw Error("missing plugin search result");
+        if (
+          (await _picker.selected("extra__check," + found.items[0].id)) !==
+          link + "&tool=catalog__tool200"
+        )
+          throw Error("lost plugin selection across pages");
+      }
       const { class: binding } = await user.getGatekeeperClassFor(link);
       const facet = this.ctx.facets.get("test-" + spec.id, () => ({ class: binding }));
       const description = await facet.describe();

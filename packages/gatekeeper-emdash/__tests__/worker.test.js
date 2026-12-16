@@ -182,6 +182,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
                         "byline_get",
                         "byline_list",
                         "extra__check",
+                        ...Array.from({ length: 201 }, (_, i) => "catalog__tool" + i),
                         "site_export_start",
                       ].map((name) => ({ name, inputSchema: { type: "object" } })),
               },

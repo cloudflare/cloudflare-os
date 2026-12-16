@@ -188,7 +188,7 @@ describe("resource grants", () => {
       const values = pluginPicker.initialValuesFromResourceUrl({
         resourceUrl,
         resourceUrlPattern: resources.find((r) => r.kind === "PluginTools")!.resource.urlPattern,
-        ui: { browse: vi.fn(), choices: vi.fn(), selected: vi.fn() },
+        ui: { browse: vi.fn(), selected: vi.fn() },
       });
       expect(pluginPicker.isReady({ values })).toBe(count === 50);
       if (count === 50) expect(parseGrant(resourceUrl, origin).names).toHaveLength(50);
@@ -1818,12 +1818,10 @@ describe("MCP and REST adapters", () => {
     }
   });
   it.each([true, false])(
-    "lets the exact upload confirm a file absent from missing pages (verified=%s)",
+    "lets the exact upload confirm a file after one missing page (verified=%s)",
     async (verified) => {
       const { session, actions, queue, get, send, store } = setup();
-      get
-        .mockResolvedValueOnce({ items: [{ path: "data/b" }], nextCursor: "later" })
-        .mockResolvedValueOnce({ items: [] });
+      get.mockResolvedValue({ items: [{ path: "data/b" }], nextCursor: "later" });
       const imp = await session({ kind: "Import", id: "im1" });
       const bytes = new Uint8Array([1, 2, 3]);
       await imp.write("uploadFile", { path: "data/a", bytes });
@@ -1832,8 +1830,7 @@ describe("MCP and REST adapters", () => {
       const id = queue.submitAction.mock.calls[0][0];
       if (verified) await actions.apply(id);
       else await expect(actions.apply(id)).rejects.toThrow("refused this import file");
-      expect(get).toHaveBeenLastCalledWith("admin/transfer/imports/im1/missing", {
-        cursor: "later",
+      expect(get).toHaveBeenCalledExactlyOnceWith("admin/transfer/imports/im1/missing", {
         limit: 100,
       });
       expect(send).toHaveBeenCalledExactlyOnceWith(
@@ -2689,6 +2686,60 @@ describe("domain behavior and observer coverage", () => {
       .mockRejectedValueOnce(new ProviderError(403, "INSUFFICIENT_SCOPE"));
     expect(await (await session(article)).read("references")).toEqual({
       related: { ids: [], complete: false },
+    });
+  });
+  it("keeps a pending Portable Text array out of the Markdown rendition until saved", async () => {
+    const { session, get, tool } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const entry = posts.child("Entry", story.id);
+    const fields = [
+      { slug: "body", type: "portableText" },
+      { slug: "tags", type: "json" },
+    ];
+    let revision = "1";
+    get.mockImplementation(async (path) =>
+      path.startsWith("schema/") ? { item: { ...model, fields } } : { item: story, _rev: revision },
+    );
+    tool.mockImplementation(async () => ({
+      item: { ...story, data: { body: "Saved", other: "**rendered**" } },
+      _rev: revision,
+    }));
+    const args = { options: { richText: "markdown" } };
+    const body = [{ _type: "block", _key: "test" }];
+    await entry.write("update", { revision, changes: { fields: { tags: ["one"] } } });
+    expect(await entry.read("read", args)).toMatchObject({
+      fields: { tags: ["one"], body: "Saved" },
+    });
+    await entry.write("update", { revision, changes: { fields: { body } } });
+    await expect(entry.read("read", args)).rejects.toThrow(
+      "Markdown is unavailable for pending fields body",
+    );
+    expect(await entry.read("read")).toMatchObject({ fields: { body } });
+    revision = "2";
+    expect(await entry.read("read", args)).toMatchObject({
+      fields: { body: "Saved", other: "**rendered**" },
+    });
+    const created = await posts.write("createDraft", { input: { fields: { body } } });
+    await expect(posts.child("Entry", created).read("read", args)).rejects.toThrow(
+      "Markdown is unavailable",
+    );
+  });
+  it("offers a pending Markdown change only in its supplied rendition", async () => {
+    const { api, session, get, tool } = setup();
+    const entry = await session(collectionEntry);
+    api.tools = async () => [{ name: "content_update" }];
+    get.mockImplementation(async (path) =>
+      path.startsWith("schema/")
+        ? { item: { ...model, fields: [{ slug: "body", type: "portableText" }] } }
+        : { item: story, _rev: "1" },
+    );
+    tool.mockResolvedValue({ item: story, _rev: "1" });
+    await entry.write("update", { revision: "1", changes: { fields: { body: "**Updated**" } } });
+    await expect(entry.read("read")).rejects.toThrow(
+      "Portable Text is unavailable for pending fields body",
+    );
+    expect(await entry.read("read", { options: { richText: "markdown" } })).toMatchObject({
+      fields: { body: "**Updated**" },
     });
   });
   it("checks REST link selections at the Markdown revision before overlaying an edit", async () => {

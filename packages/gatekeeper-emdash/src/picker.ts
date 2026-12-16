@@ -133,6 +133,22 @@ export class Picker extends RpcTarget implements PickerApi {
     const members = this.#members(acceptedPatterns);
     if (!members.length) return { items: [] };
     const card = this.#choice.card;
+    if (card === "PluginTools") {
+      const search = query.trim().toLowerCase();
+      const matches = (await plugins(this.#api)).filter((tool) =>
+        (tool.name + " " + (tool.description ?? "")).toLowerCase().includes(search),
+      );
+      const offset = cursor === null ? 0 : Number(cursor);
+      if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("Invalid plugin tool page.");
+      const items = matches.slice(offset, offset + 50).map((tool) => ({
+        id: encodeURIComponent(tool.name),
+        title: tool.name,
+        subtitle: tool.description?.slice(0, 160),
+        kind: "leaf" as const,
+      }));
+      const next = offset + items.length;
+      return { items, nextCursor: next < matches.length ? String(next) : null };
+    }
     if (card === "MediaLibrary") {
       const base = this.#api.origin + "/_emdash/admin/";
       const directories = members.filter((member) => member.kind !== "MediaLibrary");
@@ -249,7 +265,7 @@ export class Picker extends RpcTarget implements PickerApi {
     }
     if (this.#choice.card !== "Collection") {
       return {
-        items: (await this.choices(query, acceptedPatterns)).map(({ value, title, subtitle }) => ({
+        items: (await this.#choices(query, members)).map(({ value, title, subtitle }) => ({
           id: value,
           title,
           subtitle,
@@ -325,18 +341,7 @@ export class Picker extends RpcTarget implements PickerApi {
       notice: query && nextCursor ? "Load more to search the next page." : "",
     };
   }
-  async choices(
-    query: string,
-    acceptedPatterns?: string[],
-  ): Promise<{ value: string; title: string; subtitle?: string }[]> {
-    const members = this.#members(acceptedPatterns);
-    if (
-      this.#choice.card === "Collection" ||
-      this.#choice.card === "MediaLibrary" ||
-      members.some((m) => m.kind === "Byline")
-    )
-      throw new Error("Use the paged resource picker.");
-    if (members.length === 0) return [];
+  async #choices(query: string, members: (typeof resources)[number][]) {
     if (members.length === 1) return this.#options(members[0], query);
     // A site may offer only a subset of the card's operations (e.g. no MCP).
     const groups = await Promise.allSettled(
@@ -359,12 +364,6 @@ export class Picker extends RpcTarget implements PickerApi {
     const api = this.#api;
     const { kind, path, resource } = choice;
     const root = api.origin + "/_emdash/admin";
-    if (kind === "PluginTools")
-      return (await plugins(api)).map((tool) => ({
-        value: encodeURIComponent(tool.name),
-        title: tool.name,
-        subtitle: tool.description?.slice(0, 160),
-      }));
     if (!path.includes(":")) {
       let note = resource.description;
       if (kind === "Bylines" || kind === "Site" || kind === "Transfers") {

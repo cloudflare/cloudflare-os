@@ -177,6 +177,7 @@ export interface EmDashEntry {
    * Reads the latest version visible to the connected account. Readers with draft access get
    * the working copy. Other readers get published content. The default rich text format is
    * Portable Text, which preserves custom blocks. Choose Markdown for a text rendition.
+   * Pending rich text is available only in the supplied format until EmDash saves it.
    * A revision starting with "preview:" is for display only. After the edit is applied,
    * read the entry again before updating, publishing or scheduling it.
    */

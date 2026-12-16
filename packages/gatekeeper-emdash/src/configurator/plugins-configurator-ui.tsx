@@ -1,4 +1,11 @@
-import { CheckboxList, Field, h, Section, type ConfiguratorUISpec } from "@gadgets/configurator-ui";
+import {
+  Button,
+  Field,
+  HierarchyPicker,
+  h,
+  Section,
+  type ConfiguratorUISpec,
+} from "@gadgets/configurator-ui";
 import type { PickerApi } from "./picker-types";
 export default {
   initial: { tools: null },
@@ -23,19 +30,45 @@ export default {
     return ui.selected(values.tools ?? "");
   },
   render({ values, ui, setValues }) {
+    const selected = values.tools?.split(",").filter(Boolean) ?? [];
+    const full = selected.length >= 50;
     return (
       <Section>
         <Field
-          label="Allowed plugin tools"
-          description="Choose 1 to 50 tools. Each call needs your approval. Newly installed or changed tools require reselection."
+          label="Add a plugin tool"
+          description={
+            full
+              ? "You selected 50 tools. Remove one to add another."
+              : "Choose up to 50 tools. Each call needs your approval. Newly installed or changed tools require reselection."
+          }
         >
-          <CheckboxList
-            name="tools"
-            value={values.tools}
-            loadOptions={() => ui.choices("")}
-            onChange={(tools) => setValues({ tools })}
+          <HierarchyPicker
+            name="addTool"
+            root={{ id: "root", title: "Plugin tools" }}
+            searchPlaceholder="Search names and descriptions"
+            disabled={full}
+            value={null}
+            loadItems={(request) => ui.browse(request)}
+            onChange={(id) => {
+              if (id && !full && !selected.includes(id))
+                setValues({ tools: [...selected, id].join(",") });
+            }}
           />
         </Field>
+        {selected.length > 0 && (
+          <Section title={"Allowed tools (" + selected.length + ")"}>
+            {selected.map((name) => (
+              <Button
+                variant="secondary"
+                onClick={() =>
+                  setValues({ tools: selected.filter((other) => name !== other).join(",") || null })
+                }
+              >
+                Remove {decodeURIComponent(name)}
+              </Button>
+            ))}
+          </Section>
+        )}
       </Section>
     );
   },

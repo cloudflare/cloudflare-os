@@ -19,7 +19,7 @@ import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import { optionalWritePermission, type Grant, type Kind, type Ref } from "./resources";
 import { ensureParent, entry, privateNeed, requirements, type TrashPage } from "./access";
 import {
-  entryTitleField,
+  prepareEntryRead,
   includeIncomingMedia,
   lookup,
   maxManifestBytes,
@@ -275,7 +275,7 @@ export class Actions {
         throw new Error("The creating action is no longer pending. Reopen the resource.");
       const titleField =
         r.kind === "Entry" && method === "read" && create.method === "createDraft"
-          ? await entryTitleField(this.api, r)
+          ? await prepareEntryRead(this.api, r, obj(args.options ?? {}), relevant)
           : undefined;
       base = localRead(r, method, create, titleField);
     } else {
