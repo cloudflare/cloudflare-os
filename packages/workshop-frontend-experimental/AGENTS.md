@@ -1,8 +1,8 @@
 # Workshop App
 
 The reworked Workshop frontend, built beside `workshop-frontend` (which stays the shipped app until
-cutover). Scope is deliberately small: chat, chat settings, the Library, Workspaces, Automations
-and Connections pages, the Settings page, and the pages of the user's gatekeepers' management apps.
+cutover). Scope is deliberately small: chat, chat settings, the Library (outputs and automations),
+Workspaces and Connections pages, the Settings page, and the pages of the user's gatekeepers' management apps.
 Follow `../../AGENTS.md` and the `frontend-conventions` skill in addition to this file. Before
 changing navigation, sidebar behavior, pinning/starring, home or workspace landing pages, or adding
 a new top-level destination, read `DESIGN.md` and surface any conflict with its decisions before
@@ -46,8 +46,9 @@ src/
   gatekeeperApps/ The management apps of the user's gatekeepers (`useGatekeeperApps()`), the page
                 one is shown on (`GatekeeperAppPane`) and what it may ask of the Workshop
   automations/  What runs by itself in a workspace (`useAutomations`), the tab that lists it
-                (`AutomationsTab`) and the page of every workspace's (`AutomationsPane`); its agents (`WorkspaceAgents`), their tab (`AgentsTab`) and
-                one agent's page (`AgentPane`)
+                (`AutomationsTab`), the cross-workspace feed for Library's Automations tab
+                (`WorkspaceHooksFeed`), a workspace's agents (`WorkspaceAgents`), their tab
+                (`AgentsTab`) and one agent's page (`AgentPane`)
   gadgets/      One gadget's settings page (`GadgetSettingsPane`): what it is bound to, its code,
                 and what can be done to it
   notifications/ What is unread (`UnreadSummary`), the notices of the viewer's tasks
@@ -952,9 +953,11 @@ after a line `Delete workspace…` (or `Remove from my list…`). Pinned from a 
 among the tiles (`leavePinOrder`, `useSidebarPinning` for an output).
 
 Over the list on desktop are two rows of controls: Row 1 pairs a full-width `SearchField` with the
-primary `+ New` button (and `Mark all read` while unread); Row 2 pairs borderless `Tabs` (`All`,
-`Unread`, `Mine`, `Shared with me`) with labeled `ListToolbar` Sort and View controls (`inline`,
-`labeled`). On narrow screens the controls move to the compact bottom `ListToolbar`.
+segmented `ViewModeToggle` (Grid/List) and primary `+ New` button (plus `Mark all read` while
+unread); Row 2 pairs borderless `Tabs` (`All`, `Unread`, `Mine`, `Shared with me`) with the labeled
+`ListToolbar` Sort control (`inline`, `labeled`). Date-related tile groups (`Last active`, `Date
+created`) keep their group labels screen-reader-only (`labelHidden`). On narrow screens the controls
+move to the compact bottom `ListToolbar`.
 `workspaces/workspaceList.ts` says how it can be ordered (last active, date created, name),
 narrowed (unread, whose it is) and searched. A workspace shared with the viewer whose chats are
 paused for them has a small pause on its row and its tile (`ChatsPausedMark`, see Unread, and being
@@ -982,16 +985,26 @@ which is its workspace's; date created; name; type, each type a group of its own
 has), narrowed (whose it is, and its type and its workspace, each a menu of its own) and searched.
 
 On desktop it shares the Workspaces page's two-row directory layout: Row 1 pairs a full-width
-`SearchField` with the `New` menu; Row 2 pairs borderless type `Tabs` (`?tab=`, kept in place in
-the history: All, and one for each type something has been made as once there is more than one)
-with labeled `ListToolbar` Filter, Sort, and View controls (`inline`, `labeled`). On a narrow
-screen the controls move to the compact bottom `ListToolbar` and `New` stays in the header beside
-`Explore`. Every tab is the same list under the same controls, of what the tab has, so the types
-are tabs rather than filters, and the filter menu has the rest (owner and workspace). On every tab
-what waits on the user (the "N waiting" on rows and the corner dot on tiles) comes first under
+`SearchField` (searching globally across every Library tab) with the segmented `ViewModeToggle`
+(Grid/List, shown on Apps, Outputs, and global search matches) and the `New` menu (which offers
+App, formats, Automation, and From a blueprint); Row 2 pairs three fixed borderless `Tabs`
+(`?tab=`, kept in place in the history, with no `All` tab: `Apps` for custom gadgets with
+`output === undefined`, `Outputs` for declared formats like Documents/Spreadsheets/Presentations
+with `output !== undefined`, and `Automations`) with the active tab's labeled `ListToolbar` Filter
+and Sort controls (`inline`, `labeled`). Date-related tile groups (`Last active`, `Date created`)
+keep their labels screen-reader-only (`labelHidden`), while status (`Needs you`), `Name`, `Type`,
+and global search category headings stay visible. On `Outputs`, Filter and Sort expose `Type`
+whenever 2+ formats exist; `Apps` omits `Type`. Typing into the top `SearchField` replaces the tab
+view with grouped matches across Apps, every output format, and Automations (ignoring tab-local
+filters); clearing search returns to the active tab. On a narrow screen the controls move to the
+compact bottom `ListToolbar` and `New` stays in the header beside `Explore`. `Automations` reads
+the account's live cross-workspace feed (`useAllAutomations` over `subscribeToWorkspaceHooks()`)
+without opening any workspace. Old `/automations` (and `/automations?q=`) links redirect to
+`/library?tab=automations`. On artifact tabs what waits on the user (the "N waiting" on rows and
+the corner dot on tiles) comes first under
 Needs you, most waiting first (`library/libraryRecent.ts`'s `needingYou`), then everything else in
 the order chosen, the latest active first until another is. `LibraryPane` reads what the page shows
-and `LibraryView` draws it from plain props, which is what the gallery renders over fake outputs.
+and `LibraryView` draws it from plain props, which is what the gallery renders over fake data.
 
 Each row and tile has a more menu (`LibraryMoreItems`), opened by right-clicking or long-pressing
 (and via the hover/focus `⋯` button on rows): `Open in new tab`, `Copy link`; `Pin to sidebar` and
@@ -1325,7 +1338,8 @@ leave nothing.
 
 Before anything is typed it offers, in this order, with no heading over the first: a new chat, and
 what else is done where the user is (`routes/-appSearchSuggestions.ts`, plain and tested); three
-recent workspaces; Workspaces, Library and Automations, which the sidebar also has; and a few
+recent workspaces; Workspaces and Library, which the sidebar also has (Automations is found by
+typing and jumps to its Library tab); and a few
 settings reached for under one Settings heading: the default model, the theme, the animations, and
 the way to Settings itself. The first is a new chat of its own, which starts a workspace, and is not
 offered on the page that starts one (home, in a workspace or not). In a workspace's chat it is a
@@ -1577,11 +1591,11 @@ added. No gatekeeper is named anywhere in this code.
 ## Automations
 
 Automations are the kernel's hooks (`BoundHookInfo`) and nothing more: the workspace tab and agent
-page read `Overseer.listHooks()`, and the Automations page reads the account's feed of them.
+page read `Overseer.listHooks()`, and Library's Automations tab reads the account's feed of them.
 They are listed on a tab of the workspace's page and of a chat's settings page
 (`?tab=automations`), which the chat header's clock opens with how many the chat has
 (`AutomationsTab`, `AutomationRow`), grouped On / Paused. A row is two lines, as the Library's and
-the Connections page's are: its name over what it does or watches and, on the Automations page,
+the Connections page's are: its name over what it does or watches and, in Library,
 its workspace; at its end its switch (`enableHook`/`disableHook`) and more (`AutomationMoreMenu`),
 which is always there rather than slid out when pointed at, as it is the way to delete. All of the
 row opens the rest (`AutomationDialog`): what it does, what it watches, the app it runs and its
@@ -1592,15 +1606,15 @@ a refusal is said where it was asked. The switch and Delete are for whoever may 
 gatekeeper's private API is read for timing or status, so nothing says when one runs next or why
 it stopped.
 
-Every workspace's are on a page of their own too (`/automations`, `AutomationsPane` over
-`AutomationsView`), between Library and Connections in the sidebar: under the list's controls
+Every workspace's automations live in Library's `Automations` tab (`/library?tab=automations`, with
+`/automations` redirecting there): under the list's controls
 (`automationList.ts`, plain and tested), by status (On, then Paused), by workspace or by name,
 narrowed to on or paused and a workspace, each row saying which workspace it is in
 (`AutomationRow`'s `workspace`). `useAllAutomations` takes every workspace's hooks from the
 account (`AuthenticatedApi.subscribeToWorkspaceHooks()`; `automations/WorkspaceHooksFeed.ts`,
 plain and tested, as `WorkspaceSummaries` is: a snapshot, then a hook at a time, and a workspace
-dropped), followed while the page is up and opening none; a switch turned in another tab or on a
-workspace's own tab is heard of there. A switch turned or a deletion made on the page shows at
+dropped), followed while Library is open and opening no workspace; a switch turned in another tab or on a
+workspace's own tab is heard of there. A switch turned or a deletion made there shows at
 once and stands until the account says that hook changed or went. In a workspace shared with the
 user whose chats are paused (see Unread, and being told), its hooks stay as they were last sent. With none at
 all it says what an automation is and offers a few things to ask for (`AutomationsEmpty`), each
@@ -2574,7 +2588,7 @@ alone (`useWorkspaceConnections`) and again when the chat has seen another made
 Narrower than `md` (`hooks/useNarrowScreen.ts`), such as a phone, there is room for one thing at
 a time, and `_app` lays the frame out with `NarrowShell` instead of `AppShell`: edge to edge, with
 no cards, clear of the system's safe areas. The pages are the same, home included. The sidebar is
-beneath the page, on the backdrop. On the pages it goes to (home, a workspace, Library, Automations,
+beneath the page, on the backdrop. On the pages it goes to (home, a workspace, Library,
 Workspaces and Connections), a button at the start of the header (which leaves it the room, `--header-lead`)
 moves the page aside to the far edge, where what stays in sight of it is tapped to put the sidebar
 away again, as is Escape. It is not swiped. Going anywhere puts it away: like full screen, it is

@@ -8,6 +8,7 @@ import { WorkspaceRow } from '@/blocks/WorkspaceRow'
 import { workspacePinSource } from '@/blocks/pinDrag'
 import { CardGrid } from '@/components/CardGrid'
 import { GroupedList } from '@/components/GroupedList'
+import { ViewModeToggle } from '@/components/ViewModeToggle'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { resultKeys } from '@/hooks/resultKeys'
 import { useUnread } from '@/notifications/UnreadContext'
@@ -161,7 +162,7 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace,
   )
 
   // Under the list on a narrow screen, in reach of a thumb; on desktop, Row 1 has the prominent
-  // search bar + New button and Row 2 pairs the filter tabs with labeled Sort and View pills.
+  // search bar, grid/list view toggle, and New button, while Row 2 pairs the filter tabs with the Sort pill.
   const narrow = useNarrowScreen()
   const filterCount = list.controls.filter.value.length
   const setFilter = list.controls.filter.onChange
@@ -170,6 +171,7 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace,
   useEffect(() => {
     if (!narrow && filterCount > 1) setFilter(activeTab === ALL_TAB ? [] : [activeTab])
   }, [narrow, filterCount, activeTab, setFilter])
+  const viewToggle = <ViewModeToggle value={list.controls.view.value} onChange={list.controls.view.onChange} />
   const toolbar = narrow
     ? (
         <ListToolbar
@@ -182,7 +184,6 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace,
     : (
         <ListToolbar
           noun="workspaces"
-          view={list.controls.view}
           order={list.controls.order}
           at="top"
           inline
@@ -192,6 +193,7 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace,
 
   // With none yet there is nothing to look through: no controls, and the empty state in the middle.
   const nothing = workspaces.status === 'ready' && all.length === 0
+  const dateGrouped = list.order.id === 'active' || list.order.id === 'created'
 
   const listBody = (
     <>
@@ -218,6 +220,7 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace,
                   groups={groups.map(({ key, label, entries }) => ({
                     key,
                     label,
+                    labelHidden: dateGrouped,
                     cards: entries.map(({ value, time }) => ({ key: value.id, content: <WorkspaceCard {...propsOf(value)} time={time} /> })),
                   }))}
                 />
@@ -264,6 +267,7 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace,
               autoFocus
               className="flex-1"
             />
+            {viewToggle}
             {actions}
           </div>
           <Tabs

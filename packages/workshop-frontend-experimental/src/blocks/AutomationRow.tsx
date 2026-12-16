@@ -36,6 +36,7 @@ export const AutomationRow = ({ waiting, ...automation }: AutomationRowProps) =>
       <button
         type="button"
         onClick={() => setOpen('details')}
+        data-result
         // The whole row opens it, apart from the controls over it.
         className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-2xl py-3 pr-2.5 pl-3 text-left text-base outline-none after:absolute after:inset-0 after:content-['']"
       >

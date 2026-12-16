@@ -117,6 +117,12 @@ const workspaceFilters = (outputs: OutputSummary[], looks: WorkspaceLooksById): 
     }))
 }
 
+/** What a library search looks for on an output: its title, kind, workspace and owner. */
+export const outputSearchText = (output: OutputSummary) => {
+  const { noun, plural } = outputType(output)
+  return [outputTitle(output), noun, plural, outputWorkspaceTitle(output), output.owner?.name].filter(Boolean).join(' ')
+}
+
 /**
  * How the Library page can be ordered, narrowed and searched: by when, by title, by what an output
  * is (see `libraryTypes`, which `formats` are for), by whose it is, and by the workspace it is in,
@@ -143,9 +149,6 @@ export const libraryList = (
     // Both are as many as the deployment and the user have made them, so each has a menu of its own.
     facetMenus: { type: 'Type', workspace: 'Workspace' },
     startsAs: 'cards',
-    searchText: (output) => {
-      const { noun, plural } = outputType(output)
-      return [outputTitle(output), noun, plural, outputWorkspaceTitle(output), output.owner?.name].filter(Boolean).join(' ')
-    },
+    searchText: outputSearchText,
   }
 }

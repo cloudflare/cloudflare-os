@@ -543,7 +543,6 @@ const SidebarPage = () => {
                     connections={[{ name: 'Google' }, { name: 'Linear' }, { name: 'Cloudflare' }]}
                     library={{ current: sidebarPage === 'library', onOpen: () => setSidebarPage('library'), waiting: 3 }}
                     workspacesPage={{ current: sidebarPage === 'workspaces', onOpen: () => setSidebarPage('workspaces') }}
-                    automationsPage={{ current: sidebarPage === 'automations', onOpen: () => setSidebarPage('automations') }}
                     connectionsPage={{ current: sidebarPage === 'connections', onOpen: () => setSidebarPage('connections') }}
                     // The user's own menu has the settings, reporting feedback and signing out.
                     settingsPage={{ current: sidebarPage === 'settings', onOpen: () => setSidebarPage('settings') }}
