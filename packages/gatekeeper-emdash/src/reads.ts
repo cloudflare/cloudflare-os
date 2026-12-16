@@ -25,6 +25,7 @@ import { deletesComments } from "./policy";
 import {
   entryTitle,
   bylineUrlMatches,
+  unavailableBylines,
   editedRedirectPaths,
   matchesMedia,
   mediaMoves,
@@ -712,9 +713,9 @@ async function siteLocales(api: Source) {
  * Saved pages already match the site's query. A restricted manifest must
  * never make them depend on admin access or on a draft that was filtered out.
  */
-async function filterPendingLocales(api: Source, result: Result, locale: unknown, bylines = false) {
-  const items = rows(result.value);
-  if (!locale || !items.some((item) => temporary(item.id))) return;
+async function filterPendingLocales(api: Source, items: Data[], locale: unknown, bylines = false) {
+  const localized = new Set<Data>();
+  if (!locale || !items.some((item) => temporary(item.id))) return { visible: items, localized };
   const requested = str(locale);
   const { resolve, fallback, canonical } = await siteLocales(api);
   // EmDash 1.7.1 publishes locale paths but omits Astro's alias map.
@@ -743,7 +744,6 @@ async function filterPendingLocales(api: Source, result: Result, locale: unknown
   }
   const target = await path(requested);
   const visible = [];
-  let usedManifest = false;
   for (const item of items) {
     if (!temporary(item.id)) {
       visible.push(item);
@@ -754,12 +754,11 @@ async function filterPendingLocales(api: Source, result: Result, locale: unknown
     const actual = await path(str(code));
     if (!actual || target.toLowerCase() !== actual.toLowerCase()) continue;
     if (actual !== item.locale || actual.toLowerCase() !== requested.toLowerCase())
-      usedManifest = true;
+      localized.add(item);
     item.locale = actual;
     visible.push(item);
   }
-  result.value = visible;
-  if (usedManifest) result.needs.push(["content-locales"]);
+  return { visible, localized };
 }
 
 /** Keep the draft permission requirement only for visible provisional entries. */
@@ -769,9 +768,10 @@ export async function filterDraftLocales(
   collection: string,
   locale: unknown,
 ) {
-  await filterPendingLocales(api, result, locale);
-  if (rows(result.value).some((item) => temporary(item.id)))
-    result.needs.push(["editorial", collection]);
+  const { visible, localized } = await filterPendingLocales(api, rows(result.value), locale);
+  result.value = visible;
+  if (localized.size) result.needs.push(["content-locales"]);
+  if (visible.some((item) => temporary(item.id))) result.needs.push(["editorial", collection]);
 }
 
 // Fold changes against the working slug. Restore saved filter fields only
@@ -784,6 +784,7 @@ async function previewBylinePage(
   first: boolean,
 ) {
   const saved = rows(result.value);
+  const unavailable = unavailableBylines(pending);
   const working = new Map(saved.map((item) => [str(item.id), { ...item }]));
   const added: string[] = [];
   // A translation inherits its source's link at creation time. Defer reads
@@ -807,7 +808,7 @@ async function previewBylinePage(
         else if (!temporary(id)) inherited.set(change.key, { source: id, before: index });
       }
       working.set(change.key, { isGuest: false, ...input, id: change.key });
-      added.push(change.key);
+      if (!unavailable.has(change.key)) added.push(change.key);
     }
   }
   const search = String(options.search ?? "").toLowerCase();
@@ -823,16 +824,14 @@ async function previewBylinePage(
       return [];
     return [row];
   });
-  const candidates: Result = { value: created, needs: [] };
-  try {
-    await filterPendingLocales(api, candidates, options.locale, true);
-  } catch {
-    // The manifest can fail independently of the already successful byline list.
-    candidates.value = [];
-  }
+  // The manifest can fail independently of the already successful byline list.
+  const candidates = await filterPendingLocales(api, created, options.locale, true).catch(() => ({
+    visible: [],
+    localized: new Set<Data>(),
+  }));
   const visible = [];
   const sources = new Map<string, Data | undefined>();
-  for (const row of rows(candidates.value)) {
+  for (const row of candidates.visible) {
     const link = inherited.get(str(row.id));
     if (link && row.userId === undefined) {
       const { source, before } = link;
@@ -861,7 +860,7 @@ async function previewBylinePage(
     }
     if (options.userId === undefined || options.userId === row.userId) visible.push(row);
   }
-  if (visible.length) result.needs.push(...candidates.needs);
+  if (visible.some((row) => candidates.localized.has(row))) result.needs.push(["content-locales"]);
   const filtered = [
     ...(search ? ["displayName", "slug"] : []),
     ...(options.isGuest !== undefined ? ["isGuest"] : []),

@@ -274,6 +274,21 @@ function simulateMedia(items: Data[], r: Ref, args: Data, changes: Change[], fir
     }
 }
 
+/** A translation created before its source is deleted remains a valid sibling.
+ * Later translations of the deleted source and their descendants cannot save. */
+export function unavailableBylines(changes: Change[]) {
+  const unavailable = new Set<string>();
+  for (const change of changes) {
+    if (change.ref.kind !== "Bylines") continue;
+    if (change.method === "delete") unavailable.add(str(change.args.id));
+    if (change.method === "create") {
+      const source = obj(change.args.input).translationOf;
+      if (source && unavailable.has(str(source))) unavailable.add(change.key);
+    }
+  }
+  return unavailable;
+}
+
 export function bylineUrlMatches(change: Change, saved: Data) {
   return (
     obj(change.args.patch).slug === undefined ||
@@ -863,6 +878,8 @@ export function overlay(
   const stale = base.staleActions;
   if (stale) changes = changes.filter((change) => !stale.has(change.key));
   const result = structuredClone(base);
+  if (r.kind === "Byline" && unavailableBylines(changes).has(str(r.id)))
+    throw new Error("This byline or its translation source was deleted.");
   if (r.kind === "Collection" && method === "listTrash") {
     const leaving = new Set(
       changes
@@ -976,13 +993,6 @@ export function overlay(
       if (position < 0) delete model.sortOrder;
       else model.sortOrder = position;
     }
-    if (
-      r.kind === "Byline" &&
-      x.ref.kind === "Bylines" &&
-      x.method === "delete" &&
-      x.args.id === r.id
-    )
-      throw new Error("This byline was deleted.");
     if (!sameResource(r, x)) continue;
     if (r.kind === "Entry") {
       if (

@@ -7062,6 +7062,74 @@ describe("domain behavior and observer coverage", () => {
     expect(await directory.read("list", { options: { locale: "en" } })).toEqual([]);
     expect(await directory.read("list")).toContainEqual(expect.objectContaining({ slug: "new" }));
   });
+  it("only requires locale access for credits that survive the inherited user filter", async () => {
+    const { session, tool, get, queue, api } = setup();
+    const directory = await session({ kind: "Bylines" });
+    get.mockResolvedValue({
+      i18n: { defaultLocale: "en", locales: ["en", "fr"], prefixDefaultLocale: false },
+    });
+    tool.mockImplementation(async (name, args) => {
+      if (name === "byline_get") return { id: "original", userId: "other" };
+      return { items: args.locale === "fr-CA" ? [{ id: "proof", locale: "fr" }] : [] };
+    });
+    const list = (userId: string) => directory.read("list", { options: { locale: "fr", userId } });
+    await directory.write("create", {
+      input: { displayName: "First", slug: "one", locale: "fr", userId: "u" },
+    });
+    const before = await list("u");
+    expect(before).toMatchObject([{ slug: "one" }]);
+    await directory.write("create", {
+      input: { displayName: "Other", slug: "two", locale: "fr-CA", translationOf: "original" },
+    });
+    expect(await list("u")).toEqual(before);
+    const needs = queue.authorizeObservation.mock.calls.at(-1)![0].subresources!;
+    expect(needs).toEqual(requirements(origin, [["bylines"]]));
+    expect(await list("other")).toMatchObject([{ slug: "two", locale: "fr" }]);
+    const localized = queue.authorizeObservation.mock.calls.at(-1)![0].subresources!;
+    expect(localized).toEqual(requirements(origin, [["bylines"], ["content-locales"]]));
+    get.mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, needs)).toEqual([true]);
+    expect(await canRead(api, localized)).toContain(false);
+  });
+  it.each([true, false])(
+    "respects whether a byline deletion precedes translation (%s)",
+    async (removeFirst) => {
+      const { session, tool, get } = setup();
+      const directory = await session({ kind: "Bylines" });
+      get.mockResolvedValue({
+        i18n: { defaultLocale: "en", locales: ["en", "fr"], prefixDefaultLocale: false },
+      });
+      tool.mockImplementation(async (name) =>
+        name === "byline_list" ? { items: [] } : { id: "one", userId: "u" },
+      );
+      const remove = () => directory.write("delete", { id: "one" });
+      if (removeFirst) await remove();
+      const translated = await directory.write("create", {
+        input: { slug: "alice", displayName: "Alice", locale: "fr", translationOf: "one" },
+      });
+      if (!removeFirst) await remove();
+      const read = () => directory.child("Byline", translated).read("read");
+      const result = await directory.read("list", { options: { locale: "fr", userId: "u" } });
+      if (removeFirst) {
+        await directory.write("create", {
+          input: {
+            slug: "alice-de",
+            displayName: "Alice",
+            locale: "de",
+            translationOf: translated,
+            userId: "other",
+          },
+        });
+        expect(result).toEqual([]);
+        expect(await directory.read("list")).toEqual([]);
+        await expect(read()).rejects.toThrow("translation source was deleted");
+        expect(tool.mock.calls.some(([name]) => name === "byline_get")).toBe(false);
+      } else {
+        expect(result).toMatchObject([{ id: translated, userId: "u" }]);
+        expect(await read()).toMatchObject({ id: translated });
+      }
+    },
+  );
   it("defers an unknown byline alias and avoids inherited user lookups for unrelated rows", async () => {
     const { session, tool, get } = setup();
     const directory = await session({ kind: "Bylines" });
