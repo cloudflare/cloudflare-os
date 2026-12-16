@@ -6,8 +6,13 @@ import { PDF_MIME_TYPE, modelApiSupportsPdfAttachments } from './chat-attachment
 import { snapshotChatEmbeds } from './chat-embeds';
 import type { AgentMessageOrigin, ChatEmbeds } from '@gadgets/workshop-shared/api';
 import {
-  AGENTS_BINDING_NAME, CHAT_AGENTS_EXECUTE_CODE_DOCS, formatFromAgentMessage,
-  formatPeerSendersPrompt, type WaitForAgentsObservation, type WaitForAgentsOutput,
+  AGENTS_BINDING_NAME,
+  boundWaitForAgentsOutput,
+  CHAT_AGENTS_EXECUTE_CODE_DOCS,
+  formatFromAgentMessage,
+  formatPeerSendersPrompt,
+  type WaitForAgentsObservation,
+  type WaitForAgentsOutput,
 } from "./chat-delegation";
 import { canInlineChatAttachmentImage, decodeChatAttachmentText, isAllowedChatAttachmentImageMimeType, MAX_INLINE_ATTACHMENT_BYTES, MAX_INLINE_ATTACHMENTS, MAX_INLINE_ATTACHMENTS_TOTAL_BYTES, MAX_INLINE_MESSAGE_BYTES, MAX_INLINE_REPLAY_BYTES } from './chat-attachment-validation';
 import { AgentCatalog } from '@gadgets/workshop-shared/gatekeeper';
@@ -1559,13 +1564,13 @@ let EXECUTE_CODE_SELF_PARAM = `
 The function also receives a \`self\` parameter which is a magic object that points back to this chat thread. Calling any method on \`self\`, like \`self.foo(123)\`, records a callback to this chat, which is delivered to you as a message on a later turn and activates you to respond. The call resolves as soon as the callback is recorded and returns nothing; it never waits for you (so awaiting it within the same executeCode run is fine, but it cannot yield a result). The arguments must be storable: any RPC stubs among them must be persistent stubs. \`self\` is itself a persistent stub: it can be passed over RPC, stored in a Durable Object's KV storage, or included in \`[restore]\` params for long-term callbacks. Code that receives it should store it as is, without \`.dup()\`. When a callback is received, its arguments appear in your env as an array, under a name like \`foo_ARGS\` given in the callback message.
 `.trim();
 
-let EXECUTE_CODE_TOOL_DESCRIPTION = `
+function buildRegularExecuteCodeDescription(includeChatAgents: boolean): string {
+  return `
 ${EXECUTE_CODE_INTRO}
 
 The 'env' object contains this chat's named bindings:
-* An entry for each Gadget in the workspace, under the name given in the system prompt's gadget list (or the name you passed to \`createGadget\`). Its \`rpc\` property is an RPC stub pointing at the Gadget's server-side Durable Object: if the user asks you to interact with a Gadget directly, or asks if you can "see" it, use this stub (read the Gadget's server code to learn what RPC methods it exposes). Its \`code.snapshot()\` method returns an immutable read-only code snapshot handle suitable for passing to review agents via \`env.AGENTS\`. Its \`exports\` property exports the Gadget as a file in any format it offers, the same files a user gets from the Workshop's Export menu; use \`describeBinding\` to learn its API if you need it.
-* An entry for each external resource available to this chat: those listed in the system prompt, those the user grants in messages (shown as \`[Resource Title](env.SOME_NAME)\`), and those you obtain with \`requestConnection\`.
-${CHAT_AGENTS_EXECUTE_CODE_DOCS}
+* An entry for each Gadget in the workspace, under the name given in the system prompt's gadget list (or the name you passed to \`createGadget\`). Its \`rpc\` property is an RPC stub pointing at the Gadget's server-side Durable Object: if the user asks you to interact with a Gadget directly, or asks if you can "see" it, use this stub (read the Gadget's server code to learn what RPC methods it exposes).${includeChatAgents ? " Its `code.snapshot()` method returns an immutable read-only code snapshot handle suitable for passing to review agents via `env.AGENTS`." : ""} Its \`exports\` property exports the Gadget as a file in any format it offers, the same files a user gets from the Workshop's Export menu; use \`describeBinding\` to learn its API if you need it.
+* An entry for each external resource available to this chat: those listed in the system prompt, those the user grants in messages (shown as \`[Resource Title](env.SOME_NAME)\`), and those you obtain with \`requestConnection\`.${includeChatAgents ? `\n${CHAT_AGENTS_EXECUTE_CODE_DOCS}` : ""}
 
 Note that this differs from the \`env\` a Gadget's own code sees: a Gadget's server.js sees only that Gadget's own bindings (listed in the system prompt's gadget list), which are wired up separately with \`setGadgetBinding\`. Your bindings and a Gadget's bindings may point at the same resource under the same or different names.
 
@@ -1573,6 +1578,10 @@ When the user asks you to just do a task that can be done with these bindings, y
 
 ${EXECUTE_CODE_SELF_PARAM}
 `.trim();
+}
+
+let EXECUTE_CODE_TOOL_DESCRIPTION = buildRegularExecuteCodeDescription(true);
+let SHADOWED_AGENTS_EXECUTE_CODE_TOOL_DESCRIPTION = buildRegularExecuteCodeDescription(false);
 
 // executeCode as described to a spawned agent, which lacks the gadget-editing and connection tools
 // the regular description refers to.
@@ -1602,8 +1611,11 @@ You are a specialist agent spawned by a workspace chat to perform a focused task
 
 Use the regular file tools (\`readFile\`, \`grep\`, \`writeFile\`, \`editFile\`, \`createWorktree\`) and \`executeCode\` with the bindings granted to you below. You cannot modify Gadgets directly: for code-authoring tasks, create a private worktree with \`createWorktree\`, write and test your files there, commit them with \`await env.<WORKTREE>.commit(message)\` in \`executeCode\`, and include the commit OID and summary in your final response. When responding after an inbound peer message, include your complete reconciled findings.
 
-
 Your \`env\` always contains \`env.GIT\` for reading and writing workspace git commits.
+`.trim();
+
+let DELEGATED_TASK_PROMPT = `
+The first message in this thread is the task assigned by the parent chat. Subsequent messages prefixed with \`[Message from <label>]:\` are automated messages from sibling agents or the workspace.
 `.trim();
 
 let WAIT_FOR_AGENTS_TOOL_DESCRIPTION = `
@@ -3642,7 +3654,7 @@ async function runAgentPass(
       isDelegated ? DELEGATED_WORKER_SYSTEM_PROMPT : SPAWNER_SYSTEM_PROMPT,
       [
         isDelegated
-            ? SPAWNED_TASK_PROMPT
+            ? DELEGATED_TASK_PROMPT
             : (agentContext.spawnerTypes
                 ? formatCallableAgentPrompt(agentContext.spawnerTypes)
                 : SPAWNED_TASK_PROMPT),
@@ -4411,9 +4423,11 @@ async function runAgentPass(
       label: "Execute code",
       description: agentContext.delegation
           ? DELEGATED_EXECUTE_CODE_TOOL_DESCRIPTION
-          : (agentContext.spawnerConfig || chatBindings.has(AGENTS_BINDING_NAME))
+          : agentContext.spawnerConfig
               ? SPAWNED_EXECUTE_CODE_TOOL_DESCRIPTION
-              : EXECUTE_CODE_TOOL_DESCRIPTION,
+              : chatBindings.has(AGENTS_BINDING_NAME)
+                  ? SHADOWED_AGENTS_EXECUTE_CODE_TOOL_DESCRIPTION
+                  : EXECUTE_CODE_TOOL_DESCRIPTION,
       parameters: Type.Object({
         code: Type.String({
           description: agentContext.delegation
@@ -4629,9 +4643,14 @@ async function runAgentPass(
                 "waitForAgents already ran in this step. Call it again in your next step if you " +
                 "need to wait further.");
           }
-          let { output, observations } = await hooks.waitForAgents(
+          let { output: rawOutput, observations } = await hooks.waitForAgents(
               chatId, tokens, mode ?? "any", abortSignal);
-          pendingWaitObservations.push(...observations);
+          let { output, includedTokens } = boundWaitForAgentsOutput(rawOutput, MAX_TOOL_RESULT_CHARS);
+          let includedChatIds = new Set(
+              output.agents.filter(a => includedTokens.has(a.token)).map(a => a.chatId));
+          pendingWaitObservations.push(
+              ...observations.filter(obs => includedChatIds.has(obs.chatId)));
+
           // Omit sequential chatIds from model-visible tool text (keep chatId on recorded output
           // for UI overlay links, matching #1148 opaque-token rules).
           let modelView = {
@@ -4639,6 +4658,7 @@ async function runAgentPass(
             agents: output.agents.map(({ chatId: _chatId, ...rest }) => rest),
           };
           return toolResult(jsonToolResultText(modelView), { output } as Partial<AiToolCall>);
+
         } catch (error) {
           toolCallNotes.set(toolCallId, { error: toolErrorText(error) });
           throw error;

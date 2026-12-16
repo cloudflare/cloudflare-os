@@ -78,12 +78,37 @@ export type DecisionSummary =
  * When a human has prompted this chat directly after the last automated task started, returns the
  * frozen outcome captured before that human prompt so earlier SpawnedAgent handles never read
  * subsequent human conversation.
+ *
+ * Locate the earliest human takeover boundary on a genuinely pre-upgrade Gadget-spawned chat (one
+
+ * lacking both `humanTakeoverOutcome` and `lastAutomatedTaskSeq`). Treats both direct human
+ * messages and pre-upgrade human-authored Retry/Continue `agentNudge`s as takeover boundaries,
+ * returning `undefined` immediately on post-upgrade chats so their live fast path stays O(1).
  */
+export function findLegacyHumanTakeoverSeq(
+    storage: OverseerStorage, chatId: number): number | undefined {
+  const context = storage.chatContext.get(chatId);
+  if (context?.humanTakeoverOutcome !== undefined) return undefined;
+  if (context?.spawnerConfig === undefined || context.lastAutomatedTaskSeq !== undefined) {
+    return undefined;
+  }
+  const prefix = chatKeyPrefix(chatId);
+  for (const msg of storage.chats.list({ prefix })) {
+    if (msg.type === "message" && msg.author.type === "user" && msg.fromAgent === undefined) {
+      return msg.sequence;
+    }
+    if (msg.type === "agentNudge" && msg.author.type === "user") {
+      return msg.sequence;
+    }
+  }
+  return undefined;
+}
+
 export function deriveSpawnedAgentOutcome(
     storage: OverseerStorage,
     chatId: number,
     decision: DecisionSummary,
-    opts: { afterSeq?: number; hasQueuedWork?: boolean } = {})
+    opts: { afterSeq?: number; hasQueuedWork?: boolean; ignoreActiveState?: boolean } = {})
     : { outcome: SpawnedAgentOutcome; sequence: number } {
   const meta = storage.chatMeta.get(chatId);
   if (!meta) {
@@ -101,26 +126,13 @@ export function deriveSpawnedAgentOutcome(
   }
 
   const hasActiveRecord = storage.activeAgents.get(chatId) !== undefined;
-  // Guard genuinely pre-upgrade Gadget-spawned chats (which lack both `humanTakeoverOutcome` and
-  // `lastAutomatedTaskSeq`): locate the earliest human prompt/steer so replies after it never
-  // leak back. Newly spawned chats and delegated workers always record `lastAutomatedTaskSeq` and
-  // freeze `humanTakeoverOutcome` on first human intervention, keeping their live fast path O(1).
   const prefix = chatKeyPrefix(chatId);
-  const isLegacyPreUpgradeSpawner = context?.spawnerConfig !== undefined &&
-      context.lastAutomatedTaskSeq === undefined;
-  let firstHumanSeq: number | undefined;
-  if (isLegacyPreUpgradeSpawner) {
-    for (const msg of storage.chats.list({ prefix })) {
-      if (msg.type === "message" && msg.author.type === "user" && msg.fromAgent === undefined) {
-        firstHumanSeq = msg.sequence;
-        break;
-      }
-    }
-  }
+  const firstHumanSeq = findLegacyHumanTakeoverSeq(storage, chatId);
 
   // Fast path: an active turn or queued runnable work with no pending decision (and no prior
   // pre-upgrade human message) needs no reverse log scan.
-  if (firstHumanSeq === undefined &&
+  if (!opts.ignoreActiveState &&
+      firstHumanSeq === undefined &&
       !(decision && decision.pending && hasActiveRecord) &&
       (meta.activeAgent !== undefined || opts.hasQueuedWork)) {
     return { outcome: { status: "running" }, sequence: 0 };
@@ -197,18 +209,31 @@ export function deriveSpawnedAgentOutcome(
     };
   }
 
-  if (decision && decision.pending && hasActiveRecord) {
+  if (!opts.ignoreActiveState) {
+    if (decision && decision.pending && hasActiveRecord) {
+      return {
+        outcome: {
+          status: "awaiting_decision",
+          kind: decision.kind,
+          ...(lastReply !== undefined ? { lastReply } : {}),
+        },
+        sequence: lastSequence,
+      };
+    }
+    if (meta.activeAgent !== undefined || opts.hasQueuedWork) {
+      return { outcome: { status: "running" }, sequence: lastSequence };
+    }
+  } else if ((decision && decision.pending && hasActiveRecord) ||
+      meta.activeAgent !== undefined || opts.hasQueuedWork) {
+    // Human takeover during an active turn or decision pause freezes a terminal pre-human
+    // snapshot preserving all task-scoped automated replies collected above.
     return {
       outcome: {
-        status: "awaiting_decision",
-        kind: decision.kind,
+        status: "stopped",
         ...(lastReply !== undefined ? { lastReply } : {}),
       },
       sequence: lastSequence,
     };
-  }
-  if (meta.activeAgent !== undefined || opts.hasQueuedWork) {
-    return { outcome: { status: "running" }, sequence: lastSequence };
   }
   if (decision && decision.denied) {
     return {
@@ -295,9 +320,96 @@ export function validateGrantBindingName(name: string): void {
   }
 }
 
+/**
+ * Bound a `waitForAgents` result so its serialized JSON (both model-visible and persisted on
+ * `AiToolCall.output`) is guaranteed to stay within `maxChars`. Preserves head and tail of long
+ * worker replies; if even compact metadata for every lane cannot fit, drops trailing lanes and
+ * returns `includedTokens` so callers advance `pendingWaitObservations` only for disclosed lanes.
+ */
+export function boundWaitForAgentsOutput(
+    output: WaitForAgentsOutput, maxChars: number): {
+      output: WaitForAgentsOutput;
+      includedTokens: Set<string>;
+    } {
+  if (JSON.stringify(output).length <= maxChars) {
+    return { output, includedTokens: new Set(output.agents.map(a => a.token)) };
+  }
+
+  const truncateText = (text: string, limit: number): string => {
+    if (text.length <= limit) return text;
+    if (limit <= 40) return text.slice(0, Math.max(0, limit));
+    const notice = `\n...[truncated ${text.length - limit} chars]...\n`;
+    const keep = Math.max(0, limit - notice.length);
+    const head = Math.floor(keep * 0.45);
+    const tail = keep - head;
+    return `${text.slice(0, head)}${notice}${text.slice(text.length - tail)}`;
+  };
+
+  const applyBudget = (
+      agents: WaitForAgentsOutput["agents"],
+      perAgentLimit: number,
+      titleLimit: number): WaitForAgentsOutput => ({
+    reason: output.reason,
+    agents: agents.map((agent) => {
+      const title = truncateText(agent.title, titleLimit);
+      const { outcome } = agent;
+      if (outcome.status === "running") return { ...agent, title };
+      const nextReply = outcome.lastReply !== undefined && perAgentLimit > 0
+          ? truncateText(outcome.lastReply, perAgentLimit)
+          : undefined;
+      if (outcome.status === "failed") {
+        const nextErr = truncateText(outcome.error, Math.min(Math.max(perAgentLimit, 64), 256));
+        return {
+          ...agent,
+          title,
+          outcome: {
+            ...outcome,
+            error: nextErr,
+            ...(nextReply !== undefined ? { lastReply: nextReply } : {}),
+          },
+        };
+      }
+      return {
+        ...agent,
+        title,
+        outcome: {
+          ...outcome,
+          ...(nextReply !== undefined ? { lastReply: nextReply } : {}),
+        },
+      };
+    }),
+  });
+
+  const replyCount = Math.max(
+      1, output.agents.filter(a => a.outcome.status !== "running" && a.outcome.lastReply).length);
+  let budget = Math.max(128, Math.floor((maxChars - 1024) / replyCount));
+  let bounded = applyBudget(output.agents, budget, 120);
+  while (JSON.stringify(bounded).length > maxChars && budget > 32) {
+    budget = Math.max(32, Math.floor(budget * 0.65));
+    bounded = applyBudget(output.agents, budget, 120);
+  }
+  if (JSON.stringify(bounded).length > maxChars) {
+    bounded = applyBudget(output.agents, 0, 80);
+  }
+  // If too many lanes were requested to fit even zero-reply metadata, keep only the prefix that
+  // fits cleanly inside `maxChars`; omitted lanes stay unobserved for a subsequent waitForAgents.
+  if (JSON.stringify(bounded).length > maxChars) {
+    const fitted: WaitForAgentsOutput["agents"] = [];
+    for (const agent of bounded.agents) {
+      const candidate: WaitForAgentsOutput = { reason: bounded.reason, agents: [...fitted, agent] };
+      if (JSON.stringify(candidate).length > maxChars) break;
+      fitted.push(agent);
+    }
+    bounded = { reason: bounded.reason, agents: fitted };
+  }
+  return { output: bounded, includedTokens: new Set(bounded.agents.map(a => a.token)) };
+}
+
+
 /** Compact agent-facing docs for `env.AGENTS` and `env.<GADGET>.code.snapshot()` in executeCode. */
 export const CHAT_AGENTS_EXECUTE_CODE_DOCS = `
 * \`env.AGENTS\` lets this chat spawn parallel specialist agents using this chat's model without requesting a connection:
+  - Workers cannot see this chat's history. Include every relevant requirement, exact constant, schema, rate table, and expected output format directly in each lane's prompt.
   - \`const lane = env.AGENTS.create(title)\` creates a provisional handle with \`lane.sender()\` (a send-only peer capability for other lanes) and \`lane.start({ prompt, grants })\`.
   - \`grants\` MUST be a plain object mapping binding names to capabilities (NOT an array):
     \`laneA.start({ prompt: "...", grants: { CONTEXT: env.CONTEXT, VAULT_CODE: await env.VAULT_API.code.snapshot(), peerB: laneB.sender() } });\`
@@ -305,6 +417,7 @@ export const CHAT_AGENTS_EXECUTE_CODE_DOCS = `
   - After spawning in \`executeCode\`, call \`waitForAgents\` in your next step to collect outcomes.
   - Spawned agents can read granted bindings/snapshots, create private worktrees with \`createWorktree\` and commit (\`await env.<WORKTREE>.commit(message)\` -> report commit OID for \`(await env.GIT.newWorktree(oid)).readFile(path)\`), and message peers directly via \`await env.<peerName>.sendMessage(text)\`. They cannot edit Gadgets directly.
 `.trim();
+
 
 
 /** Compact agent-facing docs for peer message senders mounted in a chat-spawned worker's env. */

@@ -84,5 +84,20 @@ describe("SpawnedAgentsCard", () => {
       status: "awaiting_decision",
       detail: "2 pending approvals",
     });
+
+    expect(
+      rowItemFromChildMetadata({
+        id: 22,
+        title: "Settled Lane",
+        started: now,
+        lastActive: now,
+        mode: "review",
+        parentChatId: 1,
+      }),
+    ).toMatchObject({
+      chatId: 22,
+      title: "Settled Lane",
+      status: "settled_meta",
+    });
   });
 });

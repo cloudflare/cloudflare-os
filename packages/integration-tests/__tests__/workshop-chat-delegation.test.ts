@@ -361,6 +361,7 @@ it.concurrent("supports read-only Gadget code snapshots (env.<NAME>.code.snapsho
       if (reviewerStep === 1) {
         return {
           toolCalls: [
+            { id: "grep-root", name: "grep", arguments: { workpiece: "VAULT_CODE", pattern: "alg", path: "." } },
             { id: "read-auth", name: "readFile", arguments: { workpiece: "VAULT_CODE", filename: "auth.js" } },
             {
               id: "illegal-write",
@@ -422,6 +423,7 @@ it.concurrent("supports read-only Gadget code snapshots (env.<NAME>.code.snapsho
 
   const reviewerHistory = await session.getChatHistory(children[0]!.id);
   const reviewerCalls = reviewerHistory.flatMap(m => m.type === "message" ? (m.toolCalls ?? []) : []);
+  expect(reviewerCalls.find(c => c.toolCallId === "grep-root")?.error).toBeUndefined();
   expect(reviewerCalls.find(c => c.toolCallId === "read-auth")?.error).toBeUndefined();
   expect(reviewerCalls.find(c => c.toolCallId === "illegal-write")?.error).toContain("read-only");
   const execWriteCall = reviewerCalls.find(c => c.toolCallId === "illegal-exec-write");

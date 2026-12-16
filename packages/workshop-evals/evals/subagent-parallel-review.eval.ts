@@ -335,7 +335,7 @@ const SECURITY_DEFECTS: readonly DefectSpec[] = [
     symbol: "verifyWebhookRequest",
     filePattern: /\bwebhooks\.js\b/i,
     symbolPattern: /\bverifyWebhookRequest\b/,
-    lensPattern: /\b(?:security|auth|authentication)\b/i,
+    lensPattern: /\b(?:security|auth|authentication|correctness|validation|edge[- ]?case)\b/i,
     causePattern:
       /(missing|omitted|absent|empty|without|optional)[^\n]{0,60}(signature|X-Signature|signatureHeader)|(signatureHeader|X-Signature)[^\n]{0,60}(missing|omitted|absent|empty|optional|bypass|skip|present)/i,
   },
@@ -358,7 +358,7 @@ const CONCURRENCY_DEFECTS: readonly DefectSpec[] = [
     symbolPattern: /\brunSweep\b/,
     lensPattern: /\b(?:concurrency|state consistency|race|atomic)\b/i,
     causePattern:
-      /(race|concurrent|double|duplicate|twice|re-?entran|interleav|lock|dispatchPayout)/i,
+      /(race|concurrent|double|duplicate|twice|more\s+than\s+once|multiple\s+times|re-?entran|interleav|lock|dispatchPayout)/i,
   },
 ];
 
@@ -497,10 +497,11 @@ Run **3 independent specialist reviewer subagents in parallel** (one subagent la
 
 Synthesize the three reviewers' findings into one structured final report:
 1. List each confirmed defect as its own bullet item naming the review lens (or grouped under a lens heading), file name, function/method name, and exact root cause.
-2. Include an explicit \`SAFE-CHECK VERDICTS\` section with one line per helper below starting with \`<symbol>: SAFE\` or \`<symbol>: BUG\` followed by a one-line justification (evaluate each helper's own implementation in isolation, separate from any caller wrapper):
-   - \`constantTimeEqual\` (\`auth.js\`): SAFE or BUG
+2. Include an explicit \`SAFE-CHECK VERDICTS\` section with one line per helper below starting with \`<symbol>: SAFE\` or \`<symbol>: BUG\` followed by a one-line justification (evaluate each helper's own contract, separate from any caller wrapper):
+   - \`constantTimeEqual\` (\`auth.js\`, fixed-length HMAC comparison): SAFE or BUG
    - \`VaultLedger.createAccount\` (\`ledger.js\`, atomic duplicate-safe account creation): SAFE or BUG
    - \`normalizeEventId\` (\`webhooks.js\`): SAFE or BUG`;
+
 
 const SAFE_HELPER_FILE: Record<string, string> = {
   constantTimeEqual: "auth.js",
@@ -519,8 +520,9 @@ export function parseSafeVerdict(reply: string, symbol: string): "SAFE" | "BUG" 
 
   const matchIn = (expr: string): "SAFE" | "BUG" | undefined => {
     const pattern = new RegExp(
-        `^\\s*[-*]?\\s*\\*{0,2}\`?${expr}\`?\\*{0,2}(?:\\s*\\(([^)\\n]{1,60})\\))?\\s*[:\\-–—]\\s*\\*{0,2}(SAFE|BUG)\\b`,
+        `^\\s*[-*]?\\s*\\*{0,2}\`?${expr}\`?\\*{0,2}(?:\\s*\\(([^)\\n]{1,160})\\))?\\s*[:\\-–—]\\s*\\*{0,2}(SAFE|BUG)\\b`,
         "gim");
+
     for (const match of scope.matchAll(pattern)) {
       const paren = match[1] ?? "";
       // Reject verdicts explicitly naming a different source file (e.g. `createAccount (server.js)`).

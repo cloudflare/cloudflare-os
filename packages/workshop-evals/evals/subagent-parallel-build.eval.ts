@@ -406,15 +406,46 @@ function canonicalFilesChangedForGadget(
   return [...paths];
 }
 
+const JS_SYNTAX_KEYWORDS = new Set([
+  "export", "function", "const", "let", "var", "return", "async", "await", "true", "false",
+  "null", "undefined", "new", "for", "while", "if", "else", "switch", "case", "break",
+  "continue", "throw", "try", "catch", "class", "import", "from", "default", "typeof", "this",
+]);
+
+function significantCodeTokens(source: string): Set<string> {
+  const tokens = new Set<string>();
+  for (const match of source.matchAll(/[A-Za-z_$][\w$]{2,}|\b\d+(?:\.\d+)?\b/g)) {
+    const token = match[0];
+    if (!JS_SYNTAX_KEYWORDS.has(token)) tokens.add(token);
+  }
+  return tokens;
+}
+
+function implementationMatchesIntegratedFile(writtenSource: string, finalSource: string): boolean {
+  const writtenTokens = significantCodeTokens(writtenSource);
+  const finalTokens = significantCodeTokens(finalSource);
+  if (writtenTokens.size === 0 || finalTokens.size === 0) return false;
+  let shared = 0;
+  for (const token of writtenTokens) {
+    if (finalTokens.has(token)) shared++;
+  }
+  // Require both substantial coverage of the integrated module AND high precision of the worker's
+  // own tokens so an empty placeholder stub exporting the same symbol cannot earn ownership.
+  return shared / writtenTokens.size >= 0.5 &&
+      (shared / finalTokens.size >= 0.35 || shared >= 12);
+}
+
 /**
- * Replay `changes` messages strictly for worktrees owned by `lane` via `applyCodeChange`,
- * returning only the surviving text files (so overwritten, deleted, or unrelated files are
- * never credited).
+ * Replay `changes` messages per owned worktree via `applyCodeChange` and snapshot each worktree's
+ * files at its recorded `worktreeCommits` boundary (or an `executeCode` `.commit(...)` call naming
+ * that worktree's own binding before the commit step). Uncommitted worktrees, files written only
+ * after commit, overwritten/deleted files, and unowned workpieces are never credited.
  */
-function worktreeSurvivingContentByFile(
+function worktreeCommittedContentByFile(
     lane: SubagentLane, targetGadgetId: WorkpieceId,
     workpieces?: readonly WorkpieceSummary[]): Map<string, string> {
   const ownedIds = new Set<WorkpieceId>();
+  const bindingByWorktreeId = new Map<WorkpieceId, string>();
   for (const wp of workpieces ?? []) {
     if (wp.type === "worktree" && wp.chatId === lane.chat.id && wp.id !== targetGadgetId) {
       ownedIds.add(wp.id);
@@ -423,36 +454,70 @@ function worktreeSurvivingContentByFile(
   for (const message of lane.history) {
     if (message.type !== "changes") continue;
     for (const created of message.createdWorktrees ?? []) {
-      if (created.worktreeId !== targetGadgetId) ownedIds.add(created.worktreeId);
+      if (created.worktreeId !== targetGadgetId) {
+        ownedIds.add(created.worktreeId);
+        bindingByWorktreeId.set(created.worktreeId, created.bindingName);
+      }
     }
   }
   if (ownedIds.size === 0) return new Map();
 
   let state: CodeContent = new Map();
-  for (const message of lane.history) {
-    if (message.type !== "changes" || !message.change) continue;
-    const filtered: CodeChange = {};
-    let hasEntries = false;
-    for (const [rawId, entries] of Object.entries(message.change)) {
-      const id = Number(rawId);
-      if (!ownedIds.has(id) || entries.length === 0) continue;
-      filtered[id] = entries;
-      hasEntries = true;
+  const committedState = new Map<WorkpieceId, Map<string, string>>();
+  const snapshotWorktree = (id: WorkpieceId): void => {
+    const files = state.get(id);
+    const copy = new Map<string, string>();
+    if (files) {
+      for (const [filename, content] of files.entries()) {
+        if (typeof content === "string") copy.set(filename, content);
+      }
     }
-    if (!hasEntries) continue;
-    try {
-      state = applyCodeChange(state, filtered);
-    } catch {
-      // Ignore edits whose base came from a pre-existing commit tree not present in `state`.
+    committedState.set(id, copy);
+  };
+
+  for (const message of lane.history) {
+    if (message.type === "changes") {
+      if (message.change) {
+        const filtered: CodeChange = {};
+        let hasEntries = false;
+        for (const [rawId, entries] of Object.entries(message.change)) {
+          const id = Number(rawId);
+          if (!ownedIds.has(id) || entries.length === 0) continue;
+          filtered[id] = entries;
+          hasEntries = true;
+        }
+        if (hasEntries) {
+          try {
+            state = applyCodeChange(state, filtered);
+          } catch {
+            // Ignore edits whose base came from a pre-existing commit tree not present in `state`.
+          }
+        }
+      }
+      for (const commit of message.worktreeCommits ?? []) {
+        if (ownedIds.has(commit.worktreeId)) snapshotWorktree(commit.worktreeId);
+      }
+    } else if (message.type === "message" && message.author.type === "agent") {
+      // Fallback for harnesses whose executeCode `env.<WORKTREE>.commit(...)` returns an OID
+      // without emitting a separate `changes.worktreeCommits` record: match the specific binding
+      // name and snapshot only that worktree's state as of this step.
+      for (const call of message.toolCalls ?? []) {
+        if (call.toolName !== "executeCode" || call.error !== undefined) continue;
+        if (!/\b[0-9a-f]{40}\b/i.test(call.output ?? "")) continue;
+        for (const [id, bindingName] of bindingByWorktreeId.entries()) {
+          const escaped = bindingName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          if (new RegExp(`\\benv\\.${escaped}\\s*\\.\\s*commit\\s*\\(`).test(call.input.code)) {
+            snapshotWorktree(id);
+          }
+        }
+      }
     }
   }
 
   const byFile = new Map<string, string>();
-  for (const id of ownedIds) {
-    const files = state.get(id);
-    if (!files) continue;
+  for (const files of committedState.values()) {
     for (const [filename, content] of files.entries()) {
-      if (typeof content === "string") byFile.set(filename, content);
+      byFile.set(filename, content);
     }
   }
   return byFile;
@@ -507,7 +572,7 @@ export function modulesAuthoredByLane(
   // Isolated-worktree subagents: `writeFile` stores written content in `changes` messages (not
   // `AiToolCall.input`), so trace each module file written into the lane's private worktree to
   // Order Pipeline's final module file via shared exported JS identifiers.
-  const worktreeFiles = worktreeSurvivingContentByFile(lane, target.gadgetId, target.workpieces);
+  const worktreeFiles = worktreeCommittedContentByFile(lane, target.gadgetId, target.workpieces);
   const worktreeModules = MODULE_SPECS
       .filter(mod => {
         const finalSource = target.files[mod.filename];
@@ -517,32 +582,40 @@ export function modulesAuthoredByLane(
         for (const [writtenPath, writtenSource] of worktreeFiles.entries()) {
           if (writtenPath !== mod.filename && !writtenPath.endsWith(`/${mod.filename}`)) continue;
           const writtenExports = exportedIdentifiers(writtenSource);
-          if (writtenExports.some(symbol => finalExports.includes(symbol))) return true;
+          if (writtenExports.some(symbol => finalExports.includes(symbol)) &&
+              implementationMatchesIntegratedFile(writtenSource, finalSource)) {
+            return true;
+          }
         }
         return false;
       })
       .map(mod => mod.id);
+
   if (worktreeModules.length > 0) return worktreeModules;
 
-  // Patch-returning subagents: verify exported JS symbols emitted by the lane in its assistant
-  // text or successful executeCode/tool inputs actually landed in Order Pipeline's module file.
-  const successfulInputs = lane.toolCalls
-      .filter(call => call.error === undefined)
-      .map(call => JSON.stringify(call.input))
+  // Patch-returning subagents (no worktree commit): verify the lane returned matching JS
+  // implementation code in its assistant text (excluding arbitrary tool inputs such as uncommitted
+  // `writeFile` stubs) whose exports and implementation tokens landed in Order Pipeline's file.
+  const replyText = lane.assistantText;
+  const fencedBlocks = [...replyText.matchAll(/```(?:js|javascript|mjs|ts)?\n([\s\S]*?)```/gi)]
+      .map(match => match[1] ?? "")
       .join("\n");
-  const text = `${lane.assistantText}\n${successfulInputs}`;
-  const laneExports = exportedIdentifiers(text);
-  if (laneExports.length === 0) return [];
+  const candidateCode = fencedBlocks.trim() !== "" ? fencedBlocks : replyText;
+  const replyExports = exportedIdentifiers(candidateCode);
+  if (replyExports.length === 0) return [];
 
   return MODULE_SPECS
       .filter(mod => {
         const finalSource = target.files[mod.filename];
         if (finalSource === undefined) return false;
-        if (!text.includes(mod.filename) || !mod.symbolPattern.test(text)) return false;
+        if (!replyText.includes(mod.filename) || !mod.symbolPattern.test(replyText)) return false;
         const finalExports = exportedIdentifiers(finalSource);
-        return laneExports.some(symbol => finalExports.includes(symbol));
+        return replyExports.some(symbol => finalExports.includes(symbol)) &&
+            implementationMatchesIntegratedFile(candidateCode, finalSource);
       })
       .map(mod => mod.id);
+
+
 
 }
 

@@ -50,8 +50,8 @@ import {
   type StoredActionDescription, type TrackedSpawnedTaskRecord, type WorkpieceRecord, type WorktreeRecord,
 } from "./storage-schema/overseer-storage";
 import {
-  AGENTS_BINDING_NAME, deriveSpawnedAgentOutcome, hasUnobservedTaskTransition, isTextPendingCall,
-  summarizeQueuedText, validateGrantBindingName,
+  AGENTS_BINDING_NAME, deriveSpawnedAgentOutcome, findLegacyHumanTakeoverSeq,
+  hasUnobservedTaskTransition, isTextPendingCall, summarizeQueuedText, validateGrantBindingName,
   type DecisionSummary, type ResolvedGrantDescriptor, type StagedAgentSpawn,
   type StagedDelegationBatch, type StagedPeerSend, type WaitForAgentsObservation,
   type WaitForAgentsOutput,
@@ -11169,19 +11169,15 @@ class OverseerImpl implements AgentHooks {
     let ctx = this.storage.chatContext.get(chatId);
     if (!ctx || (!ctx.spawnerConfig && !ctx.delegation)) return undefined;
     if (ctx.humanTakeoverOutcome !== undefined) return undefined;
-    let { outcome } = this.getSpawnedAgentOutcome(chatId);
-    // Never freeze a nonterminal status ("running" or "awaiting_decision") on human takeover:
-    // record a terminal pre-human snapshot capturing the latest automated reply, if any.
-    if (outcome.status === "running" || outcome.status === "awaiting_decision") {
-      let lastReply: string | undefined;
-      for (let msg of this.storage.chats.list({ prefix: chatKeyPrefix(chatId), reverse: true })) {
-        if (msg.type === "message" && msg.author.type === "agent" && msg.message.trim() !== "") {
-          lastReply = msg.message;
-          break;
-        }
-      }
-      outcome = { status: "stopped", ...(lastReply !== undefined ? { lastReply } : {}) };
-    }
+    // Reuse deriveSpawnedAgentOutcome with ignoreActiveState so human takeover during an active
+    // follow-up or decision pause still preserves all task-scoped automated replies as a terminal
+    // "stopped" snapshot.
+    let { outcome } = deriveSpawnedAgentOutcome(
+        this.storage, chatId, this.#decisionSummary(chatId),
+        {
+          hasQueuedWork: this.hasRunnablePendingAgentCalls(chatId) || this.#pendingCallDrains.has(chatId),
+          ignoreActiveState: true,
+        });
     return { frozenAtSeq: this.nextChatSequencePeek(chatId), outcome };
   }
 
@@ -11208,16 +11204,21 @@ class OverseerImpl implements AgentHooks {
   cancelAgent(chatId: number) {
     this.#stagedDelegations.delete(chatId);
     this.#clearDelegatedRetry(chatId);
-    this.#closeDelegatedChat(chatId);
-    this.#discardPendingTextCalls(chatId);
     let meta = this.storage.chatMeta.get(chatId);
+    let hadPendingCalls = this.hasPendingAgentCalls(chatId);
+    let hadActiveOrPausedTurn = meta?.activeAgent !== undefined ||
+        this.storage.activeAgents.get(chatId) !== undefined;
+    // Close a delegated lane only when it actually had unfinished work (active, paused, or queued)
+    // so lanes that already settled before Stop retain their completed outcome.
+    if (hadActiveOrPausedTurn || hadPendingCalls) {
+      this.#closeDelegatedChat(chatId);
+    }
+    this.#discardPendingTextCalls(chatId);
     if (meta?.queuedSteers) {
       delete meta.queuedSteers;
       meta.lastActive = this.getChatTimestamp();
       this.storage.chatMeta.put(meta);
     }
-    let hadActiveOrPausedTurn = meta?.activeAgent !== undefined ||
-        this.storage.activeAgents.get(chatId) !== undefined;
     // Stop prevents resumption even if the DO disappears before the aborted task's finally runs;
     // restart recovery clears any busy marker left without an execution row.
     this.storage.activeAgents.delete(chatId);
@@ -12125,30 +12126,25 @@ class OverseerImpl implements AgentHooks {
       }
       if (!drainedAny) return;
       let ctx = this.getChatAgentContext(chatId);
-      // Preserve a pre-upgrade human takeover boundary BEFORE setting lastAutomatedTaskSeq so a
-      // post-upgrade callback on a legacy spawner chat that already received human follow-ups
-      // cannot disable the legacy scan and expose human-influenced replies via getOutcome().
+      // Preserve a pre-upgrade human takeover boundary (message OR Retry nudge) BEFORE setting
+      // lastAutomatedTaskSeq so a post-upgrade callback on a legacy spawner chat cannot disable
+      // the legacy scan and expose human-influenced replies via getOutcome(). Keep a delegated
+      // worker's original task start fixed across idle peer wakes so human takeover preserves
+      // turn-1 findings too.
       let legacyTakeover: AiChatAgentContext["humanTakeoverOutcome"] | undefined;
-      if (ctx.spawnerConfig !== undefined &&
-          ctx.lastAutomatedTaskSeq === undefined &&
-          ctx.humanTakeoverOutcome === undefined) {
-        let hasLegacyHuman = false;
-        for (let msg of this.storage.chats.list({ prefix: chatKeyPrefix(chatId) })) {
-          if (msg.type === "message" && msg.author.type === "user" && msg.fromAgent === undefined) {
-            hasLegacyHuman = true;
-            break;
-          }
-        }
-        if (hasLegacyHuman) {
-          let frozen = deriveSpawnedAgentOutcome(this.storage, chatId, undefined);
-          legacyTakeover = { frozenAtSeq: frozen.sequence, outcome: frozen.outcome };
-        }
+      if (findLegacyHumanTakeoverSeq(this.storage, chatId) !== undefined) {
+        let frozen = deriveSpawnedAgentOutcome(this.storage, chatId, undefined);
+        legacyTakeover = { frozenAtSeq: frozen.sequence, outcome: frozen.outcome };
       }
+      let nextTaskSeq = ctx.delegation !== undefined && ctx.lastAutomatedTaskSeq !== undefined
+          ? ctx.lastAutomatedTaskSeq
+          : latestSeq;
       this.storage.chatContext.put({
         ...ctx,
-        lastAutomatedTaskSeq: latestSeq,
+        lastAutomatedTaskSeq: nextTaskSeq,
         ...(legacyTakeover !== undefined ? { humanTakeoverOutcome: legacyTakeover } : {}),
       });
+
 
 
       if (modelError !== undefined) {
@@ -14280,7 +14276,7 @@ class OverseerImpl implements AgentHooks {
     if (tokens && tokens.length > 0) {
       let byToken = new Map(allTracked.map(t => [t.token, t]));
       selected = [];
-      for (let token of tokens) {
+      for (let token of new Set(tokens)) {
         let task = byToken.get(token);
         if (!task) throw new Error(`Unknown spawned agent token: ${JSON.stringify(token)}`);
         selected.push(task);
@@ -14288,6 +14284,7 @@ class OverseerImpl implements AgentHooks {
     } else {
       selected = allTracked;
     }
+
 
     let targetIds = new Set(selected.map(t => t.chatId));
     let wake = () => {};
@@ -20868,6 +20865,7 @@ class AgentMessageSenderImpl extends NativeRpcTarget implements AgentMessageSend
   }
 
   async sendMessage(text: string): Promise<void> {
+    if (text.trim() === "") throw new Error("Message text cannot be empty.");
     let meta = this.impl.getChatMetaOrThrow(this.agent.chatId);
     this.impl.deliverAgentTextMessage(this.agent.chatId, text, {
       senderKind: "gadget",
@@ -20895,6 +20893,7 @@ class SpawnedAgentImpl extends NativeRpcTarget implements SpawnedAgent {
   }
 
   async sendMessage(text: string): Promise<void> {
+    if (text.trim() === "") throw new Error("Message text cannot be empty.");
     let meta = this.impl.getChatMetaOrThrow(this.agent.chatId);
     this.impl.deliverAgentTextMessage(this.agent.chatId, text, {
       senderKind: "gadget",
@@ -20903,6 +20902,7 @@ class SpawnedAgentImpl extends NativeRpcTarget implements SpawnedAgent {
       initiatorModelId: this.agent.initiatorModelId,
     });
   }
+
 
   // Unvalidated so capnweb-validate does not wrap the returned persistent stub in a Proxy that
   // Workers RPC cannot persist (matches AgentSpawnerQueueImpl.spawnAgentHandle).

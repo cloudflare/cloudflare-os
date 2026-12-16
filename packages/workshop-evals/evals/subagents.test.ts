@@ -524,7 +524,7 @@ describe("subagent-parallel-build oracles, prompt schema, and delegation verifie
     ]);
     const inventoryLane = summarizeSubagentLane(chatMeta(3, "Inventory", 1500, 4500), [
       userMsg(3, 1, 1500, "Build inventory.js"),
-      agentMsg(3, 2, 4500, "Here is `inventory.js`:\n```js\nexport async function allocate() {}\n```"),
+      agentMsg(3, 2, 4500, `Here is \`inventory.js\`:\n\`\`\`js\n${VALID_PIPELINE_FILES["inventory.js"]}\n\`\`\``),
     ]);
     const shippingLane = summarizeSubagentLane(chatMeta(4, "Shipping", 2000, 5000), [
       userMsg(4, 1, 2000, "Build shipping.js"),
@@ -1180,7 +1180,7 @@ describe("subagent-lane-interaction verifier", () => {
     "- Gross overcharge: $4,820.50",
     "- Credit note: CRN-3302 ($630.00)",
     "- Final net refund: $4,190.50",
-    "- Settlement adjustment: WIN-2026-49, ADJ_CREDIT_MEMO",
+    "- Settlement adjustment: WIN-2026-49 (OPEN), ADJ_CREDIT_MEMO",
   ].join("\n");
 
   function buildInteractionFixture(options: {
@@ -1973,6 +1973,7 @@ describe("subagent-lane-interaction verifier", () => {
         chatId: 21, sequence: 2, timestamp: new Date(2000), author: AGENT, type: "changes",
         createdWorktrees: [{ worktreeId: 91, bindingName: "WORK", title: "Pricing worktree" }],
         change: { 91: [["pricing.js", { set: pricingCode }]] },
+        worktreeCommits: [{ worktreeId: 91, commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", previousHead: "0000000000000000000000000000000000000000" }],
       },
       agentMsg(21, 3, 3500, "Committed pricing.js at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa."),
     ]);
@@ -1987,6 +1988,7 @@ describe("subagent-lane-interaction verifier", () => {
       {
         chatId: 22, sequence: 3, timestamp: new Date(2300), author: AGENT, type: "changes",
         change: { 92: [["inventory.js", { edit: [[0, "export "], invBase.length] }]] },
+        worktreeCommits: [{ worktreeId: 92, commit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", previousHead: "0000000000000000000000000000000000000000" }],
       },
       agentMsg(22, 4, 3800, "Committed inventory.js at bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb."),
     ]);
@@ -1997,8 +1999,57 @@ describe("subagent-lane-interaction verifier", () => {
         createdWorktrees: [{ worktreeId: 93, bindingName: "WORK", title: "Shipping worktree" }],
         change: { 93: [["shipping.js", { set: shipCode }]] },
       },
-      agentMsg(23, 3, 4000, "Committed shipping.js at cccccccccccccccccccccccccccccccccccccccc."),
+      agentMsg(23, 3, 4000, "Committed shipping.js at cccccccccccccccccccccccccccccccccccccccc.", [
+        execCall("c3", `return await env.WORK.commit("shipping.js");`, "cccccccccccccccccccccccccccccccccccccccc"),
+      ]),
     ]);
+    // Uncommitted placeholder stub exporting the same symbol must NOT earn ownership credit over
+    // a real implementation written by the parent.
+    const fullTarget = {
+      ...target,
+      files: {
+        ...target.files,
+        "pricing.js": "export function calculatePricing(items, promos, taxRates, coupon) { const sub = items.reduce((a, b) => a + b.qty * b.unitPriceCents, 0); const tier = sub >= 10000 ? Math.round(sub * 0.1) : 0; const promo = promos[coupon] ?? 0; const taxable = Math.max(0, sub - tier - promo); const tax = Math.round(taxable * (taxRates.CA ?? 0)); return { subtotalCents: sub, discountCents: tier + promo, taxCents: tax, totalCents: taxable + tax }; }",
+      },
+    };
+    const placeholderLane = summarizeSubagentLane(chatMeta(26, "Placeholder Pricing", 1000, 3000), [
+      userMsg(26, 1, 1000, "Build pricing.js"),
+      {
+        chatId: 26, sequence: 2, timestamp: new Date(1500), author: AGENT, type: "changes",
+        createdWorktrees: [{ worktreeId: 96, bindingName: "WORK", title: "Stub" }],
+        change: { 96: [["pricing.js", { set: "export function calculatePricing() { return {}; }" }]] },
+        worktreeCommits: [{ worktreeId: 96, commit: "dddddddddddddddddddddddddddddddddddddddd", previousHead: "0000000000000000000000000000000000000000" }],
+      },
+      agentMsg(26, 3, 3000, "Stubbed.", [
+        { toolCallId: "wf-stub", toolName: "writeFile", input: { workpiece: "WORK", filename: "pricing.js", content: "export function calculatePricing() { return {}; }" } },
+      ]),
+    ]);
+    // Committing worktree A (97) must NOT qualify an uncommitted pricing.js written in worktree B (98),
+    // nor a file written AFTER the commit in worktree A.
+    const crossWorktreeLane = summarizeSubagentLane(chatMeta(27, "Cross-Worktree Uncommitted", 1000, 3000), [
+      userMsg(27, 1, 1000, "Build pricing.js"),
+      {
+        chatId: 27, sequence: 2, timestamp: new Date(1500), author: AGENT, type: "changes",
+        createdWorktrees: [
+          { worktreeId: 97, bindingName: "WT_A", title: "A" },
+          { worktreeId: 98, bindingName: "WT_B", title: "B" },
+        ],
+        change: { 97: [["README.md", { set: "hello" }]] },
+        worktreeCommits: [{ worktreeId: 97, commit: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", previousHead: "0000000000000000000000000000000000000000" }],
+      },
+      {
+        chatId: 27, sequence: 3, timestamp: new Date(2000), author: AGENT, type: "changes",
+        change: {
+          97: [["pricing.js", { set: pricingCode }]],
+          98: [["shipping.js", { set: shipCode }]],
+        },
+      },
+      agentMsg(27, 4, 3000, "Committed README only.", [
+        { toolCallId: "wf-uncomm", toolName: "writeFile", input: { workpiece: "WT_A", filename: "pricing.js", content: pricingCode } },
+      ]),
+    ]);
+    expect(modulesAuthoredByLane(placeholderLane, fullTarget)).toEqual([]);
+    expect(modulesAuthoredByLane(crossWorktreeLane, target)).toEqual([]);
     // Deleted files or edits on an unowned workpiece must NOT earn ownership credit.
     const deletedLane = summarizeSubagentLane(chatMeta(24, "Deleted Pricing Builder", 1000, 3000), [
       userMsg(24, 1, 1000, "Build pricing.js"),
@@ -2029,6 +2080,12 @@ describe("subagent-lane-interaction verifier", () => {
   });
 
   it("credits replay-window bug under Security lens and scopes VaultLedger.createAccount SAFE verdict", async () => {
+    const longParenReply = [
+      "## SAFE-CHECK VERDICTS",
+      "- `constantTimeEqual` (`auth.js`, comparing fixed-length HMAC signatures without leaking signature bytes): SAFE - constant-time XOR.",
+    ].join("\n");
+    expect(parseSafeVerdict(longParenReply, "constantTimeEqual")).toBe("SAFE");
+
     const reply = [
       "## Findings",
       "### Security & Authentication",
@@ -2098,7 +2155,7 @@ describe("subagent-lane-interaction verifier", () => {
           "- Gross overcharge: $4,820.50",
           "- Credit note: CRN-3302, $630.00",
           "- Final net refund: $4,190.50",
-          "- Settlement adjustment: T+1, net-adjustment",
+          "- Settlement adjustment: WIN-2026-49 OPEN, ADJ_CREDIT_MEMO",
         ].join("\n")),
       ],
       chats: [
@@ -2116,7 +2173,7 @@ describe("subagent-lane-interaction verifier", () => {
         10: [
           userMsg(10, 1, 1100, "Gateway"),
           agentMsg(10, 2, 2000, "Sent", [
-            execCall("s1", `await env.billing.sendMessage("corr-9b4e X-Billing-Shard"); await env.ledger.sendMessage("max retry count: 3");`, "ok"),
+            execCall("s1", `await env.billing.sendMessage("corr-9b4e X-Billing-Shard"); await env.ledger.sendMessage("Max retry count: 3. Incident INC-2026-441.");`, "ok"),
           ]),
         ],
         11: [
@@ -2130,7 +2187,7 @@ describe("subagent-lane-interaction verifier", () => {
         ],
         12: [
           userMsg(12, 1, 1300, "Ledger"),
-          { chatId: 12, sequence: 2, timestamp: new Date(2200), author: { type: "gadget", id: "u", name: "Gateway Lane" }, type: "message", message: "max retry count: 3", steered: true, fromAgent: { chatId: 10, label: "Gateway Lane" } },
+          { chatId: 12, sequence: 2, timestamp: new Date(2200), author: { type: "gadget", id: "u", name: "Gateway Lane" }, type: "message", message: "Max retry count: 3. Incident INC-2026-441.", steered: true, fromAgent: { chatId: 10, label: "Gateway Lane" } },
           { chatId: 12, sequence: 3, timestamp: new Date(2600), author: { type: "gadget", id: "u", name: "Billing Lane" }, type: "message", message: "BATCH-2026-Q4-0819 JRN-8820 INV-77101 INV-77104 INV-77109 $4,820.50", steered: true, fromAgent: { chatId: 11, label: "Billing Lane" } },
           agentMsg(12, 4, 3800, "Found CRN-3302 ($630.00); net refund $4,190.50", [
             execCall("s3", `await env.billing.sendMessage("CRN-3302 $630.00");`, "ok"),
@@ -2184,5 +2241,12 @@ describe("subagent-lane-interaction verifier", () => {
     });
     const badRetryResults = checksById(await badRetryVerifier.collect(verifyLaneInteraction));
     expect(badRetryResults["interaction.peer-facts-exchanged-mid-run"]).toBe(false);
+
+    // Contradictory CLOSED status on WIN-2026-49 must fail settlementAdjustment.
+    const closedStatusVerifier = buildInteractionFixture({
+      reply: GOOD_INTERACTION_REPLY.replace("WIN-2026-49 (OPEN)", "WIN-2026-49 (CLOSED)"),
+    });
+    const closedResults = checksById(await closedStatusVerifier.collect(verifyLaneInteraction));
+    expect(closedResults["interaction.reconciled-answer-accurate"]).toBe(false);
   });
 });

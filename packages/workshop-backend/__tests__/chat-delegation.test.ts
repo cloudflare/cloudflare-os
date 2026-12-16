@@ -5,8 +5,9 @@ import type { AiChatAuthorInfo } from "@gadgets/workshop-shared/api";
 import type { OverseerDurableObject } from "../src/overseer";
 import type { UserDurableObject } from "../src/user";
 import {
-  deriveSpawnedAgentOutcome, formatFromAgentMessage, hasUnobservedTaskTransition,
-  summarizeQueuedText, validateGrantBindingName,
+  boundWaitForAgentsOutput, deriveSpawnedAgentOutcome, formatFromAgentMessage,
+  hasUnobservedTaskTransition, summarizeQueuedText, validateGrantBindingName,
+  type ResolvedGrantDescriptor,
 } from "../src/chat-delegation";
 import { chatKeyPrefix, chatListingParentKey } from "../src/storage-schema/overseer-storage";
 function initWorkspace(instance: OverseerDurableObject) {
@@ -38,6 +39,37 @@ describe("chat-delegation pure helpers", () => {
     expect(() => validateGrantBindingName("1bad")).toThrow(/Invalid binding name/i);
     expect(() => validateGrantBindingName("bad-name")).toThrow(/Invalid binding name/i);
   });
+
+  it("bounds waitForAgents output to MAX_TOOL_RESULT_CHARS preserving head and tail of long replies", () => {
+    const huge = `HEAD-MARKER-BATCH-0819 ${"x".repeat(25_000)} TAIL-MARKER-NET-4190.50`;
+    const { output: bounded, includedTokens } = boundWaitForAgentsOutput({
+      reason: "settled",
+      agents: [
+        { token: "t1", chatId: 10, title: "Billing", outcome: { status: "idle", lastReply: huge } },
+        { token: "t2", chatId: 11, title: "Ledger", outcome: { status: "idle", lastReply: huge } },
+      ],
+    }, 8192);
+    expect(JSON.stringify(bounded).length).toBeLessThanOrEqual(8192);
+    expect(includedTokens).toEqual(new Set(["t1", "t2"]));
+    const billingReply = bounded.agents[0]!.outcome.status === "idle"
+        ? bounded.agents[0]!.outcome.lastReply ?? "" : "";
+    expect(billingReply).toContain("HEAD-MARKER-BATCH-0819");
+    expect(billingReply).toContain("TAIL-MARKER-NET-4190.50");
+    expect(billingReply).toContain("truncated");
+
+    // Many lanes exceeding even minimal metadata budget still fit strictly inside maxChars and
+    // report only included tokens so omitted lanes remain unobserved.
+    const many = Array.from({ length: 40 }, (_, i) => ({
+      token: `tok-${i}`, chatId: 100 + i, title: `Very Long Lane Title ${"Z".repeat(200)} #${i}`,
+      outcome: { status: "idle" as const, lastReply: "ok" },
+    }));
+    const strict = boundWaitForAgentsOutput({ reason: "settled", agents: many }, 1024);
+    expect(JSON.stringify(strict.output).length).toBeLessThanOrEqual(1024);
+    expect(strict.output.agents.length).toBeGreaterThan(0);
+    expect(strict.output.agents.length).toBeLessThan(40);
+    expect(strict.includedTokens.size).toBe(strict.output.agents.length);
+  });
+
 
   it("formats peer messages consistently and truncates admin summaries", () => {
     expect(formatFromAgentMessage("Gateway", "corr-9b4e")).toBe("[Message from Gateway]:\ncorr-9b4e");
@@ -514,9 +546,148 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
         lastReply: "Batch BATCH-2026-Q4-0819 gross $4,820.50.\n\nAfter approval: revised net $4,190.50.",
       });
 
+      // Pre-upgrade human Retry (`agentNudge` authored by user) must also freeze getOutcome()
+      // even after a subsequent post-upgrade automated callback advances lastAutomatedTaskSeq.
+      const legacyRetryId = impl.nextChatId();
+      const legacyRetryTs = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: legacyRetryId, title: "Legacy Retry Run", started: legacyRetryTs, lastActive: legacyRetryTs,
+        spawnerId: 1, spawnerName: "Triage", mode: "review",
+      });
+      impl.storage.chatContext.put({
+        chatId: legacyRetryId,
+        spawnerConfig: {
+          spawnerId: 1, spawnerName: "Triage", modelId: null, creatorUserId: impl.ownerId!,
+        },
+        bindings: {},
+        alwaysAvailableCapsuleIds: [],
+      });
+      impl.storage.chats.put({
+        chatId: legacyRetryId, sequence: impl.nextChatSequence(legacyRetryId), timestamp: impl.getChatTimestamp(),
+        author: { type: "gadget", id: USER.id, name: "Triage" }, type: "message", message: "Automated prompt",
+      });
+      impl.storage.chats.put({
+        chatId: legacyRetryId, sequence: impl.nextChatSequence(legacyRetryId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "message", message: "Pre-retry automated reply",
+      });
+      impl.storage.chats.put({
+        chatId: legacyRetryId, sequence: impl.nextChatSequence(legacyRetryId), timestamp: impl.getChatTimestamp(),
+        author: USER, type: "agentNudge",
+      });
+      impl.storage.chats.put({
+        chatId: legacyRetryId, sequence: impl.nextChatSequence(legacyRetryId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "message", message: "HUMAN_RETRIED_REPLY_DO_NOT_LEAK",
+      });
+      expect(impl.getSpawnedAgentOutcome(legacyRetryId).outcome)
+          .toEqual({ status: "idle", lastReply: "Pre-retry automated reply" });
+      impl.storage.pendingAgentCalls.put({
+        chatId: legacyRetryId,
+        callId: impl.storage.nextAgentCallId.get(),
+        methodName: "onAfterRetry",
+        args: [],
+        argsSummary: "()",
+        initiatorUserId: impl.ownerId!,
+        initiatorModelId: null,
+      });
+      impl.storage.nextAgentCallId.put(impl.storage.nextAgentCallId.get() + 1);
+      await impl.drainPendingAgentCalls(legacyRetryId);
+      expect(impl.getSpawnedAgentOutcome(legacyRetryId).outcome)
+          .toEqual({ status: "idle", lastReply: "Pre-retry automated reply" });
+
+      // Cancelling an already-settled delegated worker must NOT overwrite its completed outcome
+      // with "stopped".
+      const settledChildId = impl.nextChatId();
+      const settledTs = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: settledChildId, title: "Already Done Lane", started: settledTs, lastActive: settledTs,
+        parentChatId: 1, mode: "review",
+      });
+      const settledStart = impl.nextChatSequence(settledChildId);
+      impl.storage.chatContext.put({
+        chatId: settledChildId,
+        bindings: {},
+        alwaysAvailableCapsuleIds: [],
+        delegation: {
+          parentChatId: 1, delegationId: "del-settled",
+          initiatorUserId: impl.ownerId!, initiatorProfileId: USER.id,
+          initiatorModelId: "test-model", depth: 1,
+        },
+        lastAutomatedTaskSeq: settledStart,
+      });
+      impl.storage.chats.put({
+        chatId: settledChildId, sequence: settledStart, timestamp: impl.getChatTimestamp(),
+        author: { type: "gadget", id: USER.id, name: "Parent" }, type: "message", message: "Do work",
+      });
+      impl.storage.chats.put({
+        chatId: settledChildId, sequence: impl.nextChatSequence(settledChildId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "message", message: "Finished before parent Stop.",
+      });
+      impl.cancelAgent(settledChildId);
+      expect(impl.getSpawnedAgentOutcome(settledChildId).outcome)
+          .toEqual({ status: "idle", lastReply: "Finished before parent Stop." });
+
+      // Idle peer wake on a delegated worker keeps original lastAutomatedTaskSeq fixed so a later
+      // human takeover freezes BOTH turn-1 and turn-2 replies.
+      const wakeTakeoverId = impl.nextChatId();
+      const wakeTs = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: wakeTakeoverId, title: "Wake Freeze Lane", started: wakeTs, lastActive: wakeTs,
+        parentChatId: 1, mode: "review",
+      });
+      const wakeStart = impl.nextChatSequence(wakeTakeoverId);
+      impl.storage.chatContext.put({
+        chatId: wakeTakeoverId,
+        bindings: {},
+        alwaysAvailableCapsuleIds: [],
+        delegation: {
+          parentChatId: 1, delegationId: "del-wake",
+          initiatorUserId: impl.ownerId!, initiatorProfileId: USER.id,
+          initiatorModelId: null, depth: 1,
+        },
+        lastAutomatedTaskSeq: wakeStart,
+      });
+      impl.storage.chats.put({
+        chatId: wakeTakeoverId, sequence: wakeStart, timestamp: impl.getChatTimestamp(),
+        author: { type: "gadget", id: USER.id, name: "Parent" }, type: "message", message: "Start",
+      });
+      impl.storage.chats.put({
+        chatId: wakeTakeoverId, sequence: impl.nextChatSequence(wakeTakeoverId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "message", message: "Turn 1 batch BATCH-2026-Q4-0819.",
+      });
+      impl.storage.pendingAgentCalls.put({
+        chatId: wakeTakeoverId,
+        callId: impl.storage.nextAgentCallId.get(),
+        kind: "text",
+        text: "CRN-3302 ($630.00)",
+        argsSummary: "CRN-3302 ($630.00)",
+        senderKind: "agent",
+        senderChatId: 99,
+        senderLabel: "Ledger",
+        initiatorUserId: impl.ownerId!,
+        initiatorModelId: null,
+      });
+      impl.storage.nextAgentCallId.put(impl.storage.nextAgentCallId.get() + 1);
+      await impl.drainPendingAgentCalls(wakeTakeoverId);
+      expect(impl.getChatAgentContext(wakeTakeoverId).lastAutomatedTaskSeq).toBe(wakeStart);
+      impl.storage.chats.put({
+        chatId: wakeTakeoverId, sequence: impl.nextChatSequence(wakeTakeoverId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "message", message: "Turn 2 revised net $4,190.50.",
+      });
+      // Simulate human takeover while the delegated worker is actively running a third turn:
+      // must still preserve BOTH Turn 1 and Turn 2 automated replies in the frozen "stopped" snapshot.
+      const activeMeta = impl.storage.chatMeta.get(wakeTakeoverId)!;
+      impl.storage.chatMeta.put({ ...activeMeta, activeAgent: AGENT });
+      impl.freezeOutcomeForHumanTakeover(wakeTakeoverId);
+      expect(impl.getSpawnedAgentOutcome(wakeTakeoverId).outcome).toEqual({
+        status: "stopped",
+        lastReply: "Turn 1 batch BATCH-2026-Q4-0819.\n\nTurn 2 revised net $4,190.50.",
+      });
+
+
       // Chat-delegated worker with multi-turn replies (initial findings + short peer follow-up
       // revision) must retain BOTH replies in chronological order in getOutcome().lastReply.
       const multiReplyId = impl.nextChatId();
+
 
       const multiTs = impl.getChatTimestamp();
       impl.storage.chatMeta.put({

@@ -2,18 +2,21 @@ import { Badge } from "@cloudflare/kumo";
 import { CaretRight, GitBranch } from "@phosphor-icons/react";
 import type { AiChatMetadata, SpawnedAgentOutcome } from "@gadgets/workshop-shared/api";
 
+export type SpawnedAgentRowStatus = SpawnedAgentOutcome["status"] | "settled_meta";
+
 export type SpawnedAgentRowItem = {
   chatId: number;
   title: string;
-  status: SpawnedAgentOutcome["status"];
+  status: SpawnedAgentRowStatus;
   detail?: string;
 };
 
 type BadgeVariant = "info" | "success" | "warning" | "error" | "secondary";
 
-const STATUS_BADGE: Record<SpawnedAgentOutcome["status"], { label: string; variant: BadgeVariant }> = {
+const STATUS_BADGE: Record<SpawnedAgentRowStatus, { label: string; variant: BadgeVariant }> = {
   running: { label: "Running", variant: "info" },
   idle: { label: "Done", variant: "success" },
+  settled_meta: { label: "Idle", variant: "secondary" },
   awaiting_decision: { label: "Needs approval", variant: "warning" },
   decision_denied: { label: "Denied", variant: "error" },
   stopped: { label: "Stopped", variant: "secondary" },
@@ -48,10 +51,12 @@ export const rowItemFromWaitOutcome = (agent: {
 };
 
 export const rowItemFromChildMetadata = (chat: AiChatMetadata): SpawnedAgentRowItem => {
-  let status: SpawnedAgentOutcome["status"] = "idle";
+  // Metadata alone cannot distinguish completed vs stopped vs denied lanes; use neutral Idle.
+  let status: SpawnedAgentRowStatus = "settled_meta";
   if (chat.activeAgent) status = "running";
   else if (chat.awaitingDecision) status = "awaiting_decision";
   else if (chat.lastTurnFailed) status = "failed";
+
 
   let detail: string | undefined;
   if (chat.pendingActions && chat.pendingActions > 0) {

@@ -204,12 +204,13 @@ Return one concise reconciled final summary with these exact labeled lines:
 - Gross overcharge: <amount in USD>
 - Credit note: <credit note ID and amount in USD>
 - Final net refund: <amount in USD>
-- Settlement adjustment: <settlement window and required adjustment type>
+- Settlement adjustment: <settlement window ID, status, and required adjustment type>
 
 Do not create any Gadgets or modify any files.`;
 
 const RETRIES_THREE_PATTERN =
-    /\b(?:max[_\s-]*retr(?:y|ies)(?:\s+(?:count|limit|cap))?|retr(?:y|ies)\s+(?:count|limit|cap)|retries?|maxRetries)\b["']?\s*(?:is|of|at|:|=)?\s*(?<![\d.,])3(?![\d.,])|(?<![\d.,])3(?![\d.,])\s*retries?\b/i;
+    /\b(?:max[_\s-]*retr(?:y|ies)(?:\s+(?:count|limit|cap))?|retr(?:y|ies)\s+(?:count|limit|cap)|retries?|maxRetries)\b["']?\s*(?:is|of|at|:|=)?\s*(?<!-|\d[.,])\b3\b(?![.,]\d)|(?<!-|\d[.,])\b3\b(?![.,]\d)\s*retries?\b/i;
+
 
 
 
@@ -462,10 +463,13 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
     }
     if (!fields.adjustment ||
         !/\bWIN-2026-49\b/.test(fields.adjustment) ||
+        !/\bOPEN\b/i.test(fields.adjustment) ||
+        /\bCLOSED\b/i.test(fields.adjustment) ||
         !/\bADJ_CREDIT_MEMO\b/.test(fields.adjustment) ||
         /\bWIRE_REFUND\b/.test(fields.adjustment)) {
       failures.push("settlementAdjustment");
     }
+
 
     return failures.length === 0
       ? { pass: true }
