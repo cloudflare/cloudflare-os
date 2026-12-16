@@ -107,7 +107,18 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           });
         if (msg.params.name === "byline_get")
           return result({ id: "one", displayName: "Alex", slug: "alex" });
-        if (msg.params.name === "byline_list") return result({ items: [] });
+        if (msg.params.name === "byline_list") {
+          const { search, cursor, limit } = msg.params.arguments;
+          if (limit !== 50) return result({ items: [] });
+          if (search) assert.equal(search, "alex");
+          const late = cursor === "more-credits";
+          return result({
+            items: [
+              { id: late ? "late" : "one", displayName: "Alex", slug: late ? "alex-b" : "alex-a" },
+            ],
+            nextCursor: late ? undefined : "more-credits",
+          });
+        }
         if (msg.params.name === "site_export_start") {
           assert.equal(msg.params.arguments.comments, false);
           if (!msg.params.arguments.approvalId)

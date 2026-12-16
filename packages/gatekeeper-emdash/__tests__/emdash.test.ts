@@ -955,6 +955,7 @@ describe("queued changes", () => {
     await posts.child("Entry", story.id).write("publish", { revision: "1" });
     get.mockClear().mockImplementation(async (path, options) => {
       if (path.endsWith("/trash")) return { items: [] };
+      if (path === "schema/collections/posts") return { item: model };
       if (!options?.status) throw new Error("Response exceeds limit");
       return {
         items: [{ ...story, id: options.cursor ?? "first", status: "published" }],
@@ -2640,6 +2641,49 @@ describe("domain behavior and observer coverage", () => {
       related: { ids: [], complete: false },
     });
   });
+  it("checks REST link selections at the Markdown revision before overlaying an edit", async () => {
+    const { session, get, tool } = setup();
+    const entry = await session(collectionEntry);
+    let revision = "1";
+    let id = "old";
+    get.mockImplementation(async (path) =>
+      path.startsWith("schema/")
+        ? { item: model }
+        : {
+            item: {
+              ...story,
+              references: { related: { children: [{ id, collection: "posts" }] } },
+            },
+            _rev: revision,
+          },
+    );
+    tool.mockResolvedValue({
+      item: { ...story, data: { ...story.data, body: "**rendered**" } },
+      _rev: "1",
+    });
+    await entry.write("update", {
+      revision: "1",
+      changes: {
+        fields: { title: "Proposed" },
+        references: { related: { expected: ["old"], replacement: ["new"] } },
+      },
+    });
+    const read = () => entry.read("read", { options: { richText: "markdown" } });
+    expect(await read()).toMatchObject({ title: "Proposed", fields: { body: "**rendered**" } });
+    expect(tool).toHaveBeenCalledWith("content_get", {
+      collection: "posts",
+      id: story.id,
+      markdown: true,
+    });
+    id = "changed";
+    expect(await read()).toMatchObject({
+      title: "News",
+      fields: { body: "**rendered**" },
+      revision: "1",
+    });
+    revision = "2";
+    await expect(read()).rejects.toThrow("changed while reading Markdown");
+  });
   it("drops the entire link and credit preview if a credited byline disappears", async () => {
     const { session, queue, actions, get, send } = setup();
     const entry = await session(collectionEntry);
@@ -3442,6 +3486,56 @@ describe("domain behavior and observer coverage", () => {
     get.mockResolvedValue({ item: { ...story, status: "published" } });
     expect(await canRead(api, ids)).toEqual([false, false]);
     expect(get.mock.calls.every(([path]) => path === "content/posts/en1")).toBe(true);
+  });
+  it("uses custom title fields for saved, edited and newly created entries", async () => {
+    const { session, get } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const entry = posts.child("Entry", story.id);
+    let allowed = true;
+    const current = {
+      ...story,
+      data: { title: "Other title", headline: "Headline", name: "Name" },
+    };
+    get.mockImplementation(async (path) => {
+      if (path === "schema/collections/posts") {
+        if (!allowed) throw new ProviderError(403, "FORBIDDEN");
+        return { item: { ...model, titleField: "headline" } };
+      }
+      if (path.endsWith("/trash")) return { items: [] };
+      if (path === "content/posts") return { items: [current] };
+      return { item: current, _rev: "1" };
+    });
+    expect(await entry.read("read")).toMatchObject({ title: "Headline" });
+    expect(await posts.read("listEntries")).toEqual([
+      { id: story.id, locale: "en", slug: story.slug, status: "draft", title: "Headline" },
+    ]);
+    await entry.write("update", { revision: "1", changes: { fields: { headline: "Edited" } } });
+    expect(await entry.read("read")).toMatchObject({ title: "Edited" });
+    expect(await posts.read("listEntries")).toMatchObject([{ title: "Edited" }]);
+    const id = await posts.write("createDraft", {
+      input: { fields: { headline: "Pending", name: "Fallback" } },
+    });
+    const created = posts.child("Entry", id);
+    const preview = await created.read<{ revision: string }>("read");
+    expect(preview).toMatchObject({ title: "Pending" });
+    expect(await posts.read("listEntries")).toMatchObject([
+      { title: "Pending" },
+      { title: "Edited" },
+    ]);
+    await created.write("update", {
+      revision: preview.revision,
+      changes: { fields: { headline: "" } },
+    });
+    expect(await posts.read("listEntries")).toMatchObject([
+      { title: "Fallback" },
+      { title: "Edited" },
+    ]);
+    allowed = false;
+    expect(await entry.read("read")).toMatchObject({ title: "Other title" });
+    expect(await posts.read("listEntries")).toMatchObject([
+      { title: "Fallback" },
+      { title: "Other title" },
+    ]);
   });
   it("previews the matching working title and slug only in a republishing branch", async () => {
     const { session, get, queue, actions } = setup();

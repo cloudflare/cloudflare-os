@@ -20,6 +20,7 @@ import {
 import type { Grant, Ref } from "./resources";
 import type { Change } from "./writes";
 import {
+  entryTitle,
   matchesMedia,
   mediaMoves,
   previewTermUpdates,
@@ -48,6 +49,9 @@ export type Result = {
   needs: Need[];
   cursor?: string | TransitionCursor;
   staleActions?: Set<string>;
+  titleField?: string;
+  /** Keep fallback values for pending edits separate from the RPC summary. */
+  titleSources?: Map<string, Data>;
 };
 export const roles = ["", "subscriber", "contributor", "author", "editor", "admin"];
 /** EmDash transfer packages permit at most 8 MiB for manifest.json. */
@@ -127,11 +131,22 @@ function searchLink(api: Source, path: unknown) {
   }
   return {};
 }
-const summary = (x: Data) => {
-  const title = obj(x.data ?? {}).title;
+/** An editorial account can read entries without access to the collection schema. */
+export async function entryTitleField(api: Source, r: Ref) {
+  try {
+    const model = record(await api.get(modelPath(r.collection ?? r.id)));
+    if (r.collectionId) assertId(model, r.collectionId);
+    return typeof model.titleField === "string" ? model.titleField : undefined;
+  } catch (error) {
+    if (!(error instanceof ProviderError && error.status === 403)) throw error;
+    return undefined;
+  }
+}
+
+const summary = (x: Data, titleField?: string) => {
   return {
     ...pick(x, "id slug locale status deletedAt"),
-    title: typeof title === "string" ? title : undefined,
+    title: entryTitle(obj(x.data ?? {}), x.slug, titleField),
   };
 };
 const person = (x: Data) => pick(x, "id name");
@@ -251,9 +266,9 @@ export function bylineConflict(item: Data, changes: Data) {
   return JSON.stringify(savedCredits(item)) !== JSON.stringify(expected);
 }
 
-export function details(item: Data, revision?: string) {
+export function details(item: Data, revision?: string, titleField?: string) {
   return {
-    ...summary(item),
+    ...summary(item, titleField),
     ...pick(item, "authorId createdAt updatedAt"),
     scheduledAt: item.scheduledAt ?? undefined,
     publishedAt: item.publishedAt ?? undefined,
@@ -395,6 +410,8 @@ export async function lookup(
     needs.push([kind, ...ids.filter((x) => x !== undefined && x !== null).map(str)]);
   const protect = () => needs.push(privateNeed(r));
   const staleActions = new Set<string>();
+  let titleField: string | undefined;
+  const titleSources = new Map<string, Data>();
   const isStale = async (change: Change, item: Data, revision: string | undefined) => {
     if (change.args.revision !== revision) return true;
     if (change.method !== "update") return false;
@@ -411,6 +428,8 @@ export async function lookup(
       needs,
       cursor: d?.nextCursor ? str(d.nextCursor) : undefined,
       ...(staleActions.size && { staleActions }),
+      ...(titleField && { titleField }),
+      ...(titleSources.size && { titleSources }),
     };
   };
   const page = (data: Data, project: (x: Data) => unknown) =>
@@ -573,6 +592,15 @@ export async function lookup(
         : resume && !resume.main
           ? { items: [] }
           : await sizedPage(api, path, params, query.limit);
+      // Empty pages and rows containing only a conventional title need no
+      // schema lookup. Pending edits and supplemental pages can add other fields.
+      if (
+        pending.length ||
+        rows(main.items).some((row) =>
+          Object.keys(obj(row.data ?? {})).some((key) => key !== "title"),
+        )
+      )
+        titleField = await entryTitleField(api, r);
       // EmDash lists live columns even with a newer working copy. Only
       // substitute the draft that matches the publication under review.
       const publishing = new Map<string, ReturnType<typeof summary>>();
@@ -594,7 +622,18 @@ export async function lookup(
               continue;
             }
             if (change.method === "publish")
-              publishing.set(str(row.id), summary(await publication(change.ref, working.item)));
+              publishing.set(
+                str(row.id),
+                summary(await publication(change.ref, working.item), titleField),
+              );
+            if (change.method === "update") {
+              const data = obj(row.data ?? {});
+              titleSources.set(str(row.id), {
+                title: data.title,
+                name: data.name,
+                ...(titleField && { [titleField]: data[titleField] }),
+              });
+            }
           }
         }
       };
@@ -607,7 +646,7 @@ export async function lookup(
         // list. A restore must not invalidate this historical observation.
         if (!trash)
           add(working || (draft && !publicSummary) ? "draft" : "published", collectionSlug(), x.id);
-        return working ?? summary(x);
+        return working ?? summary(x, titleField);
       };
       const candidates = resume
         ? resume.remaining.filter((candidate) => transitions?.includes(candidate))
@@ -650,6 +689,8 @@ export async function lookup(
         value: [...items, ...entering].map(project),
         needs,
         staleActions,
+        titleField,
+        titleSources,
         cursor:
           remaining.size && extra.nextCursor
             ? { main: mainCursor, scan: str(extra.nextCursor), remaining: [...remaining] }
@@ -661,7 +702,30 @@ export async function lookup(
       return page(await all(collectionPath(r.id) + "/authors"), person);
     case "Entry.read":
     case "Entry.references": {
-      const { item, revision } = await entry(api, r, options.richText === "markdown");
+      const markdown = options.richText === "markdown";
+      const rendition = await entry(api, r, markdown);
+      const { revision } = rendition;
+      let item = rendition.item;
+      // MCP renders Markdown but omits the reference selections. Check the saved
+      // lists on a REST copy of the same revision before previewing a combined edit.
+      if (
+        markdown &&
+        pending.some((change) => {
+          if (
+            change.method !== "update" ||
+            !sameResource(r, change) ||
+            change.args.revision !== revision
+          )
+            return false;
+          const changes = obj(change.args.changes);
+          return !!(changes.references || changes.bylines);
+        })
+      ) {
+        const saved = await entry(api, r);
+        if (saved.revision !== revision)
+          throw new Error("The entry changed while reading Markdown. Read it again.");
+        item = { ...saved.item, data: rendition.item.data };
+      }
       add(revision ? "draft" : "published", r.collection, r.id);
       for (const change of pending)
         if (
@@ -678,7 +742,10 @@ export async function lookup(
           pending.some(
             (x) => sameResource(r, x) && x.method === "publish" && x.args.revision === revision,
           );
-        return result(details(publishing ? await publication(r, item) : item, revision));
+        titleField = await entryTitleField(api, r);
+        return result(
+          details(publishing ? await publication(r, item) : item, revision, titleField),
+        );
       }
       for (const change of pending) {
         if (

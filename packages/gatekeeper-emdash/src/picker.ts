@@ -7,7 +7,18 @@ import { validateRpc } from "capnweb-validate";
 import { type Grant, parseGrant, resources } from "./resources";
 import { entry, sizedPage, modelPath, taxonomyGroup, asset, collectionPath } from "./access";
 import { lookup, record, transfer } from "./reads";
-import { type Source, ProviderError, plugins, str, rows, segment, obj, type Data } from "./wire";
+import { entryTitle } from "./simulation";
+import {
+  type Source,
+  ProviderError,
+  supports,
+  plugins,
+  str,
+  rows,
+  segment,
+  obj,
+  type Data,
+} from "./wire";
 import type { PickerApi } from "./configurator/picker-types";
 
 const paths = {
@@ -173,6 +184,33 @@ export class Picker extends RpcTarget implements PickerApi {
         notice: assets ? "" : "Search folders by name.",
       };
     }
+    if (card === "Bylines" && members.some((member) => member.kind === "Byline")) {
+      if (!(await supports(this.#api, "byline_list")))
+        throw new Error("This connection needs the EmDash MCP byline tools.");
+      const directory = members.find((member) => member.kind === "Bylines");
+      const base = this.#api.origin + "/_emdash/admin/bylines";
+      const data = await this.#api.tool("byline_list", {
+        search: query.trim() || undefined,
+        cursor: cursor ?? undefined,
+        limit: 50,
+      });
+      const nextCursor = data.nextCursor ? str(data.nextCursor) : null;
+      if (nextCursor && nextCursor === cursor) throw new Error("EmDash repeated a byline page.");
+      const items = rows(data.items).map((row) => ({
+        id: base + "/" + segment(row.id),
+        title: str(row.displayName || row.slug || row.id),
+        subtitle: [row.slug, row.locale, row.id].filter(Boolean).join(" · "),
+        kind: "leaf" as const,
+      }));
+      if (directory && !cursor && !query.trim())
+        items.unshift({
+          id: base,
+          title: directory.resource.title,
+          subtitle: directory.resource.description,
+          kind: "leaf",
+        });
+      return { items, nextCursor };
+    }
     if (card === "Section" || card === "Import" || card === "Export") {
       const section = card === "Section";
       const data = section
@@ -265,7 +303,7 @@ export class Picker extends RpcTarget implements PickerApi {
     const page = await sizedPage(api, collectionPath(slug), { cursor }, 8);
     const items = rows(page.items).flatMap((item) => {
       const data = obj(item.data);
-      const title = String(data[titleField] ?? data.title ?? item.slug ?? item.id);
+      const title = entryTitle(data, item.slug, titleField) ?? str(item.id);
       const subtitle = [item.id, item.locale, item.status].filter(Boolean).join(" · ");
       return matches(title + " " + subtitle)
         ? [
@@ -292,7 +330,11 @@ export class Picker extends RpcTarget implements PickerApi {
     acceptedPatterns?: string[],
   ): Promise<{ value: string; title: string; subtitle?: string }[]> {
     const members = this.#members(acceptedPatterns);
-    if (this.#choice.card === "Collection" || this.#choice.card === "MediaLibrary")
+    if (
+      this.#choice.card === "Collection" ||
+      this.#choice.card === "MediaLibrary" ||
+      members.some((m) => m.kind === "Byline")
+    )
       throw new Error("Use the paged resource picker.");
     if (members.length === 0) return [];
     if (members.length === 1) return this.#options(members[0], query);
@@ -365,19 +407,16 @@ export class Picker extends RpcTarget implements PickerApi {
       if ((title + " " + subtitle).toLowerCase().includes(query.toLowerCase()))
         options.push({ value, title, subtitle });
     };
-    const list =
-      kind === "Byline"
-        ? await api.tool("byline_list", { search: query || undefined })
-        : await api.get(
-            kind === "Collection" || kind === "CollectionModel"
-              ? "schema/collections"
-              : kind === "Import"
-                ? transfer + "imports"
-                : kind === "Export"
-                  ? transfer + "exports"
-                  : paths[kind as keyof typeof paths],
-            { q: query || undefined, limit: 50 },
-          );
+    const list = await api.get(
+      kind === "Collection" || kind === "CollectionModel"
+        ? "schema/collections"
+        : kind === "Import"
+          ? transfer + "imports"
+          : kind === "Export"
+            ? transfer + "exports"
+            : paths[kind as keyof typeof paths],
+      { q: query || undefined, limit: 50 },
+    );
     for (const x of rows(list.items ?? list.taxonomies)) {
       const id = ["Collection", "CollectionModel", "BlockType", "Section"].includes(kind)
         ? x.slug

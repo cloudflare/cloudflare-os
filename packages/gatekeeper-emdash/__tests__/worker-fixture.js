@@ -320,6 +320,34 @@ export class Test extends DurableObject {
       if (!filtered.items[0]?.id.endsWith("/media/" + path + "/first") || !filtered.nextCursor)
         throw Error("single-type media picker lost a result");
     }
+    const bylineCard = await user.startResourceConfigurator("bylines");
+    using bylinePicker = bylineCard.ui;
+    if (mode === "REST") {
+      const unavailable = await bylinePicker.browse(root).then(
+        () => false,
+        (error) => error.message.includes("MCP byline tools"),
+      );
+      if (!unavailable) throw Error("missing guidance when EmDash lacks byline tools");
+    } else {
+      const credits = await bylinePicker.browse(root);
+      if (!credits.items[0]?.id.endsWith("/admin/bylines") || !credits.nextCursor)
+        throw Error("lost byline directory or continuation");
+      const bylineOnly = [specs.find((spec) => spec.id === "byline").urlPattern];
+      const bylineSearch = { ...root, query: " alex " };
+      const initial = await bylinePicker.browse(bylineSearch, bylineOnly);
+      if (!initial.items[0]?.id.endsWith("/bylines/one") || !initial.nextCursor)
+        throw Error("missing first credit");
+      const later = await bylinePicker.browse(
+        { ...bylineSearch, cursor: initial.nextCursor },
+        bylineOnly,
+      );
+      if (
+        later.items.length !== 1 ||
+        later.nextCursor ||
+        !(await bylinePicker.selected(later.items[0].id)).endsWith("/bylines/late")
+      )
+        throw Error("could not select an author credit on the second page");
+    }
     const sectionCard = await user.startResourceConfigurator("section");
     using sectionPicker = sectionCard.ui;
     const filter = { ...root, query: "Footer" };

@@ -20,14 +20,20 @@ export function sameResource(r: Ref, x: Change) {
   );
 }
 
-function draft(x: Change): Data {
+/** Use EmDash's display order even when a custom title is cleared in a pending edit. */
+export function entryTitle(fields: Data, slug: unknown, field?: string) {
+  return [field && fields[field], fields.title, fields.name, slug].find(
+    (value): value is string => typeof value === "string" && value.length > 0,
+  );
+}
+
+function draft(x: Change, titleField?: string): Data {
   const input = obj(x.args.input ?? {});
-  const title = obj(input.fields ?? {}).title;
   return {
     ...input,
     id: x.key,
     fields: input.fields ?? {},
-    title: typeof title === "string" ? title : undefined,
+    title: entryTitle(obj(input.fields ?? {}), input.slug, titleField),
     revision: revisionFor(x),
     status: "draft",
     locale: input.locale ?? null,
@@ -38,14 +44,13 @@ function draft(x: Change): Data {
     bylines: input.bylines ?? [],
   };
 }
-function edit(value: Data, x: Change) {
+function edit(value: Data, x: Change, titleField?: string) {
   const changes = obj(x.args.changes ?? {});
   if (x.method === "update") {
     const fields = obj(changes.fields ?? {});
     value.fields = { ...obj(value.fields ?? {}), ...fields };
-    if (Object.hasOwn(fields, "title"))
-      value.title = typeof fields.title === "string" ? fields.title : undefined;
     if (changes.slug !== undefined) value.slug = changes.slug;
+    value.title = entryTitle(obj(value.fields), value.slug, titleField);
     if (changes.seo) value.seo = { ...obj(value.seo ?? {}), ...obj(changes.seo) };
     if (changes.bylines) value.bylines = obj(changes.bylines).replacement;
   } else if (
@@ -65,7 +70,7 @@ function edit(value: Data, x: Change) {
   value.revision = revisionFor(x);
 }
 
-export function localRead(r: Ref, method: string, change: Change): Result {
+export function localRead(r: Ref, method: string, change: Change, titleField?: string): Result {
   const needs: Need[] =
     r.kind === "Entry" ? [["editorial", String(r.collection)]] : [privateNeed(r)];
   const a = change.args;
@@ -91,7 +96,7 @@ export function localRead(r: Ref, method: string, change: Change): Result {
       throw new Error(
         "Wait for EmDash to save the translation before reading its inherited fields and selections.",
       );
-    if (method === "read") return { needs, value: draft(change) };
+    if (method === "read") return { needs, value: draft(change, titleField), titleField };
     if (method === "compare")
       return {
         needs,
@@ -509,11 +514,13 @@ export function overlay(
   if (r.kind === "Collection" && method === "listEntries" && Array.isArray(result.value)) {
     const items = rows(result.value);
     const options = obj(args.options ?? {});
+    const sources = result.titleSources ?? new Map<string, Data>();
     for (const change of changes) {
       if (base.staleActions?.has(change.key)) continue;
       // The title and searchable fields of a translation may be inherited.
       if (first && sameResource(r, change) && change.method === "createDraft") {
-        const item = draft(change);
+        const item = draft(change, result.titleField);
+        sources.set(change.key, obj(item.fields));
         if (options.locale && options.locale !== item.locale) continue;
         if (
           options.query &&
@@ -536,11 +543,13 @@ export function overlay(
           items.splice(i, 1);
           continue;
         }
-        const item = { ...items[i] };
+        const id = str(change.ref.id);
+        const item: Data = { ...items[i], fields: sources.get(id) };
         // Lists overlay draft fields on unpublished rows. The base title
         // is unavailable until EmDash clears the saved draft pointer.
         if (change.method === "discardDraft" && item.status !== "published") delete item.title;
-        else edit(item, change);
+        else edit(item, change, result.titleField);
+        if (item.fields) sources.set(id, obj(item.fields));
         Object.assign(items[i], {
           status: item.status,
           slug: item.slug,
@@ -590,7 +599,7 @@ export function overlay(
         throw new Error(
           "Use compare() for the live fields. Wait for the draft discard to apply before reading this entry.",
         );
-      if (method === "read") edit(obj(result.value), x);
+      if (method === "read") edit(obj(result.value), x, result.titleField);
       if (method === "references" && x.method === "update") {
         for (const [key, list] of Object.entries(obj(obj(x.args.changes).references ?? {})))
           Object.defineProperty(obj(result.value), key, {
