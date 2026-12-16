@@ -5749,7 +5749,8 @@ export type WorkspaceLook = {shape?: WorkspaceIconShape; color?: IconColor};
 
 /**
  * The pictures a gadget's icon may be drawn as, each named for what it shows, in the order they
- * are offered in. The app window is first: it is the one until another is chosen.
+ * are offered in. The app window is first: a gadget with none chosen is drawn as its format's own
+ * picture (a document, a board, …), or else as the app window.
  */
 export const GADGET_ICONS = [
   "app", "document", "spreadsheet", "slides", "notebook", "checklist", "kanban", "gantt", "calendar", "timer",
@@ -5763,8 +5764,8 @@ export const GADGET_ICONS = [
 export type GadgetIcon = typeof GADGET_ICONS[number];
 
 /**
- * How a gadget's icon is drawn: as what, and in which colour. What is left out is the first of
- * each.
+ * How a gadget's icon is drawn: as what, and in which colour. A picture left out is its format's
+ * own, or else the first; a colour left out is the first (`contrast`).
  */
 export type GadgetLook = {icon?: GadgetIcon; color?: IconColor};
 
