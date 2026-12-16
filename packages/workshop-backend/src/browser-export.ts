@@ -449,6 +449,7 @@ export type GadgetThumbnailCaptureResult =
       renderMs: number;
     }
   | { kind: "non_capturable" }
+  | { kind: "retryable_error" }
   | { kind: "browser_dead" };
 
 const THUMBNAIL_CLEANUP_TIMEOUT_MS = 5_000;
@@ -619,9 +620,12 @@ export async function captureGadgetThumbnailInBrowser(
         THUMBNAIL_DOM_SETTLE_MS,
         THUMBNAIL_MAX_SETTLE_MS,
       );
-      if (!hasContent || moduleError || await page.evaluate(isThumbnailUnavailable)) {
+      if (moduleError || await page.evaluate(isThumbnailUnavailable)) {
         return { kind: "non_capturable" };
       }
+      // Treat a still-blank frame (without an error or explicit opt-out) as retryable rather than
+      // permanently suppressing the generation on a slow initial load.
+      if (!hasContent) return { kind: "retryable_error" };
 
       const light = await page.screenshot({ type: "webp", quality: 80 });
       await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);

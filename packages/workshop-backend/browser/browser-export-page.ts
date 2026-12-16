@@ -101,6 +101,10 @@ export async function prepareThumbnailLightFrame(
   const observer = new MutationObserver(() => {
     clearTimeout(quietTimer);
     quietTimer = setTimeout(() => {
+      const hasEarlyContent =
+        Boolean(document.body && ((document.body.innerText ?? "").trim().length > 0 ||
+          document.body.querySelector("svg, canvas, img") !== null));
+      if (!hasEarlyContent) return;
       clearTimeout(maxTimer);
       observer.disconnect();
       onSettled();
@@ -113,6 +117,12 @@ export async function prepareThumbnailLightFrame(
     characterData: true,
   });
   quietTimer = setTimeout(() => {
+    // Do not settle early on a quiet empty body while an app's first async data read is in flight;
+    // keep observing mutations until content renders or maxWaitMs elapses.
+    const hasEarlyContent =
+      Boolean(document.body && ((document.body.innerText ?? "").trim().length > 0 ||
+        document.body.querySelector("svg, canvas, img") !== null));
+    if (!hasEarlyContent) return;
     clearTimeout(maxTimer);
     observer.disconnect();
     onSettled();

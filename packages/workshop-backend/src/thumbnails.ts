@@ -1119,13 +1119,25 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
       const overseer = this.ctx.exports.OverseerDurableObject.get(
         this.ctx.exports.OverseerDurableObject.idFromString(job.workspace_id),
       );
-      result = await overseer.captureOutputThumbnail(
-        job.workpiece_id,
-        job.generation,
-        claimId,
-        lane.sessionId,
-        queueWaitMs,
-      );
+      // Bound the slot RPC by CLAIM_LEASE_MS so a stalled workspace/R2 call frees `lane.inFlight`
+      // and retires the unconfirmed browser lane instead of wedging healthy workspaces.
+      let slotTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        result = await Promise.race([
+          overseer.captureOutputThumbnail(
+            job.workpiece_id,
+            job.generation,
+            claimId,
+            lane.sessionId,
+            queueWaitMs,
+          ),
+          new Promise<never>((_, reject) => {
+            slotTimer = setTimeout(() => reject(new Error("Thumbnail slot RPC timed out")), CLAIM_LEASE_MS);
+          }),
+        ]);
+      } finally {
+        clearTimeout(slotTimer);
+      }
     } catch {
       // Overseer reset/exception left BrowserContext cleanup unconfirmed (Puppeteer does not set
       // disposeOnDetach): retire this lane after sibling slots finish so abandoned contexts cannot
