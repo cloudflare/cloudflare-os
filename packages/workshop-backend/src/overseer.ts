@@ -9746,7 +9746,12 @@ class OverseerImpl implements AgentHooks {
     if (existing.captureId) {
       this.#journalThumbnailDeletesLocked(workspaceId, gadgetId, existing.captureId, existing.hasDark, now);
     }
-    this.storage.gadgetThumbnails.delete(gadgetId);
+    // Preserve monotonic generation in a metadata-free row so restoring client.js later can never
+    // reuse an in-flight pre-removal generation counter.
+    this.storage.gadgetThumbnails.put({
+      workpieceId: gadgetId,
+      generation: existing.generation + 1,
+    });
     this.storage.pendingThumbnailCaptures.delete(gadgetId);
     this.markListingDirty("outputs");
     this.#updateAlarm();
@@ -10012,6 +10017,9 @@ class OverseerImpl implements AgentHooks {
       if (!this.#isGadgetThumbnailable(gadgetId)) return;
       let rec = this.#getOrInitThumbnailRecord(gadgetId);
       if (rec.capturedGeneration === rec.generation || rec.failedGeneration === rec.generation) return;
+      if (!this.storage.gadgetThumbnails.get(gadgetId)) {
+        this.storage.gadgetThumbnails.put(rec);
+      }
       let dueAt = this.#computeThumbnailDueAt(rec, Date.now(), "eager");
       this.#enqueueLocalThumbnailCapture(gadgetId, rec.generation, dueAt);
     }));
@@ -10197,14 +10205,22 @@ class OverseerImpl implements AgentHooks {
         continue;
       }
 
-      // If this generation permanently failed or Browser Run is unbound/ineligible, return owner's
-      // prior thumbnail (if any) without enqueuing and mark disabled so clients stop polling.
-      if (rec.failedGeneration === rec.generation || !this.#hasThumbnailBrowser()) {
+      // Reserve `disabled: true` strictly for workspace-level ineligibility so collaborators keep
+      // slow revalidation when a specific generation failed to capture and may be fixed later.
+      if (!this.#hasThumbnailBrowser()) {
         results.push({
           workspaceId,
           workpieceId,
           ...(isOwner && thumbnail ? { thumbnail } : {}),
           disabled: true,
+        });
+        continue;
+      }
+      if (rec.failedGeneration === rec.generation) {
+        results.push({
+          workspaceId,
+          workpieceId,
+          ...(isOwner && thumbnail ? { thumbnail } : {}),
         });
         continue;
       }
@@ -10307,6 +10323,11 @@ class OverseerImpl implements AgentHooks {
         this.env.KITESURF_DEV_FALLBACK === "true";
     let engineLabel = useDevFallback ? "chromium-dev-fallback" as const : "kitesurf" as const;
 
+    // Persist the generation row before cloning so a mutable hold opening and closing during this
+    // first capture always bumps the durable generation counter.
+    if (!this.storage.gadgetThumbnails.get(workpieceId)) {
+      this.storage.gadgetThumbnails.put(initial);
+    }
     let snapshot = this.createGadgetSnapshot(workpieceId);
     let captureResult;
     try {
