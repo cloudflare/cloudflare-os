@@ -27,6 +27,7 @@ import {
   type GatekeeperExecutionOutcomeSpec,
   type GatekeeperOperationExtension,
   type GatekeeperOverlayDocument,
+  type GatekeeperResponseProjectionSpec,
   type MetadataActionKind,
   type MetadataActionPolicyHints,
   type PayloadCodecKind,
@@ -91,41 +92,96 @@ function normalizeMethodKey(httpMethod: string, path: string): string {
   return `${httpMethod.toUpperCase()} ${path}`;
 }
 
-function collectSensitiveFieldsFromType(
+type SensitivePathSegment =
+  | { readonly kind: "prop"; readonly name: string }
+  | { readonly kind: "array" }
+  | { readonly kind: "wildcard" };
+
+function formatSensitivePath(segments: readonly SensitivePathSegment[]): string {
+  if (segments.length === 0) return "<root>";
+  let out = "";
+  for (const seg of segments) {
+    if (seg.kind === "array") {
+      out += "[]";
+    } else if (seg.kind === "wildcard") {
+      out += out ? ".*" : "*";
+    } else if (/[.[\]*]/.test(seg.name)) {
+      out += `[${JSON.stringify(seg.name)}]`;
+    } else {
+      out += out ? `.${seg.name}` : seg.name;
+    }
+  }
+  return out;
+}
+
+function sensitivePathKey(segments: readonly SensitivePathSegment[]): string {
+  return JSON.stringify(segments);
+}
+
+function collectSensitivePathsFromType(
   type: Type | undefined,
   seenModels: ReadonlySet<Model>,
-  out: Set<string>,
-  prefix = "",
+  out: Map<string, readonly SensitivePathSegment[]>,
+  prefix: readonly SensitivePathSegment[] = [],
+  checkCycleSensitivity = true,
 ): void {
   if (!type) return;
   switch (type.kind) {
     case "model": {
       const model = type.model;
-      if (seenModels.has(model)) return;
+      if (seenModels.has(model)) {
+        if (checkCycleSensitivity) {
+          const sub = new Map<string, readonly SensitivePathSegment[]>();
+          collectSensitivePathsFromType(model.type, new Set([model]), sub, [], false);
+          if (sub.size > 0) out.set(sensitivePathKey(prefix), prefix);
+        }
+        return;
+      }
       const nextSeen = new Set(seenModels);
       nextSeen.add(model);
-      collectSensitiveFieldsFromType(model.type, nextSeen, out, prefix);
+      collectSensitivePathsFromType(model.type, nextSeen, out, prefix, checkCycleSensitivity);
       break;
     }
     case "array":
-      collectSensitiveFieldsFromType(type.elem, seenModels, out, prefix ? `${prefix}[]` : "[]");
+      collectSensitivePathsFromType(
+        type.elem,
+        seenModels,
+        out,
+        [...prefix, { kind: "array" }],
+        checkCycleSensitivity,
+      );
       break;
     case "object":
       for (const field of type.fields) {
-        const fieldPath = prefix ? `${prefix}.${field.wireName}` : field.wireName;
+        const fieldPath: readonly SensitivePathSegment[] = [
+          ...prefix,
+          { kind: "prop", name: field.wireName },
+        ];
         if (field.sensitive) {
-          out.add(fieldPath);
+          out.set(sensitivePathKey(fieldPath), fieldPath);
         }
-        collectSensitiveFieldsFromType(field.type, seenModels, out, fieldPath);
+        collectSensitivePathsFromType(
+          field.type,
+          seenModels,
+          out,
+          fieldPath,
+          checkCycleSensitivity,
+        );
       }
       if (type.extra) {
-        collectSensitiveFieldsFromType(type.extra, seenModels, out, prefix ? `${prefix}.*` : "*");
+        collectSensitivePathsFromType(
+          type.extra,
+          seenModels,
+          out,
+          [...prefix, { kind: "wildcard" }],
+          checkCycleSensitivity,
+        );
       }
       break;
     case "union":
     case "intersection":
       for (const member of type.members) {
-        collectSensitiveFieldsFromType(member, seenModels, out, prefix);
+        collectSensitivePathsFromType(member, seenModels, out, prefix, checkCycleSensitivity);
       }
       break;
     default:
@@ -135,36 +191,181 @@ function collectSensitiveFieldsFromType(
 
 function collectRequestSensitiveFields(method: Method): string[] {
   const seenModels = new Set<Model>();
-  const sensitive = new Set<string>();
+  const sensitive = new Map<string, readonly SensitivePathSegment[]>();
   if (method.request) {
-    collectSensitiveFieldsFromType(method.request, seenModels, sensitive, "");
+    collectSensitivePathsFromType(method.request, seenModels, sensitive);
   }
   if (method.headers) {
-    collectSensitiveFieldsFromType(method.headers, seenModels, sensitive, "");
+    collectSensitivePathsFromType(method.headers, seenModels, sensitive);
   }
   if (method.body) {
     for (const content of method.body.contents) {
-      collectSensitiveFieldsFromType(content.type, seenModels, sensitive, "");
+      collectSensitivePathsFromType(content.type, seenModels, sensitive);
     }
   }
-  return [...sensitive].toSorted();
+  return [...new Set([...sensitive.values()].map(formatSensitivePath))].toSorted();
 }
 
-function collectResponseSensitiveFields(method: Method): string[] {
+function collectOpenApiSchemaSensitivePaths(
+  openApiDoc: RawOpenApiDocument,
+  rawSchema: unknown,
+  context: string,
+  out: Map<string, readonly SensitivePathSegment[]>,
+  prefix: readonly SensitivePathSegment[] = [],
+  seenRefs: ReadonlySet<string> = new Set(),
+  checkCycleSensitivity = true,
+): void {
+  if (!isPlainRecord(rawSchema)) return;
+
+  if (rawSchema["x-forge-sensitive"] === true) {
+    out.set(sensitivePathKey(prefix), prefix);
+  }
+
+  const walk = (child: unknown, nextPrefix: readonly SensitivePathSegment[]) =>
+    collectOpenApiSchemaSensitivePaths(openApiDoc, child, context, out, nextPrefix, seenRefs, checkCycleSensitivity);
+  const markIfSubtreeSensitive = (target: unknown, subCtx: string, subSeen: ReadonlySet<string>, subCheckCycle: boolean) => {
+    const sub = new Map<string, readonly SensitivePathSegment[]>();
+    collectOpenApiSchemaSensitivePaths(openApiDoc, target, subCtx, sub, [], subSeen, subCheckCycle);
+    if (sub.size > 0) out.set(sensitivePathKey(prefix), prefix);
+  };
+
+  if (typeof rawSchema.$ref === "string") {
+    const ref = rawSchema.$ref;
+    const target = resolveOpenApiJsonPointer(openApiDoc, ref, context);
+    if (!seenRefs.has(ref)) {
+      collectOpenApiSchemaSensitivePaths(openApiDoc, target, `${context} -> ${ref}`, out, prefix, new Set([...seenRefs, ref]), checkCycleSensitivity);
+    } else if (checkCycleSensitivity) {
+      markIfSubtreeSensitive(target, `${context} -> ${ref}`, new Set([ref]), false);
+    }
+  }
+
+  for (const compositeKey of ["allOf", "anyOf", "oneOf"] as const) {
+    const branches = rawSchema[compositeKey];
+    if (Array.isArray(branches)) for (const branch of branches) walk(branch, prefix);
+  }
+  for (const condKey of ["if", "then", "else"] as const) {
+    if (isPlainRecord(rawSchema[condKey])) walk(rawSchema[condKey], prefix);
+  }
+  if (isPlainRecord(rawSchema.dependentSchemas)) {
+    for (const depSchema of Object.values(rawSchema.dependentSchemas)) walk(depSchema, prefix);
+  }
+  for (const opaqueKey of ["not", "contentSchema"] as const) {
+    if (isPlainRecord(rawSchema[opaqueKey])) markIfSubtreeSensitive(rawSchema[opaqueKey], context, seenRefs, checkCycleSensitivity);
+  }
+  if (isPlainRecord(rawSchema.properties)) {
+    for (const [propName, propSchema] of Object.entries(rawSchema.properties)) walk(propSchema, [...prefix, { kind: "prop", name: propName }]);
+  }
+
+  const arrayPrefix: readonly SensitivePathSegment[] = [...prefix, { kind: "array" }];
+  for (const list of [rawSchema.items, rawSchema.prefixItems]) {
+    if (Array.isArray(list)) for (const itemSchema of list) walk(itemSchema, arrayPrefix);
+    else if (isPlainRecord(list)) walk(list, arrayPrefix);
+  }
+  for (const arrKey of ["contains", "unevaluatedItems"] as const) {
+    if (isPlainRecord(rawSchema[arrKey])) walk(rawSchema[arrKey], arrayPrefix);
+  }
+
+  const wildcardPrefix: readonly SensitivePathSegment[] = [...prefix, { kind: "wildcard" }];
+  for (const wildKey of ["additionalProperties", "unevaluatedProperties"] as const) {
+    if (isPlainRecord(rawSchema[wildKey])) walk(rawSchema[wildKey], wildcardPrefix);
+  }
+  if (isPlainRecord(rawSchema.patternProperties)) {
+    for (const patternSchema of Object.values(rawSchema.patternProperties)) walk(patternSchema, wildcardPrefix);
+  }
+
+}
+
+function collectOpenApiSuccessJsonResponseSchemas(
+  openApiDoc: RawOpenApiDocument,
+  opKey: string,
+  context: string,
+): Array<{ readonly status: string; readonly mediaType: string; readonly schema: unknown }> {
+  const opObj = lookupOpenApiOperation(openApiDoc, opKey, context);
+  const responses = isPlainRecord(opObj.responses) ? opObj.responses : undefined;
+  if (!responses) return [];
+  const has2xxRange = Object.keys(responses).some((s) => s.toUpperCase() === "2XX");
+  const out: Array<{ readonly status: string; readonly mediaType: string; readonly schema: unknown }> = [];
+  for (const [status, rawResp] of Object.entries(responses)) {
+    const isDefaultSuccess = !has2xxRange && status.toLowerCase() === "default";
+    if (!isSuccessResponseStatus(status) && !isDefaultSuccess) continue;
+    const respObj =
+      isPlainRecord(rawResp) && typeof rawResp.$ref === "string"
+        ? resolveOpenApiJsonPointer(openApiDoc, rawResp.$ref, `${context} response ${status}`)
+        : rawResp;
+    if (!isPlainRecord(respObj) || !isPlainRecord(respObj.content)) continue;
+    for (const [mediaType, mediaObj] of Object.entries(respObj.content)) {
+      const normalized = normalizeOpenApiMediaType(mediaType);
+      if (normalized !== "application/json" && !normalized.endsWith("+json")) continue;
+      if (!isPlainRecord(mediaObj) || mediaObj.schema === undefined) continue;
+      out.push({ status, mediaType: normalized, schema: mediaObj.schema });
+    }
+  }
+  return out;
+}
+
+function collectOpenApiResponseSensitivePaths(
+  openApiDoc: RawOpenApiDocument,
+  opKey: string,
+  out: Map<string, readonly SensitivePathSegment[]>,
+): void {
+  for (const { status, mediaType, schema } of collectOpenApiSuccessJsonResponseSchemas(
+    openApiDoc,
+    opKey,
+    `Operation "${opKey}" responseProjection`,
+  )) {
+    collectOpenApiSchemaSensitivePaths(
+      openApiDoc,
+      schema,
+      `Operation "${opKey}" ${status} ${mediaType}`,
+      out,
+    );
+  }
+}
+
+function collectResponseSensitivePaths(
+  method: Method,
+  openApiDoc: RawOpenApiDocument,
+  opKey: string,
+): readonly (readonly SensitivePathSegment[])[] {
   const seenModels = new Set<Model>();
-  const sensitive = new Set<string>();
+  const sensitive = new Map<string, readonly SensitivePathSegment[]>();
+  for (const response of method.responses) {
+    if (!isSuccessResponseStatus(response.status)) continue;
+    for (const content of response.contents) {
+      collectSensitivePathsFromType(content.type, seenModels, sensitive);
+    }
+  }
+  collectOpenApiResponseSensitivePaths(openApiDoc, opKey, sensitive);
+  return [...sensitive.values()];
+}
+
+function collectMethodSensitiveFields(
+  method: Method,
+  openApiDoc?: RawOpenApiDocument,
+  opKey?: string,
+): string[] {
+  const seenModels = new Set<Model>();
+  const sensitive = new Map<string, readonly SensitivePathSegment[]>();
+  if (method.request) {
+    collectSensitivePathsFromType(method.request, seenModels, sensitive);
+  }
+  if (method.headers) {
+    collectSensitivePathsFromType(method.headers, seenModels, sensitive);
+  }
+  if (method.body) {
+    for (const content of method.body.contents) {
+      collectSensitivePathsFromType(content.type, seenModels, sensitive);
+    }
+  }
   for (const response of [...method.responses, ...method.errors]) {
     for (const content of response.contents) {
-      collectSensitiveFieldsFromType(content.type, seenModels, sensitive, "");
+      collectSensitivePathsFromType(content.type, seenModels, sensitive);
     }
   }
-  return [...sensitive].toSorted();
-}
-
-function collectMethodSensitiveFields(method: Method): string[] {
-  return [
-    ...new Set([...collectRequestSensitiveFields(method), ...collectResponseSensitiveFields(method)]),
-  ].toSorted();
+  if (openApiDoc && opKey) {
+    collectOpenApiResponseSensitivePaths(openApiDoc, opKey, sensitive);
+  }
+  return [...new Set([...sensitive.values()].map(formatSensitivePath))].toSorted();
 }
 
 function collectRequestMediaTypes(method: Method): string[] {
@@ -383,21 +584,19 @@ function normalizePolicyHints(
   };
 }
 
-
-
-
-
 interface DereferencedOpenApiSchema {
   readonly type?: string;
   readonly possibleTypes?: readonly string[];
   readonly enumValues?: readonly unknown[];
   readonly items?: DereferencedOpenApiSchema;
+  readonly extraItemSchemas?: readonly DereferencedOpenApiSchema[];
   readonly properties: Record<string, unknown>;
   readonly dereferencedProperties?: Readonly<Record<string, DereferencedOpenApiSchema>>;
   readonly required: readonly string[];
   readonly readOnly: boolean;
   readonly writeOnly: boolean;
   readonly additionalProperties?: unknown;
+  readonly extraWildcardSchemas?: readonly unknown[];
   readonly minLength?: number;
   readonly uniqueItems?: boolean;
   readonly collectionType?: string;
@@ -468,9 +667,11 @@ function mergeDereferencedSchemas(
   let possibleTypes: readonly string[] | undefined;
   let enumValues: readonly unknown[] | undefined;
   let items: DereferencedOpenApiSchema | undefined;
+  const extraItemSchemas: DereferencedOpenApiSchema[] = [];
   let readOnly = false;
   let writeOnly = false;
   let additionalProperties: unknown;
+  const extraWildcardSchemas: unknown[] = [];
   let minLength: number | undefined;
   let uniqueItems: boolean | undefined;
   let collectionType: string | undefined;
@@ -488,6 +689,7 @@ function mergeDereferencedSchemas(
     }
     if (part.enumValues) enumValues = part.enumValues;
     if (part.items) items = part.items;
+    if (part.extraItemSchemas) extraItemSchemas.push(...part.extraItemSchemas);
     Object.assign(properties, part.properties);
     for (const req of part.required) required.add(req);
     if (part.readOnly) readOnly = true;
@@ -495,6 +697,7 @@ function mergeDereferencedSchemas(
     if (part.additionalProperties !== undefined) {
       additionalProperties = additionalProperties === false ? false : part.additionalProperties;
     }
+    if (part.extraWildcardSchemas) extraWildcardSchemas.push(...part.extraWildcardSchemas);
     if (part.minLength !== undefined) {
       minLength = minLength === undefined ? part.minLength : Math.max(minLength, part.minLength);
     }
@@ -509,11 +712,13 @@ function mergeDereferencedSchemas(
     ...(possibleTypes ? { possibleTypes } : {}),
     ...(enumValues ? { enumValues } : {}),
     ...(items ? { items } : {}),
+    ...(extraItemSchemas.length > 0 ? { extraItemSchemas } : {}),
     properties,
     required: [...required].toSorted(),
     readOnly,
     writeOnly,
     ...(additionalProperties !== undefined ? { additionalProperties } : {}),
+    ...(extraWildcardSchemas.length > 0 ? { extraWildcardSchemas } : {}),
     ...(minLength !== undefined ? { minLength } : {}),
     ...(uniqueItems !== undefined ? { uniqueItems } : {}),
     ...(collectionType !== undefined ? { collectionType } : {}),
@@ -593,11 +798,39 @@ function derefOpenApiSchema(
     (typeof rawSchema.items === "boolean" || isPlainRecord(rawSchema.items))
       ? derefOpenApiSchema(openApiDoc, rawSchema.items, context, nextSeen)
       : undefined;
+  const extraItemSchemas: DereferencedOpenApiSchema[] = [];
+  for (const list of [rawSchema.prefixItems, Array.isArray(rawSchema.items) ? rawSchema.items : undefined]) {
+    if (Array.isArray(list)) {
+      for (const item of list) {
+        extraItemSchemas.push(derefOpenApiSchema(openApiDoc, item, context, nextSeen));
+      }
+    }
+  }
+  if (isPlainRecord(rawSchema.unevaluatedItems)) {
+    extraItemSchemas.push(derefOpenApiSchema(openApiDoc, rawSchema.unevaluatedItems, context, nextSeen));
+  }
+  const extraWildcardSchemas: unknown[] = [];
+  if (isPlainRecord(rawSchema.patternProperties)) {
+    extraWildcardSchemas.push(...Object.values(rawSchema.patternProperties));
+  }
+  if (isPlainRecord(rawSchema.unevaluatedProperties)) {
+    extraWildcardSchemas.push(rawSchema.unevaluatedProperties);
+  }
 
   const variants: DereferencedOpenApiSchema[] = [];
   if (Array.isArray(rawSchema.anyOf)) {
     for (const branch of rawSchema.anyOf) {
       variants.push(derefOpenApiSchema(openApiDoc, branch, context, nextSeen));
+    }
+  }
+  for (const condKey of ["then", "else"] as const) {
+    if (isPlainRecord(rawSchema[condKey])) {
+      variants.push(derefOpenApiSchema(openApiDoc, rawSchema[condKey], context, nextSeen));
+    }
+  }
+  if (isPlainRecord(rawSchema.dependentSchemas)) {
+    for (const depSchema of Object.values(rawSchema.dependentSchemas)) {
+      variants.push(derefOpenApiSchema(openApiDoc, depSchema, context, nextSeen));
     }
   }
   const oneOfGroups: DereferencedOpenApiSchema[][] = [];
@@ -613,6 +846,7 @@ function derefOpenApiSchema(
     ...(baseTypes.length > 0 ? { possibleTypes: baseTypes } : {}),
     ...(enumValues ? { enumValues } : {}),
     ...(items ? { items } : {}),
+    ...(extraItemSchemas.length > 0 ? { extraItemSchemas } : {}),
     properties: ownProperties,
     required: ownRequired,
     readOnly: Boolean(rawSchema.readOnly),
@@ -620,6 +854,7 @@ function derefOpenApiSchema(
     ...(rawSchema.additionalProperties !== undefined
       ? { additionalProperties: rawSchema.additionalProperties }
       : {}),
+    ...(extraWildcardSchemas.length > 0 ? { extraWildcardSchemas } : {}),
     ...(typeof rawSchema.minLength === "number" ? { minLength: rawSchema.minLength } : {}),
     ...(typeof rawSchema.uniqueItems === "boolean" ? { uniqueItems: rawSchema.uniqueItems } : {}),
     ...(typeof rawSchema["x-stainless-collection-type"] === "string"
@@ -632,16 +867,6 @@ function derefOpenApiSchema(
   parts.push(own);
   return parts.length === 1 ? parts[0]! : mergeDereferencedSchemas(parts);
 }
-
-
-
-
-
-
-
-
-
-
 
 function lookupOpenApiOperation(
   openApiDoc: RawOpenApiDocument,
@@ -661,56 +886,6 @@ function lookupOpenApiOperation(
   }
   return opObj;
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-/**
- * OpenAPI 3.0 treats `readOnly: true` properties in a shared schema's `required` list as
- * response-only, not required on requests (consistent with `normalizeSchemaForRequest`).
- */
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 function extractOperationForgeOAuthScopes(
   opKey: string,
@@ -734,12 +909,11 @@ function extractOperationForgeOAuthScopes(
   return [...new Set(normalized)];
 }
 
-function extractOpenApiRequestViewEnum(
+function derefOpenApiJsonRequestBody(
   openApiDoc: RawOpenApiDocument,
   opKey: string,
-): readonly string[] | undefined {
-  const opObj = lookupOpenApiOperation(openApiDoc, opKey, `Operation "${opKey}"`);
-  const rawReqBody = opObj.requestBody;
+): DereferencedOpenApiSchema | undefined {
+  const rawReqBody = lookupOpenApiOperation(openApiDoc, opKey, `Operation "${opKey}"`).requestBody;
   const reqBody =
     isPlainRecord(rawReqBody) && typeof rawReqBody.$ref === "string"
       ? resolveOpenApiJsonPointer(openApiDoc, rawReqBody.$ref, `Operation "${opKey}"`)
@@ -748,9 +922,15 @@ function extractOpenApiRequestViewEnum(
     isPlainRecord(reqBody) && isPlainRecord(reqBody.content) ? reqBody.content : undefined;
   const media = content?.["application/json"];
   const rawSchema = isPlainRecord(media) ? media.schema : undefined;
-  if (!rawSchema) return undefined;
-  const bodySchema = derefOpenApiSchema(openApiDoc, rawSchema, `Operation "${opKey}"`);
-  if (!("view" in bodySchema.properties)) return undefined;
+  return rawSchema ? derefOpenApiSchema(openApiDoc, rawSchema, `Operation "${opKey}"`) : undefined;
+}
+
+function extractOpenApiRequestViewEnum(
+  openApiDoc: RawOpenApiDocument,
+  opKey: string,
+): readonly string[] | undefined {
+  const bodySchema = derefOpenApiJsonRequestBody(openApiDoc, opKey);
+  if (!bodySchema || !("view" in bodySchema.properties)) return undefined;
   const viewSchema = derefOpenApiSchema(
     openApiDoc,
     bodySchema.properties.view,
@@ -765,18 +945,8 @@ function extractOpenApiRequestFilterCombinationEnum(
   openApiDoc: RawOpenApiDocument,
   opKey: string,
 ): readonly string[] | undefined {
-  const opObj = lookupOpenApiOperation(openApiDoc, opKey, `Operation "${opKey}"`);
-  const rawReqBody = opObj.requestBody;
-  const reqBody =
-    isPlainRecord(rawReqBody) && typeof rawReqBody.$ref === "string"
-      ? resolveOpenApiJsonPointer(openApiDoc, rawReqBody.$ref, `Operation "${opKey}"`)
-      : rawReqBody;
-  const content =
-    isPlainRecord(reqBody) && isPlainRecord(reqBody.content) ? reqBody.content : undefined;
-  const media = content?.["application/json"];
-  const rawSchema = isPlainRecord(media) ? media.schema : undefined;
-  if (!rawSchema) return undefined;
-  const bodySchema = derefOpenApiSchema(openApiDoc, rawSchema, `Operation "${opKey}"`);
+  const bodySchema = derefOpenApiJsonRequestBody(openApiDoc, opKey);
+  if (!bodySchema) return undefined;
   const candidates: unknown[] = [];
   if ("filterCombination" in bodySchema.properties) {
     candidates.push(bodySchema.properties.filterCombination);
@@ -803,6 +973,210 @@ function extractOpenApiRequestFilterCombinationEnum(
     }
   }
   return values.size > 0 ? [...values] : undefined;
+}
+
+function collectFromSchemaBranches(
+  schema: DereferencedOpenApiSchema,
+  collectOwn: (s: DereferencedOpenApiSchema, matches: DereferencedOpenApiSchema[]) => void,
+): DereferencedOpenApiSchema[] {
+  const matches: DereferencedOpenApiSchema[] = [];
+  const visit = (s: DereferencedOpenApiSchema) => {
+    collectOwn(s, matches);
+    for (const variant of s.variants ?? []) visit(variant);
+    for (const group of s.oneOfGroups ?? []) {
+      for (const branch of group) visit(branch);
+    }
+  };
+  visit(schema);
+  return matches;
+}
+
+function resolveSchemaPropertyCandidates(
+  openApiDoc: RawOpenApiDocument,
+  schema: DereferencedOpenApiSchema,
+  propName: string,
+  context: string,
+): DereferencedOpenApiSchema[] {
+  return collectFromSchemaBranches(schema, (s, matches) => {
+    if (Object.hasOwn(s.properties, propName)) {
+      matches.push(derefOpenApiSchema(openApiDoc, s.properties[propName], context));
+    }
+  });
+}
+
+function resolveSchemaArrayItemsCandidates(
+  schema: DereferencedOpenApiSchema,
+): DereferencedOpenApiSchema[] {
+  return collectFromSchemaBranches(schema, (s, matches) => {
+    if (s.items) matches.push(s.items);
+    if (s.extraItemSchemas) matches.push(...s.extraItemSchemas);
+  });
+}
+
+function resolveSchemaWildcardCandidates(
+  openApiDoc: RawOpenApiDocument,
+  schema: DereferencedOpenApiSchema,
+  context: string,
+): DereferencedOpenApiSchema[] {
+  return collectFromSchemaBranches(schema, (s, matches) => {
+    if (isPlainRecord(s.additionalProperties)) {
+      matches.push(derefOpenApiSchema(openApiDoc, s.additionalProperties, context));
+    }
+    for (const extra of s.extraWildcardSchemas ?? []) {
+      if (isPlainRecord(extra)) matches.push(derefOpenApiSchema(openApiDoc, extra, context));
+    }
+  });
+}
+
+function parseOmitFieldPath(fieldPath: string): readonly SensitivePathSegment[] | undefined {
+  const rawSegments = fieldPath.split(".");
+  const parsed: SensitivePathSegment[] = [];
+  for (const rawSeg of rawSegments) {
+    let base = rawSeg;
+    let arrayDepth = 0;
+    while (base.endsWith("[]")) {
+      base = base.slice(0, -2);
+      arrayDepth += 1;
+    }
+    if (base === "*") {
+      parsed.push({ kind: "wildcard" });
+    } else {
+      if (!base || /[[\]*]/.test(base)) return undefined;
+      parsed.push({ kind: "prop", name: base });
+    }
+    for (let i = 0; i < arrayDepth; i++) {
+      parsed.push({ kind: "array" });
+    }
+  }
+  return parsed.length > 0 ? parsed : undefined;
+}
+
+function resolveOpenApiResponsePathSchemas(
+  openApiDoc: RawOpenApiDocument,
+  opKey: string,
+  segments: readonly SensitivePathSegment[],
+  context: string,
+): DereferencedOpenApiSchema[] | undefined {
+  const rootSchemas = collectOpenApiSuccessJsonResponseSchemas(openApiDoc, opKey, context).map(
+    ({ schema }) => derefOpenApiSchema(openApiDoc, schema, context),
+  );
+  if (rootSchemas.length === 0) return undefined;
+  let current: DereferencedOpenApiSchema[] = rootSchemas;
+  for (const seg of segments) {
+    const next: DereferencedOpenApiSchema[] = [];
+    if (seg.kind === "prop") {
+      for (const candidate of current) {
+        next.push(...resolveSchemaPropertyCandidates(openApiDoc, candidate, seg.name, context));
+      }
+    } else if (seg.kind === "array") {
+      for (const candidate of current) {
+        next.push(...resolveSchemaArrayItemsCandidates(candidate));
+      }
+    } else {
+      for (const candidate of current) {
+        next.push(...resolveSchemaWildcardCandidates(openApiDoc, candidate, context));
+      }
+    }
+    if (next.length === 0) return undefined;
+    current = next;
+  }
+  return current;
+}
+
+function openApiResponsePathExists(
+  openApiDoc: RawOpenApiDocument,
+  opKey: string,
+  segments: readonly SensitivePathSegment[],
+): boolean {
+  const schemas = resolveOpenApiResponsePathSchemas(
+    openApiDoc,
+    opKey,
+    segments,
+    `Operation "${opKey}" responseProjection`,
+  );
+  return schemas !== undefined && schemas.length > 0;
+}
+
+function isResponsePathCoveredByOmit(
+  sensitivePath: readonly SensitivePathSegment[],
+  omitPath: readonly SensitivePathSegment[],
+): boolean {
+  if (sensitivePath.length === 0 || omitPath.length === 0) return false;
+  if (omitPath.length > sensitivePath.length) return false;
+  for (let i = 0; i < omitPath.length; i++) {
+    const omitSeg = omitPath[i]!;
+    const sensSeg = sensitivePath[i]!;
+    if (omitSeg.kind !== sensSeg.kind) return false;
+    if (omitSeg.kind === "prop" && sensSeg.kind === "prop" && omitSeg.name !== sensSeg.name) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function validateResponseProjection(
+  opKey: string,
+  projection: GatekeeperResponseProjectionSpec | undefined,
+  semantics: GatekeeperOperationExtension["semantics"],
+  responseSensitivePaths: readonly (readonly SensitivePathSegment[])[],
+  openApiDoc: RawOpenApiDocument,
+): void {
+  const isReadOrDynamic = semantics.access === "read" || semantics.access === "dynamic";
+  if (!projection) {
+    if (isReadOrDynamic && responseSensitivePaths.length > 0) {
+      const formatted = responseSensitivePaths.map(formatSensitivePath);
+      throw new Error(
+        `Operation "${opKey}" exposes Forge-sensitive response fields [${formatted.join(", ")}] and must declare responseProjection.omitFields covering them.`,
+      );
+    }
+    return;
+  }
+  if (!isReadOrDynamic) {
+    throw new Error(
+      `Operation "${opKey}" responseProjection is only valid on read or dynamic operations (got "${semantics.access}").`,
+    );
+  }
+  if (projection.omitFields.length === 0) {
+    throw new Error(`Operation "${opKey}" responseProjection.omitFields must be non-empty.`);
+  }
+  const seen = new Set<string>();
+  const parsedOmitPaths: (readonly SensitivePathSegment[])[] = [];
+  for (const fieldPath of projection.omitFields) {
+    const trimmed = fieldPath.trim();
+    if (!trimmed || trimmed !== fieldPath) {
+      throw new Error(
+        `Operation "${opKey}" responseProjection.omitFields cannot contain empty or padded paths.`,
+      );
+    }
+    if (seen.has(trimmed)) {
+      throw new Error(
+        `Operation "${opKey}" responseProjection.omitFields contains duplicate path "${trimmed}".`,
+      );
+    }
+    seen.add(trimmed);
+    const parsed = parseOmitFieldPath(trimmed);
+    if (!parsed) {
+      throw new Error(
+        `Operation "${opKey}" responseProjection.omitFields contains invalid path syntax "${trimmed}".`,
+      );
+    }
+    if (!openApiResponsePathExists(openApiDoc, opKey, parsed)) {
+      throw new Error(
+        `Operation "${opKey}" responseProjection.omitFields references path "${trimmed}" not found in OpenAPI 200 application/json response schema.`,
+      );
+    }
+    parsedOmitPaths.push(parsed);
+  }
+  for (const sensitivePath of responseSensitivePaths) {
+    const covered = parsedOmitPaths.some((omitPath) =>
+      isResponsePathCoveredByOmit(sensitivePath, omitPath),
+    );
+    if (!covered) {
+      throw new Error(
+        `Operation "${opKey}" responseProjection.omitFields must cover Forge-sensitive response field "${formatSensitivePath(sensitivePath)}".`,
+      );
+    }
+  }
 }
 
 function validateConfinement(
@@ -2014,7 +2388,15 @@ export function compileWithForge(
 
     const requestMediaTypes = collectRequestMediaTypes(method);
     const responseMediaTypes = collectResponseMediaTypes(method);
+    const responseSensitivePaths = collectResponseSensitivePaths(method, openApiDoc, opKey);
     validateConfinement(opKey, ext.confinement, overlay.operations, openApiDoc);
+    validateResponseProjection(
+      opKey,
+      ext.responseProjection,
+      ext.semantics,
+      responseSensitivePaths,
+      openApiDoc,
+    );
     validateBlobTransport(
       opKey,
       ext.blobTransport,
@@ -2076,7 +2458,12 @@ export function compileWithForge(
       ...(effectiveConfirmation !== undefined ? { confirmation: effectiveConfirmation } : {}),
       apiTokenGroups: extractApiTokenGroups(method),
       requestMediaTypes,
-      sensitiveFields: [...new Set(collectMethodSensitiveFields(method))].toSorted(),
+      sensitiveFields: [
+        ...new Set([
+          ...collectMethodSensitiveFields(method, openApiDoc, opKey),
+          ...(ext.responseProjection?.omitFields ?? []),
+        ]),
+      ].toSorted(),
       family: ext.family,
       slice: ext.slice,
       methodName: ext.methodName,
@@ -2092,6 +2479,13 @@ export function compileWithForge(
       actionTags,
       ...(ext.quirks ? { quirks: ext.quirks } : {}),
       ...(ext.confinement ? { confinement: ext.confinement } : {}),
+      ...(ext.responseProjection
+        ? {
+            responseProjection: {
+              omitFields: [...ext.responseProjection.omitFields].toSorted(),
+            },
+          }
+        : {}),
       ...(ext.blobTransport ? { blobTransport: ext.blobTransport } : {}),
       ...(ext.executionOutcome ? { executionOutcome: ext.executionOutcome } : {}),
       ...(ext.requiredOAuthScopes ? { requiredOAuthScopes: ext.requiredOAuthScopes } : {}),
@@ -2546,7 +2940,11 @@ export function scaffoldPolicyBlanks(
     const requiresConfirmation =
       rawOp["x-forge-require-confirmation"] !== undefined || method?.confirmation !== undefined;
     const sensitiveRequestFields = method ? collectRequestSensitiveFields(method) : [];
-    const sensitiveResponseFields = method ? collectResponseSensitiveFields(method) : [];
+    const sensitiveResponseFields = method
+      ? collectResponseSensitivePaths(method, preparedDoc, opKey)
+          .map(formatSensitivePath)
+          .toSorted()
+      : [];
     const rawOpId = typeof rawOp["operationId"] === "string" ? rawOp["operationId"] : undefined;
     const rawSummary = typeof rawOp["summary"] === "string" ? rawOp["summary"] : undefined;
     const methodName = rawOpId

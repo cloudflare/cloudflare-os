@@ -1,6 +1,7 @@
 import { CF_OPERATIONS } from "./generated/cf-catalog.js";
 import type {
   GatekeeperExecutionOutcomeSpec,
+  GatekeeperResponseProjectionSpec,
   RemediationActionKind,
   SliceMetadataSpec,
   SliceRemediationMetadata,
@@ -101,12 +102,15 @@ export interface CloudflareRouteMatcher {
   readonly segments: readonly string[];
   readonly literalCount: number;
   readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
+  readonly responseProjection?: GatekeeperResponseProjectionSpec;
 }
 
 const CLOUDFLARE_ROUTE_MATCHERS: readonly CloudflareRouteMatcher[] = Object.values(CF_OPERATIONS)
   .map((op) => {
     const segments = op.path.split("/").filter((s) => s.length > 0);
     const literalCount = segments.filter((s) => !(s.startsWith("{") && s.endsWith("}"))).length;
+    const responseProjection =
+      "responseProjection" in op ? op.responseProjection : undefined;
     return {
       method: op.httpMethod.toUpperCase(),
       path: op.path,
@@ -114,6 +118,7 @@ const CLOUDFLARE_ROUTE_MATCHERS: readonly CloudflareRouteMatcher[] = Object.valu
       segments,
       literalCount,
       ...(op.executionOutcome !== undefined ? { executionOutcome: op.executionOutcome } : {}),
+      ...(responseProjection !== undefined ? { responseProjection } : {}),
     };
   })
   .toSorted((a, b) => b.literalCount - a.literalCount || b.segments.length - a.segments.length);
@@ -202,17 +207,13 @@ export const CLOUDFLARE_SLICE_REMEDIATION: Readonly<Record<string, SliceRemediat
   },
   "worker-script": {
     dashboardPath: "/{account_id}/workers-and-pages",
-    requiredPermissions: [
-      "Account: Workers Scripts: Read",
-      "Account: Workers Scripts: Edit",
-      "Account: Workers Admin (for creating or deleting Workers, or writing Worker secrets)",
-    ],
+    requiredPermissions: ["Account: Workers Scripts: Read"],
     enablementSummary:
-      "Workers must be initialized on the account (workers.dev subdomain / Workers plan) and the token must have Workers Scripts permissions (plus Workers Admin when creating or deleting a Worker, or writing Worker secrets).",
+      "Workers must be initialized on the account (workers.dev subdomain / Workers plan) and the token must have Workers Scripts Read permissions.",
     enablementSteps: [
       "Open Workers & Pages in the Cloudflare Dashboard for this account.",
       "Confirm Workers is initialized and within your plan's script limit.",
-      "Reconnect Cloudflare with Workers Scripts Read/Edit permissions if needed.",
+      "Reconnect Cloudflare with Workers Scripts Read permissions if needed.",
     ],
     errorCodes: {
       "10023": {
@@ -221,8 +222,8 @@ export const CLOUDFLARE_SLICE_REMEDIATION: Readonly<Record<string, SliceRemediat
         summary:
           "Cloudflare rejected the Workers request because the credential is not authorized for this action (code 10023).",
         steps: [
-          "Reconnect Cloudflare to grant Workers Scripts Read and Write permissions.",
-          "Verify your Cloudflare user role permits managing Workers on this account.",
+          "Reconnect Cloudflare to grant Workers Scripts Read permission.",
+          "Verify your Cloudflare user role permits reading Workers on this account.",
         ],
         dashboardPath: "/{account_id}/workers-and-pages",
       },

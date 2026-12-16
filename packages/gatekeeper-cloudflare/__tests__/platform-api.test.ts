@@ -1620,5 +1620,122 @@ describe("platform-api helpers", () => {
     expect(() => parseVersionModulesContent({ scriptName: "w", versionId: "v1", modules: [{ name: "index.js" } as unknown as { name: string; content_base64: string }] })).toThrow(/malformed/);
   });
 
+  it("verifies worker-version and worker-legacy-version subresource probes and rejects name-swap races", async () => {
+    const versionId = "00000001-0001-4000-8000-000000000001";
+    const versionSub = `account/${TEST_ACCT}/worker/${TEST_WORKER_ID}/version/${versionId}`;
+    const legacyVersionSub = `account/${TEST_ACCT}/worker/${TEST_WORKER_ID}/legacy-version/${versionId}`;
+
+    // 1. Modern worker-version probe checks GET /workers/workers/{worker_id}/versions/{version_id} without include=modules.
+    const seenModernUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        seenModernUrls.push(url);
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+          return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+        }
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}/versions/${versionId}`)) {
+          return cfOkJson({ id: versionId, number: 1 });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", versionSub)).toBe(true);
+    expect(seenModernUrls.some((u) => u.includes("include=modules"))).toBe(false);
+
+    // 2. Modern worker-version probe returns false when modern version detail denies permission (403).
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+          return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+        }
+        return Response.json(
+          { success: false, errors: [{ code: 10023, message: "Forbidden" }], messages: [] },
+          { status: 403 },
+        );
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", versionSub)).toBe(false);
+
+    // 3. Legacy worker-legacy-version probe re-checks immutable Worker identity + name after legacy read.
+    let workerGets = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+          workerGets++;
+          return cfOkJson({ id: TEST_WORKER_ID, name: workerGets === 1 ? "billing-worker" : "renamed-worker" });
+        }
+        if (url.endsWith(`/workers/scripts/billing-worker/versions/${versionId}`)) {
+          return cfOkJson({ id: versionId, number: 1 });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", legacyVersionSub)).toBe(false);
+
+    // 4. Legacy worker-legacy-version probe succeeds when identity + name stay pinned before and after.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+          return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+        }
+        if (url.endsWith(`/workers/scripts/billing-worker/versions/${versionId}`)) {
+          return cfOkJson({ id: versionId, number: 1 });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", legacyVersionSub)).toBe(true);
+
+    // 5-6. worker-version-content probes exact UUID without include=modules; worker-legacy-content probes raw script + rename check.
+    const versionContentSub = `account/${TEST_ACCT}/worker-content/${TEST_WORKER_ID}/version/${versionId}`;
+    const legacyContentSub = `account/${TEST_ACCT}/worker-legacy-content/${TEST_WORKER_ID}`;
+    const seenUrls: string[] = [];
+    const jsResp = () => new Response('addEventListener("fetch", () => {});', { status: 200, headers: { "content-type": "application/javascript" } });
+    const stubProbe = (handler: (url: string) => Response) =>
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => handler(input instanceof Request ? input.url : String(input))));
+    stubProbe((url) => {
+      seenUrls.push(url);
+      if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+      if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}/versions/${versionId}`)) return cfOkJson({ id: versionId, number: 1 });
+      if (url.endsWith("/workers/scripts/billing-worker")) return jsResp();
+      throw new Error(`Unexpected URL ${url}`);
+    });
+    expect(await probeCloudflareSubresourceAccess("tok", versionContentSub)).toBe(true);
+    expect(seenUrls.some((u) => u.includes("include=modules"))).toBe(false);
+    expect(await probeCloudflareSubresourceAccess("tok", legacyContentSub)).toBe(true);
+
+    stubProbe((url) =>
+      url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)
+        ? cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" })
+        : Response.json({ success: false, errors: [{ code: 10023, message: "Forbidden" }], messages: [] }, { status: 403 }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", legacyContentSub)).toBe(false);
+
+    let legacyGets = 0;
+    stubProbe((url) => {
+      if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) return cfOkJson({ id: TEST_WORKER_ID, name: ++legacyGets === 1 ? "billing-worker" : "renamed-worker" });
+      if (url.endsWith("/workers/scripts/billing-worker")) return jsResp();
+      throw new Error(`Unexpected URL ${url}`);
+    });
+
+    expect(await probeCloudflareSubresourceAccess("tok", legacyContentSub)).toBe(false);
+
+    // Malformed legacy raw script response fails closed as indeterminate instead of allowing or leaking unhandled rejection
+    stubProbe((url) =>
+      url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)
+        ? cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" })
+        : new Response("not-multipart", { status: 200, headers: { "content-type": "text/html" } }),
+    );
+    await expect(probeCloudflareSubresourceAccess("tok", legacyContentSub)).rejects.toThrow(/Indeterminate Cloudflare observer probe error/);
+  });
 });
+
 

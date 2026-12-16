@@ -69,6 +69,96 @@ export function isConfirmedPermissionRefusal(
   );
 }
 
+type ResponseProjectionSegment =
+  | { readonly kind: "prop"; readonly name: string }
+  | { readonly kind: "array" }
+  | { readonly kind: "wildcard" };
+
+function parseResponseProjectionPath(fieldPath: string): readonly ResponseProjectionSegment[] {
+  const segments: ResponseProjectionSegment[] = [];
+  for (const rawSeg of fieldPath.split(".")) {
+    let seg = rawSeg;
+    let arrayDepth = 0;
+    while (seg.endsWith("[]")) {
+      seg = seg.slice(0, -2);
+      arrayDepth += 1;
+    }
+    if (seg === "*") {
+      segments.push({ kind: "wildcard" });
+    } else if (seg.length > 0) {
+      segments.push({ kind: "prop", name: seg });
+    }
+    for (let i = 0; i < arrayDepth; i++) {
+      segments.push({ kind: "array" });
+    }
+  }
+  return segments;
+}
+
+function omitProjectionPath(
+  current: unknown,
+  segments: readonly ResponseProjectionSegment[],
+  index: number,
+): unknown {
+  if (current === null || current === undefined || index >= segments.length) return current;
+  const seg = segments[index]!;
+  const isLast = index === segments.length - 1;
+  if (seg.kind === "array") {
+    if (!Array.isArray(current)) return current;
+    if (isLast) return [];
+    let changed = false;
+    const next = current.map((item) => {
+      const updated = omitProjectionPath(item, segments, index + 1);
+      if (updated !== item) changed = true;
+      return updated;
+    });
+    return changed ? next : current;
+  }
+  if (typeof current !== "object" || Array.isArray(current)) return current;
+  const record = current as Record<string, unknown>;
+  if (seg.kind === "wildcard") {
+    if (isLast) return {};
+    let changed = false;
+    const copy: Record<string, unknown> = {};
+    for (const key of Object.keys(record)) {
+      const existing = record[key];
+      const updated = omitProjectionPath(existing, segments, index + 1);
+      if (updated !== existing) changed = true;
+      copy[key] = updated;
+    }
+    return changed ? copy : current;
+  }
+  if (!Object.hasOwn(record, seg.name)) return current;
+  if (isLast) {
+    const copy = { ...record };
+    delete copy[seg.name];
+    return copy;
+  }
+  const existing = record[seg.name];
+  const updated = omitProjectionPath(existing, segments, index + 1);
+  if (updated === existing) return current;
+  return { ...record, [seg.name]: updated };
+}
+
+/**
+ * Enforces compiled `responseProjection.omitFields` on a parsed Cloudflare JSON envelope
+ * at the client boundary so omitted sensitive fields never reach downstream callers.
+ */
+export function applyResponseProjection<T>(
+  parsed: T,
+  omitFields: readonly string[] | undefined,
+): T {
+  if (!omitFields || omitFields.length === 0) return parsed;
+  let current: unknown = parsed;
+  for (const fieldPath of omitFields) {
+    const segments = parseResponseProjectionPath(fieldPath);
+    if (segments.length > 0) {
+      current = omitProjectionPath(current, segments, 0);
+    }
+  }
+  return current as T;
+}
+
 /**
  * Returns true when an HTTP 401 response carries confirmed exact-code evidence
  * of rejected credentials (such as `10000`, `6003`, `6100`, `6111`, `9103`, or
@@ -925,7 +1015,14 @@ export function createCloudflareClient(
             headers: cloneSafeJsonHeaders(response.headers),
           });
         }
-        return new Response(text, {
+        const matchedRoute = matchCloudflareOperationRoute(method, pathname);
+        const omitFields = matchedRoute?.responseProjection?.omitFields;
+        const projected =
+          omitFields && omitFields.length > 0
+            ? applyResponseProjection(validated.parsed, omitFields)
+            : validated.parsed;
+        const bodyText = projected === validated.parsed ? text : JSON.stringify(projected);
+        return new Response(bodyText, {
           status: response.status,
           headers: cloneSafeJsonHeaders(response.headers),
         });

@@ -8,10 +8,18 @@ import {
 } from "./observability-api.js";
 import { CF_SLICES } from "./metadata/generated/cf-catalog.js";
 import { CloudflareUpstreamError } from "./metadata/remediation.js";
-import { createCloudflareClient, scopeTo, type AccessTokenOptions } from "./cloudflare-client.js";
+import { ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
+import {
+  CloudflareResponseBodyReadError,
+  createCloudflareClient,
+  scopeTo,
+  type AccessTokenOptions,
+} from "./cloudflare-client.js";
 import type { ConfiguratorUIOption } from "@gadgets/configurator-ui";
 import type {
   CloudflareAccountConfiguratorRpc,
+  CloudflarePlatformConfiguratorRpc,
+  CloudflareWorkerCreationConfiguratorRpc,
   CloudflareWorkerConfiguratorRpc,
 } from "./configurator/cloudflare-configurator-types.js";
 
@@ -39,6 +47,8 @@ function isConfirmedScriptsPermissionDenial(error: unknown): boolean {
 
 const OPTION_LIMIT = 100;
 const DISCOVERY_LIMIT = 1000;
+const WORKERS_PER_PAGE = 25;
+const MAX_WORKER_PAGES = 200;
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000 - 60_000;
 /** Short wait budget for the slower lookup once either Worker source already has a match. */
 const SECONDARY_SOURCE_GRACE_MS = 1_500;
@@ -120,6 +130,7 @@ const tokenGetters = new WeakMap<
   (options?: AccessTokenOptions) => Promise<string | null>
 >();
 const workerObservabilityAccessCheckers = new WeakMap<object, () => Promise<boolean>>();
+const adminAccessCheckers = new WeakMap<object, () => Promise<boolean>>();
 
 function tokenFor(target: object, options?: AccessTokenOptions): Promise<string | null> {
   const getToken = tokenGetters.get(target);
@@ -165,6 +176,26 @@ export class CloudflareAccountConfiguratorUI
       title: account.accountName,
       subtitle: account.accountId,
     }));
+  }
+}
+
+@validateRpc()
+export class CloudflareWorkerCreationConfiguratorUI
+  extends CloudflareAccountConfiguratorUI
+  implements CloudflareWorkerCreationConfiguratorRpc
+{
+  constructor(
+    getToken: (options?: AccessTokenOptions) => Promise<string | null>,
+    hasWorkerAdminAccess: () => Promise<boolean>,
+  ) {
+    super(getToken);
+    adminAccessCheckers.set(this, hasWorkerAdminAccess);
+  }
+
+  async hasWorkerAdminAccess(): Promise<boolean> {
+    const checker = adminAccessCheckers.get(this);
+    if (!checker) throw new Error("Cloudflare configurator is not initialized.");
+    return checker();
   }
 }
 
@@ -273,5 +304,105 @@ export class CloudflareWorkerConfiguratorUI
       }
     }
     return matches;
+  }
+}
+
+/**
+ * RPC handler for the Cloudflare Worker Script configurator UI.
+ * Upstream 403/10000 errors surface structured Layer-2 remediation messages via createCloudflareClient.
+ */
+@validateRpc()
+export class CloudflarePlatformConfiguratorUI
+  extends CloudflareAccountConfiguratorUI
+  implements CloudflarePlatformConfiguratorRpc
+{
+  constructor(
+    getToken: (options?: AccessTokenOptions) => Promise<string | null>,
+    hasWorkerAdminAccess?: () => Promise<boolean>,
+  ) {
+    super(getToken);
+    if (hasWorkerAdminAccess) {
+      adminAccessCheckers.set(this, hasWorkerAdminAccess);
+    }
+  }
+
+  async hasWorkerAdminAccess(): Promise<boolean> {
+    const checker = adminAccessCheckers.get(this);
+    return checker ? checker() : false;
+  }
+
+  async listWorkerScripts(accountId: string, query: string): Promise<ConfiguratorUIOption[]> {
+    const client = scopeTo(
+      createCloudflareClient((opts) => requireTokenFor(this, opts), {
+        slice: CF_SLICES["worker-script"],
+        boundValues: { account_id: accountId },
+      }),
+      { "/accounts/{account_id}": { account_id: accountId } },
+    );
+    const needle = query.trim().toLowerCase();
+    const byName = new Map<string, ConfiguratorUIOption>();
+    const seenNames = new Set<string>();
+    let perPage = WORKERS_PER_PAGE;
+    let page = 1;
+    let requests = 0;
+    while (requests < MAX_WORKER_PAGES) {
+      requests++;
+      let raw: Awaited<
+        ReturnType<typeof client.get<"/accounts/{account_id}/workers/workers">>
+      >["data"];
+      try {
+        const resp = await client.get("/accounts/{account_id}/workers/workers", {
+          query: { page, per_page: perPage },
+        });
+        raw = resp.data;
+      } catch (err) {
+        if (
+          err instanceof CloudflareResponseBodyReadError &&
+          err.cause instanceof ResponseTooLargeError &&
+          perPage > 1
+        ) {
+          const nextPerPage = Math.max(1, Math.floor(perPage / 2));
+          page = Math.floor(seenNames.size / nextPerPage) + 1;
+          perPage = nextPerPage;
+          continue;
+        }
+        throw err;
+      }
+      const list = Array.isArray(raw?.result) ? raw.result : [];
+      if (list.length === 0) break;
+      for (const worker of list) {
+        if (typeof worker.name !== "string" || worker.name.length === 0) continue;
+        seenNames.add(worker.name);
+        if (byName.has(worker.name)) continue;
+        if (needle && !worker.name.toLowerCase().includes(needle)) continue;
+        const subtitle =
+          typeof worker.updated_on === "string" && worker.updated_on.length > 0
+            ? worker.updated_on
+            : typeof worker.created_on === "string" && worker.created_on.length > 0
+              ? worker.created_on
+              : undefined;
+        byName.set(worker.name, {
+          value: worker.name,
+          title: worker.name,
+          ...(subtitle ? { subtitle } : {}),
+        });
+        if (byName.size >= OPTION_LIMIT) {
+          return [...byName.values()];
+        }
+      }
+      const info = raw?.result_info;
+      const totalPages = typeof info?.total_pages === "number" ? info.total_pages : undefined;
+      const totalCount = typeof info?.total_count === "number" ? info.total_count : undefined;
+      if (totalPages !== undefined) {
+        if (page >= totalPages) break;
+        if (totalCount !== undefined && seenNames.size >= totalCount) break;
+      } else if (totalCount !== undefined) {
+        if (seenNames.size >= totalCount) break;
+      }
+      // Without authoritative total_pages or total_count metadata, continue until
+      // an empty page or MAX_WORKER_PAGES instead of stopping on a short page.
+      page++;
+    }
+    return [...byName.values()];
   }
 }

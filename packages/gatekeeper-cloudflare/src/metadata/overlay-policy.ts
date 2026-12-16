@@ -255,6 +255,16 @@ export interface GatekeeperOperationQuirks {
   readonly preflightQuote?: string;
 }
 
+/**
+ * Explicit response projection for a read operation whose upstream response
+ * includes untyped binding-value or content-bearing subtrees that must be
+ * omitted before surfacing observations or building before/after snapshots.
+ */
+export interface GatekeeperResponseProjectionSpec {
+  /** Dot-separated response field paths (supporting `[]` array segments) to omit. */
+  readonly omitFields: readonly string[];
+}
+
 /** Storage strategy for staged binary/source blobs awaiting human approval. */
 
 
@@ -413,6 +423,7 @@ export interface GatekeeperOperationExtension {
   readonly forgeBridge?: ForgeNameBridgeSpec;
   readonly quirks?: GatekeeperOperationQuirks;
   readonly confinement?: GatekeeperConfinementSpec;
+  readonly responseProjection?: GatekeeperResponseProjectionSpec;
   readonly blobTransport?: GatekeeperBlobTransportSpec;
   readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
   /** Additional OAuth scopes required for this operation beyond the slice baseline. */
@@ -514,6 +525,7 @@ export interface CompiledOperationMetadata {
   readonly actionTags: readonly string[];
   readonly quirks?: GatekeeperOperationQuirks;
   readonly confinement?: GatekeeperConfinementSpec;
+  readonly responseProjection?: GatekeeperResponseProjectionSpec;
   readonly blobTransport?: GatekeeperBlobTransportSpec;
   readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
   readonly requiredOAuthScopes?: readonly string[];

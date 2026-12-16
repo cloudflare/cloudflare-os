@@ -15,7 +15,7 @@ export const FORGE_PROVENANCE: ForgeCatalogProvenance = {
   "openApiVersion": "4.0.0",
   "openApiUrl": "https://raw.githubusercontent.com/cloudflare/api-schemas/53f3f8467d4b2ee87fd90479a478735f4d287459/openapi.json",
   "openApiSha256": "016897ec570c50ceca9368032d581f16aa2284ecf43b0ea1bd6aa598ff3232cc",
-  "overlaySha256": "b6a4291d5e58291d34d5246f65f3c27f1b877d9cce8a0aabb35b8eeede62b08e",
+  "overlaySha256": "2074ad61649a6b1a8be83725b1b3bb5d078dd24b3be6c68e296a1f7bd484247f",
   "totalForgeGroups": 1277,
   "totalForgeMethods": 3205,
   "totalHiddenMethods": 1,
@@ -502,7 +502,14 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "dtsSignature": "listSecrets(): Promise<unknown>",
     "access": "read",
     "dataExposure": "metadata",
-    "actionTags": []
+    "actionTags": [],
+    "responseProjection": {
+      "omitFields": [
+        "result[].key_base64",
+        "result[].key_jwk",
+        "result[].text"
+      ]
+    }
   },
   "GET /accounts/{account_id}/workers/scripts/{script_name}/settings": {
     "key": "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
@@ -529,6 +536,7 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     ],
     "requestMediaTypes": [],
     "sensitiveFields": [
+      "result.bindings[].json",
       "result.bindings[].key_base64",
       "result.bindings[].key_jwk",
       "result.bindings[].text"
@@ -539,7 +547,15 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "dtsSignature": "getSettings(): Promise<unknown>",
     "access": "read",
     "dataExposure": "metadata",
-    "actionTags": []
+    "actionTags": [],
+    "responseProjection": {
+      "omitFields": [
+        "result.bindings[].json",
+        "result.bindings[].key_base64",
+        "result.bindings[].key_jwk",
+        "result.bindings[].text"
+      ]
+    }
   },
   "GET /accounts/{account_id}/workers/scripts/{script_name}/subdomain": {
     "key": "GET /accounts/{account_id}/workers/scripts/{script_name}/subdomain",
@@ -630,6 +646,7 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     ],
     "requestMediaTypes": [],
     "sensitiveFields": [
+      "result.resources.bindings[].json",
       "result.resources.bindings[].key_base64",
       "result.resources.bindings[].key_jwk",
       "result.resources.bindings[].text"
@@ -640,7 +657,15 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "dtsSignature": "getVersion(params: { version_id: string }): Promise<unknown>",
     "access": "read",
     "dataExposure": "metadata",
-    "actionTags": []
+    "actionTags": [],
+    "responseProjection": {
+      "omitFields": [
+        "result.resources.bindings[].json",
+        "result.resources.bindings[].key_base64",
+        "result.resources.bindings[].key_jwk",
+        "result.resources.bindings[].text"
+      ]
+    }
   },
   "GET /accounts/{account_id}/workers/workers": {
     "key": "GET /accounts/{account_id}/workers/workers",
@@ -666,14 +691,21 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
       "Individual Workers Metadata Read-Only"
     ],
     "requestMediaTypes": [],
-    "sensitiveFields": [],
+    "sensitiveFields": [
+      "result[].previews_base_config.env"
+    ],
     "family": "Workers Deploy",
     "slice": "worker-script",
     "methodName": "listWorkerResources",
     "dtsSignature": "listWorkerResources(params: { page?: number; per_page?: number; order_by?: \"deployed_on\" | \"updated_on\" | \"created_on\" | \"name\"; order?: \"asc\" | \"desc\" }): Promise<unknown>",
     "access": "read",
     "dataExposure": "metadata",
-    "actionTags": []
+    "actionTags": [],
+    "responseProjection": {
+      "omitFields": [
+        "result[].previews_base_config.env"
+      ]
+    }
   },
   "GET /accounts/{account_id}/workers/workers/{worker_id}": {
     "key": "GET /accounts/{account_id}/workers/workers/{worker_id}",
@@ -699,14 +731,21 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
       "Individual Workers Metadata Read-Only"
     ],
     "requestMediaTypes": [],
-    "sensitiveFields": [],
+    "sensitiveFields": [
+      "result.previews_base_config.env"
+    ],
     "family": "Workers Deploy",
     "slice": "worker-script",
     "methodName": "getWorker",
     "dtsSignature": "getWorker(): Promise<unknown>",
     "access": "read",
     "dataExposure": "metadata",
-    "actionTags": []
+    "actionTags": [],
+    "responseProjection": {
+      "omitFields": [
+        "result.previews_base_config.env"
+      ]
+    }
   },
   "GET /accounts/{account_id}/workers/workers/{worker_id}/versions": {
     "key": "GET /accounts/{account_id}/workers/workers/{worker_id}/versions",
@@ -734,9 +773,11 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "requestMediaTypes": [],
     "sensitiveFields": [
       "result[].assets.jwt",
+      "result[].bindings[].json",
       "result[].bindings[].key_base64",
       "result[].bindings[].key_jwk",
-      "result[].bindings[].text"
+      "result[].bindings[].text",
+      "result[].env"
     ],
     "family": "Workers Deploy",
     "slice": "worker-script",
@@ -744,7 +785,17 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "dtsSignature": "listWorkerVersions(params: { page?: number; per_page?: number }): Promise<unknown>",
     "access": "read",
     "dataExposure": "metadata",
-    "actionTags": []
+    "actionTags": [],
+    "responseProjection": {
+      "omitFields": [
+        "result[].assets.jwt",
+        "result[].bindings[].json",
+        "result[].bindings[].key_base64",
+        "result[].bindings[].key_jwk",
+        "result[].bindings[].text",
+        "result[].env"
+      ]
+    }
   },
   "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}": {
     "key": "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}",
@@ -770,9 +821,11 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "requestMediaTypes": [],
     "sensitiveFields": [
       "result.assets.jwt",
+      "result.bindings[].json",
       "result.bindings[].key_base64",
       "result.bindings[].key_jwk",
-      "result.bindings[].text"
+      "result.bindings[].text",
+      "result.env"
     ],
     "family": "Workers Deploy",
     "slice": "worker-script",
@@ -780,7 +833,17 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "dtsSignature": "getWorkerVersion(params: { version_id: string; include?: \"modules\" | \"modules,sourcemaps\" }): Promise<unknown>",
     "access": "read",
     "dataExposure": "content",
-    "actionTags": []
+    "actionTags": [],
+    "responseProjection": {
+      "omitFields": [
+        "result.assets.jwt",
+        "result.bindings[].json",
+        "result.bindings[].key_base64",
+        "result.bindings[].key_jwk",
+        "result.bindings[].text",
+        "result.env"
+      ]
+    }
   },
   "POST /accounts/{account_id}/workers/observability/telemetry/keys": {
     "key": "POST /accounts/{account_id}/workers/observability/telemetry/keys",
