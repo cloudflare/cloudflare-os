@@ -1486,8 +1486,11 @@ class Import extends RpcTarget implements T.EmDashImport {
     await this.#s.write("resumeAfterReview");
   }
 
-  async advance(): Promise<void> {
-    await this.#s.write("advance");
+  async advance(reviewed?: { packageDigest: string; planDigest: string }): Promise<void> {
+    await this.#s.write(
+      "advance",
+      reviewed ? { packageDigest: reviewed.packageDigest, planDigest: reviewed.planDigest } : {},
+    );
   }
 
   async cancel(): Promise<void> {

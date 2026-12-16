@@ -119,6 +119,9 @@ function boundedPluginResult(result: Data) {
 function trashPageKey(collection: unknown, id: unknown) {
   return "trashPage:" + JSON.stringify([str(collection), str(id)]);
 }
+function importPlanKey(r: Ref) {
+  return "approvedImport:" + str(r.id);
+}
 function retryKey(r: Ref, epoch: string) {
   return "transferRetry:" + JSON.stringify([epoch, r.kind, r.id]);
 }
@@ -817,6 +820,20 @@ export class Actions {
       );
     const key = "pending:" + crypto.randomUUID();
     const a = { ...args };
+    if (
+      r.kind === "Import" &&
+      method === "advance" &&
+      !temporary(r.id) &&
+      a.packageDigest === undefined &&
+      a.planDigest === undefined
+    ) {
+      const plan = this.storage.kv.get<Data>(importPlanKey(r));
+      if (plan?.epoch !== epoch)
+        throw new ActionApplyError(
+          "No reviewed plan on this connection. Read plan() and submit advance({ packageDigest, planDigest }) for approval.",
+        );
+      Object.assign(a, pick(plan, "packageDigest planDigest"));
+    }
     const file = a.file ? obj(a.file) : undefined;
     const raw = file?.bytes ?? a.bytes ?? a.manifest;
     if (file) a.file = pick(file, "filename contentType size");
@@ -974,6 +991,16 @@ export class Actions {
         ]),
         containsRestrictedData: false,
       });
+    if (
+      r.kind === "Import" &&
+      (preview.replacedPlanDigest || method === "advance" || method === "resumeAfterReview")
+    )
+      await authorize(view.queue, {
+        title: "Review EmDash import plan",
+        description: "Show the import digests for this approval.",
+        subresources: requirements(this.grant.origin, [privateNeed(r)]),
+        containsRestrictedData: true,
+      });
     if (preview.restoreScheduledAt || preview.cancelScheduledAt)
       await authorize(view.queue, {
         title: "Review scheduled EmDash publication",
@@ -1098,7 +1125,7 @@ export class Actions {
       const api = this.api.forAction(x.epoch, () => {
         dispatched = true;
       });
-      const check: EditCheck = {};
+      const check: EditCheck = { replacedPlanDigest: x.replacedPlanDigest };
       if (ref.kind === "Byline" || ref.kind === "Bylines")
         await checkBylineFields(api, ref, x.method, args);
       const requiresReview = await checkEdit(api, ref, x.method, args, check);
@@ -1148,6 +1175,15 @@ export class Actions {
           if (typeof delay === "number" && Number.isFinite(delay) && delay > 0)
             this.storage.kv.put(key, Date.now() + delay);
           else this.storage.kv.delete(key);
+        }
+        if (ref.kind === "Import" && (x.method === "execute" || resume || x.method === "advance")) {
+          // Keep precisely what the user approved, even if the provider
+          // returned a different plan after acquiring the execution lease.
+          const approved = resume ? obj(x.review?.params) : args;
+          this.storage.kv.put(importPlanKey(ref), {
+            epoch: x.epoch,
+            ...pick(approved, "packageDigest planDigest"),
+          });
         }
         if (resume && x.review && this.#sameReview(ref, x.review))
           this.storage.kv.delete(reviewKey(ref));

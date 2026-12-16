@@ -3638,12 +3638,11 @@ describe("MCP and REST adapters", () => {
   ] as const)(
     "reports import %s %i %s according to its dispatch outcome",
     async (method, status, code, unknown) => {
-      const { session, actions, queue, send } = setup();
+      const { session, actions, queue, send, get } = setup();
       const job = await session({ kind: "Import", id: "staged" });
-      await job.write(
-        method,
-        method === "execute" ? { packageDigest: "package", planDigest: "plan" } : {},
-      );
+      const digests = { packageDigest: "package", planDigest: "plan" };
+      get.mockResolvedValue({ operation: { id: "staged", state: "running", ...digests } });
+      await job.write(method, digests);
       send.mockRejectedValueOnce(new ProviderError(status, code));
       const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
       expect(!!failed?.outcomeUnknown).toBe(unknown);
@@ -3811,6 +3810,86 @@ describe("MCP and REST adapters", () => {
     await expect(actions.apply(queue.submitAction.mock.calls[1][0])).rejects.toThrow("plan()");
     await expect(job.write("resumeAfterReview")).rejects.toThrow("No review");
   });
+  it("does not overwrite author choices changed during approval", async () => {
+    const { session, actions, queue, get, send } = setup();
+    const job = await session({ kind: "Import", id: "staged" });
+    const operation = { id: "staged", state: "planned", planDigest: "original-plan" };
+    get.mockResolvedValue({ operation });
+    await job.write("analyze", { choices: { principalMappings: { author: "user" } } });
+    expect(JSON.stringify(queue.submitAction.mock.calls[0][1])).toContain("original-plan");
+    expect(queue.authorizeObservation.mock.calls[0][0]).toMatchObject({
+      subresources: requirements(origin, [["restricted-Import", "staged"]]),
+      containsRestrictedData: true,
+    });
+    operation.planDigest = "revised-plan";
+    const result = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(result.failed?.message).toContain("reconcile");
+    expect(send).not.toHaveBeenCalled();
+  });
+  it.each(["packageDigest", "planDigest"])(
+    "pins the reviewed %s, even when execute reserved a different plan",
+    async (key) => {
+      const { session, actions, queue, get, send, epoch } = setup();
+      const digests = { packageDigest: "old-package", planDigest: "old-plan" };
+      const reserved = { ...digests, [key]: "new-digest" };
+      const ref = { kind: "Import" as const, id: "staged" };
+      const operation = { id: ref.id, state: "planned", stage: "reserve", ...reserved };
+      send.mockResolvedValue({ operation });
+      get.mockResolvedValue({ operation });
+      const job = await session(ref);
+      await job.write("execute", digests);
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      job.close();
+      const resumed = await session(ref);
+      await expect(resumed.write("advance")).rejects.toThrow("fresh approval");
+      expect(queue.submitAction).toHaveBeenCalledTimes(1);
+      await resumed.write("advance", reserved);
+      const [id, proposal] = queue.submitAction.mock.calls[1];
+      expect(JSON.stringify(proposal)).toContain("new-digest");
+      expect(proposal.autoApprovable).toBe(false);
+      await actions.apply(id);
+      expect(send).toHaveBeenLastCalledWith(
+        "POST",
+        "admin/transfer/imports/staged/advance",
+        {},
+        undefined,
+      );
+      await resumed.write("advance");
+      get.mockResolvedValueOnce({ operation: { ...operation, planDigest: "changed-again" } });
+      const refused = await actions.applyResult(queue.submitAction.mock.calls[2][0]);
+      expect(refused.failed?.message).toContain("fresh approval");
+      expect(send).toHaveBeenCalledTimes(2);
+      epoch.mockResolvedValue("replacement");
+      await expect(resumed.write("advance")).rejects.toThrow("No reviewed plan");
+      resumed.close();
+    },
+  );
+  it("keeps the approved import digests after one-time MCP consent", async () => {
+    const { session, actions, queue, api, tool } = setup();
+    const digests = { packageDigest: "one-package", planDigest: "one-plan" };
+    const operation = { id: "staged", state: "planned", stage: "plan", ...digests };
+    api.tools = async () =>
+      ["site_import_status", "site_import_start", "site_import_resume"].map((name) => ({ name }));
+    tool
+      .mockRejectedValueOnce(
+        new ProviderError(403, "TRANSFER_APPROVAL_REQUIRED", {
+          approvalId: "one",
+          expiresAt: "tomorrow",
+        }),
+      )
+      .mockResolvedValue({ operation });
+    const job = await session({ kind: "Import", id: "staged" });
+    await job.write("execute", digests);
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    await job.write("resumeAfterReview");
+    expect(JSON.stringify(queue.submitAction.mock.calls[1][1])).toContain("one-plan");
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    await expect(job.write("advance")).rejects.toThrow("not active");
+    operation.stage = "reserve";
+    await job.write("advance");
+    await actions.apply(queue.submitAction.mock.calls[2][0]);
+    expect(tool).toHaveBeenLastCalledWith("site_import_resume", { operationId: "staged" }, true);
+  });
   it("allows import choices only after a saved plan and before execution", async () => {
     const { session, queue, get, send, actions } = setup();
     const choices = { principalMappings: { author: "destination" }, siteTitle: "package" };
@@ -3820,7 +3899,7 @@ describe("MCP and REST adapters", () => {
     await expect(pending.write("analyze", { choices })).rejects.toThrow("without choices");
     await actions.reject(queue.submitAction.mock.calls[0][0]);
     const job = await session({ kind: "Import", id: "job" });
-    const operation = { id: "job", state: "uploading", stage: "upload" };
+    const operation = { id: "job", state: "uploading", stage: "upload", planDigest: "before" };
     get.mockImplementation(async () => ({ operation }));
     for (const state of ["uploading", "analyzing", "running", "complete"]) {
       operation.state = state;
@@ -3860,7 +3939,8 @@ describe("MCP and REST adapters", () => {
     api.tools = async () => [{ name: "site_import_status" }, { name: "site_import_analyze" }];
     const job = await session({ kind: "Import", id: "staged" });
     tool.mockImplementation(async (name) => {
-      if (name === "site_import_status") return { operation: { id: "staged", state: "planned" } };
+      if (name === "site_import_status")
+        return { operation: { id: "staged", state: "planned", planDigest: "current" } };
       throw new ProviderError(http, code);
     });
     await job.write("analyze", { choices: { siteTitle: "target" } });
@@ -3881,12 +3961,20 @@ describe("MCP and REST adapters", () => {
       const statusTool = kind === "Export" ? "site_export_status" : "site_import_status";
       api.tools = async () => [...new Set([stepTool, statusTool])].map((name) => ({ name }));
       const ref = { kind, id: "job" };
-      const operation = { id: ref.id, state, ...(state === "planned" && { stage: "reserve" }) };
+      const digests = { packageDigest: "package", planDigest: "plan" };
+      const operation = {
+        id: ref.id,
+        state,
+        ...digests,
+        ...(state === "planned" && { stage: "reserve" }),
+      };
       const response = { operation, ...(kind === "Export" && { nextRequestInMs: 0 }) };
-      tool.mockResolvedValueOnce({ operation, nextRequestInMs: 5000 }).mockResolvedValue(response);
+      tool.mockImplementation(async (_name, _args, write) =>
+        write ? { operation, nextRequestInMs: 5000 } : response,
+      );
       using now = vi.spyOn(Date, "now").mockReturnValue(100000);
       const first = await session(ref);
-      await first.write(method);
+      await first.write(method, kind === "Import" && method === "advance" ? digests : {});
       first.close();
       await actions.apply(queue.submitAction.mock.calls[0][0]);
       now.mockReturnValue(101000);

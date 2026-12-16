@@ -70,6 +70,7 @@ export interface ChangePreview {
   stagesDraft?: boolean;
   bindsReference?: boolean;
   sectionRemovals?: string[];
+  replacedPlanDigest?: string;
   restoreBaseline?: string;
   restoreScheduledAt?: string;
   cancelScheduledAt?: string;
@@ -297,6 +298,10 @@ export function projectChange(ref: Ref, method: string, args: Data) {
     const issue = termInputIssue(obj(op === "Taxonomy.createTerm" ? args.input : args.patch));
     if (issue) throw new ActionApplyError(issue);
   }
+  if (op === "Import.advance" && temporary(ref.id))
+    throw new ActionApplyError(
+      "Wait for the import to be saved and execution to be approved before advancing.",
+    );
   if (op === "Import.analyze" && args.choices !== undefined && temporary(ref.id))
     throw new ActionApplyError(
       "Wait for the import to be saved. Run analyze() without choices until status() reports planned.",
@@ -1215,7 +1220,12 @@ function role(value: unknown) {
   return n * 10;
 }
 /** The transport choice is recomputed at apply and never persisted in the action. */
-export type EditCheck = { preview?: ChangePreview; contentToolFields?: Data; selectedField?: Data };
+export type EditCheck = {
+  preview?: ChangePreview;
+  contentToolFields?: Data;
+  selectedField?: Data;
+  replacedPlanDigest?: string;
+};
 
 /** Check the wire format even when a draft has not been assigned its permanent ID. */
 export async function contentTransport(
@@ -1364,6 +1374,37 @@ export async function checkEdit(
     if (operation.state !== "planned" || operation.stage === "reserve")
       throw new ActionApplyError(
         "Choices require a planned import before execution. Run analyze() without choices until status() reports planned. Then submit analyze(choices) separately and reread plan() for the new digest.",
+      );
+    if (
+      typeof operation.planDigest !== "string" ||
+      !operation.planDigest ||
+      (!preview && operation.planDigest !== check.replacedPlanDigest)
+    )
+      throw new ActionApplyError(
+        "The import plan changed or has no digest. Reread plan() and reconcile all choices before submitting them again.",
+      );
+    if (preview) preview.replacedPlanDigest = operation.planDigest;
+  }
+  if (r.kind === "Import" && method === "advance") {
+    // EmDash checks digests before reserving the plan. Only the reserved
+    // operation tells us which plan actually won that race.
+    const operation = await readTransferStatus(api, r);
+    if (!(
+      (operation.state === "planned" && operation.stage === "reserve") ||
+      operation.state === "running" ||
+      operation.state === "verifying"
+    ))
+      throw new ActionApplyError(
+        "Execution is not active. Check status() before advancing the import.",
+      );
+    if (
+      !a.packageDigest ||
+      !a.planDigest ||
+      operation.packageDigest !== a.packageDigest ||
+      operation.planDigest !== a.planDigest
+    )
+      throw new ActionApplyError(
+        "The frozen import differs from the reviewed package or plan. Reread plan() and submit advance({ packageDigest, planDigest }) for fresh approval.",
       );
   }
   if (

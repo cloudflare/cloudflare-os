@@ -1594,8 +1594,13 @@ export interface EmDashImport {
   /** Continues the same import request following review in EmDash. */
   resumeAfterReview(): Promise<void>;
 
-  /** Runs one step of an executing import. Stop after one step. Read status() on the next turn before advancing again. */
-  advance(): Promise<void>;
+  /**
+   * Runs one step with the package and plan approved at execution on this binding.
+   * For an import started elsewhere or a changed plan, first read plan() and review its
+   * mappings and settings. Supply both digests for fresh approval. Stop after one step
+   * and read status() on the next turn before advancing again.
+   */
+  advance(reviewed?: { packageDigest: string; planDigest: string }): Promise<void>;
 
   /** Requests cancellation. Requires transfer:execute. */
   cancel(): Promise<void>;

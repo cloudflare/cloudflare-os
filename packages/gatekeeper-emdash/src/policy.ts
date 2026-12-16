@@ -246,9 +246,12 @@ export function deletesComments(change: Change) {
 export function describeAction(grant: Grant, x: Change): ActionPresentation {
   const kind = kindFor(x.ref.kind, x.method);
   let summary = kind.label + " on " + new URL(grant.origin).host + ".";
+  if (x.ref.kind === "Import" && x.method === "advance")
+    summary =
+      "Run one step of the import with the package and plan below. Approve only if you have reviewed the mappings and settings in this plan.";
   if (x.ref.kind === "Import" && x.method === "analyze" && x.args.choices !== undefined)
     summary =
-      "Replace the import plan’s choices. EmDash resets omitted mappings and settings to their defaults. Read the revised plan before executing the import.";
+      "Replace the import plan’s choices. EmDash resets omitted mappings and settings to their defaults. Workshop checks the plan before writing, but a simultaneous edit can still be overwritten. Read the revised plan before executing the import.";
   if (x.ref.kind === "Entry" && x.method === "update") {
     const changes = obj(x.args.changes);
     const warnings = [];
@@ -364,6 +367,12 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (folder) preview.inline("Media folder", folder);
   if (id) preview.inline(words(x.ref.kind) + " ID", id);
   if (locale) preview.inline("Locale", locale);
+  if (x.replacedPlanDigest) preview.inline("Plan being replaced", x.replacedPlanDigest);
+  if (x.ref.kind === "Import" && x.method === "resumeAfterReview" && x.review) {
+    const params = obj(x.review.params);
+    preview.inline("Package digest", String(params.packageDigest));
+    preview.inline("Plan digest", String(params.planDigest));
+  }
   if (x.targetFingerprint) preview.inline("Target fingerprint", x.targetFingerprint);
   const scheduledAt = x.restoreScheduledAt ?? x.cancelScheduledAt;
   if (scheduledAt) preview.inline("Scheduled publication", scheduledAt);
