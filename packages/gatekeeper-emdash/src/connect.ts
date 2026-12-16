@@ -71,15 +71,19 @@ function probeMcp<T>(request: Promise<T>, discover = false) {
   });
 }
 
-function scopeCheck(scope: string) {
-  const granted = new Set(scope.split(" "));
+function scopeCheck(scopes: string[]) {
+  const granted = new Set(scopes);
   // EmDash keeps plugin calls separate from admin. Older content writers
   // already hold the two granular permissions for menus and taxonomies.
   if (granted.has("content:write")) {
     granted.add("menus:manage");
     granted.add("taxonomies:manage");
   }
-  return (s: string) => granted.has(s) || (s !== "mcp:tools" && granted.has("admin"));
+  return (s: string) =>
+    granted.has(s) ||
+    (s === "mcp:tools" || s.startsWith("mcp:tools:")
+      ? granted.has("mcp:tools")
+      : granted.has("admin"));
 }
 
 export class EmDashAccount extends McpAccountBase<Env> {
@@ -135,7 +139,7 @@ export class EmDashAccount extends McpAccountBase<Env> {
     // A PAT has no scope introspection. Restrict it to the types selected in Workshop.
     // OAuth may narrow consent. Omitted scope means the requested scope was granted.
     if (scope === undefined) return types;
-    const held = scopeCheck(scope);
+    const held = scopeCheck(scope.split(" "));
     return types.filter((id) => {
       const scopes = requestedScopes([id], false);
       // Transfer operations have independent scopes. A user can stage an
@@ -286,6 +290,15 @@ export class EmDashAccount extends McpAccountBase<Env> {
   #forget(id: string) {
     for (const prefix of slots) this.ctx.storage.kv.delete(prefix + id);
   }
+  // An omitted OAuth scope confirms the permissions requested in this popup.
+  #oauthPermissions(id: string, scope: string | undefined) {
+    return scope === undefined
+      ? [
+          ...requestedScopes(this.#types(id)),
+          ...(this.ctx.storage.kv.get<string[]>("extra:" + id) ?? []),
+        ]
+      : scope.split(" ").filter(Boolean);
+  }
   protected override validateReconnectGrant(serverId: string, scope: string | undefined) {
     // Another popup may have committed between showing consent and this
     // handoff. Only an explicit reconnect may narrow the current grant.
@@ -293,7 +306,8 @@ export class EmDashAccount extends McpAccountBase<Env> {
     if (!additions) return;
     // A different popup can commit an OAuth grant while a personal token is
     // staged. Read probes cannot prove that the token preserves write access.
-    if (this.requireServer().auth === "oauth" && this.ctx.storage.kv.get("pat:" + serverId)) {
+    const active = this.requireServer();
+    if (active.auth === "oauth" && this.ctx.storage.kv.get("pat:" + serverId)) {
       this.#forget(serverId);
       throw new Error(
         "Use OAuth to add permissions. To switch to a personal token, reconnect explicitly or connect a separate account.",
@@ -302,13 +316,13 @@ export class EmDashAccount extends McpAccountBase<Env> {
     const next = this.#granted(this.#types(serverId), scope);
     const current = this.grantedOAuthScope();
     const live = this.#granted(this.#types(), current);
-    // Resource IDs alone cannot distinguish import analysis from execution
-    // or read-only access from editing. Preserve the existing OAuth scopes
-    // for those resources as well. Personal tokens are probed separately.
+    // Optional permissions can also keep a binding usable. In particular,
+    // admin may be what lets auth/me verify the existing identity.
     const lostScope =
-      current !== undefined &&
-      scope !== undefined &&
-      !requestedScopes(live).filter(scopeCheck(current)).every(scopeCheck(scope));
+      active.auth === "oauth" &&
+      !this.#oauthPermissions(active.serverId, current).every(
+        scopeCheck(this.#oauthPermissions(serverId, scope)),
+      );
     if (lostScope || !live.every((id) => next.includes(id))) {
       this.#forget(serverId);
       throw new Error(

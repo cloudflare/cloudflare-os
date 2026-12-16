@@ -727,7 +727,13 @@ export class Test extends DurableObject {
     await expanding.commitReconnect(await stage(await expanding.ensureResources(["widget-area"])));
     if (!(await expanding.describe()).grantedResourceTypeIds.includes("widget-area"))
       throw Error("adding Widget Area buffered the complete inventory");
-    const oauthAccount = async (resourceTypeIds, scopes, code, reconnect) => {
+    const oauthAccount = async (
+      resourceTypeIds,
+      scopes,
+      code,
+      reconnect,
+      extra = "settings:read",
+    ) => {
       const o =
         reconnect ??
         (await vendor.connectAccount(this.ctx.exports.Callback({}), {
@@ -752,7 +758,7 @@ export class Test extends DurableObject {
           headers: { Origin: url.origin },
           body: new URLSearchParams({
             site: reconnect ? "https://mistyped.example.org" : "https://login.example.org",
-            scope: "settings:read",
+            scope: extra,
             ...(reconnect && { replace: "yes" }),
           }),
         }),
@@ -765,7 +771,7 @@ export class Test extends DurableObject {
       if (
         !qargs.get("code_challenge") ||
         qargs.get("code_challenge_method") !== "S256" ||
-        qargs.get("scope") !== scopes + " settings:read"
+        qargs.get("scope") !== scopes + " " + extra
       )
         throw Error("unexpected scopes or PKCE");
       const finish = new URL(qargs.get("redirect_uri"));
@@ -925,6 +931,28 @@ export class Test extends DurableObject {
           throw Error("adding Export displaced import analysis access");
       }
     }
+    const elevated = await oauthAccount(
+      ["collection"],
+      "content:read content:write schema:read",
+      "optional-admin",
+      undefined,
+      "admin",
+    );
+    await oauthAccount(
+      [],
+      "content:read content:write schema:read media:read media:write",
+      "dropped-admin",
+      await elevated.ensureResources(["asset"]),
+      "admin",
+    );
+    let lostAdmin = false;
+    try {
+      await elevated.commitReconnect(await this.env.TEST.getByName("reconnect").stage());
+    } catch (error) {
+      lostAdmin = error.message.includes("no longer covers");
+    }
+    if (!lostAdmin || (await elevated.describe()).grantedResourceTypeIds.join() !== "collection")
+      throw Error("adding Asset replaced the optional administration grant");
     const admin = await oauthAccount(["users", "plugin-tools"], "admin mcp:tools", "admin-only");
     if (
       (await admin.describe()).grantedResourceTypeIds.join() !== "users" ||

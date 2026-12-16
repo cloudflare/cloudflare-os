@@ -3684,6 +3684,9 @@ describe("MCP and REST adapters", () => {
     },
   );
   it.each([
+    [503, "STORAGE_NOT_CONFIGURED", "destination storage"],
+    [500, "STORAGE_NOT_CONFIGURED", null],
+    [503, "TRANSFER_STORAGE_ERROR", null],
     [409, "TRANSFER_TARGET_NOT_EMPTY", "empty destination"],
     [400, "TRANSFER_MANIFEST_INVALID", "manifest.json"],
     [422, "TRANSFER_MANIFEST_INVALID", "manifest.json"],

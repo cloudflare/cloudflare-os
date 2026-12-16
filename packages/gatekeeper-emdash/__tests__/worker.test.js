@@ -125,6 +125,8 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           ["displaced", "media:read media:write"],
           ["unconfirmed", "media:read media:write"],
           ["admin-only", "admin"],
+          ["optional-admin", "content:read content:write schema:read admin"],
+          ["dropped-admin", "content:read content:write schema:read media:read media:write"],
           ["analyzer", "transfer:analyze"],
           ["swapped", "transfer:execute transfer:export"],
           ["executor", "transfer:execute"],
@@ -137,6 +139,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
         const code = form.get("code");
         const distinct = [
           "swapped",
+          "dropped-admin",
           "narrowed",
           "unchanged",
           "displaced",
@@ -158,6 +161,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           "Bearer subscriber-token",
           "Bearer replacement-token",
           "Bearer swapped-token",
+          "Bearer dropped-admin-token",
           "Bearer narrowed-token",
           "Bearer unchanged-token",
           "Bearer displaced-token",
@@ -633,6 +637,8 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
   assert.deepEqual(revoked, [
     { token: "swapped-token" },
     { token: "swapped-refresh" },
+    { token: "dropped-admin-token" },
+    { token: "dropped-admin-refresh" },
     { token: "narrowed-token" },
     { token: "narrowed-refresh" },
     { token: "unchanged-token" },

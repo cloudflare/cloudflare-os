@@ -55,8 +55,16 @@ try {
   const testEnv = { ...process.env, EMDASH_TEST_INSTANCE: instance };
   process.env.ASTRO_TELEMETRY_DISABLED = "1";
   const { dev } = await import(pathToFileURL(createRequire(manifest).resolve("astro")).href);
-  const server = await dev({ server: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
+  const start = () => dev({ server: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
+  let server = await start();
+  // A Vite restart during startup can leave Astro with a null address.
+  // Retry only that startup failure, before making the first site request.
+  if (!server.address) {
+    await server.stop();
+    server = await start();
+  }
   try {
+    if (!server.address) throw new Error("Astro did not return a listening address after restart");
     const port = server.address.port;
     // EmDash's development fixture creates the first user and a PAT in this empty database.
     const setup = await fetch("http://127.0.0.1:" + port + "/_emdash/api/setup/dev-bypass?token=1", {

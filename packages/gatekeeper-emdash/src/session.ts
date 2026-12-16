@@ -1244,6 +1244,10 @@ export class Actions {
       ) {
         // EmDash parses the manifest and inspects the destination before
         // allocating an operation. Storage failures after that can leave one.
+        if (e.status === 503 && e.code === "STORAGE_NOT_CONFIGURED")
+          throw new ActionApplyError(
+            "EmDash did not create the import. Configure destination storage before trying again.",
+          );
         if (e.status === 409 && e.code === "TRANSFER_TARGET_NOT_EMPTY")
           throw new ActionApplyError(
             "EmDash did not create the import. Use an empty destination site.",
