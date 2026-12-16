@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { GADGET_ICONS } from '@/prefs/preferenceFields'
+import { GADGET_ICONS, type GadgetLook } from '@/prefs/preferenceFields'
 import { GADGET_ICON_NAMES, gadgetLookOf } from './gadgetLook'
 
 describe('gadgetLookOf', () => {
@@ -13,6 +13,12 @@ describe('gadgetLookOf', () => {
     expect(gadgetLookOf({ icon: 'bug', color: 'red' }, 'kanban')).toEqual({ icon: 'bug', color: 'red' })
     expect(gadgetLookOf({ color: 'teal' }, 'fileText')).toEqual({ icon: 'document', color: 'teal' })
     expect(gadgetLookOf({ icon: 'wallet' })).toEqual({ icon: 'wallet', color: 'contrast' })
+  })
+
+  it('draws a picture or a colour this build does not have as one left out', () => {
+    const newer = JSON.parse('{"icon":"hologram","color":"yellow"}') as GadgetLook
+    expect(gadgetLookOf(newer, 'kanban')).toEqual({ icon: 'kanban', color: 'contrast' })
+    expect(gadgetLookOf({ ...newer, icon: 'bug' })).toEqual({ icon: 'bug', color: 'contrast' })
   })
 })
 

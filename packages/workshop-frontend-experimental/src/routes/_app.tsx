@@ -276,7 +276,7 @@ const AppFrame = () => {
     }
     // To change its icon is asked from the sidebar, wherever the user is, so the way back from
     // there is to the gadget, not a step back, unless the gadget is where they are.
-    const onItem = router.state.location.pathname === router.buildLocation({ to: '/app/$itemId', params: page.params }).pathname
+    const onItem = itemPage?.params.itemId === page.params.itemId
     return navigate({ ...page, search: {}, state: { fromItem: !pickingIcon || onItem, gadgetTitle: title, pickingIcon: asked } })
   }
   // The chat an update from a gadget's template was proposed in, with the gadget beside it, showing it.

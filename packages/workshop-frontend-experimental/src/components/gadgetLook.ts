@@ -84,11 +84,16 @@ const FORMAT_ICONS = {
   listChecks: 'checklist',
 } as const satisfies Record<FormatIconName, GadgetIcon>
 
+// A name this build has, or none: a newer server may say a picture or a colour it does not.
+const known = <Name extends string>(names: Record<Name, unknown>, name: Name | undefined) =>
+  name !== undefined && Object.hasOwn(names, name) ? name : undefined
+
 /**
- * How a gadget's icon is drawn, whole: as `look` has it, and for what that leaves out, as the
- * format it was made as (a Document, …), or else as an app, in the page's opposite.
+ * How a gadget's icon is drawn, whole: as `look` has it, and for what that leaves out or this
+ * build does not have, as the format it was made as (a Document, …), or else as an app, in the
+ * page's opposite.
  */
 export const gadgetLookOf = (look: GadgetLook | undefined, format?: FormatIconName): Required<GadgetLook> => ({
-  icon: look?.icon ?? (format && Object.hasOwn(FORMAT_ICONS, format) ? FORMAT_ICONS[format] : 'app'),
-  color: look?.color ?? 'contrast',
+  icon: known(GADGET_ICON_NAMES, look?.icon) ?? (format && Object.hasOwn(FORMAT_ICONS, format) ? FORMAT_ICONS[format] : 'app'),
+  color: known(GADGET_LINES, look?.color) ?? 'contrast',
 })
