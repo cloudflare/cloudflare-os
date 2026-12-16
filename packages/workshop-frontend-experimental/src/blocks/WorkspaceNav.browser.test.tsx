@@ -262,4 +262,19 @@ describe('WorkspaceNav', () => {
     expect(scrolls()).toBe(true)
     expect(Math.abs(top(row) - was)).toBeLessThanOrEqual(1)
   })
+
+  it('leaves the list at its top when Ctrl and Home take it there while the tiles are still growing', async () => {
+    const { nav, render, scrolls, rows, top } = mount(true, 30)
+    await vi.waitFor(() => expect(scrolls()).toBe(true))
+    nav().style.overflowAnchor = 'none'
+    nav().scrollTop = rows()[2]!.offsetTop
+    const link = focus(rows().find((each) => top(each) >= 0)!)
+
+    render(false)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', ctrlKey: true, bubbles: true }))
+    nav().scrollTop = 0
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    expect(nav().scrollTop).toBe(0)
+  })
 })

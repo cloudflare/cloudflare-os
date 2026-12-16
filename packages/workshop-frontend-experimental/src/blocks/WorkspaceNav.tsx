@@ -85,11 +85,12 @@ const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home
 
 /**
  * Hears of the user scrolling `scroller` themselves, by a wheel, a finger or a key that scrolls.
- * No other key: a shortcut pressed meanwhile scrolls nothing. It has no scrollbar to press.
+ * No other key: a shortcut of a letter pressed meanwhile scrolls nothing. It has no scrollbar to press.
  */
 const onOwnScroll = (scroller: HTMLElement, heard: () => void) => {
   const onKey = (event: KeyboardEvent) => {
-    if (SCROLL_KEYS.has(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) heard()
+    // With whatever is held down with it: Ctrl and Home scroll to the top as Home does.
+    if (SCROLL_KEYS.has(event.key)) heard()
   }
   scroller.addEventListener('wheel', heard, { passive: true })
   scroller.addEventListener('touchmove', heard, { passive: true })
