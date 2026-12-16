@@ -1,5 +1,6 @@
 import type { GadgetIcon, GadgetLook, IconColor } from '@/prefs/preferenceFields'
 import type { FormatIconName } from './FormatIcon'
+import { knownName } from './workspaceLook'
 
 /** The name of each picture a gadget's icon can be drawn as (`GADGET_ICONS`, the order they are offered in). */
 export const GADGET_ICON_NAMES = {
@@ -84,16 +85,15 @@ const FORMAT_ICONS = {
   listChecks: 'checklist',
 } as const satisfies Record<FormatIconName, GadgetIcon>
 
-// A name this build has, or none: a newer server may say a picture or a colour it does not.
-const known = <Name extends string>(names: Record<Name, unknown>, name: Name | undefined) =>
-  name !== undefined && Object.hasOwn(names, name) ? name : undefined
+/** A gadget's look as it is drawn: a picture and a colour this build has. */
+export type DrawnGadgetLook = { icon: GadgetIcon; color: IconColor }
 
 /**
  * How a gadget's icon is drawn, whole: as `look` has it, and for what that leaves out or this
  * build does not have, as the format it was made as (a Document, …), or else as an app, in the
  * page's opposite.
  */
-export const gadgetLookOf = (look: GadgetLook | undefined, format?: FormatIconName): Required<GadgetLook> => ({
-  icon: known(GADGET_ICON_NAMES, look?.icon) ?? (format && Object.hasOwn(FORMAT_ICONS, format) ? FORMAT_ICONS[format] : 'app'),
-  color: known(GADGET_LINES, look?.color) ?? 'contrast',
+export const gadgetLookOf = (look: GadgetLook | undefined, format?: FormatIconName): DrawnGadgetLook => ({
+  icon: knownName(GADGET_ICON_NAMES, look?.icon) ?? (format && Object.hasOwn(FORMAT_ICONS, format) ? FORMAT_ICONS[format] : 'app'),
+  color: knownName(GADGET_LINES, look?.color) ?? 'contrast',
 })

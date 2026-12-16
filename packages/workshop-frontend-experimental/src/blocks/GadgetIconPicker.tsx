@@ -1,15 +1,15 @@
 import { useState } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
-import { GADGET_ICONS, ICON_COLORS, type GadgetLook } from '@/prefs/preferenceFields'
+import { GADGET_ICONS, ICON_COLORS } from '@/prefs/preferenceFields'
 import { DropdownMenu } from '@gadgets/ui'
 import { GadgetIcon } from '@/components/GadgetIcon'
-import { GADGET_ICON_NAMES, GADGET_LINES } from '@/components/gadgetLook'
+import { GADGET_ICON_NAMES, GADGET_LINES, type DrawnGadgetLook } from '@/components/gadgetLook'
 import { WORKSPACE_COLORS } from '@/components/workspaceLook'
 
 export type GadgetIconPickerProps = {
   /** How the icon is drawn now, whole (`gadgetLookOf`). */
-  look: Required<GadgetLook>
-  onLookChange: (look: Required<GadgetLook>) => void
+  look: DrawnGadgetLook
+  onLookChange: (look: DrawnGadgetLook) => void
   /** Open from the start, for a page come to in order to change the icon. */
   startsOpen?: boolean
 }

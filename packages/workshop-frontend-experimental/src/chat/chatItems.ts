@@ -647,7 +647,7 @@ const creationOf = (
   // A creation that was discarded opens nothing, so it stays an ordinary step.
   if (state === 'reverted') return undefined
   const { title, icon } = call.input
-  return { workpieceId: call.output.gadgetId, title, type: 'gadget', draft: state === 'pending', look: icon && { icon } }
+  return { workpieceId: call.output.gadgetId, title, type: 'gadget', draft: state === 'pending', look: icon ? { icon } : undefined }
 }
 
 // Edits alone are not said: the server writes what is typed into a message whenever it needs it

@@ -12,6 +12,7 @@ import {
   Wallet03Icon, type Icon, type IconProps,
 } from './icons'
 import { GADGET_LINES } from './gadgetLook'
+import { knownName } from './workspaceLook'
 
 // The two pictures drawn here, as the set's own are lost at the size of the rail's tile, in the
 // set's manner (its grid of 24, its line of 1.5 with round ends): a dumbbell seen from the side,
@@ -95,6 +96,7 @@ const GLYPHS = {
  */
 export const GadgetIcon = ({ icon = 'app', color = 'contrast', className, ...props }: GadgetLook & IconProps) => {
   // A picture or a colour this build does not have, as a newer server may guess one, is drawn as the first.
-  const Glyph = (Object.hasOwn(GLYPHS, icon) ? GLYPHS[icon] : undefined) ?? AppWindowIcon
-  return <Glyph aria-hidden="true" className={cn(className, Object.hasOwn(GADGET_LINES, color) ? GADGET_LINES[color] : undefined)} {...props} />
+  const Glyph = GLYPHS[knownName(GLYPHS, icon) ?? 'app']
+  const line = knownName(GADGET_LINES, color)
+  return <Glyph aria-hidden="true" className={cn(className, line && GADGET_LINES[line])} {...props} />
 }

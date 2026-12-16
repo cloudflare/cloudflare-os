@@ -5723,54 +5723,23 @@ export function isOutputIcon(value: unknown): value is OutputIcon {
   return typeof value === "string" && (OUTPUT_ICONS as readonly string[]).includes(value);
 }
 
-/**
- * The colours a workspace's or a gadget's icon may be drawn in, in the order they are offered in.
- * The first, the page's opposite, is the one an icon is in until another is chosen. Like
- * `OUTPUT_ICONS`, a closed set of keys: the colours themselves live in the frontend.
- */
-export const ICON_COLORS = ["contrast", "red", "orange", "green", "teal", "blue", "purple",
-    "pink"] as const;
-
-/** One of `ICON_COLORS`. */
-export type IconColor = typeof ICON_COLORS[number];
+/** The longest name a look may give a picture or a colour (`WorkspaceLook`, `GadgetLook`). */
+export const MAX_LOOK_NAME_LENGTH = 64;
 
 /**
- * The shapes a workspace's icon may be drawn as, in the order they are offered in. The folder is
- * first: it is the one until another is chosen.
+ * How a workspace's icon is drawn: the name of a shape and of a colour, which the client draws
+ * (the Workshop's are listed in `@gadgets/workshop-shared/icons`). One left out, or one the client
+ * does not have, is drawn as its first. Each is at most `MAX_LOOK_NAME_LENGTH` long.
  */
-export const WORKSPACE_ICON_SHAPES = ["folder", "briefcase", "notepad", "stack", "window", "house",
-    "building", "rocket", "cloud", "cone", "bulb", "robot"] as const;
-
-/** One of `WORKSPACE_ICON_SHAPES`. */
-export type WorkspaceIconShape = typeof WORKSPACE_ICON_SHAPES[number];
+export type WorkspaceLook = {shape?: string; color?: string};
 
 /**
- * How a workspace's icon is drawn: as what, and in which colour. What is left out is the first of
- * each.
+ * How a gadget's icon is drawn: the name of a picture and of a colour, which the client draws (the
+ * Workshop's are listed in `@gadgets/workshop-shared/icons`). A picture left out, or one the client
+ * does not have, is the gadget's format's own, or else the first; a colour, the first. Each is at
+ * most `MAX_LOOK_NAME_LENGTH` long.
  */
-export type WorkspaceLook = {shape?: WorkspaceIconShape; color?: IconColor};
-
-/**
- * The pictures a gadget's icon may be drawn as, each named for what it shows, in the order they
- * are offered in. The app window is first: a gadget with none chosen is drawn as its format's own
- * picture (a document, a board, …), or else as the app window.
- */
-export const GADGET_ICONS = [
-  "app", "document", "spreadsheet", "slides", "notebook", "checklist", "kanban", "gantt", "calendar", "timer",
-  "gauge", "chart", "pulse", "target", "database", "flow", "form", "code", "bug", "search",
-  "calculator", "wallet", "receipt", "bag", "package", "people", "chat", "mail", "bell", "lock",
-  "book", "cap", "flask", "pencil", "palette", "image", "video", "music", "mic", "sparkle",
-  "gamepad", "trophy", "star", "heart", "food", "dumbbell", "plant", "plane", "map", "globe",
-] as const;
-
-/** One of `GADGET_ICONS`. */
-export type GadgetIcon = typeof GADGET_ICONS[number];
-
-/**
- * How a gadget's icon is drawn: as what, and in which colour. A picture left out is its format's
- * own, or else the first; a colour left out is the first (`contrast`).
- */
-export type GadgetLook = {icon?: GadgetIcon; color?: IconColor};
+export type GadgetLook = {icon?: string; color?: string};
 
 /**
  * What instantiating a blueprint produces: a Document, a Spreadsheet, a Workflow, etc. Declared
@@ -8725,7 +8694,7 @@ export type AiToolCall = {
     blueprintId?: string;
 
     /** What the agent has the gadget's icon drawn as, if it says (see `GadgetSummary.look`). */
-    icon?: GadgetIcon;
+    icon?: string;
   };
 
   /**

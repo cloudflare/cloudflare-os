@@ -1,7 +1,5 @@
-import {
-  GADGET_ICONS, ICON_COLORS, isOutputIcon,
-  type GadgetLook, type OutputIcon, type UserPreferences as StoredPreferences,
-} from '@gadgets/workshop-shared/api'
+import { isOutputIcon, type GadgetLook, type OutputIcon, type UserPreferences as StoredPreferences } from '@gadgets/workshop-shared/api'
+import { GADGET_ICONS, ICON_COLORS } from '@gadgets/workshop-shared/icons'
 import { isRecord } from './stored'
 
 /** The most commands `AppPreferences.recentCommands` holds. */
@@ -40,12 +38,13 @@ export const MAX_PREFERENCE_LENGTH = 2048
 /** Names one output of the user's library: its workspace, and its workpiece there, as on `OutputSummary`. */
 export type OutputRef = { workspaceId: string; workpieceId: number }
 
-// What an icon can be drawn as and in is the server's to list, as it keeps each workspace's and
-// each gadget's look (`WorkspaceMetadata.look`, `GadgetSummary.look`): the app draws them.
+// A look is names the server keeps as they are (`WorkspaceMetadata.look`, `GadgetSummary.look`);
+// what they may be is the Workshop's own list, which the app draws and the agent picks from.
+export type { GadgetLook, WorkspaceLook } from '@gadgets/workshop-shared/api'
 export {
   GADGET_ICONS, ICON_COLORS, WORKSPACE_ICON_SHAPES,
-  type GadgetIcon, type GadgetLook, type IconColor, type WorkspaceIconShape, type WorkspaceLook,
-} from '@gadgets/workshop-shared/api'
+  type GadgetIcon, type IconColor, type WorkspaceIconShape,
+} from '@gadgets/workshop-shared/icons'
 
 /**
  * A chat pinned to the sidebar: its key (`recentChatKey`), and its title as it was pinned, which

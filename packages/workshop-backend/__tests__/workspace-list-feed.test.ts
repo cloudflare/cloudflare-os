@@ -8,6 +8,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { RpcStub, RpcTarget } from "capnweb";
 import { expect, it, vi } from "vitest";
 import type { AiChatAuthorInfo, WorkspaceMetadataWithTimestamps, WorkspacesSubscriber } from "@gadgets/workshop-shared/api";
+import { MAX_LOOK_NAME_LENGTH } from "@gadgets/workshop-shared/api";
 import { UserDurableObject } from "../src/user.js";
 import { OverseerDurableObject } from "../src/overseer.js";
 import { makeUserStorage } from "../src/storage-schema/user-storage.js";
@@ -111,6 +112,8 @@ it("mirrors a workspace's look, set by a client, to its owner and to a collabora
     using client = await instance.open(ownerId, ownerProfileId, notifyClosed);
     // Only what a look is made of is kept, whatever else a client sends with it.
     await client.setLook({...look, extra: new Map()} as typeof look);
+    // A name is the client's to draw, so the server keeps any, only so long.
+    await expect(client.setLook({shape: "x".repeat(MAX_LOOK_NAME_LENGTH + 1)})).rejects.toThrow("at most");
   });
   // The owner's list has it by the time setLook() returns, as it has a new title.
   expect((await owner.getWorkspace(workspaceId))?.look).toEqual(look);
