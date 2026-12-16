@@ -7237,14 +7237,12 @@ export interface Overseer extends RpcTarget {
   preflightShare(recipientEmails: string[], grant: CollaboratorGrant): Promise<PreflightShareResult>;
 
   /**
-   * Which existing collaborators would be blocked if `candidate` were connected to this workspace
-   * (or to `target.gadgetId`, including gadgets that transitively reach it)? Advisory only:
-   * observer verification remains authoritative.
+   * Which existing collaborators would be blocked if a connection were added to this workspace
+   * (or to `opts.gadgetId`, including gadgets that transitively reach it)? When `opts.resource`
+   * is omitted, returns the collaborators in scope for a static `ownerOnly` resource without
+   * calling any provider. Advisory only: observer verification remains authoritative.
    */
-  preflightConnect(
-    candidate: PreflightConnectCandidate,
-    target?: PreflightConnectTarget,
-  ): Promise<PreflightConnectResult>;
+  preflightConnect(opts?: PreflightConnectOptions): Promise<PreflightConnectResult>;
 
   /**
    * Share this workspace, or one of its gadgets (see CollaboratorGrant), with another user: invite
@@ -10308,15 +10306,12 @@ export type PreflightShareResult = {
   connections: PreflightConnectionReport[];
 };
 
-/** Candidate resource checked by Overseer.preflightConnect() before binding it. */
-export type PreflightConnectCandidate =
-  | { kind: "resource"; accountId: number; resourceUrl: string }
-  | { kind: "type"; vendorId: string; resourceTypeId?: string; urlPattern?: string };
-
-/** Target of a candidate connection in Overseer.preflightConnect(). */
-export type PreflightConnectTarget = {
+/** Options for Overseer.preflightConnect(). */
+export type PreflightConnectOptions = {
   /** Gadget being bound; omitted when connecting to the workspace / chat. */
   gadgetId?: WorkpieceId;
+  /** Concrete candidate resource for a live ACL check; omitted for static `ownerOnly` scoping. */
+  resource?: { accountId: number; resourceUrl: string };
 };
 
 /** The advisory results of Overseer.preflightConnect(). */

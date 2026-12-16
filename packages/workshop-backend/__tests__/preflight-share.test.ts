@@ -199,19 +199,19 @@ it("preflightConnect scopes collaborators (including transitive gadgets) and eva
         ? { resource: mailResource }
         : { resource: docResource, access: doc },
     );
-    const listGatekeeperVendors = vi.fn(async () => [{ id: "test", supportedResources: [mailResource, docResource] }]);
-    const clientUser = { describeResourceAccessFor, listGatekeeperVendors } as unknown as Parameters<typeof impl.preflightConnect>[2];
+    const clientUser = { describeResourceAccessFor } as unknown as Parameters<typeof impl.preflightConnect>[1];
 
-    // Private workspace with only a shared gadget: still reports ownerOnly: true for solo warning,
-    // with no blocked collaborators, and skips live ACL calls when no collaborators are in scope.
-    expect(await impl.preflightConnect({ kind: "type", vendorId: "test", resourceTypeId: "mail" }, undefined, clientUser))
+    // Private workspace with only a shared gadget: static ownerOnly scoping is a pure local read
+    // (no provider calls), and concrete URLs skip live ACL calls when no collaborators are in scope.
+    expect(await impl.preflightConnect(undefined, clientUser))
       .toEqual({ ownerOnly: true, blocked: [], unknown: [] });
-    expect(await impl.preflightConnect({ kind: "resource", accountId: 1, resourceUrl: file }, undefined, clientUser))
+    expect(describeResourceAccessFor).not.toHaveBeenCalled();
+    expect(await impl.preflightConnect({ resource: { accountId: 1, resourceUrl: file } }, clientUser))
       .toEqual({ ownerOnly: false, blocked: [], unknown: [] });
     expect(describeResourceAccessFor).toHaveBeenCalledWith(1, file, { skipLiveAccess: true });
 
     // Connecting an ownerOnly resource to gadget 7 warns Bob (live use), not Carol (viewOnly).
-    expect(await impl.preflightConnect({ kind: "type", vendorId: "test", resourceTypeId: "mail" }, { gadgetId: 7 }, clientUser))
+    expect(await impl.preflightConnect({ gadgetId: 7 }, clientUser))
       .toEqual({ ownerOnly: true, blocked: [bobProfile], unknown: [] });
 
     // Transitive reach: parent gadget 12 user is also in scope when connecting to gadget 7.
@@ -220,12 +220,12 @@ it("preflightConnect scopes collaborators (including transitive gadgets) and eva
       { profile: bobProfile, access: { role: "use" as const, gadgetIds: [12] } },
       { profile: localProfile, access: { role: "build" as const } },
     ];
-    expect(await impl.preflightConnect({ kind: "resource", accountId: 1, resourceUrl: file }, { gadgetId: 7 }, clientUser))
+    expect(await impl.preflightConnect({ gadgetId: 7, resource: { accountId: 1, resourceUrl: file } }, clientUser))
       .toEqual({ ownerOnly: false, blocked: [bobProfile], unknown: [localProfile], shareUrl: file });
 
     // Provider failure fails open as unknown rather than blocking.
     describeResourceAccessFor.mockRejectedValueOnce(new Error("provider down"));
-    expect(await impl.preflightConnect({ kind: "resource", accountId: 1, resourceUrl: file }, undefined, clientUser))
+    expect(await impl.preflightConnect({ resource: { accountId: 1, resourceUrl: file } }, clientUser))
       .toEqual({ ownerOnly: false, blocked: [], unknown: [aliceProfile, localProfile] });
   });
 });
