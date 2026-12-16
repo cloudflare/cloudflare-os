@@ -72,8 +72,8 @@ export type StartShortcutsProps = {
   onRemove?: (shortcut: StartShortcut) => void
   /** Promotes an auto-suggested shortcut into an explicitly starred shortcut. */
   onKeep?: (shortcut: StartShortcut) => void
-  /** Puts the shortcuts in another order, giving their keys in the new one. */
-  onReorder?: (keys: string[]) => void
+  /** Puts the shortcuts in another order, giving their keys in the new one and the key that moved. */
+  onReorder?: (keys: string[], movedKey?: string) => void
   /** Pins or unpins a shortcut's workspace or app in the sidebar dock, from its context menu. */
   onPinChange?: (shortcut: StartShortcut, pinned: boolean) => void
 }
@@ -322,7 +322,7 @@ const StartShortcutsInner = ({ shortcuts, addable = [], onSelect, onAdd, onKeep,
       if (source.sourceZone === START_ZONE) {
         const moved = keys.filter((key) => key !== source.key)
         moved.splice(at, 0, source.key)
-        onReorder?.(moved)
+        onReorder?.(moved, source.key)
         return
       }
       onAdd?.(source.key, at)
@@ -342,7 +342,7 @@ const StartShortcutsInner = ({ shortcuts, addable = [], onSelect, onAdd, onKeep,
   const held = startDrag && !startDrag.result
   // Hovering over another drop zone (e.g. the sidebar dock) copies the tile rather than moving it
   // off the start page, so keep a translucent ghost in its original slot to show it stays here.
-  const copyingAway = Boolean(held && startDrag.pinned && startDrag.overZone !== undefined && startDrag.overZone !== START_ZONE)
+  const copyingAway = Boolean(held && startDrag.pinned && ((startDrag.overZone !== undefined && startDrag.overZone !== START_ZONE) || startDrag.occupiedZone !== undefined))
   const shown = held && startDrag.pinned && !copyingAway ? shortcuts.filter((shortcut) => shortcutKey(shortcut) !== startDrag.key) : shortcuts
   const placeholder = startDrag !== undefined && shown.length === 0 && (held || startDrag.result === 'back')
   const cells: Array<StartShortcut | typeof INCOMING> = [...shown]

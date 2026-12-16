@@ -78,6 +78,7 @@ export const LibraryCard = ({ title, icon, starred, onStarredChange, href, onSel
           <LinkButton
             href={href}
             onClick={onSelect}
+            aria-label={waiting > 0 ? `${title}, ${waiting} waiting` : undefined}
             data-result
             className={cn(TILE, 'cursor-pointer outline-none')}
           >

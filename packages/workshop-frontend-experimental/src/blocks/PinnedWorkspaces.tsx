@@ -164,7 +164,7 @@ export const PinnedWorkspaces = ({ tiles, selectedKey, menuOpenKey, onSelect, on
   const held = drag && !drag.result
   // Hovering over another drop zone (e.g. Start Page shortcuts) copies the tile rather than moving
   // it out of the sidebar, so keep a translucent ghost in its original slot to show it stays here.
-  const copyingAway = Boolean(held && drag.pinned && drag.overZone !== undefined && drag.overZone !== drag.sourceZone)
+  const copyingAway = Boolean(held && drag.pinned && ((drag.overZone !== undefined && drag.overZone !== drag.sourceZone) || drag.occupiedZone !== undefined))
   const shown = held && drag.pinned && !copyingAway ? tiles.filter((tile) => tileKey(tile) !== drag.key) : tiles
   // Kept while the area closes again, after a drag that pinned nothing.
   const placeholder = drag && shown.length === 0 && (held || drag.result === 'back')

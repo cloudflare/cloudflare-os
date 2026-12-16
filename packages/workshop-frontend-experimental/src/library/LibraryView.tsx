@@ -12,7 +12,6 @@ import { GroupedList } from '@/components/GroupedList'
 import type { WorkspaceLooksById } from '@/workspaces/useWorkspaceLooks'
 import { APP, outputDetail, outputKey, outputTitle, outputWorkspace, type LibraryOrder } from './libraryList'
 import { needingYou } from './libraryRecent'
-import { withStar } from './libraryStars'
 import { NewOutputItems, NewOutputMenu } from './NewOutputMenu'
 import type { LibraryState } from './OutputsFeed'
 
@@ -34,7 +33,8 @@ export type LibraryViewProps = {
   formats: BlueprintOutput[]
   /** The keys of the starred outputs, in their order. */
   stars: string[]
-  onStarsChange: (stars: string[]) => void
+  /** Adds or removes an output on the start page. */
+  onStarredChange: (output: OutputSummary, starred: boolean) => void
   onOpenOutput: (output: OutputSummary) => void
   /** An output's page, for its row to link to so that it can be opened in another tab. */
   outputHref?: (output: OutputSummary) => string
@@ -71,7 +71,7 @@ export type LibraryViewProps = {
  * blueprints (plus New on narrow screens or when empty).
  */
 export const LibraryView = ({
-  tab, onTabChange, library, list, formats, stars, onStarsChange, onOpenOutput, outputHref, onOpenWorkspace, workspaceHref, onNew, onExplore, looks, me,
+  tab, onTabChange, library, list, formats, stars, onStarredChange, onOpenOutput, outputHref, onOpenWorkspace, workspaceHref, onNew, onExplore, looks, me,
   actionsOf, waitingOf, sidebarOf, problem,
 }: LibraryViewProps) => {
   const narrow = useNarrowScreen()
@@ -113,7 +113,7 @@ export const LibraryView = ({
     title: outputTitle(output),
     icon: output.output?.icon,
     starred: starredKeys.has(outputKey(output)),
-    onStarredChange: (on: boolean) => onStarsChange(withStar(stars, outputKey(output), on)),
+    onStarredChange: (on: boolean) => onStarredChange(output, on),
     href: outputHref?.(output),
     onSelect: () => onOpenOutput(output),
     more: actionsOf?.(output),

@@ -9,6 +9,7 @@ import { PinTrigger, type PinSource } from './pinDrag'
 import type { SidebarPinning } from './SidebarPinning'
 import type { ListedMember } from './MemberAvatars'
 import { WorkspaceMoreItems, hasWorkspaceMoreItems, type WorkspaceMoreActions, type WorkspaceMoreMenuProps } from './WorkspaceMoreMenu'
+import { workspaceName } from './workspaceName'
 
 export type WorkspaceCardProps = {
   workspaceLabel: string
@@ -84,6 +85,7 @@ export const WorkspaceCard = ({ workspaceLabel, workspaceLook, title, starred, o
           <LinkButton
             href={href}
             onClick={onSelect}
+            aria-label={workspaceName({ title, unread: unread !== undefined, chatsPaused })}
             data-result
             className={cn(TILE, 'outline-none')}
           >

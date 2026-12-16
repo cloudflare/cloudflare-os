@@ -1,7 +1,8 @@
-import { withStar, withStarOrder } from '@/library/libraryStars'
+import { withStarOrder } from '@/library/libraryStars'
 import { workspacePinKey } from '@/prefs/pinKeys'
 import { MAX_WORKSPACE_STARS } from '@/prefs/preferenceFields'
 import type { UserPreferences } from '@/prefs/UserPreferences'
+import { setShortcutStarred } from './shortcutOrder'
 
 /**
  * Those of `listed` that are in `order` (ids, as the preferences' `workspaceStars` or `pinOrder`
@@ -19,13 +20,12 @@ export const orderStarred = <T extends { id: string }>(listed: T[], order: reado
 const keepStars = (preferences: UserPreferences, stars: (current: string[]) => string[]) =>
   preferences.change((current) => ({ workspaceStars: stars(current.workspaceStars).slice(0, MAX_WORKSPACE_STARS) }))
 
-/** Stars a workspace, or unstars it, dropping any stale slot it held in `starOrder`. */
+/**
+ * Adds a workspace to the start page or removes it, clearing or writing its auto-shortcut dismissal
+ * through the same path as the Start Page so removal sticks even with fewer than four shortcuts.
+ */
 export const setWorkspaceStarred = (preferences: UserPreferences, id: string, starred: boolean) => {
-  const key = workspacePinKey(id)
-  preferences.change((current) => ({
-    workspaceStars: withStar(current.workspaceStars, id, starred).slice(0, MAX_WORKSPACE_STARS),
-    ...(current.starOrder.includes(key) && { starOrder: current.starOrder.filter((other) => other !== key) }),
-  }))
+  setShortcutStarred(preferences, workspacePinKey(id), starred, undefined, undefined, { dismiss: !starred })
 }
 
 /** Puts the starred workspaces listed (`order`, their ids) in that order, any others after them. */

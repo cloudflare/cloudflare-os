@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Switch, useListView } from '@gadgets/ui'
 import { mayChange, NO_EDITS, withDeletion, withEdits, withRename } from '@/library/libraryEdits'
 import { libraryList, outputKey, outputTitle } from '@/library/libraryList'
+import { withStar } from '@/library/libraryStars'
 import { ALL_TAB, LibraryView } from '@/library/LibraryView'
 import { FORMATS, PREVIEW_LOOKS, previewOutputs } from './LibraryListPreview'
 import { useReport } from './previewState'
@@ -34,7 +35,7 @@ export const LibraryPagePreview = () => {
             list={list}
             formats={FORMATS}
             stars={stars}
-            onStarsChange={setStars}
+            onStarredChange={(output, on) => setStars((current) => withStar(current, outputKey(output), on))}
             waitingOf={(output) => waiting.get(outputKey(output)) ?? 0}
             onOpenOutput={(output) => say(`open ${outputTitle(output)}`)}
             outputHref={(output) => `#${outputKey(output)}`}

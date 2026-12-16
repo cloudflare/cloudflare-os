@@ -273,8 +273,8 @@ function Home() {
         if (shortcut.suggested) dismissAutoShortcut(preferences, key)
         else setShortcutStarred(preferences, key, false, undefined, undefined, { dismiss: true })
       },
-      onReorder: (keys) => {
-        if (!connection?.blocked()) reorderHybridShortcuts(preferences, hybridKeys, customKeys, keys)
+      onReorder: (keys, movedKey) => {
+        if (!connection?.blocked()) reorderHybridShortcuts(preferences, hybridKeys, customKeys, keys, movedKey)
       },
       onPinChange: (shortcut, pinned) => {
         if (connection?.blocked()) return

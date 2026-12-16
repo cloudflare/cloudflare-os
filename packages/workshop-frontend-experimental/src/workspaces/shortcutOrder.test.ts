@@ -93,20 +93,79 @@ describe('shortcutOrder preferences', () => {
     expect(store.getSnapshot().dismissedAutoShortcuts).toEqual(['workspace:a'])
   })
 
-  it('promotes a suggested tile when reordered ahead of custom shortcuts or earlier in the grid', async () => {
+  it('promotes enough suggestions to keep the moved tile in the exact slot the user picked', async () => {
     const { store, server } = started()
     await server().updated({})
-    setShortcutStarred(store, workspacePinKey('c1'), true, [])
+    setShortcutStarred(store, workspacePinKey('c'), true, [])
 
-    // Reordering custom-only leaves suggestions untouched.
-    reorderHybridShortcuts(store, ['workspace:c1', 'workspace:s1', 'app:w/2'], ['workspace:c1'], ['workspace:c1', 'workspace:s1', 'app:w/2'])
-    expect(store.getSnapshot().workspaceStars).toEqual(['c1'])
-    expect(store.getSnapshot().starredOutputs).toEqual([])
+    const candidates = [
+      { key: 'workspace:c', lastActive: 500 },
+      { key: 'workspace:a', lastActive: 400 },
+      { key: 'workspace:b', lastActive: 300 },
+      { key: 'workspace:d', lastActive: 200 },
+    ]
+    const renderKeys = () => {
+      const { workspaceStars, starOrder, dismissedAutoShortcuts } = store.getSnapshot()
+      const starred = orderShortcuts(
+        workspaceStars.map((id) => ({ key: workspacePinKey(id) })),
+        starOrder,
+      )
+      return fillHybridShortcuts({ starred, candidates, frequentVisits: [], dismissed: dismissedAutoShortcuts })
+    }
 
-    // Dragging suggested app:w/2 to slot 0 promotes it and preserves exact visual order.
-    reorderHybridShortcuts(store, ['workspace:c1', 'workspace:s1', 'app:w/2'], ['workspace:c1'], ['app:w/2', 'workspace:c1', 'workspace:s1'])
-    expect(store.getSnapshot().starredOutputs).toEqual([{ workspaceId: 'w', workpieceId: 2 }])
-    expect(store.getSnapshot().starOrder).toEqual(['app:w/2', 'workspace:c1'])
+    // No-op drop leaves suggestions untouched.
+    reorderHybridShortcuts(
+      store,
+      ['workspace:c', 'workspace:a', 'workspace:b', 'workspace:d'],
+      ['workspace:c'],
+      ['workspace:c', 'workspace:a', 'workspace:b', 'workspace:d'],
+      'workspace:d',
+    )
+    expect(store.getSnapshot().workspaceStars).toEqual(['c'])
+
+    // Moving D between A and B promotes A and D so D stays at slot 2 ([C, A, D, B]).
+    reorderHybridShortcuts(
+      store,
+      ['workspace:c', 'workspace:a', 'workspace:b', 'workspace:d'],
+      ['workspace:c'],
+      ['workspace:c', 'workspace:a', 'workspace:d', 'workspace:b'],
+      'workspace:d',
+    )
+    expect(renderKeys().map(({ key, suggested }) => ({ key, suggested }))).toEqual([
+      { key: 'workspace:c', suggested: false },
+      { key: 'workspace:a', suggested: false },
+      { key: 'workspace:d', suggested: false },
+      { key: 'workspace:b', suggested: true },
+    ])
+
+    // Fresh store: moving suggestion A one slot right ([C, B, A, D]) promotes B and A so A stays promoted at slot 2.
+    const second = started()
+    await second.server().updated({})
+    setShortcutStarred(second.store, workspacePinKey('c'), true, [])
+    reorderHybridShortcuts(
+      second.store,
+      ['workspace:c', 'workspace:a', 'workspace:b', 'workspace:d'],
+      ['workspace:c'],
+      ['workspace:c', 'workspace:b', 'workspace:a', 'workspace:d'],
+      'workspace:a',
+    )
+    expect(second.store.getSnapshot().starOrder).toEqual(['workspace:c', 'workspace:b', 'workspace:a'])
+    expect(second.store.getSnapshot().workspaceStars).toEqual(['a', 'b', 'c'])
+
+    // Reordering custom tiles only leaves trailing suggestions unpromoted.
+    const third = started()
+    await third.server().updated({})
+    setShortcutStarred(third.store, workspacePinKey('c1'), true, [])
+    setShortcutStarred(third.store, workspacePinKey('c2'), true, ['workspace:c1'])
+    reorderHybridShortcuts(
+      third.store,
+      ['workspace:c1', 'workspace:c2', 'workspace:a', 'workspace:b'],
+      ['workspace:c1', 'workspace:c2'],
+      ['workspace:c2', 'workspace:c1', 'workspace:a', 'workspace:b'],
+      'workspace:c2',
+    )
+    expect(third.store.getSnapshot().workspaceStars).toEqual(['c2', 'c1'])
+    expect(third.store.getSnapshot().starOrder).toEqual(['workspace:c2', 'workspace:c1'])
   })
 })
 

@@ -2,32 +2,49 @@ import { useLayoutEffect, useRef } from 'react'
 import { animate } from 'motion/react'
 import { isMotionOff, motionTransition } from '@gadgets/ui'
 
-type HeroEntry = { element: HTMLElement; left?: number; top?: number; width?: number; leftAt?: number }
+type LiveHero = { element: HTMLElement }
+type HeroRect = { left: number; top: number; width: number }
+type DepartedHero = HeroRect & { leftAt: number; timer: ReturnType<typeof setTimeout> }
 
-// Live heroes on screen, and recently unmounted ones for immediate cross-route handoffs.
-const onScreen = new Map<string, HeroEntry>()
-const departed = new Map<string, HeroEntry>()
+// Live heroes on screen, and recently unmounted geometry-only snapshots for immediate cross-route handoffs.
+const onScreen = new Map<string, LiveHero>()
+const departed = new Map<string, DepartedHero>()
 const HANDOFF_WINDOW_MS = 200
 const FLIGHT = { type: 'spring', duration: 0.44, bounce: 0.12 } as const
 
-const rectOf = (entry: HeroEntry | undefined) => {
-  if (!entry) return undefined
-  if (entry.left !== undefined && entry.top !== undefined && entry.width !== undefined) {
-    if (entry.leftAt !== undefined && performance.now() - entry.leftAt > HANDOFF_WINDOW_MS) return undefined
-    return { left: entry.left, top: entry.top, width: entry.width }
-  }
-  if (!entry.element.isConnected) return undefined
-  const box = entry.element.getBoundingClientRect()
+const measureLive = (hero: LiveHero | undefined, exclude?: HTMLElement): HeroRect | undefined => {
+  if (!hero || hero.element === exclude || !hero.element.isConnected) return undefined
+  const box = hero.element.getBoundingClientRect()
   return box.width > 0 && box.height > 0 ? { left: box.left, top: box.top, width: box.width } : undefined
 }
 
-const findPredecessor = (name: string | undefined) => {
-  if (!name) return undefined
-  const live = onScreen.get(name)
-  if (live) return live
-  const left = departed.get(name)
-  if (left && (left.leftAt === undefined || performance.now() - left.leftAt <= HANDOFF_WINDOW_MS)) return left
-  return undefined
+const takeDeparted = (name: string): HeroRect | undefined => {
+  const saved = departed.get(name)
+  if (!saved) return undefined
+  clearTimeout(saved.timer)
+  departed.delete(name)
+  if (performance.now() - saved.leftAt > HANDOFF_WINDOW_MS) return undefined
+  return { left: saved.left, top: saved.top, width: saved.width }
+}
+
+const saveDeparted = (name: string, rect: HeroRect) => {
+  const previous = departed.get(name)
+  if (previous) clearTimeout(previous.timer)
+  const saved: DepartedHero = {
+    ...rect,
+    leftAt: performance.now(),
+    timer: setTimeout(() => {
+      if (departed.get(name) === saved) departed.delete(name)
+    }, HANDOFF_WINDOW_MS),
+  }
+  departed.set(name, saved)
+}
+
+const hasPredecessor = (name: string | undefined) => {
+  if (!name) return false
+  if (onScreen.has(name)) return true
+  const saved = departed.get(name)
+  return saved !== undefined && performance.now() - saved.leftAt <= HANDOFF_WINDOW_MS
 }
 
 /**
@@ -37,22 +54,20 @@ const findPredecessor = (name: string | undefined) => {
  */
 export const useSharedHero = <T extends HTMLElement = HTMLDivElement>(name: string | undefined) => {
   const ref = useRef<T>(null)
-  // Track the predecessor for the current `name` during render (before commit unmounts the previous route).
-  const tracked = useRef<{ name: string | undefined; predecessor: HeroEntry | undefined }>({ name: undefined, predecessor: undefined })
+  // Check whether a predecessor exists during render (before commit unmounts the previous route).
+  const tracked = useRef<{ name: string | undefined; carried: boolean }>({ name: undefined, carried: false })
   if (tracked.current.name !== name) {
-    tracked.current = { name, predecessor: findPredecessor(name) }
+    tracked.current = { name, carried: hasPredecessor(name) }
   }
-  const { predecessor } = tracked.current
-  const carried = !isMotionOff() && predecessor !== undefined
+  const carried = !isMotionOff() && tracked.current.carried
 
   useLayoutEffect(() => {
     const element = ref.current
     if (!name || !element) return
 
-    const from = rectOf(predecessor) ?? rectOf(departed.get(name))
-    departed.delete(name)
+    const from = measureLive(onScreen.get(name), element) ?? takeDeparted(name)
 
-    const entry: HeroEntry = { element }
+    const entry: LiveHero = { element }
     onScreen.set(name, entry)
 
     let controls: ReturnType<typeof animate> | undefined
@@ -80,15 +95,11 @@ export const useSharedHero = <T extends HTMLElement = HTMLDivElement>(name: stri
       const box = element.getBoundingClientRect()
       element.style.translate = ''
       if (box.width > 0 && box.height > 0) {
-        entry.left = box.left
-        entry.top = box.top
-        entry.width = box.width
-        entry.leftAt = performance.now()
-        departed.set(name, entry)
+        saveDeparted(name, { left: box.left, top: box.top, width: box.width })
       }
       if (onScreen.get(name) === entry) onScreen.delete(name)
     }
-  }, [name, predecessor])
+  }, [name])
 
   return { ref, carried }
 }

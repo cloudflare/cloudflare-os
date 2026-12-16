@@ -15,31 +15,45 @@ const notifyVisitRecorded = () => {
 
 /**
  * Records a visit to `target` in the user's account whenever the active workspace or library output
- * changes. Fire-and-forget: failures (such as a dropped connection or a rolling deploy) are ignored.
+ * changes. Fire-and-forget: failures (such as a dropped connection or a rolling deploy) are ignored,
+ * and a socket reconnect only retries a visit that has not yet been recorded.
  */
 export const useRecordVisit = (target: VisitTarget | undefined) => {
-  const { api, reconnecting } = useApi()
+  const { api, user, reconnecting } = useApi()
   const kind = target?.kind
   const workspaceId = target?.workspaceId
   const workpieceId = target?.kind === 'output' ? target.workpieceId : undefined
   const key = target ? visitTargetPinKey(target) : undefined
-  const lastRecorded = useRef<{ api: unknown; key: string | undefined }>({ api: undefined, key: undefined })
+  const state = useRef<{ userId: string | undefined; key: string | undefined; status: 'idle' | 'pending' | 'recorded'; api?: unknown }>({
+    userId: undefined,
+    key: undefined,
+    status: 'idle',
+  })
 
   useEffect(() => {
     if (!kind || !workspaceId || !key) {
-      lastRecorded.current = { api, key: undefined }
+      state.current = { userId: user.id, key: undefined, status: 'idle' }
       return
     }
+    const sameVisit = state.current.userId === user.id && state.current.key === key
+    if (sameVisit && state.current.status === 'recorded') return
     if (reconnecting) return
-    if (lastRecorded.current.api === api && lastRecorded.current.key === key) return
-    lastRecorded.current = { api, key }
+    if (sameVisit && state.current.status === 'pending' && state.current.api === api) return
+
+    const attempt = { userId: user.id, key, status: 'pending' as const, api }
+    state.current = attempt
     const nextTarget: VisitTarget = kind === 'output'
       ? { kind: 'output', workspaceId, workpieceId: workpieceId! }
       : { kind: 'workspace', workspaceId }
     void api.recordVisit(nextTarget)
-      .then(() => notifyVisitRecorded())
-      .catch(() => {})
-  }, [api, reconnecting, key, kind, workspaceId, workpieceId])
+      .then(() => {
+        if (state.current === attempt) state.current = { userId: user.id, key, status: 'recorded' }
+        notifyVisitRecorded()
+      })
+      .catch(() => {
+        if (state.current === attempt) state.current = { userId: user.id, key, status: 'idle' }
+      })
+  }, [api, user.id, reconnecting, key, kind, workspaceId, workpieceId])
 }
 
 /**

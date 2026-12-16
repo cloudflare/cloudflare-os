@@ -152,16 +152,19 @@ export const leaveStarOrder = (preferences: UserPreferences, key: string) => {
 }
 
 /**
- * Reorders the hybrid Start Page shortcuts to match `nextKeys`. Any auto-suggested key that moved
- * ahead of a custom shortcut (or earlier than its previous index) is automatically promoted into a
- * starred shortcut so the user's explicit placement sticks.
+ * Reorders the hybrid Start Page shortcuts to match `nextKeys`. When a tile moves past or into the
+ * suggestion range, every suggestion up through the furthest custom shortcut or `movedKey`'s new
+ * slot is promoted into a starred shortcut so the tile stays in the exact slot the user picked.
  */
 export const reorderHybridShortcuts = (
   preferences: UserPreferences,
   previousKeys: readonly string[],
   customKeys: readonly string[],
   nextKeys: readonly string[],
+  movedKey?: string,
 ) => {
+  if (nextKeys.length === previousKeys.length && nextKeys.every((key, index) => key === previousKeys[index])) return
+
   const customSet = new Set(customKeys)
   const previousIndex = new Map(previousKeys.map((key, index) => [key, index]))
   let lastCustomIndex = -1
@@ -169,11 +172,19 @@ export const reorderHybridShortcuts = (
     if (customSet.has(key)) lastCustomIndex = index
   })
 
+  let movedIndex = movedKey !== undefined ? nextKeys.indexOf(movedKey) : -1
+  if (movedIndex === -1 && movedKey === undefined) {
+    nextKeys.forEach((key, index) => {
+      if (customSet.has(key)) return
+      const prev = previousIndex.get(key)
+      if (prev !== undefined && index !== prev) movedIndex = Math.max(movedIndex, index)
+    })
+  }
+
+  const cutoff = Math.max(lastCustomIndex, movedIndex)
   const promoted = new Set<string>()
   nextKeys.forEach((key, index) => {
-    if (customSet.has(key)) return
-    const prev = previousIndex.get(key)
-    if (index < lastCustomIndex || (prev !== undefined && index < prev)) promoted.add(key)
+    if (!customSet.has(key) && index <= cutoff) promoted.add(key)
   })
 
   const nextCustomOrder = nextKeys.filter((key) => customSet.has(key) || promoted.has(key))

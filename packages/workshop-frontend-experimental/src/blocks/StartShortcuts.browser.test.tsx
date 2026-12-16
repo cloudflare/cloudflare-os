@@ -3,8 +3,12 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import '@/styles.css'
+import { CHATS_PAUSED } from './ChatsPausedMark'
 import { ChatStart } from './ChatStart'
+import { LibraryCard } from './LibraryCard'
+import { PinDragProvider, usePinTrigger, usePinZone } from './pinDrag'
 import { StartShortcuts, type StartShortcut, type StartShortcutChoice, type StartShortcutsProps } from './StartShortcuts'
+import { WorkspaceCard } from './WorkspaceCard'
 
 let host: HTMLDivElement | undefined
 let root: Root | undefined
@@ -111,7 +115,7 @@ describe('StartShortcuts', () => {
     expect(onAdd).toHaveBeenCalledWith('workspace:budget')
   })
 
-  it('reorders shortcuts with Alt and an arrow key', async () => {
+  it('reorders shortcuts with Alt and an arrow key and reports the moved key', async () => {
     const { container, onReorder } = mount()
     const first = await vi.waitFor(() => {
       const found = container.querySelector<HTMLAnchorElement>('a[aria-label="Engineering Notes, unread"]')
@@ -120,7 +124,7 @@ describe('StartShortcuts', () => {
     })
     first.focus()
     await userEvent.keyboard('{Alt>}{ArrowRight}{/Alt}')
-    expect(onReorder).toHaveBeenCalledWith(['app:notes/1', 'workspace:notes'])
+    expect(onReorder).toHaveBeenCalledWith(['app:notes/1', 'workspace:notes'], 'workspace:notes')
   })
 
   it('renders nothing when there are no shortcuts and nothing addable', async () => {
@@ -214,5 +218,119 @@ describe('StartShortcuts', () => {
 
     await userEvent.click(keepItem)
     expect(onKeep).toHaveBeenCalledWith({ ...SHORTCUTS[0], suggested: true })
+  })
+
+  it('preserves a sidebar pin when dropped onto a start zone that already holds it, and unpins outside both zones', async () => {
+    const sidebarUnpin = vi.fn<() => void>()
+    const sidebarDrop = vi.fn<() => void>()
+    const startDrop = vi.fn<() => void>()
+    const startUnpin = vi.fn<() => void>()
+
+    function TwoZones() {
+      const trigger = usePinTrigger((el) => {
+        const tile = el.closest('[data-test-tile]')
+        if (!tile) return undefined
+        return { key: 'workspace:notes', ghost: <span>EN</span>, pinned: true, sourceZone: 'sidebar', from: tile }
+      })
+      usePinZone({
+        id: 'sidebar',
+        has: (key) => key === 'workspace:notes',
+        place: (_, x, y) => {
+          const box = document.querySelector('[data-zone="sidebar"]')?.getBoundingClientRect()
+          const over = box !== undefined && x >= box.left && x <= box.right && y >= box.top && y <= box.bottom
+          return { over, at: 0 }
+        },
+        drop: sidebarDrop,
+        unpin: sidebarUnpin,
+        tileIcon: () => document.querySelector('[data-test-tile]'),
+      })
+      usePinZone({
+        id: 'start',
+        has: (key) => key === 'workspace:notes',
+        place: (_, x, y) => {
+          const box = document.querySelector('[data-zone="start"]')?.getBoundingClientRect()
+          const over = box !== undefined && x >= box.left && x <= box.right && y >= box.top && y <= box.bottom
+          return { over, at: 0 }
+        },
+        drop: startDrop,
+        unpin: startUnpin,
+        tileIcon: () => document.querySelector('[data-zone="start"]'),
+      })
+      return (
+        <div className="flex gap-16 p-8">
+          <div data-zone="sidebar" {...trigger} className="size-24 bg-kumo-tint">
+            <button type="button" data-test-tile className="size-12">EN</button>
+          </div>
+          <div data-zone="start" className="size-24 bg-kumo-tint">Start</div>
+        </div>
+      )
+    }
+
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+    root.render(<PinDragProvider><TwoZones /></PinDragProvider>)
+
+    const tile = await vi.waitFor(() => {
+      const el = host!.querySelector<HTMLElement>('[data-test-tile]')
+      expect(el).not.toBeNull()
+      return el!
+    })
+    const startZone = host.querySelector<HTMLElement>('[data-zone="start"]')!
+    const from = tile.getBoundingClientRect()
+    const to = startZone.getBoundingClientRect()
+
+    // Drag from sidebar onto start (which already has `workspace:notes`): must preserve the sidebar pin.
+    tile.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1, pointerType: 'mouse', clientX: from.left + 10, clientY: from.top + 10 }))
+    window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 1, pointerType: 'mouse', clientX: to.left + 20, clientY: to.top + 20 }))
+    window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1, pointerType: 'mouse', clientX: to.left + 20, clientY: to.top + 20 }))
+
+    await vi.waitFor(() => expect(document.documentElement.hasAttribute('data-pin-dragging')).toBe(false))
+    expect(sidebarUnpin).not.toHaveBeenCalled()
+    expect(startDrop).not.toHaveBeenCalled()
+    expect(startUnpin).not.toHaveBeenCalled()
+
+    // Wait for settle animation/frame before starting a second drag outside both zones.
+    await vi.waitFor(() => expect(document.querySelector('[aria-hidden="true"].pointer-events-none.fixed')).toBeNull())
+
+    tile.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 2, pointerType: 'mouse', clientX: from.left + 10, clientY: from.top + 10 }))
+    window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 2, pointerType: 'mouse', clientX: to.right + 120, clientY: to.bottom + 120 }))
+    window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 2, pointerType: 'mouse', clientX: to.right + 120, clientY: to.bottom + 120 }))
+
+    expect(sidebarUnpin).toHaveBeenCalledTimes(1)
+  })
+
+  it('announces unread, paused, and waiting status on WorkspaceCard and LibraryCard tiles', async () => {
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+    root.render(
+      <div className="flex gap-4">
+        <WorkspaceCard
+          workspaceLabel="EN"
+          title="Engineering Notes"
+          starred={false}
+          onStarredChange={() => {}}
+          href="/workspace/notes"
+          unread={{ onMarkRead: () => {} }}
+          chatsPaused
+          onSelect={() => {}}
+        />
+        <LibraryCard
+          title="Q3 Plan"
+          kind="Document"
+          icon="fileText"
+          workspace={{ title: 'Engineering Notes', label: 'EN', onSelect: () => {} }}
+          starred={false}
+          onStarredChange={() => {}}
+          href="/app/notes-1"
+          waiting={3}
+          onSelect={() => {}}
+        />
+      </div>,
+    )
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector(`a[aria-label="Engineering Notes, unread, ${CHATS_PAUSED.toLowerCase()}"]`)).not.toBeNull()
+      expect(host!.querySelector('a[aria-label="Q3 Plan, 3 waiting"]')).not.toBeNull()
+    })
   })
 })
