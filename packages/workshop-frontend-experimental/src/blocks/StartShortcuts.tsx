@@ -110,14 +110,18 @@ const visibleBoundsOf = (element: HTMLElement) => {
   return { left, top, right, bottom }
 }
 
-const placeAmongShortcuts = (area: HTMLElement | null, x: number, y: number) => {
+const placeAmongShortcuts = (area: HTMLElement | null, x: number, y: number, includeAppend = false) => {
   if (!area) return undefined
   const box = visibleBoundsOf(area)
   if (x < box.left || x > box.right || y < box.top || y > box.bottom) return undefined
   // Also exclude parts covered by an overlay (such as a floating header or another pane).
   const hit = document.elementFromPoint(x, y)
   if (hit && !area.contains(hit)) return undefined
-  const cells = Array.from(area.querySelectorAll<HTMLElement>(`[data-card]:not([data-card="${ADD_TILE}"])`))
+  // Before an incoming drag mounts its placeholder, include the trailing `+` tile as the append
+  // slot (unless an auto-suggestion will step aside to keep the grid length unchanged).
+  const hasIncoming = area.querySelector(`[data-card="${INCOMING}"]`) !== null
+  const selector = includeAppend && !hasIncoming ? '[data-card]' : `[data-card]:not([data-card="${ADD_TILE}"])`
+  const cells = Array.from(area.querySelectorAll<HTMLElement>(selector))
   if (cells.length === 0) return 0
   const slots = cells.map((cell) => ({ left: cell.offsetLeft, top: cell.offsetTop, width: cell.offsetWidth, height: cell.offsetHeight }))
   const grid = cells[0].offsetParent?.getBoundingClientRect() ?? area.getBoundingClientRect()
@@ -348,8 +352,9 @@ const StartShortcutsInner = ({ shortcuts, addable = [], autoSlots = 4, onSelect,
   usePinZone({
     id: START_ZONE,
     has: (key) => keys.includes(key),
-    place: (_, x, y) => {
-      const at = placeAmongShortcuts(dropRef.current, x, y)
+    place: (source, x, y) => {
+      const willStepAside = shortcuts.length >= autoSlots && Boolean(shortcuts[shortcuts.length - 1]?.suggested)
+      const at = placeAmongShortcuts(dropRef.current, x, y, source.sourceZone !== START_ZONE && !willStepAside)
       return at === undefined ? { over: false, at: 0 } : { over: true, at }
     },
     drop: (source, at) => {

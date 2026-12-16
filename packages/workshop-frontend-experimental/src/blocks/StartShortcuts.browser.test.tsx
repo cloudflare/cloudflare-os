@@ -342,7 +342,7 @@ describe('StartShortcuts', () => {
 
     await vi.waitFor(() => {
       expect(host!.querySelector(`a[aria-label="Engineering Notes, unread, ${CHATS_PAUSED.toLowerCase()}"]`)).not.toBeNull()
-      expect(host!.querySelector('a[aria-label="Q3 Plan, Engineering Notes, 3 waiting"]')).not.toBeNull()
+      expect(host!.querySelector('a[aria-label="Q3 Plan, Document, Engineering Notes, 3 waiting"]')).not.toBeNull()
     })
     expect(host.textContent).toContain('Engineering Notes')
   })

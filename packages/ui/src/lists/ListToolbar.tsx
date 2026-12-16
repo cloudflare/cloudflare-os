@@ -143,6 +143,7 @@ export const ListToolbar = ({ noun, search, searchExpanded = false, searchAutoFo
         ? {
             icon: SortByDown02Icon,
             label: currentOrderLabel,
+            'aria-label': `${order.groups ? 'Group and sort' : 'Sort'}: ${currentOrderLabel}`,
             caret: true,
             triggerClassName: cn('text-kumo-subtle hover:text-kumo-default', lifted),
           }
