@@ -52,7 +52,6 @@ import {
 import {
   nameChatActivitySpans,
   readPageActivityTitles,
-  type ActivityTitleQuickModel,
 } from "./activity-titles.js";
 import { filesEqual, threeWayMerge, type MergeResult } from "./three-way-merge";
 import {
@@ -1170,10 +1169,6 @@ class OverseerImpl implements AgentHooks {
   // Per-chat in-memory state for running agents.
   #liveChats = new Map<number, LiveChatContext>();
   #chatSubscribers: Set<RpcStub<AiChatSubscriber>> = new Set();
-  // Single-flight reservations (`chatId:key`) and latest-writer tokens (`chatId:firstSeq:kind`)
-  // for in-progress quick-model activity title lookups.
-  #activityTitleInFlight = new Map<string, Promise<string | undefined>>();
-  #activityAnchorOwner = new Map<string, symbol>();
   readonly cacheWarmer: ChatCacheWarmer;
 
   #autoApprovalDrainer: AutoApprovalDrainer;
@@ -1459,7 +1454,6 @@ class OverseerImpl implements AgentHooks {
   // removes them itself.)
   destroyLiveChat(chatId: number) {
     this.cacheWarmer.end(chatId, "deleted");
-    this.#clearActivityTitleState(chatId);
     this.#resumeErrors.delete(chatId);
     this.#unregisterRunningAgent(chatId);
     let meta = this.storage.chatMeta.get(chatId);
@@ -1482,41 +1476,6 @@ class OverseerImpl implements AgentHooks {
     for (let chatId of Array.from(this.#liveChats.keys())) {
       this.destroyLiveChat(chatId);
     }
-    this.#activityTitleInFlight.clear();
-    this.#activityAnchorOwner.clear();
-  }
-
-  #clearActivityTitleState(chatId: number): void {
-    const prefix = `${chatId}:`;
-    for (const key of this.#activityTitleInFlight.keys()) {
-      if (key.startsWith(prefix)) this.#activityTitleInFlight.delete(key);
-    }
-    for (const key of this.#activityAnchorOwner.keys()) {
-      if (key.startsWith(prefix)) this.#activityAnchorOwner.delete(key);
-    }
-  }
-
-
-  async nameChatActivity(
-    chatId: number,
-    spans: readonly ChatActivitySpan[],
-    getCallerQuickModel: () => Promise<ActivityTitleQuickModel | undefined>,
-  ): Promise<Record<string, string>> {
-    return nameChatActivitySpans(
-      {
-        env: this.env,
-        gadgetId: this.ctx.id.toString(),
-        storage: this.storage,
-        inFlight: this.#activityTitleInFlight,
-        anchorOwner: this.#activityAnchorOwner,
-        isDeleted: () => !this.ownerId || this.storage.deleting.get(),
-        getChatMetaOrThrow: (id) => this.getChatMetaOrThrow(id),
-        nextChatSequencePeek: (id) => this.nextChatSequencePeek(id),
-        getCallerQuickModel,
-      },
-      chatId,
-      spans,
-    );
   }
 
   // Register a newly-started (or resumed) agent turn. Called at the start of `startAgent` /
@@ -1706,8 +1665,6 @@ class OverseerImpl implements AgentHooks {
     });
     this.#listingAcks.clear();
     this.#userRetryAt.clear();
-    this.#activityTitleInFlight.clear();
-    this.#activityAnchorOwner.clear();
     this.ownerId = undefined;
     this.#accountGrant = undefined;
     this.#userUpdatesRetryAt = 0;
@@ -17257,12 +17214,25 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   }
 
   async nameChatActivity(chatId: number, spans: ChatActivitySpan[]): Promise<Record<string, string>> {
-    return this.impl.nameChatActivity(chatId, spans, async () => {
-      let userMeta = await retryOnDoReset(
-          () => this.#clientUser.getChatContext(null), this.impl.logger);
-      return userMeta.quickModel
-          ? { config: userMeta.quickModel, initiator: userMeta.profile } : undefined;
-    });
+    let meta = this.impl.getChatMetaOrThrow(chatId);
+    return nameChatActivitySpans(
+      {
+        env: this.impl.env,
+        gadgetId: this.impl.ctx.id.toString(),
+        storage: this.impl.storage,
+        isDeleted: () => !this.impl.ownerId || this.impl.storage.deleting.get(),
+        nextSequence: this.impl.nextChatSequencePeek(chatId),
+        active: meta.activeAgent !== undefined,
+        getCallerQuickModel: async () => {
+          let userMeta = await retryOnDoReset(
+              () => this.#clientUser.getChatContext(null), this.impl.logger);
+          return userMeta.quickModel
+              ? { config: userMeta.quickModel, initiator: userMeta.profile } : undefined;
+        },
+      },
+      chatId,
+      spans,
+    );
   }
 
   async newChat(initialMessage: string | SlashCommandRequest, chosenModelId: string | null,
