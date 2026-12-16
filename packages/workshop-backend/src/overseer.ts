@@ -9599,9 +9599,9 @@ class OverseerImpl implements AgentHooks {
   // Gadgets whose capture demand was deferred by an active hold (including shared viewers without
   // an owner eager demand lease); flushed immediately when the last hold releases.
   #deferredThumbnailDemand = new Set<WorkpieceId>();
-  // Keys whose R2 DELETE is currently in flight, preventing duplicate DELETEs across alarm passes
-  // while letting newly journaled keys dispatch immediately.
-  #inFlightR2DeleteKeys = new Set<string>();
+  // Keys whose R2 DELETE is in flight -> expiry timestamp (30 s); prevents duplicate DELETEs during
+  // short retries while letting later keys page past a stalled batch and expiring stuck reservations.
+  #inFlightR2DeleteKeys = new Map<string, number>();
   // Bound to the specific live turn context (not just chatId) so tearing down or deleting a chat
   // mid-turn still releases every hold unconditionally when the turn settles.
   #agentThumbnailHolds = new Map<object, Map<WorkpieceId, () => void>>();
@@ -10122,11 +10122,22 @@ class OverseerImpl implements AgentHooks {
         this.storage.pendingThumbnailUploads.delete(upload.key);
       }
     }
-    let pending = Array.from(this.storage.pendingThumbnailDeletes.list({limit: 100}))
-      .filter(item => !this.#inFlightThumbnailUploads.has(item.key) && !this.#inFlightR2DeleteKeys.has(item.key));
+    let sweepNow = Date.now();
+    for (let [key, expiresAt] of this.#inFlightR2DeleteKeys) {
+      if (expiresAt <= sweepNow) this.#inFlightR2DeleteKeys.delete(key);
+    }
+    let pending: Array<{ key: string; createdAt: number }> = [];
+    for (let item of this.storage.pendingThumbnailDeletes.list()) {
+      if (this.#inFlightThumbnailUploads.has(item.key)) continue;
+      let inFlightUntil = this.#inFlightR2DeleteKeys.get(item.key);
+      if (inFlightUntil !== undefined && inFlightUntil > sweepNow) continue;
+      pending.push(item);
+      if (pending.length >= 100) break;
+    }
     if (pending.length === 0) return;
     let keys = pending.map(item => item.key);
-    for (let key of keys) this.#inFlightR2DeleteKeys.add(key);
+    let reservationExpiry = sweepNow + 30_000;
+    for (let key of keys) this.#inFlightR2DeleteKeys.set(key, reservationExpiry);
     let deleteOp = (async () => {
       try {
         await this.env.BLUEPRINT_CONTENT.delete(keys);
@@ -10139,7 +10150,11 @@ class OverseerImpl implements AgentHooks {
           }
         });
       } finally {
-        for (let key of keys) this.#inFlightR2DeleteKeys.delete(key);
+        for (let key of keys) {
+          if (this.#inFlightR2DeleteKeys.get(key) === reservationExpiry) {
+            this.#inFlightR2DeleteKeys.delete(key);
+          }
+        }
       }
     })();
     this.ctx.waitUntil(deleteOp.catch(() => {}));
