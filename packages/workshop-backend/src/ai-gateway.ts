@@ -15,6 +15,17 @@ import type { UserAiModelRecord } from "./storage-schema/user-storage.js";
 const QUICK_MODEL_ID = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 
 /**
+ * Fast, high-craft model used by deployment-funded background tasks that need stronger visual or
+ * spatial judgment than QUICK_MODEL_ID (custom workspace and gadget icons). completeText() runs
+ * it with thinking: false, which selects low effort on Sonnet 5.5 (measured 2026-12-16 on AI
+ * Gateway: 10/10 icon canonicalizer pass rate, 0 thinking tokens, ~1.0s TTFT, 2.5-3.3s median).
+ */
+export const FAST_QUALITY_MODEL = {
+  provider: "anthropic",
+  model: "claude-sonnet-5-5",
+} as const satisfies Pick<AiModelConfig, "provider" | "model">;
+
+/**
  * Providers AI Gateway serves: the ones gatewayNativeModel() in ai-models.ts has a route for.
  * Ollama has none, so a model added under it could never run.
  */
@@ -299,6 +310,22 @@ export class GatewayModels {
     let config = this.runConfig(id);
     if (!model || !config || model.mode === "disabled") return undefined;
     return { profile: { type: "agent", id, name: model.name }, config };
+  }
+
+  /**
+   * The deployment's fast, high-craft model for background tasks (e.g. custom icon generation), or
+   * undefined when the deployment does not enable its provider or an admin disabled the model.
+   */
+  getFastQualityModelConfig(): AiModelConfig | undefined {
+    let model = this.#byId.get(FAST_QUALITY_MODEL.model);
+    if (!model || model.provider !== FAST_QUALITY_MODEL.provider || model.mode === "disabled") {
+      return undefined;
+    }
+    return {
+      provider: FAST_QUALITY_MODEL.provider,
+      model: FAST_QUALITY_MODEL.model,
+      apiToken: "",
+    };
   }
 
   /**
