@@ -1523,7 +1523,7 @@ class PluginTools extends RpcTarget implements T.EmDashPluginTools {
     this.#s.close();
   }
 
-  async list(): Promise<{ name: string; description?: string }[]> {
+  async list(): Promise<{ name: string; description?: string; needsReselection?: boolean }[]> {
     return this.#s.read("list");
   }
 

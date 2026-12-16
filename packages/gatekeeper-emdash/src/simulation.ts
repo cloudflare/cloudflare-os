@@ -599,7 +599,18 @@ export function overlay(
       if (first && sameResource(r, change) && change.method === "createDraft") {
         const item = draft(change, result.titleField);
         sources.set(change.key, obj(item.fields));
-        if (options.locale && options.locale !== item.locale) continue;
+        if (options.locale) {
+          const locales = result.draftLocales;
+          const code = item.locale ?? locales?.defaultLocale;
+          if (!code)
+            throw new Error(
+              "Cannot confirm the default locale for this pending draft. List without a locale filter or wait for approval.",
+            );
+          const resolve = (locale: unknown) =>
+            locales?.canonical.get(str(locale).toLowerCase()) ?? str(locale);
+          item.locale = resolve(code);
+          if (resolve(options.locale).toLowerCase() !== str(item.locale).toLowerCase()) continue;
+        }
         if (
           options.query &&
           !JSON.stringify(item.fields).toLowerCase().includes(String(options.query).toLowerCase())

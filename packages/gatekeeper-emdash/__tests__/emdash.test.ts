@@ -645,6 +645,56 @@ describe("queued changes", () => {
     expect(results.map((r) => r.status).toSorted()).toEqual(["fulfilled", "rejected"]);
     expect(queue.submitAction).toHaveBeenCalledTimes(1);
   });
+  it.each(["en", "fr"])(
+    "uses the %s site default and canonical locales for pending drafts",
+    async (defaultLocale) => {
+      const { session, get, queue, api } = setup();
+      const fallback = get.getMockImplementation()!;
+      get.mockImplementation(async (path, params) =>
+        path === "manifest"
+          ? {
+              contentLocale: { defaultLocale },
+              i18n: { locales: ["en", "fr"], localeAliases: { "fr-CA": "fr" } },
+            }
+          : fallback(path, params),
+      );
+      const posts = await session({ kind: "Collection", id: "posts" });
+      const implicit = await posts.write("createDraft", { input: { fields: story.data } });
+      const explicit = await posts.write("createDraft", {
+        input: { fields: story.data, locale: "FR" },
+      });
+      const list = (locale: string) =>
+        posts.read<Data[]>("listEntries", { options: { status: "draft", locale } });
+      expect(await list("en")).toMatchObject(
+        defaultLocale === "en" ? [{ id: implicit, locale: "en" }] : [],
+      );
+      for (const locale of ["fr", "FR", "fr-CA"]) {
+        expect(await list(locale)).toMatchObject([
+          { id: explicit, locale: "fr" },
+          ...(defaultLocale === "fr" ? [{ id: implicit, locale: "fr" }] : []),
+        ]);
+      }
+      const need = requirements(origin, [["content-locales"]]);
+      expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toContain(need[0]);
+      expect(await canRead(api, need)).toEqual([true]);
+      get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
+      expect(await canRead(api, need)).toEqual([false]);
+    },
+  );
+  it("does not guess an inaccessible site default for a filtered draft preview", async () => {
+    const { session, get } = setup();
+    const fallback = get.getMockImplementation()!;
+    get.mockImplementation(async (path, params) => {
+      if (path === "manifest") throw new ProviderError(403, "FORBIDDEN");
+      return fallback(path, params);
+    });
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const id = await posts.write("createDraft", { input: { fields: story.data } });
+    await expect(
+      posts.read("listEntries", { options: { status: "draft", locale: "en" } }),
+    ).rejects.toThrow("without a locale filter");
+    expect(await posts.read("listEntries")).toMatchObject([{ id }]);
+  });
   it("tracks a draft's first pending edit across resolution of its ID and revision", async () => {
     const { session, actions, queue, send } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
@@ -5669,6 +5719,56 @@ describe("domain behavior and observer coverage", () => {
       }
     },
   );
+  it("retains unchanged plugin summaries and flags removed, ambiguous and oversized tools", async () => {
+    const real = new EmDashApi(origin, {
+      epoch: async () => "first",
+      getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+      assertConnectionCurrent: vi.fn(),
+      setMcpSessionId: vi.fn(),
+      noteCredentialsExpired: vi.fn(),
+    });
+    const initial = ["ok", "removed", "changed", "duplicate", "large"].map((suffix) => ({
+      name: "plugin__" + suffix,
+      description: suffix,
+      inputSchema: { type: "object" },
+    }));
+    let tools = initial;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const { id } = (await new Request(url, init).json()) as { id: number };
+      return Response.json({ jsonrpc: "2.0", id, result: { tools } });
+    });
+    try {
+      const chosen = await real.plugins(
+        initial.map((tool) => tool.name),
+        "pin",
+      );
+      const approved = {
+        ...grant,
+        tools: Object.fromEntries(chosen.map((tool) => [tool.name, tool.hash])),
+      };
+      const ref = { kind: "PluginTools" } as const;
+      tools = [
+        initial[0],
+        { ...initial[2], description: "replacement" },
+        initial[3],
+        initial[3],
+        { ...initial[4], inputSchema: { type: "x".repeat(100000) } },
+      ];
+      expect((await lookup(real, approved, ref, "list")).value).toEqual([
+        { name: "plugin__ok", description: "ok" },
+        ...initial.slice(1).map(({ name }) => ({ name, needsReselection: true })),
+      ]);
+      expect((await lookup(real, approved, ref, "getTool", { name: "plugin__ok" })).value).toEqual(
+        initial[0],
+      );
+      for (const { name } of initial.slice(1)) {
+        await expect(lookup(real, approved, ref, "getTool", { name })).rejects.toThrow();
+        await expect(real.tool(name, {}, true, approved.tools[name])).rejects.toThrow();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it("does not allow a plugin description or schema to change after selection", async () => {
     const { api, tool } = setup();
     api.plugins = async () => [
@@ -5681,7 +5781,9 @@ describe("domain behavior and observer coverage", () => {
     ];
     const approved = { ...grant, tools: { extension__read: "old" } };
     const ref = { kind: "PluginTools" } as const;
-    await expect(lookup(api, approved, ref, "list")).rejects.toThrow("Reselect");
+    expect((await lookup(api, approved, ref, "list")).value).toEqual([
+      { name: "extension__read", needsReselection: true },
+    ]);
     await expect(
       lookup(api, approved, ref, "getTool", { name: "extension__read" }),
     ).rejects.toThrow("Reselect");

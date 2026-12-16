@@ -15,7 +15,8 @@ import {
   PAGE_STYLE,
 } from "@gadgets/mcp-shared/html";
 import { readTextCapped } from "@gadgets/gatekeeper-kit/response-body";
-import { site, requestedScopes } from "./resources";
+import { McpClient } from "@gadgets/mcp-shared/client";
+import { resources, site, requestedScopes, type Root } from "./resources";
 import { canRead } from "./access";
 import { EmDashApi, endpoint, parseJson, obj, type WritePermission } from "./wire";
 
@@ -24,6 +25,39 @@ export const baseUrl = (env: Env) =>
 const logger = createLogger<McpLogFields>({ component: "gatekeeper.emdash", vendorId: "emdash" });
 
 const slots = ["pat:", "extra:", "actor:", "types:", "expansion:"];
+
+// Personal tokens have no scope introspection. Verify reads with the
+// proposed token before a permission expansion can displace the live grant.
+// Plugin calls have no side-effect-free scope check, so use OAuth or a
+// separate connection for those. The provider still checks every write.
+const tokenReads: Record<Root, string[]> = {
+  Site: ["search?q=emdash", "schema/collections", "media", "menus", "taxonomies"],
+  Collection: ["search?q=emdash"],
+  Entry: ["search?q=emdash"],
+  MediaLibrary: ["media"],
+  MediaFolder: ["media/folders"],
+  Asset: ["media"],
+  Bylines: ["byline_list"],
+  Byline: ["byline_list"],
+  Taxonomies: ["taxonomies"],
+  Taxonomy: ["taxonomies"],
+  Layout: ["menus", "sections", "widget-areas"],
+  Menu: ["menus"],
+  Section: ["sections"],
+  WidgetArea: ["widget-areas"],
+  Schema: ["schema/collections"],
+  CollectionModel: ["schema/collections"],
+  BlockType: ["schema/block-types"],
+  Moderation: ["admin/comments/counts"],
+  Administration: ["auth/me", "settings"],
+  Users: ["admin/users"],
+  Maintenance: ["auth/me", "search/stats"],
+  Redirects: ["redirects", "redirects/404s"],
+  Transfers: ["admin/transfer/exports", "admin/transfer/imports"],
+  Export: ["admin/transfer/exports"],
+  Import: ["admin/transfer/imports"],
+  PluginTools: [],
+};
 
 export class EmDashAccount extends McpAccountBase<Env> {
   protected baseUrl() {
@@ -95,7 +129,7 @@ export class EmDashAccount extends McpAccountBase<Env> {
     const current = this.#granted(this.#types(), this.grantedOAuthScope());
     const additions = ids.filter((id) => !current.includes(id));
     if (!additions.length) return false;
-    await this.#prepare(nonce, [...new Set([...this.#types(), ...ids])], additions);
+    await this.#prepare(nonce, [...new Set([...current, ...ids])], additions);
     return true;
   }
   override async prepareReconnect(nonce: string) {
@@ -245,6 +279,28 @@ export class EmDashAccount extends McpAccountBase<Env> {
     const result = await this.#probeAccess(server, accessToken);
     const token = accessToken ?? this.staticToken(server);
     if (!token) throw new Error("EmDash requires authentication.");
+    if (server.auth === "token" && this.ctx.storage.kv.get("expansion:" + server.serverId)) {
+      const paths = new Set<string>();
+      for (const id of this.#types(server.serverId)) {
+        const spec = resources.find(({ resource }) => resource.id === id);
+        if (!spec || !tokenReads[spec.kind].length)
+          throw new Error("Cannot verify this permission with a personal token.");
+        for (const path of tokenReads[spec.kind]) paths.add(path);
+      }
+      for (const path of paths) {
+        if (path === "byline_list") {
+          const client = new McpClient(
+            server.endpoint,
+            async () => token,
+            result.sessionId,
+            this.fetchOptions(),
+          );
+          if ((await client.callTool(path, { limit: 1 })).isError)
+            throw new Error("Cannot verify EmDash byline access.");
+        } else if (!(await this.#tokenRead(server, token, path)))
+          throw new Error("Cannot verify EmDash access for this permission expansion.");
+      }
+    }
     const profile = await fetch(new URL("/_emdash/api/auth/me", server.endpoint), {
       headers: { Authorization: "Bearer " + token },
       redirect: "manual",
@@ -261,6 +317,21 @@ export class EmDashAccount extends McpAccountBase<Env> {
     }
     return result;
   }
+  async #tokenRead(server: ConnectedServer, token: string, path: string) {
+    const url = new URL("/_emdash/api/" + path, server.endpoint);
+    url.searchParams.set("limit", "1");
+    const response = await fetch(url, {
+      headers: { Authorization: "Bearer " + token },
+      redirect: "manual",
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (response.status === 401) throw new Error("EmDash rejected this personal token.");
+      return false;
+    }
+    return obj(parseJson(await readTextCapped(response))).success === true;
+  }
   async #probeAccess(server: ConnectedServer, accessToken: string | null) {
     try {
       const result = await super.probe(server, accessToken);
@@ -271,8 +342,8 @@ export class EmDashAccount extends McpAccountBase<Env> {
       if (server.auth !== "token") throw error;
       // EmDash can disable MCP independently of the REST API. Require a real
       // authenticated read before accepting a REST-only personal token.
-      const origin = new URL(server.endpoint).origin;
       const token = this.staticToken(server);
+      if (!token) throw error;
       for (const path of [
         "schema/collections",
         "media",
@@ -280,16 +351,7 @@ export class EmDashAccount extends McpAccountBase<Env> {
         "settings",
         "admin/transfer/capabilities",
       ]) {
-        const response = await fetch(origin + "/_emdash/api/" + path + "?limit=1", {
-          headers: { Authorization: "Bearer " + token },
-          redirect: "manual",
-          signal: AbortSignal.timeout(10000),
-        });
-        if (response.ok) {
-          if (obj(parseJson(await readTextCapped(response))).success === true)
-            return { info: {}, sessionId: null };
-        } else await response.body?.cancel();
-        if (response.status === 401) break;
+        if (await this.#tokenRead(server, token, path)) return { info: {}, sessionId: null };
       }
       throw new Error("Cannot validate EmDash access.", { cause: error });
     }
@@ -333,7 +395,7 @@ function form(
     button{margin-top:20px;background:var(--contrast);color:var(--on-contrast);cursor:pointer}</style></head>
     <body><main><h1>${origin ? "Reconnect" : "Connect"} EmDash</h1>
     <p class="sub">Sign in on your EmDash site or use a personal access token from your profile. Only connect sites you trust.</p>
-    ${failed ? '<p class="err" role="alert">Could not connect. Check the HTTPS site address and account access.</p>' : ""}
+    ${failed ? '<p class="err" role="alert">Could not connect. Check the HTTPS site address and account access. To add permissions, use a token that can read both the existing and requested resources, sign in with OAuth, or connect a separate account.</p>' : ""}
     <form method="post" action="${escapeHtml(path)}">
     <label for="site">EmDash site</label><input type="url" id="site" name="site" placeholder="https://example.com" required value="${escapeHtml(origin)}" ${origin ? "readonly" : "autofocus"}>
     <label for="token">Personal access token (optional)</label><input id="token" name="token" type="password" autocomplete="off" placeholder="Leave blank to sign in">

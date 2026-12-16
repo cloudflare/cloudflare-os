@@ -94,12 +94,18 @@ async function catalogTools(
 ): Promise<Plugin[]> {
   const selected = new Set(names);
   const matches = new Map<string, Promise<Plugin>>();
+  const unavailable = new Set<string>();
   const catalog = await client.listTools(1, (tool) => {
     const name = tool.name;
     if (!selected.has(name) || !name.includes("__")) return false;
-    if (matches.has(name)) throw new Error("Ambiguous EmDash plugin tool.");
-    const issue = pluginSchemaError(tool.inputSchema);
-    if (issue) throw new Error(issue);
+    const issue = matches.has(name)
+      ? "Ambiguous EmDash plugin tool."
+      : pluginSchemaError(tool.inputSchema);
+    if (issue) {
+      if (view !== "summary") throw new Error(issue);
+      unavailable.add(name);
+      return false;
+    }
     const definition =
       view === "schema"
         ? { ...clampToolDefinition(tool), inputSchema: obj(tool.inputSchema) }
@@ -114,6 +120,10 @@ async function catalogTools(
     return false;
   });
   if (catalog.truncated) throw new Error("This EmDash tool catalog exceeds the supported size.");
+  if (view === "summary")
+    return Promise.all(
+      [...matches].filter(([name]) => !unavailable.has(name)).map(([, summary]) => summary),
+    );
   if (matches.size !== names.length)
     throw new Error("Choose existing EmDash plugin tools by their exact names.");
   return Promise.all(matches.values());

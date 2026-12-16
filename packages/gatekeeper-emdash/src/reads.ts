@@ -59,6 +59,7 @@ export type Result = {
   cursor?: string | TransitionCursor | RedirectCursor | InboxCursor;
   staleActions?: Set<string>;
   titleField?: string;
+  draftLocales?: { defaultLocale?: string; canonical: Map<string, string> };
   /** Keep fallback values for pending edits separate from the RPC summary. */
   titleSources?: Map<string, Data>;
 };
@@ -548,6 +549,7 @@ export async function lookup(
   const protect = () => needs.push(privateNeed(r));
   const staleActions = new Set<string>();
   let titleField: string | undefined;
+  let draftLocales: Result["draftLocales"];
   const titleSources = new Map<string, Data>();
   const isStale = async (change: Change, item: Data, revision: string | undefined) => {
     if (change.method === "unschedule")
@@ -570,6 +572,7 @@ export async function lookup(
       cursor: d?.nextCursor ? str(d.nextCursor) : undefined,
       ...(staleActions.size && { staleActions }),
       ...(titleField && { titleField }),
+      ...(draftLocales && { draftLocales }),
       ...(titleSources.size && { titleSources }),
     };
   };
@@ -750,6 +753,39 @@ export async function lookup(
         : resume && !resume.main
           ? { items: [] }
           : await sizedPage(api, path, params, query.limit);
+      // Astro locale settings live in the admin manifest. Read them only
+      // when a pending creation can affect the first locale-filtered page.
+      if (
+        method === "listEntries" &&
+        !cursor &&
+        options.locale &&
+        pending.some((x) => x.method === "createDraft" && sameResource(r, x))
+      ) {
+        try {
+          const manifest = await api.get("manifest");
+          const i18n = obj(manifest.i18n ?? {});
+          const defaultLocale =
+            obj(manifest.contentLocale ?? {}).defaultLocale ?? i18n.defaultLocale;
+          const canonical = new Map<string, string>();
+          if (typeof defaultLocale === "string")
+            canonical.set(defaultLocale.toLowerCase(), defaultLocale);
+          if (Array.isArray(i18n.locales))
+            for (const code of i18n.locales) canonical.set(str(code).toLowerCase(), str(code));
+          for (const [alias, code] of Object.entries(obj(i18n.localeAliases ?? {})))
+            if (!canonical.has(alias.toLowerCase()))
+              canonical.set(
+                alias.toLowerCase(),
+                canonical.get(str(code).toLowerCase()) ?? str(code),
+              );
+          draftLocales = {
+            defaultLocale: typeof defaultLocale === "string" ? defaultLocale : undefined,
+            canonical,
+          };
+          add("content-locales");
+        } catch (error) {
+          if (!(error instanceof ProviderError && [403, 404].includes(error.status))) throw error;
+        }
+      }
       // Empty pages and rows containing only a conventional title need no
       // schema lookup. Pending edits and supplemental pages can add other fields.
       if (
@@ -1354,15 +1390,23 @@ export async function lookup(
       const selected = grant.tools ?? {};
       const name = method === "getTool" ? str(a.name) : undefined;
       if (name && !Object.hasOwn(selected, name)) throw new Error("Choose a granted plugin tool.");
-      const tools = name
-        ? await api.plugins([name], "schema")
-        : await api.plugins(Object.keys(selected), "summary");
-      for (const tool of tools)
-        if (selected[tool.name] !== tool.hash) throw new Error("Reselect changed plugin tools.");
+      if (name) {
+        const [tool] = await api.plugins([name], "schema");
+        if (tool.hash !== selected[name]) throw new Error("Reselect changed plugin tools.");
+        return result(pick(tool, "name description inputSchema"));
+      }
+      const names = Object.keys(selected);
+      const summaries = new Map(
+        (await api.plugins(names, "summary")).map((tool) => [tool.name, tool]),
+      );
+      // Only the pinned name can be shown for a changed or removed tool.
       return result(
-        name
-          ? pick(tools[0], "name description inputSchema")
-          : tools.map((tool) => pick(tool, "name description")),
+        names.map((key) => {
+          const tool = summaries.get(key);
+          return tool && tool.hash === selected[key]
+            ? pick(tool, "name description")
+            : { name: key, needsReselection: true };
+        }),
       );
     }
   }

@@ -225,6 +225,8 @@ async function probe(
   switch (kind) {
     case "catalog":
       return read("schema/collections");
+    case "content-locales":
+      return read("manifest");
     case "relations":
       return read("relations", { collection: str(a) });
     case "model":

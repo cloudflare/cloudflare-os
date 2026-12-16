@@ -1564,8 +1564,8 @@ export interface EmDashImport {
 
 /** The exact plugin tools chosen for this connection. Tool names include the full plugin prefix. */
 export interface EmDashPluginTools {
-  /** Lists the selected tool names and short descriptions. Use getTool(name) before calling. */
-  list(): Promise<{ name: string; description?: string }[]>;
+  /** Lists selected tools. Skip tools marked needsReselection and use getTool(name) before calling. */
+  list(): Promise<{ name: string; description?: string; needsReselection?: boolean }[]>;
 
   /** Reads one selected tool's description and JSON input schema. */
   getTool(name: string): Promise<{ name: string; description?: string; inputSchema: EmDashObject }>;
