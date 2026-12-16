@@ -718,13 +718,10 @@ function simulateList(
       )
         items.unshift({ ...input, id: x.key });
     }
-    if (op === "Schema.listBlockTypes" && x.ref.kind === "BlockType") {
-      const i = items.findIndex((y) => y.slug === x.ref.id);
-      if (i >= 0 && x.method === "delete") items.splice(i, 1);
-      if (i >= 0 && x.method === "update") {
-        const label = obj(a.settings ?? a.patch).label;
-        if (label) items[i].label = label;
-      }
+    if (op === "Schema.listBlockTypes" && x.ref.kind === "BlockType" && x.method === "update") {
+      const row = items.find((y) => y.slug === x.ref.id);
+      const label = obj(a.patch).label;
+      if (row && label) row.label = label;
     }
     if (
       x.ref.kind === "Taxonomy" &&
@@ -1068,8 +1065,7 @@ export function overlay(
       if (r.kind === "BlockType" && x.method === "update") {
         // EmDash decides whether the fields change in place or become an
         // inactive version. Only preview metadata, never mix schema versions.
-        if (value.fingerprint === x.args.expectedFingerprint)
-          Object.assign(value, pick(obj(x.args.patch), "label description icon category"));
+        Object.assign(value, pick(obj(x.args.patch), "label description icon category"));
       } else if (r.kind === "Section" && x.method === "update")
         editSection(value, obj(x.args.patch));
       else if (r.kind === "Taxonomy" && x.method === "update")

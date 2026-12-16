@@ -1019,6 +1019,17 @@ export class Actions {
             obj(x.args.patch).slug !== this.#ref(x.ref, x.epoch).id))
       )
         throw new ActionApplyError("That section slug is already in use. Choose another slug.");
+      if (
+        dispatched &&
+        x.ref.kind === "BlockType" &&
+        x.method === "update" &&
+        e instanceof ProviderError &&
+        e.status === 409 &&
+        e.code === "BLOCK_TYPE_BREAKING_CHANGE"
+      )
+        throw new ActionApplyError(
+          "EmDash refused incompatible block fields. Use breaking: true to create an inactive version for review.",
+        );
       // EmDash checks for content both before and after removing relations.
       // Even COLLECTION_HAS_CONTENT can mean a partial deletion.
       if (dispatched && x.method === "deleteCollection")

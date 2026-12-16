@@ -1440,6 +1440,90 @@ describe("queued changes", () => {
       undefined,
     );
   });
+  it.each(["description", "icon", "category"])(
+    "requires review to clear saved block %s at submission and apply",
+    async (key) => {
+      const { session, get, send, actions, queue } = setup();
+      const saved: Data = {
+        id: "bt",
+        slug: "card",
+        currentVersion: 1,
+        versions: [{ version: 1, fields: [], fingerprint: "original" }],
+      };
+      get.mockResolvedValue({ item: saved });
+      const block = await session({ kind: "BlockType", id: "card" });
+      const update = { expectedFingerprint: "original", patch: { [key]: "" } };
+      await block.write("update", update);
+      const [id, approval] = queue.submitAction.mock.calls[0];
+      expect(approval.autoApprovable).toBe(true);
+      saved[key] = "Saved";
+      await expect(actions.apply(id)).rejects.toThrow("requires manual review");
+      expect(send).not.toHaveBeenCalled();
+      await block.write("update", update);
+      const [manual, review] = queue.submitAction.mock.calls[1];
+      expect(review.autoApprovable).toBe(false);
+      await actions.apply(manual);
+      expect(send).toHaveBeenCalledWith(
+        "PUT",
+        "schema/block-types/card",
+        { expectedFingerprint: "original", [key]: "" },
+        undefined,
+      );
+    },
+  );
+  it.each([
+    [409, "BLOCK_TYPE_BREAKING_CHANGE", false],
+    [500, "BLOCK_TYPE_BREAKING_CHANGE", true],
+    [409, "OTHER", true],
+  ] as const)("reports the block update outcome for %i %s", async (status, code, unknown) => {
+    const { session, get, send, actions, queue } = setup();
+    get.mockResolvedValue({
+      item: {
+        id: "bt",
+        slug: "card",
+        currentVersion: 1,
+        versions: [
+          {
+            version: 1,
+            fields: [{ slug: "title", label: "Title", type: "string" }],
+            fingerprint: "original",
+          },
+        ],
+      },
+    });
+    const block = await session({ kind: "BlockType", id: "card" });
+    await block.write("update", { expectedFingerprint: "original", patch: { fields: [] } });
+    send.mockRejectedValueOnce(new ProviderError(status, code));
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(!!failed?.outcomeUnknown).toBe(unknown);
+    if (!unknown) expect(failed?.message).toContain("breaking: true");
+  });
+  it.each(["fingerprint", "id"])(
+    "keeps stale block labels out of both reads after a change of %s",
+    async (key) => {
+      const { session, get } = setup();
+      const active = { version: 1, fields: [], fingerprint: "original" };
+      const saved = {
+        id: "bt",
+        slug: "card",
+        label: "Saved",
+        currentVersion: 1,
+        versions: [active],
+      };
+      get.mockImplementation(async (path) =>
+        path === "schema/block-types" ? { items: [saved] } : { item: saved },
+      );
+      const schema = await session({ kind: "Schema" });
+      const block = schema.child("BlockType", "card");
+      await block.write("update", { expectedFingerprint: "original", patch: { label: "Preview" } });
+      expect(await block.read("read")).toMatchObject({ label: "Preview" });
+      expect(await schema.read("listBlockTypes")).toEqual([{ slug: "card", label: "Preview" }]);
+      if (key === "fingerprint") active.fingerprint = "different";
+      else saved.id = "replacement";
+      expect(await block.read("read")).toMatchObject({ label: "Saved" });
+      expect(await schema.read("listBlockTypes")).toEqual([{ slug: "card", label: "Saved" }]);
+    },
+  );
   it("serializes overlapping block schema submissions in the same branch", async () => {
     const { session, get, queue } = setup();
     get.mockResolvedValue({

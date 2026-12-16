@@ -380,10 +380,12 @@ function sectionInfo(row: Data) {
   }
   return section;
 }
+function activeBlockVersion(versions: Data[], currentVersion: unknown) {
+  return versions.find((v) => v.active) ?? versions.find((v) => v.version === currentVersion);
+}
 export function blockDetails(b: Data) {
   const versions = rows(b.versions);
-  const current =
-    versions.find((v) => v.active) ?? versions.find((v) => v.version === b.currentVersion);
+  const current = activeBlockVersion(versions, b.currentVersion);
   if (!current) throw new Error("EmDash returned no active block version.");
   return {
     ...pick(b, "slug label description icon category"),
@@ -971,6 +973,23 @@ export async function lookup(
         staleActions.add(change.key);
     }
   }
+  function checkBlockTarget(row: Data) {
+    for (const change of pending) {
+      if (
+        change.ref.kind !== "BlockType" ||
+        change.ref.id !== (row.slug ?? r.id) ||
+        change.method !== "update"
+      )
+        continue;
+      const active = activeBlockVersion(rows(row.versions ?? []), row.currentVersion);
+      if (
+        !change.targetId ||
+        change.targetId !== row.id ||
+        active?.fingerprint !== change.args.expectedFingerprint
+      )
+        staleActions.add(change.key);
+    }
+  }
   function checkLayoutTarget(row: Data) {
     for (const change of pending) {
       if (!sameResource(r, change)) continue;
@@ -1176,11 +1195,15 @@ export async function lookup(
     }
     case "Schema.listBlockTypes": {
       add("blocks");
-      return page(await all("schema/block-types"), (x) => pick(x, "slug label"));
+      return page(await all("schema/block-types"), (x) => {
+        checkBlockTarget(x);
+        return pick(x, "slug label");
+      });
     }
     case "BlockType.read": {
       const x = record(await api.get("schema/block-types/" + id()));
       if (r.pin) assertId(x, r.pin);
+      checkBlockTarget(x);
       add("block", r.id, x.id);
       return result(blockDetails(x));
     }

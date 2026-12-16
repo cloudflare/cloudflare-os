@@ -626,7 +626,11 @@ async function blockTarget(api: Source, r: Ref, method: string, args: Data) {
   if ((r.pin && row.id !== r.pin) || block.fingerprint !== args.expectedFingerprint)
     throw new ActionApplyError("The active block changed. Read the block again.");
   const targetId = str(row.id);
-  if (method !== "activate") return { targetId };
+  if (method !== "activate") {
+    // Rule 1. The field fingerprint does not cover editor-facing metadata.
+    const removed = clearedKeys(obj(args.patch), ["description", "icon", "category"]);
+    return { targetId, removesMetadata: removed.some((key) => !!row[key]) };
+  }
   const version = block.versions.find((v) => v.version === args.version);
   if (!version?.fingerprint)
     throw new ActionApplyError("The target version is missing. Read the block again.");
@@ -913,6 +917,8 @@ export async function sendChange(
         throw new ActionApplyError(
           "The target block changed. Review the block again before resubmitting.",
         );
+      if (change.auto && target.removesMetadata)
+        throw new ActionApplyError("Removing saved block metadata requires manual review.");
       const guard = { expectedFingerprint: a.expectedFingerprint };
       return method === "update"
         ? put(block(), { ...patch, ...guard })
@@ -1337,8 +1343,12 @@ export async function checkEdit(
       return fieldEditNeedsReview(field, patch);
     }
   }
-  if (preview && r.kind === "BlockType")
-    Object.assign(preview, await blockTarget(api, r, method, a));
+  if (preview && r.kind === "BlockType") {
+    const target = await blockTarget(api, r, method, a);
+    preview.targetId = target.targetId;
+    preview.targetFingerprint = target.targetFingerprint;
+    return !!target.removesMetadata;
+  }
   if (preview && targetsTaxonomy(r, method))
     preview.targetId = taxonomyGroup(record(await api.get("taxonomies/" + seg(r.id))));
   if (preview && layoutChild(r)) preview.targetId = str((await layoutRow(api, r, method)).id);
