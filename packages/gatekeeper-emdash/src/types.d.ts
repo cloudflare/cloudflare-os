@@ -676,10 +676,12 @@ export interface EmDashBlockTypeDetails extends EmDashBlockDefinition {
 
 /** One reusable block type. Mutations require the fingerprint from read(). */
 export interface EmDashBlockType {
-  /** Returns the active version and the definition and fingerprint of each retained version. */
+  /** Returns saved fields and fingerprints for the active and retained versions.
+   * Pending edits only preview metadata. Read again after approval to see new versions. */
   read(): Promise<EmDashBlockTypeDetails>;
 
-  /** Reconfigures the type. Set breaking for an intentional incompatible schema change. */
+  /** Set breaking to allow incompatible fields. EmDash creates an inactive version for
+   * incompatible fields. Read the saved versions before activating one separately. */
   update(
     expectedFingerprint: string,
     patch: Partial<EmDashBlockDefinition> & { breaking?: boolean },

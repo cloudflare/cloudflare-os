@@ -1342,6 +1342,59 @@ describe("queued changes", () => {
     );
     expect(send).not.toHaveBeenCalled();
   });
+  it.each([true, false])(
+    "keeps block fields and fingerprints on the saved active version with breaking=%s",
+    async (breaking) => {
+      const { session, get, queue, actions } = setup();
+      const savedFields = [{ slug: "body", type: "string", label: "Body" }];
+      const nextFields = [{ slug: "body", type: "portableText", label: "Body" }];
+      const active = { version: 1, fields: savedFields, fingerprint: "original" };
+      const next = { version: 2, fields: nextFields, fingerprint: "next" };
+      const saved = {
+        id: "bt",
+        slug: "card",
+        label: "Card",
+        currentVersion: 1,
+        versions: [active],
+      };
+      get.mockResolvedValue({ item: saved });
+      const block = await session({ kind: "BlockType", id: "card" });
+      const patch = {
+        label: "Story card",
+        fields: breaking
+          ? nextFields
+          : [...savedFields, { slug: "subtitle", type: "string", label: "Subtitle" }],
+        breaking,
+      };
+      await block.write("update", { expectedFingerprint: active.fingerprint, patch });
+      const preview = await block.read("read");
+      expect(preview).toMatchObject({
+        label: patch.label,
+        fields: savedFields,
+        activeVersion: 1,
+        fingerprint: "original",
+        versions: [active],
+      });
+      expect(preview).not.toHaveProperty("breaking");
+      if (!breaking) return;
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      saved.versions.push(next);
+      saved.label = patch.label;
+      await block.write("activate", { version: 2, expectedFingerprint: "original" });
+      expect(await block.read("read")).toMatchObject({
+        activeVersion: 1,
+        fields: savedFields,
+        versions: [active, next],
+      });
+      await actions.apply(queue.submitAction.mock.calls[1][0]);
+      saved.currentVersion = 2;
+      expect(await block.read("read")).toMatchObject({
+        activeVersion: 2,
+        fields: nextFields,
+        fingerprint: "next",
+      });
+    },
+  );
   it("previews queued collection order with unspecified collections at the alphabetical tail", async () => {
     const { session, get } = setup();
     const schema = await session({ kind: "Schema" });
@@ -6152,6 +6205,34 @@ describe("domain behavior and observer coverage", () => {
     await actions.reject(queue.submitAction.mock.calls[0][0]);
     expect(await layout.read("listSections")).toEqual([removed]);
   });
+  it.each([true, false])(
+    "deduplicates sections after a title change queued before page one=%s",
+    async (early) => {
+      const { session, get, queue, actions } = setup();
+      const layout = await session({ kind: "Layout" });
+      const row = { id: "one", title: "Alpha", slug: "hero", content: [] };
+      const second = { id: "two", title: "Bravo", slug: "middle", content: [] };
+      const last = { id: "three", title: "Charlie", slug: "footer", content: [] };
+      get.mockImplementation(async (path, query) => {
+        if (path === "sections/hero") return { item: row };
+        if (query?.cursor === "bravo") return { items: [last, row] };
+        if (query?.cursor === "alpha") return { items: [second], nextCursor: "bravo" };
+        return { items: [row], nextCursor: "alpha" };
+      });
+      const edit = () =>
+        layout.child("Section", "hero").write("update", { patch: { title: "Zulu" } });
+      const pages = layout.pages("listSections");
+      if (early) await edit();
+      expect(await pages.next()).toEqual([{ ...row, title: early ? "Zulu" : "Alpha" }]);
+      if (!early) await edit();
+      expect(await pages.next()).toEqual([second]);
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      row.title = "Zulu";
+      expect(await pages.next()).toEqual([last]);
+      expect(await pages.next()).toBeNull();
+      pages.close();
+    },
+  );
   it("shares queued section edits across detail, paged inventory and review in just the editing chat", async () => {
     const { session, get, queue, actions, send } = setup();
     const layout = await session({ kind: "Layout" }, "edit");
@@ -6473,6 +6554,25 @@ describe("domain behavior and observer coverage", () => {
     await expect(hero.write("update", { patch: { title: "Title" } })).rejects.toThrow(
       "rename is pending",
     );
+  });
+  it.each(["create", "rename", "metadata"])("classifies a section conflict on %s", async (kind) => {
+    const { session, get, queue, actions, send } = setup();
+    const layout = await session({ kind: "Layout" });
+    get.mockResolvedValue({ id: "hero-row", slug: "hero", source: "user" });
+    if (kind === "create")
+      await layout.write("createSection", { input: { slug: "intro", title: "New", content: [] } });
+    else
+      await layout.child("Section", "hero").write("update", {
+        patch: kind === "rename" ? { slug: "intro" } : { title: "New" },
+      });
+    send.mockRejectedValueOnce(new ProviderError(409, "CONFLICT"));
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    if (kind === "metadata") expect(failed?.outcomeUnknown).toBe(true);
+    else {
+      expect(failed?.message).toContain("Choose another slug");
+      expect(failed?.outcomeUnknown).toBeFalsy();
+      expect(failed?.retryable).toBe(false);
+    }
   });
   it("renames sections through Layout", async () => {
     const { session, queue, actions, send, get } = setup();

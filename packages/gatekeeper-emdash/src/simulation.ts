@@ -1065,7 +1065,13 @@ export function overlay(
       const value = obj(result.value);
       if (x.method === "delete") throw new Error("This resource was deleted.");
       if (r.kind === "Byline" && x.method === "update" && !bylineUrlMatches(x, value)) continue;
-      if (r.kind === "Section" && x.method === "update") editSection(value, obj(x.args.patch));
+      if (r.kind === "BlockType" && x.method === "update") {
+        // EmDash decides whether the fields change in place or become an
+        // inactive version. Only preview metadata, never mix schema versions.
+        if (value.fingerprint === x.args.expectedFingerprint)
+          Object.assign(value, pick(obj(x.args.patch), "label description icon category"));
+      } else if (r.kind === "Section" && x.method === "update")
+        editSection(value, obj(x.args.patch));
       else if (r.kind === "Taxonomy" && x.method === "update")
         editTaxonomy(value, obj(x.args.patch));
       else if (x.method === "update" || x.method === "updateSettings")

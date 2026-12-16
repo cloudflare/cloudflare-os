@@ -573,22 +573,25 @@ export class Actions {
       await filterDraftLocales(this.api, result, str(r.id), obj(args.options ?? {}).locale);
     if ((await this.api.epoch()) !== epoch)
       throw new Error("Your EmDash account changed during this read.");
-    const folders = r.kind === "MediaLibrary" && method === "listFolders";
+    const trackAll =
+      (r.kind === "MediaLibrary" && method === "listFolders") ||
+      (r.kind === "Layout" && method === "listSections");
     const media = (r.kind === "MediaLibrary" || r.kind === "MediaFolder") && method === "list";
     if (
       result.cursor &&
       (previous ||
         result.supplementalIds ||
-        folders ||
+        trackAll ||
         media ||
         (r.kind === "Redirects" && method === "list"))
     ) {
-      // Any folder can move in sort order. Remember only out-of-order
-      // additions for entry lists, after filtering by status and locale.
+      // A later rename or title edit can move any delivered folder or
+      // section beyond the saved cursor, even if no edit was queued yet.
+      // Entry lists only need out-of-order additions after filtering.
       for (const item of rows(result.value)) {
         const id = str(item.id);
         if (
-          folders ||
+          trackAll ||
           (!cursor && (media || r.kind === "Redirects")) ||
           result.supplementalIds?.has(id)
         )
@@ -975,6 +978,18 @@ export class Actions {
         throw new ActionApplyError(
           "A media folder already has that name. Choose a different folder name.",
         );
+      if (
+        dispatched &&
+        e instanceof ProviderError &&
+        e.status === 409 &&
+        e.code === "CONFLICT" &&
+        ((x.ref.kind === "Layout" && x.method === "createSection") ||
+          (x.ref.kind === "Section" &&
+            x.method === "update" &&
+            obj(x.args.patch).slug !== undefined &&
+            obj(x.args.patch).slug !== this.#ref(x.ref, x.epoch).id))
+      )
+        throw new ActionApplyError("That section slug is already in use. Choose another slug.");
       // EmDash checks for content both before and after removing relations.
       // Even COLLECTION_HAS_CONTENT can mean a partial deletion.
       if (dispatched && x.method === "deleteCollection")
