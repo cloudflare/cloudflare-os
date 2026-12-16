@@ -541,6 +541,9 @@ export interface UserPreferencesSubscriber extends RpcTarget {
  * that support certain features. This type specifies the filter.
  */
 export type GatekeeperVendorFilter = {
+  /** Filter for specific vendors by ID. */
+  vendorIds?: string[],
+
   /** Filter for vendors that can connect to the given resource. */
   resourceUrl?: string,
 };
@@ -7226,6 +7229,14 @@ export interface Overseer extends RpcTarget {
   listCollaborators(): Promise<CollaboratorInfo[]>;
 
   /**
+   * Can the recipients read what this grant requires? At most 100 recipients, each up to 254 characters.
+   * Live checks run only for the connection creator and match each supplied address as a provider
+   * identity (not other accounts the recipient may have connected). Observer verification remains
+   * authoritative.
+   */
+  preflightShare(recipientEmails: string[], grant: CollaboratorGrant): Promise<PreflightShareResult>;
+
+  /**
    * Share this workspace, or one of its gadgets (see CollaboratorGrant), with another user: invite
    * them as a collaborator by username/email, or grant an existing one more access. The caller must
    * be the owner or a "build" collaborator, since only their grants confer anything.
@@ -10262,6 +10273,30 @@ export type PermissionEdge = {
    */
   keyId: string;
 });
+
+/** Advisory read access for one prospective recipient on one connection. */
+export type PreflightResult =
+  | { status: "allowed" }
+  | { status: "unknown" }
+  | {
+      status: "denied";
+      /**
+       * Best-effort links to review access, deduplicated by URL, not an inventory of denied
+       * resources. Objects leave room for titles from a later metadata lookup.
+       */
+      resources?: { url: string }[];
+    };
+
+/** One in-scope connection's results, in input order after trimming, lowercasing and deduplication. */
+export type PreflightConnectionReport = {
+  gatekeeperId: WorkpieceId;
+  recipients: { recipient: string; result: PreflightResult }[];
+};
+
+/** The advisory results of Overseer.preflightShare(). */
+export type PreflightShareResult = {
+  connections: PreflightConnectionReport[];
+};
 
 /** Information about a single collaborator, returned by list/add operations. */
 export type CollaboratorInfo = {

@@ -341,6 +341,50 @@ export type ResourceDescription = {
   hookTsType?: string;
 }
 
+/** One grant in a provider's audience. These identities are not Workshop accounts. */
+export type AccessPrincipal =
+  /** Unbounded readership, including anyone with the link. Not proof of anonymous access. */
+  | { kind: "everyone" }
+  /** The provider identity associated with this email address. */
+  | { kind: "email"; email: string }
+  /** Members of this email-addressed group, without expanding its membership. */
+  | { kind: "group"; email: string }
+  /** Provider identities in this exact email domain, excluding subdomains and other company domains. */
+  | { kind: "domain"; domain: string };
+
+/**
+ * Provider-reported read grants. Name an identifiable sole owner as a single principal.
+ * An observer restriction such as ownerOnly says nothing about the provider's audience.
+ */
+export type ResourceAccess =
+  /** No useful grant information was available. */
+  | { kind: "unknown" }
+  | {
+      kind: "principals";
+      /** The union of the grants. Any one suffices. */
+      principals: AccessPrincipal[];
+      /** Additional grants may exist beyond those represented. An unexpanded group is a complete grant. */
+      incomplete?: boolean;
+    };
+
+/** The audience of an observed subresource, optionally with a provider page to review access. */
+export type SubresourceAccess = {
+  subresourceId: string;
+  access: ResourceAccess;
+  /** Optional page for the sharer to review access, not the resource's identity. Omit if not readily available. */
+  url?: string;
+};
+
+/** Binding and subresource requirements are cumulative. An empty description is inconclusive. */
+export type AccessDescription = {
+  /** Additional requirement independent of reads. Omit if none; use unknown if indeterminate. */
+  bindingAccess?: ResourceAccess;
+  /** Optional page for the sharer to review access to the binding itself. */
+  url?: string;
+  /** Requested IDs omitted here have unknown access. */
+  subresources?: SubresourceAccess[];
+};
+
 /**
  * Describes a kind of resource that a vendor can provide access to (e.g. "Jira Issue", "Gmail
  * Mailbox") rather than a specific instance.
@@ -372,6 +416,9 @@ export type SupportedResource = {
    * servers). Never used for access control — runtime observer verification remains authoritative.
    */
   ownerOnly?: boolean;
+
+  /** Indicates that describeAccess() is available. */
+  hasAccessDescription?: true;
 
   /**
    * If true, this resource type is independently grantable. The user can enable or disable it at
@@ -1344,6 +1391,17 @@ export interface Gatekeeper<Session> extends DurableObject {
     observers: {id: string, verifier: Fetcher<GatekeeperUserVerifier>}[],
     subresources: string[],
   ): Promise<{allowedObserverIds: string[]}>;
+
+  /**
+   * Describe current read grants for advisory share preflight, without identifying prospective
+   * observers. Mirror addObserver() for binding-wide requirements and verifyObserverAccess() for
+   * requested subresources. An empty list still asks about the binding.
+   *
+   * Even a complete grant list proves neither effective access (e.g. stale email addresses or
+   * shared-drive restrictions) nor who could see a write (e.g. edits automatically republished
+   * to the web). Do not use this to skip observer verification or authorize disclosure.
+   */
+  describeAccess?(subresources: string[]): Promise<AccessDescription>;
 
   /** Returns the provider for describe().hasSlashCommands, if supported. */
   getSlashCommandProvider?(): Promise<SlashCommandProvider>;

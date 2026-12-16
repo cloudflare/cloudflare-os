@@ -2,7 +2,7 @@ import {DurableObject, RpcStub, RpcTarget, restore} from "cloudflare:workers";
 import {skipRpcValidation, validateRpc} from "capnweb-validate";
 import type {
   ActionDescription, ActionKind, ApprovalQueue, Cursor, Gatekeeper, GatekeeperUserVerifier,
-  GitCache, ResourceDescription,
+  AccessDescription, GitCache, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
   base64UrlDecodedByteLength, decodeBase64UrlToBytes, enumerateGmailAttachments,
@@ -6154,5 +6154,19 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
       if (parseGmailSubresource(id).kind !== reported) throw new Error("Not a subresource this Gmail binding reports.");
     }
     return verifyGoogleSubresourceAccess(observers, subresources);
+  }
+
+  async describeAccess(subresources: string[]): Promise<AccessDescription> {
+    if (!this.ctx.props.groupAddress) return {}; // Mailbox admission is ownerOnly, not a provider ACL.
+    // Use the pinned group, not a new directory lookup or a list of its members.
+    let state = new GmailGroupState(this.ctx.storage);
+    let group = state.pinnedGroup;
+    if (!group || state.gone) return {};
+    let subresourceId = gmailGroupSubresourceId(group);
+    if (!subresources.includes(subresourceId)) return {};
+    return { subresources: [{
+      subresourceId,
+      access: { kind: "principals", principals: [{ kind: "group", email: group.address }] },
+    }] };
   }
 }
