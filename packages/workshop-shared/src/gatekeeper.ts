@@ -334,6 +334,12 @@ export type ResourceDescription = {
   hasGadgetUi?: true;
 
   /**
+   * Indicates that `renderActionCard()` is available to render static HTML approval cards on
+   * demand for pending actions on this connection.
+   */
+  hasActionCard?: true;
+
+  /**
    * Some resources implement the ability for the client to subscribe to events. The application
    * implements a "hook", which is a WorkerEntrypoint that implements the TypeScript interface
    * named by `hookTsType` (which must be one of the exports from `getTypescriptTypes()`).
@@ -1428,6 +1434,21 @@ export interface Gatekeeper<Session> extends DurableObject {
    * is read by the code, through its session.
    */
   getGadgetUi?(): Promise<UiModule[]>;
+
+  /**
+   * Renders a static HTML approval card for pending action `action` (the numeric ID passed to
+   * `ApprovalQueue.submitAction()`), or `null` when that action has no card or is no longer
+   * pending in this gatekeeper's storage.
+   *
+   * Called on demand by the Overseer when a client displays a pending approval card; never stored
+   * in the action log. Called with no session, so nothing here is an observation: return only data
+   * from the pending action record and `description` that `description` (its prose and fields) may
+   * show, never unguarded provider reads. Gatekeeper scripts, network requests, popups, and
+   * top-level navigation are blocked by frame policy (and parent CSP makes `<a href>` unusable
+   * inside the frame), so emit plain text rather than `<a href>` and escape all untrusted values
+   * (see `@gadgets/gatekeeper-kit/action-card`).
+   */
+  renderActionCard?(action: number, description: ActionDescription): Promise<string | null>;
 
   /**
    * Stream a self-contained Git pack containing the requested objects and related objects

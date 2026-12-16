@@ -1676,6 +1676,9 @@ importers:
       '@gadgets/office-content':
         specifier: workspace:*
         version: link:../office-content
+      '@gadgets/ui':
+        specifier: workspace:*
+        version: link:../ui
       '@gadgets/workshop-shared':
         specifier: workspace:*
         version: link:../workshop-shared

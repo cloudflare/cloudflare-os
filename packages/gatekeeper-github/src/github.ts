@@ -27,6 +27,9 @@ import {
   resourceTypeUrlPattern,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
+  cardExcerpt, itemCard, type CardTone, type ItemCardAttribute,
+} from "@gadgets/gatekeeper-kit/action-card";
+import {
   ActionDescriptionBuilder, buildDescription, codeSpan, sanitizeTitle, type RenderedDescription,
 } from "@gadgets/gatekeeper-kit/action-description";
 import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
@@ -471,6 +474,162 @@ function remainingLabels(action: RemoveLabelsAction): string[] {
     label => !action.labels.some(removed => removed.toLowerCase() === label.toLowerCase()));
 }
 
+const GITHUB_ISSUE_ICON =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231F883D'/%3E%3Ccircle cx='8' cy='8' r='4' fill='none' stroke='%23fff' stroke-width='1.5'/%3E%3Ccircle cx='8' cy='8' r='1.3' fill='%23fff'/%3E%3C/svg%3E";
+
+const GITHUB_PR_ICON =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%238250DF'/%3E%3Ccircle cx='5.2' cy='4.8' r='1.4' fill='%23fff'/%3E%3Ccircle cx='5.2' cy='11.2' r='1.4' fill='%23fff'/%3E%3Ccircle cx='10.8' cy='11.2' r='1.4' fill='%23fff'/%3E%3Cpath d='M5.2 6.2v3.6M10.8 9.8V7.2c0-1.3-1-2.4-2.4-2.4H7.2' fill='none' stroke='%23fff' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E";
+
+const GITHUB_COMMENT_ICON =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%2357606A'/%3E%3Cpath d='M4 5.2h8v4.8H7.2L5 11.8V10H4z' fill='%23fff'/%3E%3C/svg%3E";
+
+const REVIEW_DECISION_TONE: Record<string, CardTone> = {
+  approve: "success",
+  requestChanges: "danger",
+  comment: "neutral",
+};
+
+// On-demand approval preview rendered from the gatekeeper's pending `GitHubAction` record.
+// Returns `null` for actions without a dedicated card (such as `gitPush`).
+function renderGitHubActionCard(action: GitHubAction, description: ActionDescription) {
+  const repo = `${action.owner}/${action.repo}`;
+  switch (action.type) {
+    case "createIssue": {
+      const { options } = action;
+      const attrs: ItemCardAttribute[] = [];
+      if (options.labels?.length) attrs.push({ label: "Labels", value: { kind: "tags", items: options.labels } });
+      if (options.assignees?.length) attrs.push({ label: "Assignees", value: { kind: "tags", items: options.assignees } });
+      return itemCard({
+        iconUrl: GITHUB_ISSUE_ICON,
+        key: `${repo} / new issue`,
+        status: { label: "Open", tone: "success" },
+        title: options.title,
+        ...(options.bodyMarkdown ? { body: options.bodyMarkdown } : {}),
+        ...(attrs.length ? { attributes: attrs } : {}),
+      });
+    }
+    case "createPullRequest": {
+      const { options } = action;
+      return itemCard({
+        iconUrl: GITHUB_PR_ICON,
+        key: `${repo} / new PR`,
+        status: options.draft ? { label: "Draft", tone: "neutral" } : { label: "Open", tone: "success" },
+        title: options.title,
+        ...(options.bodyMarkdown ? { body: options.bodyMarkdown } : {}),
+        attributes: [
+          { label: "Head branch", value: options.head },
+          { label: "Base branch", value: options.base },
+        ],
+      });
+    }
+    case "setTitle":
+      return itemCard({
+        iconUrl: action.targetKind === "pull" ? GITHUB_PR_ICON : GITHUB_ISSUE_ICON,
+        key: `${repo}#${action.targetId}`,
+        title: action.title,
+        attributes: [{ label: "Title", before: action.previousTitle, value: action.title }],
+      });
+    case "setBody":
+      return itemCard({
+        iconUrl: action.targetKind === "pull" ? GITHUB_PR_ICON : GITHUB_ISSUE_ICON,
+        key: `${repo}#${action.targetId}`,
+        body: action.bodyMarkdown,
+      });
+    case "addLabels":
+      return itemCard({
+        iconUrl: action.targetKind === "pull" ? GITHUB_PR_ICON : GITHUB_ISSUE_ICON,
+        key: `${repo}#${action.targetId}`,
+        attributes: [{ label: "Add labels", value: { kind: "tags", items: action.labels } }],
+      });
+    case "removeLabels": {
+      const remaining = remainingLabels(action);
+      return itemCard({
+        iconUrl: action.targetKind === "pull" ? GITHUB_PR_ICON : GITHUB_ISSUE_ICON,
+        key: `${repo}#${action.targetId}`,
+        body: "Replaces the full label set from a submission-time snapshot; concurrent label changes may be overwritten.",
+        attributes: [
+          { label: "Remove", value: { kind: "tags", items: action.labels } },
+          {
+            label: "Replace all labels with",
+            value: remaining.length ? { kind: "tags", items: remaining } : "(none)",
+          },
+        ],
+      });
+    }
+    case "changeState": {
+      const iconUrl = action.targetKind === "pull" ? GITHUB_PR_ICON : GITHUB_ISSUE_ICON;
+      if (action.state !== "closed") {
+        return itemCard({ iconUrl, key: `${repo}#${action.targetId}`, status: { label: "Reopen", tone: "success" } });
+      }
+      return itemCard({
+        iconUrl,
+        key: `${repo}#${action.targetId}`,
+        status: { label: "Close", tone: "danger" },
+        ...(action.reason ? { attributes: [{ label: "Reason", value: action.reason }] } : {}),
+      });
+    }
+    case "postComment":
+      return itemCard({
+        iconUrl: GITHUB_COMMENT_ICON,
+        key: `${repo}#${action.targetId}`,
+        body: action.bodyMarkdown,
+      });
+    case "postReview": {
+      const { review } = action;
+      const MAX_REVIEW_COMMENT_ROWS = 8;
+      const comments = review.diffComments ?? [];
+      const attrs: ItemCardAttribute[] = [
+        { label: "Reviewed head", value: review.revision.headSha },
+        ...comments.slice(0, MAX_REVIEW_COMMENT_ROWS).map(({ target, bodyMarkdown }) => {
+          const where = target.subjectType === "file"
+            ? `${target.path} (whole file)`
+            : `${target.path}:${target.startLine !== undefined
+              ? `${target.startLine}${target.startSide ? ` (${target.startSide})` : ""}-`
+              : ""}${target.line} (${target.side})`;
+          return { label: where, value: cardExcerpt(bodyMarkdown, 180) };
+        }),
+      ];
+      if (comments.length > MAX_REVIEW_COMMENT_ROWS) {
+        const extra = comments.length - MAX_REVIEW_COMMENT_ROWS;
+        const remainderNote = description.descriptionIsComplete
+          ? "see Exact request below."
+          : "additional comments are not fully shown.";
+        attrs.push({
+          label: "More comments",
+          value: `+${extra} more diff ${extra === 1 ? "comment" : "comments"}; ${remainderNote}`,
+        });
+      }
+      return itemCard({
+        iconUrl: GITHUB_PR_ICON,
+        key: `${repo}#${action.pullId}`,
+        status: { label: review.decision, tone: REVIEW_DECISION_TONE[review.decision] ?? "neutral" },
+        ...(review.bodyMarkdown ? { body: review.bodyMarkdown } : {}),
+        attributes: attrs,
+      });
+    }
+    case "replyToDiffComment":
+      return itemCard({
+        iconUrl: GITHUB_COMMENT_ICON,
+        key: `${repo}#${action.pullId}`,
+        body: action.bodyMarkdown,
+        attributes: [{ label: "Thread", value: action.commentId }],
+      });
+    case "mergePullRequest": {
+      const options = action.options ?? {};
+      return itemCard({
+        iconUrl: GITHUB_PR_ICON,
+        key: `${repo}#${action.pullId}`,
+        status: { label: options.method ?? "merge", tone: "info" },
+        ...(options.commitTitle ? { title: options.commitTitle } : {}),
+        ...(options.commitMessage ? { body: options.commitMessage } : {}),
+        ...(action.expectedHeadSha ? { attributes: [{ label: "Head commit", value: action.expectedHeadSha }] } : {}),
+      });
+    }
+    default:
+      return null;
+  }
+}
+
 /**
  * The approver-facing text for a staged action, rendered from the payload that will be applied so
  * every body, title, label and commit message the agent wrote is there to read in full. A push is
@@ -572,9 +731,7 @@ function describeGitHubAction(action: GitHubAction): RenderedDescription {
         .inline("Head commit", action.expectedHeadSha);
       if (options.method !== undefined) builder.inline("Method", options.method);
       if (options.commitTitle !== undefined) builder.verbatim("Commit title", options.commitTitle);
-      if (options.commitMessage !== undefined) {
-        builder.verbatim("Commit message", options.commitMessage);
-      }
+      if (options.commitMessage !== undefined) builder.verbatim("Commit message", options.commitMessage);
       return builder.finish();
     }
     case "push": {
@@ -4488,6 +4645,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
           suggestedBindingName: "GITHUB_REPO",
           tsType: "GitHubRepo",
           hookTsType: "GitHubEventHook",
+          hasActionCard: true,
         };
       }
       case "issue": {
@@ -4499,6 +4657,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
           suggestedBindingName: "GITHUB_ISSUE",
           tsType: "GitHubIssue",
           hookTsType: "GitHubEventHook",
+          hasActionCard: true,
         };
       }
       case "pull": {
@@ -4510,9 +4669,18 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
           suggestedBindingName: "GITHUB_PULL_REQUEST",
           tsType: "GitHubPullRequest",
           hookTsType: "GitHubEventHook",
+          hasActionCard: true,
         };
       }
     }
+  }
+
+  async renderActionCard(actionId: number, description: ActionDescription): Promise<string | null> {
+    const record = this.#getActionRecord(actionId);
+    // Overseer publishes the pending action before the submitAction() reply flips GitHub's own
+    // record from `staged` to `pending`, so accept either without mutating record state.
+    if (!record || (record.state !== "pending" && record.state !== "staged")) return null;
+    return renderGitHubActionCard(record.action, description)?.toHtml() ?? null;
   }
 
   async getTypeScriptTypes(): Promise<string> {

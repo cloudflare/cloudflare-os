@@ -107,6 +107,7 @@ const DENIED_OVERSEER: Record<Exclude<keyof Overseer, keyof RpcTarget | UseSurfa
     ws.updateAgentSpawner(1, { displayName: "Spawner", modelId: null, env: {} }),
   newAdminGatekeeper: ws => ws.newAdminGatekeeper(),
   listAgentSpawners: ws => ws.listAgentSpawners(),
+  renderActionCard: ws => ws.renderActionCard(0),
   approveAction: ws => ws.approveAction(0),
   rejectAction: ws => ws.rejectAction(0),
   acceptStagedActions: ws => ws.acceptStagedActions(),

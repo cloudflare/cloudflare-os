@@ -160,6 +160,8 @@ export type ActionItem = Row & {
    * (`ActionDescription.location`), which that code draws where it draws its resource.
    */
   location?: { anchor: string; label: string }
+  /** Identifies which user turn this action belongs to (`'start'` for rows before the first loaded user message). */
+  turnId: string
   /**
    * Whoever runs the service requires a person's approval for it (`autoApprovable` is not true),
    * so even a chat in Auto asks: only while it is pending.
@@ -492,7 +494,13 @@ const failureOf = ({ message, retryable, outcomeUnknown }: NonNullable<ActionLog
   retryable,
 })
 
-const actionItem = (id: number, log: ActionLog, automatic = false, awaited = false): Omit<ActionItem, 'key'> => {
+const actionItem = (
+  id: number,
+  log: ActionLog,
+  automatic = false,
+  awaited = false,
+  turnId = 'start',
+): Omit<ActionItem, 'key'> => {
   const { description, gatekeeperId } = log
   const state = log.state === 'rejected' ? 'denied' : log.state
   const { actionKind } = description
@@ -525,6 +533,7 @@ const actionItem = (id: number, log: ActionLog, automatic = false, awaited = fal
       !(awaited && description.awaitDecision === true),
     inline: log.autoApproved === true || (description.awaitDecision !== true && !log.creation),
     location: description.location && { anchor: description.location.anchor, label: description.location.label },
+    turnId,
   }
 }
 
@@ -875,8 +884,8 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
             enabled: log.enabled,
           })))
         } else {
-          const item = emit<ActionItem>(`action:${id}`, [message, automatic, awaited], (was) => {
-            const made = actionItem(id, log, automatic, awaited)
+          const item = emit<ActionItem>(`action:${id}`, [message, automatic, awaited, turn], (was) => {
+            const made = actionItem(id, log, automatic, awaited, turn)
             return { ...made, inline: made.inline || made.goesAhead || was?.inline === true }
           })
           // One the agent waits on, and a creation, waits under the answer; once decided it is
@@ -998,7 +1007,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   // message is not known until it loads, so it is placed as the steers are: at the end.
   const earlier: ArtefactItem[] = []
   for (const log of context.waitingBefore ?? []) {
-    if (log.type === 'action') earlier.push(emit<ActionItem>(`waiting:action:${log.id}`, [log, after, automatic, awaited], () => actionItem(after, log, automatic, awaited)))
+    if (log.type === 'action') earlier.push(emit<ActionItem>(`waiting:action:${log.id}`, [log, after, automatic, awaited], () => actionItem(after, log, automatic, awaited, 'start')))
   }
   const tail = [...earlier, ...pinned, ...acts]
   return {

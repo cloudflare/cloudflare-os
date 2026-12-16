@@ -47,6 +47,7 @@ export const PendingChangeGroupRow = ({
   onToggle,
   actions,
   preview,
+  loadActionCard,
 }: {
   group: PendingChangeGroup
   vendorId?: string
@@ -62,6 +63,7 @@ export const PendingChangeGroupRow = ({
    * connection that reaches several. Absent when there is nothing to draw.
    */
   preview?: { title: string, onOpen: () => void }
+  loadActionCard?: (actionId: number) => Promise<string | null>
 }) => {
   const autoApprovedCount = group.entries.filter(entry => isAutoApproved(entry, rules)).length
   // Nothing in this group is something the open chat asked for, so the row says so once rather
@@ -221,6 +223,7 @@ export const PendingChangeGroupRow = ({
                     expanded={expandedActionId === entry.id}
                     processing={actions.processing.has(entry.id)}
                     onToggle={() => onToggleAction(entry.id)}
+                    loadActionCard={loadActionCard}
                     decide={{
                       onApprove: actions.canApprove(entry) ? () => actions.onApprove(entry) : undefined,
                       onReject: () => actions.onReject(entry),

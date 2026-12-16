@@ -1,4 +1,4 @@
-import type { ActionLogEntry, BlueprintOutput } from '@gadgets/workshop-shared/api'
+import type { ActionLogEntry, BlueprintOutput, GatekeeperVendorInfo } from '@gadgets/workshop-shared/api'
 import { EXAMPLE_AGENT_SPAWNERS, EXAMPLE_GADGETS } from '@/automations/exampleAgents'
 import { PLANS_ANSWER, SPENDING_ANSWER, SPENDING_FILE, SPENDING_JSON, SPENDING_OID } from './liveViews'
 import { agentRuns, team } from './teamScenario'
@@ -898,6 +898,139 @@ const autoEdits: Scenario = {
   ),
 }
 
+const JIRA_LOGO = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M21 2H11a4.5 4.5 0 0 0 4.5 4.5h2V8.5A4.5 4.5 0 0 0 22 13V3a1 1 0 0 0-1-1z' fill='%232684FF'/%3E%3Cpath d='M16 7H6a4.5 4.5 0 0 0 4.5 4.5h2v2A4.5 4.5 0 0 0 17 18V8a1 1 0 0 0-1-1z' fill='%230052CC'/%3E%3Cpath d='M11 12H1a4.5 4.5 0 0 0 4.5 4.5h2v2A4.5 4.5 0 0 0 12 23V13a1 1 0 0 0-1-1z' fill='%232684FF'/%3E%3C/svg%3E"
+const PAGERDUTY_LOGO = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='2' y='2' width='20' height='20' rx='5' fill='%2306AC38'/%3E%3Cpath d='M9 7h3.6a3.2 3.2 0 0 1 0 6.4H9V7zm0 6.4V18' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
+const GOOGLE_LOGO = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='9' fill='%234285F4'/%3E%3C/svg%3E"
+const GDOC_ICON = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 2.5h8.5L19 7v13.5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-17a1 1 0 0 1 1-1z' fill='%234285F4'/%3E%3Cpath d='M14.5 2.5V7H19z' fill='%23A1C2FA'/%3E%3Cpath d='M8 11h8M8 14h8M8 17h5' stroke='%23fff' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E"
+const GMAIL_ICON = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='2' y='4' width='20' height='16' rx='3' fill='%23EA4335'/%3E%3Cpath d='M4 7l8 6 8-6' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
+const GCAL_ICON = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='3' y='4' width='18' height='17' rx='3' fill='%234285F4'/%3E%3Crect x='3' y='9' width='18' height='12' rx='2' fill='%23fff' fill-opacity='.92'/%3E%3Ctext x='12' y='18' text-anchor='middle' font-size='9' font-weight='700' fill='%231967D2' font-family='sans-serif'%3E18%3C/text%3E%3C/svg%3E"
+const STORY_ICON = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%2363BA3C'/%3E%3Cpath d='M5 3.5h6v9L8 10.2 5 12.5z' fill='%23fff'/%3E%3C/svg%3E"
+
+const MOCK_ITEM_CSS = '.c{display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px 14px;border-radius:14px;background:var(--color-kumo-tint,#f5f5f5);color:var(--text-color-kumo-default,#111)}.top{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0;font-size:13px;line-height:16px;color:var(--text-color-kumo-subtle,#666)}.ico{width:16px;height:16px;flex:none;border-radius:3px}.key{font-weight:500}.sp{flex:1 1 auto}.loz{display:inline-flex;align-items:center;min-height:18px;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;text-transform:uppercase}.t-n{background:var(--color-kumo-fill,rgba(0,0,0,.05));color:var(--text-color-kumo-subtle,#666);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.08))}.ttl{margin:0;font-size:15px;line-height:20px;font-weight:600}.body{margin:0;font-size:14px;line-height:20px}.sep{height:1px;margin:2px 0;background:var(--color-kumo-line,rgba(0,0,0,.08))}.attrs{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 16px;margin:0;font-size:13px;line-height:18px}.attrs dt{color:var(--text-color-kumo-subtle,#666)}.attrs dd{margin:0;display:flex;flex-wrap:wrap;gap:4px}.tag{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:4px;font-size:12px;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.08))}'
+
+const MOCK_JIRA_STORY_HTML = `<style>${MOCK_ITEM_CSS}</style><div class="c"><div class="top"><img class="ico" src="${STORY_ICON}" alt=""><span class="key">GADGETS &middot; new</span><span class="sp"></span><span class="loz t-n">To do</span></div><p class="ttl">Let people add gatekeepers to an existing Cloudflare OS install</p><p class="body">Customers can&#39;t add a gatekeeper without a new release. Draft fix in GitLab !776.</p><div class="sep"></div><dl class="attrs"><dt>For</dt><dd>External users (public catalog)</dd><dt>Effort</dt><dd>Medium</dd><dt>Source</dt><dd>Enabler</dd><dt>Labels</dt><dd><span class="tag">gk-request</span><span class="tag">gk-external</span></dd></dl></div>`
+
+const MOCK_JIRA_SECOND_HTML = `<style>${MOCK_ITEM_CSS}</style><div class="c"><div class="top"><img class="ico" src="${STORY_ICON}" alt=""><span class="key">GADGETS &middot; new</span><span class="sp"></span><span class="loz t-n">To do</span></div><p class="ttl">Export a board as PDF from the gadget menu</p><div class="sep"></div><dl class="attrs"><dt>Labels</dt><dd><span class="tag">gk-request</span></dd></dl></div>`
+
+const MOCK_GMAIL_HTML = '<style>.m{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:14px;background:var(--color-kumo-tint,#f5f5f5);color:var(--text-color-kumo-default,#111)}.hdr{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;margin:0;font-size:12.5px;line-height:18px}.hdr dt{color:var(--text-color-kumo-subtle,#666)}.hdr dd{margin:0;display:flex;flex-wrap:wrap;gap:4px;min-width:0;overflow-wrap:anywhere}.pill{display:inline-flex;align-items:center;padding:0 7px;min-height:20px;border-radius:999px;font-size:12px;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.08))}.sep{height:1px;background:var(--color-kumo-line,rgba(0,0,0,.08))}.subj{margin:0;font-size:15px;line-height:20px;font-weight:600}.body{margin:0;font-size:13.5px;line-height:20px;white-space:pre-wrap}.att{display:flex;flex-wrap:wrap;gap:6px}.chip{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:8px;font-size:12px;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.1))}.sz{color:var(--text-color-kumo-subtle,#666)}</style><div class="m"><dl class="hdr"><dt>To</dt><dd><span class="pill">design-review@cloudflare.com</span></dd><dt>Cc</dt><dd><span class="pill">kenton@cloudflare.com</span></dd></dl><div class="sep"></div><p class="subj">Q1 gatekeeper resource cards rollout</p><p class="body">Hi team, here is the rollout brief for gatekeeper-authored approval cards covering Linear, GitHub, Gmail, and Calendar.</p><div class="att"><span class="chip">rollout-brief.pdf <span class="sz">142 KB</span></span></div></div>'
+
+const MOCK_CALENDAR_HTML = '<style>.ev{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border-radius:14px;background:var(--color-kumo-tint,#f5f5f5);color:var(--text-color-kumo-default,#111)}.cal{flex:none;width:44px;border-radius:10px;overflow:hidden;text-align:center;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.1))}.mo{padding:2px 0;font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;background:color-mix(in srgb,var(--color-kumo-info,#2563eb) 16%,transparent);color:var(--color-kumo-info,#2563eb)}.dy{padding:4px 0 5px;font-size:18px;line-height:20px;font-weight:700;font-variant-numeric:tabular-nums}.info{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}.ttl{margin:0;font-size:15px;line-height:20px;font-weight:600}.meta{margin:0;font-size:13px;line-height:18px;color:var(--text-color-kumo-subtle,#666)}.guests{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}.g{display:inline-flex;align-items:center;padding:0 7px;min-height:20px;border-radius:999px;font-size:12px;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.08))}</style><div class="ev"><div class="cal"><div class="mo">Dec</div><div class="dy">18</div></div><div class="info"><p class="ttl">Gatekeeper cards design sync</p><p class="meta">Thu, Dec 18 &middot; 10:00 AM - 10:45 AM (America/New_York)</p><p class="meta">Google Meet &middot; Sends invitations to all guests</p><div class="guests"><span class="g">ada@cloudflare.com</span><span class="g">grace@cloudflare.com</span></div></div></div>'
+
+const RESOURCE_CARD_VENDORS = [
+  { id: 'jira', description: { displayName: 'Jira', url: 'https://jira.example.com', logo: { url: JIRA_LOGO } }, supportedResources: [] },
+  { id: 'pagerduty', description: { displayName: 'PagerDuty', url: 'https://pagerduty.example.com', logo: { url: PAGERDUTY_LOGO } }, supportedResources: [] },
+  {
+    id: 'google',
+    description: { displayName: 'Google', url: 'https://docs.google.com', logo: { url: GOOGLE_LOGO } },
+    supportedResources: [
+      { id: 'google-doc', urlPattern: 'https://docs.google.com/document/d/:docId/*', title: 'Google Doc', description: '', icon: { url: GDOC_ICON } },
+      { id: 'gmail', urlPattern: 'https://mail.google.com/*', title: 'Gmail', description: '', icon: { url: GMAIL_ICON } },
+      { id: 'google-calendar', urlPattern: 'https://calendar.google.com/*', title: 'Google Calendar', description: '', icon: { url: GCAL_ICON } },
+    ],
+  },
+] as unknown as GatekeeperVendorInfo[]
+
+const PLAN_DOC = {
+  gatekeeperId: 62,
+  title: 'Gadgets Q1 plan',
+  paragraphs: [
+    'Goals: Ship gatekeeper installs without a release, so an admin can add Jira, Linear or GitLab from the catalog in under a minute.',
+    'Bring resource cards to the chat for Jira first, then GitHub and Linear.',
+    'Risks: Services without cards must still read well in the chat.',
+  ],
+}
+
+const resourceCards: Scenario = {
+  id: 'resource-cards',
+  title: 'Gatekeeper resource cards',
+  description:
+    'Shows gatekeeper-authored static HTML approval cards (Jira ticket expanded and collapsed, Gmail email envelope, ' +
+    'Google Calendar invite), PagerDuty default Request fallback with service logo, Google Doc sidebar preview tile, ' +
+    'and the batch KeepChangesCard approval footer.',
+  doc: PLAN_DOC,
+  vendors: RESOURCE_CARD_VENDORS,
+  connections: [
+    { gatekeeperId: 71, vendorId: 'jira', resourceTitle: 'Jira · Gadgets board', resourceUrl: 'https://jira.example.com/projects/GADGETS' },
+    { gatekeeperId: 72, vendorId: 'pagerduty', resourceTitle: 'PagerDuty · Platform on-call', resourceUrl: 'https://pagerduty.example.com/incidents/4821' },
+    { gatekeeperId: 73, vendorId: 'google', resourceTypeId: 'gmail', resourceTitle: 'Gmail · ada@cloudflare.com', resourceUrl: 'https://mail.google.com/mail/u/0/' },
+    { gatekeeperId: 74, vendorId: 'google', resourceTypeId: 'google-calendar', resourceTitle: 'Google Calendar · Primary', resourceUrl: 'https://calendar.google.com/calendar/u/0/' },
+  ],
+  actionCards: {
+    'Create Story: Let people add gatekeepers to an existing install': MOCK_JIRA_STORY_HTML,
+    'Create Story: Export a board as PDF from the gadget menu': MOCK_JIRA_SECOND_HTML,
+    'Send email: Q1 gatekeeper resource cards rollout': MOCK_GMAIL_HTML,
+    'Create calendar event: Gatekeeper cards design sync': MOCK_CALENDAR_HTML,
+  },
+  history: history([
+    user('Draft the two intake stories in GADGETS, email the rollout brief, schedule the design sync, acknowledge PagerDuty #4821, and add the rollout note to the Q1 plan doc.'),
+    agent({ text: 'I’ve queued both stories, the rollout email, the calendar invite, the PagerDuty acknowledgement, and the Q1 plan doc edit. Review and approve below.' }),
+    action({
+      title: 'Create Story: Let people add gatekeepers to an existing install',
+      description: 'Create a new **Story** in project **GADGETS**.',
+      gatekeeperId: 71,
+      resource: { title: 'Jira · Gadgets board', url: 'https://jira.example.com/projects/GADGETS' },
+      fields: [
+        { label: 'Project ID', kind: 'inline', value: '10420' },
+        { label: 'Summary', kind: 'inline', value: 'Let people add gatekeepers to an existing Cloudflare OS install' },
+        { label: 'Description', kind: 'text', value: "Customers can't add a gatekeeper without a new release. Draft fix in GitLab !776.", syntax: 'markdown' },
+        { label: 'Labels', kind: 'list', items: ['gk-request', 'gk-external'] },
+      ],
+    }),
+    action({
+      title: 'Create Story: Export a board as PDF from the gadget menu',
+      description: 'Create a new **Story** in project **GADGETS**.',
+      gatekeeperId: 71,
+      resource: { title: 'Jira · Gadgets board', url: 'https://jira.example.com/projects/GADGETS' },
+      fields: [
+        { label: 'Summary', kind: 'inline', value: 'Export a board as PDF from the gadget menu' },
+        { label: 'Labels', kind: 'list', items: ['gk-request'] },
+      ],
+    }),
+    action({
+      title: 'Send email: Q1 gatekeeper resource cards rollout',
+      description: 'Send an email from `ada@cloudflare.com`.',
+      gatekeeperId: 73,
+      resource: { title: 'Gmail · ada@cloudflare.com', url: 'https://mail.google.com/mail/u/0/' },
+      fields: [
+        { label: 'From', kind: 'inline', value: 'ada@cloudflare.com' },
+        { label: 'To', kind: 'list', items: ['design-review@cloudflare.com'] },
+        { label: 'Cc', kind: 'list', items: ['kenton@cloudflare.com'] },
+        { label: 'Subject', kind: 'inline', value: 'Q1 gatekeeper resource cards rollout' },
+        { label: 'Plain text', kind: 'text', value: 'Hi team, here is the rollout brief for gatekeeper-authored approval cards covering Linear, GitHub, Gmail, and Calendar.' },
+      ],
+    }),
+    action({
+      title: 'Create calendar event: Gatekeeper cards design sync',
+      description: 'Create an event on calendar `primary`.',
+      gatekeeperId: 74,
+      resource: { title: 'Google Calendar · Primary', url: 'https://calendar.google.com/calendar/u/0/' },
+      fields: [
+        { label: 'Calendar ID', kind: 'inline', value: 'primary' },
+        { label: 'Send updates', kind: 'inline', value: 'all' },
+        { label: 'Event', kind: 'json', value: JSON.stringify({ title: 'Gatekeeper cards design sync', location: 'Google Meet' }, null, 2) },
+      ],
+    }),
+    action({
+      title: 'Acknowledge incident #4821',
+      description: 'Acknowledge the incident so it stops escalating. It stays open and assigned to you.',
+      gatekeeperId: 72,
+      resource: { title: 'PagerDuty · Platform on-call', url: 'https://pagerduty.example.com/incidents/4821' },
+      fields: [
+        { label: 'Incident', kind: 'inline', value: '#4821 · Workers KV p99 latency over 400 ms in WNAM' },
+        { label: 'Acknowledge as', kind: 'inline', value: 'Phillip Jones' },
+      ],
+    }),
+    action({
+      title: 'Edit Google Doc',
+      description: 'Replace text in tab **Goals**.',
+      gatekeeperId: PLAN_DOC.gatekeeperId,
+      resource: { title: 'Gadgets Q1 plan', url: 'https://docs.google.com/document/d/gadgets-q1-plan' },
+      fields: [{ label: 'Text', kind: 'text', value: 'Bring resource cards to the chat for Jira first, then GitHub and Linear.' }],
+    }),
+  ]),
+  script: [],
+}
+
 export const SCENARIOS: Scenario[] = [
   plain,
   liveView,
@@ -910,6 +1043,7 @@ export const SCENARIOS: Scenario[] = [
   output,
   docEdit,
   autoEdits,
+  resourceCards,
   gadgetAsks,
   worktree,
   errors,
