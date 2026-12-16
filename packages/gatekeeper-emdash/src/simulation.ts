@@ -88,16 +88,34 @@ function updateRedirect(rule: Data, patch: Data) {
   if (rule.type === 410 || rule.type === 451) rule.destination = "";
 }
 
-// SQLite LIKE folds ASCII letters only. EmDash escapes wildcard characters.
+/** Identify changed paths that need local matching. EmDash matches unchanged paths. */
+export function editedRedirectPaths(changes: Change[]) {
+  const ids = new Set<string>();
+  for (const change of changes) {
+    if (change.ref.kind !== "Redirects" || change.method !== "update") continue;
+    const patch = obj(change.args.patch);
+    if (
+      patch.source !== undefined ||
+      patch.destination !== undefined ||
+      patch.type === 410 ||
+      patch.type === 451
+    )
+      ids.add(str(change.args.id));
+  }
+  return ids;
+}
+
+// For unsaved paths, use SQLite's ASCII-only case folding and literal wildcards.
 function redirectSearch(value: unknown) {
   return String(value ?? "").replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }
 
-function matchesRedirect(rule: Data, options: Data) {
+function matchesRedirect(rule: Data, options: Data, edited: Set<string>) {
   // EmDash already filtered saved rules by auto. A local creation is always manual.
   if (temporary(rule.id) && options.auto === true) return false;
   if (options.group !== undefined && rule.groupName !== options.group) return false;
   if (options.enabled !== undefined && rule.enabled !== options.enabled) return false;
+  if (!temporary(rule.id) && !edited.has(str(rule.id))) return true;
   const search = redirectSearch(options.search);
   return (
     !search || [rule.source, rule.destination].some((part) => redirectSearch(part).includes(search))
@@ -622,7 +640,8 @@ export function overlay(
     simulateList(result.value, r, method, args, changes, first);
     if (r.kind === "Redirects" && method === "list") {
       const options = obj(args.options ?? {});
-      result.value = result.value.filter((item) => matchesRedirect(item, options));
+      const edited = editedRedirectPaths(changes);
+      result.value = result.value.filter((item) => matchesRedirect(item, options, edited));
     }
   }
   if ((r.kind === "MediaLibrary" || r.kind === "MediaFolder") && method === "list") {

@@ -612,6 +612,56 @@ describe("connect initiation nonce", () => {
     expect(noTtlReconnect.mock.calls[0][1]).toBeInstanceOf(Date);
   });
 
+  it.each(["exchange", "probe"])("revokes a grant superseded during its %s", async step => {
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    class IndependentAccount extends OAuthFlowAccount {
+      protected override readonly independentOAuthGrants = true;
+      protected override async probe(target: ConnectedServer, token: string | null): Promise<never> {
+        if (token && step === "probe") {
+          started.resolve();
+          await finish.promise;
+        }
+        return super.probe(target, token);
+      }
+    }
+    const context = fakeContext();
+    const { revoked } = stubOAuthServer();
+    const fetchFromFixture = fetch;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      if (step === "exchange" && String(input) === "https://auth.example/token") {
+        started.resolve();
+        await finish.promise;
+      }
+      return fetchFromFixture(input, init);
+    });
+    const kv = context.storage.kv;
+    const reconnectComplete = vi.fn(async () => HANDOFF);
+    kv.put("server", server("https://mcp.example/mcp"));
+    kv.put("callback", { reconnectComplete });
+    kv.put("tokens", { access_token: "live", token_type: "Bearer" });
+    const account = new IndependentAccount(context as never, {});
+    const nonce = "7".repeat(64);
+    await account.prepareReconnect(nonce);
+    const outcome = await account.beginConnect(nonce, null);
+    if (outcome.kind !== "redirect") throw new Error("Expected authorization");
+    const state = new URL(outcome.url).searchParams.get("state")!;
+    const pending = account.acceptAuthCode("code", state.slice(state.indexOf(":") + 1));
+    await started.promise;
+    const next = "8".repeat(64);
+    await account.prepareReconnect(next);
+    finish.resolve();
+    if (step === "probe") expect(await pending).toBeNull();
+    else await expect(pending).rejects.toThrow("replaced");
+    expect(kv.get("tokens")).toMatchObject({ access_token: "live" });
+    expect(kv.get("nonce")).toMatchObject({ value: next });
+    expect(reconnectComplete).not.toHaveBeenCalled();
+    expect(revoked).toEqual([
+      "token=access-token&token_type_hint=access_token&client_id=client-id",
+      "token=refresh-token&token_type_hint=refresh_token&client_id=client-id",
+    ]);
+  });
+
   it("discards and revokes a reconnect's parked tokens when the probe fails after the exchange", async () => {
     // The nonce is spent before the exchange, and no alarm sweeps a connected account, so without
     // this the grant the exchange parked would sit unused and unrevoked until the next reconnect.

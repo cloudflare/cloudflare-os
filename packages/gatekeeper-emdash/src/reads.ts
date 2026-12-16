@@ -22,6 +22,7 @@ import type { Grant, Ref } from "./resources";
 import type { Change } from "./writes";
 import {
   entryTitle,
+  editedRedirectPaths,
   matchesMedia,
   mediaMoves,
   previewTermUpdates,
@@ -458,6 +459,10 @@ export async function lookup(
   let titleField: string | undefined;
   const titleSources = new Map<string, Data>();
   const isStale = async (change: Change, item: Data, revision: string | undefined) => {
+    if (change.method === "unschedule")
+      return (
+        !revision || !change.cancelScheduledAt || item.scheduledAt !== change.cancelScheduledAt
+      );
     if (change.args.revision !== revision) return true;
     if (change.method !== "update") return false;
     const changes = obj(change.args.changes);
@@ -678,7 +683,9 @@ export async function lookup(
               x.ref.kind === "Entry" &&
               x.ref.collection === r.id &&
               x.ref.id === row.id &&
-              ["update", "publish", "unpublish", "schedule", "discardDraft"].includes(x.method),
+              ["update", "publish", "unpublish", "schedule", "unschedule", "discardDraft"].includes(
+                x.method,
+              ),
           );
           if (!changes.length) continue;
           const working = await entry(api, changes[0].ref);
@@ -797,9 +804,9 @@ export async function lookup(
       add(revision ? "draft" : "published", r.collection, r.id);
       for (const change of pending)
         if (
-          (change.method === "discardDraft" ||
-            change.method === "update" ||
-            change.method === "publish") &&
+          ["discardDraft", "update", "publish", "unpublish", "schedule", "unschedule"].includes(
+            change.method,
+          ) &&
           sameResource(r, change) &&
           (await isStale(change, item, revision))
         )
@@ -1288,14 +1295,42 @@ export async function lookup(
         ),
       );
     case "Redirects.list": {
-      // A saved row can enter the filter after an edit. Page through the same
-      // creation order and apply mutable filters to the resulting preview.
-      const editing = pending.some(
+      const edits = pending.filter(
         (change) =>
           sameResource(r, change) && change.method === "update" && !temporary(change.args.id),
       );
-      const filters = pick(options, editing ? "auto" : "search group enabled auto");
-      return page(await api.get("redirects", { ...filters, ...query }), redirect);
+      const filters = pick(options, "search group enabled auto");
+      // Broaden only mutable equality filters. Always send the original search
+      // so untouched paths retain the database's own LIKE semantics.
+      for (const edit of edits) {
+        const patch = obj(edit.args.patch);
+        if (patch.enabled !== undefined) delete filters.enabled;
+        if (patch.groupName !== undefined) delete filters.group;
+      }
+      const data = await api.get("redirects", { ...filters, ...query });
+      if (!options.search || !edits.length) return page(data, redirect);
+      const edited = editedRedirectPaths(edits);
+      const items = rows(data.items);
+      // Changed paths can enter a search from outside the saved results. Include
+      // them on the first page and skip their original rows on subsequent pages.
+      if (cursor)
+        return result(items.filter((row) => !edited.has(str(row.id))).map(redirect), data);
+      for (const redirectId of edited) {
+        if (items.some((row) => row.id === redirectId)) continue;
+        try {
+          const rule = record(await api.get("redirects/" + seg(redirectId)));
+          if (rule.id === redirectId && (options.auto === undefined || options.auto === rule.auto))
+            items.push(rule);
+        } catch (error) {
+          if (!(
+            error instanceof ProviderError &&
+            error.status === 404 &&
+            error.code === "NOT_FOUND"
+          ))
+            throw error;
+        }
+      }
+      return result(items.map(redirect), data);
     }
     case "Redirects.get":
       return result(redirect(record(await api.get("redirects/" + seg(a.id)))));

@@ -351,7 +351,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
   async prepareReconnect(initiationNonce: string): Promise<void> {
     this.advanceConnectionGeneration();
     this.ctx.storage.kv.put("expiredNotified", false);
-    this.ctx.storage.kv.delete(RECONNECT_TOKENS_KEY);
+    const displaced = this.takeParkedReconnect();
     // The flow works on a copy of the client registration, so what it learns (or the SDK
     // invalidates) stays off the live key until the commit. Discovery is not copied: a reconnect is
     // an explicit re-authorization, so it runs again from the probe's current challenge -- given a
@@ -369,6 +369,9 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
       stage: "initiation",
       reconnect: true,
     });
+    // The old callback may still be probing. It no longer owns the parked
+    // slots, so retire its grant here after installing the new attempt.
+    if (displaced.tokens) await this.revokeUnusedGrant(displaced);
   }
 
   /**
@@ -520,6 +523,12 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
       value !== undefined && (!issuer || !value.issuer || value.issuer === issuer);
     const clientKey = reconnect ? RECONNECT_CLIENT_KEY : "oauthClient";
     const discoveryKey = reconnect ? RECONNECT_DISCOVERY_KEY : "oauthDiscovery";
+    // A code exchange can also be displaced before saveTokens runs. Retain
+    // its own discovery and client for disposal, never the newer flow's.
+    const exchange = reconnect && this.independentOAuthGrants ? {
+      discovery: this.ctx.storage.kv.get<OAuthDiscoveryState>(discoveryKey),
+      client: this.ctx.storage.kv.get<StoredOAuthClientInformation>(clientKey),
+    } : null;
 
     return {
       redirectUrl: `${this.baseUrl()}/oauth`,
@@ -558,7 +567,10 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
         }
         return matchesIssuer(tokens, context?.issuer) ? tokens : undefined;
       },
-      saveTokens: (tokens, context) => {
+      saveTokens: async (tokens, context) => {
+        if (exchange && !this.isCurrentConnection(server, generation)) {
+          await this.revokeUnusedGrant({ ...exchange, tokens });
+        }
         current();
         const stored: OAuthTokens = {
           ...tokens,
@@ -776,9 +788,13 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
       (!tokens.refresh_token || tokens.refresh_token !== kept.refresh_token));
   }
 
-  // Only dispose credentials removed from escrow. A refused or displaced handoff
-  // cannot be reached again through revoke(), and must never retire the live grant.
-  private async revokeUnusedStage(stage: StagedReconnect | null): Promise<void> {
+  // Displaced attempts can no longer be reached by revoke(). Protect the live
+  // grant and any newer stage while disposing the grant that lost its owner.
+  private async revokeUnusedGrant(stage: {
+    tokens: OAuthTokens | null | undefined;
+    discovery?: OAuthDiscoveryState;
+    client?: StoredOAuthClientInformation;
+  } | null): Promise<void> {
     if (!this.independentOAuthGrants || !stage?.tokens || !stage.discovery || !stage.client) return;
     const kv = this.ctx.storage.kv;
     if (this.separateGrant(stage.tokens, kv.get<OAuthTokens>("tokens")) &&
@@ -839,7 +855,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     const now = Date.now();
     if (this.independentOAuthGrants && !peekStagedCredentials(kv, now)) {
       // The kit drops expired stages on commit. Take one for disposal first.
-      await this.revokeUnusedStage(discardStagedCredentials<StagedReconnect>(kv));
+      await this.revokeUnusedGrant(discardStagedCredentials<StagedReconnect>(kv));
       throw new Error("No reconnect is awaiting confirmation. Please try again.");
     }
     const staged = commitStagedCredentials<StagedReconnect>(kv, now, stageId);
@@ -850,7 +866,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
       }
       this.validateReconnectGrant?.(staged.server.serverId, staged.tokens?.scope);
     } catch (error) {
-      await this.revokeUnusedStage(staged);
+      await this.revokeUnusedGrant(staged);
       throw error;
     }
     // Keep the original discovery and client until the replacement is live.
@@ -943,7 +959,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
       }, now, OAUTH_NONCE_LIFETIME_MS);
       if (this.independentOAuthGrants) {
         await this.ctx.storage.setAlarm(now + OAUTH_NONCE_LIFETIME_MS);
-        if (displaced) await this.revokeUnusedStage(displaced);
+        if (displaced) await this.revokeUnusedGrant(displaced);
       }
       handoff = await callback.reconnectComplete(stageId, expiresAt);
     } else {
@@ -1173,7 +1189,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     if (this.independentOAuthGrants && kv.get<boolean>("connected")) {
       // A replacement stage has its own expiry. An older alarm must leave it intact.
       if (!peekStagedCredentials(kv, Date.now())) {
-        await this.revokeUnusedStage(discardStagedCredentials<StagedReconnect>(kv));
+        await this.revokeUnusedGrant(discardStagedCredentials<StagedReconnect>(kv));
       }
       return;
     }
@@ -1190,7 +1206,11 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     const discovery = this.ctx.storage.kv.get<OAuthDiscoveryState>("oauthDiscovery");
     const client = this.ctx.storage.kv.get<StoredOAuthClientInformation>("oauthClient");
     if (this.independentOAuthGrants) {
-      await this.revokeUnusedStage(discardStagedCredentials<StagedReconnect>(this.ctx.storage.kv));
+      this.advanceConnectionGeneration();
+      const parked = this.takeParkedReconnect();
+      const staged = discardStagedCredentials<StagedReconnect>(this.ctx.storage.kv);
+      await this.revokeUnusedGrant(parked);
+      await this.revokeUnusedGrant(staged);
     }
     if (tokens && discovery && client) await this.revokeTokens(tokens, discovery, client);
     await this.ctx.storage.deleteAlarm();

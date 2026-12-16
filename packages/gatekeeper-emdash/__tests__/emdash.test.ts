@@ -583,6 +583,8 @@ describe("queued changes", () => {
     const saved = { ...rule, id: "saved", auto: false };
     const automatic = { ...rule, id: "automatic", auto: true };
     get.mockImplementation(async (path, params) => {
+      if (path === "redirects/saved") return saved;
+      if (path === "redirects/automatic") return automatic;
       expect(path).toBe("redirects");
       const items = params?.cursor ? [automatic] : [saved];
       return {
@@ -603,8 +605,9 @@ describe("queued changes", () => {
     expect(await pages.next()).toMatchObject([
       { id, ...patch },
       { id: saved.id, ...patch },
+      { id: automatic.id, ...patch },
     ]);
-    expect(await pages.next()).toMatchObject([{ id: automatic.id, ...patch }]);
+    expect(await pages.next()).toEqual([]);
     expect(get).toHaveBeenLastCalledWith(
       "redirects",
       expect.objectContaining({ cursor: "second" }),
@@ -618,7 +621,9 @@ describe("queued changes", () => {
       { search: "new%X" },
     ])
       expect(await routes.read("list", { options: filter })).toEqual([]);
-    expect(await routes.read("list", { options: { ...options, auto: true } })).toEqual([]);
+    expect(await routes.read("list", { options: { ...options, auto: true } })).toMatchObject([
+      { id: automatic.id },
+    ]);
     expect(
       await routes.read("list", { options: { ...options, auto: false, search: "ADDED" } }),
     ).toMatchObject([{ id }]);
@@ -626,7 +631,31 @@ describe("queued changes", () => {
     expect(get).toHaveBeenLastCalledWith("redirects", expect.objectContaining({ enabled: false }));
     await routes.write("update", { id, patch: { type: 410 } });
     expect(await routes.read("get", { id })).toMatchObject({ destination: "" });
-    expect(await routes.read("list", { options })).toMatchObject([{ id: saved.id }]);
+    expect(await routes.read("list", { options })).toMatchObject([
+      { id: saved.id },
+      { id: automatic.id },
+    ]);
+  });
+  it("preserves the site's case-sensitive search on unchanged redirect paths", async () => {
+    const { session, get } = setup();
+    const routes = await session({ kind: "Redirects" });
+    const paths = [
+      { id: "lower", source: "/news", destination: "/home" },
+      { id: "upper", source: "/News", destination: "/home" },
+      { id: "edited", source: "/other", destination: "/home" },
+    ];
+    get.mockImplementation(async (path, query) => {
+      if (path === "redirects/edited") return paths[2];
+      return { items: paths.filter((row) => row.source.includes(String(query?.search ?? ""))) };
+    });
+    await routes.write("update", { id: "lower", patch: { enabled: false } });
+    await routes.write("update", { id: "edited", patch: { destination: "/News" } });
+    expect(await routes.read("list", { options: { search: "News" } })).toMatchObject([
+      { id: "upper" },
+      { id: "edited", destination: "/News" },
+    ]);
+    expect(get).toHaveBeenCalledWith("redirects", expect.objectContaining({ search: "News" }));
+    expect(get).not.toHaveBeenCalledWith("redirects/lower");
   });
   it("opens a provisional redirect only in its branch and follows edits through approval", async () => {
     const { session, queue, get, send, actions } = setup();
@@ -1236,8 +1265,8 @@ describe("queued changes", () => {
     pager.close();
   });
   it("preserves live status in the entry and filtered listing when a draft is scheduled or unscheduled", async () => {
-    const { get, session } = setup();
-    const item = { ...story, status: "published" };
+    const { get, session, actions, queue } = setup();
+    const item: Data = { ...story, status: "published" };
     get.mockImplementation(async (path) => {
       if (path.endsWith("/trash")) return { items: [] };
       if (path === "content/posts") return { items: [item] };
@@ -1247,6 +1276,7 @@ describe("queued changes", () => {
     const entry = posts.child("Entry", story.id);
     const at = "2030-01-01T00:00:00Z";
     for (const method of ["schedule", "unschedule"]) {
+      if (method === "unschedule") item.scheduledAt = at;
       await entry.write(method, method === "schedule" ? { revision: "1", at } : {});
       expect(await entry.read("read")).toMatchObject({
         status: "published",
@@ -1255,7 +1285,43 @@ describe("queued changes", () => {
       expect(await posts.read("listEntries", { options: { status: "published" } })).toMatchObject([
         { id: story.id, status: "published" },
       ]);
+      await actions.reject(queue.submitAction.mock.calls.at(-1)![0]);
     }
+  });
+  it("refuses to cancel a different scheduled publication and previews the newer time", async () => {
+    const { session, queue, get, actions, send } = setup();
+    const entry = await session(collectionEntry);
+    await expect(entry.write("unschedule")).rejects.toThrow("scheduled publication");
+    const item = { ...story, status: "scheduled", scheduledAt: "2030-01-01T12:00:00Z" };
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/trash")) return { items: [] };
+      if (path === "content/posts") return { items: [item] };
+      if (path.startsWith("schema/")) return { item: model };
+      return { item, _rev: "1" };
+    });
+    await entry.write("unschedule");
+    const [id, description] = queue.submitAction.mock.calls[0];
+    expect(description.autoApprovable).toBe(false);
+    expect(JSON.stringify(description)).toContain(item.scheduledAt);
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+      requirements(origin, [["draft", "posts", story.id]]),
+    );
+    expect(await entry.read("read")).toMatchObject({ status: "draft", scheduledAt: undefined });
+    await expect(entry.write("unschedule")).rejects.toThrow("pending publication");
+    item.scheduledAt = "2030-01-05T12:00:00Z";
+    expect(await entry.read("read")).toMatchObject({
+      status: "scheduled",
+      scheduledAt: item.scheduledAt,
+    });
+    const posts = await session({ kind: "Collection", id: "posts" });
+    expect(await posts.read("listEntries", { options: { status: "scheduled" } })).toMatchObject([
+      { status: "scheduled" },
+    ]);
+    await expect(actions.apply(id)).rejects.toThrow("schedule changed");
+    expect(send).not.toHaveBeenCalled();
+    await entry.write("unschedule");
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    expect(send).toHaveBeenCalledWith("DELETE", "content/posts/en1/schedule", undefined, undefined);
   });
   it.each(["REST", "MCP"])(
     "reports the effective import limits over %s before staging files",
@@ -4798,7 +4864,9 @@ describe("domain behavior and observer coverage", () => {
     "trash",
     "restoreRevision",
   ])("reports a lock during %s as a definite refusal", async (method) => {
-    const { session, api, queue, send, tool, actions } = setup();
+    const { session, api, queue, send, tool, actions, get } = setup();
+    if (method === "unschedule")
+      get.mockResolvedValue({ item: { ...story, scheduledAt: "2030-01-01T00:00:00Z" }, _rev: "1" });
     const entry = await session(collectionEntry);
     const inputs: Record<string, Data> = {
       update: { revision: "1", changes: { fields: { title: "Update" } } },

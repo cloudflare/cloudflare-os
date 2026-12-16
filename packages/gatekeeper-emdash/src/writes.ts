@@ -44,6 +44,7 @@ export interface ChangePreview {
   stagesDraft?: boolean;
   restoreBaseline?: string;
   restoreScheduledAt?: string;
+  cancelScheduledAt?: string;
   restoreState?: string;
   assignmentGroup?: string;
   affectedReferences?: string[];
@@ -555,8 +556,15 @@ export async function sendChange(
       return content("schedule", { _rev: a.revision, scheduledAt: a.at }, () =>
         post(path() + "/schedule", { _rev: a.revision, scheduledAt: a.at }),
       );
-    case "Entry.unschedule":
+    case "Entry.unschedule": {
+      // DELETE has no precondition. Compare the approved time immediately before dispatch.
+      const { item, revision } = await entry(api, r);
+      if (!revision || !change.cancelScheduledAt || item.scheduledAt !== change.cancelScheduledAt)
+        throw new ActionApplyError(
+          "The publication schedule changed. Review the cancellation again.",
+        );
       return del(path() + "/schedule");
+    }
     case "Entry.discardDraft":
       return content("discard_draft", { _rev: a.revision }, () =>
         post(path() + "/discard-draft", { _rev: a.revision }),
@@ -1075,10 +1083,19 @@ export async function checkEdit(
     }
   }
   if (r.kind !== "Entry" && r.kind !== "Discussion" && r.kind !== "Thread") return false;
+  if (method === "unschedule" && !preview) return false;
   const { item, revision } = await entry(
     api,
     r.kind === "Thread" ? { ...r, kind: "Entry", id: r.entry } : r,
   );
+  if (method === "unschedule" && preview) {
+    if (!revision || !item.scheduledAt)
+      throw new ActionApplyError(
+        "Read the saved entry and confirm its scheduled publication first.",
+      );
+    preview.cancelScheduledAt = str(item.scheduledAt);
+    return true;
+  }
   if (a.revision !== undefined && revision !== a.revision)
     throw new ActionApplyError("The entry changed. Read it again before saving.");
   if (!["update", "publish", "schedule", "restoreRevision", "setTerms"].includes(method))

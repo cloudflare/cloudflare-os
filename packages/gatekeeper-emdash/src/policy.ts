@@ -254,6 +254,9 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
         ? " The existing publication schedule stays in place. The restored content can go live at the scheduled time without another approval."
         : "") +
       " Workshop checks for changes just before the restore, but EmDash can still overwrite a simultaneous edit.";
+  if (x.ref.kind === "Entry" && x.method === "unschedule")
+    summary =
+      "Cancel the scheduled publication. Workshop checks the saved time just before cancellation, but a simultaneous change can still be cancelled.";
   if (x.ref.kind === "Entry" && x.method === "schedule")
     summary =
       "Schedule publication. EmDash checks the revision only when setting the schedule. Later edits can go live at the scheduled time.";
@@ -300,7 +303,8 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (folder) preview.inline("Media folder", folder);
   if (id) preview.inline(words(x.ref.kind) + " ID", id);
   if (locale) preview.inline("Locale", locale);
-  if (x.restoreScheduledAt) preview.inline("Scheduled publication", x.restoreScheduledAt);
+  const scheduledAt = x.restoreScheduledAt ?? x.cancelScheduledAt;
+  if (scheduledAt) preview.inline("Scheduled publication", scheduledAt);
   if (x.method === "postComment") {
     const comment = obj(x.args.input);
     preview

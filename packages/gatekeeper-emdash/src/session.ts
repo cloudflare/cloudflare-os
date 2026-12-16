@@ -133,6 +133,14 @@ function dependencies(change: Change) {
   return [...refs];
 }
 
+const publicationActions = new Set([
+  "schedule",
+  "unschedule",
+  "publish",
+  "unpublish",
+  "restoreRevision",
+]);
+
 export class Actions {
   static readonly #definitions = defineActions<Actions, Changes>(
     Object.fromEntries(
@@ -219,7 +227,7 @@ export class Actions {
   // submit() awaits Workshop before pending() includes the action. Cover
   // overlapping calls in this branch while that decision is outstanding.
   readonly #submitting = new Map<Change, View["branch"]>();
-  #checkPendingEntry(view: View, ref: Ref, epoch: string, revision?: unknown) {
+  #checkPendingEntry(view: View, ref: Ref, epoch: string, revision?: unknown, method?: string) {
     if (ref.kind !== "Entry" && ref.kind !== "Discussion" && ref.kind !== "TrashedEntry") return;
     const pending = view.handle.pending().map(({ action }) => action.payload);
     for (const [change, branch] of this.#submitting)
@@ -232,6 +240,13 @@ export class Actions {
       if (prior.collection !== target.collection || prior.id !== target.id) continue;
       if (kind === "TrashedEntry")
         throw new ActionApplyError("Wait for the pending Trash decision for this entry.");
+      if (
+        (method === "unschedule" && publicationActions.has(change.method)) ||
+        (change.method === "unschedule" && method && publicationActions.has(method))
+      )
+        throw new ActionApplyError(
+          "Wait for the pending publication decision, then read the schedule again.",
+        );
       if (change.method === "restoreRevision")
         throw new ActionApplyError(
           "Wait for the revision restore to be decided, then read the entry again.",
@@ -460,10 +475,12 @@ export class Actions {
       requiresReview =
         !!changes.allowLiveChanges || Object.values(obj(changes.fields ?? {})).some(Array.isArray);
     }
-    if (preview.restoreScheduledAt)
+    if (method === "unschedule" && !preview.cancelScheduledAt)
+      throw new ActionApplyError("Wait for the schedule to be saved before cancelling it.");
+    if (preview.restoreScheduledAt || preview.cancelScheduledAt)
       await authorize(view.queue, {
         title: "Review scheduled EmDash publication",
-        description: "Show the publication time of the entry being restored.",
+        description: "Show the saved publication time of this entry.",
         subresources: requirements(this.grant.origin, [["draft", str(r.collection), str(r.id)]]),
         containsRestrictedData: false,
       });
@@ -522,9 +539,10 @@ export class Actions {
       if (
         r.kind === "TrashedEntry" ||
         input.revision !== undefined ||
-        method === "restoreRevision"
+        method === "restoreRevision" ||
+        method === "unschedule"
       ) {
-        this.#checkPendingEntry(view, r, epoch, input.revision ?? preview.restoreBaseline);
+        this.#checkPendingEntry(view, r, epoch, input.revision ?? preview.restoreBaseline, method);
         this.#submitting.set(change, view.branch);
       }
       await view.handle.submit(definitionName(r.kind, method, auto), change, {
