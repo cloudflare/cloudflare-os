@@ -1483,6 +1483,8 @@ export interface EmDashTransfers {
 /**
  * Progress of one site transfer. If EmDash requires a decision in its admin panel,
  * follow the supplied link and call resumeAfterReview() on the same operation afterwards.
+ * expiresAt is the initial deadline for approval. EmDash can extend it when an admin approves.
+ * Without a transfer scope, EmDash may withhold status until the grant has been consumed.
  */
 export type EmDashTransferStatus =
   | { state: "awaitingReview"; id: string; adminUrl: string; expiresAt: string }
@@ -1558,8 +1560,9 @@ export interface EmDashImport {
   /** Save this ID before yielding. Use getImport(id) on this binding to resume on the next turn. */
   getId(): Promise<string>;
 
-  /** Shows awaitingReview only for a matching saved plan. If the state returns to planned,
-   * read plan() and request fresh approval with execute() using its current digests. */
+  /** Checks the saved plan when EmDash allows a status read. Otherwise a pending review is
+   * verified on resume. If the state returns to planned, read plan() and request fresh
+   * approval with execute() using its current digests. */
   status(): Promise<EmDashTransferStatus>;
 
   /** Lists the exact files this import still needs, with expected lengths and SHA-256 digests. */

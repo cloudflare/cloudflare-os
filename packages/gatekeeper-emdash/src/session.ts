@@ -351,16 +351,34 @@ export class Actions {
 
   // Analysis can replace the plan without consuming the earlier approval.
   // Keep it on a transient read failure and never remove a newer request.
-  async #changedImport(ref: Ref, review: Data) {
-    const saved = await lookup(this.api, this.grant, ref, "status");
+  async #changedImport(ref: Ref, review: Data, epoch: string) {
+    const reader = this.api.forAction(epoch, () => {
+      throw new Error("The import review check may only read EmDash.");
+    });
+    let saved: Result | undefined;
+    try {
+      saved = await lookup(reader, this.grant, ref, "status");
+    } catch (error) {
+      // A token without transfer scopes can request approval, but cannot
+      // read the operation until it consumes that grant. EmDash checks the
+      // approval and digests on resume, including an extended approval TTL.
+      if (!(
+        error instanceof ProviderError &&
+        error.status === 403 &&
+        error.code === "INSUFFICIENT_SCOPE"
+      ))
+        throw error;
+    }
+    if ((await reader.epoch()) !== epoch)
+      throw new Error("Your EmDash account changed during this read.");
+    if (!this.#sameReview(ref, review)) throw new Error("The review changed. Read status() again.");
+    if (!saved) return;
     const operation = obj(saved.value);
     const params = obj(review.params);
-    if (!this.#sameReview(ref, review)) throw new Error("The review changed. Read status() again.");
     if (
       operation.state === "planned" &&
       operation.packageDigest === params.packageDigest &&
-      operation.planDigest === params.planDigest &&
-      !(typeof review.expiresAt === "string" && Date.parse(review.expiresAt) <= Date.now())
+      operation.planDigest === params.planDigest
     )
       return;
     this.storage.kv.delete(reviewKey(ref));
@@ -562,7 +580,7 @@ export class Actions {
       const review = this.storage.kv.get<Data>(reviewKey(r));
       if (review?.epoch === epoch) {
         if (r.kind === "Import") {
-          const current = await this.#changedImport(r, review);
+          const current = await this.#changedImport(r, review, epoch);
           if (current) return current;
         }
         return privateResult({ id: r.id, ...pick(review, "state adminUrl expiresAt") });
@@ -953,7 +971,7 @@ export class Actions {
     if (method === "resumeAfterReview") {
       const review = this.storage.kv.get<Data>(reviewKey(r));
       if (!review || review.epoch !== epoch) throw new Error("No review on this account.");
-      if (r.kind === "Import" && (await this.#changedImport(r, review)))
+      if (r.kind === "Import" && (await this.#changedImport(r, review, epoch)))
         throw new ActionApplyError(
           "The import review is no longer current. Read status() and plan() before requesting approval again.",
         );

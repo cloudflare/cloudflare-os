@@ -3686,6 +3686,54 @@ describe("MCP and REST adapters", () => {
       "site_import_status",
     ]);
   });
+  it.each(["matching", "scopeless", "changed", "unavailable"] as const)(
+    "fences the %s import status read against a reconnect",
+    async (scenario) => {
+      const { api, session, actions, queue, tool, epoch, store } = setup();
+      api.tools = async () => [{ name: "site_import_start" }, { name: "site_import_status" }];
+      const job = await session({ kind: "Import", id: "staged" });
+      const digests = { packageDigest: "package", planDigest: "plan" };
+      const expiresAt = "2001-01-01T00:00:00Z";
+      const approval = { approvalId: "one", expiresAt };
+      tool.mockRejectedValueOnce(new ProviderError(403, "TRANSFER_APPROVAL_REQUIRED", approval));
+      await job.write("execute", digests);
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      let reconnect = true;
+      tool.mockImplementation(async (name) => {
+        if (name === "site_import_start") return { operation: { id: "staged", state: "running" } };
+        if (reconnect) epoch.mockResolvedValue("second");
+        if (scenario === "scopeless") throw new ProviderError(403, "INSUFFICIENT_SCOPE");
+        if (scenario === "unavailable") throw new ProviderError(403, "FORBIDDEN");
+        return {
+          operation: {
+            id: "staged",
+            state: scenario === "changed" ? "running" : "planned",
+            ...digests,
+          },
+        };
+      });
+      const error = scenario === "unavailable" ? "FORBIDDEN" : "account changed";
+      await expect(job.read("status")).rejects.toThrow(error);
+      expect(queue.authorizeObservation).not.toHaveBeenCalled();
+      expect(store.has("review:Import:staged")).toBe(true);
+      epoch.mockResolvedValue("first");
+      await expect(job.write("resumeAfterReview")).rejects.toThrow(error);
+      expect(queue.submitAction).toHaveBeenCalledTimes(1);
+      expect(store.has("review:Import:staged")).toBe(true);
+      if (scenario === "unavailable" || scenario === "changed") return;
+      reconnect = false;
+      epoch.mockResolvedValue("first");
+      expect(await job.read("status")).toMatchObject({ state: "awaitingReview", expiresAt });
+      await job.write("resumeAfterReview");
+      await actions.apply(queue.submitAction.mock.calls[1][0]);
+      expect(tool).toHaveBeenLastCalledWith(
+        "site_import_start",
+        { ...digests, operationId: "staged", approvalId: "one" },
+        true,
+      );
+      expect(store.has("review:Import:staged")).toBe(false);
+    },
+  );
   it("refuses to stage an import resume after reanalysis without a status read", async () => {
     const { api, session, actions, queue, tool, get } = setup();
     api.tools = async () => [{ name: "site_import_start" }];
