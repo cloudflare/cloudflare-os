@@ -9,8 +9,8 @@ import {
   calendarPickerRank, hasCalendarPrivateAccessRole, hasCalendarReadRole, hasCalendarWriteRole,
 } from "../../src/calendar-api";
 import {
-  BigQueryConfiguratorUI, CalendarConfiguratorUI, CreationLocationConfiguratorUI, DriveConfiguratorUI,
-  GoogleGroupConfiguratorUI,
+  BigQueryConfiguratorUI, CalendarConfiguratorUI, ChatAppSpaceConfiguratorUI, ChatSpaceConfiguratorUI,
+  CreationLocationConfiguratorUI, DriveConfiguratorUI, GoogleGroupConfiguratorUI,
 } from "../../src/google-configurators";
 import type { GoogleAccessToken } from "../../src/google-api";
 import { FOLDER_MIME_TYPE as FOLDER, SHORTCUT_MIME_TYPE as SHORTCUT } from "../../src/drive-api";
@@ -807,6 +807,166 @@ describe("Google resource configurators", () => {
     expect(getToken.mock.calls).toEqual([
       [undefined],
       [{ reloadStored: true }],
+    ]);
+  });
+});
+
+describe("Chat bot picker", () => {
+  const account = { getAccessToken: async () => token("access-token"), getGrantedResourceUrlPatterns: async () => [] };
+  const ctx = {
+    props: { userObjectId: "account-id" },
+    exports: { UserAccount: { idFromString: () => "account-id", get: () => account } },
+  };
+
+  it("is offered only on a deployment that has configured the Chat app", async () => {
+    // Clearing the project number switches the app off though its key is still set.
+    for (const partial of [{}, { CHAT_APP_SERVICE_ACCOUNT_JSON: "{}" }]) {
+      const unconfigured = new GatekeeperUserImpl(ctx as never, partial as never);
+      expect((await unconfigured.getSupportedResources()).map(resource => resource.id)).not.toContain("chat-app-space");
+      await expect(unconfigured.startResourceConfigurator("chat-app-space")).rejects.toThrow();
+    }
+
+    const configured = new GatekeeperUserImpl(ctx as never,
+      { CHAT_APP_SERVICE_ACCOUNT_JSON: "{}", CHAT_APP_PROJECT_NUMBER: "1234567890" } as never);
+    expect((await configured.getSupportedResources()).map(resource => resource.id)).toContain("chat-app-space");
+    const frame = await configured.startResourceConfigurator("chat-app-space");
+    expect(frame.iframeHtml).toContain("<html");
+    (frame.ui as unknown as Disposable)[Symbol.dispose]();
+  });
+
+  it("binds a Chat bot connection only for an account that grants it", async () => {
+    const user = (grants: boolean) => new GatekeeperUserImpl({
+      ...ctx,
+      exports: {
+        GoogleChatGatekeeperImpl: () => "chat-class",
+        UserAccount: { idFromString: () => "account-id", get: () => ({ ...account, getGrantedCredentialSnapshot: async () => {
+          if (!grants) throw new Error("This Google account has not granted access to the requested resource.");
+          return { token: token("access-token"), credentialsId: "credentials" };
+        } }) },
+      },
+    } as never, { CHAT_APP_SERVICE_ACCOUNT_JSON: "{}", CHAT_APP_PROJECT_NUMBER: "1234567890" } as never);
+    const url = "https://chat.google.com/app/room/AAAAAAAAAAA/Ping%20Bot";
+
+    await expect(user(false).getGatekeeperClassFor(url)).rejects.toThrow("has not granted access");
+    await expect(user(true).getGatekeeperClassFor(url)).resolves.toMatchObject({ class: "chat-class" });
+  });
+
+  it("finds the person's direct message with the app with the app's credentials", async () => {
+    const requests: string[] = [];
+    let dm: string | undefined = "spaces/DM1";
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init: RequestInit = {}) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const bearer = new Headers(init.headers).get("Authorization");
+      requests.push(`${bearer} ${url}`);
+      if (url === "https://www.googleapis.com/oauth2/v3/userinfo" && bearer === "Bearer access-token") {
+        return Response.json({ sub: "123" });
+      }
+      if (url.startsWith("https://chat.googleapis.com/v1/spaces:findDirectMessage") && bearer === "Bearer app-token") {
+        return dm ? Response.json({ name: dm, spaceType: "DIRECT_MESSAGE" })
+          : Response.json({ error: { code: 404, status: "NOT_FOUND" } }, { status: 404 });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const ui = new ChatAppSpaceConfiguratorUI(async () => token("access-token"), async () => "app-token", async () => "credentials");
+
+    await expect(ui.findAppDm()).resolves.toEqual([
+      expect.objectContaining({ value: "DM1", title: "Direct message with Cloudflare OS" }),
+    ]);
+    expect(requests).toContain("Bearer app-token https://chat.googleapis.com/v1/spaces:findDirectMessage?name=users%2F123");
+    dm = undefined;
+    await expect(ui.findAppDm()).resolves.toEqual([]);
+  });
+
+  it("lists conversations and finds the app's direct message only for an account that grants a Chat bot connection, and not once it reconnects meanwhile", async () => {
+    let credentialsId = "first";
+    let reconnectDuringLookup = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "app-token", expires_in: 3600 });
+      if (url === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "123" });
+      if (reconnectDuringLookup) credentialsId = crypto.randomUUID();
+      if (url.startsWith("https://chat.googleapis.com/v1/spaces:findDirectMessage")) {
+        return Response.json({ name: "spaces/DM1", spaceType: "DIRECT_MESSAGE" });
+      }
+      if (url.startsWith("https://chat.googleapis.com/v1/spaces?")) {
+        return Response.json({ spaces: [{ name: "spaces/ROOM", displayName: "Team", spaceType: "SPACE" }] });
+      }
+      // A pasted link to the app's DM, which the person's own lookup leaves out.
+      if (url === "https://chat.googleapis.com/v1/spaces/DM1") return Response.json({ name: "spaces/DM1", spaceType: "DIRECT_MESSAGE" });
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const picker = async (grants: boolean) => (await new GatekeeperUserImpl({
+      ...ctx,
+      exports: { UserAccount: { idFromString: () => "account-id", get: () => ({
+        ...account,
+        getCredentialsId: async () => credentialsId,
+        getGrantedCredentialSnapshot: async () => {
+          if (!grants) throw new Error("This Google account has not granted access to the requested resource.");
+          return { token: token("access-token"), credentialsId };
+        },
+      }) } },
+    // The test worker's own Chat app configuration, whose key signs the app token the lookup uses.
+    } as never, env as never).startResourceConfigurator("chat-app-space")).ui as unknown as ChatAppSpaceConfiguratorUI;
+
+    await expect(Promise.resolve((await picker(false)).findAppDm())).rejects.toThrow("has not granted access");
+    await expect(Promise.resolve((await picker(false)).listChatSpaces(""))).rejects.toThrow("has not granted access");
+    const granted = await picker(true);
+    await expect(Promise.resolve(granted.findAppDm())).resolves.toHaveLength(1);
+    await expect(Promise.resolve(granted.listChatSpaces(""))).resolves.toHaveLength(1);
+    await expect(Promise.resolve(granted.listChatSpaces("https://chat.google.com/dm/DM1"))).resolves.toHaveLength(1);
+    reconnectDuringLookup = true;
+    await expect(Promise.resolve(granted.findAppDm())).rejects.toThrow("credentials changed");
+    await expect(Promise.resolve(granted.listChatSpaces(""))).rejects.toThrow("credentials changed");
+    await expect(Promise.resolve(granted.listChatSpaces("https://chat.google.com/dm/DM1"))).rejects.toThrow("credentials changed");
+  });
+
+  // The app can answer only in a conversation it was added to, never a DM between two people.
+  it("does not find a direct message with a person by email, as the conversation picker does", async () => {
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = String(input instanceof Request ? input.url : input);
+      requests.push(url);
+      if (url.startsWith("https://chat.googleapis.com/v1/spaces:findDirectMessage")) {
+        return Response.json({ name: "spaces/BOBDM", spaceType: "DIRECT_MESSAGE" });
+      }
+      if (url.startsWith("https://chat.googleapis.com/v1/spaces?")) return Response.json({ spaces: [] });
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const getToken = account.getAccessToken;
+
+    await expect(new ChatSpaceConfiguratorUI(getToken).listChatSpaces("bob@example.com"))
+      .resolves.toEqual([expect.objectContaining({ value: "BOBDM" })]);
+    requests.length = 0;
+    await expect(new ChatAppSpaceConfiguratorUI(getToken, async () => "app-token", async () => "credentials").listChatSpaces("bob@example.com"))
+      .resolves.toEqual([]);
+    expect(requests.filter(url => url.includes("findDirectMessage"))).toEqual([]);
+  });
+
+  it.for([
+    ["a link", (id: string) => `https://chat.google.com/dm/${id}`],
+    ["an id", (id: string) => `spaces/${id}`],
+  ] as const)("finds by %s the person's direct message with the app, never one with a person", async ([, reference]) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init: RequestInit = {}) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const bearer = new Headers(init.headers).get("Authorization");
+      if (url === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "123" });
+      if (url.startsWith("https://chat.googleapis.com/v1/spaces:findDirectMessage") && bearer === "Bearer app-token") {
+        return Response.json({ name: "spaces/APPDM", spaceType: "DIRECT_MESSAGE" });
+      }
+      const space = /^https:\/\/chat\.googleapis\.com\/v1\/spaces\/(BOBDM|APPDM)$/.exec(url)?.[1];
+      if (space && bearer === "Bearer access-token") {
+        return Response.json({ name: `spaces/${space}`, spaceType: "DIRECT_MESSAGE" });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const getToken = account.getAccessToken;
+    const bot = new ChatAppSpaceConfiguratorUI(getToken, async () => "app-token", async () => "credentials");
+
+    await expect(new ChatSpaceConfiguratorUI(getToken).listChatSpaces(reference("BOBDM")))
+      .resolves.toEqual([expect.objectContaining({ value: "BOBDM" })]);
+    await expect(bot.listChatSpaces(reference("BOBDM"))).resolves.toEqual([]);
+    await expect(bot.listChatSpaces(reference("APPDM"))).resolves.toEqual([
+      expect.objectContaining({ value: "APPDM", title: "Direct message with Cloudflare OS" }),
     ]);
   });
 });
