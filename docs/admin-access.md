@@ -905,10 +905,10 @@ workspace about 100 ms after it answers, and an operation can throw partway.
 ## Transferring a workspace
 
 An admin can ask for a workspace to be given a new owner, for when its owner has left or handed
-the work on. It is the one admin action that gives someone a workspace, so it takes a super
-admin, who asks for it or approves it, as reading content without the owner does, and it is requested, listed, approved
-and denied through the same store (`AdminContentRequest`, whose `transfer` says to whom, and
-whether the previous owner stays): see
+the work on. It is the one admin action that gives someone a workspace. So it takes effect only
+when a super admin asks for it or approves it, as reading content without the owner does. A
+transfer is requested, listed, approved and denied through the same store (`AdminContentRequest`,
+whose `transfer` says to whom, and whether the previous owner stays): see
 [Asking for content without the owner](#asking-for-content-without-the-owner). What differs:
 
 - **The write switch bounds it, not the level.** A request, its approval and the workspace's part
@@ -972,7 +972,8 @@ share nothing, and one who is refused keeps exactly the access they had: a colla
 gadgets still opens those.
 
 **A held transfer stops in three ways.** It runs out after a day. A later approval for the same
-workspace replaces it, which is how a transfer to the wrong person is put right. And it is not
+workspace replaces it, which is how a transfer to the wrong person is put right, and ends every
+session so that the person it was held for is not left part-way through being verified. And it is not
 carried out while `ADMIN_WORKSPACE_WRITES` is off: the switch that bounds an approval also stops
 what an approval left to be done. There is no call that only cancels one.
 
@@ -987,12 +988,26 @@ what an approval left to be done. There is no call that only cancels one.
   owner's;
 - the previous owner becomes a `build` collaborator the new owner added, or is left with no
   access, as the request said. Left out, the links they created are revoked, keeping everyone
-  who joined by one, so that a link they still hold does not let them back in;
-- ambient connections, which come from the owner's own accounts, are removed as a disconnected
-  account's are, with the bindings gadgets and chats held to them, for the new owner's to be
-  provisioned when they open the workspace. A gadget bound to one must be bound again;
-- both accounts are owed the change, delivered and retried as any listing update is, so that the
-  new owner lists the workspace as theirs and the previous owner as shared, or not at all.
+  who joined by one, and every copy of anyone's link is dropped, since an owner may copy any
+  link and a copy does not say who made it. So no key they still hold lets them back in. Each
+  remaining link's first key, shown only to its creator, still works;
+- the connections that act as the owner are removed as a disconnected account's are, with the
+  bindings gadgets and chats held to them. Those are the ambient connections, which come from
+  the owner's own accounts and are provisioned again from the new owner's when they open the
+  workspace, and the admin connection, which acts in the name of the owner who added it and
+  which the new owner adds again if they are an admin. A gadget bound to one must be bound
+  again. As when an owner disconnects an account, what such a connection had read stays in the
+  workspace's history without the connection that checked who may see it;
+- every account that lists the workspace is owed the change, delivered and retried as any
+  listing update is: the new owner lists it as theirs, the previous owner as shared or not at
+  all, and each other collaborator's listing names its new owner.
+
+**A session open across the change is not the owner's any more.** A session asks the workspace
+who its owner is as it makes each owner-only call, so the previous owner's cannot delete the
+workspace or add people as its owner in the moment before the restart ends it. An admin's read
+under the previous owner's account-wide grant is refused the same way, and an approval of a
+content request for the previous owner's workspace gives no grant once it has changed hands
+(`workspaceChanged`).
 
 Every session on the workspace then ends, as after a revocation, and each opens again under the
 new owner. The directory is told before that restart.

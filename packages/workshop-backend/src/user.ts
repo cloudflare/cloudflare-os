@@ -1537,10 +1537,11 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   /**
    * Called by a workspace whose ownership changed hands (OverseerImpl.completeTransfer()), for
    * the two users it changed between. With `owner` null this user now owns it: their listing of
-   * it becomes an owned one, and is created if they had none. With a profile, `owner` took it
-   * over from this user, whose listing becomes a shared one, as a "build" collaborator's; whether
-   * they keep any access is the workspace's to say, and a removal follows as for any
-   * collaborator (forgetSharedWorkspace()). Either listing is one the user sees, even of a
+   * it becomes an owned one, and is created if they had none. With a profile, `owner` owns it
+   * now. A user who lists it as shared with them has that listing name its new owner, and one
+   * who lists none is given none. The user who owned it has their listing become a shared one,
+   * as a "build" collaborator's; whether they keep any access is the workspace's to say, and a
+   * removal follows as for any collaborator (forgetSharedWorkspace()). Either listing is one the user sees, even of a
    * workspace nobody had used yet. Safe to repeat. Presentation only, like the rest of a listing:
    * the workspace alone decides who owns it.
    */
@@ -1549,7 +1550,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     let now = new Date();
     if (owner) {
       if (record) {
-        this.storage.gadgets.put({...record, owner, role: "build", lastActive: record.lastActive ?? now});
+        this.storage.gadgets.put({...record, owner, role: record.owner ? record.role : "build",
+            lastActive: record.lastActive ?? now});
       }
       return;
     }

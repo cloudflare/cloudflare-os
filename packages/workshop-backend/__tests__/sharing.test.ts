@@ -2183,6 +2183,25 @@ describe("transferOwnership", () => {
     expect(mgr.getEffectiveAccess(OWNER)).toBeUndefined();
   });
 
+  it("drops every copy of anyone's link when the previous owner is not kept", async () => {
+    const { storage, mgr } = makeManager();
+    seedCollaborator(storage, "alice", [userEdge(OWNER)]);
+    const alice = { profileId: "alice", isOwner: false };
+    const { key: first, linkId } = await mgr.createShareLink({ caller: alice, grant: "workspace" });
+    // The owner may copy a collaborator's link, and the copy does not say who made it.
+    const { key: copy } = await mgr.newShareLinkKey({
+      caller: { profileId: OWNER, isOwner: true }, linkId, requireViewSharing: async () => {},
+    });
+
+    mgr.transferOwnership(profile(OWNER), NEW_OWNER, false);
+
+    await mgr.redeemShareKey({ rawKey: copy, profileId: OWNER, fetchProfile: async () => profile(OWNER) });
+    expect(mgr.getEffectiveAccess(OWNER)).toBeUndefined();
+    // The link itself still works, by the key only its creator was shown.
+    await mgr.redeemShareKey({ rawKey: first, profileId: "dave", fetchProfile: async () => profile("dave") });
+    expect(mgr.getEffectiveAccess("dave")).toEqual(BUILD);
+  });
+
   it("keeps the links of a previous owner who stays", async () => {
     const { mgr } = makeManager();
     const { key } = await mgr.createShareLink(
