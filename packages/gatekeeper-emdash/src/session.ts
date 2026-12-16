@@ -289,8 +289,12 @@ export class Actions {
     const privateResult = (value: unknown) => ({ value, needs: [privateNeed(r)] });
     if (r.kind === "PluginCall") {
       const answer = this.#answer(str(r.id), epoch);
-      if (answer?.result) return privateResult(answer.result);
-      // Journal status discloses no plugin data. Only provider results are private.
+      // Only completed calls contain provider output. Rejections and
+      // failures contain fixed Workshop messages, even across sessions.
+      if (answer?.result)
+        return answer.result.state === "failed"
+          ? { needs: [], value: answer.result }
+          : privateResult(answer.result);
       const pending = relevant.some((x) => x.key === r.id && x.method === "call");
       return {
         needs: [],

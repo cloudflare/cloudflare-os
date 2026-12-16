@@ -351,36 +351,95 @@ describe("observations", () => {
     expect(await pages.next()).toBeNull();
     pages.close();
   });
-  it("keeps a resumed published cursor filtered after the last approval is rejected", async () => {
-    const { session, get, queue, actions } = setup();
-    const posts = await session({ kind: "Collection", id: "posts" });
-    await posts.child("Entry", story.id).write("publish", { revision: "1" });
+  it.each([true, false])(
+    "resumes a published cursor after rejection with draft access %s",
+    async (allowed) => {
+      const { session, get, queue, actions } = setup();
+      const posts = await session({ kind: "Collection", id: "posts" });
+      await posts.child("Entry", story.id).write("publish", { revision: "1" });
+      const fallback = get.getMockImplementation()!;
+      let rejected = false;
+      get.mockImplementation(async (path, params) => {
+        if (rejected && !allowed && path.endsWith("/trash"))
+          throw new ProviderError(403, "FORBIDDEN");
+        if (path !== "content/posts") return fallback(path, params);
+        expect(params?.status).toBe(rejected ? "published" : undefined);
+        if (rejected && !allowed) return { items: [{ ...story, id: "last", status: "published" }] };
+        return params?.cursor
+          ? {
+              items: [
+                story,
+                { ...story, id: "hidden" },
+                { ...story, id: "last", status: "published" },
+              ],
+            }
+          : { items: [], nextCursor: "two" };
+      });
+      const pages = posts.pages("listEntries", { options: { order: "asc", status: "published" } });
+      expect(await pages.next()).toEqual([]);
+      await actions.reject(queue.submitAction.mock.calls[0][0]);
+      rejected = true;
+      expect(await pages.next()).toMatchObject([{ id: "last" }]);
+      expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+        requirements(origin, [
+          ["list", "posts"],
+          ["published", "posts", "last"],
+        ]),
+      );
+      expect(await pages.next()).toBeNull();
+      pages.close();
+    },
+  );
+  it("searches only the slug and stored display and search fields of pending drafts", async () => {
+    const { session, get } = setup();
     const fallback = get.getMockImplementation()!;
-    get.mockImplementation(async (path, params) => {
-      if (path !== "content/posts") return fallback(path, params);
-      expect(params?.status).toBeUndefined();
-      return params?.cursor
+    get.mockImplementation(async (path, params) =>
+      path === "schema/collections/posts"
         ? {
-            items: [
-              story,
-              { ...story, id: "hidden" },
-              { ...story, id: "last", status: "published" },
-            ],
+            item: {
+              ...model,
+              titleField: "headline",
+              fields: [
+                { slug: "title" },
+                { slug: "headline" },
+                { slug: "name" },
+                { slug: "notes", searchable: true },
+                { slug: "internal" },
+                {
+                  slug: "person",
+                  type: "reference",
+                  searchable: true,
+                  validation: { relation: "author" },
+                },
+              ],
+            },
           }
-        : { items: [], nextCursor: "two" };
-    });
-    const pages = posts.pages("listEntries", { options: { order: "asc", status: "published" } });
-    expect(await pages.next()).toEqual([]);
-    await actions.reject(queue.submitAction.mock.calls[0][0]);
-    expect(await pages.next()).toMatchObject([{ id: "last" }]);
-    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
-      requirements(origin, [
-        ["list", "posts"],
-        ["published", "posts", "last"],
-      ]),
+        : fallback(path, params),
     );
-    expect(await pages.next()).toBeNull();
-    pages.close();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const id = await posts.write("createDraft", {
+      input: {
+        slug: "spring-edition",
+        fields: {
+          title: "April issue",
+          headline: "Fresh",
+          name: "Monthly",
+          notes: "Flowers",
+          internal: "Secret",
+        },
+      },
+    });
+    const search = (query: string) =>
+      posts.read("listEntries", { options: { status: "draft", query } });
+    for (const query of ["spring-edition", "  APRIL ", "fresh", "Monthly", "Flowers"])
+      expect(await search(query)).toMatchObject([{ id }]);
+    for (const query of ["title", "notes", "internal", "Secret"])
+      expect(await search(query)).toEqual([]);
+    const entry = posts.child("Entry", id);
+    const { revision } = await entry.read<Data>("read");
+    await entry.write("update", { revision, changes: { fields: { title: "May issue" } } });
+    expect(await search("April")).toEqual([]);
+    expect(await search("May")).toMatchObject([{ id }]);
   });
   it("authorizes every page of an array read and rejects repeating cursors", async () => {
     const { session, get, queue } = setup();
@@ -5897,6 +5956,10 @@ describe("domain behavior and observer coverage", () => {
       expect(await tools.child("PluginCall", id).read("result")).toMatchObject({
         state: "failed",
         message: expect.stringContaining("connection's permissions"),
+      });
+      expect(queue.authorizeObservation.mock.calls.at(-1)![0]).toMatchObject({
+        subresources: [],
+        containsRestrictedData: false,
       });
       expect(calls).not.toHaveBeenCalled();
     } finally {

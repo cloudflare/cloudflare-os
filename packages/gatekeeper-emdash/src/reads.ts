@@ -60,6 +60,7 @@ export type Result = {
   cursor?: string | TransitionCursor | OrderedEntryCursor | RedirectCursor | InboxCursor;
   staleActions?: Set<string>;
   titleField?: string;
+  searchFields?: string[];
   /** Keep fallback values for pending edits separate from the RPC summary. */
   titleSources?: Map<string, Data>;
 };
@@ -605,6 +606,7 @@ export async function lookup(
   const protect = () => needs.push(privateNeed(r));
   const staleActions = new Set<string>();
   let titleField: string | undefined;
+  let searchFields: string[] | undefined;
   const titleSources = new Map<string, Data>();
   const isStale = async (change: Change, item: Data, revision: string | undefined) => {
     if (change.method === "unschedule")
@@ -627,6 +629,7 @@ export async function lookup(
       cursor: d?.nextCursor ? str(d.nextCursor) : undefined,
       ...(staleActions.size && { staleActions }),
       ...(titleField && { titleField }),
+      ...(searchFields && { searchFields }),
       ...(titleSources.size && { titleSources }),
     };
   };
@@ -777,8 +780,7 @@ export async function lookup(
         trash ||
         ((!publishedOnly || !!transitions?.length || resumeAll) &&
           (await drafts(api, collectionSlug())));
-      if (!draft && (resumeAll || (options.status && options.status !== "published")))
-        throw new Error("Draft access is required.");
+      if (!draft && options.status && !publishedOnly) throw new Error("Draft access is required.");
       add(draft && !publishedOnly ? "editorial" : "list", collectionSlug());
       const date = obj(options.date ?? {});
       const path =
@@ -798,13 +800,10 @@ export async function lookup(
       // once and apply the status filter after previewing each row.
       const ordered = method === "listEntries" && !!(options.order || options.orderBy);
       const customSort = !!options.orderBy && options.orderBy !== "createdAt";
+      // The sort cursor is independent of the status filter. Narrow it
+      // back to the published stream as soon as the draft scan is unnecessary.
       const allStatuses =
-        resumeAll ||
-        (ordered &&
-          !cursor &&
-          draft &&
-          !!transitions?.length &&
-          (!options.orderBy || options.orderBy === "createdAt"));
+        draft && ordered && !customSort && !!transitions?.length && (!cursor || resumeAll);
       const params = {
         ...query,
         ...pick(options, "locale order orderBy authorId fieldFilters includeInferredBylines"),
@@ -830,8 +829,29 @@ export async function lookup(
         rows(main.items).some((row) =>
           Object.keys(obj(row.data ?? {})).some((key) => key !== "title"),
         )
-      )
-        titleField = configuredTitle(await entryModel(api, r));
+      ) {
+        const searchDrafts =
+          !!options.query &&
+          method === "listEntries" &&
+          pending.some((change) => change.method === "createDraft" && sameResource(r, change));
+        const model = await entryModel(api, r, searchDrafts);
+        titleField = configuredTitle(model);
+        if (searchDrafts) {
+          // The provider always searches slug. Restrict other matches to
+          // display and searchable columns which actually store values.
+          searchFields = rows(model?.fields ?? []).flatMap((column) => {
+            const key = str(column.slug);
+            if (column.type === "reference" && obj(column.validation ?? {}).relation) return [];
+            return key === titleField ||
+              key === "title" ||
+              key === "name" ||
+              column.searchable === true ||
+              column.searchable === 1
+              ? [key]
+              : [];
+          });
+        }
+      }
       // EmDash lists live columns even with a newer working copy. Taking an
       // entry offline retains the working fields, but only publication promotes its slug.
       const workingSummaries = new Map<string, ReturnType<typeof summary>>();
@@ -933,6 +953,7 @@ export async function lookup(
         needs,
         staleActions,
         titleField,
+        searchFields,
         titleSources,
         cursor:
           remaining.size && extra.nextCursor

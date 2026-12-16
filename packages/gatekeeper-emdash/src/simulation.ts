@@ -611,11 +611,6 @@ export function overlay(
           continue;
         const item = draft(change, result.titleField);
         sources.set(change.key, obj(item.fields));
-        if (
-          options.query &&
-          !JSON.stringify(item.fields).toLowerCase().includes(String(options.query).toLowerCase())
-        )
-          continue;
         if (options.date || options.fieldFilters || options.authorId || options.bylines) continue;
         const preview = pick(item, "id locale slug status title");
         if (ascending) items.push(preview);
@@ -654,7 +649,20 @@ export function overlay(
         });
       }
     }
-    const visible = items.filter((item) => !options.status || item.status === options.status);
+    const query = String(options.query ?? "")
+      .trim()
+      .toLowerCase();
+    const visible = items.filter((item) => {
+      if (options.status && item.status !== options.status) return false;
+      if (!query || !temporary(item.id)) return true;
+      // Test final values after edits. Never match property names or
+      // serialize arbitrary structured data into a searchable string.
+      const fields = sources.get(str(item.id));
+      const matches = (value: unknown) =>
+        (typeof value === "string" || typeof value === "number") &&
+        String(value).toLowerCase().includes(query);
+      return matches(item.slug) || result.searchFields?.some((key) => matches(fields?.[key]));
+    });
     const ids = new Set(visible.map((item) => item.id));
     result.needs = result.needs.filter(
       ([kind, , id]) => (kind !== "draft" && kind !== "published") || ids.has(id),
