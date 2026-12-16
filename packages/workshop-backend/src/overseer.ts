@@ -10240,7 +10240,9 @@ class OverseerImpl implements AgentHooks {
         queueWaitMs,
         outcome: "opted_out",
       });
-      return { kind: "non_capturable" };
+      return captureResult.browserDead
+        ? { kind: "non_capturable", browserDead: true }
+        : { kind: "non_capturable" };
     }
     if (captureResult.kind === "non_capturable") {
       this.markThumbnailFailed(workpieceId, expectedGeneration);

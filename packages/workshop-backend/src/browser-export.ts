@@ -224,6 +224,7 @@ function makeExportHtml(
 
 /** Raised only when the gadget's own client.js module throws during bootstrap. */
 class GadgetClientModuleError extends Error {}
+class GadgetThumbnailOptOutError extends Error {}
 
 async function openIsolatedGadgetPage(
   page: Page,
@@ -274,6 +275,9 @@ async function openIsolatedGadgetPage(
   onSessionCloser(rpcSession.getRemoteMain());
   if (options.thumbnailMode) {
     const status = await page.evaluate(waitForThumbnailClientModule);
+    if (status === "opted_out") {
+      throw new GadgetThumbnailOptOutError("Gadget opted out of thumbnail capture.");
+    }
     if (status === "module_error") {
       throw new GadgetClientModuleError("Gadget client module failed to initialize.");
     }
@@ -449,7 +453,7 @@ export type GadgetThumbnailCaptureResult =
       renderMs: number;
     }
   | { kind: "non_capturable" }
-  | { kind: "opted_out" }
+  | { kind: "opted_out"; browserDead?: true }
   | { kind: "blank_frame" }
   | { kind: "retryable_error" }
   | { kind: "browser_dead" };
@@ -608,6 +612,7 @@ export async function captureGadgetThumbnailInBrowser(
           closer => { sessionCloser = closer; },
         );
       } catch (error) {
+        if (error instanceof GadgetThumbnailOptOutError) return { kind: "opted_out" };
         if (sessionId && isDisconnected()) return { kind: "browser_dead" };
         // Only treat confirmed client-module failures as non-capturable; browser/interception/CDP
         // setup failures propagate so the pool retries or rotates the session instead of suppressing
@@ -616,7 +621,10 @@ export async function captureGadgetThumbnailInBrowser(
         throw error;
       }
 
-      if (moduleError) return { kind: "non_capturable" };
+      if (moduleError) {
+        if (await page.evaluate(isThumbnailUnavailable)) return { kind: "opted_out" };
+        return { kind: "non_capturable" };
+      }
       const lightBudgetEnd = Date.now() + THUMBNAIL_MAX_SETTLE_MS;
       await isolatedRealm.evaluate(
         settleThumbnailFrame,
@@ -780,10 +788,13 @@ export async function captureGadgetThumbnailInBrowser(
         await closeBrowser(browser);
       }
     }
-    // Never return an unclean pooled browser session to the pool for another workspace to reuse.
+    // Never return an unclean pooled browser session to the pool for another workspace to reuse,
+    // while preserving an explicit gadget opt-out so Overseer still withdraws any stored preview.
     if (sessionId && !cleanupClean) {
       hasThrown = false;
-      outcome = { kind: "browser_dead" };
+      outcome = outcome?.kind === "opted_out"
+        ? { kind: "opted_out", browserDead: true }
+        : { kind: "browser_dead" };
     }
   }
 

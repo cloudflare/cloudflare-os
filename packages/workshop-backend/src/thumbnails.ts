@@ -132,7 +132,7 @@ export type OverseerThumbnailCaptureResult =
   | { kind: "unchanged" }
   | { kind: "skip" }
   | { kind: "busy" }
-  | { kind: "non_capturable" }
+  | { kind: "non_capturable"; browserDead?: true }
   | { kind: "blank_frame" }
   | { kind: "browser_dead" }
   | { kind: "retryable_error" }
@@ -1249,7 +1249,7 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
     ).toArray()[0];
 
     if (!currentRow || currentRow.claim_id !== claimId) {
-      if (result.kind === "browser_dead") {
+      if (result.kind === "browser_dead" || (result.kind === "non_capturable" && result.browserDead)) {
         this.#retireDeadLane(lane, doneNow);
       }
       return;
@@ -1258,6 +1258,9 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
     const newerGenerationQueued = currentRow.generation > job.generation;
     if (result.kind === "captured" || result.kind === "unchanged" || result.kind === "skip" ||
         result.kind === "non_capturable" || result.kind === "busy") {
+      if (result.kind === "non_capturable" && result.browserDead) {
+        this.#retireDeadLane(lane, doneNow);
+      }
       // Never let a late sibling completion on a dead/retiring lane wipe out its infra streak.
       if ((result.kind === "captured" || result.kind === "unchanged") && !lane.retiring) {
         this.#sql.exec(`UPDATE scheduler_state SET infra_error_streak = 0 WHERE id = 1`);

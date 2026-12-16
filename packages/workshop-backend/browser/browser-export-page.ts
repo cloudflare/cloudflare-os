@@ -52,10 +52,10 @@ export async function waitForClientModule(): Promise<void> {
  * Waits for the Gadget client module and returns `"module_error"` on page-module rejection so
  * callers can distinguish gadget bootstrap failures from CDP / destroyed-context errors.
  */
-export function waitForThumbnailClientModule(): Promise<"ok" | "module_error"> {
+export function waitForThumbnailClientModule(): Promise<"ok" | "opted_out" | "module_error"> {
   return globalThis.__workshopExportModulePromise.then(
-    () => "ok" as const,
-    () => "module_error" as const,
+    () => (globalThis.__workshopThumbnailUnavailable === true ? ("opted_out" as const) : ("ok" as const)),
+    () => (globalThis.__workshopThumbnailUnavailable === true ? ("opted_out" as const) : ("module_error" as const)),
   );
 }
 
