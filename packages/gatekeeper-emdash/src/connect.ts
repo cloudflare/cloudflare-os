@@ -218,10 +218,23 @@ export class EmDashAccount extends McpAccountBase<Env> {
   }
   async epoch(expectedIdentity?: string, permission?: WritePermission) {
     const denial = permission && this.#writeDenial(permission);
-    if (denial) throw new Error(denial);
+    // RPC does not preserve custom error classes. The binding turns this
+    // confirmed denial into a terminal action error on its own side.
+    if (denial) return { denied: denial };
     if (expectedIdentity && expectedIdentity !== this.#identity())
       throw new Error("EmDash identity changed or could not be verified. Create a fresh binding.");
     return this.requireServer().serverId;
+  }
+  /** Only an OAuth grant can prove that a REST step needs no MCP approval. */
+  async transferScopes() {
+    const server = this.requireServer();
+    if (server.auth !== "oauth") return [];
+    // Refresh first, since the previous grant may still include a removed scope.
+    await this.getConnection(server.endpoint);
+    if (this.requireServer().serverId !== server.serverId)
+      throw new Error("EmDash reconnected. Check transfer permissions again.");
+    const held = scopeCheck(this.#oauthPermissions(server.serverId, this.grantedOAuthScope()));
+    return ["transfer:export", "transfer:analyze", "transfer:execute"].filter(held);
   }
   #expandingOAuth() {
     const additions = this.ctx.storage.kv.get<string[] | boolean>("requestedExpansion");

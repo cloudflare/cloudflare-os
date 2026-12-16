@@ -9,6 +9,7 @@ import {
   type McpTool,
 } from "@gadgets/mcp-shared/client";
 import { withClient, type ConnectionAccount } from "@gadgets/mcp-shared/connection";
+import { ActionApplyError } from "@gadgets/gatekeeper-kit/actions";
 import { readTextCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import { guardedFetch, MAX_RESPONSE_BYTES, isAllowedUrl } from "@gadgets/mcp-shared/fetch";
 
@@ -251,6 +252,7 @@ export interface Source {
   ): Promise<Data>;
   binary(path: string, params?: Data): Promise<Response>;
   uploadTarget(target: Data, bytes: Uint8Array): Promise<void>;
+  transferScopes(): Promise<string[]>;
   tools(requireDecisionFor?: string): Promise<McpTool[]>;
   plugins(names: string[], view: PluginView): Promise<Plugin[]>;
   pluginPage(search: string, offset: number): Promise<PluginSummary[]>;
@@ -269,6 +271,19 @@ export async function supports(api: Source, name: string) {
     return false;
   }
 }
+// REST checks these scopes before running a step. MCP can additionally
+// accept a one-time approval for the caller that started that operation.
+const restTransferScopes = new Map<string, string[]>([
+  ["site_transfer_capabilities", ["transfer:export", "transfer:analyze", "transfer:execute"]],
+  ["site_export_start", ["transfer:export"]],
+  ["site_export_status", ["transfer:export"]],
+  ["site_import_analyze", ["transfer:analyze"]],
+  ["site_import_start", ["transfer:execute"]],
+  ["site_import_resume", ["transfer:execute"]],
+  ["site_import_status", ["transfer:analyze", "transfer:execute"]],
+  ["site_import_receipt", ["transfer:analyze", "transfer:execute"]],
+]);
+
 export async function route(
   api: Source,
   name: string,
@@ -276,6 +291,8 @@ export async function route(
   rest: () => Promise<Data>,
   write = false,
 ) {
+  const scopes = restTransferScopes.get(name);
+  if (scopes && (await api.transferScopes()).some((s) => scopes.includes(s))) return rest();
   return (await supports(api, name)) ? api.tool(name, args, write) : rest();
 }
 
@@ -287,14 +304,20 @@ export class EmDashApi implements Source {
   constructor(
     readonly origin: string,
     private readonly account: ConnectionAccount & {
-      epoch(identity?: string, permission?: WritePermission): Promise<string>;
+      epoch(identity?: string, permission?: WritePermission): Promise<string | { denied: string }>;
+      transferScopes(): Promise<string[]>;
       hasPluginScope(): Promise<boolean>;
     },
     private readonly identity?: string,
     private readonly onDispatch?: () => void,
   ) {}
-  epoch(permission?: WritePermission) {
-    return this.account.epoch(this.identity, permission);
+  async epoch(permission?: WritePermission) {
+    const result = await this.account.epoch(this.identity, permission);
+    if (typeof result !== "string") throw new ActionApplyError(result.denied);
+    return result;
+  }
+  transferScopes() {
+    return this.account.transferScopes();
   }
   /** Keep credentials stable from the approval check through the last upload or tool call. */
   forAction(epoch: string, onDispatch: () => void) {
@@ -308,6 +331,11 @@ export class EmDashApi implements Source {
       this.origin,
       {
         epoch: (_, permission) => check(permission),
+        async transferScopes() {
+          const scopes = await live.transferScopes();
+          await check();
+          return scopes;
+        },
         hasPluginScope: () => live.hasPluginScope(),
         async getConnection(url) {
           const c = await live.getConnection(url);

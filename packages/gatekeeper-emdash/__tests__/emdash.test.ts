@@ -82,6 +82,7 @@ function setup(binding: Grant = grant) {
     send,
     tool,
     tools: async () => [],
+    transferScopes: async () => [],
     pluginPage: async () => [],
     plugins: async () => [],
     epoch,
@@ -1072,6 +1073,7 @@ describe("queued changes", () => {
         write = false;
         return { authorization: "narrowed", generation: 1, sessionId: "current" };
       },
+      transferScopes: async () => [],
       hasPluginScope: async () => true,
       assertConnectionCurrent: vi.fn(),
       setMcpSessionId: vi.fn(),
@@ -2277,6 +2279,7 @@ describe("queued changes", () => {
     const account = {
       epoch: async () => "first",
       getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+      transferScopes: async () => [],
       hasPluginScope: async () => true,
       assertConnectionCurrent: vi.fn().mockRejectedValueOnce(new Error("generation changed")),
       setMcpSessionId: vi.fn(),
@@ -3820,6 +3823,92 @@ describe("MCP and REST adapters", () => {
     expect(store.get("allocation:totalBytes")).toBe(0);
     expect(send).not.toHaveBeenCalled();
   });
+  it("settles an upload after a confirmed scope loss, retaining the bytes on RPC failure", async () => {
+    const { session, actions, queue, api, send, get, store } = setup();
+    const job = await session({ kind: "Import", id: "job" });
+    await job.write("uploadFile", { path: "data/a", bytes: new Uint8Array([1, 2]) });
+    const id = queue.submitAction.mock.calls[0][0];
+    const account = {
+      epoch: vi
+        .fn()
+        .mockRejectedValueOnce(new Error("temporary credential failure"))
+        .mockResolvedValue({
+          denied: "Reconnect with transfer:analyze to submit changes to this resource.",
+        }),
+      getConnection: vi.fn(),
+      transferScopes: async () => [],
+      hasPluginScope: async () => false,
+      assertConnectionCurrent: vi.fn(),
+      setMcpSessionId: vi.fn(),
+      noteCredentialsExpired: vi.fn(),
+    };
+    const real = new EmDashApi(origin, account, "user:one");
+    api.epoch = real.epoch.bind(real);
+    expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+    expect(store.get("allocation:totalBytes")).toBe(2);
+    const { failed } = await actions.applyResult(id);
+    expect(account.epoch).toHaveBeenCalledWith("user:one", "transfer:analyze");
+    expect(failed?.retryable).toBe(false);
+    expect(failed?.message).toContain("transfer:analyze");
+    expect(failed?.outcomeUnknown).toBeFalsy();
+    expect(store.get("allocation:totalBytes")).toBe(0);
+    expect(get).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["Export", "advance", "transfer:export", "exports/job/advance"],
+    ["Import", "advance", "transfer:execute", "imports/job/advance"],
+    ["Import", "analyze", "transfer:analyze", "imports/job/analyze"],
+    ["Import", "execute", "transfer:execute", "imports/job/execute"],
+    ["Transfers", "startExport", "transfer:export", "exports"],
+  ] as const)(
+    "routes a scoped %s.%s around an oversized tool catalog",
+    async (kind, method, scope, path) => {
+      const { session, actions, queue, api, get, send, tool } = setup();
+      api.transferScopes = async () => [scope];
+      api.tools = vi.fn().mockRejectedValue(new Error("catalog exceeds 2 MiB"));
+      const job = await session(kind === "Transfers" ? { kind } : { kind, id: "job" });
+      const operation = {
+        id: "job",
+        state: method === "analyze" ? "uploading" : "running",
+        ...stagedDigests,
+      };
+      get.mockImplementation(async (url) =>
+        url.endsWith("/plan") ? stagedResponse : { operation },
+      );
+      send.mockResolvedValue({ operation });
+      await job.write(method, kind === "Import" && method !== "analyze" ? stagedDigests : {});
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send.mock.calls[0].slice(0, 2)).toEqual(["POST", "admin/transfer/" + path]);
+      expect(api.tools).not.toHaveBeenCalled();
+      expect(tool).not.toHaveBeenCalled();
+    },
+  );
+  it("keeps a one-time execution grant on MCP when only analysis is scoped", async () => {
+    const { session, actions, queue, api, get, send, tool } = setup();
+    api.transferScopes = async () => ["transfer:analyze"];
+    const operation = { id: "job", state: "running", ...stagedDigests };
+    get.mockResolvedValue({ operation });
+    const job = await session({ kind: "Import", id: "job" });
+    await job.write("advance", stagedDigests);
+    const id = queue.submitAction.mock.calls[0][0];
+    api.tools = vi
+      .fn<Source["tools"]>()
+      .mockRejectedValueOnce(new Error("timeout"))
+      .mockResolvedValue([{ name: "site_import_resume" }]);
+    expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+    expect(tool).not.toHaveBeenCalled();
+    tool.mockResolvedValue({ operation });
+    await actions.apply(id);
+    expect(get).toHaveBeenCalledWith("admin/transfer/imports/job");
+    expect(tool).toHaveBeenCalledExactlyOnceWith(
+      "site_import_resume",
+      { operationId: "job" },
+      true,
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
   it("retries transfer discovery without sending an approved export step over REST", async () => {
     const { session, actions, queue, api, send, tool } = setup();
     const job = await session({ kind: "Export", id: "job" });
@@ -4661,6 +4750,7 @@ describe("MCP and REST adapters", () => {
     const account = {
       epoch: async () => "one",
       getConnection: vi.fn(),
+      transferScopes: async () => [],
       hasPluginScope: async () => true,
       assertConnectionCurrent: vi.fn(),
       setMcpSessionId: vi.fn(),
@@ -7786,6 +7876,7 @@ describe("domain behavior and observer coverage", () => {
     const real = new EmDashApi(origin, {
       epoch: async () => "first",
       getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+      transferScopes: async () => [],
       hasPluginScope: async () => true,
       assertConnectionCurrent: vi.fn(),
       setMcpSessionId: vi.fn(),
@@ -8565,6 +8656,7 @@ describe("domain behavior and observer coverage", () => {
     const api = new EmDashApi(origin, {
       epoch: async () => "first",
       getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+      transferScopes: async () => [],
       hasPluginScope: async () => true,
       assertConnectionCurrent: vi.fn(),
       setMcpSessionId: vi.fn(),
@@ -10341,6 +10433,7 @@ describe("domain behavior and observer coverage", () => {
         generation: 2,
         credentialRevision: 7,
       }),
+      transferScopes: async () => [],
       hasPluginScope: async () => true,
       assertConnectionCurrent: vi.fn(),
       setMcpSessionId: vi.fn(),
@@ -10364,6 +10457,7 @@ describe("domain behavior and observer coverage", () => {
       const api = new EmDashApi(origin, {
         epoch: async () => "first",
         getConnection: async () => ({ authorization: "test", sessionId: null, generation: 1 }),
+        transferScopes: async () => [],
         hasPluginScope: async () => true,
         assertConnectionCurrent: vi.fn(),
         setMcpSessionId: vi.fn(),
@@ -10383,6 +10477,7 @@ describe("domain behavior and observer coverage", () => {
     const api = new EmDashApi(origin, {
       epoch: async () => "first",
       getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+      transferScopes: async () => [],
       hasPluginScope: async () => true,
       assertConnectionCurrent: vi.fn(),
       setMcpSessionId: vi.fn(),
@@ -10411,6 +10506,7 @@ describe("domain behavior and observer coverage", () => {
     const api = new EmDashApi(origin, {
       epoch: async () => "first",
       getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+      transferScopes: async () => [],
       hasPluginScope: async () => true,
       assertConnectionCurrent: vi.fn(),
       setMcpSessionId: vi.fn(),
@@ -10439,6 +10535,7 @@ describe("domain behavior and observer coverage", () => {
     const api = new EmDashApi(origin, {
       epoch: async () => "first",
       getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+      transferScopes: async () => [],
       hasPluginScope: async () => true,
       assertConnectionCurrent: vi.fn(),
       setMcpSessionId: vi.fn(),
@@ -10481,6 +10578,7 @@ describe("domain behavior and observer coverage", () => {
       const real = new EmDashApi(origin, {
         epoch: async () => "first",
         getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+        transferScopes: async () => [],
         hasPluginScope: async () => true,
         assertConnectionCurrent: vi.fn(),
         setMcpSessionId: vi.fn(),
@@ -10516,6 +10614,7 @@ describe("domain behavior and observer coverage", () => {
     const real = new EmDashApi(origin, {
       epoch: async () => "first",
       getConnection: async () => ({ authorization: "test", sessionId, generation: 1 }),
+      transferScopes: async () => [],
       hasPluginScope: async () => true,
       assertConnectionCurrent: vi.fn(),
       setMcpSessionId: vi.fn(),
@@ -10553,6 +10652,7 @@ describe("domain behavior and observer coverage", () => {
       const real = new EmDashApi(origin, {
         epoch: async () => "first",
         getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+        transferScopes: async () => [],
         hasPluginScope: async () => true,
         assertConnectionCurrent: vi.fn(),
         setMcpSessionId: vi.fn(),
@@ -10592,6 +10692,7 @@ describe("domain behavior and observer coverage", () => {
         allowed = false;
         return { authorization: "test", sessionId: "current", generation: 1 };
       },
+      transferScopes: async () => [],
       hasPluginScope: async () => allowed,
       assertConnectionCurrent: vi.fn(),
       setMcpSessionId: vi.fn(),
@@ -10690,6 +10791,7 @@ describe("domain behavior and observer coverage", () => {
       const real = new EmDashApi(origin, {
         epoch: async () => "first",
         getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+        transferScopes: async () => [],
         hasPluginScope: async () => true,
         assertConnectionCurrent: vi.fn(),
         setMcpSessionId: vi.fn(),
@@ -10745,6 +10847,7 @@ describe("domain behavior and observer coverage", () => {
     const real = new EmDashApi(origin, {
       epoch: async () => "first",
       getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+      transferScopes: async () => [],
       hasPluginScope: async () => true,
       assertConnectionCurrent: vi.fn(),
       setMcpSessionId: vi.fn(),
