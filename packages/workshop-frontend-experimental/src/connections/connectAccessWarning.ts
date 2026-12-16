@@ -1,6 +1,15 @@
 import { useEffect, useState } from 'react'
-import type { CollaboratorInfo } from '@gadgets/workshop-shared/api'
+import { RpcTarget } from 'capnweb'
+import type { CollaboratorInfo, ObserverAccountChoice, ObserverConfigCallback } from '@gadgets/workshop-shared/api'
 import { useApi } from '@/rpc/ApiContext'
+
+// Non-interactive callback so advisory pre-connect lookups never trigger Confirm Access modals
+// (`withObserverAccess` injects the interactive prompt whenever the 3rd arg is omitted).
+class NonInteractiveObserverConfig extends RpcTarget implements ObserverConfigCallback {
+  configure(): Promise<ObserverAccountChoice[]> {
+    return Promise.reject(new Error('Advisory connect check is non-interactive.'))
+  }
+}
 
 export type ConnectNotice = {
   title: string
@@ -79,7 +88,7 @@ export const useWorkspaceConnectWarning = ({ workspaceId, enabled, gadgetId }: {
     }
     let current = true
     // Disposed by hand: `using` is not lowered for every browser this runs in.
-    const overseer = api.openWorkspace(workspaceId)
+    const overseer = api.openWorkspace(workspaceId, undefined, new NonInteractiveObserverConfig())
     Promise.all([overseer.getMetadata(), overseer.listCollaborators()]).then(
       ([metadata, collaborators]) => {
         if (!current) return

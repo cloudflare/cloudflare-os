@@ -168,7 +168,7 @@ export const SetUpConnectionDialog = ({
             {usable && !onGrant && notice && (
               <Banner
                 tone="warning"
-                icon={<SecurityWarningIcon aria-hidden="true" className="size-5" />}
+                icon={typeof notice === 'string' ? undefined : <SecurityWarningIcon aria-hidden="true" className="size-5" />}
                 title={typeof notice === 'string' ? notice : notice.title}
                 description={typeof notice === 'string' ? undefined : notice.description}
               />

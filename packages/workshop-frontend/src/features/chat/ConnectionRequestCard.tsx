@@ -86,7 +86,7 @@ export const ConnectionRequestCard = ({ request, processing, warning, onSetUp, o
             <ShieldWarning size={18} weight="duotone" className="mt-0.5 shrink-0 text-kumo-warning" />
             <div className="min-w-0">
               <p className="font-medium">{warning.title}</p>
-              {warning.description && <p className="text-kumo-subtle">{warning.description}</p>}
+              {warning.description && <p>{warning.description}</p>}
             </div>
           </div>
         )}

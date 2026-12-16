@@ -1271,7 +1271,7 @@ export default function GatekeeperModal({
                   <ShieldWarning size={18} weight="duotone" className="mt-0.5 shrink-0 text-kumo-warning" />
                   <div className="min-w-0">
                     <p className="font-medium">{ownerOnlyNotice.title}</p>
-                    {ownerOnlyNotice.description && <p className="text-kumo-subtle">{ownerOnlyNotice.description}</p>}
+                    {ownerOnlyNotice.description && <p>{ownerOnlyNotice.description}</p>}
                   </div>
                 </div>
               )}
