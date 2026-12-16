@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { AlertCircleIcon } from './icons/icons'
 import { cn } from '@cloudflare/kumo/utils'
 import { Button } from './Button'
@@ -14,6 +15,8 @@ export type BannerProps = {
    * nothing went wrong in (`warning`), in the colour of a caution, its writing the page's own.
    */
   tone?: 'danger' | 'warning'
+  /** Leading icon; defaults to `AlertCircleIcon`. */
+  icon?: ReactNode
 }
 
 /**
@@ -27,7 +30,7 @@ export type BannerProps = {
  * round as the app's buttons are. The icon and the title are level with the button's
  * middle, with what there is to do under the title.
  */
-export const Banner = ({ title, description, action, tone = 'danger' }: BannerProps) => (
+export const Banner = ({ title, description, action, tone = 'danger', icon }: BannerProps) => (
   <div
     role={tone === 'danger' ? 'alert' : 'status'}
     // As round as the app's other surfaces, or as what it is in says a surface in it is (a
@@ -38,7 +41,7 @@ export const Banner = ({ title, description, action, tone = 'danger' }: BannerPr
     )}
   >
     <span className={cn('flex h-(--banner-button) shrink-0 items-center', tone === 'warning' && 'text-kumo-warning')}>
-      <AlertCircleIcon aria-hidden="true" className="size-5" />
+      {icon ?? <AlertCircleIcon aria-hidden="true" className="size-5" />}
     </span>
     {/* Its first line where the middle of the button is, and as far from the banner's foot. */}
     <div className="flex min-w-0 flex-1 flex-col gap-1 py-[calc((var(--banner-button)-1lh)/2)]">

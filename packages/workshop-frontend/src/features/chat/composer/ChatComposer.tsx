@@ -85,6 +85,7 @@ const applyStateAction = <T,>(value: T, action: SetStateAction<T>): T =>
 export const ChatComposer = ({
   createCapsuleGatekeeper,
   getOverseer,
+  overseer,
   ownsWorkspace,
   deferToReplacementSession,
   onSend,
@@ -126,6 +127,8 @@ export const ChatComposer = ({
    * to support lazy provisional-gadget creation on the Home page.
    */
   getOverseer: () => Promise<RpcStub<Overseer>> | RpcStub<Overseer>;
+  /** Live overseer when composing inside an existing workspace, for `ownerOnly` connect warnings. */
+  overseer?: RpcStub<Overseer>;
   /** Whether the user owns the workspace, for the attach modal (see GatekeeperModal's). */
   ownsWorkspace?: boolean;
   /** Whether a restart replaces the session `getOverseer` returns (see useComposerResources). */
@@ -1203,6 +1206,7 @@ export const ChatComposer = ({
         open={attachModalOpen}
         onClose={closeAttachModal}
         getOverseer={getOverseer}
+        overseer={overseer}
         onCreated={attachCreated}
         initialVendorId={attachModalPrefill?.resolution.vendorId}
         initialResourceUrl={attachModalPrefill?.url}

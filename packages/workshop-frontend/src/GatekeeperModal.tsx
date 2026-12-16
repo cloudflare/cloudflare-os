@@ -10,6 +10,7 @@ import {
   Robot,
   ShieldCheck,
   Sparkle,
+  ShieldWarning,
   Warning,
   X,
 } from '@phosphor-icons/react'
@@ -52,6 +53,7 @@ import { useDialogSelectPortalContainer } from './useDialogSelectPortalContainer
 import { openConnectWindow } from './connectHandoff'
 import { getStoredSelectedModel } from './modelSelection'
 import { AuthPopupCancelledError } from './features/native-app/authPopup'
+import { useOverseerConnectWarning } from './features/sharing/connectAccessWarning'
 
 /** Edit-mode payload for GatekeeperModal when editing an existing binding in place. */
 export type GatekeeperModalEditMode = {
@@ -169,6 +171,10 @@ export interface GatekeeperModalProps {
    * admin is offered the admin connection, which reads the Admin API as them.
    */
   ownsWorkspace?: boolean
+  /** Live overseer when connecting inside an existing workspace, used for `ownerOnly` collaborator warnings. */
+  overseer?: RpcStub<Overseer>
+  /** Gadget ID when binding directly to a gadget, so live gadget users are included in `ownerOnly` warnings. */
+  gadgetId?: number
 }
 
 type ConnectionTypeId =
@@ -332,7 +338,7 @@ function accountSupportsConnection(account: AccountOption, connection: Connectio
 export default function GatekeeperModal({
   open, onClose, getOverseer, onCreated, editMode, spawnerEnvCandidates,
   initialVendorId, initialResourceUrl, initialResourceTypeId, initialResourceUrlPattern, initialAccountId,
-  ownsWorkspace = false,
+  ownsWorkspace = false, overseer, gadgetId,
 }: GatekeeperModalProps) {
   const effectiveInitialVendorId = editMode
     ? (editMode.kind === 'gatekeeper'
@@ -463,6 +469,15 @@ export default function GatekeeperModal({
     () => allConnections.find(connection => connection.id === selectedConnectionId) ?? null,
     [allConnections, selectedConnectionId],
   )
+  const ownerOnlyNotice = useOverseerConnectWarning({
+    overseer,
+    viewerId: userId,
+    candidate: open && !editMode && selectedConnection?.vendorId
+      ? { vendorId: selectedConnection.vendorId, urlPattern: selectedConnection.resources?.[0]?.urlPattern }
+      : undefined,
+    ownerOnly: selectedConnection?.resources?.some(resource => resource.ownerOnly) === true,
+    gadgetId,
+  })
 
   // Pre-seed the selection for the agent requestConnection accept flow. Runs once per open after
   // vendors load and nothing is selected yet.
@@ -1251,6 +1266,16 @@ export default function GatekeeperModal({
                 <div className="mb-4 flex items-start gap-2 rounded-lg border border-l-2 border-l-kumo-brand border-y-kumo-line border-r-kumo-line bg-kumo-base px-3 py-2 text-[12px] leading-[18px] font-normal tracking-[-0.2px] text-kumo-default">
                   <Warning size={14} weight="fill" className="mt-0.5 shrink-0 text-kumo-brand" />
                   <span>{editMode.notice}</span>
+                </div>
+              )}
+
+              {ownerOnlyNotice && (
+                <div role="alert" className="mb-4 flex items-start gap-2.5 rounded-2xl bg-kumo-warning-tint px-3 py-2.5 text-[12px] leading-[18px] text-kumo-default">
+                  <ShieldWarning size={18} weight="duotone" className="mt-0.5 shrink-0 text-kumo-warning" />
+                  <div className="min-w-0">
+                    <p className="font-medium wrap-anywhere">{ownerOnlyNotice.title}</p>
+                    {ownerOnlyNotice.description && <p className="wrap-anywhere">{ownerOnlyNotice.description}</p>}
+                  </div>
                 </div>
               )}
 
