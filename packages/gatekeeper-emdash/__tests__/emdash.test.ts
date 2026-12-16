@@ -137,6 +137,15 @@ function setup(binding: Grant = grant) {
   return { api, actions, session, queue, epoch, get, send, tool, store, alternativeEdit };
 }
 
+function hierarchicalTerms() {
+  const fixture = setup();
+  fixture.api.get = async (path, query) =>
+    path === "taxonomies/topics"
+      ? { taxonomy: { name: "topics", hierarchical: true } }
+      : fixture.get(path, query);
+  return fixture;
+}
+
 describe("resource grants", () => {
   it("round trips each site-qualified resource with its own reachable declarations", () => {
     for (const { resource, kind } of resources) {
@@ -2982,7 +2991,7 @@ describe("domain behavior and observer coverage", () => {
     expect(send).not.toHaveBeenCalled();
   });
   it("moves the whole term group before filtering and keeps translated text local", async () => {
-    const { session, queue, get, actions } = setup();
+    const { session, queue, get, actions } = hierarchicalTerms();
     const terms = ["fr", "en"].flatMap((locale) => [
       { id: "old-" + locale, locale, translationGroup: "old", label: "Old" },
       { id: "new-" + locale, locale, translationGroup: "new", label: "New" },
@@ -3041,7 +3050,7 @@ describe("domain behavior and observer coverage", () => {
   it.each([{ slug: "announcements" }, { locale: "fr" }])(
     "drops the entire pending rename after a saved URL change %o",
     async (changed) => {
-      const { session, get } = setup();
+      const { session, get } = hierarchicalTerms();
       const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
       const term = { id: "one", slug: "news", label: "News", locale: "en", parentId: null };
       const parent = { id: "parent", slug: "world", label: "World", locale: "en" };
@@ -3147,7 +3156,7 @@ describe("domain behavior and observer coverage", () => {
     expect(await ids()).toEqual(["three", "one"]);
   });
   it("skips the whole reorder after a move out of the sibling group", async () => {
-    const { session, get } = setup();
+    const { session, get } = hierarchicalTerms();
     const family = await session({ kind: "Taxonomy", id: "topics" });
     const locale = "en";
     const terms = [
@@ -3205,7 +3214,7 @@ describe("domain behavior and observer coverage", () => {
   it.each(["saved", "pending", "implicit"] as const)(
     "keeps the old parent when a translation would duplicate a %s locale",
     async (mode) => {
-      const { session, get, queue } = setup();
+      const { session, get, queue } = hierarchicalTerms();
       const family = await session({ kind: "Taxonomy", id: "topics" });
       const terms = [
         { id: "old", locale: "en", slug: "old" },
@@ -3272,7 +3281,7 @@ describe("domain behavior and observer coverage", () => {
     expect(observed()).toContain(locales);
   });
   it("tracks a default-locale move even when the translation itself is filtered out", async () => {
-    const { session, queue, get } = setup();
+    const { session, queue, get } = hierarchicalTerms();
     const family = await session({ kind: "Taxonomy", id: "topics" });
     const terms = [
       { id: "parent", locale: "en", slug: "parent", label: "World" },
@@ -3297,7 +3306,7 @@ describe("domain behavior and observer coverage", () => {
     );
   });
   it("defers a second translation when empty locale filters could refer to the same language", async () => {
-    const { session, get } = setup();
+    const { session, get } = hierarchicalTerms();
     const family = await session({ kind: "Taxonomy", id: "topics" });
     const terms = [
       { id: "old", locale: "en", slug: "old" },
@@ -3424,6 +3433,47 @@ describe("domain behavior and observer coverage", () => {
     ]);
     expect(tool).not.toHaveBeenCalled();
   });
+  it("rechecks hierarchy before applying and previewing moves, while allowing an explicit detach", async () => {
+    const { session, get, send, queue, actions } = setup();
+    const ref: Ref = { kind: "Taxonomy", id: "topics" };
+    const family = await session(ref);
+    const definition = { id: "family", hierarchical: false };
+    const terms = [
+      { id: "old", locale: "en", slug: "old" },
+      { id: "new", locale: "en", slug: "new" },
+      { id: "child", locale: "en", slug: "child", label: "Saved", parentId: "old" },
+    ];
+    get.mockImplementation(async (path) =>
+      path === "taxonomies/topics" ? { taxonomy: definition } : { terms },
+    );
+    const move = () =>
+      family.write("updateTerm", { id: "child", patch: { label: "Moved", parentId: "new" } });
+    await expect(move()).rejects.toThrow("flat");
+    await expect(
+      family.write("createTerm", { input: { label: "New", parentId: "old" } }),
+    ).rejects.toThrow("flat");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    definition.hierarchical = true;
+    await move();
+    expect(await family.read("listTerms")).toMatchObject([
+      terms[0],
+      terms[1],
+      { id: "child", parentId: "new" },
+    ]);
+    definition.hierarchical = false;
+    expect(await family.read("listTerms")).toMatchObject(terms);
+    await expect(family.write("deleteTerm", { id: "old" })).rejects.toThrow("child terms");
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow("flat");
+    expect(send).not.toHaveBeenCalled();
+    await family.write("updateTerm", { id: "child", patch: { parentId: null } });
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    expect(send).toHaveBeenLastCalledWith(
+      "PUT",
+      "taxonomies/topics/terms/child",
+      { parentId: null },
+      { locale: "en" },
+    );
+  });
   it("checks parent deletion across locales and the editing chat's earlier moves", async () => {
     const { session, get, queue, actions, send } = setup();
     const taxonomy: Ref = { kind: "Taxonomy", id: "topics" };
@@ -3458,7 +3508,7 @@ describe("domain behavior and observer coverage", () => {
     expect(send).not.toHaveBeenCalled();
   });
   it("checks remaining child translations and provisional rows even before they have slugs", async () => {
-    const { session, get, queue, actions, send } = setup();
+    const { session, get, queue, actions, send } = hierarchicalTerms();
     const family = await session({ kind: "Taxonomy", id: "topics" });
     const parent = { id: "parent", locale: "en", slug: "parent" };
     const children = ["en", "fr"].map((locale) => ({
@@ -3497,7 +3547,7 @@ describe("domain behavior and observer coverage", () => {
     expect(JSON.stringify(description)).toContain("including on published entries");
   });
   it("moves every variant when adding a translation under a different parent", async () => {
-    const { session, get, tool, queue, actions } = setup();
+    const { session, get, tool, queue, actions } = hierarchicalTerms();
     const ref: Ref = { kind: "Taxonomy", id: "topics" };
     const editing = await session(ref, "editing");
     const other = await session(ref, "reading");
@@ -3576,7 +3626,7 @@ describe("domain behavior and observer coverage", () => {
     expect(JSON.stringify(queue.authorizeObservation.mock.calls)).not.toContain("pending:");
   });
   it("keeps provider locale aliases and pending term parents through previews", async () => {
-    const { session, get, tool } = setup();
+    const { session, get, tool } = hierarchicalTerms();
     const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
     const child = { id: "child", slug: "enfant", label: "Enfant", locale: "fr", parentId: null };
     const sibling = { ...child, id: "other", slug: "other", label: "Other", locale: "en" };
@@ -3990,10 +4040,14 @@ describe("domain behavior and observer coverage", () => {
       expect(await layout.read(method, menu ? { locale: "en" } : {})).toEqual([summary]);
       const observed = queue.authorizeObservation.mock.calls[0][0].subresources!;
       expect(observed).toEqual(requirements(origin, [menu ? [path, "en"] : [path]]));
-      get.mockResolvedValueOnce({ items: [] });
+      if (menu) get.mockResolvedValueOnce({ items: [] });
+      else vi.mocked(api.binary).mockResolvedValueOnce(new Response());
       expect(await canRead(api, observed)).toEqual([true]);
-      expect(get).toHaveBeenLastCalledWith(path, { locale: menu ? "en" : undefined });
-      get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
+      if (menu) expect(get).toHaveBeenLastCalledWith(path, { locale: "en" });
+      else expect(api.binary).toHaveBeenCalledWith(path);
+      (menu ? get : vi.mocked(api.binary)).mockRejectedValueOnce(
+        new ProviderError(403, "FORBIDDEN"),
+      );
       expect(await canRead(api, observed)).toEqual([false]);
     },
   );
@@ -5036,12 +5090,22 @@ describe("domain behavior and observer coverage", () => {
     expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual([inventory]);
     get.mockResolvedValueOnce({ name: "footer", id: "two", widgets: [] });
     await expect(area.read("read")).rejects.toThrow("different resource");
-    get.mockImplementation(async (path) => {
-      if (path !== "widget-areas") throw new ProviderError(404, "NOT_FOUND");
-      return { items: [] };
+    const cancel = vi.fn();
+    get.mockRejectedValue(new ResponseTooLargeError());
+    vi.mocked(api.binary).mockImplementation(async (path) => {
+      expect(path).toBe("widget-areas");
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new Uint8Array(2 * 1024 * 1024 + 1));
+          },
+          cancel,
+        }),
+      );
     });
     expect(await canRead(api, [inventory, legacy])).toEqual([true, true]);
-    get.mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
+    expect(cancel).toHaveBeenCalledTimes(2);
+    vi.mocked(api.binary).mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
     expect(await canRead(api, [inventory, legacy])).toEqual([false, false]);
   });
   it("requires a complete widget order and discards a stale preview before applying", async () => {
@@ -6418,6 +6482,20 @@ describe("domain behavior and observer coverage", () => {
       expect(await canRead(api, expected)).toEqual([true]);
     },
   );
+  it("verifies taxonomy list history through the locale inventory after a row disappears", async () => {
+    const { session, get, queue, api } = setup();
+    const directory = await session({ kind: "Taxonomies" });
+    const row = { name: "topics", id: "old", locale: "fr" };
+    get.mockResolvedValueOnce({ taxonomies: [row] });
+    expect(await directory.read("list", { locale: "fr" })).toEqual([row]);
+    const observed = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    expect(observed).toEqual(requirements(origin, [["taxonomies", "fr"]]));
+    get.mockResolvedValueOnce({ taxonomies: [] });
+    expect(await canRead(api, observed)).toEqual([true]);
+    expect(get).toHaveBeenLastCalledWith("taxonomies", { locale: "fr" });
+    get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, observed)).toEqual([false]);
+  });
   it("sends the definition locale only in the query when editing a taxonomy", async () => {
     const { session, queue, actions, send } = setup();
     const taxonomy = (await session({ kind: "Taxonomies" })).child("Taxonomy", "topics");

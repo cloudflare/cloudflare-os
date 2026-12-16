@@ -38,6 +38,7 @@ import {
   projectChange,
   requireWidgetOrder,
   checkTermDeletion,
+  checkTermParent,
   sendChange,
   type Change,
   type ChangePreview,
@@ -526,6 +527,8 @@ export class Actions {
       obj(input.patch).slug !== undefined
     )
       throw new ActionApplyError("Wait for the byline to be saved before changing its slug.");
+    if (r.kind === "Taxonomy" && (method === "createTerm" || method === "updateTerm"))
+      await checkTermParent(this.api, r, method, input, this.#pending(view, epoch));
     if (method === "deleteTerm")
       await checkTermDeletion(this.api, r, input.id, this.#pending(view, epoch));
     if (

@@ -327,13 +327,10 @@ export function termInputIssue(input: Data) {
     return "Provide a nonempty term label and omit unused slug and translation fields.";
 }
 
-export function termChanges(taxonomy: Ref, pending: Change[]) {
-  return pending.filter(
-    (change) =>
-      change.ref.kind === "Taxonomy" &&
-      change.ref.id === taxonomy.id &&
-      !(change.method === "createTerm" && termInputIssue(obj(change.args.input))) &&
-      ["updateTerm", "createTerm", "reorderTerms", "deleteTerm"].includes(change.method),
+export function setsTermParent(method: string, args: Data) {
+  return (
+    (method === "createTerm" && !!obj(args.input).parentId) ||
+    (method === "updateTerm" && !!obj(args.patch).parentId)
   );
 }
 

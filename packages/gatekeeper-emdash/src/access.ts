@@ -297,7 +297,6 @@ async function probe(
     case "sections":
       return read(kind, { limit: 1 });
     case "menus":
-    case "widget-areas":
     case "taxonomies":
       return read(kind, { locale: a });
     case "menu":
@@ -326,9 +325,14 @@ async function probe(
       }
       return sections(b);
     case "area":
-      // Earlier reads recorded a name and ID. The inventory returns every
-      // area's complete widgets under the same site-wide permission.
-      return ids.length === 2 && read("widget-areas");
+    case "widget-areas": {
+      // The inventory and the detail route have one permission. The
+      // inventory includes all widgets and has no pagination or size bound.
+      if (ids.length !== (kind === "area" ? 2 : 0)) return false;
+      const response = await api.binary("widget-areas");
+      await response.body?.cancel();
+      return response.ok;
+    }
     case "taxonomy": {
       const d = await api.get("taxonomies/" + seg(a), { locale: c });
       return obj(d.taxonomy ?? d.item ?? d).id === b;

@@ -27,7 +27,8 @@ import {
   matchesMedia,
   mediaMoves,
   previewTermUpdates,
-  termChanges,
+  setsTermParent,
+  termInputIssue,
   validTermLocale,
   matchesLayoutDeletion,
   sameResource,
@@ -609,6 +610,40 @@ export async function filterDraftLocales(
   }
   if (rows(result.value).some((item) => temporary(item.id)))
     result.needs.push(["editorial", collection]);
+}
+
+/** Hierarchy is shared by every locale. Switching it off leaves existing
+ * links in place, but EmDash rejects an entire edit that sets a new parent. */
+export async function effectiveTermChanges(
+  api: Source,
+  r: Ref,
+  pending: Change[],
+  checkParent = false,
+) {
+  const family = pending.filter((x) => x.ref.kind === "Taxonomy" && x.ref.id === r.id);
+  let hierarchical = false;
+  if (checkParent || family.some((x) => setsTermParent(x.method, x.args))) {
+    if (temporary(r.id)) {
+      const create = pending.find(
+        (x) => x.ref.kind === "Taxonomies" && x.method === "create" && x.key === r.id,
+      );
+      hierarchical = !!create && obj(create.args.input).hierarchical === true;
+    } else {
+      const definition = record(await api.get("taxonomies/" + seg(r.id)));
+      hierarchical = definition.hierarchical === true;
+    }
+  }
+  const changes: Change[] = [];
+  for (const change of family) {
+    const { method, args } = change;
+    if (method === "update" && obj(args.patch).hierarchical !== undefined)
+      hierarchical = obj(args.patch).hierarchical === true;
+    if (!["updateTerm", "createTerm", "reorderTerms", "deleteTerm"].includes(method)) continue;
+    if (method === "createTerm" && termInputIssue(obj(args.input))) continue;
+    if (!hierarchical && setsTermParent(method, args)) continue;
+    changes.push(change);
+  }
+  return { changes, hierarchical };
 }
 
 /** EmDash resolves configured aliases when filtering terms, but does not
@@ -1433,7 +1468,7 @@ export async function lookup(
       );
       const items = [];
       for (const x of variants) {
-        add("taxonomy", x.name, x.id, x.locale);
+        if (method === "translations") add("taxonomy", x.name, x.id, x.locale);
         const value =
           method === "list"
             ? x
@@ -1456,7 +1491,7 @@ export async function lookup(
     case "Taxonomy.termTranslations": {
       const path = "taxonomies/" + id() + "/terms";
       add("term-list", r.id, options.locale ?? locale);
-      const changes = termChanges(r, pending);
+      const { changes } = await effectiveTermChanges(api, r, pending);
       // Moves can span locales. Renames must still match the saved slug and
       // locale before we preview any part of the patch.
       const needsInventory = changes.some(

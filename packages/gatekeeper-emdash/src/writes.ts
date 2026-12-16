@@ -3,7 +3,7 @@ import {
   canDeleteSection,
   orderedWidgets,
   termUrlMatches,
-  termChanges,
+  setsTermParent,
   termInputIssue,
   temporary,
 } from "./simulation";
@@ -29,6 +29,7 @@ import {
   mediaFolderName,
   memberTerm,
   termPreview,
+  effectiveTermChanges,
   bylineConflict,
   entryModel,
   referenceConflict,
@@ -401,9 +402,24 @@ async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
   return d;
 }
 
+export async function checkTermParent(
+  api: Source,
+  r: Ref,
+  method: string,
+  args: Data,
+  pending: Change[] = [],
+) {
+  if (r.kind !== "Taxonomy" || !setsTermParent(method, args)) return;
+  if (!(await effectiveTermChanges(api, r, pending, true)).hierarchical)
+    throw new ActionApplyError(
+      "This taxonomy is flat. Enable hierarchy before assigning a parent, or pass null to detach a term.",
+    );
+}
+
 export async function checkTermDeletion(api: Source, r: Ref, id: unknown, pending: Change[] = []) {
   const terms = temporary(r.id) ? new Map<string, Data>() : await termInventory(api, str(r.id));
-  const preview = await termPreview(api, terms, termChanges(r, pending));
+  const { changes } = await effectiveTermChanges(api, r, pending);
+  const preview = await termPreview(api, terms, changes);
   const issue = preview.deletionIssue(str(id));
   if (issue === "children")
     throw new ActionApplyError(
@@ -576,6 +592,7 @@ export async function sendChange(
   const content = (name: string, params: Data, rest: () => Promise<Data>) =>
     route(api, "content_" + name, { collection: r.collection, id: r.id, ...params }, rest, true);
   await ensureParent(api, r);
+  await checkTermParent(api, r, method, a);
   let layout: Data | undefined;
   if (layoutChild(r)) {
     layout = await layoutRow(api, r, method).catch((error) => {
