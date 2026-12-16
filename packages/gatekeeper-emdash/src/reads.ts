@@ -797,6 +797,7 @@ export async function lookup(
       // For an explicit creation-time sort, scan the ordered provider stream
       // once and apply the status filter after previewing each row.
       const ordered = method === "listEntries" && !!(options.order || options.orderBy);
+      const customSort = !!options.orderBy && options.orderBy !== "createdAt";
       const allStatuses =
         resumeAll ||
         (ordered &&
@@ -853,7 +854,9 @@ export async function lookup(
               staleActions.add(change.key);
               continue;
             }
-            if (change.method === "publish" || change.method === "unpublish") {
+            // Keep saved sort keys in their provider-assigned positions.
+            // The working version remains available on the entry itself.
+            if (!customSort && (change.method === "publish" || change.method === "unpublish")) {
               const preview =
                 change.method === "publish"
                   ? await publication(change.ref, working.item)

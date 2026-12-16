@@ -567,7 +567,9 @@ export function overlay(
   // Moderation folds decisions during lookup to merge filtered inbox pages.
   if (
     r.kind === "Moderation" ||
-    !changes.length ||
+    // A sorted cursor can still be scanning all statuses after its
+    // final pending action settles. Filter rows and their needs together.
+    (!changes.length && !(r.kind === "Collection" && method === "listEntries")) ||
     base.value instanceof ReadableStream ||
     base.value instanceof Uint8Array
   )
@@ -626,6 +628,14 @@ export function overlay(
           items.splice(i, 1);
           continue;
         }
+        if (
+          options.orderBy &&
+          options.orderBy !== "createdAt" &&
+          (change.method === "update" ||
+            change.method === "discardDraft" ||
+            options.orderBy === "status")
+        )
+          continue;
         // Published rows keep their live columns until publication. The
         // working copy is still visible through read() and compare().
         if (change.method === "update" && change.stagesDraft && items[i].status === "published")

@@ -712,12 +712,12 @@ export class Actions {
         );
       } else if (
         x.method === "call" &&
-        dispatched &&
+        !dispatched &&
         e instanceof ProviderError &&
-        e.status === 403 &&
-        (e.code === "INSUFFICIENT_SCOPE" || e.code === "INSUFFICIENT_PERMISSIONS")
+        e.code === "INSUFFICIENT_SCOPE"
       ) {
-        // EmDash checks this scope and role before invoking the plugin.
+        // After dispatch the same code may have come from the plugin itself,
+        // including after a write. Only the local scope check is conclusive.
         failure = new ActionApplyError(
           "EmDash declined the plugin call. Check the connection's permissions before submitting a new call.",
         );

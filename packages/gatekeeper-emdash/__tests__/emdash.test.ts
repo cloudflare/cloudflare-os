@@ -351,6 +351,37 @@ describe("observations", () => {
     expect(await pages.next()).toBeNull();
     pages.close();
   });
+  it("keeps a resumed published cursor filtered after the last approval is rejected", async () => {
+    const { session, get, queue, actions } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    await posts.child("Entry", story.id).write("publish", { revision: "1" });
+    const fallback = get.getMockImplementation()!;
+    get.mockImplementation(async (path, params) => {
+      if (path !== "content/posts") return fallback(path, params);
+      expect(params?.status).toBeUndefined();
+      return params?.cursor
+        ? {
+            items: [
+              story,
+              { ...story, id: "hidden" },
+              { ...story, id: "last", status: "published" },
+            ],
+          }
+        : { items: [], nextCursor: "two" };
+    });
+    const pages = posts.pages("listEntries", { options: { order: "asc", status: "published" } });
+    expect(await pages.next()).toEqual([]);
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    expect(await pages.next()).toMatchObject([{ id: "last" }]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [
+        ["list", "posts"],
+        ["published", "posts", "last"],
+      ]),
+    );
+    expect(await pages.next()).toBeNull();
+    pages.close();
+  });
   it("authorizes every page of an array read and rejects repeating cursors", async () => {
     const { session, get, queue } = setup();
     const schema = await session({ kind: "Schema" });
@@ -884,6 +915,7 @@ describe("queued changes", () => {
         write = false;
         return { authorization: "narrowed", generation: 1, sessionId: "current" };
       },
+      hasPluginScope: async () => true,
       assertConnectionCurrent: vi.fn(),
       setMcpSessionId: vi.fn(),
       noteCredentialsExpired: vi.fn(),
@@ -1243,6 +1275,7 @@ describe("queued changes", () => {
     const account = {
       epoch: async () => "first",
       getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+      hasPluginScope: async () => true,
       assertConnectionCurrent: vi.fn().mockRejectedValueOnce(new Error("generation changed")),
       setMcpSessionId: vi.fn(),
       noteCredentialsExpired: vi.fn(),
@@ -2568,6 +2601,7 @@ describe("MCP and REST adapters", () => {
     const account = {
       epoch: async () => "one",
       getConnection: vi.fn(),
+      hasPluginScope: async () => true,
       assertConnectionCurrent: vi.fn(),
       setMcpSessionId: vi.fn(),
       noteCredentialsExpired: vi.fn(),
@@ -4892,7 +4926,8 @@ describe("domain behavior and observer coverage", () => {
     let revision = "1";
     get.mockImplementation(async (path) => {
       if (path.endsWith("/trash")) return { items: [] };
-      if (path === "content/posts") return { items: [live, { ...live, id: "other" }] };
+      if (path === "content/posts")
+        return { items: [live, { ...live, id: "other", slug: "middle" }] };
       if (path === "revisions/d1") return { item: snapshot };
       if (path === "content/posts/en1") return { item: working, _rev: revision };
       if (path === "schema/collections/posts") return { item: model };
@@ -4902,6 +4937,18 @@ describe("domain behavior and observer coverage", () => {
     const posts = await session(ref, "editing");
     const other = await session(ref, "reading");
     await posts.child("Entry", story.id).write("publish", { revision });
+    const sorted = { options: { status: "published", orderBy: "slug", order: "asc" } };
+    expect(await posts.read("listEntries", sorted)).toMatchObject([
+      { id: story.id, title: "News", slug: "city" },
+      { id: "other", slug: "middle" },
+    ]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [
+        ["list", "posts"],
+        ["published", "posts", story.id],
+        ["published", "posts", "other"],
+      ]),
+    );
     const list = { options: { status: "published" } };
     expect(await posts.read("listEntries", list)).toMatchObject([
       { id: story.id, title: "New title", slug: "new" },
@@ -5794,6 +5841,7 @@ describe("domain behavior and observer coverage", () => {
       const real = new EmDashApi(origin, {
         epoch: async () => "first",
         getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+        hasPluginScope: async () => true,
         assertConnectionCurrent: vi.fn(),
         setMcpSessionId: vi.fn(),
         noteCredentialsExpired: vi.fn(),
@@ -5821,6 +5869,40 @@ describe("domain behavior and observer coverage", () => {
       }
     },
   );
+  it("settles a scope refusal before dispatch when OAuth refresh removes plugin access", async () => {
+    const name = "plugin__example";
+    const ref = { kind: "PluginTools" } as const;
+    const { session, actions, queue, api } = setup({ ...grant, ref, tools: { [name]: "hash" } });
+    let allowed = true;
+    const real = new EmDashApi(origin, {
+      epoch: async () => "first",
+      getConnection: async () => {
+        allowed = false;
+        return { authorization: "test", sessionId: "current", generation: 1 };
+      },
+      hasPluginScope: async () => allowed,
+      assertConnectionCurrent: vi.fn(),
+      setMcpSessionId: vi.fn(),
+      noteCredentialsExpired: vi.fn(),
+    });
+    api.forAction = real.forAction.bind(real);
+    const calls = vi.fn();
+    vi.stubGlobal("fetch", calls);
+    try {
+      const tools = await session(ref);
+      const id = await tools.write("call", { name, input: {} });
+      await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+        "connection's permissions",
+      );
+      expect(await tools.child("PluginCall", id).read("result")).toMatchObject({
+        state: "failed",
+        message: expect.stringContaining("connection's permissions"),
+      });
+      expect(calls).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it.each(["INSUFFICIENT_SCOPE", "INSUFFICIENT_PERMISSIONS", "PLUGIN_ERROR"])(
     "reports the provider's %s result for an approved plugin call",
     async (code) => {
@@ -5831,7 +5913,7 @@ describe("domain behavior and observer coverage", () => {
       const id = await tools.write("call", { name, input: {} });
       const denied = code !== "PLUGIN_ERROR";
       tool.mockRejectedValueOnce(new ProviderError(denied ? 403 : 400, code));
-      const message = denied ? /connection's permissions/ : /may or may not have taken effect/;
+      const message = /may or may not have taken effect/;
       await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(message);
       const reopened = (await session(ref)).child("PluginCall", id);
       expect(await reopened.read("result")).toMatchObject({
@@ -5847,6 +5929,7 @@ describe("domain behavior and observer coverage", () => {
       const real = new EmDashApi(origin, {
         epoch: async () => "first",
         getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+        hasPluginScope: async () => true,
         assertConnectionCurrent: vi.fn(),
         setMcpSessionId: vi.fn(),
         noteCredentialsExpired: vi.fn(),
@@ -5901,6 +5984,7 @@ describe("domain behavior and observer coverage", () => {
     const real = new EmDashApi(origin, {
       epoch: async () => "first",
       getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+      hasPluginScope: async () => true,
       assertConnectionCurrent: vi.fn(),
       setMcpSessionId: vi.fn(),
       noteCredentialsExpired: vi.fn(),

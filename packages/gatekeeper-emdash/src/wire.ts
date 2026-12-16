@@ -184,6 +184,7 @@ export class EmDashApi implements Source {
     readonly origin: string,
     private readonly account: ConnectionAccount & {
       epoch(identity?: string, permission?: WritePermission): Promise<string>;
+      hasPluginScope(): Promise<boolean>;
     },
     private readonly identity?: string,
     private readonly onDispatch?: () => void,
@@ -203,6 +204,7 @@ export class EmDashApi implements Source {
       this.origin,
       {
         epoch: (_, permission) => check(permission),
+        hasPluginScope: () => live.hasPluginScope(),
         async getConnection(url) {
           const c = await live.getConnection(url);
           await check();
@@ -393,6 +395,10 @@ export class EmDashApi implements Source {
       endpoint(this.origin),
       async (client) => {
         if (hash) {
+          // getConnection may just have refreshed the grant. This is a
+          // definite rejection because tools/call has not yet been attempted.
+          if (!(await this.account.hasPluginScope()))
+            throw new ProviderError(403, "INSUFFICIENT_SCOPE");
           const [current] = await catalogTools(client, [name], "pin");
           if (current.hash !== hash)
             throw new PluginDefinitionError(

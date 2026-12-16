@@ -177,6 +177,15 @@ export class EmDashAccount extends McpAccountBase<Env> {
       return "Reconnect with " + scope + " to submit changes to this resource.";
     return undefined;
   }
+  /** A refresh may remove plugin access without changing the connection ID.
+   * EmDash checks the individual plugin and the user's role on every call. */
+  async hasPluginScope() {
+    const scope = this.grantedOAuthScope();
+    return (
+      scope === undefined ||
+      scope.split(" ").some((value) => value === "mcp:tools" || value.startsWith("mcp:tools:"))
+    );
+  }
   async canWrite(identity: string, permission: WritePermission) {
     return identity === this.#identity() && !this.#writeDenial(permission);
   }
