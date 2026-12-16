@@ -1,6 +1,7 @@
 import {
   bylineUrlMatches,
   fieldMigrationNeeded,
+  fieldUpdate,
   canDeleteSection,
   orderedWidgets,
   termUrlMatches,
@@ -462,8 +463,11 @@ async function fieldTarget(api: Source, r: Ref, slug: unknown) {
 function fieldEditNeedsReview(field: Data, patch: Data) {
   if (fieldMigrationNeeded(field, patch))
     throw new ActionApplyError("This change requires a manual content migration in EmDash.");
+  const update = fieldUpdate(field, patch);
+  if (!update)
+    throw new ActionApplyError("A wired reference field cannot change its target collection.");
   // Rule 1. Removing the last searchable field disables the collection's public search index.
-  return patch.searchable === false && field.searchable === true;
+  return update.searchable === false && field.searchable === true;
 }
 
 function targetsTaxonomy(r: Ref, method: string) {
@@ -1052,7 +1056,7 @@ function role(value: unknown) {
   return n * 10;
 }
 /** The transport choice is recomputed at apply and never persisted in the action. */
-export type EditCheck = { preview?: ChangePreview; contentToolFields?: Data };
+export type EditCheck = { preview?: ChangePreview; contentToolFields?: Data; selectedField?: Data };
 
 /** Check the wire format even when a draft has not been assigned its permanent ID. */
 export async function contentTransport(
@@ -1209,9 +1213,14 @@ export async function checkEdit(
     r.kind === "CollectionModel" &&
     (method === "updateField" || method === "deleteField")
   ) {
-    const target = await fieldTarget(api, r, a.slug);
-    preview.targetId = target.id;
-    if (method === "updateField") return fieldEditNeedsReview(target.field, obj(a.patch));
+    const field = check.selectedField ?? (await fieldTarget(api, r, a.slug)).field;
+    if (temporary(field.id))
+      throw new ActionApplyError(
+        "Wait for EmDash to save this field before editing or deleting it.",
+      );
+    if (field.slug !== a.slug) throw new ActionApplyError("Read the collection fields again.");
+    preview.targetId = str(field.id);
+    if (method === "updateField") return fieldEditNeedsReview(field, obj(a.patch));
   }
   if (preview && targetsTaxonomy(r, method))
     preview.targetId = taxonomyGroup(record(await api.get("taxonomies/" + seg(r.id))));

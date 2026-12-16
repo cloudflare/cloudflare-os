@@ -144,7 +144,7 @@ function setup(binding: Grant = grant) {
 async function pendingDeletion() {
   const { session, get, queue, actions, send } = setup();
   const schema = await session({ kind: "Schema" }, "edit");
-  const access: { error?: ProviderError } = {};
+  const access: { error?: ProviderError; draftsDenied?: boolean; entries?: Data[] } = {};
   const pages = {
     id: "pages1",
     slug: "pages",
@@ -173,6 +173,11 @@ async function pendingDeletion() {
       if (access.error) throw access.error;
       return { relations };
     }
+    if (path === "content/posts/trash") {
+      if (access.draftsDenied) throw new ProviderError(403, "FORBIDDEN");
+      return { items: [] };
+    }
+    if (path === "content/posts") return { items: access.entries ?? [] };
     if (path.endsWith("/posts/fields")) return { items: model.fields };
     if (path === "schema/collections") return { items: [model, pages] };
     if (path.endsWith("/pages/fields")) return { items: pages.fields };
@@ -1260,6 +1265,7 @@ describe("queued changes", () => {
           if (step === "inventory") epoch.mockResolvedValue("second");
           return { relations: [] };
         }
+        if (path.startsWith("content/")) return { items: [] };
         return { item: model };
       });
       queue.authorizeObservation.mockImplementation(async () => {
@@ -1296,6 +1302,7 @@ describe("queued changes", () => {
     get.mockImplementation(async (path) => {
       if (path === "relations") return { relations: [] };
       if (path === "schema/collections") return { items: [saved] };
+      if (path.startsWith("content/")) return { items: [] };
       if (path.endsWith("/fields")) return { items: saved.fields };
       return { item: saved };
     });
@@ -1423,6 +1430,34 @@ describe("queued changes", () => {
     await schema.write("reorderFields", { slugs: ["body"] });
     expect(await schema.read("listFields")).toMatchObject([{ ...body, sortOrder: 0 }, headline]);
   });
+  it.each(["draft", "permission"])(
+    "keeps both sides of a relation when deletion is blocked by a new %s",
+    async (reason) => {
+      const { schema, queue, actions, send, access, pages } = await pendingDeletion();
+      const posts = schema.child("CollectionModel", "posts");
+      const surviving = schema.child("CollectionModel", "pages");
+      const error = reason === "draft" ? "has content" : "Draft access";
+      if (reason === "draft") access.entries = [{ ...story, locale: "fr" }];
+      else access.draftsDenied = true;
+      expect(await schema.read("listCollections")).toHaveLength(2);
+      expect(await posts.read("read")).toMatchObject({ slug: "posts" });
+      expect(await surviving.read("listFields")).toMatchObject(pages.fields);
+      await expect(schema.write("deleteCollection", { slug: "posts" })).rejects.toThrow(error);
+      expect(queue.submitAction).toHaveBeenCalledTimes(1);
+      await expect(actions.apply(queue.submitAction.mock.calls[0][0], "edit")).rejects.toThrow(
+        error,
+      );
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+  it("records the provider's collection content refusal after the last check as definite", async () => {
+    const { actions, queue, send } = await pendingDeletion();
+    send.mockRejectedValueOnce(new ProviderError(400, "COLLECTION_HAS_CONTENT"));
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0], "edit")).rejects.toThrow(
+      "refused to delete",
+    );
+    expect(send).toHaveBeenCalledOnce();
+  });
   it("ignores a stale collection deletion across the catalog, reorders and both sides of a relation", async () => {
     const { schema, relations, pages } = await pendingDeletion();
     const surviving = schema.child("CollectionModel", "pages");
@@ -1492,6 +1527,12 @@ describe("queued changes", () => {
     expect(await posts.read("getField", args)).toEqual(added);
     expect(await posts.read("read")).toMatchObject({ fields: [added] });
     expect(await other.read("getField", args)).toMatchObject(saved);
+    await expect(
+      posts.write("updateField", { ...args, patch: { label: "Changed" } }),
+    ).rejects.toThrow("save this field");
+    await expect(posts.write("deleteField", args)).rejects.toThrow("save this field");
+    await other.write("updateField", { ...args, patch: { label: "Changed" } });
+    expect(await other.read("getField", args)).toMatchObject({ ...saved, label: "Changed" });
     saved.id = "someone-elses-replacement";
     expect(await posts.read("getField", args)).toMatchObject(saved);
     expect(await posts.read("listFields")).toMatchObject([saved]);
@@ -1505,7 +1546,7 @@ describe("queued changes", () => {
     const [id, description] = queue.submitAction.mock.calls[0];
     expect(queue.authorizeObservation).toHaveBeenCalledBefore(queue.submitAction);
     expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
-      requirements(origin, [["catalog"], ["relations", "posts"]]),
+      requirements(origin, [["catalog"], ["relations", "posts"], ["editorial", "posts"]]),
     );
     expect(description.autoApprovable).toBe(false);
     expect(JSON.stringify(description.fields)).toContain("pages.featured");
@@ -1516,7 +1557,12 @@ describe("queued changes", () => {
     expect(await surviving.read("read")).toMatchObject({ fields: [] });
     expect(await surviving.read("listFields")).toEqual([]);
     expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
-      requirements(origin, [["model", "pages", pages.id], ["catalog"], ["relations", "posts"]]),
+      requirements(origin, [
+        ["model", "pages", pages.id],
+        ["catalog"],
+        ["relations", "posts"],
+        ["editorial", "posts"],
+      ]),
     );
     await expect(featured()).rejects.toThrow("pending deletion");
     const other = await session({ kind: "CollectionModel", id: "pages" }, "other");
@@ -1616,6 +1662,79 @@ describe("queued changes", () => {
         deleting ? undefined : { label: "Edited" },
         undefined,
       );
+    },
+  );
+  it("requires approval when binding a legacy reference implicitly removes public search", async () => {
+    const { session, get, actions, send, queue } = setup();
+    const posts = await session({ kind: "CollectionModel", id: "posts" });
+    const saved = {
+      id: "rf",
+      slug: "featured",
+      type: "reference",
+      searchable: false,
+      indexed: true,
+    };
+    get.mockImplementation(async (path) =>
+      path.endsWith("/featured") ? { item: saved } : { item: model },
+    );
+    const patch = { validation: { targetCollection: "pages" } };
+    const edit = () => posts.write("updateField", { slug: saved.slug, patch });
+    await edit();
+    expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(true);
+    saved.searchable = true;
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "manual review",
+    );
+    expect(send).not.toHaveBeenCalled();
+    await edit();
+    const [id, review] = queue.submitAction.mock.calls[1];
+    expect(review.autoApprovable).toBe(false);
+    expect(JSON.stringify(review)).toContain("removes the field from public search");
+    expect(await posts.read("getField", { slug: saved.slug })).toMatchObject({
+      indexed: false,
+      searchable: false,
+      validation: { targetCollection: "pages", relationSide: "parent" },
+    });
+    await actions.apply(id);
+    expect(send).toHaveBeenCalledWith(
+      "PUT",
+      "schema/collections/posts/fields/featured",
+      patch,
+      undefined,
+    );
+  });
+  it.each([{ multiple: true }, null])(
+    "preserves the wired reference identity with a %j validation patch",
+    async (validation) => {
+      const { session, get, queue } = setup();
+      const posts = await session({ kind: "CollectionModel", id: "posts" });
+      const identity = {
+        relation: "featured_pages",
+        relationSide: "child",
+        targetCollection: "pages",
+      };
+      const saved = {
+        id: "rf",
+        slug: "featured",
+        type: "reference",
+        validation: { ...identity, old: true },
+      };
+      get.mockImplementation(async (path) => {
+        if (path.endsWith("/featured")) return { item: saved };
+        if (path.endsWith("/fields")) return { items: [saved] };
+        return { item: { ...model, fields: [saved] } };
+      });
+      const update = (value: unknown) =>
+        posts.write("updateField", { slug: saved.slug, patch: { validation: value } });
+      await update(validation);
+      const expected = { ...saved, validation: { ...identity, ...validation } };
+      expect(await posts.read("getField", { slug: saved.slug })).toMatchObject(expected);
+      expect(await posts.read("listFields")).toMatchObject([expected]);
+      expect(await posts.read("read")).toMatchObject({ fields: [expected] });
+      await expect(update({ targetCollection: "articles" })).rejects.toThrow(
+        "cannot change its target",
+      );
+      expect(queue.submitAction).toHaveBeenCalledOnce();
     },
   );
   it("keeps removal from public search manual and rechecks it before dispatch", async () => {

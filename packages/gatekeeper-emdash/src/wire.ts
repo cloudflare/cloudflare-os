@@ -60,6 +60,7 @@ export function parseJson(text: string): unknown {
 const diagnosticCodes = new Set([
   "CONFLICT",
   "LIST_CONFLICT",
+  "COLLECTION_HAS_CONTENT",
   "ENTRY_LOCKED",
   "INVALID_CURSOR",
   "NOT_FOUND",

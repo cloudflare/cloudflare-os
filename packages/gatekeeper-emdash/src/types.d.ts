@@ -513,7 +513,7 @@ export interface EmDashSchema {
   /** Creates an empty collection. */
   createCollection(slug: string, options: EmDashNewCollection): Promise<EmDashCollectionModel>;
 
-  /** Deletes an empty collection, its relations and the related reference fields in other collections. Requires review and access to EmDash's relation inventory. */
+  /** Deletes an empty collection, its relations and the related reference fields in other collections. Requires review, draft access and access to EmDash's relation inventory. */
   deleteCollection(slug: string): Promise<void>;
 
   /** Sets the display order of the named collections. */
@@ -628,12 +628,13 @@ export interface EmDashCollectionModel {
   /** Reads one field by its schema slug. */
   getField(slug: string): Promise<EmDashStoredField>;
 
-  /** Adds a field to this collection. */
+  /** Adds a field to this collection. Wait for EmDash to save it before editing or deleting it. */
   addField(field: EmDashFieldDefinition): Promise<void>;
 
   /** Changes field settings. Changing required or unique, disabling translation, or changing
    * type outside the string, text and slug aliases requires a manual content migration.
-   * Removing a field from search requires approval and can disable collection search. */
+   * Binding an unbound reference disables its indexes. Removing a field from search
+   * requires approval and can disable collection search. Wired targets cannot change. */
   updateField(slug: string, patch: Partial<Omit<EmDashFieldDefinition, "slug">>): Promise<void>;
 
   /** Deletes the selected field and its stored values. A replacement under the same slug requires a new decision. */

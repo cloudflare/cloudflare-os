@@ -553,12 +553,16 @@ export class Actions {
       const inventory = await collectionDeletion(reader, slug);
       if ((await reader.epoch()) !== epoch)
         throw new Error("EmDash reconnected. Review the deletion again.");
-      // The approval is visible to build collaborators. Both APIs use site-wide
-      // schema access, which remains checkable after the collection is gone.
+      // The approval describes the cascade and confirms there are no
+      // active entries, including drafts invisible to published-only readers.
       await authorize(view.queue, {
         title: "Review EmDash collection deletion",
         description: "Inspect the affected fields and relations before deleting a collection.",
-        subresources: requirements(this.grant.origin, [["catalog"], ["relations", slug]]),
+        subresources: requirements(this.grant.origin, [
+          ["catalog"],
+          ["relations", slug],
+          ["editorial", slug],
+        ]),
         containsRestrictedData: false,
       });
       Object.assign(input, inventory);
@@ -576,7 +580,23 @@ export class Actions {
       !temporary(r.folder) &&
       !temporary(String(input.revision).replace(/^revision:/, ""))
     ) {
-      requiresReview = await checkEdit(this.api, r, method, input, { preview });
+      const check: EditCheck = { preview };
+      if (
+        r.kind === "CollectionModel" &&
+        (method === "updateField" || method === "deleteField") &&
+        this.#pending(view, epoch).some(
+          (x) =>
+            x.method === "deleteCollection" ||
+            (x.ref.kind === "CollectionModel" && x.ref.id === r.id),
+        )
+      ) {
+        // A pending same-slug replacement can shadow a still-saved field.
+        // Select the branch's field now. Dispatch rechecks its permanent ID.
+        check.selectedField = obj(
+          (await this.read(view, r, "getField", { slug: input.slug })).value,
+        );
+      }
+      requiresReview = await checkEdit(this.api, r, method, input, check);
     } else if (method === "update" && r.kind === "Entry") {
       // Until the prerequisite resolves we cannot compare retained block keys.
       const changes = obj(input.changes);
@@ -785,6 +805,15 @@ export class Actions {
       )
         throw new ActionApplyError(
           "A media folder already has that name. Choose a different folder name.",
+        );
+      if (
+        dispatched &&
+        x.method === "deleteCollection" &&
+        e instanceof ProviderError &&
+        e.code === "COLLECTION_HAS_CONTENT"
+      )
+        throw new ActionApplyError(
+          "EmDash refused to delete the collection because it has content.",
         );
       if (
         dispatched &&

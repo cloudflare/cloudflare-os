@@ -436,6 +436,15 @@ export async function collectionDeletion(api: Source, slug: string) {
       boundFields: boundFields.toSorted((a, b) => a.name.localeCompare(b.name)),
     });
   }
+  // The unfiltered list includes every locale and status only for draft
+  // readers. Subscribers silently get published rows even with no filter.
+  if (!(await drafts(api, slug)))
+    throw new ActionApplyError("Draft access is required to verify that the collection is empty.");
+  const entries = await api.get(collectionPath(slug), { limit: 1 });
+  if (rows(entries.items).length || entries.nextCursor)
+    throw new ActionApplyError(
+      "This collection has content. Only empty collections can be deleted.",
+    );
   return {
     collectionId: str(target.id),
     removedFields: removedFields.toSorted((a, b) => a.name.localeCompare(b.name)),
@@ -1005,9 +1014,10 @@ export async function lookup(
         }
         if (!catalogRows) add("catalog");
         add("relations", slug);
+        add("editorial", slug);
       } catch (error) {
-        // The relation inventory may require admin even when schema reads
-        // still work. Only applying the deletion requires that access.
+        // The relation and draft checks can fail even when schema reads
+        // still work. Keep the saved answer without the unused permissions.
         if (!(
           error instanceof ActionApplyError ||
           (error instanceof ProviderError && [403, 404].includes(error.status))
