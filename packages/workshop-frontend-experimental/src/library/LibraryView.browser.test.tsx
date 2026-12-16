@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import type { BlueprintOutput, OutputSummary } from '@gadgets/workshop-shared/api'
-import { matchesSearch, useListView } from '@gadgets/ui'
+import { useListView } from '@gadgets/ui'
 import { automationList, type ListedAutomation } from '@/automations/automationList'
 import '@/styles.css'
 import { libraryList } from './libraryList'
@@ -117,11 +117,6 @@ const Harness = ({
     enabled: each.hook.enabled,
   })
 
-  const searching = searchValue.trim() !== ''
-  const automationSearchMatchCount = searching
-    ? automations.filter((item) => matchesSearch(automationsSpec.searchText(item), searchValue)).length
-    : 0
-
   return (
     <LibraryView
       tab={tab}
@@ -149,7 +144,6 @@ const Harness = ({
           label,
           rows: entries.map(({ value }) => ({ key: value.key, row: automationRowOf(value) })),
         })),
-        searchMatchCount: automationSearchMatchCount,
         controls: automationsList.controls,
         onShowAll: () => {
           automationsList.showAll()
@@ -326,9 +320,9 @@ describe('LibraryView', () => {
     const outputsTab = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((el) => el.textContent?.includes('Outputs'))!
     await userEvent.click(outputsTab)
     await vi.waitFor(() => expect(container.textContent).toContain('Morning Notes'))
-    // Outputs tab uses the larger preview cards with workspace badge, workspace in accessible name, and plain type subtitle.
+    // Outputs tab uses the larger preview cards with workspace badge, kind + workspace in accessible name, and plain type subtitle.
     expect(container.querySelector('[aria-label="Open Finance"]')).not.toBeNull()
-    expect(container.querySelector('[data-result][aria-label="Morning Notes, Finance"]')).not.toBeNull()
+    expect(container.querySelector('[data-result][aria-label="Morning Notes, Document, Finance"]')).not.toBeNull()
     expect(container.querySelector('[role="img"][aria-label="Document"]')).toBeNull()
     expect(container.textContent).toContain('Document')
     expect(container.textContent).not.toContain('hours ago')

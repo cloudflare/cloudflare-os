@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Switch, matchesSearch, useListView } from '@gadgets/ui'
+import { Switch, useListView } from '@gadgets/ui'
 import { automationList, type ListedAutomation } from '@/automations/automationList'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import { mayChange, NO_EDITS, withDeletion, withEdits, withRename } from '@/library/libraryEdits'
@@ -92,11 +92,6 @@ export const LibraryPagePreview = () => {
     rows: entries.map(({ value }) => ({ key: value.key, row: automationRowOf(value) })),
   }))
 
-  const searching = searchValue.trim() !== ''
-  const automationSearchMatchCount = searching
-    ? shownAutomations.filter((item) => matchesSearch(automationsSpec.searchText(item), searchValue)).length
-    : 0
-
   return (
     <Section title="LibraryView (the Library page: Apps, Outputs, and Automations with page-wide search, New menu, and labeled Filter, Sort and View controls)">
       <div className="flex w-full flex-col gap-3">
@@ -137,7 +132,6 @@ export const LibraryPagePreview = () => {
               status: 'ready',
               total: shownAutomations.length,
               groups: automationGroups,
-              searchMatchCount: automationSearchMatchCount,
               controls: automationsList.controls,
               onShowAll: () => {
                 automationsList.showAll()

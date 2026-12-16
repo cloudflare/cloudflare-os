@@ -26,7 +26,7 @@ function Library() {
       query={q}
       resetKey={resetKey}
       // In place, so that going back leaves the library rather than going through its tabs.
-      onTabChange={(next) => navigate({ to: '/library', search: { tab: next, ...(q ? { q } : {}) }, replace: true })}
+      onTabChange={(next) => navigate({ to: '/library', search: { tab: next, ...(q ? { q } : {}) }, state: true, replace: true })}
       onOpenOutput={(output, searchQuery) => navigate({
         ...outputPage(output),
         state: {

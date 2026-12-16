@@ -44,7 +44,7 @@ export const ViewModeToggle = ({ value, onChange, className }: ViewModeTogglePro
         initial={false}
         animate={{ x: value === 'list' ? '100%' : '0%' }}
         transition={transition}
-        className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-8.5 rounded-full bg-kumo-base shadow-xs ring-1 ring-kumo-line"
+        className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-8.5 rounded-full bg-kumo-base shadow-xs ring-1 ring-kumo-line forced-colors:hidden"
       />
       {OPTIONS.map(({ value: option, label, Icon }) => {
         const selected = option === value
@@ -60,7 +60,7 @@ export const ViewModeToggle = ({ value, onChange, className }: ViewModeTogglePro
             tabIndex={selected ? 0 : -1}
             onClick={() => onChange(option)}
             className={cn(
-              'relative z-10 grid h-full w-8.5 cursor-pointer place-items-center rounded-full text-(length:--control-text) outline-none transition-colors focus-visible:ring-2 focus-visible:ring-kumo-focus forced-colors:focus-visible:outline-2 forced-colors:focus-visible:outline-offset-2 [&>svg]:size-[1.125em]',
+              'relative z-10 grid h-full w-8.5 cursor-pointer place-items-center rounded-full text-(length:--control-text) outline-none transition-colors focus-visible:ring-2 focus-visible:ring-kumo-focus forced-colors:focus-visible:outline-2 forced-colors:focus-visible:outline-offset-2 forced-colors:aria-checked:bg-[Highlight] forced-colors:aria-checked:text-[HighlightText] [&>svg]:size-[1.125em]',
               selected ? 'text-kumo-default' : 'text-kumo-subtle hover:text-kumo-default',
             )}
           >

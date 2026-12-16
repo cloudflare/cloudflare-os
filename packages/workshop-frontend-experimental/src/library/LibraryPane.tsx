@@ -8,7 +8,7 @@ import { useAllAutomations } from '@/automations/useAllAutomations'
 import type { AutomationRowProps } from '@/blocks/AutomationRow'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
-import { matchesSearch, useListView } from '@gadgets/ui'
+import { useListView } from '@gadgets/ui'
 import { appPinKey } from '@/prefs/pinKeys'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { useApi } from '@/rpc/ApiContext'
@@ -120,13 +120,16 @@ export const LibraryPane = ({ tab, query, resetKey, onTabChange, onOpenOutput, o
     setListSearch(next)
     setAutomationsSearch(next)
   }
-  const lastReset = useRef(`${resetKey ?? ''}:${query ?? ''}`)
+  const lastReset = useRef({ resetKey: resetKey ?? '', query: query ?? '' })
   useEffect(() => {
-    const token = `${resetKey ?? ''}:${query ?? ''}`
-    if (lastReset.current !== token) {
-      lastReset.current = token
-      setListSearch(query ?? '')
-      setAutomationsSearch(query ?? '')
+    const nextReset = resetKey ?? ''
+    const nextQuery = query ?? ''
+    const queryChanged = nextQuery !== lastReset.current.query
+    const resetRequested = nextReset !== '' && nextReset !== lastReset.current.resetKey
+    lastReset.current = { resetKey: nextReset, query: nextQuery }
+    if (queryChanged || resetRequested) {
+      setListSearch(nextQuery)
+      setAutomationsSearch(nextQuery)
     }
   }, [resetKey, query, setListSearch, setAutomationsSearch])
 
@@ -182,12 +185,6 @@ export const LibraryPane = ({ tab, query, resetKey, onTabChange, onOpenOutput, o
     rows: entries.map(({ value }) => ({ key: value.key, row: automationRowOf(value) })),
   }))
 
-  // Pure search match count for the Automations tab badge while viewing another tab.
-  const searching = searchValue.trim() !== ''
-  const automationSearchMatchCount = searching
-    ? listedAutomations.filter((item) => matchesSearch(automationsSpec.searchText(item), searchValue)).length
-    : 0
-
   const setStarred = (output: OutputSummary, starred: boolean) => {
     if (!connection?.blocked()) setShortcutStarred(preferences, appPinKey(output), starred, undefined, undefined, { dismiss: !starred })
   }
@@ -224,7 +221,6 @@ export const LibraryPane = ({ tab, query, resetKey, onTabChange, onOpenOutput, o
           ...(automationsState.status === 'failed' ? { error: { message: automationsState.message, retry: automationsState.retry } } : {}),
           total: listedAutomations.length,
           groups: automationGroups,
-          searchMatchCount: automationSearchMatchCount,
           controls: automationsList.controls,
           onShowAll: () => {
             automationsList.showAll()

@@ -41,8 +41,6 @@ export type LibraryAutomationsSection = {
   total: number
   /** Groups for the Automations tab, after Automations' search, filters, and order. */
   groups: { key: string; label: string; rows: Array<{ key: string; row: AutomationRowProps }> }[]
-  /** Number of automations matching the active Library search query (for the tab count while viewing another tab). */
-  searchMatchCount: number
   /** Controls for the Automations tab. */
   controls: Pick<ListControls, 'order' | 'filter'>
   onShowAll: () => void
@@ -213,19 +211,28 @@ export const LibraryView = ({
     })),
   ]
 
-  // Live match counts across all three tabs while searching so hits on other tabs stay visible.
+  // Live match counts across all three tabs while searching, derived from the same search and
+  // applicable filters each destination tab will show so badges and jump buttons never disagree.
   const shownAutomations = automations ? automations.groups.reduce((sum, { rows }) => sum + rows.length, 0) : 0
+  const hasTypeFilter = filter.value.some((id) => id.startsWith(TYPE))
+  const matchesNonTypeFilters = (output: OutputSummary) => {
+    const ownerIds = filter.value.filter((id) => id === 'mine' || id === 'shared')
+    if (ownerIds.length > 0 && !ownerIds.some((id) => (id === 'mine' ? output.owner === undefined : output.owner !== undefined))) return false
+    const workspaceIds = filter.value.filter((id) => id.startsWith('workspace:'))
+    if (workspaceIds.length > 0 && !workspaceIds.includes(`workspace:${output.workspaceId}`)) return false
+    return matchesSearch(outputSearchText(output), activeSearchValue)
+  }
   const appsSearchCount = isAppsTab
     ? shown.length
     : searching
-      ? apps.filter((output) => matchesSearch(outputSearchText(output), activeSearchValue)).length
+      ? (hasTypeFilter ? apps.filter(matchesNonTypeFilters).length : list.narrow(apps).length)
       : 0
   const outputsSearchCount = isOutputsTab
     ? shown.length
     : searching
-      ? formattedOutputs.filter((output) => matchesSearch(outputSearchText(output), activeSearchValue)).length
+      ? list.narrow(formattedOutputs).length
       : 0
-  const automationsSearchCount = isAutomationsTab ? shownAutomations : (automations?.searchMatchCount ?? 0)
+  const automationsSearchCount = shownAutomations
   const showAppsCount = searching && library.status === 'ready' && (!catchingUp || appsSearchCount > 0)
   const showOutputsCount = searching && library.status === 'ready' && (!catchingUp || outputsSearchCount > 0)
   const showAutomationsCount = searching && automations !== undefined && (automations.status === 'ready' || automationsSearchCount > 0)
