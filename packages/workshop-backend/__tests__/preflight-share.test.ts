@@ -3,12 +3,14 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import type { AccessDescription, Gatekeeper, ResourceAccess, SupportedResource } from "@gadgets/workshop-shared/gatekeeper";
 import type { OverseerDurableObject } from "../src/overseer.js";
+import type { UserDurableObject } from "../src/user.js";
 import type { GatekeeperRecord } from "../src/storage-schema/overseer-storage.js";
 import { preflightMatcher } from "../src/share-preflight.js";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
     TEST_OVERSEER: DurableObjectNamespace<OverseerDurableObject>;
+    TEST_USER: DurableObjectNamespace<UserDurableObject>;
   }
 }
 
@@ -222,5 +224,52 @@ it("preflightConnect scopes collaborators (including transitive gadgets) and eva
     describeResourceAccessFor.mockRejectedValueOnce(new Error("provider down"));
     expect(await impl.preflightConnect({ accountId: 1, resourceUrl: file }, undefined, clientUser))
       .toEqual({ ownerOnly: false, blocked: [], unknown: [aliceProfile, localProfile] });
+  });
+});
+
+it("UserDurableObject.describeResourceAccessFor resolves concrete URLs, checks admin policy, and handles missing methods", async () => {
+  await runInDurableObject(env.TEST_USER.getByName("preflight-user"), async (user: UserDurableObject) => {
+    const catchAll: SupportedResource = {
+      id: "any", urlPattern: "https://*", title: "Any", description: "",
+    };
+    const docResource: SupportedResource = {
+      id: "doc", urlPattern: "https://docs.example/d/*", title: "Doc", description: "", hasAccessDescription: true,
+    };
+    const mailResource: SupportedResource = {
+      id: "mail", urlPattern: "https://mail.example/*", title: "Mail", description: "", ownerOnly: true,
+    };
+    const describeResourceAccess = vi.fn(async () => ({ resource: docResource, access: doc }));
+    const accountStub = {
+      getSupportedResources: async () => [catchAll, docResource, mailResource],
+      describeResourceAccess,
+    };
+    let adminConfigRaw: string | null = null;
+    (user as unknown as { env: { BLUEPRINTS: { get: () => Promise<string | null> } } }).env = {
+      ...(user as unknown as { env: Record<string, unknown> }).env,
+      BLUEPRINTS: { get: async () => adminConfigRaw },
+    };
+    const storage = (user as unknown as {
+      storage: { connectedAccounts: { get: (id: number) => unknown } };
+    }).storage;
+    storage.connectedAccounts.get = (id: number) => (id === 1 ? { id: 1, vendorId: "test", account: accountStub } : undefined);
+
+    // Concrete URL matches specific resource over catch-all and invokes describeResourceAccess().
+    expect(await user.describeResourceAccessFor(1, file)).toEqual({ resource: docResource, access: doc });
+    expect(describeResourceAccess).toHaveBeenCalledExactlyOnceWith(file);
+
+    // ownerOnly resource returns static metadata without calling describeResourceAccess().
+    describeResourceAccess.mockClear();
+    expect(await user.describeResourceAccessFor(1, "https://mail.example/inbox")).toEqual({ resource: mailResource });
+    expect(describeResourceAccess).not.toHaveBeenCalled();
+
+    // Missing remote method falls back cleanly to static metadata instead of throwing.
+    describeResourceAccess.mockRejectedValueOnce(new TypeError("describeResourceAccess is not a function"));
+    expect(await user.describeResourceAccessFor(1, file)).toEqual({ resource: docResource });
+
+    // Admin-disabled gatekeeper is refused before calling describeResourceAccess().
+    describeResourceAccess.mockClear();
+    adminConfigRaw = JSON.stringify({ disabledGatekeepers: ["test"] });
+    await expect(user.describeResourceAccessFor(1, file)).rejects.toThrow(/disabled/i);
+    expect(describeResourceAccess).not.toHaveBeenCalled();
   });
 });

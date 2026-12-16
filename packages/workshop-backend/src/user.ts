@@ -3,7 +3,7 @@ import type { BoundHookInfo, ChatReadState, ChatTimelineHead, OutputsSubscriber,
 import type { WorkspaceListing } from "./workspace-listing.js";
 import { ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, FEEDBACK_REPORT_ERROR_CODES, MAX_PREFERENCES_SIZE, RECENT_THREADS_LIMIT, blueprintScreenshotUrl, createAdminAccessError, createFeedbackReportError, type AdminAccessGrant, type AdminUserView } from "@gadgets/workshop-shared/api";
 import { WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, AiModelConfig, RedactedAiModelConfig, ModelKind, modelKind, CollaboratorRole, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, BlueprintMetadata, BlueprintLibrarySummary, BlueprintSource, BlueprintUserSummary, BLUEPRINT_SCREENSHOT_R2_PREFIX, GatekeeperVendorInfo, OutputSummary, ListOutputsResult, AUTH_ERROR_CODES, createAuthError, ConnectFlowStart, validateCommitEmail, NotificationSubscriber, NotificationMute, UserNotification, type DeviceSessionHandoffStart, type WebPushSubscription } from '@gadgets/workshop-shared/api';
-import { AccessDescription, ActionDescription, Gatekeeper, GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor, AccountDescription, VendorDescription, GatekeeperConnectCallback, ConnectHandoff, SupportedResource, ResourceConfiguratorFrame, AppUiContext, GatekeeperUiFrame, GatekeeperUserSelection, GatekeeperUserSelectionExchange, RedeemedGatekeeperUserSelection, getResourceTypeId, findResourceType, matchesResourceUrlPattern } from "@gadgets/workshop-shared/gatekeeper";
+import { AccessDescription, ActionDescription, Gatekeeper, GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor, AccountDescription, VendorDescription, GatekeeperConnectCallback, ConnectHandoff, SupportedResource, ResourceConfiguratorFrame, AppUiContext, GatekeeperUiFrame, GatekeeperUserSelection, GatekeeperUserSelectionExchange, RedeemedGatekeeperUserSelection, getResourceTypeId, findResourceType, resolveRequestedResource } from "@gadgets/workshop-shared/gatekeeper";
 import { shouldAutoProvisionAccount, ambientGatekeeperMode } from "./provisioning-policy.js";
 import { CloudflareGatekeeperUser } from "@gadgets/workshop-shared/cloudflare-gatekeeper";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
@@ -3571,7 +3571,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   /**
    * Advisory pre-connect access description for a candidate resource URL on one of this user's
-   * connected accounts. Falls back to static resource metadata when the vendor does not implement
+   * connected accounts. Enforces deployment admin resource policy before probing the provider,
+   * and falls back to static resource metadata when the vendor does not implement
    * `describeResourceAccess`.
    */
   async describeResourceAccessFor(accountId: number, url: string)
@@ -3579,13 +3580,25 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     let account = this.storage.connectedAccounts.get(accountId);
     if (!account) throw new Error("No such account.");
     let resources = await account.account.getSupportedResources();
-    let resource = resources.find(r => matchesResourceUrlPattern(url, r.urlPattern));
-    if (!resource || resource.ownerOnly || !resource.hasAccessDescription) {
+    let resolved = resolveRequestedResource(resources, url);
+    if (!resolved.ok) return {};
+    let resource = resolved.resource;
+    await this.#assertResourceEnabled(account.vendorId, resource);
+    if (resource.ownerOnly || !resource.hasAccessDescription) {
       return { resource };
     }
     let acct = account.account as unknown as
         Fetcher<GatekeeperUser & Required<Pick<GatekeeperUser, "describeResourceAccess">>>;
-    return acct.describeResourceAccess(url);
+    try {
+      return await acct.describeResourceAccess(url);
+    } catch (error) {
+      // A vendor may advertise `hasAccessDescription` for `Gatekeeper.describeAccess()` without
+      // implementing `GatekeeperUser.describeResourceAccess()`; fall back to static metadata.
+      if (error instanceof TypeError || (error instanceof Error && /not a function|no such method/i.test(error.message))) {
+        return { resource };
+      }
+      throw error;
+    }
   }
 
   /**

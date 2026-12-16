@@ -10321,9 +10321,16 @@ export type PreflightConnectTarget = {
 
 /** The advisory results of Overseer.preflightConnect(). */
 export type PreflightConnectResult = {
-  /** True when the candidate resource type is statically `ownerOnly` (cannot be shared). */
+  /**
+   * True when the candidate resource type is statically `ownerOnly` (cannot be shared).
+   * Short-circuits to `false` when no collaborators are in scope (no vendor lookup is performed).
+   */
   ownerOnly: boolean;
-  /** Existing collaborators who would be locked out if this resource is connected. */
+  /**
+   * Existing collaborators who would be locked out if this resource is connected.
+   * For live checks, matches each collaborator's Workshop email against provider grants (same
+   * advisory approximation as `preflightShare()`; observer verification remains authoritative).
+   */
   blocked: AiChatAuthorInfo[];
   /** Existing collaborators in scope whose access could not be determined. */
   unknown: AiChatAuthorInfo[];
