@@ -1,7 +1,12 @@
-import { useEffect, useState } from 'react'
-import { RpcTarget } from 'capnweb'
-import type { ObserverAccountChoice, ObserverConfigCallback } from '@gadgets/workshop-shared/api'
-import { connectNotice, preflightConnectLocal, type ConnectNotice } from '@gadgets/workshop-shared/connect-preflight'
+import { useCallback, useEffect, useState } from 'react'
+import { RpcTarget, type RpcStub } from 'capnweb'
+import type { GatekeeperVendorInfo, ObserverAccountChoice, ObserverConfigCallback, Overseer } from '@gadgets/workshop-shared/api'
+import {
+  connectNotice,
+  preflightConnect,
+  type ConnectNotice,
+  type PreflightConnectCandidate,
+} from '@gadgets/workshop-shared/connect-preflight'
 import { useApi } from '@/rpc/ApiContext'
 
 export type { ConnectNotice }
@@ -15,35 +20,117 @@ class NonInteractiveObserverConfig extends RpcTarget implements ObserverConfigCa
 }
 
 /**
- * Checks whether connecting an `ownerOnly` resource to `workspaceId` would lock out any existing
- * non-owner collaborators. Only opens the workspace when `enabled` is true.
+ * Checks whether connecting `candidate` to `workspaceId` (or `gadgetId`) would lock out any
+ * existing non-owner collaborators. Only runs when `candidate` is provided.
  */
-export const useWorkspaceConnectWarning = ({ workspaceId, enabled, gadgetId }: {
+export const useWorkspaceConnectWarning = ({ workspaceId, candidate, ownerOnly, gadgetId }: {
   workspaceId?: string
-  enabled: boolean
+  candidate?: PreflightConnectCandidate
+  ownerOnly?: boolean
   gadgetId?: number
 }): ConnectNotice | undefined => {
   const { api, user, reconnecting } = useApi()
   const viewerId = user?.id
   const [notice, setNotice] = useState<ConnectNotice>()
 
+  const vendorId = candidate && 'vendorId' in candidate ? candidate.vendorId : undefined
+  const resourceTypeId = candidate && 'vendorId' in candidate ? candidate.resourceTypeId : undefined
+  const urlPattern = candidate && 'vendorId' in candidate ? candidate.urlPattern : undefined
+  const accountId = candidate && 'accountId' in candidate ? candidate.accountId : undefined
+  const resourceUrl = candidate && 'accountId' in candidate ? candidate.resourceUrl : undefined
+
   useEffect(() => {
-    if (!enabled || !workspaceId || !viewerId || reconnecting) {
+    const resolved: PreflightConnectCandidate | undefined = accountId !== undefined && resourceUrl !== undefined
+      ? { accountId, resourceUrl }
+      : vendorId !== undefined
+        ? { vendorId, resourceTypeId, urlPattern }
+        : undefined
+    if (!resolved || !workspaceId || !viewerId || reconnecting) {
       setNotice(undefined)
       return
     }
     let current = true
-    // Disposed by hand: `using` is not lowered for every browser this runs in.
-    const overseer = api.openWorkspace(workspaceId, undefined, new NonInteractiveObserverConfig())
-    preflightConnectLocal(overseer, viewerId, gadgetId).then(
+    let opened: (RpcStub<Overseer> & Disposable) | undefined
+    const openOverseer = () => {
+      opened ??= api.openWorkspace(workspaceId, undefined, new NonInteractiveObserverConfig())
+      return opened
+    }
+    preflightConnect(
+      openOverseer,
+      resolved,
+      gadgetId !== undefined ? { gadgetId } : undefined,
+      { viewerId, ownerOnly, listVendors: () => api.listGatekeeperVendors() },
+    ).then(
       (result) => {
         if (!current) return
         setNotice(connectNotice(result, viewerId, gadgetId !== undefined))
       },
       () => { if (current) setNotice(undefined) },
-    ).finally(() => overseer[Symbol.dispose]())
+    ).finally(() => opened?.[Symbol.dispose]())
     return () => { current = false }
-  }, [api, viewerId, reconnecting, workspaceId, enabled, gadgetId])
+  }, [api, viewerId, reconnecting, workspaceId, vendorId, resourceTypeId, urlPattern, accountId, resourceUrl, ownerOnly, gadgetId])
 
-  return enabled ? notice : undefined
+  return candidate ? notice : undefined
+}
+
+export type PendingConnectRequest = {
+  id: string
+  candidate: PreflightConnectCandidate
+}
+
+/**
+ * Pre-connect warnings for pending connection request cards in a chat. Shares one lazy vendor
+ * lookup and one non-interactive workspace open across all pending requests.
+ */
+export const usePendingConnectWarnings = (
+  workspaceId: string | undefined,
+  requests: readonly PendingConnectRequest[],
+): ((id: string) => ConnectNotice | undefined) => {
+  const { api, user, reconnecting } = useApi()
+  const viewerId = user?.id
+  const [notices, setNotices] = useState<ReadonlyMap<string, ConnectNotice>>(() => new Map())
+
+  const key = requests
+    .map(({ id, candidate }) =>
+      'vendorId' in candidate
+        ? `${id}:${candidate.vendorId}:${candidate.resourceTypeId ?? ''}:${candidate.urlPattern ?? ''}`
+        : `${id}:${candidate.accountId}:${candidate.resourceUrl}`)
+    .join('|')
+
+  useEffect(() => {
+    if (!workspaceId || !viewerId || reconnecting || requests.length === 0) {
+      setNotices((prev) => (prev.size === 0 ? prev : new Map()))
+      return
+    }
+    let current = true
+    let opened: (RpcStub<Overseer> & Disposable) | undefined
+    let vendorsPromise: Promise<GatekeeperVendorInfo[]> | undefined
+    const openOverseer = () => {
+      opened ??= api.openWorkspace(workspaceId, undefined, new NonInteractiveObserverConfig())
+      return opened
+    }
+    const listVendors = () => (vendorsPromise ??= api.listGatekeeperVendors())
+
+    Promise.all(
+      requests.map(async ({ id, candidate }) => {
+        const result = await preflightConnect(openOverseer, candidate, undefined, { viewerId, listVendors })
+        return [id, connectNotice(result, viewerId)] as const
+      }),
+    ).then(
+      (entries) => {
+        if (!current) return
+        const next = new Map<string, ConnectNotice>()
+        for (const [id, notice] of entries) {
+          if (notice) next.set(id, notice)
+        }
+        setNotices(next)
+      },
+      () => { if (current) setNotices(new Map()) },
+    ).finally(() => opened?.[Symbol.dispose]())
+    return () => { current = false }
+    // `key` captures every request's id and candidate fields.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, viewerId, reconnecting, workspaceId, key])
+
+  return useCallback((id: string) => notices.get(id), [notices])
 }

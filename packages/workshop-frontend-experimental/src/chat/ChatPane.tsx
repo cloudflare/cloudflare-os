@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { actedThrough } from '@/aside/asideItems'
-import { findResourceType } from '@gadgets/workshop-shared/gatekeeper'
-import type { GatekeeperVendorInfo } from '@gadgets/workshop-shared/api'
-import { useWorkspaceConnectWarning } from '@/connections/connectAccessWarning'
+import { usePendingConnectWarnings } from '@/connections/connectAccessWarning'
 import { useConnectionPreviews } from '@/connections/useConnectionPreviews'
 import type { ChatMode } from '@gadgets/workshop-shared/api'
 import { AssistantPresence } from '@/blocks/AssistantPresence'
@@ -168,29 +166,16 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     : []
   // The services they go through, for their logos, read only while there are some.
   const queuedServices = useWorkspaceConnections(workspaceId, queued.length > 0)
-  // Warn directly on pending connection requests for statically private (`ownerOnly`) resources
-  // when the workspace already has collaborators who would be locked out. Only fetches vendor
-  // metadata when a pending connection request is actually present in this chat.
-  const { api, reconnecting } = useApi()
-  const hasPendingConnection = chat.status === 'ready' && [...chat.items, ...chat.pinned].some((item) =>
-    item.kind === 'connection' && item.state === 'pending')
-  const [vendors, setVendors] = useState<GatekeeperVendorInfo[]>()
-  useEffect(() => {
-    if (!hasPendingConnection || reconnecting) return
-    let current = true
-    api.listGatekeeperVendors().then(
-      (listed) => { if (current) setVendors(listed) },
-      () => {},
-    )
-    return () => { current = false }
-  }, [api, reconnecting, hasPendingConnection])
-  const isOwnerOnlyRequest = useCallback((vendorId: string, pattern?: string) => {
-    const vendor = vendors?.find((each) => each.id === vendorId)
-    return vendor ? findResourceType(vendor.supportedResources, undefined, pattern)?.ownerOnly === true : false
-  }, [vendors])
-  const hasPendingOwnerOnly = hasPendingConnection && chat.status === 'ready' && [...chat.items, ...chat.pinned].some((item) =>
-    item.kind === 'connection' && item.state === 'pending' && isOwnerOnlyRequest(item.vendorId, item.resourceUrlPattern))
-  const ownerOnlyConnectionWarning = useWorkspaceConnectWarning({ workspaceId, enabled: hasPendingOwnerOnly })
+  // Warn directly on pending connection requests that would block existing collaborators.
+  const pendingConnectionRequests = useMemo(() =>
+    chat.status === 'ready'
+      ? [...chat.items, ...chat.pinned]
+          .filter((item) => item.kind === 'connection' && item.state === 'pending')
+          .map((item) => ({ id: item.id, candidate: { vendorId: item.vendorId, urlPattern: item.resourceUrlPattern } }))
+      : [],
+    [chat],
+  )
+  const connectionWarningFor = usePendingConnectWarnings(workspaceId, pendingConnectionRequests)
   // What an action changes, shown beside the chat where its connection draws it: one that names
   // the item it changes always does, and any other connection says whether it draws what it reaches.
   const acted = useMemo(() => actedThrough(chat), [chat])
@@ -418,9 +403,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onHookEnabledChange: actions.setHookEnabled,
       onSetUpConnection: onSetUpConnection ?? unavailable('Setting up connections'),
       onDenyConnection: answering(actions.denyConnection),
-      connectionWarning: ownerOnlyConnectionWarning
-        ? (request) => (isOwnerOnlyRequest(request.vendorId, request.resourceUrlPattern) ? ownerOnlyConnectionWarning : undefined)
-        : undefined,
+      connectionWarning: (request) => connectionWarningFor(request.id),
       onApproveWebFetch: answering(actions.approveWebFetches),
       onDenyWebFetch: answering(actions.denyWebFetch),
       onSendSuggestion: sendSuggestion,
@@ -429,7 +412,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onRetry: () => (model.status === 'ready' ? actions.retry(model.id) : setProblem(describeModelProblem(model))),
       onContinue: () => setCreditsShown((shown) => ({ ...shown, open: true })),
     }
-  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, onOpenFocus, openFocus, focusIcons, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, inReview, onApproveCreation, sendSuggestion, answering, ownerOnlyConnectionWarning, isOwnerOnlyRequest])
+  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, onOpenFocus, openFocus, focusIcons, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, inReview, onApproveCreation, sendSuggestion, answering, connectionWarningFor])
 
   const messages = useMemo(() => {
     // An artefact is shown at the end of its turn, after rows from later messages, so a row's

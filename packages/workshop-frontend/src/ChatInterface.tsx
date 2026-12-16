@@ -4834,7 +4834,8 @@ function ChatInterface({
   const ownerOnlyConnectionWarning = useOverseerConnectWarning({
     overseer,
     viewerId: isCurrentUserConfirmed ? currentUser?.id : undefined,
-    enabled: hasPendingOwnerOnlyRequest,
+    candidate: hasPendingOwnerOnlyRequest ? { vendorId: 'pending' } : undefined,
+    ownerOnly: hasPendingOwnerOnlyRequest,
   });
   const createdResourceKinds = useMemo(() => {
     const kinds = new Map<WorkpieceId, CreatedResourceKind>();

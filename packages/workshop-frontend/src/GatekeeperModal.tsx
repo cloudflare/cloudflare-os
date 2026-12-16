@@ -472,7 +472,10 @@ export default function GatekeeperModal({
   const ownerOnlyNotice = useOverseerConnectWarning({
     overseer,
     viewerId: userId,
-    enabled: open && !editMode && selectedConnection?.resources?.some(resource => resource.ownerOnly) === true,
+    candidate: open && !editMode && selectedConnection?.vendorId
+      ? { vendorId: selectedConnection.vendorId, urlPattern: selectedConnection.resources?.[0]?.urlPattern }
+      : undefined,
+    ownerOnly: selectedConnection?.resources?.some(resource => resource.ownerOnly) === true,
     gadgetId,
   })
 

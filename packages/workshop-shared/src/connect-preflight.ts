@@ -1,12 +1,23 @@
 import type { RpcStub } from 'capnweb'
-import type { AiChatAuthorInfo, CollaboratorInfo, Overseer } from './api.js'
+import type { AiChatAuthorInfo, CollaboratorInfo, GatekeeperVendorInfo, Overseer } from './api.js'
+import { findResourceType } from './gatekeeper.js'
 
 export type ConnectNotice = {
   title: string
   description?: string
 }
 
-/** Mirrors `PreflightConnectResult` in #1475 so swapping to the backend RPC is a one-line change. */
+/** Mirrors `PreflightConnectCandidate` in #1475. */
+export type PreflightConnectCandidate =
+  | { accountId: number; resourceUrl: string }
+  | { vendorId: string; resourceTypeId?: string; urlPattern?: string }
+
+/** Mirrors `PreflightConnectTarget` in #1475. */
+export type PreflightConnectTarget = {
+  gadgetId?: number
+}
+
+/** Mirrors `PreflightConnectResult` in #1475. */
 export type PreflightConnectResult = {
   ownerOnly: boolean
   blocked: readonly AiChatAuthorInfo[]
@@ -14,29 +25,46 @@ export type PreflightConnectResult = {
   shareUrl?: string
 }
 
+export type LocalPreflightContext = {
+  viewerId: string
+  /** Known static `ownerOnly` flag from caller's already-loaded vendor metadata, if available. */
+  ownerOnly?: boolean
+  /** Lazy vendor lookup used only when `ownerOnly` is not already known by the caller. */
+  listVendors?: () => Promise<readonly GatekeeperVendorInfo[]>
+}
+
 const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
+const EMPTY_RESULT: PreflightConnectResult = { ownerOnly: false, blocked: [], unknown: [] }
+
 /**
- * Local fallback for `Overseer.preflightConnect()` shared by both frontends until #1475 lands.
- * Computes non-owner collaborators who would be blocked if a private (`ownerOnly`) connection is
- * added (workspace owner is never gated by observer admission; view-only gadget viewers open
- * snapshots without connections).
+ * Local fallback for `Overseer.preflightConnect(candidate, target)` shared by both frontends
+ * until #1475 lands.
  *
- * TODO(#1475): Once `Overseer.preflightConnect` (#1475) lands:
- * 1. Replace `preflightConnectLocal` calls in both frontends' `connectAccessWarning.ts` hooks with
- *    `overseer.preflightConnect(candidate, target)` and delete `preflightConnectLocal`.
- * 2. Remove `ChatPane.tsx`'s lazy `listGatekeeperVendors()` `ownerOnly` check (the backend RPC
- *    handles `{ vendorId, resourceTypeId, urlPattern }` directly).
- * 3. Add the `!ownerOnly && shareUrl` branch ("Share in Google") to `connectNotice()`.
+ * TODO(#1475): Replace this function body with `return overseer.preflightConnect(candidate, target)`
+ * (and add the `!ownerOnly && shareUrl` branch to `connectNotice` below). No UI callers need to change.
  */
-export async function preflightConnectLocal(
-  overseer: Pick<RpcStub<Overseer>, 'getMetadata' | 'listCollaborators'>,
-  viewerId: string,
-  gadgetId?: number,
+export async function preflightConnect(
+  openOverseer: () => Pick<RpcStub<Overseer>, 'getMetadata' | 'listCollaborators'>,
+  candidate: PreflightConnectCandidate,
+  target: PreflightConnectTarget | undefined,
+  local: LocalPreflightContext,
 ): Promise<PreflightConnectResult> {
+  let ownerOnly = local.ownerOnly
+  if (ownerOnly === undefined && 'vendorId' in candidate && local.listVendors) {
+    const vendors = await local.listVendors()
+    const vendor = vendors.find((each) => each.id === candidate.vendorId)
+    ownerOnly = vendor
+      ? findResourceType(vendor.supportedResources, candidate.resourceTypeId, candidate.urlPattern)?.ownerOnly === true
+      : false
+  }
+  if (!ownerOnly) return EMPTY_RESULT
+
+  const overseer = openOverseer()
   const [metadata, collaborators]: [{ owner?: AiChatAuthorInfo }, readonly CollaboratorInfo[]] =
     await Promise.all([overseer.getMetadata(), overseer.listCollaborators()])
-  const ownerId = metadata.owner?.id ?? viewerId
+  const ownerId = metadata.owner?.id ?? local.viewerId
+  const gadgetId = target?.gadgetId
   const blocked = collaborators
     .filter(({ profile, access }) => {
       if (sameId(profile.id, ownerId)) return false
