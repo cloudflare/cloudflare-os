@@ -592,8 +592,8 @@ export function migrateToCreationSpecs(host: OverseerMigrationHost): void {
  * Version 12 -> 13: gives the workspace the id its address names it by (`urlId`), and every
  * gadget the one links to it name (GadgetRecord.urlId), in one transaction with the stamp. A
  * gadget the version-0 migration just made gets a new one, which no link can name yet. None is
- * in URL_IDS yet (`unpublishedUrlIds`): the workspace's alarm puts them there, a round at a time,
- * and its next open waits for the workspace's own.
+ * in URL_IDS yet (`unpublishedUrlIds`): the workspace puts them there once it has started (see
+ * OverseerImpl.publishUrlIds()).
  */
 export function migrateToUrlIds(host: OverseerMigrationHost): void {
   if (host.storage.version.get() !== 12) return;

@@ -2870,7 +2870,8 @@ describe("direct context authorization", () => {
     // Frank holds a gadget whose agent spawner can drive A.
     world.roles.set("frank", { role: "use", gadgetIds: [GADGET + 2] });
     let everyone = ["bob", "carol", "dave", "erin", "frank"];
-    // Every one of them has chosen an account for the shared connection and holds a session.
+    // Every one of them has chosen an account for the shared connection and holds a session: for
+    // those who use, a workspace shell, which can get any gadget they hold, opened or not.
     for (let profileId of everyone) {
       impl.storage.observers.put(
           { profileId, observerId: `obs-${profileId}`, accountChoices: { [CONN]: { accountId: 20 } } });
@@ -2959,21 +2960,6 @@ describe("direct context authorization", () => {
     world.checks = [];
     await impl.authorizeObservation(CONN, withSubresources(["w2"]), { from: "user" });
     expect(world.checks).toEqual([]);
-  }));
-
-  it("checks a use collaborator's workspace shell for every gadget they hold, opened or not", () =>
-      withWorld(async world => {
-    let { impl } = world;
-    seedConnection(impl);
-    seedGadget(impl, GADGET, { C: CONN });
-    seedGadget(impl, GADGET + 1, { C: CONN });
-    world.roles.set("carol", { role: "use", gadgetIds: [GADGET, GADGET + 1] });
-    impl.storage.observers.put(
-        { profileId: "carol", observerId: "obs-carol", accountChoices: { [CONN]: { accountId: 20 } } });
-    world.verifiers.set("carol", observerVerifier(() => world, "carol", ids => ids));
-    // Her shell can get B at any moment, though she holds only A.
-    await expect(impl.authorizeObservation(CONN, withSubresources(["b"]),
-        { from: "gadget", gadgetId: GADGET + 1 })).rejects.toThrow(/could not be confirmed/);
   }));
 
   it("never checks any read against someone who may only view every gadget they hold", () =>

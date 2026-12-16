@@ -1582,14 +1582,6 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // OverseerImpl.publishUrlIds()), so that none is lost to a restart in between.
       unpublishedUrlIds: [] as string[],
 
-      // How many rounds in a row of writing them have failed, and when the alarm writes the next
-      // (ms since the epoch; zero where no time is set, and it tries at once): each failure
-      // waits longer than the last. Kept here, not in memory, so that neither a failure that
-      // lasts nor an alarm set for something else has a new instance try sooner. Both zero once
-      // none is left unwritten, whether written or deleted.
-      urlIdsRetries: 0,
-      urlIdsRetryAt: 0,
-
       // If present, this gadget was migrated from version zero, when a workspace had only one
       // gadget. Many stored records that normally contain a `gadgetId` might be missing it; they
       // should be treated as referring to this gadget ID.

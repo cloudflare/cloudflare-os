@@ -93,7 +93,6 @@ export async function openFakeOverseer(
       seedOwnerListing: () => {},
       trackUnreadReader: () => {},
       syncDirectory: () => {},
-      ensureUrlIdPublished: () => undefined,
       joinSession: () => () => {},
       joinPresence: () => () => {},
       joinOutputsFanout: () => () => {},

@@ -637,10 +637,12 @@ it.concurrent("openGadget opens one gadget alone, verified for it rather than th
 
   // The owner gets the same session as anyone, the gadget alone, live and asking nothing.
   using ownerShell = await ws.api.openGadget(readerUrlId);
-  // Its metadata names no owner, which would mark them a collaborator (WorkspaceMetadata.owner).
+  // Its metadata names no owner, which would mark them a collaborator (WorkspaceMetadata.owner),
+  // and, as any such session's, the workspace by its id alone.
   const ownerMetadata = await ownerShell.getMetadata();
-  expect(ownerMetadata).toMatchObject({ role: "use" });
+  expect(ownerMetadata).toMatchObject({ id: ws.gadgetId, role: "use" });
   expect(ownerMetadata).not.toHaveProperty("owner");
+  expect(ownerMetadata).not.toHaveProperty("urlId");
   const ownerListed = new WorkpieceRecorder();
   using ownerListedStub = stubFor(ownerListed);
   using _ownerListed = await ownerShell.subscribeToWorkpieces(ownerListedStub);
@@ -663,17 +665,18 @@ it.concurrent("a url id opens the workspace or the gadget it names, and nothing 
   const pageId = await page.getId();
   const pageUrlId = await urlIdOf(ws, pageId);
 
-  // The owner's session says what the workspace's address names it by, which opens it as its id
-  // does.
-  const { urlId } = await ws.overseer.getMetadata();
-  expect(isUrlId(urlId!)).toBe(true);
-  using byUrlId = await ws.api.openWorkspace(urlId!);
+  // The owner's session says what the workspace's address names it by, once that finds it, which
+  // opens it as its id does.
+  const urlId = await waitFor("the workspace's url id to be told",
+      async () => (await ws.overseer.getMetadata()).urlId ?? null);
+  expect(isUrlId(urlId)).toBe(true);
+  using byUrlId = await ws.api.openWorkspace(urlId);
   expect(await byUrlId.getMetadata()).toMatchObject({ id: ws.gadgetId, urlId, role: "build" });
 
   // A gadget's url id opens that gadget, never its workspace, and the workspace's no gadget.
   await expect(openRefusal(ws.api.openWorkspace(pageUrlId)))
       .resolves.toBe(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
-  using asGadget = await ws.api.openGadget(urlId!);
+  using asGadget = await ws.api.openGadget(urlId);
   const listed = new WorkpieceRecorder();
   using listedStub = stubFor(listed);
   using _listed = await asGadget.subscribeToWorkpieces(listedStub);
@@ -694,7 +697,7 @@ it.concurrent("a url id opens the workspace or the gadget it names, and nothing 
   // A stranger learns nothing from either url id but that they have no access.
   const [strangerName] = nextUsernames("trackstranger");
   using stranger = await signUp(publicApi, strangerName);
-  for (const open of [() => stranger.openWorkspace(urlId!), () => stranger.openGadget(pageUrlId)]) {
+  for (const open of [() => stranger.openWorkspace(urlId), () => stranger.openGadget(pageUrlId)]) {
     await expect(openRefusal(open())).resolves.toBe(OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied);
   }
 });
@@ -709,7 +712,7 @@ async function openRefusal(open: PromiseLike<Disposable>) {
   throw new Error("The open was admitted.");
 }
 
-// Gadget `gadgetId`'s link id (GadgetSummary.urlId), as its owner is listed it.
+// Gadget `gadgetId`'s url id (GadgetSummary.urlId), as its owner is listed it.
 async function urlIdOf(ws: Workspace, gadgetId: WorkpieceId): Promise<string> {
   const workpieces = new WorkpieceRecorder();
   using subscriber = stubFor(workpieces);

@@ -779,17 +779,6 @@ const ALARM_HANDLER_BUDGET_MS = 10 * 60_000;
 const ALARM_MAX_RETRIES = 6;
 const AGENT_RESUME_MAX_ATTEMPTS = 4;
 
-// How long after a write of url ids fails the alarm tries again (see
-// OverseerImpl.publishUrlIds()), doubling with each round in a row that fails, up to the longest
-// it waits; and the most one round writes, a longer list taking several.
-const URL_IDS_RETRY_MS = 30_000;
-const URL_IDS_MAX_RETRY_MS = 60 * 60_000;
-const URL_IDS_ROUND = 100;
-
-// An alarm invocation's way to end early, for the next to write url ids (see
-// OverseerImpl.runAlarmTasks()), and the timer that ends it.
-type UrlIdsHandOff = {end: () => void, timer?: ReturnType<typeof setTimeout>};
-
 // The agent-authored records Overseer.waitForAgent() returns (see there).
 const WAIT_FOR_AGENT_RESULT_TYPES =
     new Set(["message", "error", "action", "connectionRequest", "webFetchRequest"]);
@@ -1563,16 +1552,11 @@ class OverseerImpl implements AgentHooks {
   // after changing any state a concern derives from; a concern that recomputes to the same time
   // is a harmless re-set, and none can clobber another.
   //
-  // No alarm is set while the handler itself is running: the DO is alive for as long as that
-  // lasts, and runAlarmTasks recomputes once, from a settled state, when it ends. Url ids, which
-  // an invocation is needed for, end the one under way at their time instead (see
-  // #scheduleUrlIdsHandOff()). `notBefore` backs off a fresh alarm after the platform's retries
-  // are exhausted.
+  // A no-op while the handler itself is running: the DO is alive for as long as that lasts, and
+  // runAlarmTasks recomputes once, from a settled state, when it ends. `notBefore` backs off a
+  // fresh alarm after the platform's retries are exhausted.
   #updateAlarm(notBefore = 0): void {
-    if (this.#inAlarmHandler) {
-      this.#scheduleUrlIdsHandOff();
-      return;
-    }
+    if (this.#inAlarmHandler) return;
 
     if (this.storage.deleting.get()) {
       // Even an empty removal queue must wake to finish an interrupted physical deletion.
@@ -1587,7 +1571,7 @@ class OverseerImpl implements AgentHooks {
     if ([...this.storage.dirtyChats.list({limit: 1})].length) {
       times.push(this.#unreadRetryAt || Date.now() + 1_000);
     }
-    if (this.#urlIdsPending()) times.push(this.storage.urlIdsRetryAt.get() || Date.now());
+    if (this.#urlIdsPending()) times.push(this.#urlIdsRetryAt || Date.now() + 1_000);
 
     // Outstanding agent work: see #agentKeepAliveTime for why it is set once and held.
     let hasAgentWork = this.#runningAgents.size > 0 ||
@@ -1628,10 +1612,6 @@ class OverseerImpl implements AgentHooks {
   // re-arms the alarm to fire at once, and the next invocation joins the same run rather than
   // starting the concerns again, so none ever overlaps itself. If the DO dies meanwhile, the run
   // dies with it, and the re-armed alarm starts a fresh one on wake.
-  //
-  // Url ids are apart from the run, which may last as long as its agents do: each invocation
-  // writes a round of them at most, where their time has come, and hands off to the next the
-  // same way when the following round's comes (see publishUrlIds()).
   async runAlarmTasks(retryCount = 0): Promise<void> {
     this.#scheduledAlarm = undefined; // This alarm has fired; the run recomputes the next.
     let run = this.#alarmRun;
@@ -1639,17 +1619,10 @@ class OverseerImpl implements AgentHooks {
       run = this.#alarmRun = this.#runAlarmTasksOnce().finally(() => { this.#alarmRun = undefined; });
       run.catch(() => {}); // One that fails between invocations is retried by the re-armed alarm.
     }
-    let urlIds = this.#urlIdsPending() && Date.now() >= this.storage.urlIdsRetryAt.get()
-        ? this.publishUrlIds() : undefined;
-    let handOff = Promise.withResolvers<false>();
-    let urlIdsHandOff: UrlIdsHandOff = {end: () => handOff.resolve(false)};
-    this.#urlIdsHandOff = urlIdsHandOff;
-    this.#scheduleUrlIdsHandOff();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       let finished = await Promise.race([
-        Promise.all([run, urlIds]).then(() => true),
-        handOff.promise,
+        run.then(() => true),
         new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), ALARM_HANDLER_BUDGET_MS); }),
       ]);
       if (!finished) this.#setAlarm(Date.now());
@@ -1658,25 +1631,7 @@ class OverseerImpl implements AgentHooks {
       throw error;
     } finally {
       clearTimeout(timer);
-      clearTimeout(urlIdsHandOff.timer);
-      this.#urlIdsHandOff = undefined;
     }
-  }
-
-  // Ends the alarm invocation under way (see runAlarmTasks) once the url ids' time comes.
-  #urlIdsHandOff?: UrlIdsHandOff;
-
-  // Has the alarm invocation under way, if any, end at the time the url ids are next to be
-  // written (`urlIdsRetryAt`), which the run it holds open may last long past, so that the next
-  // invocation writes them then. Called for every change to that time; a round being written
-  // sets it as it ends.
-  #scheduleUrlIdsHandOff(): void {
-    let handOff = this.#urlIdsHandOff;
-    if (!handOff) return;
-    clearTimeout(handOff.timer);
-    handOff.timer = this.#urlIdsPending() && !this.#urlIdsPublishing
-        ? setTimeout(handOff.end, Math.max(0, this.storage.urlIdsRetryAt.get() - Date.now()))
-        : undefined;
   }
 
   // The current run of the alarm's work (see runAlarmTasks), cleared as it settles.
@@ -1697,6 +1652,7 @@ class OverseerImpl implements AgentHooks {
           this.drainAllPendingAgentCalls(),
           this.deliverDirtyChats(),
           this.deliverUserUpdates(),
+          this.publishUrlIds(),
         ]);
         for (let result of results) {
           if (result.status === "rejected") throw result.reason;
@@ -1736,118 +1692,60 @@ class OverseerImpl implements AgentHooks {
   // Callers of userUpdateAttempt(), by User DO id, waiting for the next pass to start.
   #userUpdateWaiters = new Map<string, PromiseWithResolvers<void>>();
 
-  // The alarm's round of url ids, while one is being written (see publishUrlIds()), and each
-  // write of an entry under way, by url id (see #writeUrlId()).
+  // When the alarm next writes url ids, after a pass of publishUrlIds() left some unwritten, and
+  // the pass under way.
+  #urlIdsRetryAt = 0;
   #urlIdsPublishing?: Promise<void>;
-  #urlIdWrites = new Map<string, Promise<void>>();
 
-  // Lists `urlId` as one URL_IDS has no entry for yet, in the write that makes it, with the alarm
-  // set to write it (see publishUrlIds()): a restart before its entry is written then loses
-  // neither the url id nor the wake-up that writes it. A time already set for others is kept,
-  // whether soon or after a failure's wait.
+  // Lists `urlId` as one URL_IDS has no entry for yet, in the write that makes it, and has a pass
+  // of publishUrlIds() write it: from a microtask, once the write calling this has landed
+  // (storage hooks call it before theirs does); the alarm armed here covers eviction before then.
   queueUrlId(urlId: string): void {
     this.storage.unpublishedUrlIds.put([...this.storage.unpublishedUrlIds.get(), urlId]);
-    if (!this.storage.urlIdsRetryAt.get()) this.storage.urlIdsRetryAt.put(Date.now() + 1_000);
-    this.#updateAlarm();
+    this.#armAlarmSoon();
+    this.ctx.waitUntil(Promise.resolve().then(() => this.publishUrlIds()));
   }
 
-  // Writes the URL_IDS entry of `urlId`, leading here, so that an address naming it finds this
-  // workspace (see url-ids-kv.ts), and takes it off `unpublishedUrlIds` as soon as that is
-  // written, whatever becomes of any other write. One write of each at a time: a call during
-  // one settles with it. Rejects where the write fails, which leaves it listed.
-  async #writeUrlId(urlId: string): Promise<void> {
-    let write = this.#urlIdWrites.get(urlId);
-    if (!write) {
-      write = this.#writeUrlIdOnce(urlId).finally(() => { this.#urlIdWrites.delete(urlId); });
-      this.#urlIdWrites.set(urlId, write);
-    }
-    await write;
-  }
-
-  async #writeUrlIdOnce(urlId: string): Promise<void> {
-    await this.env.URL_IDS.put(urlId, this.ctx.id.toString());
-    // The workspace deleted meanwhile, its storage is gone or going; its gadget, it is listed
-    // no longer.
-    let unpublished = this.ownerId ? this.storage.unpublishedUrlIds.get() : [];
-    if (!unpublished.includes(urlId)) return;
-    this.storage.unpublishedUrlIds.put(unpublished.filter(other => other !== urlId));
-    if (unpublished.length === 1) {
-      this.#clearUrlIdsRetry();
-      this.#updateAlarm();
-    }
-  }
-
-  // A try at one url id's entry apart from the alarm's rounds: the first, as soon as a gadget
-  // is made, and the workspace's own for an open that waits for it. A failure is logged and
-  // leaves it for the alarm, at the time already set for it and the others listed
-  // (queueUrlId()), which this neither brings forward nor puts off.
-  async tryUrlId(urlId: string): Promise<void> {
-    try {
-      await this.#writeUrlId(urlId);
-    } catch (error) {
-      this.logger.error("failed to publish a url id", {
-        event: "url-ids.publish.failed", failureCount: 1, error,
-      });
-    }
-  }
-
-  // The alarm's round of the url ids URL_IDS has no entry for yet (`unpublishedUrlIds`): the
-  // first URL_IDS_ROUND of them at most, so that an invocation writes no more than that of a
-  // long list. One round at a time: a call during one settles with it.
-  //
-  // What a round leaves is the next round's: at once where this one wrote all it tried, and
-  // where a write failed, which is logged, after a wait that grows with each round in a row
-  // that fails (`urlIdsRetries`, `urlIdsRetryAt`). Until its entry is written, an address naming
-  // a url id opens nothing, and never reaches the workspace to say so.
-  publishUrlIds(): Promise<void> | undefined {
-    if (this.storage.unpublishedUrlIds.get().length === 0) return;
-    return this.#urlIdsPublishing ??= this.#publishUrlIdsRound().finally(() => {
+  // Writes the URL_IDS entry, leading here, of every url id that has none yet
+  // (`unpublishedUrlIds`), so that an address naming it finds this workspace (see
+  // url-ids-kv.ts), and takes each off the list once its own is written. One pass at a time: a
+  // call during one settles with it, and it goes on to those listed meanwhile. A write that fails
+  // is logged and leaves its url id listed for the alarm, which tries again half a minute later.
+  // Until its entry is written, an address naming a url id opens nothing, and never reaches the
+  // workspace to say so.
+  publishUrlIds(): Promise<void> {
+    return this.#urlIdsPublishing ??= this.#publishUrlIdsOnce().finally(() => {
       this.#urlIdsPublishing = undefined;
-      // Set for the next round, or no longer for this. Deleted meanwhile, it has none.
-      if (this.ownerId) this.#updateAlarm();
     });
   }
 
-  async #publishUrlIdsRound(): Promise<void> {
-    let urlIds = this.storage.unpublishedUrlIds.get().slice(0, URL_IDS_ROUND);
-    let results = await Promise.allSettled(urlIds.map(async urlId => this.#writeUrlId(urlId)));
-    let failures = results.filter(result => result.status === "rejected");
-    if (failures.length > 0) {
-      this.logger.error("failed to publish url ids", {
-        event: "url-ids.publish.failed", failureCount: failures.length, error: failures[0]!.reason,
-      });
+  async #publishUrlIdsOnce(): Promise<void> {
+    while (this.#urlIdsPending()) {
+      this.#urlIdsRetryAt = Date.now() + 30_000;
+      let urlIds = this.storage.unpublishedUrlIds.get();
+      let results = await Promise.allSettled(
+          urlIds.map(urlId => this.env.URL_IDS.put(urlId, this.ctx.id.toString())));
+      // The workspace deleted meanwhile, its storage is gone or going.
+      if (!this.ownerId) return;
+      let written = new Set(urlIds.filter((_, index) => results[index]!.status === "fulfilled"));
+      // One whose gadget was deleted meanwhile is listed no longer.
+      if (written.size > 0) {
+        this.storage.unpublishedUrlIds.put(
+            this.storage.unpublishedUrlIds.get().filter(urlId => !written.has(urlId)));
+      }
+      let failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+      if (failures.length > 0) {
+        this.logger.error("failed to publish url ids", {
+          event: "url-ids.publish.failed", failureCount: failures.length, error: failures[0],
+        });
+        break;
+      }
+      this.#urlIdsRetryAt = 0;
     }
-    // None left, whether written or deleted meanwhile, there is no next round to set a time for.
-    if (!this.#urlIdsPending()) return;
-    if (failures.length > 0) {
-      let retries = this.storage.urlIdsRetries.get() + 1;
-      this.storage.urlIdsRetries.put(retries);
-      this.storage.urlIdsRetryAt.put(
-          Date.now() + Math.min(URL_IDS_RETRY_MS * 2 ** (retries - 1), URL_IDS_MAX_RETRY_MS));
-    } else {
-      if (this.storage.urlIdsRetries.get()) this.storage.urlIdsRetries.put(0);
-      this.storage.urlIdsRetryAt.put(Date.now());
-    }
+    this.#updateAlarm();
   }
 
-  // Forgets the wait of a failed write once no url id is left unwritten, so that the next one
-  // made starts with none.
-  #clearUrlIdsRetry(): void {
-    if (this.storage.urlIdsRetries.get()) this.storage.urlIdsRetries.put(0);
-    if (this.storage.urlIdsRetryAt.get()) this.storage.urlIdsRetryAt.put(0);
-  }
-
-  // Settles once the workspace's own url id has its entry, or a try at writing it has failed:
-  // what an open waits for, so that it can be told its address (see publishedUrlId()). Nothing
-  // but on a new workspace's first open, after a storage migration, or after its write failed.
-  // No other url id's entry holds an open up.
-  ensureUrlIdPublished(): Promise<void> | undefined {
-    let urlId = this.storage.urlId.get();
-    return this.storage.unpublishedUrlIds.get().includes(urlId) ? this.tryUrlId(urlId) : undefined;
-  }
-
-  // Whether the alarm has url ids to write: any that URL_IDS lacks, in a workspace that is set
-  // up. It tries at `urlIdsRetryAt`, which an alarm due for something else may come before.
+  // Whether url ids wait to be written: any that URL_IDS lacks, in a workspace that is set up.
   #urlIdsPending(): boolean {
     return this.ownerId !== undefined && this.storage.unpublishedUrlIds.get().length > 0;
   }
@@ -1861,10 +1759,12 @@ class OverseerImpl implements AgentHooks {
     return urlId === "" || unpublished.includes(urlId) ? undefined : urlId;
   }
 
-  // Takes `urlIds` out of URL_IDS, once what they named is deleted. Best-effort: an entry left
-  // behind opens nothing (see url-ids-kv.ts).
+  // Takes `urlIds` out of URL_IDS, once what they named is deleted, and after any write of url
+  // ids under way, which could put one back. Best-effort: an entry left behind opens nothing
+  // (see url-ids-kv.ts).
   async #unpublishUrlIds(urlIds: string[]): Promise<void> {
     try {
+      await this.#urlIdsPublishing;
       await Promise.all(urlIds.map(urlId => this.env.URL_IDS.delete(urlId)));
     } catch (error) {
       this.logger.warn("failed to delete url ids", {event: "url-ids.delete.failed", error});
@@ -2978,11 +2878,7 @@ class OverseerImpl implements AgentHooks {
         this.ctx.waitUntil(Promise.resolve().then(() => this.#rebroadcastChatMeta(
             [...this.storage.chatMeta.list()].flatMap(meta =>
                 this.isForked(meta.id, meta) ? [meta.id] : []))));
-        if (record.type === "gadget") {
-          this.queueUrlId(record.urlId);
-          // Its first try at once; those listed before it keep their time.
-          this.ctx.waitUntil(Promise.resolve().then(() => this.tryUrlId(record.urlId)));
-        }
+        if (record.type === "gadget") this.queueUrlId(record.urlId);
       },
       update: () => this.markListingDirty("outputs"),
       remove: record => {
@@ -2990,9 +2886,7 @@ class OverseerImpl implements AgentHooks {
         if (record.type !== "gadget") return;
         let unpublished = this.storage.unpublishedUrlIds.get();
         if (unpublished.includes(record.urlId)) {
-          let left = unpublished.filter(urlId => urlId !== record.urlId);
-          this.storage.unpublishedUrlIds.put(left);
-          if (left.length === 0) this.#clearUrlIdsRetry();
+          this.storage.unpublishedUrlIds.put(unpublished.filter(urlId => urlId !== record.urlId));
         }
         this.ctx.waitUntil(this.#unpublishUrlIds([record.urlId]));
       },
@@ -3044,7 +2938,6 @@ class OverseerImpl implements AgentHooks {
             // Do not replace an existing alarm during constructor recovery: setAlarm would reset the
       // platform's retry budget. Cache its time before registering any recovered executions.
       this.#scheduledAlarm = await this.ctx.storage.getAlarm();
-      let alarmAtStart = this.#scheduledAlarm;
       if ([...this.storage.activeAgents.list()].some(r => this.storage.chatMeta.get(r.chatId)?.activeAgent)) {
         this.#agentKeepAliveTime = this.#scheduledAlarm ?? undefined;
       }
@@ -3062,18 +2955,15 @@ class OverseerImpl implements AgentHooks {
       // announces through is installed (see migrateToCreationSpecs). The version after it follows.
       migrateToCreationSpecs(this);
       migrateToUrlIds(this);
-      // Url ids yet to be written are the alarm's to write (see publishUrlIds()), at the
-      // time kept for them. Those the migration above has just listed have none: by the alarm
-      // this instance found set, if any, so that none is replaced.
-      let urlIdsPending = this.#urlIdsPending();
-      if (urlIdsPending && !this.storage.urlIdsRetryAt.get()) {
-        this.storage.urlIdsRetryAt.put(alarmAtStart ?? Date.now() + 1_000);
-      }
       if (this.storage.deleting.get() || this.#userUpdatesQueued()) {
         this.#userUpdatesRetryAt = this.#scheduledAlarm ?? Date.now() + 1_000;
         this.#updateAlarm();
       }
-      if (urlIdsPending) this.#updateAlarm();
+      // Url ids a previous instance left unwritten, or the migration above has just listed.
+      if (this.#urlIdsPending()) {
+        this.#urlIdsRetryAt = this.#scheduledAlarm ?? Date.now() + 1_000;
+        this.#updateAlarm();
+      }
     // Resume outside the critical section, before blocked events are delivered. On failure,
     // blockConcurrencyWhile already aborted the object; consume its rejection and retry on wake.
     }).then(() => {
@@ -3081,6 +2971,7 @@ class OverseerImpl implements AgentHooks {
       if (this.storage.deleting.get() || this.#userUpdatesQueued()) {
         this.ctx.waitUntil(this.deliverUserUpdates());
       }
+      if (this.#urlIdsPending()) this.ctx.waitUntil(this.publishUrlIds());
     }, () => {});
   }
 
@@ -15152,16 +15043,6 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       // The directory's lazy backfill: a workspace older than the directory is listed once it is
       // next opened. A no-op once the directory has acknowledged the title's revision.
       this.impl.syncDirectory();
-
-      // Its address finds the workspace through the URL_IDS entry for its url id, which is there
-      // but on the first open of a new workspace, after the storage migration that made it, or
-      // after its write failed, when this open waits for a try at it, so that it can be told
-      // the address. Gadgets' entries hold no open up: the alarm sees to those.
-      await this.impl.ensureUrlIdPublished();
-      // Deleted while this waited, it is as gone as to an open that came after.
-      if (!this.impl.ownerId) {
-        throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
-      }
 
       // Make singleton gatekeepers (e.g. the Context Library) available to the agent as unnamed
       // capsules. Idempotent and best-effort, so a library hiccup never blocks opening the gadget.
