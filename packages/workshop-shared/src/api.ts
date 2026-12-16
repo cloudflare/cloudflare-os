@@ -1316,7 +1316,9 @@ export interface AuthenticatedApi extends RpcTarget {
   /**
    * Open an existing workspace, or join one shared with you from its link: one the caller owns,
    * one shared with them, or one whose link policy admits anyone who opens it (see
-   * Overseer.setLinkPolicy()). The workspace's id is its link: no other secret is needed.
+   * Overseer.setLinkPolicy()). The workspace's address by its url id is its link: no other
+   * secret is needed. Its policy admits no one who opens it by its own id, which sessions never
+   * told its url id are told (see WorkspaceMetadata.urlId).
    *
    * A caller a link policy admits becomes a collaborator holding a `link` edge (see
    * PermissionEdge) to what the policy gives, recorded as they open its target's link (the
@@ -7439,9 +7441,10 @@ export interface Overseer extends RpcTarget {
 
   // --- Link policies ---
   //
-  // A target -- the workspace, or one gadget -- has one link: its own URL. Its link policy says
-  // what opening it gives anyone signed in, or, when off, that it gives nothing. Nobody else can be
-  // told apart by the link, so a policy admits whoever has ever seen the URL.
+  // A target -- the workspace, or one gadget -- has one link: its own URL, which names it by its
+  // url id (WorkspaceMetadata.urlId, GadgetSummary.urlId). Its link policy says what opening it
+  // gives anyone signed in, or, when off, that it gives nothing. Nobody else can be told apart by
+  // the link, so a policy admits whoever has ever seen the URL.
 
   /** List the link policies that are on. Available to owner and all "build" collaborators. */
   listLinkPolicies(): Promise<LinkPolicyInfo[]>;
