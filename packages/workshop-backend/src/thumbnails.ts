@@ -879,14 +879,41 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
             quota.blockedUntil,
           );
         } else if (acquireOp && error instanceof Error && error.message === "Browser Run control call timed out") {
-          // Preserve the durable acquiring reservation until unknown_acquire_until and close any
-          // late-arriving session once the underlying acquire() eventually resolves.
+          // Preserve the durable acquiring reservation until unknown_acquire_until; if the late
+          // acquire resolves, transition it to 'closing' fenced by lease_id so confirmed closes
+          // release the lane immediately and unconfirmed closes retry through reconciliation.
           const lateAcquire = acquireOp;
-          this.ctx.waitUntil(
-            lateAcquire
-              .then(({ sessionId }) => withControlTimeout(closeBrowserSessionById(binding, sessionId), 5_000))
-              .catch(() => {}),
-          );
+          const lateLaneId = nextLaneId;
+          const lateLeaseId = leaseId;
+          this.ctx.waitUntil((async () => {
+            try {
+              const { sessionId } = await lateAcquire;
+              this.#sql.exec(
+                `UPDATE lanes SET state = 'closing', session_id = ?, unknown_acquire_until = NULL
+                 WHERE lane_id = ? AND lease_id = ? AND state = 'acquiring'`,
+                sessionId,
+                lateLaneId,
+                lateLeaseId,
+              );
+              this.#closingLeases.add(lateLeaseId);
+              try {
+                const status = await withControlTimeout(closeBrowserSessionById(binding, sessionId), 5_000);
+                if (status === "closed") {
+                  this.#sql.exec(
+                    `DELETE FROM lanes WHERE lane_id = ? AND lease_id = ? AND session_id = ?`,
+                    lateLaneId,
+                    lateLeaseId,
+                    sessionId,
+                  );
+                }
+              } finally {
+                this.#closingLeases.delete(lateLeaseId);
+                this.#kickScheduler();
+              }
+            } catch {
+              // Late acquire rejected; reservation expires via unknown_acquire_until.
+            }
+          })());
           this.#recordInfraBackoff(errNow);
         } else if (isDefiniteAcquireRefusal(error)) {
           this.#sql.exec(`DELETE FROM lanes WHERE lane_id = ? AND lease_id = ?`, nextLaneId, leaseId);
