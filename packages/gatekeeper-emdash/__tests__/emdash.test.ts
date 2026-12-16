@@ -15,6 +15,7 @@ import {
   sha256Hex,
   EmDashApi,
   ProviderError,
+  supports,
   type Data,
   type Source,
   segment,
@@ -3787,6 +3788,60 @@ describe("MCP and REST adapters", () => {
       }
     },
   );
+  it("settles a role refusal on the status read before import advancement", async () => {
+    const { session, actions, queue, api, tool, send } = setup();
+    api.tools = async () => [{ name: "site_import_status" }, { name: "site_import_resume" }];
+    const job = await session({ kind: "Import", id: "staged" });
+    tool.mockResolvedValue({ operation: { id: "staged", state: "running", ...stagedDigests } });
+    await job.write("advance", stagedDigests);
+    const id = queue.submitAction.mock.calls[0][0];
+    tool
+      .mockRejectedValueOnce(new ProviderError(503, "INSUFFICIENT_PERMISSIONS"))
+      .mockRejectedValueOnce(new ProviderError(403, "INSUFFICIENT_PERMISSIONS"));
+    expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+    const { failed } = await actions.applyResult(id);
+    expect(failed?.message).toContain("administrator");
+    expect(failed?.retryable).toBe(false);
+    expect(failed?.outcomeUnknown).toBeFalsy();
+    expect(tool.mock.calls.every(([name]) => name === "site_import_status")).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("retains import bytes across an outage and releases them on a preflight refusal", async () => {
+    const { session, actions, queue, get, send, store } = setup();
+    const job = await session({ kind: "Import", id: "staged" });
+    await job.write("uploadFile", { path: "data/a", bytes: new Uint8Array([1, 2]) });
+    const id = queue.submitAction.mock.calls[0][0];
+    get
+      .mockRejectedValueOnce(new Error("timeout"))
+      .mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
+    expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+    expect(store.get("allocation:totalBytes")).toBe(2);
+    expect((await actions.applyResult(id)).failed?.retryable).toBe(false);
+    expect(store.get("allocation:totalBytes")).toBe(0);
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("retries transfer discovery without sending an approved export step over REST", async () => {
+    const { session, actions, queue, api, send, tool } = setup();
+    const job = await session({ kind: "Export", id: "job" });
+    await job.write("advance");
+    const id = queue.submitAction.mock.calls[0][0];
+    api.tools = vi
+      .fn<Source["tools"]>()
+      .mockRejectedValueOnce(new Error("timeout"))
+      .mockResolvedValue([{ name: "site_export_status" }]);
+    const { failed } = await actions.applyResult(id);
+    expect(failed?.retryable).toBe(true);
+    expect(failed?.outcomeUnknown).toBeFalsy();
+    expect(tool).not.toHaveBeenCalled();
+    tool.mockResolvedValue({ operation: { id: "job", state: "running" } });
+    await actions.apply(id);
+    expect(tool).toHaveBeenCalledExactlyOnceWith(
+      "site_export_status",
+      { operationId: "job", advance: true },
+      true,
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
   it.each(["FORBIDDEN", "INSUFFICIENT_PERMISSIONS"])(
     "reports a transfer role refusal (%s) independently of the token scopes",
     async (code) => {
@@ -10299,6 +10354,55 @@ describe("domain behavior and observer coverage", () => {
       ).rejects.toThrow("401");
       expect(fetcher).toHaveBeenCalledTimes(1);
       expect(notify).toHaveBeenCalledExactlyOnceWith(origin + "/_emdash/api/mcp", 2, 7);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it.each([404, 405, 503])(
+    "distinguishes REST-only sites from MCP outages (%i)",
+    async (status) => {
+      const api = new EmDashApi(origin, {
+        epoch: async () => "first",
+        getConnection: async () => ({ authorization: "test", sessionId: null, generation: 1 }),
+        hasPluginScope: async () => true,
+        assertConnectionCurrent: vi.fn(),
+        setMcpSessionId: vi.fn(),
+        noteCredentialsExpired: vi.fn(),
+      });
+      vi.stubGlobal("fetch", async () => new Response(null, { status }));
+      try {
+        const discovery = supports(api, "site_export_status");
+        if (status === 503) await expect(discovery).rejects.toThrow("could not be sent");
+        else await expect(discovery).resolves.toBe(false);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+  it("rechecks a failed catalog and refuses to infer a transfer tool is missing from a prefix", async () => {
+    const api = new EmDashApi(origin, {
+      epoch: async () => "first",
+      getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+      hasPluginScope: async () => true,
+      assertConnectionCurrent: vi.fn(),
+      setMcpSessionId: vi.fn(),
+      noteCredentialsExpired: vi.fn(),
+    });
+    let calls = 0;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (!calls++) return new Response(null, { status: 503 });
+      const { id } = (await new Request(url, init).json()) as Data;
+      const tools = [
+        { name: "site_export_status" },
+        ...Array.from({ length: 512 }, (_, i) => ({ name: "tool" + i })),
+      ];
+      return Response.json({ jsonrpc: "2.0", id, result: { tools } });
+    });
+    try {
+      await expect(supports(api, "site_export_status")).rejects.toThrow();
+      await expect(supports(api, "site_export_status")).resolves.toBe(true);
+      await expect(supports(api, "site_import_resume")).rejects.toThrow("incomplete");
+      expect(calls).toBe(2);
     } finally {
       vi.unstubAllGlobals();
     }

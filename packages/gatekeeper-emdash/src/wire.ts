@@ -2,7 +2,9 @@ import {
   clampToolDefinition,
   clampToolSummary,
   McpCallNotDispatchedError,
+  McpProtocolError,
   McpResponseLimitError,
+  type ToolIndex,
   type McpClient,
   type McpTool,
 } from "@gadgets/mcp-shared/client";
@@ -249,7 +251,7 @@ export interface Source {
   ): Promise<Data>;
   binary(path: string, params?: Data): Promise<Response>;
   uploadTarget(target: Data, bytes: Uint8Array): Promise<void>;
-  tools(): Promise<McpTool[]>;
+  tools(requireDecisionFor?: string): Promise<McpTool[]>;
   plugins(names: string[], view: PluginView): Promise<Plugin[]>;
   pluginPage(search: string, offset: number): Promise<PluginSummary[]>;
   tool(name: string, args: Data, write?: boolean, hash?: string): Promise<Data>;
@@ -257,9 +259,13 @@ export interface Source {
 
 /** Discover once before dispatch. A failed or timed-out write is never retried over REST. */
 export async function supports(api: Source, name: string) {
+  // A one-time transfer grant works only through MCP. Falling back on
+  // a catalog outage would turn a retryable read into a refused REST write.
+  const transfer = name.startsWith("site_import_") || name.startsWith("site_export_");
   try {
-    return (await api.tools()).some((t) => t.name === name);
-  } catch {
+    return (await api.tools(transfer ? name : undefined)).some((t) => t.name === name);
+  } catch (error) {
+    if (transfer) throw error;
     return false;
   }
 }
@@ -458,23 +464,36 @@ export class EmDashApi implements Source {
       catalogTools(client, names, view),
     ).catch(mcpFailure);
   }
-  #catalog?: { epoch: string; expires: number; value: Promise<McpTool[]> };
-  async tools() {
+  #catalog?: { epoch: string; expires: number; value: Promise<ToolIndex> };
+  async tools(requireDecisionFor?: string) {
     const epoch = await this.epoch();
     if (!this.#catalog || this.#catalog.epoch !== epoch || this.#catalog.expires <= Date.now()) {
       this.#catalog = { epoch, expires: Date.now() + 15000, value: this.#loadTools() };
     }
-    return this.#catalog.value;
+    const catalog = this.#catalog;
+    const { tools, truncated } = await catalog.value.catch((error: unknown) => {
+      if (this.#catalog === catalog) this.#catalog = undefined;
+      throw error;
+    });
+    if (truncated && requireDecisionFor && !tools.some((t) => t.name === requireDecisionFor))
+      throw new Error("The MCP catalog is incomplete. Cannot confirm transfer tool availability.");
+    return tools;
   }
   async #loadTools() {
     // Built-in routing needs names only. Installed plugins have a separate picker.
-    return withClient(
-      {},
-      this.account,
-      endpoint(this.origin),
-      async (client) =>
-        (await client.listMatchingToolIndex(512, (tool) => !tool.name.includes("__"))).tools,
-    ).catch(mcpFailure);
+    return withClient({}, this.account, endpoint(this.origin), (client) =>
+      client.listMatchingToolIndex(512, (tool) => !tool.name.includes("__")),
+    ).catch((error: unknown) => {
+      // A REST-only site has no MCP route. withClient wraps initialization
+      // errors to indicate that it never dispatched the requested call.
+      const cause = error instanceof McpCallNotDispatchedError ? error.cause : error;
+      if (
+        cause instanceof McpProtocolError &&
+        (cause.httpStatus === 404 || cause.httpStatus === 405 || cause.code === -32601)
+      )
+        return { tools: [], truncated: false };
+      return mcpFailure(error);
+    });
   }
   async pluginPage(search: string, offset: number) {
     return withClient({}, this.account, endpoint(this.origin), async (client) => {

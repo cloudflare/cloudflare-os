@@ -83,6 +83,22 @@ describe("McpClient.listTools", () => {
     expect(truncated).toBe(false);
   });
 
+  it("keeps a missing endpoint distinct from a transient catalog outage", async () => {
+    const client = new McpClient("https://mcp.example.com/mcp", async () => null);
+    for (const status of [404, 405, 503]) {
+      vi.stubGlobal("fetch", async () => new Response(null, { status }));
+      await expect(client.listToolIndex(1)).rejects.toMatchObject({
+        httpStatus: status, code: undefined, outcome: "unknown",
+      });
+    }
+  });
+
+  it("does not report a malformed page as a complete tool list", async () => {
+    stubPages([{ tools: [], nextCursor: "more" }, {}]);
+    const client = new McpClient("https://mcp.example.com/mcp", async () => null);
+    await expect(client.listToolIndex(1)).rejects.toThrow('invalid "tools/list" result');
+  });
+
   it("treats an empty cursor as an opaque continuation token", async () => {
     const cursors: unknown[] = [];
     vi.stubGlobal("fetch", async (_input: unknown, init?: RequestInit) => {

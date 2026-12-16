@@ -191,7 +191,13 @@ export class McpProtocolError extends Error {
    * retry rather than silently assumed harmless.
    */
   readonly outcome: CallOutcome;
-  constructor(message: string, code?: number, outcome: CallOutcome = "unknown") {
+  constructor(
+    message: string,
+    code?: number,
+    outcome: CallOutcome = "unknown",
+    /** HTTP failure status, distinct from a JSON-RPC error code. */
+    readonly httpStatus?: number,
+  ) {
     super(message);
     this.name = "McpProtocolError";
     this.code = code;
@@ -485,7 +491,7 @@ export class McpClient {
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
       throw new McpProtocolError(
-        `MCP server returned HTTP ${response.status} for "${method}".`);
+        `MCP server returned HTTP ${response.status} for "${method}".`, undefined, "unknown", response.status);
     }
 
     const sessionId = response.headers.get("Mcp-Session-Id");
@@ -651,7 +657,10 @@ export class McpClient {
       const body = measured.result;
       scannedBytes += measured.responseBytes;
       if (scannedBytes > MAX_SCANNED_TOOL_BYTES) return scanLimit();
-      const pageTools = body.tools ?? [];
+      if (!Array.isArray(body?.tools)) {
+        throw new McpProtocolError('MCP server returned an invalid "tools/list" result.');
+      }
+      const pageTools = body.tools;
       const remainingTools = Math.max(0, MAX_SCANNED_TOOLS - scannedTools);
       const scanCount = Math.min(pageTools.length, remainingTools);
       scannedTools += scanCount;

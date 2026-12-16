@@ -1259,9 +1259,14 @@ export class Actions {
         });
         return;
       }
-      if (dispatched && e instanceof ProviderError) {
+      if (e instanceof ProviderError) {
+        // Status, plan and missing-file reads also check the transfer role.
+        // These denials settle the action even when it still owns a file.
         const refusal = transferAccessRefusal(x.ref.kind, x.method, e);
-        if (refusal) throw new ActionApplyError(refusal);
+        if (refusal) {
+          releaseFile = true;
+          throw new ActionApplyError(refusal);
+        }
       }
       // These REST routes and built-in MCP tools check for configured
       // storage before touching the operation. A later storage error is
