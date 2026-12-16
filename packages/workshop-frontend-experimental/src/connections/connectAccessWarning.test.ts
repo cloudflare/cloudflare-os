@@ -21,11 +21,11 @@ describe('connectAccessWarning', () => {
     expect(connectNotice({ ownerOnly: false, blocked: [], unknown: [] }, 'ada')).toBeUndefined()
     expect(connectNotice({ ownerOnly: true, blocked: [], unknown: [] }, 'ada')).toEqual({
       title: 'This locks down the workspace',
-      description: 'This resource is private to one account, so others won’t be able to open this workspace.',
+      description: 'This resource is private to one account. Others won’t be able to open this workspace.',
     })
     expect(connectNotice({ ownerOnly: true, blocked: [], unknown: [] }, 'ada', true)).toEqual({
       title: 'This locks down live use of this gadget',
-      description: 'This resource is private to one account. Others can still view a snapshot of this gadget.',
+      description: 'This resource is private to one account. Others won’t be able to use this gadget live.',
     })
   })
 
