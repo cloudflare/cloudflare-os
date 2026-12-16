@@ -27,7 +27,8 @@ it('renders live lane statuses and opens the selected child chat', async () => {
       lanes={[
         { chatId: 11, title: 'Gateway Lane', status: 'running' },
         { chatId: 12, title: 'Billing Lane', status: 'needs_approval', detail: '1 pending approval' },
-        { chatId: 13, title: 'Ledger Lane', status: 'done' },
+        { chatId: 13, title: 'Ledger Lane', status: 'idle' },
+
       ]}
       onOpenLane={onOpenLane}
     />,

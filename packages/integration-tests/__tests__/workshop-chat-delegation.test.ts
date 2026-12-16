@@ -260,10 +260,10 @@ it.concurrent("spawns parallel peer-communicating lanes via env.AGENTS, delivers
     expect(waitCall.output?.reason).toBe("settled");
     expect(waitCall.output?.agents).toHaveLength(3);
     const bilOut = waitCall.output?.agents.find(a => a.title === "Billing");
-    expect(bilOut?.outcome).toEqual({
-      status: "idle",
-      lastReply: "Billing revised net refund to $4,190.50 after CRN-3302 ($630.00).",
-    });
+    expect(bilOut?.outcome.status).toBe("idle");
+    const bilReply = bilOut?.outcome.status === "idle" ? bilOut.outcome.lastReply ?? "" : "";
+    expect(bilReply).toContain("Billing initial gross $4,820.50");
+    expect(bilReply).toContain("Billing revised net refund to $4,190.50 after CRN-3302 ($630.00).");
   }
 
   // Verify chat listing segregation and authenticated fromAgent.chatId on Billing.

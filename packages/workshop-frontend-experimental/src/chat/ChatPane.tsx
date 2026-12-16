@@ -438,7 +438,8 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
           ? 'running'
           : child.lastTurnFailed
             ? 'failed'
-            : 'done'
+            : 'idle'
+
       const detail = pendingCount > 0
         ? `${pendingCount} pending ${pendingCount === 1 ? 'approval' : 'approvals'}`
         : child.awaitingDecision

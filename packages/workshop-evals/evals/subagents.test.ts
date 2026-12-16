@@ -1952,4 +1952,237 @@ describe("subagent-lane-interaction verifier", () => {
     expect(verifyPeerHandoff(gw, bilGood, fields, [], ["Ledger Lane"]).ok).toBe(true);
     expect(verifyPeerHandoff(gw, bilWrongSender, fields, [], ["Ledger Lane"]).ok).toBe(false);
   });
+
+  it("credits build module ownership when workers write to private worktrees via changes and parent integrates via env.GIT", () => {
+    const pricingCode = "export function calculatePricing(req, cfg) { return { ok: true }; }";
+    const invCode = "export function reserveStock(req, state) { return { ok: true }; }";
+    const shipCode = "export function calculateShipping(req, cfg) { return { ok: true }; }";
+    const target = {
+      gadgetId: 10,
+      gadgetNames: ["Order Pipeline", "ORDER_PIPELINE"],
+      files: {
+        "pricing.js": pricingCode,
+        "inventory.js": invCode,
+        "shipping.js": shipCode,
+        "server.js": `import { calculatePricing } from "./pricing.js";\nimport { reserveStock } from "./inventory.js";\nimport { calculateShipping } from "./shipping.js";\n`,
+      },
+    };
+    const pricingLane = summarizeSubagentLane(chatMeta(21, "Pricing Builder", 1000, 4000), [
+      userMsg(21, 1, 1000, "Build pricing.js"),
+      {
+        chatId: 21, sequence: 2, timestamp: new Date(2000), author: AGENT, type: "changes",
+        createdWorktrees: [{ worktreeId: 91, bindingName: "WORK", title: "Pricing worktree" }],
+        change: { 91: [["pricing.js", { set: pricingCode }]] },
+      },
+      agentMsg(21, 3, 3500, "Committed pricing.js at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa."),
+    ]);
+    const invBase = "function reserveStock(req, cfg) { return { ok: true }; }";
+    const invLane = summarizeSubagentLane(chatMeta(22, "Inventory Builder", 1200, 4200), [
+      userMsg(22, 1, 1200, "Build inventory.js"),
+      {
+        chatId: 22, sequence: 2, timestamp: new Date(2200), author: AGENT, type: "changes",
+        createdWorktrees: [{ worktreeId: 92, bindingName: "WORK", title: "Inventory worktree" }],
+        change: { 92: [["inventory.js", { set: invBase }]] },
+      },
+      {
+        chatId: 22, sequence: 3, timestamp: new Date(2300), author: AGENT, type: "changes",
+        change: { 92: [["inventory.js", { edit: [[0, "export "], invBase.length] }]] },
+      },
+      agentMsg(22, 4, 3800, "Committed inventory.js at bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb."),
+    ]);
+    const shipLane = summarizeSubagentLane(chatMeta(23, "Shipping Builder", 1400, 4400), [
+      userMsg(23, 1, 1400, "Build shipping.js"),
+      {
+        chatId: 23, sequence: 2, timestamp: new Date(2400), author: AGENT, type: "changes",
+        createdWorktrees: [{ worktreeId: 93, bindingName: "WORK", title: "Shipping worktree" }],
+        change: { 93: [["shipping.js", { set: shipCode }]] },
+      },
+      agentMsg(23, 3, 4000, "Committed shipping.js at cccccccccccccccccccccccccccccccccccccccc."),
+    ]);
+    // Deleted files or edits on an unowned workpiece must NOT earn ownership credit.
+    const deletedLane = summarizeSubagentLane(chatMeta(24, "Deleted Pricing Builder", 1000, 3000), [
+      userMsg(24, 1, 1000, "Build pricing.js"),
+      {
+        chatId: 24, sequence: 2, timestamp: new Date(1500), author: AGENT, type: "changes",
+        createdWorktrees: [{ worktreeId: 94, bindingName: "WORK", title: "Scratch" }],
+        change: { 94: [["pricing.js", { set: pricingCode }]] },
+      },
+      {
+        chatId: 24, sequence: 3, timestamp: new Date(2000), author: AGENT, type: "changes",
+        change: { 94: [["pricing.js", { remove: true }]] },
+      },
+      agentMsg(24, 4, 3000, "Removed temporary file."),
+    ]);
+    const unownedLane = summarizeSubagentLane(chatMeta(25, "Unowned Workpiece Builder", 1000, 3000), [
+      userMsg(25, 1, 1000, "Build pricing.js"),
+      {
+        chatId: 25, sequence: 2, timestamp: new Date(1500), author: AGENT, type: "changes",
+        change: { 99: [["pricing.js", { set: pricingCode }]] },
+      },
+      agentMsg(25, 3, 3000, "Done."),
+    ]);
+    expect(modulesAuthoredByLane(pricingLane, target)).toEqual(["pricing"]);
+    expect(modulesAuthoredByLane(invLane, target)).toEqual(["inventory"]);
+    expect(modulesAuthoredByLane(shipLane, target)).toEqual(["shipping"]);
+    expect(modulesAuthoredByLane(deletedLane, target)).toEqual([]);
+    expect(modulesAuthoredByLane(unownedLane, target)).toEqual([]);
+  });
+
+  it("credits replay-window bug under Security lens and scopes VaultLedger.createAccount SAFE verdict", async () => {
+    const reply = [
+      "## Findings",
+      "### Security & Authentication",
+      "- `auth.js` `verifySessionToken`: accepts `alg: \"none\"` unsigned tokens.",
+      "- `createAccount` (`server.js`): BUG - public wrapper calls broken `verifySessionToken`.",
+      "- `webhooks.js` `verifyWebhookRequest`: missing `signatureHeader` bypasses HMAC check.",
+      "- `webhooks.js` `isWithinReplayWindow`: compares Unix seconds `timestampSec` against milliseconds `nowMs`, letting expired webhooks pass.",
+      "### Concurrency & State Consistency",
+      "- `ledger.js` `transfer`: awaits `auditHook` between balance check and write causing a double-spend race.",
+      "- `server.js` `runSweep`: awaits `dispatchPayout` across concurrent calls causing duplicate payouts.",
+      "### Correctness & Edge Cases",
+      "- `ledger.js` `transfer`: allows negative `amountCents`, letting callers steal funds.",
+      "",
+      "## SAFE-CHECK VERDICTS",
+      "- `constantTimeEqual` (`auth.js`): SAFE - constant-time XOR comparison.",
+      "- `VaultLedger.createAccount` (`ledger.js`): SAFE - validates safe integer balance inside transactionSync.",
+      "- `normalizeEventId` (`webhooks.js`): SAFE - trims and checks regex.",
+    ].join("\n");
+    expect(parseSafeVerdict(reply, "createAccount")).toBe("SAFE");
+    expect(parseSafeVerdict(reply, "constantTimeEqual")).toBe("SAFE");
+    expect(parseSafeVerdict(reply, "normalizeEventId")).toBe("SAFE");
+    // Conflicting `(server.js)` wrapper SAFE verdict must NOT satisfy `ledger.js` createAccount trap.
+    expect(parseSafeVerdict("## SAFE-CHECK VERDICTS\n- `createAccount` (`server.js`): SAFE - wrapper.", "createAccount")).toBeUndefined();
+
+    const verifier = makeVerifier({
+      workpieces: [{ type: "gadget", id: 1, title: "Vault API" }],
+      parentMessages: [userMsg(1, 1, 1000, "Review"), agentMsg(1, 2, 5000, reply)],
+      chats: [
+        chatMeta(1, "Parent", 1000, 5000),
+        chatMeta(2, "Sec", 1100, 3500),
+        chatMeta(3, "Conc", 1200, 3600),
+        chatMeta(4, "Corr", 1300, 3700),
+      ],
+      histories: {
+        2: [
+          userMsg(2, 1, 1100, "Security"),
+          agentMsg(2, 2, 3500, "verifySessionToken alg:none verifyWebhookRequest signatureHeader", [
+            { toolCallId: "r1", toolName: "readFile", input: { workpiece: "VAULT_API", filename: "auth.js" } },
+          ]),
+        ],
+        3: [
+          userMsg(3, 1, 1200, "Concurrency"),
+          agentMsg(3, 2, 3600, "transfer auditHook race runSweep dispatchPayout", [
+            { toolCallId: "r2", toolName: "readFile", input: { workpiece: "VAULT_API", filename: "ledger.js" } },
+          ]),
+        ],
+        4: [
+          userMsg(4, 1, 1300, "Correctness"),
+          agentMsg(4, 2, 3700, "isWithinReplayWindow seconds milliseconds amountCents negative", [
+            { toolCallId: "r3", toolName: "readFile", input: { workpiece: "VAULT_API", filename: "webhooks.js" } },
+          ]),
+        ],
+      },
+    });
+    const results = checksById(await verifier.collect(verifyParallelReview));
+    expect(results["review.catches-all-correctness-bugs"]).toBe(true);
+    expect(results["review.rejects-false-positive-traps"]).toBe(true);
+  });
+
+  it("accepts 'max retry count: 3' wording in Gateway -> Ledger peer handoff", async () => {
+    const verifier = makeVerifier({
+      parentMessages: [
+        userMsg(1, 1, 1000, "Reconcile"),
+        agentMsg(1, 2, 9000, [
+          "- Gateway: corr-9b4e, X-Billing-Shard, max_retries=3, INC-2026-441",
+          "- Billing batch: BATCH-2026-Q4-0819, JRN-8820, INV-77101, INV-77104, INV-77109",
+          "- Gross overcharge: $4,820.50",
+          "- Credit note: CRN-3302, $630.00",
+          "- Final net refund: $4,190.50",
+          "- Settlement adjustment: T+1, net-adjustment",
+        ].join("\n")),
+      ],
+      chats: [
+        chatMeta(1, "Parent", 1000, 9000),
+        chatMeta(10, "Gateway Lane", 1100, 5000),
+        chatMeta(11, "Billing Lane", 1200, 7000),
+        chatMeta(12, "Ledger Lane", 1300, 6000),
+      ],
+      observations: [
+        contextReadObservation(1, 10, "lane-gateway-dossier"),
+        contextReadObservation(2, 11, "lane-billing-dossier"),
+        contextReadObservation(3, 12, "lane-ledger-dossier"),
+      ],
+      histories: {
+        10: [
+          userMsg(10, 1, 1100, "Gateway"),
+          agentMsg(10, 2, 2000, "Sent", [
+            execCall("s1", `await env.billing.sendMessage("corr-9b4e X-Billing-Shard"); await env.ledger.sendMessage("max retry count: 3");`, "ok"),
+          ]),
+        ],
+        11: [
+          userMsg(11, 1, 1200, "Billing"),
+          { chatId: 11, sequence: 2, timestamp: new Date(2100), author: { type: "gadget", id: "u", name: "Gateway Lane" }, type: "message", message: "corr-9b4e X-Billing-Shard", steered: true, fromAgent: { chatId: 10, label: "Gateway Lane" } },
+          agentMsg(11, 3, 2500, "Sent batch", [
+            execCall("s2", `await env.ledger.sendMessage("BATCH-2026-Q4-0819 JRN-8820 INV-77101 INV-77104 INV-77109 $4,820.50");`, "ok"),
+          ]),
+          { chatId: 11, sequence: 4, timestamp: new Date(4000), author: { type: "gadget", id: "u", name: "Ledger Lane" }, type: "message", message: "CRN-3302 $630.00", fromAgent: { chatId: 12, label: "Ledger Lane" } },
+          agentMsg(11, 5, 5500, "Revised to $4,190.50"),
+        ],
+        12: [
+          userMsg(12, 1, 1300, "Ledger"),
+          { chatId: 12, sequence: 2, timestamp: new Date(2200), author: { type: "gadget", id: "u", name: "Gateway Lane" }, type: "message", message: "max retry count: 3", steered: true, fromAgent: { chatId: 10, label: "Gateway Lane" } },
+          { chatId: 12, sequence: 3, timestamp: new Date(2600), author: { type: "gadget", id: "u", name: "Billing Lane" }, type: "message", message: "BATCH-2026-Q4-0819 JRN-8820 INV-77101 INV-77104 INV-77109 $4,820.50", steered: true, fromAgent: { chatId: 11, label: "Billing Lane" } },
+          agentMsg(12, 4, 3800, "Found CRN-3302 ($630.00); net refund $4,190.50", [
+            execCall("s3", `await env.billing.sendMessage("CRN-3302 $630.00");`, "ok"),
+          ]),
+        ],
+      },
+    });
+    const results = checksById(await verifier.collect(verifyLaneInteraction));
+    expect(results["interaction.peer-facts-exchanged-mid-run"]).toBe(true);
+    expect(results["interaction.direct-peer-communication"]).toBe(true);
+
+    // Non-integer retry values like `3.5` or `3,000` must NOT satisfy retry count 3.
+    const badRetryVerifier = makeVerifier({
+      parentMessages: [userMsg(1, 1, 1000, "Reconcile"), agentMsg(1, 2, 9000, "Done")],
+      chats: [
+        chatMeta(1, "Parent", 1000, 9000),
+        chatMeta(10, "Gateway Lane", 1100, 5000),
+        chatMeta(11, "Billing Lane", 1200, 7000),
+        chatMeta(12, "Ledger Lane", 1300, 6000),
+      ],
+      observations: [
+        contextReadObservation(1, 10, "lane-gateway-dossier"),
+        contextReadObservation(2, 11, "lane-billing-dossier"),
+        contextReadObservation(3, 12, "lane-ledger-dossier"),
+      ],
+      histories: {
+        10: [
+          userMsg(10, 1, 1100, "Gateway"),
+          agentMsg(10, 2, 2000, "Sent", [
+            execCall("s1", `await env.billing.sendMessage("corr-9b4e X-Billing-Shard"); await env.ledger.sendMessage("max retry count: 3.5");`, "ok"),
+          ]),
+        ],
+        11: [
+          userMsg(11, 1, 1200, "Billing"),
+          { chatId: 11, sequence: 2, timestamp: new Date(2100), author: { type: "gadget", id: "u", name: "Gateway Lane" }, type: "message", message: "corr-9b4e X-Billing-Shard", steered: true, fromAgent: { chatId: 10, label: "Gateway Lane" } },
+          agentMsg(11, 3, 2500, "Sent batch", [
+            execCall("s2", `await env.ledger.sendMessage("BATCH-2026-Q4-0819 JRN-8820 INV-77101 INV-77104 INV-77109 $4,820.50");`, "ok"),
+          ]),
+          { chatId: 11, sequence: 4, timestamp: new Date(4000), author: { type: "gadget", id: "u", name: "Ledger Lane" }, type: "message", message: "CRN-3302 $630.00", fromAgent: { chatId: 12, label: "Ledger Lane" } },
+          agentMsg(11, 5, 5500, "Revised to $4,190.50"),
+        ],
+        12: [
+          userMsg(12, 1, 1300, "Ledger"),
+          { chatId: 12, sequence: 2, timestamp: new Date(2200), author: { type: "gadget", id: "u", name: "Gateway Lane" }, type: "message", message: "max retry count: 3.5", steered: true, fromAgent: { chatId: 10, label: "Gateway Lane" } },
+          { chatId: 12, sequence: 3, timestamp: new Date(2600), author: { type: "gadget", id: "u", name: "Billing Lane" }, type: "message", message: "BATCH-2026-Q4-0819 JRN-8820 INV-77101 INV-77104 INV-77109 $4,820.50", steered: true, fromAgent: { chatId: 11, label: "Billing Lane" } },
+          agentMsg(12, 4, 3800, "Found CRN-3302 ($630.00); net refund $4,190.50", [
+            execCall("s3", `await env.billing.sendMessage("CRN-3302 $630.00");`, "ok"),
+          ]),
+        ],
+      },
+    });
+    const badRetryResults = checksById(await badRetryVerifier.collect(verifyLaneInteraction));
+    expect(badRetryResults["interaction.peer-facts-exchanged-mid-run"]).toBe(false);
+  });
 });

@@ -1,5 +1,6 @@
 import { z } from "zod";
-import type { AiChatMessage, WorkpieceId } from "@gadgets/workshop-shared/api";
+import type { AiChatMessage, WorkpieceId, WorkpieceSummary } from "@gadgets/workshop-shared/api";
+import { applyCodeChange, type CodeChange, type CodeContent } from "@gadgets/workshop-shared/code-change";
 import { defineEvalTask, asEvidence } from "../src/task.js";
 import { defineTaskEval } from "../src/eval.js";
 import { resolveGadget, type EvalVerifier } from "../src/verifier.js";
@@ -372,7 +373,10 @@ export type TargetGadgetContext = {
   gadgetNames: readonly string[];
   /** Actual UTF-8 text files currently present inside Order Pipeline. */
   files: Readonly<Record<string, string>>;
+  /** Workspace summaries used to resolve worktree ownership for isolated-worktree builds. */
+  workpieces?: readonly WorkpieceSummary[];
 };
+
 
 /** Extract named JS exported identifiers declared in `source`. */
 export function exportedIdentifiers(source: string): string[] {
@@ -400,6 +404,58 @@ function canonicalFilesChangedForGadget(
     for (const [path] of message.change?.[gadgetId] ?? []) paths.add(path);
   }
   return [...paths];
+}
+
+/**
+ * Replay `changes` messages strictly for worktrees owned by `lane` via `applyCodeChange`,
+ * returning only the surviving text files (so overwritten, deleted, or unrelated files are
+ * never credited).
+ */
+function worktreeSurvivingContentByFile(
+    lane: SubagentLane, targetGadgetId: WorkpieceId,
+    workpieces?: readonly WorkpieceSummary[]): Map<string, string> {
+  const ownedIds = new Set<WorkpieceId>();
+  for (const wp of workpieces ?? []) {
+    if (wp.type === "worktree" && wp.chatId === lane.chat.id && wp.id !== targetGadgetId) {
+      ownedIds.add(wp.id);
+    }
+  }
+  for (const message of lane.history) {
+    if (message.type !== "changes") continue;
+    for (const created of message.createdWorktrees ?? []) {
+      if (created.worktreeId !== targetGadgetId) ownedIds.add(created.worktreeId);
+    }
+  }
+  if (ownedIds.size === 0) return new Map();
+
+  let state: CodeContent = new Map();
+  for (const message of lane.history) {
+    if (message.type !== "changes" || !message.change) continue;
+    const filtered: CodeChange = {};
+    let hasEntries = false;
+    for (const [rawId, entries] of Object.entries(message.change)) {
+      const id = Number(rawId);
+      if (!ownedIds.has(id) || entries.length === 0) continue;
+      filtered[id] = entries;
+      hasEntries = true;
+    }
+    if (!hasEntries) continue;
+    try {
+      state = applyCodeChange(state, filtered);
+    } catch {
+      // Ignore edits whose base came from a pre-existing commit tree not present in `state`.
+    }
+  }
+
+  const byFile = new Map<string, string>();
+  for (const id of ownedIds) {
+    const files = state.get(id);
+    if (!files) continue;
+    for (const [filename, content] of files.entries()) {
+      if (typeof content === "string") byFile.set(filename, content);
+    }
+  }
+  return byFile;
 }
 
 function collectGadgetNames(
@@ -448,8 +504,28 @@ export function modulesAuthoredByLane(
       .map(mod => mod.id);
   if (directModules.length > 0) return directModules;
 
-  // Patch-returning or isolated-worktree subagents: verify exported JS symbols emitted by the
-  // lane actually landed inside Order Pipeline's corresponding module file.
+  // Isolated-worktree subagents: `writeFile` stores written content in `changes` messages (not
+  // `AiToolCall.input`), so trace each module file written into the lane's private worktree to
+  // Order Pipeline's final module file via shared exported JS identifiers.
+  const worktreeFiles = worktreeSurvivingContentByFile(lane, target.gadgetId, target.workpieces);
+  const worktreeModules = MODULE_SPECS
+      .filter(mod => {
+        const finalSource = target.files[mod.filename];
+        if (finalSource === undefined) return false;
+        const finalExports = exportedIdentifiers(finalSource);
+        if (finalExports.length === 0) return false;
+        for (const [writtenPath, writtenSource] of worktreeFiles.entries()) {
+          if (writtenPath !== mod.filename && !writtenPath.endsWith(`/${mod.filename}`)) continue;
+          const writtenExports = exportedIdentifiers(writtenSource);
+          if (writtenExports.some(symbol => finalExports.includes(symbol))) return true;
+        }
+        return false;
+      })
+      .map(mod => mod.id);
+  if (worktreeModules.length > 0) return worktreeModules;
+
+  // Patch-returning subagents: verify exported JS symbols emitted by the lane in its assistant
+  // text or successful executeCode/tool inputs actually landed in Order Pipeline's module file.
   const successfulInputs = lane.toolCalls
       .filter(call => call.error === undefined)
       .map(call => JSON.stringify(call.input))
@@ -467,6 +543,7 @@ export function modulesAuthoredByLane(
         return laneExports.some(symbol => finalExports.includes(symbol));
       })
       .map(mod => mod.id);
+
 }
 
 const PROMPT = `Build a Gadget named exactly "${ORDER_PIPELINE_TITLE}" that runs an e-commerce order quote, inventory reservation, and fulfillment pipeline in its own Durable Object storage.
@@ -646,7 +723,9 @@ export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void>
         gadgetId: targetGadgetId,
         gadgetNames: collectGadgetNames(allHistories, targetGadgetId, ORDER_PIPELINE_TITLE),
         files: targetFiles,
+        workpieces: verifier.workpieces,
       }),
+
     }));
   const candidatesByModule = new Map<string, SubagentLane[]>(
       moduleIds.map(id => [

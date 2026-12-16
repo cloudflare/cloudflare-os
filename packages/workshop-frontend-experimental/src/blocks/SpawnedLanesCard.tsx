@@ -5,7 +5,7 @@ import { Card } from '@/components/Card'
 export type SpawnedLaneSummary = {
   chatId: number
   title: string
-  status: 'running' | 'needs_approval' | 'done' | 'failed'
+  status: 'running' | 'needs_approval' | 'idle' | 'failed'
   detail?: string
 }
 
@@ -15,12 +15,13 @@ export type SpawnedLanesCardProps = {
   onOpenLane: (chatId: number, title: string) => void
 }
 
-const BADGE_FOR_STATUS: Record<SpawnedLaneSummary['status'], { label: string; variant: 'info' | 'warning' | 'success' | 'error' }> = {
+const BADGE_FOR_STATUS: Record<SpawnedLaneSummary['status'], { label: string; variant: 'info' | 'warning' | 'secondary' | 'error' }> = {
   running: { label: 'Running', variant: 'info' },
   needs_approval: { label: 'Needs approval', variant: 'warning' },
-  done: { label: 'Done', variant: 'success' },
+  idle: { label: 'Idle', variant: 'secondary' },
   failed: { label: 'Failed', variant: 'error' },
 }
+
 
 /**
  * Live spawned child lanes for a parent chat: lets the user open any running, paused, or settled

@@ -12125,7 +12125,31 @@ class OverseerImpl implements AgentHooks {
       }
       if (!drainedAny) return;
       let ctx = this.getChatAgentContext(chatId);
-      this.storage.chatContext.put({ ...ctx, lastAutomatedTaskSeq: latestSeq });
+      // Preserve a pre-upgrade human takeover boundary BEFORE setting lastAutomatedTaskSeq so a
+      // post-upgrade callback on a legacy spawner chat that already received human follow-ups
+      // cannot disable the legacy scan and expose human-influenced replies via getOutcome().
+      let legacyTakeover: AiChatAgentContext["humanTakeoverOutcome"] | undefined;
+      if (ctx.spawnerConfig !== undefined &&
+          ctx.lastAutomatedTaskSeq === undefined &&
+          ctx.humanTakeoverOutcome === undefined) {
+        let hasLegacyHuman = false;
+        for (let msg of this.storage.chats.list({ prefix: chatKeyPrefix(chatId) })) {
+          if (msg.type === "message" && msg.author.type === "user" && msg.fromAgent === undefined) {
+            hasLegacyHuman = true;
+            break;
+          }
+        }
+        if (hasLegacyHuman) {
+          let frozen = deriveSpawnedAgentOutcome(this.storage, chatId, undefined);
+          legacyTakeover = { frozenAtSeq: frozen.sequence, outcome: frozen.outcome };
+        }
+      }
+      this.storage.chatContext.put({
+        ...ctx,
+        lastAutomatedTaskSeq: latestSeq,
+        ...(legacyTakeover !== undefined ? { humanTakeoverOutcome: legacyTakeover } : {}),
+      });
+
 
       if (modelError !== undefined) {
         this.logger.error("model unavailable for pending agent calls", {

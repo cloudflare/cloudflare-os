@@ -131,9 +131,12 @@ export function deriveSpawnedAgentOutcome(
       : (opts.afterSeq ?? context?.lastAutomatedTaskSeq ?? 0);
 
   // Inspect only the newest terminal segment in reverse so an old retried error does not shadow
-  // a later successful reply, and stop scanning as soon as both status and reply are known.
+  // a later successful reply. For chat-delegated workers, keep all non-empty assistant replies
+  // emitted within the task (oldest to newest) so a brief follow-up after an inbound peer message
+  // never hides earlier findings (e.g. batch/invoice IDs from turn 1 before a peer revision).
+  const isDelegatedWorker = context?.delegation !== undefined;
   let lastSequence = 0;
-  let lastReply: string | undefined;
+  let repliesReverse: string[] = [];
   let lastReplySeq = 0;
   let terminalError: { message: string; code?: string } | undefined;
   let sawNewerSuccess = false;
@@ -143,20 +146,23 @@ export function deriveSpawnedAgentOutcome(
     if (lastSequence === 0) lastSequence = msg.sequence;
     if (msg.sequence < taskStartSeq) break;
     if (msg.type === "message" && msg.author.type === "agent") {
-      if (lastReply === undefined && msg.message.trim() !== "") {
-        lastReply = msg.message;
-        lastReplySeq = msg.sequence;
+      const trimmed = msg.message.trim();
+      if (trimmed !== "") {
+        if (lastReplySeq === 0) lastReplySeq = msg.sequence;
+        repliesReverse.push(msg.message);
       }
       if (terminalError === undefined) sawNewerSuccess = true;
-      if (lastReply !== undefined) break;
+      if (!isDelegatedWorker && repliesReverse.length > 0) break;
     } else if (msg.type === "error") {
       if (!sawNewerSuccess && terminalError === undefined) {
         terminalError = { message: msg.message, code: msg.code };
       }
     } else if (msg.type === "agentNudge") {
-      // A Retry/Continue nudge separates an earlier failed attempt from the current turn.
-      if (sawNewerSuccess || terminalError !== undefined) break;
+      // On delegated workers, human Retry freezes humanTakeoverOutcome before writing a nudge,
+      // so any nudge reached here is an approval resumption that must preserve earlier findings.
+      if (!isDelegatedWorker && (sawNewerSuccess || terminalError !== undefined)) break;
     } else if (firstHumanSeq !== undefined && (
+
         msg.type === "agentCallback" ||
         (msg.type === "message" && !msg.steered && msg.author.type === "gadget"))) {
       // Stop at the most recent automated task boundary before the legacy human takeover so an
@@ -164,6 +170,11 @@ export function deriveSpawnedAgentOutcome(
       break;
     }
   }
+
+  const lastReply = repliesReverse.length > 0
+      ? repliesReverse.toReversed().join("\n\n")
+      : undefined;
+
 
 
   // Pre-upgrade human takeover: ignore post-takeover active/decision state and return the
@@ -287,12 +298,14 @@ export function validateGrantBindingName(name: string): void {
 /** Compact agent-facing docs for `env.AGENTS` and `env.<GADGET>.code.snapshot()` in executeCode. */
 export const CHAT_AGENTS_EXECUTE_CODE_DOCS = `
 * \`env.AGENTS\` lets this chat spawn parallel specialist agents using this chat's model without requesting a connection:
-  - \`const lane = env.AGENTS.create(title)\` creates a provisional agent handle with \`lane.sender()\` (a send-only peer capability you can pass to other lanes) and \`lane.start({ prompt, grants })\`.
-  - Pass explicit capabilities in \`grants\`: any connected resource from your \`env\` (such as \`env.CONTEXT\`), a read-only Gadget code snapshot from \`await env.<GADGET>.code.snapshot()\`, and \`otherLane.sender()\` handles for direct peer-to-peer messaging (\`await env.<peerName>.sendMessage(text)\`).
-  - Shorthand for independent lanes: \`env.AGENTS.spawn(title, { prompt, grants })\`.
+  - \`const lane = env.AGENTS.create(title)\` creates a provisional handle with \`lane.sender()\` (a send-only peer capability for other lanes) and \`lane.start({ prompt, grants })\`.
+  - \`grants\` MUST be a plain object mapping binding names to capabilities (NOT an array):
+    \`laneA.start({ prompt: "...", grants: { CONTEXT: env.CONTEXT, VAULT_CODE: await env.VAULT_API.code.snapshot(), peerB: laneB.sender() } });\`
+  - Shorthand for independent lanes: \`env.AGENTS.spawn(title, { prompt, grants: { CONTEXT: env.CONTEXT } })\`.
   - After spawning in \`executeCode\`, call \`waitForAgents\` in your next step to collect outcomes.
-  - Spawned agents can read files/resources you grant them, create private worktrees with \`createWorktree\` and commit changes (\`await env.<WORKTREE>.commit(message)\` -> report commit OID so you read it via \`(await env.GIT.newWorktree(oid)).readFile(path)\`), and message peers directly. They cannot edit Gadgets directly.
+  - Spawned agents can read granted bindings/snapshots, create private worktrees with \`createWorktree\` and commit (\`await env.<WORKTREE>.commit(message)\` -> report commit OID for \`(await env.GIT.newWorktree(oid)).readFile(path)\`), and message peers directly via \`await env.<peerName>.sendMessage(text)\`. They cannot edit Gadgets directly.
 `.trim();
+
 
 /** Compact agent-facing docs for peer message senders mounted in a chat-spawned worker's env. */
 export function formatPeerSendersPrompt(peerNames: readonly string[]): string {

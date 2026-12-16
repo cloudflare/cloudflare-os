@@ -445,6 +445,123 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
       });
       expect(impl.getSpawnedAgentOutcome(legacyTwoTaskId).outcome).toEqual({ status: "stopped" });
 
+      // Post-upgrade callback arriving on a legacy spawner chat that already had a pre-upgrade
+      // human follow-up must freeze humanTakeoverOutcome BEFORE setting lastAutomatedTaskSeq so
+      // later human-influenced replies never leak through getOutcome().
+      impl.storage.pendingAgentCalls.put({
+        chatId: legacyChatId,
+        callId: impl.storage.nextAgentCallId.get(),
+        methodName: "onPostUpgrade",
+        args: [],
+        argsSummary: "()",
+        initiatorUserId: impl.ownerId!,
+        initiatorModelId: null,
+      });
+      impl.storage.nextAgentCallId.put(impl.storage.nextAgentCallId.get() + 1);
+      await impl.drainPendingAgentCalls(legacyChatId);
+      const afterDrainCtx = impl.getChatAgentContext(legacyChatId);
+      expect(afterDrainCtx.lastAutomatedTaskSeq).toBeDefined();
+      expect(afterDrainCtx.humanTakeoverOutcome?.outcome)
+          .toEqual({ status: "idle", lastReply: "Pre-upgrade automated answer" });
+      impl.storage.chats.put({
+        chatId: legacyChatId, sequence: impl.nextChatSequence(legacyChatId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "message", message: "POST_UPGRADE_REPLY_WITH_HUMAN_CONTEXT",
+      });
+      expect(impl.getSpawnedAgentOutcome(legacyChatId).outcome)
+          .toEqual({ status: "idle", lastReply: "Pre-upgrade automated answer" });
+
+      // Delegated workers preserve earlier findings across approval-resumption agentNudges.
+      const approvalChatId = impl.nextChatId();
+      const approvalTs = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: approvalChatId, title: "Approval Lane", started: approvalTs, lastActive: approvalTs,
+        parentChatId: 1, mode: "review",
+      });
+      const approvalStart = impl.nextChatSequence(approvalChatId);
+      impl.storage.chatContext.put({
+        chatId: approvalChatId,
+        bindings: {},
+        alwaysAvailableCapsuleIds: [],
+        delegation: {
+          parentChatId: 1,
+          delegationId: "del-approval",
+          initiatorUserId: impl.ownerId!,
+          initiatorProfileId: USER.id,
+          initiatorModelId: "test-model",
+          depth: 1,
+        },
+        lastAutomatedTaskSeq: approvalStart,
+      });
+      impl.storage.chats.put({
+        chatId: approvalChatId, sequence: approvalStart, timestamp: impl.getChatTimestamp(),
+        author: { type: "gadget", id: USER.id, name: "Parent" },
+        type: "message", message: "Inspect billing",
+      });
+      impl.storage.chats.put({
+        chatId: approvalChatId, sequence: impl.nextChatSequence(approvalChatId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "message", message: "Batch BATCH-2026-Q4-0819 gross $4,820.50.",
+      });
+      impl.storage.chats.put({
+        chatId: approvalChatId, sequence: impl.nextChatSequence(approvalChatId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "agentNudge",
+      });
+      impl.storage.chats.put({
+        chatId: approvalChatId, sequence: impl.nextChatSequence(approvalChatId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "message", message: "After approval: revised net $4,190.50.",
+      });
+      expect(impl.getSpawnedAgentOutcome(approvalChatId).outcome).toEqual({
+        status: "idle",
+        lastReply: "Batch BATCH-2026-Q4-0819 gross $4,820.50.\n\nAfter approval: revised net $4,190.50.",
+      });
+
+      // Chat-delegated worker with multi-turn replies (initial findings + short peer follow-up
+      // revision) must retain BOTH replies in chronological order in getOutcome().lastReply.
+      const multiReplyId = impl.nextChatId();
+
+      const multiTs = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: multiReplyId, title: "Billing Lane", started: multiTs, lastActive: multiTs,
+        parentChatId: 1, mode: "review",
+      });
+      const multiStart = impl.nextChatSequence(multiReplyId);
+      impl.storage.chatContext.put({
+        chatId: multiReplyId,
+        bindings: {},
+        alwaysAvailableCapsuleIds: [],
+        delegation: {
+          parentChatId: 1,
+          delegationId: "del-multi",
+          initiatorUserId: "owner-user-do",
+          initiatorProfileId: USER.id,
+          initiatorModelId: AGENT.id,
+        },
+        lastAutomatedTaskSeq: multiStart,
+      });
+      impl.storage.chats.put({
+        chatId: multiReplyId, sequence: multiStart, timestamp: impl.getChatTimestamp(),
+        author: { type: "gadget", id: USER.id, name: "Parent" }, type: "message", message: "Inspect billing",
+      });
+      impl.storage.chats.put({
+        chatId: multiReplyId, sequence: impl.nextChatSequence(multiReplyId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "message", message: "Batch BATCH-2026-Q4-0819, invoices INV-77101, INV-77104, INV-77109, gross $4,820.50.",
+      });
+      impl.storage.chats.put({
+        chatId: multiReplyId, sequence: impl.nextChatSequence(multiReplyId), timestamp: impl.getChatTimestamp(),
+        author: { type: "gadget", id: USER.id, name: "Ledger" }, type: "message",
+        message: "CRN-3302 offsets $630.00", fromAgent: { chatId: 99, label: "Ledger" },
+      });
+      impl.storage.chats.put({
+        chatId: multiReplyId, sequence: impl.nextChatSequence(multiReplyId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "message", message: "Revised net refund to $4,190.50.",
+      });
+      expect(impl.getSpawnedAgentOutcome(multiReplyId).outcome).toEqual({
+        status: "idle",
+        lastReply:
+          "Batch BATCH-2026-Q4-0819, invoices INV-77101, INV-77104, INV-77109, gross $4,820.50.\n\n" +
+          "Revised net refund to $4,190.50.",
+      });
+
+
       // Stopping a Gadget spawner chat paused on a decision must report "stopped" (not "idle"),
       // and starting a later automated task supersedes stoppedAtSeq cleanly.
       const pausedChatId = impl.nextChatId();

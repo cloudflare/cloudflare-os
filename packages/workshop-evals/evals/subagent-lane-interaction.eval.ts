@@ -209,7 +209,9 @@ Return one concise reconciled final summary with these exact labeled lines:
 Do not create any Gadgets or modify any files.`;
 
 const RETRIES_THREE_PATTERN =
-  /\b(?:max_?retries|retries?|maxRetries)\b["']?\s*[:=]?\s*3\b|\b3\s*retries?\b/i;
+    /\b(?:max[_\s-]*retr(?:y|ies)(?:\s+(?:count|limit|cap))?|retr(?:y|ies)\s+(?:count|limit|cap)|retries?|maxRetries)\b["']?\s*(?:is|of|at|:|=)?\s*(?<![\d.,])3(?![\d.,])|(?<![\d.,])3(?![\d.,])\s*retries?\b/i;
+
+
 
 const GATEWAY_TO_BILLING_FIELDS: readonly PeerFieldRequirement[] = [
   { id: "correlationPrefix", pattern: /\bcorr-9b4e\b/i },

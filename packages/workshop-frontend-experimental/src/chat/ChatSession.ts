@@ -349,6 +349,7 @@ export class ChatSession {
   #rows: StreamRow[] = []
   #parentChatId: number | undefined
   #children = new Map<number, AiChatMetadata>()
+  #deletedChildren = new Set<number>()
   #childrenList: readonly AiChatMetadata[] = []
 
   /** `open` connects to the chat's workspace; the session disposes what it returns. */
@@ -1052,6 +1053,7 @@ export class ChatSession {
     this.#codeFed = ''
     this.#parentChatId = undefined
     this.#children = new Map()
+    this.#deletedChildren = new Set()
     this.#childrenList = []
   }
 
@@ -1128,8 +1130,9 @@ export class ChatSession {
       )
       overseer.listChats?.({ parentChatId: this.chatId }).then(
         (children) => this.#live(run, () => {
-          // Live metadata updates win over the initial snapshot, just as for the chat itself.
+          // Live metadata updates and deletions win over the initial snapshot, matching WorkspaceChats.
           for (const child of children) {
+            if (this.#deletedChildren.has(child.id)) continue
             if (!this.#children.has(child.id)) this.#children.set(child.id, child)
           }
           this.#rebuildChildren()
@@ -1189,9 +1192,12 @@ export class ChatSession {
         // What this run has received so far goes on top of the history.
         const early = this.#early
         const generation = this.#generation
+        const deletedChildren = this.#deletedChildren
         this.#reset()
         this.#early = early
         this.#generation = generation
+        this.#deletedChildren = deletedChildren
+
       }
       this.#messages = new Map([...earlier, ...messages].map((message) => [message.sequence, message]))
       this.#nextBeforeSequence = nextBeforeSequence
@@ -1239,6 +1245,7 @@ export class ChatSession {
       deleted: (chatId) => {
         if (run !== this.#run) return
         if (chatId !== this.chatId) {
+          this.#deletedChildren.add(chatId)
           if (this.#children.delete(chatId)) {
             this.#rebuildChildren()
             if (this.#loaded) this.#publishReady()
@@ -1272,7 +1279,7 @@ export class ChatSession {
     // Track live updates for direct chat-spawned child lanes so the parent chat shows running and
     // decision-paused children before waitForAgents returns.
     if (chat.id !== this.chatId) {
-      if (chat.parentChatId === this.chatId) {
+      if (chat.parentChatId === this.chatId && !this.#deletedChildren.has(chat.id)) {
         this.#children.set(chat.id, chat)
         this.#rebuildChildren()
         this.#publishReady()

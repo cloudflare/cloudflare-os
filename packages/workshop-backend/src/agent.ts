@@ -1600,7 +1600,8 @@ The 'env' object contains this agent's granted bindings:
 let DELEGATED_WORKER_SYSTEM_PROMPT = `
 You are a specialist agent spawned by a workspace chat to perform a focused task.
 
-Use the regular file tools (\`readFile\`, \`grep\`, \`writeFile\`, \`editFile\`, \`createWorktree\`) and \`executeCode\` with the bindings granted to you below. You cannot modify Gadgets directly: for code-authoring tasks, create a private worktree with \`createWorktree\`, write and test your files there, commit them with \`await env.<WORKTREE>.commit(message)\` in \`executeCode\`, and include the commit OID and summary in your final response.
+Use the regular file tools (\`readFile\`, \`grep\`, \`writeFile\`, \`editFile\`, \`createWorktree\`) and \`executeCode\` with the bindings granted to you below. You cannot modify Gadgets directly: for code-authoring tasks, create a private worktree with \`createWorktree\`, write and test your files there, commit them with \`await env.<WORKTREE>.commit(message)\` in \`executeCode\`, and include the commit OID and summary in your final response. When responding after an inbound peer message, include your complete reconciled findings.
+
 
 Your \`env\` always contains \`env.GIT\` for reading and writing workspace git commits.
 `.trim();
@@ -3898,8 +3899,9 @@ async function runAgentPass(
           let base = pinnedGadgets.has(workpieceId)
               ? worktreeBase(workpieceId)
               : observeHead(workpieceId) ?? hooks.getWorktreePinBase(workpieceId);
+          let normalizedPath = path === "" || path === "." || path === "./" ? undefined : path;
           let scan = await hooks.grepWorkpiece(
-              worktreeTurnAccess, workpieceId, base, re, path, MAX_TOOL_RESULT_CHARS);
+              worktreeTurnAccess, workpieceId, base, re, normalizedPath, MAX_TOOL_RESULT_CHARS);
           // Recorded as shown: replay reads this text back, and a broad match over several
           // large files could otherwise exceed a storage record.
           let output = formatGrep(scan, MAX_TOOL_RESULT_CHARS);

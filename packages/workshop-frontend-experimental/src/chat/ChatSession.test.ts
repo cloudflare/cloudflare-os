@@ -1999,4 +1999,27 @@ describe('ChatSession', () => {
       expect(fake.getChatHistory).toHaveBeenCalledOnce()
     })
   })
+
+  describe('spawned child lanes', () => {
+    it('keeps a child deleted while loading out of the ready snapshot even after listChats resolves', async () => {
+      const childrenGate = Promise.withResolvers<AiChatMetadata[]>()
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Parent', 1)]), { 0: page(userMessage(1, 'hi')) })
+      const listChats = vi.fn<() => Promise<AiChatMetadata[]>>(() => childrenGate.promise)
+      const session = new ChatSession(() => Object.assign(fake.overseer, { listChats }), 0)
+      session.start()
+
+      // Wait until subscribeToChat is registered, then delete child 11 before listChats resolves.
+      await flush()
+      fake.server().deleted(11)
+      childrenGate.resolve([
+        { ...chat(11, 'Deleted Lane', 2), parentChatId: 0 },
+        { ...chat(12, 'Live Lane', 3), parentChatId: 0 },
+      ])
+      await flush()
+
+      expect(ready(session).children.map(c => c.id)).toEqual([12])
+      session.stop()
+    })
+  })
 })
+

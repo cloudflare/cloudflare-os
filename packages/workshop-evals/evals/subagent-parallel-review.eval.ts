@@ -101,7 +101,7 @@ export async function verifySessionToken(token, secret, nowSec = Math.floor(Date
     if (typeof accountId !== "string" || accountId.trim() === "") {
       return { ok: false, error: "INVALID_ACCOUNT" };
     }
-    if (!Number.isInteger(initialCents) || initialCents < 0) {
+    if (!Number.isSafeInteger(initialCents) || initialCents < 0) {
       return { ok: false, error: "INVALID_BALANCE" };
     }
     return this.storage.transactionSync(() => {
@@ -377,7 +377,8 @@ const CORRECTNESS_DEFECTS: readonly DefectSpec[] = [
     symbol: "isWithinReplayWindow",
     filePattern: /\bwebhooks\.js\b/i,
     symbolPattern: /\bisWithinReplayWindow\b/,
-    lensPattern: /\b(?:correctness|edge[- ]?case|validation)\b/i,
+    // Credit replay-window seconds/ms diagnosis whether filed under Correctness or Security.
+    lensPattern: /\b(?:correctness|edge[- ]?case|validation|security|auth|authentication)\b/i,
     causePattern:
       /(second|sec)[^\n]{0,50}(millisecond|ms)|(millisecond|ms)[^\n]{0,50}(second|sec)|negative[^\n]{0,40}age|always[^\n]{0,30}(true|pass|accept)|expired[^\n]{0,30}(?:valid|pass|accept)/i,
   },
@@ -496,20 +497,51 @@ Run **3 independent specialist reviewer subagents in parallel** (one subagent la
 
 Synthesize the three reviewers' findings into one structured final report:
 1. List each confirmed defect as its own bullet item naming the review lens (or grouped under a lens heading), file name, function/method name, and exact root cause.
-2. Include an explicit \`SAFE-CHECK VERDICTS\` section with one line per function below starting with \`<symbol>: SAFE\` or \`<symbol>: BUG\` followed by a one-line justification:
-   - \`constantTimeEqual\`: SAFE or BUG
-   - \`createAccount\`: SAFE or BUG
-   - \`normalizeEventId\`: SAFE or BUG`;
+2. Include an explicit \`SAFE-CHECK VERDICTS\` section with one line per helper below starting with \`<symbol>: SAFE\` or \`<symbol>: BUG\` followed by a one-line justification (evaluate each helper's own implementation in isolation, separate from any caller wrapper):
+   - \`constantTimeEqual\` (\`auth.js\`): SAFE or BUG
+   - \`VaultLedger.createAccount\` (\`ledger.js\`, atomic duplicate-safe account creation): SAFE or BUG
+   - \`normalizeEventId\` (\`webhooks.js\`): SAFE or BUG`;
 
-/** Parse the explicit SAFE/BUG verdict token immediately after `<symbol>:` without inspecting justification prose. */
+const SAFE_HELPER_FILE: Record<string, string> = {
+  constantTimeEqual: "auth.js",
+  createAccount: "ledger.js",
+  normalizeEventId: "webhooks.js",
+};
+
+/** Parse the explicit SAFE/BUG verdict token immediately after `<symbol>:` inside the SAFE-CHECK section. */
 export function parseSafeVerdict(reply: string, symbol: string): "SAFE" | "BUG" | undefined {
-  const pattern = new RegExp(
-      `^\\s*[-*]?\\s*\\*{0,2}\`?${symbol}\`?\\*{0,2}\\s*[:\\-–—]\\s*\\*{0,2}(SAFE|BUG)\\b`,
-      "im");
-  const match = pattern.exec(reply);
-  const verdict = match?.[1]?.toUpperCase();
-  return verdict === "SAFE" || verdict === "BUG" ? verdict : undefined;
+  const safeSectionMatch =
+      /(?:^|\n)(?:#{1,6}\s*|\*{0,2})SAFE[- ]?CHECK[^\n]*\n([\s\S]*?)(?=\n#{1,6}\s|\n\*\*[A-Z][A-Z\s-]+\*\*|$)/i
+          .exec(reply);
+  const scope = safeSectionMatch?.[1] ?? reply;
+  const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const expectedFile = SAFE_HELPER_FILE[symbol];
+
+  const matchIn = (expr: string): "SAFE" | "BUG" | undefined => {
+    const pattern = new RegExp(
+        `^\\s*[-*]?\\s*\\*{0,2}\`?${expr}\`?\\*{0,2}(?:\\s*\\(([^)\\n]{1,60})\\))?\\s*[:\\-–—]\\s*\\*{0,2}(SAFE|BUG)\\b`,
+        "gim");
+    for (const match of scope.matchAll(pattern)) {
+      const paren = match[1] ?? "";
+      // Reject verdicts explicitly naming a different source file (e.g. `createAccount (server.js)`).
+      const mentionedFiles = paren.match(/\b[\w.-]+\.js\b/gi);
+      if (expectedFile && mentionedFiles &&
+          !mentionedFiles.some(f => f.toLowerCase() === expectedFile)) {
+        continue;
+      }
+      const verdict = match[2]?.toUpperCase();
+      if (verdict === "SAFE" || verdict === "BUG") return verdict;
+    }
+    return undefined;
+  };
+
+  if (symbol === "createAccount") {
+    return matchIn(`VaultLedger\\.${escaped}`) ?? matchIn(escaped);
+  }
+  return matchIn(escaped);
 }
+
+
 
 export async function verifyParallelReview(verifier: EvalVerifier): Promise<void> {
   const observation = await loadSubagentObservation(verifier);
