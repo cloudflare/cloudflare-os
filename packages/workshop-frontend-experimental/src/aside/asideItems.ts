@@ -267,7 +267,7 @@ export const chatAsideItems = (
       title: row.title,
       at: times[index],
       kind: 'output',
-      output: { workspaceId, workpieceId: row.workpieceId, type: row.type, format: row.format, look: chat.workpieceLooks?.get(row.workpieceId) ?? row.look, chatId },
+      output: { workspaceId, workpieceId: row.workpieceId, type: row.type, format: row.format, look: chat.workpieceLooks?.has(row.workpieceId) ? chat.workpieceLooks.get(row.workpieceId) : row.look, chatId },
     })
   }
   return [...found.values()]

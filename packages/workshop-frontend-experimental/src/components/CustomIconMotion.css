@@ -1,0 +1,76 @@
+/* Motion for background custom icon generation and arrival: a sleek sketching outline for
+   gadgets, a soft diagonal shimmer silhouette for workspaces, and a spring reveal-in once the
+   generated icon lands. All animations stop when motion is turned off (`[data-motion='off']`). */
+
+@keyframes icon-custom-reveal {
+  from {
+    opacity: 0;
+    transform: scale(0.84);
+    filter: blur(2px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+    filter: blur(0);
+  }
+}
+
+.icon-custom-reveal {
+  animation: icon-custom-reveal 340ms var(--arrival-easing, cubic-bezier(0.2, 0.9, 0.25, 1)) backwards;
+}
+
+@keyframes gadget-icon-trace {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -100;
+  }
+}
+
+@keyframes gadget-icon-spark {
+  0%,
+  100% {
+    opacity: 0.24;
+    transform: scale(0.86);
+  }
+  50% {
+    opacity: 0.72;
+    transform: scale(1.06);
+  }
+}
+
+.gadget-icon-trace {
+  stroke-dasharray: 28 72;
+  animation: gadget-icon-trace 1.45s linear infinite;
+}
+
+.gadget-icon-spark {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: gadget-icon-spark 1.45s ease-in-out infinite;
+}
+
+@keyframes workspace-icon-shimmer {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(62px);
+  }
+}
+
+.workspace-icon-shimmer {
+  animation: workspace-icon-shimmer 1.55s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+:root[data-motion='off'] .icon-custom-reveal,
+:root[data-motion='off'] .gadget-icon-trace,
+:root[data-motion='off'] .gadget-icon-spark,
+:root[data-motion='off'] .workspace-icon-shimmer {
+  animation: none;
+}
+
+:root[data-motion='off'] .workspace-icon-shimmer {
+  opacity: 0;
+}

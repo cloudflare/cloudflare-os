@@ -104,8 +104,12 @@ export type ChatSnapshot =
       sendError: string | undefined
       /** Why the last thing asked of a row (approve, deny, retry, a hook's switch) failed, until the next. */
       actionError: string | undefined
-      /** Live gadget looks in this workspace (including provisional gadgets before acceptance). */
-      workpieceLooks: ReadonlyMap<number, GadgetLook>
+      /**
+       * Live gadget looks in this workspace (including provisional gadgets before acceptance).
+       * Presence of a key distinguishes a known gadget whose look was cleared (`undefined`) from
+       * a gadget not yet read from the live feed.
+       */
+      workpieceLooks: ReadonlyMap<number, GadgetLook | undefined>
       /** Live workpiece titles and format icons in this workspace (reused by Keep cards). */
       workpieceTitles: ReadonlyMap<number, WorkpieceTitle>
       /** Older history is fetched separately from the live tail. */
@@ -320,7 +324,7 @@ export class ChatSession {
   // Formats seen while a createGadget call streamed. The durable call does not carry its format,
   // so this is what lets the card it becomes say what was made.
   #outputFormats = new Map<string, OutputFormat>()
-  #workpieceLooks: ReadonlyMap<number, GadgetLook> = new Map()
+  #workpieceLooks: ReadonlyMap<number, GadgetLook | undefined> = new Map()
   #workpieceTitles: ReadonlyMap<number, WorkpieceTitle> = new Map()
   // Files sent in the chat that were fetched for their tiles, oldest first, by id, with how large
   // each is (as its message says, until it is in).
@@ -1248,11 +1252,12 @@ export class ChatSession {
     })
   }
 
-  #applyWorkpieceUpdate(id: number, look: GadgetLook | undefined, title: WorkpieceTitle | undefined) {
+  #applyWorkpieceUpdate(id: number, present: boolean, look: GadgetLook | undefined, title: WorkpieceTitle | undefined) {
     let changed = false
-    if (!sameGadgetLook(this.#workpieceLooks.get(id), look)) {
+    const hadLook = this.#workpieceLooks.has(id)
+    if (present !== hadLook || (present && !sameGadgetLook(this.#workpieceLooks.get(id), look))) {
       const next = new Map(this.#workpieceLooks)
-      if (look) next.set(id, look)
+      if (present) next.set(id, look)
       else next.delete(id)
       this.#workpieceLooks = next
       changed = true
@@ -1267,9 +1272,9 @@ export class ChatSession {
     if (changed && this.#loaded) this.#publishReady()
   }
 
-  #applyWorkpieceBatch(looks: ReadonlyMap<number, GadgetLook>, titles: ReadonlyMap<number, WorkpieceTitle>) {
+  #applyWorkpieceBatch(looks: ReadonlyMap<number, GadgetLook | undefined>, titles: ReadonlyMap<number, WorkpieceTitle>) {
     let changed = false
-    if (looks.size !== this.#workpieceLooks.size || [...looks].some(([id, look]) => !sameGadgetLook(this.#workpieceLooks.get(id), look))) {
+    if (looks.size !== this.#workpieceLooks.size || [...looks].some(([id, look]) => !this.#workpieceLooks.has(id) || !sameGadgetLook(this.#workpieceLooks.get(id), look))) {
       this.#workpieceLooks = new Map(looks)
       changed = true
     }
@@ -1296,7 +1301,7 @@ export class ChatSession {
         // Live workpiece looks and titles (including provisional gadgets); ignore errors so chat loading never fails on it.
         const workpieceLease = overseer.subscribeToWorkpieces(new WorkpieceUpdates(
           (looks, titles) => this.#live(run, () => this.#applyWorkpieceBatch(looks, titles)),
-          (id, look, title) => this.#live(run, () => this.#applyWorkpieceUpdate(id, look, title)),
+          (id, present, look, title) => this.#live(run, () => this.#applyWorkpieceUpdate(id, present, look, title)),
         ))
         workpieceLease.catch(() => {})
         this.#leases.push(workpieceLease)
@@ -1665,27 +1670,28 @@ const workpieceTitleOf = (summary: WorkpieceSummary): WorkpieceTitle | undefined
 
 class WorkpieceUpdates extends RpcTarget implements WorkpiecesSubscriber {
   #ready = false
-  #initialLooks = new Map<number, GadgetLook>()
+  #initialLooks = new Map<number, GadgetLook | undefined>()
   #initialTitles = new Map<number, WorkpieceTitle>()
 
   constructor(
-    private readonly onBatch: (looks: ReadonlyMap<number, GadgetLook>, titles: ReadonlyMap<number, WorkpieceTitle>) => void,
-    private readonly onUpdate: (id: number, look: GadgetLook | undefined, title: WorkpieceTitle | undefined) => void,
+    private readonly onBatch: (looks: ReadonlyMap<number, GadgetLook | undefined>, titles: ReadonlyMap<number, WorkpieceTitle>) => void,
+    private readonly onUpdate: (id: number, present: boolean, look: GadgetLook | undefined, title: WorkpieceTitle | undefined) => void,
   ) {
     super()
   }
 
   entry(summary: WorkpieceSummary) {
-    const look = summary.type === 'gadget' ? summary.look : undefined
+    const isGadget = summary.type === 'gadget'
+    const look = isGadget ? summary.look : undefined
     const title = workpieceTitleOf(summary)
     if (!this.#ready) {
-      if (look) this.#initialLooks.set(summary.id, look)
+      if (isGadget) this.#initialLooks.set(summary.id, look)
       else this.#initialLooks.delete(summary.id)
       if (title) this.#initialTitles.set(summary.id, title)
       else this.#initialTitles.delete(summary.id)
       return
     }
-    this.onUpdate(summary.id, look, title)
+    this.onUpdate(summary.id, isGadget, look, title)
   }
 
   removed(id: number) {
@@ -1694,7 +1700,7 @@ class WorkpieceUpdates extends RpcTarget implements WorkpiecesSubscriber {
       this.#initialTitles.delete(id)
       return
     }
-    this.onUpdate(id, undefined, undefined)
+    this.onUpdate(id, false, undefined, undefined)
   }
 
   ready() {

@@ -47,7 +47,7 @@ export const GadgetIconPicker = ({ look, onLookChange, startsOpen = false }: Gad
       // Taller than a menu is, so that the colours under fifty pictures are seen without scrolling.
       popupClassName="max-h-[min(var(--available-height),34rem)]"
     >
-      <Chosen of="Icon" name={gadgetIconName(look.icon)} />
+      <Chosen of="Icon" name={look.generating ? 'Generating…' : gadgetIconName(look.icon)} />
       <DropdownMenu.SwatchGroup value={look.icon} onValueChange={(icon) => onLookChange({ icon })} aria-label="Icon" wide>
         {look.custom && (
           <DropdownMenu.Swatch value="custom" label="Custom" caption="Custom">

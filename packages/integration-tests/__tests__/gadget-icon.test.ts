@@ -193,14 +193,19 @@ it("keeps a user-pinned preset active when the background gadget icon lands late
   });
   await started.promise;
 
-  // User pins a preset and colour before the in-flight gadget icon draw completes.
-  const pending = await waitFor("pending gadget", async () => {
+  // While the custom gadget icon is drawing, the live workpiece summary carries generating: true
+  // (never flashing a preset icon before loading), and pinning a preset clears it immediately.
+  const pending = await waitFor("pending gadget with generating flag", async () => {
     const found = [...workpieces.summaries.values()].find(
         g => g.type === "gadget" && g.title === "Expense Splitter");
-    return found?.type === "gadget" ? found : null;
+    return found?.type === "gadget" && found.look?.generating === true ? found : null;
   });
   using gadget = await ws.getGadget(pending.id);
   await gadget.setLook({ icon: "flask", color: "purple" });
+  await waitFor("generating cleared once user pins a preset", async () => {
+    const g = workpieces.summaries.get(pending.id);
+    return g?.type === "gadget" && g.look?.icon === "flask" && !g.look.generating ? g : null;
+  });
 
   release.resolve();
   await waitForIdleChat(ws, chatId);

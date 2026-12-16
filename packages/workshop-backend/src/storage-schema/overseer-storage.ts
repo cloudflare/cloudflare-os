@@ -1588,9 +1588,7 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       customIcon: <"pending" | "pending_pinned" | "done" | "pinned" | undefined>undefined,
 
       // If present, this gadget was migrated from version zero, when a workspace had only one
-
       // gadget. Many stored records that normally contain a `gadgetId` might be missing it; they
-
       // should be treated as referring to this gadget ID.
       //
       // Additionally, the specified gadget ID is named specially in certain contexts:

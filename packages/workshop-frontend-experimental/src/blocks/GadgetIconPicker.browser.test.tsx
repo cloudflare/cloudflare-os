@@ -110,3 +110,20 @@ it('omits the Custom swatch when no custom artwork exists', async () => {
 
   expect(document.body.querySelector('[role="menuitemradio"][aria-label="Custom"]')).toBeNull()
 })
+
+it('renders the loading trace while generating and reveals custom paths once generated', async () => {
+  root.render(<GadgetIcon icon="kanban" color="contrast" generating />)
+  await flush()
+
+  const loadingSvg = container.querySelector('svg[data-icon-generating]')!
+  expect(loadingSvg).not.toBeNull()
+  expect(loadingSvg.querySelector('.gadget-icon-trace')).not.toBeNull()
+
+  root.render(<GadgetIcon icon="custom" color="contrast" custom={CUSTOM} />)
+  await flush()
+
+  expect(container.querySelector('svg[data-icon-generating]')).toBeNull()
+  const revealedSvg = container.querySelector('svg')!
+  expect(revealedSvg.getAttribute('class')).toContain('icon-custom-reveal')
+  expect(revealedSvg.querySelectorAll('path')).toHaveLength(CUSTOM.paths.length)
+})

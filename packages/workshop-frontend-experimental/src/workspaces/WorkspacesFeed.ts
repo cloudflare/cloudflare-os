@@ -14,31 +14,6 @@ type PendingLookPatch = {
   settledByFeedColor?: boolean
 }
 
-type AwaitingLookField<Value> = {
-  values: Value[]
-  preValue: Value | undefined
-}
-
-type AwaitingLook = {
-  shape?: AwaitingLookField<WorkspaceLookShape | undefined>
-  color?: AwaitingLookField<IconColor | undefined>
-}
-
-function reconcileAwaiting<Value>(
-  field: AwaitingLookField<Value> | undefined,
-  incoming: Value | undefined,
-): { field: AwaitingLookField<Value> | undefined; matched: boolean } {
-  if (!field) return { field: undefined, matched: false }
-  const match = field.values.indexOf(incoming as Value)
-  if (match !== -1) {
-    const rest = field.values.slice(match + 1)
-    return { field: rest.length > 0 ? { values: rest, preValue: incoming } : undefined, matched: true }
-  }
-  // An incoming value neither matching an expected echo nor the pre-edit value came from another
-  // session (e.g. a collaborator) and supersedes our settled saves.
-  return { field: incoming !== field.preValue ? undefined : field, matched: false }
-}
-
 export type WorkspacesState =
   | { status: 'loading' }
   | { status: 'ready'; workspaces: WorkspaceMetadataWithTimestamps[] }
@@ -101,7 +76,6 @@ export class WorkspacesFeed {
   #rows: ReadonlyMap<string, WorkspaceMetadataWithTimestamps> | undefined
   #liveFields = new Map<string, LiveWorkspaceFields>()
   #pendingLooks = new Map<string, PendingLookPatch[]>()
-  #awaitingLooks = new Map<string, AwaitingLook>()
   #lookOpId = 0
   #listeners = new Set<() => void>()
   #backend: ListBackend | undefined
@@ -153,7 +127,12 @@ export class WorkspacesFeed {
     return opId
   }
 
-  /** Retires one in-flight look patch; when accepted, queues un-echoed fields until the feed catches up. */
+  /**
+   * Retires one in-flight look patch. When accepted without being superseded by a newer feed
+   * update, applies its fields onto the row (preserving `custom`) so the choice stays shown until
+   * the next authoritative feed update replaces it. When rejected, drops the overlay without
+   * disturbing any custom icon that arrived meanwhile.
+   */
   finishLookChange(id: string, opId: number, accepted: boolean) {
     const queue = this.#pendingLooks.get(id)
     if (!queue) return
@@ -161,27 +140,21 @@ export class WorkspacesFeed {
     if (index === -1) return
     const [settled] = queue.splice(index, 1)
     if (queue.length === 0) this.#pendingLooks.delete(id)
-    if (accepted && settled) {
-      const authoritative = this.#rows?.get(id)?.look
-      const awaiting: AwaitingLook = { ...this.#awaitingLooks.get(id) }
-      if (settled.patch.shape !== undefined && !settled.settledByFeedShape) {
-        if (awaiting.shape) {
-          awaiting.shape = { ...awaiting.shape, values: [...awaiting.shape.values, settled.patch.shape] }
-        } else if (authoritative?.shape !== settled.patch.shape) {
-          awaiting.shape = { values: [settled.patch.shape], preValue: authoritative?.shape }
+    let rows = this.#rows
+    if (accepted && settled && rows) {
+      const row = rows.get(id)
+      const applyShape = settled.patch.shape !== undefined && !settled.settledByFeedShape
+      const applyColor = settled.patch.color !== undefined && !settled.settledByFeedColor
+      if (row && (applyShape || applyColor)) {
+        const nextLook: WorkspaceLook = {
+          ...row.look,
+          ...(applyShape ? { shape: settled.patch.shape } : {}),
+          ...(applyColor ? { color: settled.patch.color } : {}),
         }
+        rows = new Map(rows).set(id, { ...row, look: nextLook })
       }
-      if (settled.patch.color !== undefined && !settled.settledByFeedColor) {
-        if (awaiting.color) {
-          awaiting.color = { ...awaiting.color, values: [...awaiting.color.values, settled.patch.color] }
-        } else if (authoritative?.color !== settled.patch.color) {
-          awaiting.color = { values: [settled.patch.color], preValue: authoritative?.color }
-        }
-      }
-      if (awaiting.shape || awaiting.color) this.#awaitingLooks.set(id, awaiting)
-      else this.#awaitingLooks.delete(id)
     }
-    if (this.#rows) this.#publish(this.#rows)
+    if (rows) this.#publish(rows)
   }
 
   /**
@@ -206,7 +179,6 @@ export class WorkspacesFeed {
       (workspaces) => {
         if (run !== this.#run) return
         this.#retryDelay = 0
-        this.#awaitingLooks.clear()
         const rows = new Map(workspaces.map((workspace) => [workspace.id, workspace]))
         for (const id of this.#pendingLooks.keys()) {
           if (!rows.has(id)) this.#pendingLooks.delete(id)
@@ -221,67 +193,36 @@ export class WorkspacesFeed {
           const shapeChanged = workspace.look?.shape !== prevLook?.shape
           const colorChanged = workspace.look?.color !== prevLook?.color
           rows.set(workspaceId, workspace)
-          const awaiting = this.#awaitingLooks.get(workspaceId)
-          let matchedAwaitingShape = false
-          let matchedAwaitingColor = false
-          if (awaiting && (shapeChanged || colorChanged)) {
-            const shape = shapeChanged
-              ? reconcileAwaiting(awaiting.shape, workspace.look?.shape)
-              : { field: awaiting.shape, matched: false }
-            const color = colorChanged
-              ? reconcileAwaiting(awaiting.color, workspace.look?.color)
-              : { field: awaiting.color, matched: false }
-            matchedAwaitingShape = shape.matched
-            matchedAwaitingColor = color.matched
-            if (shape.field || color.field) {
-              this.#awaitingLooks.set(workspaceId, {
-                ...(shape.field ? { shape: shape.field } : {}),
-                ...(color.field ? { color: color.field } : {}),
-              })
-            } else {
-              this.#awaitingLooks.delete(workspaceId)
-            }
-          }
           const pending = this.#pendingLooks.get(workspaceId)
           if (pending) {
-            // Reconcile each field only when the incoming row actually changed that field on the
-            // server; unrelated updates (pin, title, activity) carry the previous look and must
-            // neither acknowledge a pending return to that value nor supersede an awaiting save.
+            // Reconcile each field only when the incoming row actually changed that field;
+            // unrelated updates (pin, title, activity) carry the previous look and must not
+            // retire a pending edit.
             if (shapeChanged) {
-              if (matchedAwaitingShape) {
-                for (const op of pending) op.baseShape = workspace.look?.shape
-              } else {
-                const firstShape = pending.find((op) => op.patch.shape !== undefined && !op.settledByFeedShape)
-                if (firstShape) {
-                  if (workspace.look?.shape === firstShape.patch.shape) {
-                    firstShape.settledByFeedShape = true
-                  } else if (workspace.look?.shape !== firstShape.baseShape) {
-                    // Feed delivered a conflicting edit (e.g. from another builder) without echoing ours.
-                    for (const op of pending) op.settledByFeedShape = true
-                  }
+              const firstShape = pending.find((op) => op.patch.shape !== undefined && !op.settledByFeedShape)
+              if (firstShape) {
+                if (workspace.look?.shape === firstShape.patch.shape) {
+                  firstShape.settledByFeedShape = true
+                } else if (workspace.look?.shape !== firstShape.baseShape) {
+                  // Feed delivered a conflicting edit (e.g. from another builder) without echoing ours.
+                  for (const op of pending) op.settledByFeedShape = true
                 }
               }
             }
             if (colorChanged) {
-              if (matchedAwaitingColor) {
-                for (const op of pending) op.baseColor = workspace.look?.color
-              } else {
-                const firstColor = pending.find((op) => op.patch.color !== undefined && !op.settledByFeedColor)
-                if (firstColor) {
-                  if (workspace.look?.color === firstColor.patch.color) {
-                    firstColor.settledByFeedColor = true
-                  } else if (workspace.look?.color !== firstColor.baseColor) {
-                    for (const op of pending) op.settledByFeedColor = true
-                  }
+              const firstColor = pending.find((op) => op.patch.color !== undefined && !op.settledByFeedColor)
+              if (firstColor) {
+                if (workspace.look?.color === firstColor.patch.color) {
+                  firstColor.settledByFeedColor = true
+                } else if (workspace.look?.color !== firstColor.baseColor) {
+                  for (const op of pending) op.settledByFeedColor = true
                 }
               }
             }
           }
         } else {
-
           rows.delete(workspaceId)
           this.#pendingLooks.delete(workspaceId)
-          this.#awaitingLooks.delete(workspaceId)
         }
         this.#publish(rows)
       },
@@ -318,17 +259,12 @@ export class WorkspacesFeed {
   }
 
   #overlayLook(id: string, base: WorkspaceLook | undefined): WorkspaceLook | undefined {
-    const awaiting = this.#awaitingLooks.get(id)
     const pending = this.#pendingLooks.get(id)
-    if (!awaiting && !pending?.length) return base
+    if (!pending?.length) return base
     const next: WorkspaceLook = { ...base }
-    if (awaiting?.shape?.values.length) next.shape = awaiting.shape.values.at(-1)
-    if (awaiting?.color?.values.length) next.color = awaiting.color.values.at(-1)
-    if (pending) {
-      for (const { patch, settledByFeedShape, settledByFeedColor } of pending) {
-        if (patch.shape !== undefined && !settledByFeedShape) next.shape = patch.shape
-        if (patch.color !== undefined && !settledByFeedColor) next.color = patch.color
-      }
+    for (const { patch, settledByFeedShape, settledByFeedColor } of pending) {
+      if (patch.shape !== undefined && !settledByFeedShape) next.shape = patch.shape
+      if (patch.color !== undefined && !settledByFeedColor) next.color = patch.color
     }
     return next
   }
@@ -338,7 +274,12 @@ export class WorkspacesFeed {
     const workspaces = [...rows.values()]
       .map((workspace) => {
         const fields = this.#liveFields.get(workspace.id)
-        const look = this.#overlayLook(workspace.id, workspace.look)
+        let look = this.#overlayLook(workspace.id, workspace.look)
+        // Show the loading icon while the server is drawing chat 0's custom icon and neither a
+        // preset shape nor generated custom artwork is present yet.
+        if (fields?.iconGenerating && !look?.shape && !look?.custom) {
+          look = { ...look, generating: true }
+        }
         if (!fields && look === workspace.look) return workspace
         return { ...workspace, ...fields, ...(look !== workspace.look ? { look } : {}) }
       })

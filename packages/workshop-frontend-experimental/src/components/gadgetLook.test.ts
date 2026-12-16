@@ -29,9 +29,12 @@ describe('gadgetLookOf', () => {
     expect(gadgetIconName('custom')).toBe('Custom')
   })
 
-  it('compares custom paths structurally in sameGadgetLook', () => {
+  it('compares custom paths and generating state structurally in sameGadgetLook', () => {
     expect(sameGadgetLook({ icon: 'custom', custom: CUSTOM }, { icon: 'custom', custom: { paths: [...CUSTOM.paths] } })).toBe(true)
     expect(sameGadgetLook({ icon: 'custom', custom: CUSTOM }, { icon: 'custom', custom: { paths: ['M4 4H20V20H4Z'] } })).toBe(false)
+    expect(sameGadgetLook({ icon: 'kanban', generating: true }, { icon: 'kanban' })).toBe(false)
+    expect(gadgetLookOf({ icon: 'kanban', generating: true })).toEqual({ icon: 'kanban', color: 'contrast', generating: true })
+    expect(gadgetLookOf({ icon: 'custom', custom: CUSTOM, generating: true })).toEqual({ icon: 'custom', color: 'contrast', custom: CUSTOM })
   })
 
   it('draws a picture or a colour this build does not have as one left out', () => {

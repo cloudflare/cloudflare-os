@@ -121,33 +121,28 @@ describe('WorkspacesFeed', () => {
     expect(shown(list)[0]?.look).toEqual({ shape: 'custom', custom })
   })
 
-  it('keeps rapid overlapping look patches ordered and avoids flashing stale echoes after settle', async () => {
+  it('keeps rapid overlapping look patches ordered and lets a later authoritative feed update win', async () => {
     const { list, server } = started()
-    await server().snapshot([workspace('a', 1, { look: { shape: 'folder' } })])
+    await server().snapshot([workspace('a', 1, { look: { shape: 'folder', color: 'red' } })])
 
-    const op1 = list.beginLookChange('a', { color: 'teal' })
-    const op2 = list.beginLookChange('a', { color: 'blue' })
-    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'blue' })
+    const op1 = list.beginLookChange('a', { color: 'blue' })
+    const op2 = list.beginLookChange('a', { color: 'teal' })
+    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'teal' })
 
-    // First save settles while second is still in flight: display stays blue.
+    // First save settles while second is still in flight: display stays teal.
     list.finishLookChange('a', op1, true)
-    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'blue' })
+    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'teal' })
 
-    // Second save settles before the WebSocket echo lands: display holds blue without flashing.
+    // Second save settles: display holds teal.
     list.finishLookChange('a', op2, true)
-    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'blue' })
+    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'teal' })
 
-    // A stale update carrying the pre-save colour does not clear the awaited overlay.
-    await server().updated('a', workspace('a', 2, { title: 'Renamed', look: { shape: 'folder' } }))
+    // A later collaborator edit back to blue (coalesced into a single authoritative update)
+    // immediately replaces teal instead of being mistaken for an intermediate echo of op1.
+    await server().updated('a', workspace('a', 2, { look: { shape: 'folder', color: 'blue' } }))
     expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'blue' })
-
-    // An intermediate echo for the first save (teal) does not clear the later settled save (blue).
-    await server().updated('a', workspace('a', 3, { title: 'Renamed', look: { shape: 'folder', color: 'teal' } }))
+    await server().updated('a', workspace('a', 3, { pinned: true, look: { shape: 'folder', color: 'blue' } }))
     expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'blue' })
-
-    // A concurrent collaborator edit to a different colour supersedes the awaited overlay.
-    await server().updated('a', workspace('a', 4, { title: 'Renamed', look: { shape: 'folder', color: 'green' } }))
-    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'green' })
   })
 
   it('does not resurrect a local save that already echoed and was superseded before its RPC settled', async () => {
@@ -180,37 +175,6 @@ describe('WorkspacesFeed', () => {
     expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'blue' })
   })
 
-  it('lets a conflicting authoritative edit without an intermediate echo supersede a settled local save', async () => {
-    const { list, server } = started()
-    await server().snapshot([workspace('a', 1, { look: { shape: 'folder' } })])
-
-    const op = list.beginLookChange('a', { color: 'blue' })
-    // Another builder changes the colour to green and the feed delivers green directly without echoing blue.
-    await server().updated('a', workspace('a', 2, { look: { shape: 'folder', color: 'green' } }))
-
-    list.finishLookChange('a', op, true)
-    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'green' })
-
-    // Subsequent updates carrying green continue to display green.
-    await server().updated('a', workspace('a', 3, { title: 'Renamed', look: { shape: 'folder', color: 'green' } }))
-    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'green' })
-  })
-
-  it('does not treat a settled earlier local echo as a conflict against a newer in-flight save', async () => {
-    const { list, server } = started()
-    await server().snapshot([workspace('a', 1, { look: { shape: 'folder', color: 'red' } })])
-
-    const op1 = list.beginLookChange('a', { color: 'teal' })
-    const op2 = list.beginLookChange('a', { color: 'blue' })
-    // First save settles and its teal echo lands while the second save (blue) is still in flight.
-    list.finishLookChange('a', op1, true)
-    await server().updated('a', workspace('a', 2, { look: { shape: 'folder', color: 'teal' } }))
-
-    // Second save settles before the blue echo arrives: blue must stay shown without flashing teal.
-    list.finishLookChange('a', op2, true)
-    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'blue' })
-  })
-
   it('shows a conflicting collaborator update immediately while a local look save is still in flight', async () => {
     const { list, server } = started()
     await server().snapshot([workspace('a', 1, { look: { shape: 'folder', color: 'red' } })])
@@ -230,7 +194,6 @@ describe('WorkspacesFeed', () => {
     const { list, server } = started()
     await server().snapshot([workspace('a', 1, { look: { shape: 'folder', color: 'red' } })])
 
-    // Save blue (settles before echo), then return to red while a pin update arrives carrying old red.
     const blueOp = list.beginLookChange('a', { color: 'blue' })
     list.finishLookChange('a', blueOp, true)
 
@@ -238,15 +201,27 @@ describe('WorkspacesFeed', () => {
     await server().updated('a', workspace('a', 2, { pinned: true, look: { shape: 'folder', color: 'red' } }))
     expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'red' })
 
-    // Settling red must not jump back to blue, and later blue -> red echoes reconcile cleanly.
     list.finishLookChange('a', redOp, true)
     expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'red' })
+  })
 
-    await server().updated('a', workspace('a', 3, { pinned: true, look: { shape: 'folder', color: 'blue' } }))
-    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'red' })
+  it('projects ephemeral iconGenerating onto workspace look until a shape or custom icon lands', async () => {
+    const { list, server } = started()
+    const custom = { layers: ['M1 1H31V29H1Z', 'M4 8H28V27H4Z'] }
+    await server().snapshot([workspace('a', 1)])
 
-    await server().updated('a', workspace('a', 4, { pinned: true, look: { shape: 'folder', color: 'red' } }))
-    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'red' })
+    list.live('a', { iconGenerating: true })
+    expect(shown(list)[0]?.look).toEqual({ generating: true })
+
+    // Choosing a preset immediately clears the loading overlay.
+    const shapeOp = list.beginLookChange('a', { shape: 'rocket' })
+    expect(shown(list)[0]?.look).toEqual({ shape: 'rocket' })
+    list.finishLookChange('a', shapeOp, false)
+    expect(shown(list)[0]?.look).toEqual({ generating: true })
+
+    // Once custom artwork lands, generating is no longer projected.
+    await server().updated('a', workspace('a', 2, { look: { shape: 'custom', custom } }))
+    expect(shown(list)[0]?.look).toEqual({ shape: 'custom', custom })
   })
 })
 

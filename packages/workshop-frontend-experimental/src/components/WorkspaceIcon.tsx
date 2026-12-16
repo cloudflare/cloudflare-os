@@ -1,7 +1,8 @@
-import type { CSSProperties } from 'react'
+import { useId, useState, type CSSProperties } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
 import type { WorkspaceIconShape, WorkspaceLook } from '@/prefs/preferenceFields'
 import { WORKSPACE_COLORS } from './workspaceLook'
+import './CustomIconMotion.css'
 
 export type WorkspaceIconProps = WorkspaceLook & {
   /** Two letters shown on the icon, e.g. a language code. */
@@ -153,8 +154,16 @@ const FRONT_SHADE = 0.16
  * the lightest. White letters lighten, so they are over the layers a shape has as its lighter
  * ones. The dark letters of a white icon would darken those, so there they are over the others.
  */
-export const WorkspaceIcon = ({ label, small, large, shape = 'folder', color = 'contrast', custom }: WorkspaceIconProps) => {
+export const WorkspaceIcon = ({ label, small, large, shape = 'folder', color = 'contrast', custom, generating }: WorkspaceIconProps) => {
   const isCustom = shape === 'custom' && custom !== undefined && custom.layers.length > 0
+  const isGenerating = Boolean(generating) && !isCustom
+  const [transition, setTransition] = useState({ wasGenerating: isGenerating, reveal: false })
+  if (transition.wasGenerating !== isGenerating) {
+    setTransition({ wasGenerating: isGenerating, reveal: transition.wasGenerating && !isGenerating && isCustom })
+  }
+  const reveal = transition.reveal && isCustom
+  const clipId = useId()
+
   // A shape or a colour this build does not have, as a newer server may guess one, is drawn as the first.
   const stock = !isCustom && shape !== 'custom' && Object.hasOwn(SHAPES, shape) ? SHAPES[shape] : SHAPES.folder
   const { layers, marks } = isCustom ? custom : stock
@@ -162,15 +171,48 @@ export const WorkspaceIcon = ({ label, small, large, shape = 'folder', color = '
   const at = stock.label ?? LABEL
   const smallLetters = stock.smallLetters ?? 12
   const { fill } = Object.hasOwn(WORKSPACE_COLORS, color) ? WORKSPACE_COLORS[color] : WORKSPACE_COLORS.contrast
+  const width = small ? 22 : large ? 36 : 32
+  const height = small ? 20.625 : large ? 33.75 : 30
+
+  if (isGenerating) {
+    const sheenId = `${clipId}-sheen`
+    return (
+      <svg
+        width={width}
+        height={height}
+        viewBox="0 0 32 30"
+        fill="none"
+        aria-hidden="true"
+        data-icon-generating=""
+        className="shrink-0 text-kumo-contrast"
+      >
+        <defs>
+          <clipPath id={clipId}>
+            <rect x="0.5" y="0.5" width="31" height="29" rx="8.5" />
+          </clipPath>
+          <linearGradient id={sheenId} x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stopColor="currentColor" stopOpacity="0" />
+            <stop offset="50%" stopColor="currentColor" stopOpacity="0.22" />
+            <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <g clipPath={`url(#${clipId})`}>
+          <rect x="0.5" y="0.5" width="31" height="29" rx="8.5" className={cn(fill, 'opacity-[0.11] dark:opacity-[0.15]')} />
+          <rect x="-28" y="-4" width="34" height="38" fill={`url(#${sheenId})`} className="workspace-icon-shimmer" />
+        </g>
+      </svg>
+    )
+  }
+
   const size = small ? smallLetters : 9.5
   return (
     <svg
-      width={small ? 22 : large ? 36 : 32}
-      height={small ? 20.625 : large ? 33.75 : 30}
+      width={width}
+      height={height}
       viewBox="0 0 32 30"
       fill="none"
       aria-hidden="true"
-      className={cn('shrink-0', color === 'contrast' ? 'text-kumo-inverse' : 'text-(--color-workspace-ink)')}
+      className={cn('shrink-0', color === 'contrast' ? 'text-kumo-inverse' : 'text-(--color-workspace-ink)', reveal && 'icon-custom-reveal')}
     >
       {layers.map((layer, index) => {
         const shade = shades?.[index] ?? (layers.length > 1 ? index / (layers.length - 1) : 1)

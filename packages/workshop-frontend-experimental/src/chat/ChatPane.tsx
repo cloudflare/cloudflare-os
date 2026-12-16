@@ -353,7 +353,9 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const gadgetLook = useGadgetLooks()
   const liveLooks = chat.status === 'ready' ? chat.workpieceLooks : undefined
   const outputLook = useCallback(
-    (output: OutputItem) => liveLooks?.get(output.workpieceId) ?? gadgetLook({ workspaceId, workpieceId: output.workpieceId }) ?? output.look,
+    (output: OutputItem) => (liveLooks?.has(output.workpieceId)
+      ? liveLooks.get(output.workpieceId)
+      : (gadgetLook({ workspaceId, workpieceId: output.workpieceId }) ?? output.look)),
     [liveLooks, gadgetLook, workspaceId],
   )
   const openFocus = useHandler((focus: ItemFocus) => {

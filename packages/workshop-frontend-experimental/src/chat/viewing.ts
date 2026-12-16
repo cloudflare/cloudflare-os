@@ -37,7 +37,7 @@ export const focusLooksOf = (
   rows: readonly ChatItem[],
   workspaceId: string,
   outputs: readonly OutputSummary[] | undefined,
-  liveLooks?: ReadonlyMap<number, GadgetLook>,
+  liveLooks?: ReadonlyMap<number, GadgetLook | undefined>,
 ): Record<number, GadgetLook> => {
   // The gadgets the messages name, and how the chat shows each of its own: the rows are read once.
   const named = new Set<number>()
@@ -45,15 +45,16 @@ export const focusLooksOf = (
   for (const row of rows) {
     if (row.kind === 'user' && row.focus) named.add(row.focus.gadgetId)
     else if (row.kind === 'output' && !made.has(row.workpieceId)) {
-      const look = drawnAs(liveLooks?.get(row.workpieceId) ?? row.look, row.format?.icon)
+      const resolved = liveLooks?.has(row.workpieceId) ? liveLooks.get(row.workpieceId) : row.look
+      const look = drawnAs(resolved, row.format?.icon)
       if (look) made.set(row.workpieceId, look)
     }
   }
   const looks: Record<number, GadgetLook> = {}
   if (named.size === 0) return looks
   for (const output of outputs ?? []) {
-    const live = liveLooks?.get(output.workpieceId)
-    const look = output.workspaceId === workspaceId && named.has(output.workpieceId) ? drawnAs(live ?? output.look, output.output?.icon) : undefined
+    const resolved = liveLooks?.has(output.workpieceId) ? liveLooks.get(output.workpieceId) : output.look
+    const look = output.workspaceId === workspaceId && named.has(output.workpieceId) ? drawnAs(resolved, output.output?.icon) : undefined
     if (look) looks[output.workpieceId] = look
   }
   for (const gadgetId of named) {

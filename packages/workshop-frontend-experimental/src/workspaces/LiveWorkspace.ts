@@ -7,11 +7,11 @@ import type { Overseer, WorkspaceMetadata } from '@gadgets/workshop-shared/api'
  * nears what it can (`workspaceStorage.ts`). Its title, whose it is and the viewer's role in it
  * come with the list itself (`WorkspacesFeed`).
  */
-export type LiveWorkspaceFields = Pick<WorkspaceMetadata, 'containsRestrictedData' | 'ownerInvitesOnly' | 'totalCost' | 'storageBytes'>
+export type LiveWorkspaceFields = Pick<WorkspaceMetadata, 'containsRestrictedData' | 'ownerInvitesOnly' | 'totalCost' | 'storageBytes' | 'iconGenerating'>
 
 /** The fields the list takes from what the workspace says of itself, each as it says it (absent too). */
-export const liveFieldsOf = ({ containsRestrictedData, ownerInvitesOnly, totalCost, storageBytes }: WorkspaceMetadata): LiveWorkspaceFields =>
-  ({ containsRestrictedData, ownerInvitesOnly, totalCost, storageBytes })
+export const liveFieldsOf = ({ containsRestrictedData, ownerInvitesOnly, totalCost, storageBytes, iconGenerating }: WorkspaceMetadata): LiveWorkspaceFields =>
+  ({ containsRestrictedData, ownerInvitesOnly, totalCost, storageBytes, iconGenerating })
 
 /** Whether `workspace` already shows `fields`. */
 export const sameLiveFields = (workspace: LiveWorkspaceFields, fields: LiveWorkspaceFields) =>
@@ -19,6 +19,7 @@ export const sameLiveFields = (workspace: LiveWorkspaceFields, fields: LiveWorks
   && Boolean(workspace.ownerInvitesOnly) === Boolean(fields.ownerInvitesOnly)
   && workspace.totalCost === fields.totalCost
   && workspace.storageBytes === fields.storageBytes
+  && Boolean(workspace.iconGenerating) === Boolean(fields.iconGenerating)
 
 /**
  * The part of a workspace's Overseer that says what it is, and the lease that must be disposed. The

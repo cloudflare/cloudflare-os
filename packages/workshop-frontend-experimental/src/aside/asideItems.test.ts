@@ -16,9 +16,13 @@ const action = (id: number, gatekeeperId: number, location?: string): ActionItem
   waitsForKeep: true, kept: false, needsApproval: false, goesAhead: false, inline: false, gatekeeperId, resource: { title: `Doc ${gatekeeperId}`, url: `https://docs.example.com/${gatekeeperId}` },
   location: location === undefined ? undefined : { anchor: location, label: `File ${location}` },
 })
-const ready = (items: ChatItem[], pinned: Array<OutputItem | ActionItem> = []): ChatSnapshot => ({
+const ready = (
+  items: ChatItem[],
+  pinned: Array<OutputItem | ActionItem> = [],
+  workpieceLooks: ReadonlyMap<number, OutputItem['look']> = new Map(),
+): ChatSnapshot => ({
   status: 'ready', title: undefined, notificationsRequireParticipation: false, agent: undefined, usage: {}, items, pinned, activity: undefined, work: [], agentActive: false, waiting: [],
-  sendError: undefined, keep: undefined, actionError: undefined, workpieceLooks: new Map(), hasEarlier: false, loadingEarlier: false, historyError: undefined, mode: 'review',
+  sendError: undefined, keep: undefined, actionError: undefined, workpieceLooks, workpieceTitles: new Map(), hasEarlier: false, loadingEarlier: false, historyError: undefined, mode: 'review',
 })
 
 describe('aside refs', () => {
@@ -222,6 +226,15 @@ describe('asideItemFor', () => {
     expect(asideItemFor('w', { kind: 'output', workpieceId: 7 }, undefined)).toMatchObject({
       key: '7', kind: 'output', output: { workspaceId: 'w', workpieceId: 7, chatId: undefined },
     })
+  })
+
+  it('respects a live workpiece whose look was cleared instead of falling back to the creation message', () => {
+    const made: OutputItem = { ...output(1, 7, 'Board'), look: { icon: 'kanban' } }
+    const cleared = chatAsideItems('w', 3, ready([made], [], new Map([[7, undefined]])))
+    expect(cleared[0]).toMatchObject({ kind: 'output', output: { workpieceId: 7, look: undefined } })
+
+    const unread = chatAsideItems('w', 3, ready([made], [], new Map()))
+    expect(unread[0]).toMatchObject({ kind: 'output', output: { workpieceId: 7, look: { icon: 'kanban' } } })
   })
 })
 

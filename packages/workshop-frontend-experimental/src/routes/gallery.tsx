@@ -321,6 +321,53 @@ const WorkspaceIconPickerPreview = () => {
   )
 }
 
+const IconLoadingTransitionPreview = () => {
+  const [generating, setGenerating] = useState(true)
+  return (
+    <div className="flex w-full flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-6">
+        <div className="flex flex-col items-center gap-1.5">
+          <div className="flex items-end gap-3">
+            <WorkspaceIcon label="WS" large shape={generating ? undefined : 'custom'} custom={generating ? undefined : SAMPLE_CUSTOM_ICONS[0]!.icon} generating={generating || undefined} />
+            <WorkspaceIcon label="WS" shape={generating ? undefined : 'custom'} custom={generating ? undefined : SAMPLE_CUSTOM_ICONS[0]!.icon} generating={generating || undefined} />
+            <WorkspaceIcon label="WS" small shape={generating ? undefined : 'custom'} custom={generating ? undefined : SAMPLE_CUSTOM_ICONS[0]!.icon} generating={generating || undefined} />
+          </div>
+          <span className="text-xs text-kumo-subtle">Workspace {generating ? '(generating)' : '(revealed)'}</span>
+        </div>
+        <div className="flex flex-col items-center gap-1.5">
+          <div className="flex items-end gap-3">
+            <AppPinIcon look={generating ? { generating: true } : { icon: 'custom', custom: SAMPLE_CUSTOM_GADGET_ICONS[0]!.icon }} />
+            <AppPinIcon look={generating ? { generating: true } : { icon: 'custom', custom: SAMPLE_CUSTOM_GADGET_ICONS[0]!.icon }} small />
+            <GadgetIcon
+              icon={generating ? undefined : 'custom'}
+              custom={generating ? undefined : SAMPLE_CUSTOM_GADGET_ICONS[0]!.icon}
+              generating={generating || undefined}
+              className="size-4"
+            />
+          </div>
+          <span className="text-xs text-kumo-subtle">Gadget {generating ? '(generating)' : '(revealed)'}</span>
+        </div>
+        <div className="flex flex-col items-center gap-1.5">
+          <div className="flex items-end gap-3">
+            <span className="grid size-14 place-items-center rounded-[13px] bg-kumo-fill text-kumo-subtle">
+              <GadgetIcon
+                icon={generating ? undefined : 'custom'}
+                custom={generating ? undefined : SAMPLE_CUSTOM_GADGET_ICONS[2]!.icon}
+                generating={generating || undefined}
+                className="size-6"
+              />
+            </span>
+          </div>
+          <span className="text-xs text-kumo-subtle">Chat card tile</span>
+        </div>
+        <Button onClick={() => setGenerating((prev) => !prev)}>
+          {generating ? 'Reveal custom icons' : 'Replay loading'}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 const PAGE_TABS = [
   { value: 'chats', label: 'Chats' },
   { value: 'library', label: 'Library' },
@@ -517,6 +564,9 @@ const WorkspaceIconsPage = () => (
           {ICON_COLORS.map((color, index) => <WorkspaceIcon key={color} label="EN" shape={WORKSPACE_ICON_SHAPES[index % WORKSPACE_ICON_SHAPES.length]} color={color} />)}
         </div>
       </div>
+    </Section>
+    <Section title="Icon loading transition (sleek loading animation while custom icons generate, revealing smoothly when ready)">
+      <IconLoadingTransitionPreview />
     </Section>
     <Section title="WorkspaceIcon (generated custom icons: across sizes and all 8 colours)">
       <div className="flex w-full flex-col gap-4">

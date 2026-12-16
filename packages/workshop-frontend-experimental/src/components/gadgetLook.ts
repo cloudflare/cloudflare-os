@@ -89,16 +89,19 @@ export type ResolvedGadgetLook = {
   icon: GadgetLookIcon
   color: IconColor
   custom?: GadgetCustomIcon
+  generating?: true
 }
 
 /** Display label for any gadget icon selection, including server-generated custom artwork. */
 export const gadgetIconName = (icon: GadgetLookIcon): string =>
   (icon === 'custom' ? 'Custom' : (Object.hasOwn(GADGET_ICON_NAMES, icon) ? GADGET_ICON_NAMES[icon] : GADGET_ICON_NAMES.app))
 
-/** Structural equality for `GadgetLook`, including custom SVG paths. */
+/** Structural equality for `GadgetLook`, including custom SVG paths and generating state. */
 export const sameGadgetLook = (a: GadgetLook | undefined, b: GadgetLook | undefined): boolean => {
   if (a === b) return true
-  if (!a || !b || a.icon !== b.icon || a.color !== b.color) return false
+  if (!a || !b || a.icon !== b.icon || a.color !== b.color || Boolean(a.generating) !== Boolean(b.generating)) {
+    return false
+  }
   const ap = a.custom?.paths
   const bp = b.custom?.paths
   if (ap === bp) return true
@@ -126,5 +129,6 @@ export const gadgetLookOf = (look: GadgetLook | undefined, format?: FormatIconNa
     icon,
     color: known(GADGET_LINES, look?.color) ?? 'contrast',
     ...(custom ? { custom } : {}),
+    ...(look?.generating && !custom ? { generating: true as const } : {}),
   }
 }

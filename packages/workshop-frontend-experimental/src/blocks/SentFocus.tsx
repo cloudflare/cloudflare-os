@@ -18,7 +18,7 @@ export const SentFocus = ({ focus, unread, onOpen }: { focus: FocusName; unread?
   const face = (
     <>
       {/* In the words' colour: one chosen for a light tile is faint on the message's bubble. */}
-      <GadgetIcon icon={focus.look?.icon} custom={focus.look?.custom} className="size-3.5 shrink-0" />
+      <GadgetIcon icon={focus.look?.icon} custom={focus.look?.custom} generating={focus.look?.generating} className="size-3.5 shrink-0" />
       <span className="min-w-0 truncate">{focus.spot?.label ?? focus.title}</span>
     </>
   )

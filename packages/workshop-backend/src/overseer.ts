@@ -828,7 +828,11 @@ async function computeSessionAffinity(gadgetId: string, chatId: number): Promise
 // A workpiece as clients see it (see subscribeToWorkpieces()). `includeUpstream` says whether to
 // name the blueprint a gadget follows: its id is a share link to code the reader may have no other
 // way to read.
-function workpieceSummary(record: WorkpieceRecord, includeUpstream: boolean): WorkpieceSummary {
+function workpieceSummary(
+  record: WorkpieceRecord,
+  includeUpstream: boolean,
+  iconGenerating: boolean = false,
+): WorkpieceSummary {
   if (record.type === "worktree") {
     return {
       id: record.id,
@@ -851,7 +855,9 @@ function workpieceSummary(record: WorkpieceRecord, includeUpstream: boolean): Wo
   if (record.output) {
     summary.output = record.output;
   }
-  if (record.look) {
+  if (iconGenerating) {
+    summary.look = { ...record.look, generating: true };
+  } else if (record.look) {
     summary.look = record.look;
   }
   if (record.upstream && includeUpstream) {
@@ -1425,6 +1431,42 @@ class OverseerImpl implements AgentHooks {
   // fastest: as large files are stored, and as agent turns start.
   #reportedStorageBytes: number | undefined;
   readonly storageBytesSubscribers = new Set<(storageBytes: number | undefined) => void>();
+  readonly workspaceIconGeneratingSubscribers = new Set<(generating: true | undefined) => void>();
+  readonly #gadgetIconGeneratingSubscribers = new Set<(gadgetId: WorkpieceId) => void>();
+  #generatingWorkspaceIcon = false;
+  #lastWorkspaceIconGenerating: true | undefined = undefined;
+  readonly #generatingGadgetIcons = new Set<WorkpieceId>();
+
+  /** Ephemeral in-memory indicator for subscribeToMetadata(); never persisted in SQLite. */
+  workspaceIconGenerating(): true | undefined {
+    if (!this.#generatingWorkspaceIcon || this.storage.deleting.get() ||
+        !this.storage.chatMeta.get(0) || this.storage.look.get()?.custom) {
+      return undefined;
+    }
+    let status = this.storage.customIcon.get();
+    if (status === "pinned" || status === "pending_pinned") return undefined;
+    return true;
+  }
+
+  notifyWorkspaceIconGenerating(): void {
+    let next = this.workspaceIconGenerating();
+    if (next === this.#lastWorkspaceIconGenerating) return;
+    this.#lastWorkspaceIconGenerating = next;
+    for (let subscriber of this.workspaceIconGeneratingSubscribers) subscriber(next);
+  }
+
+  #isGadgetIconGenerating(record: WorkpieceRecord): boolean {
+    return record.type === "gadget" &&
+      this.#generatingGadgetIcons.has(record.id) &&
+      !record.iconPinned &&
+      !record.look?.custom &&
+      !this.storage.deleting.get();
+  }
+
+  clearGadgetIconGenerating(gadgetId: WorkpieceId, notify: boolean = true): void {
+    if (!this.#generatingGadgetIcons.delete(gadgetId) || !notify) return;
+    for (let subscriber of this.#gadgetIconGeneratingSubscribers) subscriber(gadgetId);
+  }
 
   // How many bytes the workspace stores. Metadata subscribers hear of a change by a tenth of a GB.
   sampleStorageBytes(): number {
@@ -3101,6 +3143,13 @@ class OverseerImpl implements AgentHooks {
       }
       record.commitId = initialCommitId;
     }
+    // Mark scratch gadgets created inside an opted-in agent turn as generating before put() so
+    // live workpiece subscribers show the loading state from frame 0 with no preset flash.
+    if (!blueprint && chatId !== undefined && !record.look?.custom &&
+        this.storage.activeAgents.get(chatId)?.drawCustomIcon === true &&
+        gadgetIconSubject(record.title, record.look?.icon) !== undefined) {
+      this.#generatingGadgetIcons.add(record.id);
+    }
     this.storage.gadgets.put(record);
     if (chatId !== undefined) {
       this.recordGadgetAnalytics({
@@ -3695,15 +3744,23 @@ class OverseerImpl implements AgentHooks {
     let gadgets = this.storage.gadgets;
     subscriber = subscriber.dup();  // keep stub after return
 
-    let toSummary = (record: WorkpieceRecord) => workpieceSummary(record, includePending);
+    let toSummary = (record: WorkpieceRecord) =>
+        workpieceSummary(record, includePending, this.#isGadgetIconGenerating(record));
 
     let gatekeepers = this.storage.gatekeepers;
     let disposed = false;
+    let gadgetIconGeneratingSubscriber = (gadgetId: WorkpieceId) => {
+      let record = gadgets.get(gadgetId);
+      if (record && published(record)) {
+        subscriber.entry(toSummary(record)).catch(unsubscribe);
+      }
+    };
     let unsubscribe = () => {
       if (disposed) return;
       disposed = true;
       gadgets.unsubscribe(dbSubscriber);
       gatekeepers.unsubscribe(spawnerSubscriber);
+      this.#gadgetIconGeneratingSubscribers.delete(gadgetIconGeneratingSubscriber);
       subscriber[Symbol.dispose]();
     };
 
@@ -3750,6 +3807,7 @@ class OverseerImpl implements AgentHooks {
 
     gadgets.subscribe(dbSubscriber);
     gatekeepers.subscribe(spawnerSubscriber);
+    this.#gadgetIconGeneratingSubscribers.add(gadgetIconGeneratingSubscriber);
 
     // @ts-expect-error Bugs in native RPC types make this not work currently.
     return new NativeRpcStub<{}>({
@@ -5110,19 +5168,25 @@ class OverseerImpl implements AgentHooks {
       // in-memory caches to reflect them; drop both so later reads rebuild from storage.
       this.#chatContentCache.delete(chatId);
       this.#liveWindowCache.delete(chatId);
+      for (let {gadgetId} of step.createdGadgets) this.clearGadgetIconGenerating(gadgetId);
       throw err;
     }
+    let enqueued = new Set<WorkpieceId>();
     if (gadgetDraws.length > 0 && this.ownerId && !this.storage.deleting.get()) {
       let live = this.#liveChats.get(chatId);
       if (live?.iconTurn && !live.cancelController.signal.aborted) {
         let {modelConfig, initiator: turnInitiator, userGateway} = live.iconTurn;
         let signal = live.cancelController.signal;
         for (let {gadgetId, subject, expectedTitle} of gadgetDraws) {
+          enqueued.add(gadgetId);
           this.#enqueueGadgetIconDraw(
               gadgetId, subject, expectedTitle, chatId, modelConfig, turnInitiator, userGateway,
               signal);
         }
       }
+    }
+    for (let {gadgetId} of step.createdGadgets) {
+      if (!enqueued.has(gadgetId)) this.clearGadgetIconGenerating(gadgetId);
     }
     return committed;
   }
@@ -12839,31 +12903,38 @@ class OverseerImpl implements AgentHooks {
     userGateway: UserGatewayRouting | undefined,
     signal: AbortSignal,
   ): Promise<void> {
-    let custom = await this.#completeCustomIcon({
-      source: "workspace-icon",
-      eventPrefix: "workspace.icon",
-      chatId: 0,
-      prompt: workspaceIconPrompt(subject),
-      maxTokens: 1200,
-      parse: parseWorkspaceCustomIcon,
-      modelConfig,
-      initiator,
-      userGateway,
-      signal,
-    });
-    if (!custom) return;
-    let status = this.storage.customIcon.get();
-    if (!this.ownerId || this.storage.deleting.get() ||
-        (status !== "done" && status !== "pinned") || !this.storage.chatMeta.get(0)) {
-      return;
+    this.#generatingWorkspaceIcon = true;
+    this.notifyWorkspaceIconGenerating();
+    try {
+      let custom = await this.#completeCustomIcon({
+        source: "workspace-icon",
+        eventPrefix: "workspace.icon",
+        chatId: 0,
+        prompt: workspaceIconPrompt(subject),
+        maxTokens: 1200,
+        parse: parseWorkspaceCustomIcon,
+        modelConfig,
+        initiator,
+        userGateway,
+        signal,
+      });
+      if (!custom) return;
+      let status = this.storage.customIcon.get();
+      if (!this.ownerId || this.storage.deleting.get() ||
+          (status !== "done" && status !== "pinned") || !this.storage.chatMeta.get(0)) {
+        return;
+      }
+      // If the user already pinned a shape while the draw ran, store `custom` for the picker
+      // without overriding their active selection.
+      this.storage.look.put({
+        ...this.storage.look.get(),
+        ...(status === "pinned" ? {} : { shape: "custom" }),
+        custom,
+      });
+    } finally {
+      this.#generatingWorkspaceIcon = false;
+      this.notifyWorkspaceIconGenerating();
     }
-    // If the user already pinned a shape while the draw ran, store `custom` for the picker
-    // without overriding their active selection.
-    this.storage.look.put({
-      ...this.storage.look.get(),
-      ...(status === "pinned" ? {} : { shape: "custom" }),
-      custom,
-    });
   }
 
   #enqueueGadgetIconDraw(
@@ -12888,35 +12959,44 @@ class OverseerImpl implements AgentHooks {
     userGateway: UserGatewayRouting | undefined,
     signal: AbortSignal,
   ): Promise<void> {
-    if (signal.aborted || !this.ownerId || this.storage.deleting.get()) return;
-    let initial = this.storage.gadgets.get(gadgetId);
-    if (initial?.type !== "gadget" || initial.look?.custom || initial.title !== expectedTitle) return;
+    try {
+      if (signal.aborted || !this.ownerId || this.storage.deleting.get()) return;
+      let initial = this.storage.gadgets.get(gadgetId);
+      if (initial?.type !== "gadget" || initial.look?.custom || initial.title !== expectedTitle) {
+        return;
+      }
 
-    let custom = await this.#completeCustomIcon({
-      source: "gadget-icon",
-      eventPrefix: "gadget.icon",
-      chatId,
-      workpieceId: gadgetId,
-      expectedTitle,
-      prompt: gadgetIconPrompt(subject),
-      maxTokens: 1000,
-      parse: parseGadgetCustomIcon,
-      modelConfig,
-      initiator,
-      userGateway,
-      signal,
-    });
-    if (!custom || !this.ownerId || this.storage.deleting.get()) return;
-    // Re-read synchronously right before putting so a reverted, deleted, or renamed gadget does
-    // not receive stale artwork, while concurrent colour/pin edits are preserved.
-    let current = this.storage.gadgets.get(gadgetId);
-    if (current?.type !== "gadget" || current.title !== expectedTitle) return;
-    current.look = {
-      ...current.look,
-      ...(current.iconPinned ? {} : { icon: "custom" }),
-      custom,
-    };
-    this.storage.gadgets.put(current);
+      let custom = await this.#completeCustomIcon({
+        source: "gadget-icon",
+        eventPrefix: "gadget.icon",
+        chatId,
+        workpieceId: gadgetId,
+        expectedTitle,
+        prompt: gadgetIconPrompt(subject),
+        maxTokens: 1000,
+        parse: parseGadgetCustomIcon,
+        modelConfig,
+        initiator,
+        userGateway,
+        signal,
+      });
+      if (!custom || !this.ownerId || this.storage.deleting.get()) return;
+      // Re-read synchronously right before putting so a reverted, deleted, or renamed gadget does
+      // not receive stale artwork, while concurrent colour/pin edits are preserved.
+      let current = this.storage.gadgets.get(gadgetId);
+      if (current?.type !== "gadget" || current.title !== expectedTitle) return;
+      // Clear generating before put() so live workpiece subscribers see a single transition into
+      // the generated custom icon.
+      this.#generatingGadgetIcons.delete(gadgetId);
+      current.look = {
+        ...current.look,
+        ...(current.iconPinned ? {} : { icon: "custom" }),
+        custom,
+      };
+      this.storage.gadgets.put(current);
+    } finally {
+      this.clearGadgetIconGenerating(gadgetId);
+    }
   }
   // Generate a title for the whole gadget, called only after code starts being written.
   async generateGadgetTitle(chatId: number, modelConfig: AiModelConfig,
@@ -16304,6 +16384,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       role: "build",
       defaultGadgetId: this.impl.defaultGadgetId,
       storageBytes: this.impl.reportedStorageBytes(),
+      ...(this.impl.workspaceIconGenerating() ? { iconGenerating: true as const } : {}),
     };
     if (!this.isOwner) {
       result.owner = await retryOnDoReset(() => this.#owner.whoami(), this.impl.logger);
@@ -16331,6 +16412,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       role: "build",
       defaultGadgetId: this.impl.defaultGadgetId,
       storageBytes: this.impl.reportedStorageBytes(),
+      ...(this.impl.workspaceIconGenerating() ? { iconGenerating: true as const } : {}),
     };
     if (owner) metadata.owner = owner;
 
@@ -16379,6 +16461,11 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       metadata.storageBytes = value;
       callback(metadata).catch(unsubscribe);
     };
+    let iconGeneratingSubscriber = (value: true | undefined) => {
+      if (value) metadata.iconGenerating = true;
+      else delete metadata.iconGenerating;
+      callback(metadata).catch(unsubscribe);
+    };
 
     let unsubscribe = () => {
       this.impl.storage.title.unsubscribe(titleSubscriber);
@@ -16387,6 +16474,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       this.impl.storage.ownerInvitesOnly.unsubscribe(ownerInvitesOnlySubscriber);
       this.impl.storage.actions.unsubscribe(actionsSubscriber);
       this.impl.storageBytesSubscribers.delete(storageSubscriber);
+      this.impl.workspaceIconGeneratingSubscribers.delete(iconGeneratingSubscriber);
       callback[Symbol.dispose]();
     };
 
@@ -16396,6 +16484,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     this.impl.storage.ownerInvitesOnly.subscribe(ownerInvitesOnlySubscriber);
     this.impl.storage.actions.subscribe(actionsSubscriber);
     this.impl.storageBytesSubscribers.add(storageSubscriber);
+    this.impl.workspaceIconGeneratingSubscribers.add(iconGeneratingSubscriber);
 
     callback(metadata).catch(unsubscribe);
 
@@ -16443,9 +16532,15 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
           currentStatus === "pending" || currentStatus === "pending_pinned"
               ? "pending_pinned"
               : "pinned");
+      this.impl.notifyWorkspaceIconGenerating();
     }
-    // Awaited for the owner as setTitle() awaits the title.
+    // Awaited for the owner as setTitle() awaits the title; for a builder caller, also wait
+    // best-effort for their own listing pass (a failure is retried by the alarm) so their feed
+    // reflects the change before setLook() resolves.
     await this.impl.userUpdateAttempt(ownerId);
+    if (this.clientUserId !== ownerId) {
+      await Promise.allSettled([this.impl.userUpdateAttempt(this.clientUserId)]);
+    }
   }
 
   async subscribeToWorkpieces(subscriber: RpcStub<WorkpiecesSubscriber>): Promise<RpcStub<{}>> {
@@ -17754,6 +17849,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       if (look && (look.custom || look.shape === "custom")) {
         this.impl.storage.look.put(stripCustomLook(look));
       }
+      this.impl.notifyWorkspaceIconGenerating();
     }
 
     // Clean up all in-memory live state for this chat.
@@ -19062,12 +19158,16 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
     let record = this.impl.getGadgetRecord(this.id);
     // Clear draft-title artwork when a provisional gadget is renamed before Keep so a discarded
     // draft title's drawing cannot ship into a kept or shared gadget.
-    if (record.pending !== undefined && record.title !== title && record.look &&
-        (record.look.custom || record.look.icon === "custom")) {
-      let nextLook: GadgetLook = {};
-      if (record.look.icon && record.look.icon !== "custom") nextLook.icon = record.look.icon;
-      if (record.look.color) nextLook.color = record.look.color;
-      record.look = Object.keys(nextLook).length > 0 ? nextLook : undefined;
+    if (record.pending !== undefined && record.title !== title) {
+      // Clear generating and any draft-title custom artwork so a discarded draft title neither
+      // stays spinning nor ships into a kept or shared gadget.
+      this.impl.clearGadgetIconGenerating(this.id, false);
+      if (record.look && (record.look.custom || record.look.icon === "custom")) {
+        let nextLook: GadgetLook = {};
+        if (record.look.icon && record.look.icon !== "custom") nextLook.icon = record.look.icon;
+        if (record.look.color) nextLook.color = record.look.color;
+        record.look = Object.keys(nextLook).length > 0 ? nextLook : undefined;
+      }
     }
     record.title = title;
     this.impl.storage.gadgets.put(record);

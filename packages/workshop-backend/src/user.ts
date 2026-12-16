@@ -1467,7 +1467,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       record.lastActive = now;
       if (listingRev === undefined || taken === undefined || listingRev >= taken) record.title = title;
       record.owner = ownerProfile;
-      record.role = role;
+      this.#applySharedRole(record, role);
       if (seedPending) record.chatSeedPending = true;
       else delete record.chatSeedPending;
       this.storage.gadgets.put(record);
@@ -1520,6 +1520,16 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     }
   }
 
+  #applySharedRole(record: GadgetRecord, role: CollaboratorRole): void {
+    record.role = role;
+    // Only "build" listings are paused for chat access (see syncWorkspaceListing()), and "use"
+    // collaborators cannot read chat 0's prompt-derived custom icon.
+    if (role === "use") {
+      delete record.chatAccessRequired;
+      if (record.look) record.look = stripCustomLook(record.look);
+    }
+  }
+
   /**
    * Updates the presentation-only role cached for a shared workspace listing. Authorization still
    * comes from the Overseer's live sharing graph; this only keeps the listing's available actions
@@ -1528,13 +1538,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   async updateSharedWorkspaceRole(workspaceId: string, role: CollaboratorRole): Promise<void> {
     let record = this.storage.gadgets.get(workspaceId);
     if (!record?.owner) return;
-    record.role = role;
-    // Only "build" listings are paused for chat access (see syncWorkspaceListing()), and "use"
-    // collaborators cannot read chat 0's prompt-derived custom icon.
-    if (role === "use") {
-      delete record.chatAccessRequired;
-      if (record.look) record.look = stripCustomLook(record.look);
-    }
+    this.#applySharedRole(record, role);
     this.storage.gadgets.put(record);
     if (role === "use") this.#forgetUnreadWorkspace(workspaceId);
   }

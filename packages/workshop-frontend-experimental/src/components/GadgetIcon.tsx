@@ -1,5 +1,7 @@
+import { useState } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
 import { hugeIcon } from '@gadgets/ui'
+import './CustomIconMotion.css'
 import type { GadgetIcon as GadgetPicture, GadgetLook } from '@/prefs/preferenceFields'
 import {
   AiMagicIcon, Airplane01Icon, AppWindowIcon, BookOpen01Icon, BubbleChatIcon, Bug01Icon, Calculator01Icon,
@@ -94,9 +96,59 @@ const GLYPHS = {
  * it from a workspace, whose icon is a solid shape with letters on it (`WorkspaceIcon`). It is the
  * colour of the text it is in until it is given a `color`, one of a workspace's.
  */
-export const GadgetIcon = ({ icon = 'app', color = 'contrast', custom, size = '1em', weight = 'regular', className, ...props }: GadgetLook & IconProps) => {
+// Rounded squircle matching Hugeicons' 24x24 optical frame, traced smoothly while a custom icon draws.
+const LOADING_OUTLINE =
+  'M12 3.25C17.25 3.25 20.75 6.75 20.75 12C20.75 17.25 17.25 20.75 12 20.75C6.75 20.75 3.25 17.25 3.25 12C3.25 6.75 6.75 3.25 12 3.25Z'
+const LOADING_SPARK =
+  'M12 9.25L12.75 11.25L14.75 12L12.75 12.75L12 14.75L11.25 12.75L9.25 12L11.25 11.25Z'
+
+export const GadgetIcon = ({ icon = 'app', color = 'contrast', custom, generating, size = '1em', weight = 'regular', className, ...props }: GadgetLook & IconProps) => {
+  const isCustom = icon === 'custom' && custom !== undefined && custom.paths.length > 0
+  const isGenerating = Boolean(generating) && !isCustom
+  const [transition, setTransition] = useState({ wasGenerating: isGenerating, reveal: false })
+  if (transition.wasGenerating !== isGenerating) {
+    setTransition({ wasGenerating: isGenerating, reveal: transition.wasGenerating && !isGenerating && isCustom })
+  }
+  const reveal = transition.reveal && isCustom
+
   const colorClass = Object.hasOwn(GADGET_LINES, color) ? GADGET_LINES[color] : undefined
-  if (icon === 'custom' && custom !== undefined && custom.paths.length > 0) {
+  const strokeWidth = weight === 'bold' ? 2.25 : 1.5
+
+  if (isGenerating) {
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        width={size}
+        height={size}
+        fill="none"
+        aria-hidden="true"
+        data-icon-generating=""
+        className={cn(className, colorClass)}
+        {...props}
+      >
+        <path
+          d={LOADING_OUTLINE}
+          stroke="currentColor"
+          strokeWidth={strokeWidth}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          opacity={0.18}
+        />
+        <path
+          d={LOADING_OUTLINE}
+          pathLength={100}
+          stroke="currentColor"
+          strokeWidth={strokeWidth}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="gadget-icon-trace"
+        />
+        <path d={LOADING_SPARK} fill="currentColor" className="gadget-icon-spark" />
+      </svg>
+    )
+  }
+
+  if (isCustom) {
     return (
       <svg
         viewBox="0 0 24 24"
@@ -104,11 +156,11 @@ export const GadgetIcon = ({ icon = 'app', color = 'contrast', custom, size = '1
         height={size}
         fill="none"
         stroke="currentColor"
-        strokeWidth={weight === 'bold' ? 2.25 : 1.5}
+        strokeWidth={strokeWidth}
         strokeLinecap="round"
         strokeLinejoin="round"
         aria-hidden="true"
-        className={cn(className, colorClass)}
+        className={cn(className, colorClass, reveal && 'icon-custom-reveal')}
         {...props}
       >
         {custom.paths.map((d, index) => <path key={index} d={d} />)}

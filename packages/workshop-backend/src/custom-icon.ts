@@ -13,7 +13,7 @@ import type {
 export function stripCustomLook(look: WorkspaceLook): WorkspaceLook;
 export function stripCustomLook(look: WorkspaceLook | undefined): WorkspaceLook | undefined;
 export function stripCustomLook(look: WorkspaceLook | undefined): WorkspaceLook | undefined {
-  if (!look || (!look.custom && look.shape !== "custom")) return look;
+  if (!look || (!look.custom && look.shape !== "custom" && !look.generating)) return look;
   let out: WorkspaceLook = {};
   if (look.shape && look.shape !== "custom") out.shape = look.shape;
   if (look.color) out.color = look.color;

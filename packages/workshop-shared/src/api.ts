@@ -5562,6 +5562,12 @@ export type WorkspaceMetadata = {
    */
   look?: WorkspaceLook;
 
+  /**
+   * True while the workspace's Overseer is generating a custom icon in the background. Ephemeral
+   * live metadata only (never persisted; absent once the icon lands, fails, or a user picks a shape).
+   */
+  iconGenerating?: true;
+
   /** Whether the user has pinned this workspace to the top of their list. */
   pinned?: boolean;
 
@@ -5764,6 +5770,8 @@ export type WorkspaceLook = {
   shape?: WorkspaceLookShape;
   color?: IconColor;
   custom?: WorkspaceCustomIcon;
+  /** True while a custom workspace icon is being generated in the background (ephemeral). */
+  generating?: true;
 };
 
 /** The client-writable fields of `WorkspaceLook` accepted by `Overseer.setLook()`. */
@@ -5808,6 +5816,8 @@ export type GadgetLook = {
   color?: IconColor;
   /** Server-generated custom glyph, selectable when `icon` is `"custom"`. */
   custom?: GadgetCustomIcon;
+  /** True while a custom gadget icon is being generated in the background (ephemeral). */
+  generating?: true;
 };
 
 /** The client-writable fields of `GadgetLook` accepted by `GadgetClient.setLook()`. */
@@ -6421,7 +6431,6 @@ export interface Overseer extends RpcTarget {
   /**
    * Instruct the workspace to delete itself, removing it from the User's workspace list and
    * deleting all data. Further method calls will fail.
-
    *
    * TODO: Implement undelete, maybe using PITR...
    */

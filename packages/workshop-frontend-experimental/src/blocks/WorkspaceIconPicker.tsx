@@ -24,7 +24,7 @@ export const WorkspaceIconPicker = ({ label, look, onLookChange }: WorkspaceIcon
   return (
     <DropdownMenu
       // In a span, so that it keeps its own size rather than taking the Button's size for an icon.
-      icon={<span className="grid"><WorkspaceIcon label={label} shape={shape} color={color} custom={look?.custom} /></span>}
+      icon={<span className="grid"><WorkspaceIcon label={label} shape={shape} color={color} custom={look?.custom} generating={look?.generating} /></span>}
       aria-label="Workspace icon"
       triggerVariant="ghost"
       // As a title that can be renamed is: a rounded surface when pointed at. Its room is taken
