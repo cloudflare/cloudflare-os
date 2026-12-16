@@ -35,8 +35,8 @@ export type ConnectCompletionCallback<User = Fetcher<GatekeeperUser>> = {
 export type OAuthCompletionAttempt = {
   /** True on a brand-new account connection; omitted/false on a reconnect. */
   firstConnect?: boolean;
-  /** Connection generation active when `beginOAuthFlow` started, if recorded. */
-  startedUnder?: string;
+  /** Connection generation active when `beginOAuthFlow` started; every install and stage is fenced by it. */
+  startedUnder: string;
 };
 
 /** Provider exchange and validation outcome handed to {@link completeOAuthAttempt}. */
@@ -147,8 +147,8 @@ export type CommitOAuthReconnectOptions<Grant, Stage> = {
   extract(staged: Stage): {
     /** Canonical credential grant to install. */
     grant: Grant;
-    /** Connection generation active when the reconnect started, when recorded in the stage. */
-    startedUnder?: string;
+    /** Connection generation active when the reconnect started. */
+    startedUnder: string;
     /** Synchronous companion write executed after `creds.connect()` succeeds. */
     writeMetadata?(): void;
   };
@@ -192,8 +192,7 @@ export async function completeOAuthAttempt<
   }
 
   const firstConnect = Boolean(attempt.firstConnect);
-  // Capture pre-upgrade attempts lacking `startedUnder` before awaiting `exchange`.
-  const startedUnder = attempt.startedUnder ?? creds.connectionGeneration();
+  const { startedUnder } = attempt;
 
   const outcome = await exchange(attempt, { firstConnect, startedUnder });
   if (outcome.kind === "refused") return { kind: "refused", refusal: outcome.refusal };
@@ -249,7 +248,7 @@ export async function completeOAuthAttempt<
 
 /**
  * Commits a Workshop-confirmed reconnect stage: consumes the exact `stageId`, installs its grant
- * fenced by `startedUnder` when present, disposes the grant if overtaken, and writes any companion
+ * fenced by `startedUnder`, disposes the grant if overtaken, and writes any companion
  * metadata synchronously after `creds.connect()` succeeds.
  * @param options Commit storage, coordinator, stage id, extractor, and provider messages.
  * @returns The committed stage payload.
@@ -265,7 +264,7 @@ export async function commitOAuthReconnect<Grant, Stage>(
 
   const { grant, startedUnder, writeMetadata } = extract(staged);
   try {
-    creds.connect(grant, startedUnder !== undefined ? { ifGeneration: startedUnder } : {});
+    creds.connect(grant, { ifGeneration: startedUnder });
   } catch (error) {
     if (!isConnectionSuperseded(error)) throw error;
     await dispose?.(grant, "superseded");

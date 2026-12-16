@@ -5,15 +5,15 @@ import {
   type ConnectCompletionCallback,
   type OAuthDisposalReason,
 } from "../../src/connect-completion";
-import { advanceToOAuth, putInitiation, NONCE_KEY, type StoredNonce } from "../../src/connect-handshake";
+import { advanceToOAuth, putInitiation } from "../../src/connect-handshake";
 import { peekStagedCredentials, stageCredentials } from "../../src/credential-stage";
 import { CredentialCoordinator } from "../../src/credentials";
 import type { KvMutable } from "../../src/kv";
 import { fakeKv } from "../fake-kv";
 
 type Grant = { accessToken: string; refreshToken: string; expiresAt: number };
-type Attempt = { firstConnect?: boolean; startedUnder?: string; codeVerifier: string };
-type Stage = { grant: Grant; startedUnder?: string; identity?: string };
+type Attempt = { firstConnect?: boolean; startedUnder: string; codeVerifier: string };
+type Stage = { grant: Grant; startedUnder: string; identity?: string };
 type Refusal = { title: string; detail: string };
 
 const MESSAGES = {
@@ -60,7 +60,7 @@ function makeHarness() {
 function armOAuth(
   kv: KvMutable,
   creds: CredentialCoordinator<Grant>,
-  options: { firstConnect?: boolean; now?: number; omitStartedUnder?: boolean } = {},
+  options: { firstConnect?: boolean; now?: number } = {},
 ): string {
   const now = options.now ?? 1_000;
   putInitiation<Pick<Attempt, "firstConnect">>(
@@ -68,7 +68,7 @@ function armOAuth(
   );
   const oauthNonce = advanceToOAuth<Attempt>(kv, "init-nonce", now + 1, () => ({
     codeVerifier: "verifier-1",
-    ...(options.omitStartedUnder ? {} : { startedUnder: creds.connectionGeneration() }),
+    startedUnder: creds.connectionGeneration(),
   }));
   if (!oauthNonce) throw new Error("failed to advance to oauth");
   return oauthNonce;
@@ -354,39 +354,6 @@ describe("completeOAuthAttempt", () => {
     expect(dispose).toHaveBeenCalledWith(slowGrant, "superseded");
     expect(reconnectComplete).not.toHaveBeenCalled();
     expect(peekStagedCredentials<Stage>(kv, 1_007)?.creds.grant.accessToken).toBe("newer-3");
-  });
-
-  it("captures missing pre-upgrade startedUnder before exchange and still fences overtaken commits", async () => {
-    const { kv, creds, storage, reconnectComplete, createUser, dispose } = makeHarness();
-    const live: Grant = { accessToken: "live-1", refreshToken: "ref-live", expiresAt: 100_000 };
-    creds.connect(live);
-    const legacyNonce = armOAuth(kv, creds, { firstConnect: false, now: 1_000, omitStartedUnder: true });
-    // Verify the stored pre-upgrade nonce truly has no startedUnder.
-    expect(kv.get<StoredNonce<Attempt>>(NONCE_KEY)?.startedUnder).toBeUndefined();
-
-    const grant: Grant = { accessToken: "reconnected", refreshToken: "ref-r", expiresAt: 200_000 };
-    await completeOAuthAttempt<Attempt, Grant, Stage, never, string>({
-      kv, storage, creds, oauthNonce: legacyNonce, now: 1_005,
-      exchange: async (_attempt, ctx) => ({
-        kind: "authorized",
-        grant,
-        stage: { grant, startedUnder: ctx.startedUnder },
-      }),
-      createUser, dispose, messages: MESSAGES,
-    });
-    const stageId = reconnectComplete.mock.calls[0]![0];
-
-    // Another reconnect commits first, moving the connection generation.
-    creds.connect({ accessToken: "winner", refreshToken: "ref-w", expiresAt: 300_000 });
-
-    await expect(commitOAuthReconnect<Grant, Stage>({
-      kv, creds, stageId, now: 1_010,
-      extract: staged => ({ grant: staged.grant, startedUnder: staged.startedUnder }),
-      dispose, messages: MESSAGES,
-    })).rejects.toThrow(MESSAGES.superseded);
-
-    expect(dispose).toHaveBeenCalledWith(grant, "superseded");
-    expect(creds.stored()?.accessToken).toBe("winner");
   });
 
   it("discards a reconnect when connection generation moved even if callback and claimed nonce survive", async () => {
