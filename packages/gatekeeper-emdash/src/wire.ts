@@ -206,8 +206,11 @@ async function catalogTools(
     throw new PluginDefinitionError("Choose existing EmDash plugin tools by their exact names.");
   return Promise.all(matches.values());
 }
-export async function digest(parts: unknown[]) {
-  const bytes = new TextEncoder().encode(JSON.stringify(parts));
+export function digest(parts: unknown[]) {
+  return sha256Hex(JSON.stringify(parts));
+}
+export async function sha256Hex(text: string) {
+  const bytes = new TextEncoder().encode(text);
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (n) =>
     n.toString(16).padStart(2, "0"),
   ).join("");

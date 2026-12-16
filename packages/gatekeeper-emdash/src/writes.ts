@@ -70,7 +70,6 @@ export interface ChangePreview {
   stagesDraft?: boolean;
   bindsReference?: boolean;
   sectionRemovals?: string[];
-  replacedPlanDigest?: string;
   restoreBaseline?: string;
   restoreScheduledAt?: string;
   cancelScheduledAt?: string;
@@ -1224,7 +1223,6 @@ export type EditCheck = {
   preview?: ChangePreview;
   contentToolFields?: Data;
   selectedField?: Data;
-  replacedPlanDigest?: string;
 };
 
 /** Check the wire format even when a draft has not been assigned its permanent ID. */
@@ -1378,12 +1376,11 @@ export async function checkEdit(
     if (
       typeof operation.planDigest !== "string" ||
       !operation.planDigest ||
-      operation.planDigest !== (preview ? a.planDigest : check.replacedPlanDigest)
+      operation.planDigest !== a.planDigest
     )
       throw new ActionApplyError(
         "The import plan changed or its digest is missing. Reread plan(), reconcile all choices and submit analyze({ planDigest, choices }) with that digest.",
       );
-    if (preview) preview.replacedPlanDigest = operation.planDigest;
   }
   if (r.kind === "Import" && method === "advance") {
     // EmDash checks digests before reserving the plan. Only the reserved

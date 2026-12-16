@@ -159,6 +159,8 @@ export function verdict(ref: Ref, method: string, args: Data, requiresReview: bo
     )
   )
     return false;
+  // Rule 1. Replacing choices can erase saved author mappings and settings.
+  if (ref.kind === "Import" && method === "analyze" && args.choices !== undefined) return false;
   // Rule 1. A theme can lose a whole section when the slug it uses disappears.
   if (ref.kind === "Section" && method === "update") {
     const patch = obj(args.patch);
@@ -367,7 +369,6 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (folder) preview.inline("Media folder", folder);
   if (id) preview.inline(words(x.ref.kind) + " ID", id);
   if (locale) preview.inline("Locale", locale);
-  if (x.replacedPlanDigest) preview.inline("Plan being replaced", x.replacedPlanDigest);
   if (x.ref.kind === "Import" && x.method === "resumeAfterReview" && x.review) {
     const params = obj(x.review.params);
     preview.inline("Package digest", String(params.packageDigest));

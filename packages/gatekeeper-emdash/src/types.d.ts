@@ -1590,7 +1590,8 @@ export interface EmDashImport {
    */
   analyze(edit?: { planDigest: string; choices: EmDashImportChoices }): Promise<void>;
 
-  /** Reads the analyzed plan, including blockers and both digests needed to execute it. */
+  /** Reads the analyzed plan, including blockers and both digests needed to execute it.
+   * Workshop verifies the complete plan before returning its summary. Reread on a digest mismatch. */
   plan(): Promise<EmDashImportPlan>;
 
   /** Starts the reviewed import. With only transfer:analyze, use MCP to request one-time approval

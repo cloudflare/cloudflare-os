@@ -46,6 +46,7 @@ import {
   route,
   rows,
   segment as seg,
+  sha256Hex,
   supportsResourceKey,
   str,
   temporary,
@@ -525,6 +526,25 @@ export async function memberTerm(api: Source, taxonomy: string, id: unknown) {
   if (!term) throw new Error("The term is outside the selected taxonomy.");
   return term;
 }
+// EmDash transfer format v1 orders every object's keys by UTF-16 code unit.
+// Serialize entries directly: JSON.stringify on a reconstructed object would
+// reorder numeric keys in principalMappings. Input is parsed REST JSON.
+function canonicalPlanJson(value: unknown, depth = 0): string {
+  if (value === null || typeof value !== "object") {
+    if (typeof value === "number" && !Number.isFinite(value))
+      throw new Error("Invalid number in the EmDash import plan.");
+    return JSON.stringify(value);
+  }
+  if (depth >= 64) throw new Error("EmDash import plan exceeds the format's nesting limit.");
+  if (Array.isArray(value))
+    return "[" + value.map((item) => canonicalPlanJson(item, depth + 1)).join(",") + "]";
+  const fields = obj(value);
+  const entries = Object.keys(fields)
+    .toSorted()
+    .map((key) => JSON.stringify(key) + ":" + canonicalPlanJson(fields[key], depth + 1));
+  return "{" + entries.join(",") + "}";
+}
+
 function importSetting(value: unknown) {
   const setting = obj(value ?? {});
   return {
@@ -2677,6 +2697,12 @@ export async function lookup(
     case "Import.plan": {
       const d = await api.get(operation() + "/plan");
       const plan = obj(d.plan);
+      // The staged file and the operation row are read and updated separately.
+      // Check the entire file, including fields omitted from the public result.
+      if ("sha256:" + (await sha256Hex(canonicalPlanJson(plan))) !== d.planDigest)
+        throw new Error(
+          "The import plan does not match its digest. Reread plan() before editing or executing.",
+        );
       const settings = obj(plan.settings ?? {});
       return result({
         ...pick(plan, "packageDigest counts warnings blockers transformations"),

@@ -875,7 +875,13 @@ export class Test extends DurableObject {
         if (settings.title.package !== "New" || settings.title.target !== "Old")
           throw Error("import settings missing");
         await plannedImport.analyze({ planDigest, choices: { siteTitle: "package" } });
-        if (transferQueue.actions.length !== 2) throw Error("checked choices were not queued");
+        if (
+          transferQueue.actions.length !== 2 ||
+          !transferQueue.actions[0].autoApprovable ||
+          transferQueue.actions[1].autoApprovable ||
+          transferQueue.observations.length !== 1
+        )
+          throw Error("import reads and choice replacement require separate decisions");
         const expandTransfer = await transferUser.ensureResources(["export"]);
         const expansion = await worker.fetch(new Request(expandTransfer.url), this.env, this.ctx);
         const html = await expansion.text();

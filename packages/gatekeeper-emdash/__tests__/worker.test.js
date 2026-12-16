@@ -583,10 +583,14 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       "admin/transfer/exports/one": operation,
       "admin/transfer/imports/one": operation,
       "admin/transfer/imports/planned": {
-        operation: { id: "planned", state: "planned", planDigest: "edit-plan" },
+        operation: {
+          id: "planned",
+          state: "planned",
+          planDigest: "sha256:f41b3e8a92ef95e2ceab5f2ea49b6c19f6fc1e413b99ad293b8eec5e753f2e4b",
+        },
       },
       "admin/transfer/imports/planned/plan": {
-        planDigest: "edit-plan",
+        planDigest: "sha256:f41b3e8a92ef95e2ceab5f2ea49b6c19f6fc1e413b99ad293b8eec5e753f2e4b",
         plan: {
           settings: { title: { package: "New", target: "Old" }, tagline: {} },
           decisions: { siteTitle: "target" },

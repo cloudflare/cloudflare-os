@@ -3824,10 +3824,8 @@ describe("MCP and REST adapters", () => {
     expect(queue.authorizeObservation).not.toHaveBeenCalled();
     await job.write("analyze", { planDigest: "original-plan", choices });
     expect(JSON.stringify(queue.submitAction.mock.calls[0][1])).toContain("original-plan");
-    expect(queue.authorizeObservation.mock.calls[0][0]).toMatchObject({
-      subresources: requirements(origin, [["restricted-Import", "staged"]]),
-      containsRestrictedData: true,
-    });
+    expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(false);
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
     operation.planDigest = "revised-plan";
     const result = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
     expect(result.failed?.message).toContain("reconcile");
@@ -3899,6 +3897,30 @@ describe("MCP and REST adapters", () => {
     await expect(job.write("resumeAfterReview")).rejects.toThrow("No review");
     expect(queue.authorizeObservation).not.toHaveBeenCalled();
   });
+  it("checks the full plan using EmDash v1 ordering before revealing any fields", async () => {
+    const { session, queue, get } = setup();
+    const job = await session({ kind: "Import", id: "staged" });
+    // Expected hashes here and in the Worker fixture use EmDash 1.7.1's canonical JSON.
+    const planDigest = "sha256:34ec2eee1ccbe86df83f0e3d2768f1090324c4c1c729b18afc2d700a2a81f0ef";
+    const plan = {
+      principals: [{ id: "2" }, { id: "10" }],
+      target: { siteId: "example" },
+      decisions: { principalMappings: { "2": null, "10": "user" } },
+      transformations: [{ code: "é", count: 2, ok: true }],
+    };
+    for (const patch of [
+      { target: { siteId: "other" } },
+      { decisions: { principalMappings: { "2": "user", "10": null } } },
+      { principals: plan.principals.toReversed() },
+    ]) {
+      get.mockResolvedValueOnce({ planDigest, plan: { ...plan, ...patch } });
+      await expect(job.read("plan")).rejects.toThrow("Reread plan()");
+    }
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
+    get.mockResolvedValueOnce({ planDigest, plan });
+    expect(await job.read("plan")).toMatchObject({ planDigest, choices: plan.decisions });
+    expect(queue.authorizeObservation).toHaveBeenCalledTimes(1);
+  });
   it("keeps bounded package and target settings in the private import plan", async () => {
     const { session, queue, get } = setup();
     const job = await session({ kind: "Import", id: "staged" });
@@ -3908,7 +3930,7 @@ describe("MCP and REST adapters", () => {
       unrelated: true,
     };
     get.mockResolvedValue({
-      planDigest: "revision",
+      planDigest: "sha256:cc9deecaab563e81678cb898b93eee34985a119c296567a9256d4cfec88b86f9",
       plan: { settings, decisions: { siteTitle: "package" } },
     });
     const plan = await job.read<Data>("plan");
@@ -3963,8 +3985,9 @@ describe("MCP and REST adapters", () => {
       },
       undefined,
     );
-    get.mockResolvedValueOnce({ plan: { decisions: choices }, planDigest: "updated" });
-    expect(await job.read("plan")).toMatchObject({ choices, planDigest: "updated" });
+    const planDigest = "sha256:430fbbc0d5e046631011754ce1b3d59de9a802acad16af6f2a623a0abc21a9da";
+    get.mockResolvedValueOnce({ plan: { decisions: choices }, planDigest });
+    expect(await job.read("plan")).toMatchObject({ choices, planDigest });
   });
   it.each([
     [409, "TRANSFER_LEASE_ACTIVE", false],
