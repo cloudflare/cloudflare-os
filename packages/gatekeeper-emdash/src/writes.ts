@@ -181,12 +181,16 @@ export function projectChange(ref: Ref, method: string, args: Data) {
   requireWriteAccess(ref, method, args);
   checkContentKeys(ref, method, args);
   const op = ref.kind + "." + method;
-  if (
-    op === "Moderation.bulk" &&
-    Array.isArray(args.ids) &&
-    (!args.ids.length || args.ids.length > 100 || args.ids.some((id) => !id))
-  )
-    throw new ActionApplyError("Choose 1 to 100 comments per bulk decision.");
+  if (ref.kind === "Moderation") {
+    const ids = method === "bulk" && Array.isArray(args.ids) ? args.ids : [args.id];
+    if (!ids.length || ids.length > 100)
+      throw new ActionApplyError("Choose 1 to 100 comments per bulk decision.");
+    for (const id of ids) {
+      if (typeof id !== "string" || !id.trim())
+        throw new ActionApplyError("Choose a nonempty comment ID.");
+      seg(id);
+    }
+  }
   if (op === "Discussion.start" || op === "Thread.reply" || op === "Thread.editComment") {
     const body = typeof args.body === "string" ? args.body.trim() : "";
     if (!body || body.length > 10_000)

@@ -410,7 +410,7 @@ describe("observations", () => {
     ).rejects.toThrow("100");
     await inbox.write("setStatus", { id: "one", status: "approved" });
     await inbox.write("bulk", { ids: ["two", "three"], action: "approve" });
-    await inbox.write("bulk", { ids: ["four"], action: "delete" });
+    await inbox.write("bulk", { ids: ["four"], action: "spam" });
     expect(await inbox.read("list")).toEqual([]);
     expect(await inbox.read("list", { options: { status: "approved" } })).toMatchObject([
       { id: "one", status: "approved" },
@@ -423,15 +423,78 @@ describe("observations", () => {
       }),
     ).toMatchObject([{ id: "two" }]);
     expect(await inbox.read("get", { id: "three" })).toMatchObject({ status: "approved" });
-    await expect(inbox.read("get", { id: "four" })).rejects.toThrow("deleted");
+    expect(await inbox.read("get", { id: "four" })).toMatchObject({ status: "spam" });
     await inbox.write("setStatus", { id: "three", status: "trash" });
-    expect(await inbox.read("counts")).toEqual({ pending: 0, approved: 2, trash: 1, spam: 0 });
+    expect(await inbox.read("counts")).toEqual({ pending: 0, approved: 2, trash: 1, spam: 1 });
     expect(await other.read("list")).toEqual(comments.slice(0, 2));
     for (const [observation] of queue.authorizeObservation.mock.calls)
       expect(observation).toMatchObject({
         containsRestrictedData: true,
         subresources: requirements(origin, [["restricted-Moderation"]]),
       });
+  });
+  it.each(["delete", "bulk"])(
+    "shows the reply cascade before %s and withholds incomplete moderation data",
+    async (method) => {
+      const { session, get, queue, actions } = setup();
+      const ref = { kind: "Moderation" } as const;
+      const editor = await session(ref, "editor");
+      const other = await session(ref, "other");
+      await editor.write(
+        method,
+        method === "bulk" ? { ids: ["parent"], action: "delete" } : { id: "parent" },
+      );
+      const [id, approval] = queue.submitAction.mock.calls[0];
+      expect(approval.autoApprovable).toBe(false);
+      expect(JSON.stringify(approval)).toContain("all their replies");
+      for (const read of ["list", "counts", "get"])
+        await expect(editor.read(read, { id: "child" })).rejects.toThrow(
+          "comment deletion decision",
+        );
+      expect(get).not.toHaveBeenCalled();
+      expect(queue.authorizeObservation).not.toHaveBeenCalled();
+      get.mockResolvedValue({ items: [{ id: "child", status: "pending" }] });
+      expect(await other.read("list")).toMatchObject([{ id: "child" }]);
+      await actions.reject(id);
+      expect(await editor.read("list")).toMatchObject([{ id: "child" }]);
+    },
+  );
+  it("refuses empty IDs before any moderation action can poison later reads", async () => {
+    const { session, queue, get } = setup();
+    const inbox = await session({ kind: "Moderation" });
+    for (const id of ["", "  ", "a/b"]) {
+      await expect(inbox.write("setStatus", { id, status: "spam" })).rejects.toThrow();
+      await expect(inbox.write("delete", { id })).rejects.toThrow();
+      await expect(inbox.write("bulk", { ids: ["valid", id], action: "trash" })).rejects.toThrow();
+    }
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    get.mockResolvedValueOnce({ items: [] });
+    expect(await inbox.read("list")).toEqual([]);
+  });
+  it("rescans earlier source pages for decisions queued between inbox pages", async () => {
+    const { session, get } = setup();
+    const inbox = await session({ kind: "Moderation" });
+    get.mockImplementation(async (_path, params) => {
+      if (params?.status === "approved")
+        return params.cursor
+          ? { items: [{ id: "last", status: "approved" }] }
+          : { items: [], nextCursor: "second" };
+      if (params?.status === "pending")
+        return {
+          items: [
+            { id: "one", status: "pending" },
+            { id: "two", status: "pending" },
+          ],
+        };
+      return { items: [] };
+    });
+    await inbox.write("setStatus", { id: "one", status: "approved" });
+    const pages = inbox.pages("list", { options: { status: "approved" } });
+    expect(await pages.next()).toMatchObject([{ id: "one" }]);
+    await inbox.write("bulk", { ids: ["two"], action: "approve" });
+    expect(await pages.next()).toMatchObject([{ id: "last" }, { id: "two" }]);
+    expect(await pages.next()).toBeNull();
+    pages.close();
   });
   it("retains both inbox cursors while approved comments move in from later pages", async () => {
     const { session, get, queue, actions } = setup();

@@ -229,6 +229,14 @@ export function verdict(ref: Ref, method: string, args: Data, requiresReview: bo
   return eligible[ref.kind]?.split(" ").includes(method) ?? false;
 }
 
+/** Deleting a parent comment also removes its entire reply tree. */
+export function deletesComments(change: Change) {
+  return (
+    change.ref.kind === "Moderation" &&
+    (change.method === "delete" || (change.method === "bulk" && change.args.action === "delete"))
+  );
+}
+
 export function describeAction(grant: Grant, x: Change): ActionPresentation {
   const kind = kindFor(x.ref.kind, x.method);
   let summary = kind.label + " on " + new URL(grant.origin).host + ".";
@@ -296,6 +304,9 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (x.ref.kind === "Bylines" && x.method === "delete")
     summary =
       "Delete this byline. If this is the last locale variant, EmDash removes all credits to it and clears primary bylines across the site, including published entries.";
+  if (deletesComments(x))
+    summary =
+      "Permanently delete the selected comments and all their replies, including approved, pending, spam and trashed replies.";
   const preview = buildDescription(summary).inline("Site", grant.origin);
   const { collection, folder, entry, id, locale } = x.ref;
   if (collection) preview.inline("Collection", collection);

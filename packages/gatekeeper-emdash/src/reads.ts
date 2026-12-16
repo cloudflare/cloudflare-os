@@ -20,6 +20,7 @@ import {
 } from "./access";
 import type { Grant, Ref } from "./resources";
 import type { Change } from "./writes";
+import { deletesComments } from "./policy";
 import {
   entryTitle,
   editedRedirectPaths,
@@ -47,7 +48,12 @@ import {
 // one status filter to a query with a different filter.
 type TransitionCursor = { main?: string; scan: string; remaining: string[] };
 type RedirectCursor = { main: string; firstPageIds: string[] };
-type InboxCursor = { main?: string; sources: Record<string, string>; emitted: string[] };
+type InboxCursor = {
+  main?: string;
+  sources: Record<string, string>;
+  emitted: string[];
+  remaining: string[];
+};
 export type Result = {
   value: unknown;
   needs: Need[];
@@ -388,10 +394,11 @@ function moderationDecisions(pending: Change[]) {
   for (const { ref, method, args } of pending) {
     if (ref.kind !== "Moderation") continue;
     const ids = method === "bulk" && Array.isArray(args.ids) ? args.ids : [args.id];
-    const action = method === "bulk" ? args.action : method === "delete" ? "delete" : args.status;
+    const action = method === "bulk" ? args.action : args.status;
+    // Ignore malformed IDs in older queue records that could never apply.
     for (const id of ids)
-      if (decisions.get(str(id)) !== "delete")
-        decisions.set(str(id), action === "approve" ? "approved" : str(action));
+      if (typeof id === "string" && id.trim())
+        decisions.set(id, action === "approve" ? "approved" : str(action));
   }
   return decisions;
 }
@@ -427,11 +434,15 @@ async function inbox(api: Source, options: Data, cursor: Result["cursor"], pendi
       return true;
     })
     .map(comment);
+  // Source cursors may already be past a newly selected comment. Restart
+  // only the secondary scans and preserve what this cursor has delivered.
+  const covered = new Set(resume?.remaining);
+  const scans = [...incoming].some((id) => !covered.has(id)) ? undefined : resume?.sources;
   const sources: Record<string, string> = {};
   for (const from of commentStatuses) {
     if (!incoming.size) break;
-    if (from === requestedStatus || (resume && !resume.sources[from])) continue;
-    const page = await load(from, resume?.sources[from]);
+    if (from === requestedStatus || (scans && !scans[from])) continue;
+    const page = await load(from, scans?.[from]);
     for (const row of rows(page.items)) {
       const id = str(row.id);
       if (!incoming.delete(id)) continue;
@@ -443,8 +454,13 @@ async function inbox(api: Source, options: Data, cursor: Result["cursor"], pendi
   const next = main.nextCursor ? str(main.nextCursor) : undefined;
   const more = incoming.size && Object.keys(sources).length;
   const continuation =
-    more || (next && emitted.size)
-      ? { main: next, sources: more ? sources : {}, emitted: [...emitted] }
+    more || (next && (emitted.size || incoming.size))
+      ? {
+          main: next,
+          sources: more ? sources : {},
+          emitted: [...emitted],
+          remaining: [...incoming],
+        }
       : next;
   return { items, continuation };
 }
@@ -521,6 +537,11 @@ export async function lookup(
   // can be reassigned between a preliminary probe and the read.
   if (!(method === "read" && r.pin)) await ensureParent(api, r);
   const action = r.kind + "." + method;
+  // The provider does not include a complete reply tree on a moderation read.
+  if (r.kind === "Moderation" && pending.some(deletesComments))
+    throw new Error(
+      "Wait for the comment deletion decision before reading the inbox, counts or comments. Replies may also be deleted.",
+    );
   const needs: Need[] = [];
   const add = (kind: string, ...ids: unknown[]) =>
     needs.push([kind, ...ids.filter((x) => x !== undefined && x !== null).map(str)]);
@@ -1372,13 +1393,12 @@ export async function lookup(
         )
           throw new Error("The moderation inbox changed. Read counts again.");
         counts[prior] = Number(counts[prior]) - 1;
-        if (next !== "delete") counts[next] = Number(counts[next]) + 1;
+        counts[next] = Number(counts[next]) + 1;
       }
       return result(counts);
     }
     case "Moderation.get": {
       const next = moderationDecisions(pending).get(str(a.id));
-      if (next === "delete") throw new Error("This comment was deleted.");
       const saved = comment(record(await api.get("admin/comments/" + seg(a.id))));
       return result(next ? { ...saved, status: next } : saved);
     }

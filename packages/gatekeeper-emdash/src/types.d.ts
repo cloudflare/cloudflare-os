@@ -1179,7 +1179,10 @@ export interface EmDashModeratedComment {
   createdAt: string;
 }
 
-/** Site-wide visitor comment moderation. */
+/**
+ * Site-wide visitor comment moderation. Permanent deletion removes all replies across
+ * statuses. Wait for the deletion decision before reading comments, inboxes or counts.
+ */
 export interface EmDashModeration {
   /** Lists the pending inbox by default. Filter by status, collection and text. Continue until next() returns null. */
   list(options?: {
@@ -1197,10 +1200,10 @@ export interface EmDashModeration {
   /** Changes one comment's moderation status. */
   setStatus(id: string, status: EmDashCommentStatus): Promise<void>;
 
-  /** Applies one moderation decision to at most 100 selected comments. */
+  /** Applies one decision to 1–100 comments. Deleting also removes all their replies. */
   bulk(ids: string[], action: "approve" | "spam" | "trash" | "delete"): Promise<void>;
 
-  /** Permanently deletes a comment. */
+  /** Permanently deletes the comment and all replies, regardless of status. */
   delete(id: string): Promise<void>;
 }
 
