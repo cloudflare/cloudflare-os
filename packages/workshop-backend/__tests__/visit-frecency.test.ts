@@ -70,6 +70,26 @@ describe("frecency math", () => {
     const ranked = rankVisitScores(entries, t0 + 40_000, () => true);
     expect(ranked.map(v => v.workspaceId)).toEqual(["ws-2", "ws-4", "ws-3"]);
   });
+
+  it("prunes dead entries before evicting any live entry at maxEntries", () => {
+    const t0 = 1_000_000;
+    const live = new Set(["ws-live", "ws-new"]);
+    const entries: Record<string, VisitScoreEntry> = {
+      [visitTargetKey({ kind: "workspace", workspaceId: "ws-dead-1" })]: { score: 50, updatedAt: t0 },
+      [visitTargetKey({ kind: "workspace", workspaceId: "ws-dead-2" })]: { score: 40, updatedAt: t0 },
+      [visitTargetKey({ kind: "workspace", workspaceId: "ws-live" })]: { score: 1, updatedAt: t0 },
+    };
+
+    const next = recordVisitScore(
+      entries,
+      { kind: "workspace", workspaceId: "ws-new" },
+      t0 + 10_000,
+      3,
+      target => target.kind === "workspace" && live.has(target.workspaceId),
+    )!;
+
+    expect(Object.keys(next).toSorted()).toEqual(["w:ws-live", "w:ws-new"]);
+  });
 });
 
 describe("UserDurableObject visit frecency", () => {
@@ -125,5 +145,28 @@ describe("UserDurableObject visit frecency", () => {
     expect((await user.listFrequentVisits()).map(v => v.workspaceId)).toEqual(["ws-a"]);
     expect(await user.listFrequentVisits(0)).toEqual([]);
     expect((await user.listFrequentVisits(MAX_FREQUENT_VISITS + 50)).length).toBe(1);
+  });
+
+  it("prunes deleted targets before they can evict live scores at the 64-entry cap", async () => {
+    const user = await newUser();
+    const now = new Date();
+    const nowMs = now.getTime();
+    await runInDurableObject(user, (_instance, ctx) => {
+      const storage = makeUserStorage(ctx.storage);
+      storage.gadgets.put({ id: "ws-live", title: "Live", created: now, lastActive: now });
+      storage.gadgets.put({ id: "ws-new", title: "New", created: now, lastActive: now });
+      const scores: Record<string, VisitScoreEntry> = {
+        "w:ws-live": { score: 1, updatedAt: nowMs - 1000 },
+      };
+      for (let i = 0; i < MAX_FREQUENT_VISITS - 1; i++) {
+        scores[`w:ws-deleted-${i}`] = { score: 100, updatedAt: nowMs };
+      }
+      storage.visitScores.put(scores);
+    });
+
+    await user.recordVisit({ kind: "workspace", workspaceId: "ws-new" });
+
+    const visits = await user.listFrequentVisits();
+    expect(visits.map(v => v.workspaceId).toSorted()).toEqual(["ws-live", "ws-new"]);
   });
 });

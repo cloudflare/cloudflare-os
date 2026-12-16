@@ -49,15 +49,17 @@ export function decayedVisitScore(entry: VisitScoreEntry, nowMs: number): number
 }
 
 /**
- * Folds one visit to `target` at `nowMs` into `entries`, evicting the lowest-scoring entry when
- * adding a new key past `maxEntries`. Returns `null` when the visit falls inside the per-target
- * cooldown so the caller can skip a redundant storage write.
+ * Folds one visit to `target` at `nowMs` into `entries`, pruning dead entries (when `isAlive` is
+ * supplied) and evicting the lowest-scoring live entry when adding a new key past `maxEntries`.
+ * Returns `null` when the visit falls inside the per-target cooldown so the caller can skip a
+ * redundant storage write.
  */
 export function recordVisitScore(
   entries: Record<string, VisitScoreEntry>,
   target: VisitTarget,
   nowMs: number,
   maxEntries: number = MAX_FREQUENT_VISITS,
+  isAlive?: (target: VisitTarget) => boolean,
 ): Record<string, VisitScoreEntry> | null {
   const key = visitTargetKey(target);
   const existing = Object.hasOwn(entries, key) ? entries[key] : undefined;
@@ -69,7 +71,15 @@ export function recordVisitScore(
   const prior = existing ? decayedVisitScore(existing, nowMs) : 0;
   next[key] = { score: prior + 1, updatedAt: nowMs };
 
-  const keys = Object.keys(next);
+  let keys = Object.keys(next);
+  if (keys.length > maxEntries && isAlive) {
+    for (const candidate of keys) {
+      if (candidate === key) continue;
+      const parsed = parseVisitTargetKey(candidate);
+      if (!parsed || !isAlive(parsed)) delete next[candidate];
+    }
+    keys = Object.keys(next);
+  }
   if (keys.length > maxEntries) {
     let evictKey: string | undefined;
     let evictScore = Infinity;

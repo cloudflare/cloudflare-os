@@ -2292,7 +2292,13 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   recordVisit(target: VisitTarget): void {
     if (!this.#isVisitTargetAlive(target)) return;
-    const updated = recordVisitScore(this.storage.visitScores.get(), target, Date.now());
+    const updated = recordVisitScore(
+      this.storage.visitScores.get(),
+      target,
+      Date.now(),
+      undefined,
+      candidate => this.#isVisitTargetAlive(candidate),
+    );
     if (updated) this.storage.visitScores.put(updated);
   }
 
