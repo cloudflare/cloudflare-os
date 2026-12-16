@@ -36,6 +36,7 @@ import {
   termEditNeedsReview,
   collectionDeletion,
   projectChange,
+  requireWidgetOrder,
   sendChange,
   type Change,
   type ChangePreview,
@@ -506,6 +507,22 @@ export class Actions {
       (!this.grant.tools || !Object.hasOwn(this.grant.tools, str(input.name)))
     )
       throw new Error("Choose a granted plugin tool.");
+    if (r.kind === "Section" && method === "delete" && temporary(r.id))
+      throw new ActionApplyError("Wait for the section to be saved before deleting it.");
+    if (r.kind === "WidgetArea" && method === "reorder") {
+      // Check this branch's additions and removals, including provisional IDs.
+      // At dispatch sendChange checks the resolved order against the saved area.
+      const area = await this.read(view, r, "read", {});
+      if ((await this.api.epoch()) !== epoch)
+        throw new Error("EmDash reconnected. Read the area again.");
+      await authorize(view.queue, {
+        title: "Check EmDash widget order",
+        description: "Check the widgets in this area before reordering them.",
+        subresources: requirements(this.grant.origin, area.needs),
+        containsRestrictedData: false,
+      });
+      requireWidgetOrder(obj(area.value), input.ids);
+    }
     if (r.kind === "Schema" && method === "deleteCollection") {
       const slug = str(input.slug);
       const reader = this.api.forAction(epoch, () => {

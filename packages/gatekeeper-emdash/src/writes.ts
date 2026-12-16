@@ -1,3 +1,4 @@
+import { canDeleteSection, orderedWidgets, termUrlMatches } from "./simulation";
 import { richTextFields } from "./rich-text";
 import { ActionApplyError } from "@gadgets/gatekeeper-kit/actions";
 import type { ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
@@ -379,6 +380,11 @@ async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
     throw new Error("The site did not store the upload in this folder.");
   return d;
 }
+export function requireWidgetOrder(area: Data, ids: unknown) {
+  if (!orderedWidgets(rows(area.widgets), ids))
+    throw new ActionApplyError("Read the widget area and provide every widget ID exactly once.");
+}
+
 function checkMembers(items: Data[], ids: unknown[]) {
   for (const id of ids)
     if (id !== null && id !== undefined && !items.some((item) => item.id === id))
@@ -539,7 +545,8 @@ export async function sendChange(
   }
   if (r.kind === "WidgetArea" && (a.id || a.ids)) {
     const d = record(await api.get(area()));
-    checkMembers(rows(d.widgets), Array.isArray(a.ids) ? a.ids : [a.id]);
+    if (method === "reorder") requireWidgetOrder(d, a.ids);
+    else checkMembers(rows(d.widgets), [a.id]);
   }
   if (r.kind === "TrashedEntry") {
     if (!(await inTrash(api, str(r.collection), str(r.id), change.trashPage)))
@@ -776,10 +783,7 @@ export async function sendChange(
     case "Taxonomy.deleteTerm": {
       if (patch.parentId) await memberTerm(api, str(r.id), patch.parentId);
       const term = await memberTerm(api, str(r.id), a.id);
-      if (
-        patch.slug !== undefined &&
-        (change.previousTerm?.slug !== term.slug || change.previousTerm?.locale !== term.locale)
-      )
+      if (patch.slug !== undefined && !termUrlMatches(change, term))
         throw new ActionApplyError(
           "The saved term URL changed. Read the term again and submit a new rename for review.",
         );
@@ -1111,6 +1115,13 @@ export async function checkEdit(
       "Custom fields may affect other translations. Open this credit through Bylines.",
     );
   await ensureParent(api, r);
+  if (r.kind === "Section" && method === "delete") {
+    const section = record(await api.get("sections/" + seg(r.id)));
+    if (!canDeleteSection(section))
+      throw new ActionApplyError(
+        "Theme sections cannot be deleted. Save a user copy first and delete that copy.",
+      );
+  }
   if (r.kind === "Taxonomy" && method === "updateTerm") {
     const patch = obj(a.patch);
     if (!termEditNeedsReview(patch)) return false;

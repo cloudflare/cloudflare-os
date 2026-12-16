@@ -1327,16 +1327,17 @@ export async function lookup(
           change.ref.id === r.id &&
           ["updateTerm", "createTerm", "reorderTerms", "deleteTerm"].includes(change.method),
       );
-      // A move may name a parent or sibling in another locale. Consult the
-      // unfiltered inventory for group IDs, never for locale membership.
-      const needsGroups = changes.some(
+      // Moves can span locales. Renames must still match the saved slug and
+      // locale before we preview any part of the patch.
+      const needsInventory = changes.some(
         ({ method: operation, args }) =>
           operation === "reorderTerms" ||
           (operation === "createTerm"
             ? !!(obj(args.input).translationOf || obj(args.input).parentId)
-            : operation === "updateTerm" && obj(args.patch).parentId !== undefined),
+            : operation === "updateTerm" &&
+              (obj(args.patch).parentId !== undefined || obj(args.patch).slug !== undefined)),
       );
-      const inventory = needsGroups ? await termInventory(api, str(r.id)) : undefined;
+      const inventory = needsInventory ? await termInventory(api, str(r.id)) : undefined;
       const preview = changes.length
         ? previewTermUpdates(inventory ?? new Map(), changes)
         : undefined;

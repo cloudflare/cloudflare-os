@@ -1123,7 +1123,7 @@ export interface EmDashLayoutSection extends EmDashSection {
   /** Updates its definition. Reopen it by the new slug after renaming. */
   update(patch: Partial<Omit<EmDashSectionInput, "source" | "themeId">>): Promise<void>;
 
-  /** Deletes the section. */
+  /** Deletes a saved user or imported section. Theme sections cannot be deleted. */
   delete(): Promise<void>;
 }
 
@@ -1154,7 +1154,7 @@ export interface EmDashLayoutWidgetArea extends EmDashWidgetArea {
   /** Removes one widget. */
   deleteWidget(id: string): Promise<void>;
 
-  /** Sets the order of widgets within this area. */
+  /** Sets the complete order. Include every widget ID from read() exactly once. */
   reorder(ids: string[]): Promise<void>;
 
   /** Deletes the area and its widgets. */

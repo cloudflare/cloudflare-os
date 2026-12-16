@@ -2895,11 +2895,9 @@ describe("domain behavior and observer coverage", () => {
         ]),
       );
       // The change arrives between apply-time policy evaluation and dispatch.
-      get
-        .mockResolvedValueOnce({ terms: [term] })
-        .mockResolvedValueOnce({
-          terms: [{ ...term, [key]: key === "slug" ? "announcements" : "fr" }],
-        });
+      get.mockResolvedValueOnce({ terms: [term] }).mockResolvedValueOnce({
+        terms: [{ ...term, [key]: key === "slug" ? "announcements" : "fr" }],
+      });
       await expect(actions.apply(id)).rejects.toThrow("saved term URL changed");
       expect(send).not.toHaveBeenCalled();
     },
@@ -3040,6 +3038,23 @@ describe("domain behavior and observer coverage", () => {
       await taxonomy.read("listTerms", { options: { locale: "en", parentId: "old-en" } }),
     ).toMatchObject([{ id: "child-en" }]);
   });
+  it.each([{ slug: "announcements" }, { locale: "fr" }])(
+    "drops the entire pending rename after a saved URL change %o",
+    async (changed) => {
+      const { session, get } = setup();
+      const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
+      const term = { id: "one", slug: "news", label: "News", locale: "en", parentId: null };
+      const parent = { id: "parent", slug: "world", label: "World", locale: "en" };
+      get.mockResolvedValue({ terms: [term, parent] });
+      const patch = { slug: "updates", label: "Updated", parentId: parent.id };
+      await taxonomy.write("updateTerm", { id: term.id, patch });
+      expect(await taxonomy.read("getTerm", { slug: "updates" })).toMatchObject(patch);
+      Object.assign(term, changed);
+      expect(await taxonomy.read("listTerms")).toMatchObject([term, parent]);
+      expect(await taxonomy.read("getTerm", { slug: term.slug })).toMatchObject(term);
+      await expect(taxonomy.read("getTerm", { slug: "updates" })).rejects.toThrow("No term");
+    },
+  );
   it("resolves edited term slugs only in the chat and locale that renamed them", async () => {
     const { session, get, queue, actions } = setup();
     const ref: Ref = { kind: "Taxonomy", id: "topics" };
@@ -4621,11 +4636,75 @@ describe("domain behavior and observer coverage", () => {
       checkEdit(api, collectionEntry, "update", { changes: { fields: { title: "Local" } } }),
     ).resolves.toBe(false);
   });
+  it("keeps theme sections visible and rechecks the saved source before deletion", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const layout = await session({ kind: "Layout" });
+    const section = layout.child("Section", "hero");
+    const hero = { id: "one", slug: "hero", source: "theme" };
+    get.mockImplementation(async (path) => (path === "sections" ? { items: [hero] } : hero));
+    await expect(section.write("delete")).rejects.toThrow("user copy");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    hero.source = "user";
+    await section.write("delete");
+    hero.source = "theme";
+    expect(await layout.read("listSections")).toEqual([hero]);
+    expect(await section.read("read")).toEqual(hero);
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow("user copy");
+    expect(send).not.toHaveBeenCalled();
+    hero.source = "import";
+    await section.write("delete");
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    expect(send).toHaveBeenCalledWith("DELETE", "sections/hero", undefined, undefined);
+  });
+  it("requires a complete widget order and discards a stale preview before applying", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const area = (await session({ kind: "Layout" })).child("WidgetArea", "footer");
+    const widgets = ["a", "b", "c", "d"].map((id) => ({ id }));
+    get.mockResolvedValue({ id: "area", name: "footer", widgets });
+    for (const ids of [["d"], ["a", "b", "c", "c"], ["a", "b", "c", "other"], []])
+      await expect(area.write("reorder", { ids })).rejects.toThrow("exactly once");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    await area.write("reorder", { ids: ["d", "c", "b", "a"] });
+    expect(await area.read("read")).toMatchObject({ widgets: widgets.toReversed() });
+    widgets[2] = { id: "new" };
+    expect(await area.read("read")).toMatchObject({ widgets });
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "exactly once",
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("orders provisional widgets against the editing branch and dispatches their saved IDs", async () => {
+    const { session, get, send, queue, actions } = setup();
+    const area = (await session({ kind: "Layout" }, "editing")).child("WidgetArea", "footer");
+    const other = (await session({ kind: "Layout" }, "other")).child("WidgetArea", "footer");
+    const widgets = [{ id: "a" }, { id: "b" }];
+    get.mockResolvedValue({ id: "area", name: "footer", widgets });
+    await area.write("deleteWidget", { id: "a" });
+    const next = await area.write("addWidget", { widget: { type: "content" } });
+    const ids = [next, "b"];
+    await expect(other.write("reorder", { ids })).rejects.toThrow("exactly once");
+    await area.write("reorder", { ids });
+    expect(await area.read("read")).toMatchObject({ widgets: ids.map((id) => ({ id })) });
+    const [remove, add, order] = queue.submitAction.mock.calls.map(([id]) => id);
+    await actions.apply(remove, "editing");
+    widgets.shift();
+    send.mockResolvedValueOnce({ id: "saved" });
+    await actions.apply(add, "editing");
+    widgets.push({ id: "saved" });
+    expect(await area.read("read")).toMatchObject({ widgets: widgets.toReversed() });
+    await actions.apply(order, "editing");
+    expect(send).toHaveBeenLastCalledWith(
+      "POST",
+      "widget-areas/footer/reorder",
+      { widgetIds: ["saved", "b"] },
+      undefined,
+    );
+  });
   it("omits deleted sections only on the editing branch and keeps the provider cursor", async () => {
     const { session, queue, actions, get } = setup();
     const layout = await session({ kind: "Layout" }, "editing");
     const other = await session({ kind: "Layout" }, "other");
-    const removed = { id: "one", slug: "hero", content: [{ text: "Old" }] };
+    const removed = { id: "one", slug: "hero", source: "user", content: [{ text: "Old" }] };
     const kept = { id: "two", slug: "footer" };
     get.mockImplementation(async (path, query) => {
       if (path === "sections/hero") return removed;
@@ -4710,6 +4789,7 @@ describe("domain behavior and observer coverage", () => {
         id: "stable",
         name: "hero",
         slug: "hero",
+        source: "user",
         locale: "en",
         items: [],
         widgets: [],
@@ -4723,6 +4803,7 @@ describe("domain behavior and observer coverage", () => {
       await expect(direct.write("delete")).rejects.toThrow("Layout");
       expect(queue.submitAction).not.toHaveBeenCalled();
       const layout = await session({ kind: "Layout" });
+      if (kind === "Section") get.mockResolvedValue(item);
       await layout.child(kind, "hero", ref.locale).write("delete");
       await actions.apply(queue.submitAction.mock.calls[0][0]);
       const path = { Menu: "menus", Section: "sections", WidgetArea: "widget-areas" }[kind];

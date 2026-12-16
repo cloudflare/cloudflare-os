@@ -191,7 +191,8 @@ export function localRead(r: Ref, method: string, change: Change, titleField?: s
           throw new Error("Wait for EmDash to copy the translated menu items before reading it.");
         return { needs: [["menus", String(input.locale)]], value: { ...created, items: [] } };
       }
-      if (r.kind === "Section") return { needs: [["sections"]], value: created };
+      if (r.kind === "Section")
+        return { needs: [["sections"]], value: { source: "user", ...created } };
       if (r.kind === "WidgetArea")
         return { needs: [["widget-areas"]], value: { ...created, widgets: [] } };
       if (r.kind === "Byline") return { needs: [["bylines"]], value: created };
@@ -270,6 +271,29 @@ function simulateMedia(items: Data[], r: Ref, args: Data, changes: Change[], fir
     }
 }
 
+export function termUrlMatches(change: Change, saved?: Data) {
+  const previous = change.previousTerm;
+  return !!previous && saved?.slug === previous.slug && saved.locale === previous.locale;
+}
+
+export function canDeleteSection(section: Data) {
+  return section.source === "user" || section.source === "import";
+}
+
+/** EmDash accepts partial orders, but leaves the omitted positions occupied. */
+export function orderedWidgets(widgets: Data[], ids: unknown): Data[] | undefined {
+  if (!Array.isArray(ids) || ids.length !== widgets.length) return;
+  const remaining = new Map(widgets.map((widget) => [str(widget.id), widget]));
+  const ordered: Data[] = [];
+  for (const id of ids) {
+    const widget = remaining.get(id);
+    if (!widget) return;
+    remaining.delete(id);
+    ordered.push(widget);
+  }
+  return ordered;
+}
+
 /** Parent links use translation groups. Resolve both sides before filtering
  * by locale, parent or search, then project away these internal group IDs. */
 export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) {
@@ -346,7 +370,11 @@ export function previewTermUpdates(terms: Map<string, Data>, changes: Change[]) 
         created.push({ id, ...pick(patch, "label slug locale description") });
       if (!patch.parentId) continue;
     } else {
-      if (patch.slug !== undefined) renamed = true;
+      if (patch.slug !== undefined) {
+        renamed = true;
+        const saved = terms.get(id);
+        if (!saved || !termUrlMatches(change, { ...saved, ...local.get(id) })) continue;
+      }
       local.set(id, { ...local.get(id), ...pick(patch, "label slug description") });
     }
     const group = groups.get(id);
@@ -470,7 +498,10 @@ function simulateList(
       const target = x.ref;
       const index = items.findIndex(
         (row) =>
-          (method === "listSections" && target.kind === "Section" && row.slug === target.id) ||
+          (method === "listSections" &&
+            target.kind === "Section" &&
+            row.slug === target.id &&
+            canDeleteSection(row)) ||
           (method === "listWidgetAreas" &&
             target.kind === "WidgetArea" &&
             row.name === target.id) ||
@@ -742,8 +773,11 @@ export function overlay(
       if (x.method === "setStatus") obj(result.value).status = x.args.status;
       if (x.method === "setEnabled") obj(result.value).disabled = !x.args.enabled;
     } else if (method === "read" || method === "settings") {
-      if (x.method === "delete") throw new Error("This resource was deleted.");
       const value = obj(result.value);
+      if (x.method === "delete") {
+        if (r.kind === "Section" && !canDeleteSection(value)) continue;
+        throw new Error("This resource was deleted.");
+      }
       if (r.kind === "Taxonomy" && x.method === "update") editTaxonomy(value, obj(x.args.patch));
       else if (x.method === "update" || x.method === "updateSettings")
         Object.assign(value, obj(x.args.patch ?? x.args.changes ?? x.args.settings ?? {}));
@@ -786,9 +820,11 @@ export function overlay(
               item.sortOrder = position.sortOrder;
             }
           }
-        } else if (x.method === "reorder" && Array.isArray(x.args.ids)) {
-          const ids = x.args.ids;
-          list.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+        } else if (x.method === "reorder") {
+          // Membership may have changed since submission. A stale order
+          // leaves the whole list as it was before this action.
+          value[key] = orderedWidgets(list, x.args.ids) ?? list;
+          continue;
         }
         if (r.kind === "Menu" && (x.method === "addItem" || x.method === "reorder"))
           list.sort((a, b) => Number(a.sortOrder) - Number(b.sortOrder));
