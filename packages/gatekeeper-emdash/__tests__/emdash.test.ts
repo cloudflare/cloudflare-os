@@ -3177,7 +3177,11 @@ describe("domain behavior and observer coverage", () => {
       { id: "child", slug: "child", locale: "en", parentId: "parent", label: "Child" },
       { id: "other", slug: "news", locale: "fr" },
     ];
-    get.mockResolvedValue({ terms });
+    get.mockImplementation(async (path, params) =>
+      path === "manifest"
+        ? { i18n: { defaultLocale: "en", locales: ["en", "fr"] } }
+        : { terms: terms.filter((row) => !params?.locale || row.locale === params.locale) },
+    );
     await family.write("updateTerm", {
       id: "child",
       patch: { slug: "news", label: "New", parentId: null },
@@ -3216,17 +3220,15 @@ describe("domain behavior and observer coverage", () => {
           locale: "fr",
           slug: "actu",
         });
-      get.mockImplementation(async (path) =>
-        path === "manifest"
-          ? {
-              i18n: {
-                defaultLocale: "fr",
-                locales: ["en", "fr"],
-                localeAliases: { "fr-CA": "fr" },
-              },
-            }
-          : { terms },
-      );
+      get.mockImplementation(async (path, params) => {
+        if (path === "manifest")
+          return {
+            contentLocale: { defaultLocale: "fr", implicit: false },
+            i18n: { defaultLocale: "fr", locales: ["en", "fr"], prefixDefaultLocale: false },
+          };
+        const locale = params?.locale === "fr-CA" ? "fr" : params?.locale;
+        return { terms: terms.filter((t) => !locale || t.locale === locale) };
+      });
       const input = { translationOf: "original", locale: "fr", slug: "actu", label: "Actualités" };
       if (mode === "pending") await family.write("createTerm", { input });
       await family.write("createTerm", {
@@ -3242,12 +3244,58 @@ describe("domain behavior and observer coverage", () => {
         { slug: "actu", parentId: "old" },
       ]);
       expect(visible.find((x) => x.id === "original")!.parentId).toBe("old");
-      expect(queue.authorizeObservation.mock.calls[0][0].subresources).toContain(
-        requirements(origin, [["content-locales"]])[0],
-      );
+      if (mode !== "implicit")
+        expect(get).toHaveBeenCalledWith("taxonomies/topics/terms", { locale: "fr-CA" });
+      if (mode === "saved")
+        expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+          requirements(origin, [["term-list", "topics"]]),
+        );
       await expect(family.write("deleteTerm", { id: "old" })).rejects.toThrow("child terms");
     },
   );
+  it("checks implicit slugs and records the default locale only when it changes the visible result", async () => {
+    const { session, get, queue } = setup();
+    const family = await session({ kind: "Taxonomy", id: "topics" });
+    const saved = { id: "saved", locale: "en", slug: "news", label: "Saved label" };
+    const manifest = { contentLocale: { defaultLocale: "en", implicit: true } };
+    get.mockImplementation(async (path) => (path === "manifest" ? manifest : { terms: [saved] }));
+    const observed = () => queue.authorizeObservation.mock.calls.at(-1)![0].subresources;
+    const list = requirements(origin, [["term-list", "topics"]]);
+    const locales = requirements(origin, [["content-locales"]])[0];
+    await family.write("createTerm", { input: { slug: "news", label: "Queued label" } });
+    expect(await family.read("listTerms")).toEqual([saved]);
+    expect(observed()).toEqual(list);
+    await family.write("createTerm", { input: { slug: "other", label: "Queued label" } });
+    expect(await family.read("listTerms", { options: { search: "Saved label" } })).toEqual([saved]);
+    expect(observed()).toEqual(list);
+    expect(await family.read("listTerms")).toMatchObject([saved, { slug: "other", locale: "en" }]);
+    expect(observed()).toContain(locales);
+  });
+  it("tracks a default-locale move even when the translation itself is filtered out", async () => {
+    const { session, queue, get } = setup();
+    const family = await session({ kind: "Taxonomy", id: "topics" });
+    const terms = [
+      { id: "parent", locale: "en", slug: "parent", label: "World" },
+      { id: "child", locale: "en", slug: "child", label: "Child" },
+    ];
+    get.mockImplementation(async (path) =>
+      path === "manifest"
+        ? {
+            contentLocale: { defaultLocale: "fr", implicit: false },
+            i18n: { defaultLocale: "fr", locales: ["fr", "en"] },
+          }
+        : { terms },
+    );
+    await family.write("createTerm", {
+      input: { translationOf: "child", parentId: "parent", slug: "enfant", label: "Enfant" },
+    });
+    expect(await family.read("listTerms", { options: { search: "Child" } })).toMatchObject([
+      { id: "child", parentId: "parent" },
+    ]);
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toContain(
+      requirements(origin, [["content-locales"]])[0],
+    );
+  });
   it("checks parent deletion across locales and the editing chat's earlier moves", async () => {
     const { session, get, queue, actions, send } = setup();
     const taxonomy: Ref = { kind: "Taxonomy", id: "topics" };
@@ -3406,9 +3454,12 @@ describe("domain behavior and observer coverage", () => {
     const sibling = { ...child, id: "other", slug: "other", label: "Other", locale: "en" };
     get.mockImplementation(async (path, params) => {
       if (path.endsWith("/other")) return { term: sibling };
-      if (!params?.locale) return { terms: [child, sibling] };
-      expect(params.locale).toBe("FR");
-      return { terms: [child] };
+      if (path === "manifest") throw new ProviderError(403, "FORBIDDEN");
+      return {
+        terms: [child, sibling].filter(
+          (row) => !params?.locale || row.locale === String(params.locale).toLowerCase(),
+        ),
+      };
     });
     tool.mockResolvedValue({ translations: [sibling] });
     const options = { locale: "FR" };

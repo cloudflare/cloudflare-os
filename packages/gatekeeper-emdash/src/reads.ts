@@ -573,7 +573,7 @@ async function siteLocales(api: Source) {
       throw error;
   }
   const resolve = (code: string) => canonical.get(code.toLowerCase()) ?? code;
-  return { resolve, fallback };
+  return { resolve, fallback, canonical };
 }
 
 /**
@@ -610,13 +610,13 @@ export async function filterDraftLocales(
     result.needs.push(["editorial", collection]);
 }
 
-/** Use the same effective locale for a pending translation, its slug and its
- * group, whether checking a parent deletion or returning a localized tree. */
+/** EmDash resolves configured aliases when filtering terms, but does not
+ * enumerate them in the manifest. Use only matching rows as evidence. */
 export async function termPreview(
   api: Source,
   terms: Map<string, Data>,
   changes: Change[],
-  needs?: Need[],
+  requested?: unknown,
 ) {
   const locales = changes.some(
     (x) =>
@@ -625,18 +625,73 @@ export async function termPreview(
   )
     ? await siteLocales(api)
     : undefined;
+  const matched = new Map<string, string>();
+  const deferred = new Set<string>();
+  if (locales && changes.length) {
+    const codes = new Set<string>();
+    const known = locales.canonical;
+    const legacy = [...terms.values()].some(
+      (row) => row.locale && !known.has(str(row.locale).toLowerCase()),
+    );
+    for (const x of changes) {
+      if (x.method === "createTerm") {
+        const input = obj(x.args.input);
+        const code = input.locale ?? locales.fallback;
+        if (code) codes.add(str(code));
+      }
+      if (x.method === "updateTerm" && obj(x.args.patch).slug !== undefined) {
+        const row = terms.get(str(x.args.id));
+        if (row?.locale) codes.add(str(row.locale));
+      }
+    }
+    if (requested && codes.size) codes.add(str(requested));
+    const taxonomy = changes[0].ref.id;
+    for (const code of codes) {
+      const lower = code.toLowerCase();
+      if (matched.has(lower) || (known.has(lower) && !legacy) || temporary(taxonomy)) continue;
+      // A site with no configured locale list can still match stored aliases.
+      // Skip an extra scan when a single locale already covers the inventory.
+      if (
+        !known.size &&
+        [...terms.values()].every((row) => String(row.locale).toLowerCase() === lower)
+      )
+        continue;
+      const data = await api.get("taxonomies/" + seg(taxonomy) + "/terms", { locale: code });
+      const spellings = new Set(flattenTerms(rows(data.terms)).map((row) => str(row.locale)));
+      if (spellings.size) {
+        const canonical =
+          [...spellings].find((value) => known.has(value.toLowerCase())) ??
+          (known.has(lower) ? code : [...spellings].toSorted()[0]);
+        matched.set(lower, canonical);
+        for (const spelling of spellings) matched.set(spelling.toLowerCase(), canonical);
+      } else if (known.size && !known.has(lower)) {
+        // An empty locale query cannot tell which configured locale this alias
+        // names. Do not claim it can move a translation group.
+        deferred.add(lower);
+      }
+    }
+  }
+  const plain = (locale: unknown) =>
+    typeof locale === "string" ? (matched.get(locale.toLowerCase()) ?? locale) : undefined;
   let used = false;
   const resolve = (locale: unknown) => {
-    const code = typeof locale === "string" ? locale : locales?.fallback;
-    if (!code) return;
-    const resolved = locales?.resolve(code) ?? code;
-    if (resolved !== locale && !used) {
-      used = true;
-      needs?.push(["content-locales"]);
-    }
+    const code = plain(locale);
+    if (!locales) return code;
+    const resolved = code
+      ? deferred.has(code.toLowerCase())
+        ? undefined
+        : locales.resolve(code)
+      : locales.fallback;
+    if (resolved !== code) used = true;
     return resolved;
   };
-  return { ...previewTermUpdates(terms, changes, resolve), resolve };
+  const view = previewTermUpdates(terms, changes, resolve);
+  const filter = requested ? resolve(requested) : undefined;
+  // Compare the final, filtered result with the same branch without admin
+  // metadata. This also catches moves, removals and ordering changes.
+  const compare = () =>
+    used ? { ...previewTermUpdates(terms, changes, plain), filter: plain(requested) } : undefined;
+  return { ...view, filter, compare };
 }
 
 export async function lookup(
@@ -1376,18 +1431,26 @@ export async function lookup(
           operation === "deleteTerm" ||
           operation === "reorderTerms" ||
           (operation === "createTerm"
-            ? !!(
-                obj(args.input).translationOf ||
-                obj(args.input).parentId ||
-                (obj(args.input).slug && obj(args.input).locale)
-              )
+            ? !!(obj(args.input).translationOf || obj(args.input).parentId || obj(args.input).slug)
             : operation === "updateTerm" &&
               (obj(args.patch).parentId !== undefined || obj(args.patch).slug !== undefined)),
       );
       const inventory = needsInventory ? await termInventory(api, str(r.id)) : undefined;
+      const termLocale = method === "getTerm" ? locale : options.locale;
       const preview = changes.length
-        ? await termPreview(api, inventory ?? new Map(), changes, needs)
+        ? await termPreview(api, inventory ?? new Map(), changes, termLocale)
         : undefined;
+      type TermView = ReturnType<typeof previewTermUpdates> & { filter?: string };
+      function visibleTerms(render: (view: TermView | undefined) => Data[]) {
+        const visible = render(preview);
+        const other = preview?.compare();
+        if (other) {
+          const comparable = (items: Data[]) =>
+            JSON.stringify(items.map((row) => pick(row, termKeys)));
+          if (comparable(visible) !== comparable(render(other))) add("content-locales");
+        }
+        return visible.map(project);
+      }
       const created = preview?.created ?? [];
       const project = (x: Data) => {
         // The entire tree is returned under taxonomies:read. Keep exact
@@ -1396,29 +1459,28 @@ export async function lookup(
           add("term", r.id, x.id);
         return pick(x, termKeys);
       };
-      const edit = (x: Data) => preview?.edit(x) ?? x;
-      const retained = (x: Data) => !preview?.deleted.has(str(x.id));
-      const termLocale = method === "getTerm" ? locale : options.locale;
-      const matchesLocale = (term: Data) =>
-        !termLocale ||
-        String(preview?.resolve(termLocale) ?? termLocale).toLowerCase() ===
-          String(term.locale).toLowerCase();
-      const additions = created.filter(matchesLocale);
-      // Once a slug changes, EmDash's slug route still resolves the old
-      // name. Look up the edited name in the same localized list we show.
+      const edited = (view: TermView | undefined, items: Data[]) =>
+        view
+          ? items.filter((row) => !view.deleted.has(str(row.id))).map((row) => view.edit(row))
+          : items;
+      const additions = (view?: TermView) =>
+        view?.created.filter(
+          (term) =>
+            !termLocale ||
+            String(view.filter ?? termLocale).toLowerCase() === String(term.locale).toLowerCase(),
+        ) ?? [];
       if (
         method === "getTerm" &&
         !preview?.renamed &&
         !preview?.deleted.size &&
-        !additions.some((row) => row.slug === a.slug)
-      )
-        return result(
-          project(edit(obj((await api.get(path + "/" + seg(a.slug), { locale })).term))),
-        );
+        !additions(preview).some((row) => row.slug === a.slug)
+      ) {
+        const row = obj((await api.get(path + "/" + seg(a.slug), { locale })).term);
+        return result(visibleTerms((view) => edited(view, [row]))[0]);
+      }
       if (method === "termTranslations") {
         const requested = str(a.id);
         if (preview?.deleted.has(requested)) throw new Error("The term is pending deletion.");
-        const group = preview?.groups.get(requested);
         const member = temporary(requested) ? preview?.anchors.get(requested) : requested;
         const translations: Data[] = [];
         if (member) {
@@ -1426,47 +1488,49 @@ export async function lookup(
           const data = await api.tool("taxonomy_term_translations", { id: member });
           translations.push(...rows(data.translations));
         }
-        const pendingTranslations = created.filter(
-          (row) => group && group === preview?.groups.get(str(row.id)),
-        );
-        if (!member && !pendingTranslations.length)
+        const visible = visibleTerms((view) => {
+          const group = view?.groups.get(requested);
+          const variants =
+            view?.created.filter((row) => group && group === view.groups.get(str(row.id))) ?? [];
+          return edited(view, [...translations, ...variants]);
+        });
+        if (!member && !visible.length)
           throw new Error("Wait for EmDash to create the term before opening its translations.");
-        return result(
-          [...translations, ...pendingTranslations]
-            .filter(retained)
-            .map((term) => project(edit(term))),
-        );
+        return result(visible);
       }
       // EmDash resolves locale aliases and older stored locale codes.
       const terms =
         inventory && !termLocale
           ? [...inventory.values()]
           : flattenTerms(rows((await api.get(path, { locale: termLocale })).terms));
-      const edited = [...terms, ...additions].filter(retained).map(edit);
-      if (method === "getTerm") {
-        const matches = edited.filter((term) => term.slug === a.slug);
-        if (!matches.length) throw new Error("No term with that slug in this preview.");
-        // With no locale, EmDash picks the lowest locale code.
-        if (!termLocale)
-          matches.sort((left, right) => str(left.locale).localeCompare(str(right.locale)));
-        return result(project(matches[0]));
-      }
-      const parent = options.parentId
-        ? terms.find((term) => term.id === options.parentId)
-        : undefined;
-      const parentId = parent
-        ? taxonomyGroup(parent)
-        : options.parentId
-          ? (preview?.groups.get(str(options.parentId)) ?? options.parentId)
+      const visible = visibleTerms((view) => {
+        const items = edited(view, [...terms, ...additions(view)]);
+        if (method === "getTerm") {
+          const matches = items.filter((term) => term.slug === a.slug);
+          if (!termLocale)
+            matches.sort((left, right) => str(left.locale).localeCompare(str(right.locale)));
+          return matches.slice(0, 1);
+        }
+        const parent = options.parentId
+          ? terms.find((term) => term.id === options.parentId)
           : undefined;
-      const visible = edited.filter(
-        (t) =>
-          (!parentId || t.parentId === parentId) &&
-          (!options.search ||
-            str(t.label).toLowerCase().includes(str(options.search).toLowerCase())),
-      );
-      if (preview) visible.sort((left, right) => preview.position(left) - preview.position(right));
-      return result(visible.map(project));
+        const parentId = parent
+          ? taxonomyGroup(parent)
+          : options.parentId
+            ? (view?.groups.get(str(options.parentId)) ?? options.parentId)
+            : undefined;
+        const filtered = items.filter(
+          (t) =>
+            (!parentId || t.parentId === parentId) &&
+            (!options.search ||
+              str(t.label).toLowerCase().includes(str(options.search).toLowerCase())),
+        );
+        if (view) filtered.sort((left, right) => view.position(left) - view.position(right));
+        return filtered;
+      });
+      if (method !== "getTerm") return result(visible);
+      if (!visible.length) throw new Error("No term with that slug in this preview.");
+      return result(visible[0]);
     }
     case "Layout.listMenus":
     case "Layout.menuTranslations": {
