@@ -50,7 +50,7 @@ const mocks = vi.hoisted(() => {
     navigate: vi.fn<(options: {
       search: (prev: Record<string, unknown>) => unknown
       replace?: boolean
-      state?: { gadgetUnderChat?: number }
+      state?: true | { gadgetUnderChat?: number }
       hash?: true
     }) => void>(),
     // The router's current location: its path and its history entry's state.
@@ -567,7 +567,8 @@ describe('GadgetEditor, opening a chat a gadget names', () => {
 
     await openAgentChat('tok-a', PASSIVE)
 
-    expect(navigationsToChats()).toEqual([expect.objectContaining({ agent: 5, replace: true })])
+    // Keeping the entry's state, which may name a gadget a chat covers.
+    expect(navigationsToChats()).toEqual([expect.objectContaining({ agent: 5, replace: true, state: true })])
     expect(currentView()).toEqual(['Preview'])
   })
 

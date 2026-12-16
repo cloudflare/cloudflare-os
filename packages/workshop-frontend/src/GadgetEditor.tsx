@@ -1085,8 +1085,10 @@ export default function GadgetEditor() {
         to: '/workspace/$id',
         params: { id: id! },
         search: (prev: Record<string, unknown>) => ({ ...prev, ...changes }),
-        // Keeps #fullscreen.
+        // Keeps #fullscreen, and the entry's state (`gadgetUnderChat`): a gadget a chat covers may
+        // still report its focus.
         hash: true,
+        state: true,
         replace: true,
       })
     },
@@ -1450,10 +1452,11 @@ export default function GadgetEditor() {
         replace: options?.replace,
         // Keeps #fullscreen, which a chat selected behind the full-screen gadget leaves as it is.
         hash: true,
-        // Also pushes an entry for a chat already selected, whose URL wouldn't change.
-        state: options?.gadgetUnderChat === undefined
-          ? undefined
-          : { gadgetUnderChat: options.gadgetUnderChat },
+        // Naming the gadget also pushes an entry for a chat already selected, whose URL wouldn't
+        // change. Replacing the entry keeps its state, which TanStack otherwise clears.
+        state: options?.gadgetUnderChat !== undefined
+          ? { gadgetUnderChat: options.gadgetUnderChat }
+          : options?.replace ? true : undefined,
       })
     },
     // oxlint-disable-next-line exhaustive-deps -- isSpawnedChat reads a ref.
