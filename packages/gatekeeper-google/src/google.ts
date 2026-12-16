@@ -2,7 +2,7 @@ import { WorkerEntrypoint, DurableObject, RpcTarget, RpcStub } from "cloudflare:
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
 import { GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor as GatekeeperVendorIface, Gatekeeper, ResourceDescription, ApprovalQueue, ObservationDescription, VendorDescription, GatekeeperConnectCallback, GatekeeperConnectOptions, AccountDescription, SupportedResource, ResourceConfiguratorFrame, Cursor, ActionKind, GitCache, workerVersionTag, type ActionDescription, type ConnectHandoff, type AccessDescription, resourceTypeUrlPattern, requestedResourceUrlPatterns, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper';
 import type { UiModule } from "@gadgets/workshop-shared/gadget-ui";
-import { describeDriveAccess } from "./preflight";
+import { describeDriveAccess, describeParsedResourceAccess } from "./preflight";
 import { ActionJournal } from "@gadgets/gatekeeper-kit/actions";
 import { ActionFileStore, type ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
 import { buildDescription, codeSpan } from "@gadgets/gatekeeper-kit/action-description";
@@ -1555,18 +1555,9 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
     let target = parseResourceUrl(url);
     let resource = RESOURCE_BY_KIND[target.kind];
     if (resource.ownerOnly) return { resource };
-    let bound: FileSubresource | undefined;
-    switch (target.kind) {
-      case "doc": bound = { kind: "document", fileId: target.documentId }; break;
-      case "sheets": bound = { kind: "spreadsheet", fileId: target.spreadsheetId }; break;
-      case "slides": bound = { kind: "presentation", fileId: target.presentationId }; break;
-      case "driveFile": bound = { kind: "file", fileId: target.fileId }; break;
-      case "driveFolder": bound = { kind: "folder", fileId: target.folderId }; break;
-      default: return { resource };
-    }
     let tokens = new AccessTokenCache(this.#configuratorAccess().getToken);
-    let access = await describeDriveAccess(opts => tokens.get(opts), bound, []);
-    return { resource, access };
+    let access = await describeParsedResourceAccess(opts => tokens.get(opts), target);
+    return access ? { resource, access } : { resource };
   }
 
   /**

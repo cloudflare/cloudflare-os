@@ -18,6 +18,13 @@ function matcher(access: ResourceAccess): (email: string, domain: string) => Pre
       : unresolved ? "unknown" : "denied";
 }
 
+const PREFLIGHT_EMAIL_RE = /^[^@\s,;:]+@[^@.\s,;:][^@\s,;:]*\.[^@\s,;:]+$/;
+
+/** Whether a normalized recipient ID looks like an email address eligible for live preflight. */
+export function isPreflightEmail(recipient: string): boolean {
+  return PREFLIGHT_EMAIL_RE.test(recipient);
+}
+
 /** Compile just the requested requirements once, then match each normalized recipient locally. */
 export function preflightMatcher(description: AccessDescription, requested: readonly string[]) {
   function requirement(access: ResourceAccess, url?: string) {

@@ -4,7 +4,7 @@ import { UNCREATED_FILE_ID } from "./creation";
 import { DriveApi } from "./drive-api";
 import { parseFileSubresource, type FileSubresource } from "./file-subresources";
 import { DEFAULT_CONCURRENCY, mapWithConcurrency } from "./observers";
-import { driveResourceUrl, nativeFileUrl } from "./resources";
+import { driveResourceUrl, nativeFileUrl, type parseResourceUrl } from "./resources";
 
 const MAX_FILES = 20;
 const MAX_PAGES = 5;
@@ -95,4 +95,21 @@ export async function describeDriveAccess(
     ...(binding && { bindingAccess: binding.access, url: binding.url }),
     subresources: Array.from(requested, ([subresourceId, file]) => ({ subresourceId, ...describe(file) })),
   };
+}
+
+/** Pre-connect audience for a parsed Google resource URL before a gatekeeper facet exists. */
+export async function describeParsedResourceAccess(
+  getToken: AccessTokenProvider,
+  target: ReturnType<typeof parseResourceUrl>,
+): Promise<AccessDescription | undefined> {
+  let bound: FileSubresource | undefined;
+  switch (target.kind) {
+    case "doc": bound = { kind: "document", fileId: target.documentId }; break;
+    case "sheets": bound = { kind: "spreadsheet", fileId: target.spreadsheetId }; break;
+    case "slides": bound = { kind: "presentation", fileId: target.presentationId }; break;
+    case "driveFile": bound = { kind: "file", fileId: target.fileId }; break;
+    case "driveFolder": bound = { kind: "folder", fileId: target.folderId }; break;
+    default: return undefined;
+  }
+  return describeDriveAccess(getToken, bound, []);
 }

@@ -151,7 +151,7 @@ import { checkUsageAndBalance } from "./ai-gateway-billing/limits/usage-checker"
 import { normalizeAgentCatalog } from "./agent-catalog";
 import { refreshCachedBalance } from "./ai-gateway-billing/cloudflare/connection-service";
 import { mapLimit } from "@gadgets/gatekeeper-kit/observers";
-import { preflightMatcher } from "./share-preflight.js";
+import { isPreflightEmail, preflightMatcher } from "./share-preflight.js";
 import {
   SharingManager, SharingCaller, accessIncludesGadget, accessIncludesLiveGadget,
   type UnredeemedShareKey,
@@ -14383,7 +14383,7 @@ class OverseerImpl implements AgentHooks {
     }
     // Password accounts can have non-email usernames. Keep them for static warnings, but
     // return unknown for live checks rather than rejecting the whole batch.
-    let candidates = new Set(emails.filter(e => /^[^@\s,;:]+@[^@.\s,;:]+\.[^@\s,;:]+$/.test(e)));
+    let candidates = new Set(emails.filter(isPreflightEmail));
     // Each connection can fan out into several provider requests. Limit concurrent probes;
     // queued connections still share the same deadline.
     let connections = await mapLimit(scope.gatekeepers, 4, async (gk): Promise<PreflightConnectionReport> => {
@@ -14464,13 +14464,12 @@ class OverseerImpl implements AgentHooks {
     }
 
     let evaluate = preflightMatcher(access, []);
-    let emailPattern = /^[^@\s,;:]+@[^@.\s,;:][^@\s,;:]*\.[^@\s,;:]+$/;
     let blocked: AiChatAuthorInfo[] = [];
     let unknown: AiChatAuthorInfo[] = [];
     let shareUrl: string | undefined;
     for (let { profile } of affected) {
       let normalized = profile.id.trim().toLowerCase();
-      if (!emailPattern.test(normalized)) {
+      if (!isPreflightEmail(normalized)) {
         unknown.push(profile);
         continue;
       }
