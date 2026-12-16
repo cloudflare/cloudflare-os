@@ -712,11 +712,13 @@ function simulateList(
         input.slug &&
         (!options.locale || input.locale === options.locale) &&
         (!options.search ||
-          String(input.displayName).toLowerCase().includes(String(options.search).toLowerCase())) &&
-        (options.isGuest === undefined || input.isGuest === options.isGuest) &&
-        (!options.userId || input.userId === options.userId)
+          [input.displayName, input.slug].some((value) =>
+            String(value).toLowerCase().includes(String(options.search).toLowerCase()),
+          )) &&
+        (options.isGuest === undefined || (input.isGuest ?? false) === options.isGuest) &&
+        (options.userId === undefined || input.userId === options.userId)
       )
-        items.unshift({ ...input, id: x.key });
+        items.unshift({ isGuest: false, ...input, id: x.key });
     }
     if (op === "Schema.listBlockTypes" && x.ref.kind === "BlockType" && x.method === "update") {
       const row = items.find((y) => y.slug === x.ref.id);
@@ -746,7 +748,18 @@ function simulateList(
       if (x.method === "delete") items.splice(i, 1);
       else if (op === "Redirects.list" && x.method === "update")
         updateRedirect(items[i], obj(a.patch));
-      else if (x.method === "update") Object.assign(items[i], obj(a.patch));
+      else if (op === "Bylines.list" && x.method === "update") {
+        // EmDash applies filters before cutting the cursor page. Keep the
+        // fields used for membership on their saved values until approval.
+        const patch = { ...obj(a.patch) };
+        if (options.search) {
+          delete patch.displayName;
+          delete patch.slug;
+        }
+        if (options.userId !== undefined) delete patch.userId;
+        if (options.isGuest !== undefined) delete patch.isGuest;
+        Object.assign(items[i], patch);
+      } else if (x.method === "update") Object.assign(items[i], obj(a.patch));
       else if (x.method === "setEnabled") items[i].disabled = !a.enabled;
       else if (x.method === "setStatus") items[i].status = a.status;
     }

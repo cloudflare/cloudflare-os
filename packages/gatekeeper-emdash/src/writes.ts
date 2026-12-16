@@ -616,6 +616,11 @@ async function restoreState(api: Source, r: Ref, selected: Data) {
   }
 }
 
+/** Rule 1. The field fingerprint does not cover editor-facing metadata. */
+export function removesBlockMetadata(saved: Data, patch: Data) {
+  return clearedKeys(patch, ["description", "icon", "category"]).some((key) => !!saved[key]);
+}
+
 // EmDash checks only the active fingerprint on either write. An inactive
 // version may have been edited in place between two changes of active version.
 async function blockTarget(api: Source, r: Ref, method: string, args: Data) {
@@ -626,11 +631,8 @@ async function blockTarget(api: Source, r: Ref, method: string, args: Data) {
   if ((r.pin && row.id !== r.pin) || block.fingerprint !== args.expectedFingerprint)
     throw new ActionApplyError("The active block changed. Read the block again.");
   const targetId = str(row.id);
-  if (method !== "activate") {
-    // Rule 1. The field fingerprint does not cover editor-facing metadata.
-    const removed = clearedKeys(obj(args.patch), ["description", "icon", "category"]);
-    return { targetId, removesMetadata: removed.some((key) => !!row[key]) };
-  }
+  if (method !== "activate")
+    return { targetId, removesMetadata: removesBlockMetadata(row, obj(args.patch)) };
   const version = block.versions.find((v) => v.version === args.version);
   if (!version?.fingerprint)
     throw new ActionApplyError("The target version is missing. Read the block again.");

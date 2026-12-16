@@ -835,7 +835,9 @@ export interface EmDashMediaUsage {
 
 /** Site-wide author credits, including guest bylines and those linked to CMS users. */
 export interface EmDashBylines {
-  /** Searches by name or slug, with optional locale and account filters. */
+  /** Searches by name or slug, with optional locale and account filters.
+   * Existing credits keep saved values for filtered fields until edits apply.
+   * Use get(id).read() to preview all pending changes. */
   list(options?: {
     search?: string;
     locale?: string;

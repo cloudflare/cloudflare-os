@@ -4,6 +4,7 @@ import {
   callMayHaveTakenEffect,
   MAX_TOOL_NAME_CHARS,
   McpClient,
+  McpResponseLimitError,
 } from "../src/client.js";
 import { MAX_RESPONSE_BYTES } from "../src/fetch.js";
 import { describeCall } from "../src/tools.js";
@@ -520,15 +521,21 @@ describe("McpClient.listTools", () => {
       status: 200, headers: { "Content-Type": "application/json" },
     }));
     const client = new McpClient("https://mcp.example.com/mcp", async () => null);
-    await expect(client.callTool("anything", {})).rejects.toThrow(/too large/);
+    const failure = await client.callTool("anything", {}).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(McpResponseLimitError);
+    expect(failure).toMatchObject({ method: "tools/call", message: expect.stringContaining("too large") });
+    expect(callMayHaveTakenEffect(failure)).toBe(true);
   });
 
   it("refuses a tools/list event stream larger than MAX_RESPONSE_BYTES", async () => {
     const cancelled = stubToolListPage(MAX_RESPONSE_BYTES);
     const client = new McpClient("https://mcp.example.com/mcp", async () => null);
 
-    await expect(client.listTools(10))
-      .rejects.toThrow(`MCP server's event stream exceeded ${MAX_RESPONSE_BYTES} bytes.`);
+    const failure = await client.listTools(10).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(McpResponseLimitError);
+    expect(failure).toMatchObject({
+      method: "tools/list", message: `MCP server's event stream exceeded ${MAX_RESPONSE_BYTES} bytes.`,
+    });
     expect(cancelled()).toBe(true);
   });
 

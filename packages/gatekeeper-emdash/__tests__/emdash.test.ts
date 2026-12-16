@@ -1524,6 +1524,40 @@ describe("queued changes", () => {
       expect(await schema.read("listBlockTypes")).toEqual([{ slug: "card", label: "Saved" }]);
     },
   );
+  it("classifies block metadata removals against matching edits in this branch", async () => {
+    const { session, get, queue, actions } = setup();
+    const saved = {
+      id: "bt",
+      slug: "card",
+      description: "",
+      currentVersion: 1,
+      versions: [{ version: 1, fields: [], fingerprint: "first" }],
+    };
+    get.mockResolvedValue({ item: saved });
+    const ref = { kind: "BlockType" as const, id: "card" };
+    const block = await session(ref, "edit");
+    const other = await session(ref, "other");
+    await block.write("update", { expectedFingerprint: "first", patch: { description: "Intro" } });
+    const clear = { expectedFingerprint: "first", patch: { description: "" } };
+    await other.write("update", clear);
+    await block.write("update", clear);
+    expect(queue.submitAction.mock.calls.map(([, review]) => review.autoApprovable)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    await actions.apply(queue.submitAction.mock.calls[0][0], "edit");
+    saved.description = "Intro";
+    await actions.apply(queue.submitAction.mock.calls[2][0], "edit");
+    saved.description = "";
+    await block.write("update", {
+      expectedFingerprint: "first",
+      patch: { description: "Another" },
+    });
+    saved.id = "replacement";
+    await block.write("update", clear);
+    expect(queue.submitAction.mock.calls.at(-1)![1].autoApprovable).toBe(true);
+  });
   it("serializes overlapping block schema submissions in the same branch", async () => {
     const { session, get, queue } = setup();
     get.mockResolvedValue({
@@ -6918,6 +6952,38 @@ describe("domain behavior and observer coverage", () => {
     await directory.child("Byline", "new").write("update", { patch: { displayName: "Samuel" } });
     expect(queue.submitAction.mock.calls[1][1].autoApprovable).toBe(true);
   });
+  it("keeps filtered byline fields on the same saved values used to select the page", async () => {
+    const { session, tool } = setup();
+    const directory = await session({ kind: "Bylines" });
+    const author = directory.child("Byline", "one");
+    const row = { id: "one", displayName: "Alice", slug: "alice", userId: "u1", isGuest: false };
+    const patch = {
+      displayName: "Barbara",
+      slug: "barbara",
+      userId: "u2",
+      isGuest: true,
+      bio: "Revised",
+    };
+    tool.mockImplementation(async (name, args) => {
+      if (name !== "byline_list") return row;
+      if (args.search === "Barbara" || args.userId === "u2" || args.isGuest === true)
+        return { items: [] };
+      return { items: [row] };
+    });
+    await author.write("update", { patch });
+    expect(await author.read("read")).toEqual({ ...row, ...patch });
+    expect(await directory.read("list")).toEqual([{ ...row, ...patch }]);
+    expect(
+      await directory.read("list", { options: { search: "Alice", userId: "u1", isGuest: false } }),
+    ).toEqual([{ ...row, bio: "Revised" }]);
+    for (const options of [{ search: "Barbara" }, { userId: "u2" }, { isGuest: true }])
+      expect(await directory.read("list", { options })).toEqual([]);
+    await directory.write("create", { input: { displayName: "New", slug: "new-author" } });
+    tool.mockResolvedValue({ items: [] });
+    expect(
+      await directory.read("list", { options: { search: "AUTHOR", isGuest: false } }),
+    ).toMatchObject([{ displayName: "New", isGuest: false }]);
+  });
   it("reviews byline slug changes and stops previewing the whole edit after a concurrent rename", async () => {
     const { session, queue, tool, actions } = setup();
     const directory = await session({ kind: "Bylines" });
@@ -8662,6 +8728,42 @@ describe("domain behavior and observer coverage", () => {
       vi.unstubAllGlobals();
     }
   });
+  it.each(["application/json", "text/event-stream"])(
+    "explains the cap on the whole %s plugin catalog before search or paging",
+    async (contentType) => {
+      const real = new EmDashApi(origin, {
+        epoch: async () => "first",
+        getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+        hasPluginScope: async () => true,
+        assertConnectionCurrent: vi.fn(),
+        setMcpSessionId: vi.fn(),
+        noteCredentialsExpired: vi.fn(),
+      });
+      const tools = Array.from({ length: 205 }, (_, i) => ({
+        name: "plugin__" + i,
+        inputSchema: { type: "object", description: "x".repeat(11 * 1024) },
+      }));
+      vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+        const { id } = (await new Request(url, init).json()) as Data;
+        const data = JSON.stringify({ id, jsonrpc: "2.0", result: { tools } });
+        return new Response(contentType === "application/json" ? data : "data: " + data + "\n\n", {
+          headers: { "Content-Type": contentType },
+        });
+      });
+      try {
+        await expect(real.pluginPage("", 0)).rejects.toThrow("MCP tool catalog exceeds 2 MiB");
+        await expect(real.pluginPage("plugin__204", 0)).rejects.toThrow(
+          "Search runs after the catalog loads",
+        );
+        await expect(real.plugins(["plugin__204"], "pin")).rejects.toThrow(
+          "MCP tool catalog exceeds 2 MiB",
+        );
+        await expect(real.tool("other", {})).rejects.toThrow(/^The EmDash MCP request failed\.$/);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
   it("keeps MCP error text out of observer failures and preserves dispatch state", async () => {
     let sessionId: string | null = "current";
     const real = new EmDashApi(origin, {

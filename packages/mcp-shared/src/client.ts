@@ -17,6 +17,7 @@ import {
   guardedFetch,
   FetchNotStartedError,
   MAX_RESPONSE_BYTES,
+  ResponseLimitError,
   readTextCapped,
   type FetchOptions,
 } from "./fetch.js";
@@ -198,6 +199,13 @@ export class McpProtocolError extends Error {
   }
 }
 
+/** A response crossed the transport cap before the client could parse the result. */
+export class McpResponseLimitError extends McpProtocolError {
+  constructor(readonly method: string, message: string) {
+    super(message);
+  }
+}
+
 /**
  * Whether a failed call might already have taken effect on the server.
  *
@@ -249,6 +257,7 @@ function extractResponse(bodyText: string, id: number | string): JsonRpcResponse
 // keep the stream open after responding, so waiting for EOF would hang an otherwise-complete call.
 async function readSseResponse(
   response: Response,
+  method: string,
   id: number | string,
 ): Promise<{ parsed: JsonRpcResponse; bytes: number }> {
   if (!response.body) {
@@ -292,7 +301,7 @@ async function readSseResponse(
       total += value.byteLength;
       if (total > MAX_RESPONSE_BYTES) {
         await reader.cancel().catch(() => undefined);
-        throw new McpProtocolError(
+        throw new McpResponseLimitError(method,
           `MCP server's event stream exceeded ${MAX_RESPONSE_BYTES} bytes.`);
       }
       buffered += decoder.decode(value, { stream: true });
@@ -486,7 +495,7 @@ export class McpClient {
     let parsed: JsonRpcResponse;
     let responseBytes: number;
     if (contentType.includes("text/event-stream")) {
-      const measured = await readSseResponse(response, id);
+      const measured = await readSseResponse(response, method, id);
       parsed = measured.parsed;
       responseBytes = measured.bytes;
     } else {
@@ -496,9 +505,11 @@ export class McpClient {
       try {
         bodyText = await readTextCapped(response);
       } catch (err) {
-        throw new McpProtocolError(
-          `MCP server's response to "${method}" was too large to read: ` +
-          `${err instanceof Error ? err.message : String(err)}`);
+        if (err instanceof ResponseLimitError) {
+          throw new McpResponseLimitError(method,
+            `MCP server's response to "${method}" was too large to read: ${err.message}`);
+        }
+        throw new McpProtocolError(`Could not read the MCP server's response to "${method}".`);
       }
       responseBytes = encoder.encode(bodyText).byteLength;
       parsed = extractResponse(bodyText, id);

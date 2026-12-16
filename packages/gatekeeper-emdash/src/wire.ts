@@ -2,6 +2,7 @@ import {
   clampToolDefinition,
   clampToolSummary,
   McpCallNotDispatchedError,
+  McpResponseLimitError,
   type McpClient,
   type McpTool,
 } from "@gadgets/mcp-shared/client";
@@ -106,6 +107,10 @@ export class PluginDefinitionError extends Error {}
 // locally constructed refusals distinct from an indeterminate MCP failure.
 function mcpFailure(error: unknown): never {
   if (error instanceof PluginDefinitionError || error instanceof ProviderError) throw error;
+  if (error instanceof McpResponseLimitError && error.method === "tools/list")
+    throw new Error(
+      "The site's MCP tool catalog exceeds 2 MiB. Ask the site administrator to reduce the enabled tools or their schemas. Search runs after the catalog loads.",
+    );
   if (error instanceof McpCallNotDispatchedError)
     throw new McpCallNotDispatchedError("The EmDash MCP request could not be sent.");
   throw new Error("The EmDash MCP request failed.");

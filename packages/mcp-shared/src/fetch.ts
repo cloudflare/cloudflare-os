@@ -59,6 +59,9 @@ export function fetchOptions(env: InsecureEnv): FetchOptions {
  */
 export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
+/** Distinguish the local body limit from a failed or interrupted transfer. */
+export class ResponseLimitError extends Error {}
+
 /**
  * Reads a response body as text, refusing one larger than `maxBytes`.
  *
@@ -81,8 +84,8 @@ export async function readTextCapped(
       if (done) break;
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel();
-        throw new Error(`The server's response exceeded ${maxBytes} bytes.`);
+        await reader.cancel().catch(() => undefined);
+        throw new ResponseLimitError(`The server's response exceeded ${maxBytes} bytes.`);
       }
       chunks.push(value);
     }

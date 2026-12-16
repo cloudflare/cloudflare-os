@@ -40,6 +40,7 @@ import {
   checkTermDeletion,
   checkTermParent,
   checkTranslationSource,
+  removesBlockMetadata,
   sectionRemovals,
   sendChange,
   type Change,
@@ -346,7 +347,8 @@ export class Actions {
       if (branch === null || branch === view.branch) pending.push(change);
     return pending;
   }
-  #checkPendingBlock(view: View, ref: Ref, epoch: string) {
+  #checkPendingBlock(view: View, ref: Ref, epoch: string, change?: Change) {
+    const metadata: Data = {};
     if (temporary(ref.id))
       throw new ActionApplyError("Wait for the block to be saved, then read its fingerprint.");
     for (const prior of this.#pendingAndSubmitting(view)) {
@@ -360,7 +362,14 @@ export class Actions {
         throw new ActionApplyError(
           "A block schema change is pending. Combine compatible edits or wait for the decision, then read the block again for its fingerprint.",
         );
+      if (
+        change &&
+        prior.targetId === change.targetId &&
+        prior.args.expectedFingerprint === change.args.expectedFingerprint
+      )
+        Object.assign(metadata, obj(prior.args.patch));
     }
+    return change?.method === "update" && removesBlockMetadata(metadata, obj(change.args.patch));
   }
   #checkSectionRename(view: View, change: Change) {
     const { epoch } = change;
@@ -822,7 +831,6 @@ export class Actions {
         subresources: requirements(this.grant.origin, [["draft", str(r.collection), str(r.id)]]),
         containsRestrictedData: false,
       });
-    const auto = verdict(r, method, input, requiresReview);
     const change: Change = {
       ...preview,
       ref: r,
@@ -830,7 +838,7 @@ export class Actions {
       args: input,
       key,
       epoch,
-      auto,
+      auto: verdict(r, method, input, requiresReview),
       createdAt: new Date().toISOString(),
     };
     if (r.kind === "TrashedEntry")
@@ -875,7 +883,8 @@ export class Actions {
       if ((await this.#writeEpoch(method)) !== epoch)
         throw new ActionApplyError("EmDash reconnected. Review this change again.");
       if (r.kind === "BlockType") {
-        this.#checkPendingBlock(view, r, epoch);
+        // A preceding patch can introduce metadata without changing the fingerprint.
+        if (this.#checkPendingBlock(view, r, epoch, change)) change.auto = false;
         this.#submitting.set(change, view.branch);
       } else if (r.kind === "Section") {
         this.#checkSectionRename(view, change);
@@ -889,7 +898,7 @@ export class Actions {
         this.#checkPendingEntry(view, r, epoch, input.revision ?? preview.restoreBaseline, method);
         this.#submitting.set(change, view.branch);
       }
-      await view.handle.submit(definitionName(r.kind, method, auto), change, {
+      await view.handle.submit(definitionName(r.kind, method, change.auto), change, {
         fence: { generation: epoch },
       });
     } catch (error) {
