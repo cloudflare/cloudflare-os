@@ -6,12 +6,11 @@ import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import type { WorkspaceLook } from '@/prefs/preferenceFields'
 import { ChatsPausedMark } from './ChatsPausedMark'
 import { PinTrigger, type PinSource } from './pinDrag'
-import { SidebarPinMark, type SidebarPinning } from './SidebarPinning'
+import type { SidebarPinning } from './SidebarPinning'
 import { MemberAvatars, type ListedMember } from './MemberAvatars'
 import { RowAction } from './RowAction'
-import { StarButton } from './StarButton'
 import { UnreadDot } from './UnreadDot'
-import { WorkspaceMoreItems, hasWorkspaceMoreItems, type WorkspaceMoreActions, type WorkspaceMoreMenuProps } from './WorkspaceMoreMenu'
+import { WorkspaceMoreItems, WorkspaceMoreMenu, hasWorkspaceMoreItems, type WorkspaceMoreActions, type WorkspaceMoreMenuProps } from './WorkspaceMoreMenu'
 
 export type WorkspaceRowProps = {
   workspaceLabel: string
@@ -50,8 +49,9 @@ const ROW = 'flex min-w-0 flex-1 items-center gap-3 rounded-2xl py-3 pr-2.5 pl-3
 
 /**
  * One workspace on the Workspaces page, on one line: its icon and title, a dot while it has
- * anything unread, a mark while its chats are not kept up to date and one while it is pinned to the sidebar, and at the far end who has access to it and when it was last active. Pointed at, its star slides out at the end; a starred one keeps
- * its star out. Right-clicked, or pressed and held on a touch screen, it has its more menu
+ * anything unread, a mark while its chats are not kept up to date, and at the far end who has
+ * access to it and when it was last active. Pointed at or focused (and on touch screens), its more
+ * button slides out at the end; right-clicked or long-pressed, it opens the same menu
  * (`WorkspaceMoreItems`). Renamed from there, its title is typed where it is, and the row opens
  * nothing until that is done. On a narrow screen the line has room for less: the time is left out.
  */
@@ -59,20 +59,20 @@ export const WorkspaceRow = ({ workspaceLabel, workspaceLook, title, time, membe
   const [renaming, setRenaming] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const { onRename, ...actions } = more ?? {}
-  const items = { href, onOpen: onSelect, ...actions, onRename: onRename && (() => setRenaming(true)), onMarkRead: unread?.onMarkRead, removal, sidebar }
+  const items = { href, ...actions, onRename: onRename && (() => setRenaming(true)), onMarkRead: unread?.onMarkRead, removal, sidebar, star: { starred, onStarredChange } }
   const content = (name: ReactNode) => (
     <>
       <span data-pin-icon className="flex shrink-0"><WorkspaceIcon label={workspaceLabel} {...workspaceLook} /></span>
       {name}
       {unread && <UnreadDot />}
       {chatsPaused && <ChatsPausedMark />}
-      {sidebar?.pinned && <SidebarPinMark />}
       {members && members.length > 0 && <MemberAvatars members={members} count={memberCount} />}
       {time && <span className="shrink-0 text-end text-kumo-subtle max-md:hidden">{time}</span>}
     </>
   )
+  const hasMenu = hasWorkspaceMoreItems(items)
   const row = (
-    <div className="group relative flex items-center rounded-2xl pr-1.5 [-webkit-touch-callout:none] hover:bg-kumo-contrast/5 has-focus-visible:bg-kumo-contrast/5 data-popup-open:bg-kumo-contrast/5 has-data-popup-open:bg-kumo-contrast/5">
+    <div className={cn('group relative flex items-center rounded-2xl [-webkit-touch-callout:none] hover:bg-kumo-contrast/5 has-focus-visible:bg-kumo-contrast/5 data-popup-open:bg-kumo-contrast/5 has-data-popup-open:bg-kumo-contrast/5', hasMenu && 'pr-1.5')}>
       {renaming && onRename ? (
         <div className={ROW}>
           {content(
@@ -88,20 +88,21 @@ export const WorkspaceRow = ({ workspaceLabel, workspaceLook, title, time, membe
             href={href}
             onClick={onSelect}
             data-result
-            // The whole row opens the workspace, apart from the buttons over it.
-            // Focused, it is drawn as pointed at, all of it, rather than ringed short of its star.
+            // The whole row opens the workspace, apart from the more button over it.
             className={cn(ROW, "outline-none after:absolute after:inset-0 after:content-['']")}
           >
             {content(<span className="min-w-0 flex-1 truncate font-medium text-kumo-default">{title}</span>)}
           </LinkButton>
         </PinTrigger>
       )}
-      <RowAction shown={starred}>
-        <StarButton title={title} starred={starred} onStarredChange={onStarredChange} className="relative" />
-      </RowAction>
+      {hasMenu && !renaming && (
+        <RowAction>
+          <WorkspaceMoreMenu title={title} triggerClassName="relative" {...items} />
+        </RowAction>
+      )}
     </div>
   )
-  if (!hasWorkspaceMoreItems(items)) return row
+  if (!hasMenu) return row
   return (
     // Not while it is being renamed, when a right-click is the field's own.
     <ContextMenu trigger={row} aria-label={`${title}, options`} open={menuOpen} onOpenChange={(open) => setMenuOpen(open && !renaming)}>

@@ -69,7 +69,7 @@ export const LibraryPane = ({ tab, onTabChange, onOpenOutput, outputHref, onOpen
   const looks = useWorkspaceLooks()
   const { user } = useApi()
   const avatarUrl = useOwnAvatar()
-  const list = useListView('library', libraryList(all, offers.map(({ output }) => output), new Set(stars), looks))
+  const list = useListView('library', libraryList(all, offers.map(({ output }) => output), looks))
   const changeStars = (next: string[]) => {
     if (!connection?.blocked()) keepStars(preferences, next)
   }

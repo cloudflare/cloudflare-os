@@ -59,6 +59,7 @@ import { useGhostChats, type GhostChat } from '@/workspaces/useGhostChats'
 import { isWorkspaceMuted } from '@/workspaces/workspaceMute'
 import { RecentChatsProvider } from '@/workspaces/RecentChatsProvider'
 import { useLiveWorkspace } from '@/workspaces/useLiveWorkspace'
+import { useRecordVisit } from '@/workspaces/useFrequentVisits'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { chatTitle } from '@/workspaces/chatList'
@@ -196,6 +197,13 @@ const AppFrame = () => {
   const pageItem = itemPage && parseItemPageId(itemPage.params.itemId)
   // The workspace that is open, whose title and the viewer's role in it are kept live.
   useLiveWorkspace(workspaceId ?? pageItem?.workspaceId)
+  useRecordVisit(
+    pageItem?.ref.kind === 'output'
+      ? { kind: 'output', workspaceId: pageItem.workspaceId, workpieceId: pageItem.ref.workpieceId }
+      : workspaceId !== undefined
+        ? { kind: 'workspace', workspaceId }
+        : undefined,
+  )
 
   // Beside a chat, a chat that is still to be made, or a workspace's own page: which is named.
   const besideOf: { workspaceId: string; open: string | undefined } | undefined = chatPage

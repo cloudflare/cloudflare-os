@@ -19,10 +19,10 @@ export const LibraryPagePreview = () => {
   const [stars, setStars] = useState(() => [outputs[4], outputs[0], outputs[8]].map(outputKey))
   // Opened lately, latest first, and the two waiting on the viewer.
   const waiting = new Map([[outputKey(outputs[3]), 2], [outputKey(outputs[8]), 1]])
-  const list = useListView('gallery-library-page', libraryList(all, FORMATS, new Set(stars), PREVIEW_LOOKS))
+  const list = useListView('gallery-library-page', libraryList(all, FORMATS, PREVIEW_LOOKS))
 
   return (
-    <Section title="LibraryView (the Library page: a tab for all of it, and one for each type something has been made as, scrolled along their line where it is too short for them. Every tab is the same list under the same controls. The starred come first on every tab, then what waits on the viewer, which the filter menu narrows to and which are dragged into another order on All while nothing narrows them. The header ends in the way to the templates and in New, whose menu ends in the templates too. Each output’s more renames it in place and deletes it, here at once; those shared with the viewer here say no role, so they have neither)">
+    <Section title="LibraryView (the Library page: a tab for all of it, and one for each type something has been made as, scrolled along their line where it is too short for them. Every tab is the same list under the same controls. What waits on the viewer comes first, then everything else in the order chosen (latest active first); starring puts an output on the start page, and the Starred filter narrows to them. The header ends in the way to the templates and in New, whose menu ends in the templates too. Each output’s more renames it in place and deletes it, here at once; those shared with the viewer here say no role, so they have neither)">
       <div className="flex w-full flex-col gap-3">
         <Switch label="An empty library" checked={empty} onCheckedChange={setEmpty} />
         {/* Wider than the gallery's column, as a page is. */}

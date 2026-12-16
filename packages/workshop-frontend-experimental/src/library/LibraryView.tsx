@@ -5,14 +5,14 @@ import type { LibraryMoreActions } from '@/blocks/LibraryMoreMenu'
 import { LibraryRow } from '@/blocks/LibraryRow'
 import { appPinSource } from '@/blocks/pinDrag'
 import type { SidebarPinning } from '@/blocks/SidebarPinning'
-import { Button, EmptyState, HeaderBubble, ListToolbar, type ListView, NoMatches, PageLayout, Tabs, formatActivity, useNarrowScreen } from '@gadgets/ui'
+import { Button, EmptyState, HeaderBubble, ListToolbar, type ListView, NoMatches, PageLayout, SearchField, Tabs, formatActivity, useNarrowScreen } from '@gadgets/ui'
 import { CardGrid } from '@/components/CardGrid'
 import { resultKeys } from '@/hooks/resultKeys'
 import { GroupedList } from '@/components/GroupedList'
 import type { WorkspaceLooksById } from '@/workspaces/useWorkspaceLooks'
 import { APP, outputDetail, outputKey, outputTitle, outputWorkspace, type LibraryOrder } from './libraryList'
 import { needingYou } from './libraryRecent'
-import { withStar, withStarOrder } from './libraryStars'
+import { withStar } from './libraryStars'
 import { NewOutputItems, NewOutputMenu } from './NewOutputMenu'
 import type { LibraryState } from './OutputsFeed'
 
@@ -65,9 +65,10 @@ export type LibraryViewProps = {
 
 /**
  * The Library page: everything the user's workspaces have made, a tab each for all of it and for
- * each type something has been made as, under the controls a list has. Each has the starred
- * first, which they can drag into an order of their own on All, then what else waits on the user,
- * then the rest in the order chosen, the latest active first until another is. Its header ends in the way to the templates and the way to start something new.
+ * each type something has been made as, under a prominent search bar and New menu, with labeled
+ * Filter, Sort and View pills beside the tabs. What waits on the user comes first, then the rest
+ * in the order chosen (latest active first until another is). Its header ends in Explore
+ * blueprints (plus New on narrow screens or when empty).
  */
 export const LibraryView = ({
   tab, onTabChange, library, list, formats, stars, onStarsChange, onOpenOutput, outputHref, onOpenWorkspace, workspaceHref, onNew, onExplore, looks, me,
@@ -93,15 +94,12 @@ export const LibraryView = ({
   const shown = list.narrow(inTab)
   const timeOf = (output: OutputSummary) => formatActivity(list.order.at(output))
   const entriesOf = (outputs: readonly OutputSummary[]) => outputs.map((output) => ({ value: output, time: timeOf(output) }))
-  // The starred come first, in their order, waiting or not, then what else waits on the user, then
-  // the rest in the order chosen.
-  const starredShown = stars.flatMap((key) => shown.find((output) => outputKey(output) === key) ?? [])
-  const unstarred = shown.filter((output) => !starredKeys.has(outputKey(output)))
-  const needsYou = needingYou(unstarred, waitingCount)
+  // What waits on the user comes first, then everything else in the order chosen (latest active
+  // first until another is). Starring puts an output on the start page, and Starred filters to it.
+  const needsYou = needingYou(shown, waitingCount)
   const waitingKeys = new Set(needsYou.map(outputKey))
-  const rest = unstarred.filter((output) => !waitingKeys.has(outputKey(output)))
+  const rest = shown.filter((output) => !waitingKeys.has(outputKey(output)))
   const groups = [
-    ...(starredShown.length > 0 ? [{ key: 'starred', label: 'Starred', entries: entriesOf(starredShown) }] : []),
     ...(needsYou.length > 0 ? [{ key: 'waiting', label: 'Needs you', entries: entriesOf(needsYou) }] : []),
     ...list.arrange(rest).map(({ key, label, entries }) => ({
       key: `${list.order.id}:${key}`,
@@ -109,11 +107,6 @@ export const LibraryView = ({
       entries: entries.map(({ value, time }) => ({ value, time: time ?? timeOf(value) })),
     })),
   ]
-  // Only with all of the starred there, on All: putting some of them in order would lose the
-  // others' places.
-  const reorderStarred = list.narrowed || current !== ALL_TAB || starredShown.length < stars.filter((key) => all.some((output) => outputKey(output) === key)).length
-    ? undefined
-    : (order: string[]) => onStarsChange(withStarOrder(stars, order))
 
   // What a row and a card are both given.
   const propsOf = (output: OutputSummary) => ({
@@ -129,27 +122,37 @@ export const LibraryView = ({
     pin: appPinSource({ workspaceId: output.workspaceId, workpieceId: output.workpieceId, title: outputTitle(output), icon: output.output?.icon }),
   })
 
-  // Each type has a tab, so the menu has the other filters, Starred among them.
+  // Each type has a tab, so the menu has the remaining filters (owner and workspace).
   const others = filter.options.filter(({ facet }) => facet !== 'type')
   const othersOn = filter.value.filter((id) => others.some((option) => option.id === id))
-  // Under the list on a narrow screen, in reach of a thumb, and otherwise on the tabs' line, after
-  // them, its search a button with the others until it is opened into the room between.
-  const toolbar = (
-    <ListToolbar
-      noun="the library"
-      {...list.controls}
-      filter={{
-        ...filter,
-        options: others,
-        value: othersOn,
-        onChange: filter.onChange,
-      }}
-      at={narrow ? 'bottom' : 'top'}
-      inline={!narrow}
-      // Searched as soon as the page is there, but on a narrow screen, where that would bring up the keyboard.
-      searchAutoFocus={!narrow}
-    />
-  )
+  const toolbarFilter = {
+    ...filter,
+    options: others,
+    value: othersOn,
+    onChange: filter.onChange,
+  }
+  // Under the list on a narrow screen, in reach of a thumb; on desktop, Row 1 has the prominent
+  // search bar + New button and Row 2 pairs the type tabs with labeled Filter, Sort and View pills.
+  const toolbar = narrow
+    ? (
+        <ListToolbar
+          noun="the library"
+          {...list.controls}
+          filter={toolbarFilter}
+          at="bottom"
+        />
+      )
+    : (
+        <ListToolbar
+          noun="the library"
+          view={list.controls.view}
+          order={list.controls.order}
+          filter={toolbarFilter}
+          at="top"
+          inline
+          labeled
+        />
+      )
 
   const newItems = <NewOutputItems formats={formats} onNew={onNew} onExplore={onExplore} />
   const startNew = <NewOutputMenu formats={formats} onNew={onNew} onExplore={onExplore} narrow={narrow} />
@@ -178,7 +181,7 @@ export const LibraryView = ({
                 ? <Button icon={DiscoverCircleIcon} aria-label="Explore blueprints" onClick={onExplore}>Explore</Button>
                 : <Button icon={DiscoverCircleIcon} onClick={onExplore}>Explore blueprints</Button>}
             </HeaderBubble>
-            <HeaderBubble origin="end">{startNew}</HeaderBubble>
+            {(narrow || nothing) && <HeaderBubble origin="end">{startNew}</HeaderBubble>}
           </div>
         </>
       )}
@@ -189,7 +192,7 @@ export const LibraryView = ({
           <EmptyState
             icon={LibrariesIcon}
             title="Nothing in your library yet"
-            description="The gadgets and other things your chats make are kept here, to open, star and share. Ask for something in a chat, or start from a blueprint."
+            description="The gadgets and other things your chats make are kept here, to open and share. Ask for something in a chat, or start from a blueprint."
             actions={[
               formats.length > 0
                 ? { label: 'Make something', icon: PlusSignIcon, variant: 'primary', menu: newItems }
@@ -199,7 +202,20 @@ export const LibraryView = ({
           />
         </div>
       ) : (
-        <div onKeyDown={resultKeys} className="mx-auto flex w-full max-w-3xl flex-col pt-2 pb-8">
+        <div onKeyDown={resultKeys} className="mx-auto flex w-full max-w-3xl flex-col gap-2.5 pt-2 pb-8">
+          {!narrow && (
+            <div className="flex items-center gap-2">
+              <SearchField
+                value={list.controls.search.value}
+                onValueChange={list.controls.search.onChange}
+                label="Search the library"
+                expanded
+                autoFocus
+                className="flex-1"
+              />
+              {startNew}
+            </div>
+          )}
           <Tabs value={current} onValueChange={onTabChange} tabs={tabs} aria-label="Library" scrolls align="start" end={narrow ? undefined : toolbar} className="gap-4">
             {/* The one panel, whichever tab it is of: the list is the same one, of what the tab has. */}
             <Tabs.Panel value={current} className="flex flex-col gap-4">
@@ -231,18 +247,16 @@ export const LibraryView = ({
                             key,
                             label,
                             rows: entries.map(({ value, time }) => ({ key: outputKey(value), content: <LibraryRow {...propsOf(value)} detail={outputDetail(value)} time={time} /> })),
-                            onReorder: key === 'starred' ? reorderStarred : undefined,
                           }))}
                         />
                       )
                     : (
                         <CardGrid
-                          large
+                          tiles
                           groups={groups.map(({ key, label, entries }) => ({
                             key,
                             label,
                             cards: entries.map(({ value, time }) => ({ key: outputKey(value), content: <LibraryCard {...propsOf(value)} kind={(value.output ?? APP).noun} workspace={{ ...outputWorkspace(value, looks), href: workspaceHref?.(value), onSelect: () => onOpenWorkspace(value) }} owner={value.owner ?? (me && { ...me, you: true })} time={time} /> })),
-                            onReorder: key === 'starred' ? reorderStarred : undefined,
                           }))}
                         />
                       )}

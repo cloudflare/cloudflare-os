@@ -1,4 +1,5 @@
 import { withStar, withStarOrder } from '@/library/libraryStars'
+import { workspacePinKey } from '@/prefs/pinKeys'
 import { MAX_WORKSPACE_STARS } from '@/prefs/preferenceFields'
 import type { UserPreferences } from '@/prefs/UserPreferences'
 
@@ -18,9 +19,14 @@ export const orderStarred = <T extends { id: string }>(listed: T[], order: reado
 const keepStars = (preferences: UserPreferences, stars: (current: string[]) => string[]) =>
   preferences.change((current) => ({ workspaceStars: stars(current.workspaceStars).slice(0, MAX_WORKSPACE_STARS) }))
 
-/** Stars a workspace on the Workspaces page, first, as the latest starred is, or unstars it. */
-export const setWorkspaceStarred = (preferences: UserPreferences, id: string, starred: boolean) =>
-  keepStars(preferences, (stars) => withStar(stars, id, starred))
+/** Stars a workspace, or unstars it, dropping any stale slot it held in `starOrder`. */
+export const setWorkspaceStarred = (preferences: UserPreferences, id: string, starred: boolean) => {
+  const key = workspacePinKey(id)
+  preferences.change((current) => ({
+    workspaceStars: withStar(current.workspaceStars, id, starred).slice(0, MAX_WORKSPACE_STARS),
+    ...(current.starOrder.includes(key) && { starOrder: current.starOrder.filter((other) => other !== key) }),
+  }))
+}
 
 /** Puts the starred workspaces listed (`order`, their ids) in that order, any others after them. */
 export const keepStarredOrder = (preferences: UserPreferences, order: string[]) =>
