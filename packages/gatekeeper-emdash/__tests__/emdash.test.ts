@@ -8349,6 +8349,34 @@ describe("domain behavior and observer coverage", () => {
       label: "Replacement",
     });
   });
+  it("checks historical models and blocks with schema access after deletion", async () => {
+    const { session, queue, get, api } = setup();
+    const pinned = await session({ kind: "Collection", id: "posts", collectionId: model.id });
+    await pinned.read("getSchema");
+    const schema = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    const ids = [
+      ...schema,
+      ...requirements(origin, [
+        ["model", "other", "deleted"],
+        ["catalog"],
+        ["block", "hero", "deleted"],
+        ["blocks"],
+        ["model", "missing-id"],
+        ["block"],
+      ]),
+    ];
+    get.mockClear().mockImplementation(async (path) => {
+      if (path === "schema/collections" || path === "schema/block-types") return { items: [] };
+      throw new ProviderError(404, "NOT_FOUND");
+    });
+    expect(await canRead(api, ids)).toEqual([true, true, true, true, true, false, false]);
+    expect(get.mock.calls).toEqual([["schema/collections"], ["schema/block-types"]]);
+    await expect(pinned.read("getSchema")).rejects.toThrow("NOT_FOUND");
+    get.mockResolvedValue({ item: { ...model, id: "new" } });
+    await expect(pinned.read("getSchema")).rejects.toThrow("different resource");
+    get.mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, ids)).toEqual(ids.map(() => false));
+  });
   it("pins the owner's collection but requires schema access only for a disclosed schema", async () => {
     const { session, queue, api, get } = setup();
     const entry = await session({ ...article, single: false, collectionId: model.id });

@@ -98,6 +98,14 @@ export async function pinGrant(api: Source, parsed: ReturnType<typeof parseGrant
   return grant;
 }
 
+/** These endpoints return their whole inventory. Page after filtering for this card. */
+function inventoryPage(items: ConfiguratorUIHierarchyPage["items"], cursor: string | null) {
+  const offset = cursor === null ? 0 : Number(cursor);
+  if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("Invalid inventory page.");
+  const end = offset + 50;
+  return { items: items.slice(offset, end), nextCursor: end < items.length ? String(end) : null };
+}
+
 @validateRpc()
 export class Picker extends RpcTarget implements PickerApi {
   #api: Source;
@@ -298,14 +306,15 @@ export class Picker extends RpcTarget implements PickerApi {
             "/_emdash/admin/widget-areas/NAME with NAME replaced by the exact area name.",
         };
       }
-      return {
-        items: choices.map(({ value, title, subtitle }) => ({
+      return inventoryPage(
+        choices.map(({ value, title, subtitle }) => ({
           id: value,
           title,
           subtitle,
           kind: "leaf",
         })),
-      };
+        cursor,
+      );
     }
     const collection = members.some((m) => m.kind === "Collection");
     const entries = members.some((m) => m.kind === "Entry");
@@ -323,27 +332,25 @@ export class Picker extends RpcTarget implements PickerApi {
         notice = "Enter the exact collection slug, such as posts, or use a link.";
         models = /^[a-zA-Z0-9_-]+$/.test(slug) ? [{ slug }] : [];
       }
-      return {
-        notice,
-        items: models.flatMap((model) => {
-          const slug = model.slug;
-          if (!supportsResourceKey(slug)) return [];
-          const title = str(model.label || slug);
-          if (!matches(title + " " + slug)) return [];
-          if (model.titleField) this.#titles.set(slug, str(model.titleField));
-          const scope = "Edit all entries at this slug, including in a replacement collection.";
-          return [
-            {
-              id: api.origin + "/_emdash/admin/content/" + segment(slug),
-              title,
-              subtitle: entries ? slug : slug + " · " + scope,
-              kind: entries ? ("container" as const) : ("leaf" as const),
-              selectable: collection,
-              choice: { subtitle: scope },
-            },
-          ];
-        }),
-      };
+      const items = models.flatMap((model) => {
+        const slug = model.slug;
+        if (!supportsResourceKey(slug)) return [];
+        const title = str(model.label || slug);
+        if (!matches(title + " " + slug)) return [];
+        if (model.titleField) this.#titles.set(slug, str(model.titleField));
+        const scope = "Edit all entries at this slug, including in a replacement collection.";
+        return [
+          {
+            id: api.origin + "/_emdash/admin/content/" + segment(slug),
+            title,
+            subtitle: entries ? slug : slug + " · " + scope,
+            kind: entries ? ("container" as const) : ("leaf" as const),
+            selectable: collection,
+            choice: { subtitle: scope },
+          },
+        ];
+      });
+      return { notice, ...inventoryPage(items, cursor) };
     }
     const parent = parseGrant(parentId, api.origin);
     if (!entries || parent.kind !== "Collection") throw new Error("Choose a collection.");

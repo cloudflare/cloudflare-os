@@ -224,6 +224,13 @@ export async function termInventory(api: Source, taxonomy: string) {
   return new Map(flattenTerms(rows(data.terms)).map((term) => [str(term.id), term]));
 }
 
+type InventoryPath =
+  | "taxonomies"
+  | "sections"
+  | "widget-areas"
+  | "schema/collections"
+  | "schema/block-types";
+
 // Observer credentials never receive a URL from another account. Only these known
 // resource kinds can produce a read, at the observer's own verified origin.
 async function probe(
@@ -231,25 +238,27 @@ async function probe(
   kind: string,
   ids: string[],
   targets: Map<string, Awaited<ReturnType<typeof menuAccess>>>,
-  inventoryAccess: (path: "taxonomies" | "sections" | "widget-areas") => Promise<boolean>,
+  inventoryAccess: (path: InventoryPath) => Promise<boolean>,
 ): Promise<boolean> {
   const [a, b, c] = ids;
   const read = (path: string, params?: Data) => canGet(api, path, params);
   switch (kind) {
     case "catalog":
-      return read("schema/collections");
+      return !ids.length && inventoryAccess("schema/collections");
     case "content-locales":
       return read("manifest");
     case "byline-fields":
       return ids.length === 0 && read("admin/byline-fields");
     case "relations":
       return read("relations", { collection: str(a) });
+    // Both catalog and detail routes require site-wide schema:read.
+    // A past observation survives deletion. Live pinned reads still check IDs.
     case "model":
-      return obj((await api.get(modelPath(a), { includeFields: true })).item).id === b;
+      return ids.length === 2 && inventoryAccess("schema/collections");
     case "blocks":
-      return read("schema/block-types");
+      return !ids.length && inventoryAccess("schema/block-types");
     case "block":
-      return obj((await api.get("schema/block-types/" + seg(a))).item).id === b;
+      return ids.length === 2 && inventoryAccess("schema/block-types");
     case "list":
       return read(collectionPath(a), { status: "published", limit: 1 });
     // EmDash gates the entire trash list on draft access, including
@@ -390,7 +399,7 @@ export async function canRead(api: Source, ids: string[], generation?: string) {
   const results: boolean[] = [];
   // Discard every result at the end of this account and generation check.
   const inventories = new Map<string, Promise<boolean>>();
-  function inventoryAccess(path: "taxonomies" | "sections" | "widget-areas") {
+  function inventoryAccess(path: InventoryPath) {
     let allowed = inventories.get(path);
     if (!allowed) {
       allowed = canGet(api, path);

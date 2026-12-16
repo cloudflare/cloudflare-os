@@ -470,6 +470,31 @@ export class Test extends DurableObject {
     const more = await sectionPicker.browse({ ...filter, cursor: firstPage.nextCursor });
     if (!more.items[0]?.id.endsWith("/sections/late") || more.nextCursor)
       throw Error("missing section on the second page");
+    const checkInventory = async (picker, patterns, query, count) => {
+      const ids = new Set();
+      let cursor = null;
+      do {
+        const page = await picker.browse({ ...root, query, cursor }, patterns);
+        if (!page.items.length || page.items.length > 50) throw Error("invalid inventory page");
+        for (const row of page.items) {
+          if (ids.has(row.id)) throw Error("repeated inventory item");
+          ids.add(row.id);
+        }
+        cursor = page.nextCursor;
+      } while (cursor);
+      if (ids.size !== count || !Array.from(ids).some((id) => id.endsWith("/news198")))
+        throw Error("incomplete collection inventory");
+    };
+    await checkInventory(groupPicker, undefined, "", 201);
+    await checkInventory(groupPicker, [collection.urlPattern], "News", 199);
+    const schemaCard = await user.startResourceConfigurator("collection-model");
+    using schemaPicker = schemaCard.ui;
+    await checkInventory(
+      schemaPicker,
+      [specs.find((s) => s.id === "collection-model").urlPattern],
+      "",
+      201,
+    );
     const { items: options } = await groupPicker.browse(root);
     const leaves = await groupPicker.browse(root, [collection.urlPattern]);
     const leaf = leaves.items.find((x) => x.id === resourceUrl);

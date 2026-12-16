@@ -438,7 +438,15 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
     };
     const responses = {
       "schema/collections": {
-        items: [collection, { id: "limited", slug: "limited", label: "Private" }],
+        items: [
+          collection,
+          { id: "limited", slug: "limited", label: "Private" },
+          ...Array.from({ length: 199 }, (_, index) => ({
+            id: "model" + index,
+            slug: "news" + index,
+            label: "News " + index,
+          })),
+        ],
       },
       "schema/collections/one": { item: collection },
       "schema/block-types/one": {
