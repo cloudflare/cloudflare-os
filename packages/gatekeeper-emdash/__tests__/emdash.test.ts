@@ -1368,6 +1368,56 @@ describe("queued changes", () => {
       pages.close();
     },
   );
+  it("returns the main redirect page and resumes a bounded preview scan independently", async () => {
+    const { session, get } = setup();
+    const routes = await session({ kind: "Redirects" });
+    const late = { id: "late", source: "/summer", destination: "/home", enabled: false };
+    const outside = { ...late, id: "outside", source: "/winter" };
+    const last = { ...late, id: "last", enabled: true };
+    get.mockImplementation(async (path, query) => {
+      if (path === "redirects/late") return late;
+      if (path === "redirects/outside") return outside;
+      if (query?.cursor === "last") return { items: [last] };
+      if (query?.enabled === true) return { items: [], nextCursor: "last" };
+      expect(query).toMatchObject({ search: "summer", auto: false, limit: 100 });
+      if (!query?.cursor) return { items: [], nextCursor: "scan1" };
+      if (query.cursor === "scan1") return { items: [], nextCursor: "scan2" };
+      // A broken continuation must not make an unmatched rule loop forever.
+      return { items: [late], nextCursor: "scan2" };
+    });
+    const pages = routes.pages("list", {
+      options: { enabled: true, search: "summer", auto: false },
+    });
+    expect(await pages.next()).toEqual([]);
+    for (const id of [late.id, outside.id])
+      await routes.write("update", { id, patch: { enabled: true } });
+    get.mockClear();
+    expect(await pages.next()).toEqual([last]);
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(await pages.next()).toEqual([{ ...late, enabled: true }]);
+    expect(get).toHaveBeenCalledTimes(4);
+    expect(await pages.next()).toBeNull();
+    pages.close();
+  });
+  it("bounds individual redirect lookups without dropping the tail after the last saved page", async () => {
+    const { session, get } = setup();
+    const routes = await session({ kind: "Redirects" });
+    get.mockImplementation(async (path) =>
+      path === "redirects"
+        ? { items: [] }
+        : { id: path.split("/").at(-1), source: "/winter", destination: "/home" },
+    );
+    for (let i = 0; i < 10; i++)
+      await routes.write("update", { id: String(i), patch: { destination: "/summer" } });
+    get.mockClear();
+    const pages = routes.pages<Data[]>("list", { options: { search: "summer" } });
+    expect(await pages.next()).toHaveLength(8);
+    expect(get).toHaveBeenCalledTimes(9);
+    expect(await pages.next()).toMatchObject([{ id: "8" }, { id: "9" }]);
+    expect(get).toHaveBeenCalledTimes(11);
+    expect(await pages.next()).toBeNull();
+    pages.close();
+  });
   it("supplements a redirect search after page one and advances only on delivery", async () => {
     const { session, get, queue } = setup();
     const routes = await session({ kind: "Redirects" });
@@ -6610,6 +6660,39 @@ describe("domain behavior and observer coverage", () => {
       items: [{ id: "saved" }, { id: child, parentId: "saved" }],
     });
   });
+  it.each(["item", "parent", "pending deletion"])(
+    "skips an entire stale menu reorder after a missing %s",
+    async (missing) => {
+      const { session, get, queue, send, actions } = setup();
+      const menu = await session({ kind: "Menu", id: "main", locale: "en" });
+      const parent = { id: "p", type: "custom", parentId: null, sortOrder: 0 };
+      const child = { ...parent, id: "child", parentId: "p" };
+      const other = { ...parent, id: "other", sortOrder: 1 };
+      const row = { id: "nav", name: "main", locale: "en", items: [parent, child, other] };
+      get.mockResolvedValue(row);
+      if (missing === "pending deletion") await menu.write("deleteItem", { id: "other" });
+      const sibling =
+        missing === "parent"
+          ? { id: "p", parentId: "other", sortOrder: 1 }
+          : { id: "other", parentId: null, sortOrder: 0 };
+      await menu.write("reorder", {
+        items: [{ id: "child", parentId: null, sortOrder: 3 }, sibling],
+      });
+      const reorder = queue.submitAction.mock.calls.at(-1)![0];
+      if (missing !== "pending deletion") get.mockResolvedValue({ ...row, items: [parent, child] });
+      expect(await menu.read("read")).toMatchObject({ items: [parent, child] });
+      await menu.write("deleteItem", { id: "p" });
+      expect(await menu.read("read")).toMatchObject({ items: [] });
+      if (missing !== "pending deletion") {
+        const { failed } = await actions.applyResult(reorder);
+        expect(failed).toMatchObject({
+          retryable: false,
+          message: expect.stringContaining("missing"),
+        });
+        expect(send).not.toHaveBeenCalled();
+      }
+    },
+  );
   it("requires a complete menu link, clears the old destination and sends its type", async () => {
     const { session, get, send, queue, actions } = setup();
     const menu = await session({ kind: "Menu", id: "main", locale: "en" });

@@ -371,6 +371,12 @@ export function matchesLayoutDeletion(change: Change, kind: Ref["kind"], row: Da
   return row.name === change.ref.id && (kind !== "Menu" || row.locale === change.ref.locale);
 }
 
+/** Partial menu reorders are one batch, including any parent moves. */
+export function validMenuOrder(items: Data[], order: Data[]) {
+  const ids = new Set(items.map((item) => item.id));
+  return order.every(({ id, parentId }) => ids.has(id) && (parentId == null || ids.has(parentId)));
+}
+
 /** EmDash accepts partial orders, but leaves the omitted positions occupied. */
 export function orderedWidgets(widgets: Data[], ids: unknown): Data[] | undefined {
   if (!Array.isArray(ids) || ids.length !== widgets.length) return;
@@ -1137,6 +1143,7 @@ export function overlay(
         const list = rows(value[key] ?? []);
         if (x.method === "addItem") {
           const parentId = x.args.parentId ?? null;
+          if (parentId !== null && !list.some((item) => item.id === parentId)) continue;
           const sortOrder = list.reduce(
             (next, item) =>
               item.parentId === parentId ? Math.max(next, Number(item.sortOrder ?? 0) + 1) : next,
@@ -1158,7 +1165,9 @@ export function overlay(
           }
         }
         if (x.method === "reorder" && r.kind === "Menu") {
-          const positions = new Map(rows(x.args.items).map((position) => [position.id, position]));
+          const order = rows(x.args.items);
+          if (!validMenuOrder(list, order)) continue;
+          const positions = new Map(order.map((position) => [position.id, position]));
           for (const item of list) {
             const position = positions.get(item.id);
             if (position) {

@@ -6,6 +6,7 @@ import {
   bindsReference,
   canDeleteSection,
   orderedWidgets,
+  validMenuOrder,
   termUrlMatches,
   setsTermParent,
   termInputIssue,
@@ -778,10 +779,9 @@ export async function sendChange(
   if (layout && r.kind === "Menu" && !["rename", "delete"].includes(method)) {
     const members = rows(layout.items);
     checkMembers(members, [a.parentId, a.id]);
-    if (method === "reorder")
-      checkMembers(
-        members,
-        rows(a.items).flatMap((x) => [x.id, x.parentId]),
+    if (method === "reorder" && !validMenuOrder(members, rows(a.items)))
+      throw new ActionApplyError(
+        "A menu item or parent is missing. Read the menu and submit a new order.",
       );
     if (method === "replaceItems")
       rows(a.items).forEach((x, i) => {

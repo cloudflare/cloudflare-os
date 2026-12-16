@@ -63,6 +63,7 @@ type OrderedEntryCursor = { main: string; allStatuses: true };
 // The last delivered page joins the saved-ID set only when the caller resumes.
 // A denied observation must leave that page available for a retry.
 type PreviewState = { shown: Set<string>; previewIds: string[] };
+type RedirectScan = { next: string; remaining: Set<string>; seen: Set<string> };
 type InboxCursor = {
   main?: string;
   sources: Record<string, string>;
@@ -74,10 +75,11 @@ export type Result = {
   needs: Need[];
   cursor?:
     | string
-    | ((TransitionCursor | OrderedEntryCursor | { main: string } | InboxCursor) & {
+    | ((TransitionCursor | OrderedEntryCursor | { main?: string } | InboxCursor) & {
         preview?: PreviewState;
         /** Queued edits already considered for each redirect in this search. */
         redirectEdits?: Map<string, string>;
+        redirectScan?: RedirectScan;
       });
   /** Rows fetched outside the provider's filtered page, before the preview is filtered. */
   supplementalIds?: Set<string>;
@@ -2596,9 +2598,13 @@ export async function lookup(
           equality.add(str(edit.args.id));
         }
       }
-      const data = await api.get("redirects", { ...filters, ...query });
-      if (!edits.length || (!options.search && !equality.size)) return page(data, redirect);
       const previous = typeof cursor === "object" ? cursor : undefined;
+      // A preview may have work left after the last provider page.
+      const data: Data =
+        previous && !previous.main
+          ? { items: [] }
+          : await api.get("redirects", { ...filters, ...query });
+      if (!edits.length || (!options.search && !equality.size)) return page(data, redirect);
       const paths = options.search ? editedRedirectPaths(edits) : new Set<string>();
       const items = rows(data.items);
       const supplementalIds = new Set<string>();
@@ -2609,36 +2615,67 @@ export async function lookup(
           redirectEdits.set(target, (redirectEdits.get(target) ?? "") + "/" + edit.key);
       }
       const revisit = new Set<string>();
+      const missed = new Set<string>();
+      const scan = previous?.redirectScan;
       for (const [target, keys] of redirectEdits) {
         if (
-          previous?.redirectEdits?.get(target) !== keys &&
-          !previous?.preview?.shown.has(target) &&
-          !previous?.preview?.previewIds.includes(target) &&
-          !items.some((row) => row.id === target)
+          previous?.preview?.shown.has(target) ||
+          previous?.preview?.previewIds.includes(target) ||
+          items.some((row) => row.id === target)
         )
+          continue;
+        const changed = previous?.redirectEdits?.get(target) !== keys;
+        if (
+          cursor &&
+          options.search &&
+          equality.has(target) &&
+          (changed || scan?.remaining.has(target))
+        )
+          missed.add(target);
+        if (changed && (paths.has(target) || (cursor && !options.search && equality.has(target))))
           revisit.add(target);
       }
-      // A newly enabled or regrouped match may precede this cursor. Replay
-      // the provider search with the mutable filters removed. Only keep the
-      // affected IDs, stopping as soon as we have all of them. Never infer
-      // the database's LIKE result for an unchanged path.
-      const missed = new Set([...revisit].filter((target) => equality.has(target)));
-      if (cursor && options.search && missed.size) {
-        const found = await collectRows(async (next) => {
-          const batch = await api.get("redirects", { ...filters, cursor: next, limit: 100 });
-          const matches = rows(batch.items).filter((row) => missed.delete(str(row.id)));
-          return { items: matches, nextCursor: missed.size ? batch.nextCursor : undefined };
-        });
-        for (const rule of found.items) {
-          items.push(rule);
-          revisit.delete(str(rule.id));
+      // A newly enabled or regrouped match can precede the main cursor.
+      // Search independently, retaining the provider's LIKE and auto filters.
+      // Resume only when all the remaining IDs were covered by this scan.
+      let redirectScan: RedirectScan | undefined;
+      if (missed.size) {
+        const resume =
+          scan && [...missed].every((target) => scan.remaining.has(target)) ? scan : undefined;
+        let next = resume?.next;
+        const seen = new Set(resume?.seen);
+        for (let pageIndex = 0; pageIndex < 2; pageIndex++) {
+          const batch = await api.get("redirects", {
+            ...pick(options, "search auto"),
+            cursor: next,
+            limit: 100,
+          });
+          for (const rule of rows(batch.items)) {
+            const target = str(rule.id);
+            if (!missed.delete(target)) continue;
+            items.push(rule);
+            revisit.delete(target);
+          }
+          next = batch.nextCursor ? str(batch.nextCursor) : undefined;
+          if (!next || !missed.size || seen.has(next)) {
+            next = undefined;
+            break;
+          }
+          seen.add(next);
         }
+        if (next) redirectScan = { next, remaining: missed, seen };
       }
-      // A path change can enter a search from outside the saved matches.
-      // Without search, a direct read suffices for late filter changes.
+      // Check a bounded number of individually edited paths on each page.
+      // Unvisited changes stay eligible even if the main cursor has ended.
+      let deferred = false;
+      let budget = 8;
       for (const redirectId of revisit) {
-        if (!paths.has(redirectId) && !(cursor && !options.search && missed.has(redirectId)))
+        if (!budget) {
+          redirectEdits.delete(redirectId);
+          deferred = true;
           continue;
+        }
+        budget--;
         try {
           const rule = record(await api.get("redirects/" + seg(redirectId)));
           if (
@@ -2658,8 +2695,8 @@ export async function lookup(
         }
       }
       const matches = result(items.map(redirect), data);
-      if (typeof matches.cursor === "string")
-        matches.cursor = { main: matches.cursor, redirectEdits };
+      const main = typeof matches.cursor === "string" ? matches.cursor : undefined;
+      if (main || redirectScan || deferred) matches.cursor = { main, redirectEdits, redirectScan };
       return { ...matches, supplementalIds };
     }
     case "Redirects.get":
