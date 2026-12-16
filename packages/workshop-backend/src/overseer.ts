@@ -9888,6 +9888,7 @@ class OverseerImpl implements AgentHooks {
         Required<Pick<Gatekeeper<unknown>, "renderActionCard">>>).renderActionCard(
           record.action, description);
     } catch (error) {
+      if (isMissingMethod(error, "renderActionCard")) return null;
       this.logger.warn("renderActionCard failed", {
         event: "action.card.render_failed",
         gatekeeperId: record.gatekeeperId,

@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { Badge } from '@cloudflare/kumo'
 import { Collapsible } from '@cloudflare/kumo/primitives/collapsible'
@@ -6,7 +6,6 @@ import { cn } from '@cloudflare/kumo/utils'
 import { ArrowRight01Icon, SecurityCheckIcon } from '@/components/icons'
 import { Button, Markdown, useReducedMotion } from '@gadgets/ui'
 import { Card } from '@/components/Card'
-import { Disclosure } from '@/components/Disclosure'
 import { ServiceLogo } from '@/components/ServiceLogo'
 import { ActionCardFrame, ResourceSidebarTile } from './ActionCardFrame'
 import { ActionFields, type ActionField } from './ActionFields'
@@ -114,13 +113,27 @@ export const ActionCard = (props: ActionCardProps) => {
   const decided = props.state === 'approved' || props.state === 'denied'
   const [saidAuto, setSaidAuto] = useState(false)
   if (automatic && !saidAuto) setSaidAuto(true)
+  const showPreviewTrigger = Boolean(hasCard && onCardToggle)
+  const previewFocusedRef = useRef(false)
+  const requestTriggerRef = useRef<HTMLButtonElement>(null)
+  // If a focused `Preview` trigger disappears (for example, when an on-demand renderer answers
+  // `null` for an individual action), hand keyboard focus to the `Request` trigger instead of
+  // letting it fall to `document.body`.
+  useLayoutEffect(() => {
+    if (!showPreviewTrigger && previewFocusedRef.current) {
+      previewFocusedRef.current = false
+      requestTriggerRef.current?.focus()
+    }
+  }, [showPreviewTrigger])
   // One stable toggle trigger for `cardHtml` keeps keyboard focus intact across expand/collapse,
   // and sits on the same quiet row as `Exact request` so collapsed cards mount zero iframes.
-  const previewTrigger = hasCard && onCardToggle && (
+  const previewTrigger = showPreviewTrigger && (
     <button
       type="button"
       aria-expanded={cardOpen}
       onClick={onCardToggle}
+      onFocus={() => { previewFocusedRef.current = true }}
+      onBlur={() => { previewFocusedRef.current = false }}
       className="group inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full px-2 py-1 text-left text-xs text-kumo-subtle hover:text-kumo-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring"
     >
       <span>{cardOpen ? 'Hide preview' : 'Preview'}</span>
@@ -132,42 +145,29 @@ export const ActionCard = (props: ActionCardProps) => {
     </button>
   )
   const request = hasRequest && (
-    hasCard && onCardToggle
-      ? (
-        <Collapsible.Root open={open} onOpenChange={onToggle} className="-mx-2 -my-1 flex min-w-0 flex-col">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            {previewTrigger}
-            <Collapsible.Trigger className="group inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full px-2 py-1 text-left text-xs text-kumo-subtle hover:text-kumo-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring">
-              <span>Exact request</span>
-              <ArrowRight01Icon aria-hidden="true" weight="bold" className="size-3 shrink-0 transition-transform group-data-panel-open:rotate-90 motion-reduce:transition-none" />
-            </Collapsible.Trigger>
-          </div>
-          <Collapsible.Panel className="disclosure-panel">
-            <div
-              id={`${id}-request`}
-              className="mx-2 mt-2 mb-1 flex flex-col gap-3 rounded-xl px-3.5 py-3 ring-1 ring-inset ring-kumo-line"
-            >
-              <RequestBody description={description} fields={fields} />
-            </div>
-          </Collapsible.Panel>
-        </Collapsible.Root>
-      )
-      : (
-        <Disclosure
-          open={open}
-          onToggle={onToggle}
-          summary={hasVisualSurface ? 'Exact request' : 'Request'}
-          className="-mx-2 -my-1"
-          triggerClassName={hasVisualSurface ? 'text-xs' : undefined}
+    <Collapsible.Root open={open} onOpenChange={onToggle} className="-mx-2 -my-1 flex min-w-0 flex-col">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        {previewTrigger}
+        <Collapsible.Trigger
+          ref={requestTriggerRef}
+          className={cn(
+            'group inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full px-2 py-1 text-left text-kumo-subtle hover:text-kumo-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring',
+            hasVisualSurface ? 'text-xs' : 'text-sm',
+          )}
         >
-          <div
-            id={`${id}-request`}
-            className="mx-2 mt-2 mb-1 flex flex-col gap-3 rounded-xl px-3.5 py-3 ring-1 ring-inset ring-kumo-line"
-          >
-            <RequestBody description={description} fields={fields} />
-          </div>
-        </Disclosure>
-      )
+          <span>{hasVisualSurface ? 'Exact request' : 'Request'}</span>
+          <ArrowRight01Icon aria-hidden="true" weight="bold" className="size-3 shrink-0 transition-transform group-data-panel-open:rotate-90 motion-reduce:transition-none" />
+        </Collapsible.Trigger>
+      </div>
+      <Collapsible.Panel className="disclosure-panel">
+        <div
+          id={`${id}-request`}
+          className="mx-2 mt-2 mb-1 flex flex-col gap-3 rounded-xl px-3.5 py-3 ring-1 ring-inset ring-kumo-line"
+        >
+          <RequestBody description={description} fields={fields} />
+        </div>
+      </Collapsible.Panel>
+    </Collapsible.Root>
   )
   const heading = (
     <div className="flex items-start gap-3">

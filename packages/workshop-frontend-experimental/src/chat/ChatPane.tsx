@@ -210,6 +210,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const fallbackCaps = useConnectionCapabilities(sharedLibrary ? undefined : workspaceId, acted)
   const previews = sharedLibrary ? sharedLibrary.previews : fallbackCaps.previews
   const actionCards = sharedLibrary ? sharedLibrary.actionCards : fallbackCaps.actionCards
+  const settledCapabilities = sharedLibrary ? sharedLibrary.settledCapabilities : fallbackCaps.settled
   const previewOf = useCallback((action: Pick<ActionItem, 'gatekeeperId' | 'location'>) => {
     const { gatekeeperId, location } = action
     if (!onOpenConnection || gatekeeperId === undefined || (!location && !previews.has(gatekeeperId))) return undefined
@@ -305,7 +306,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   // Keyed on `items` and `pinned` (which `ChatSession` keeps reference-stable while streaming
   // words) rather than the full `chat` snapshot so mounted `ChatItemView` rows never rerender
   // per streamed token.
-  const cardEligibleActions = useMemo(() => {
+  const pendingConnectionActions = useMemo(() => {
     if (!items && !pinned) return [] as ActionItem[]
     const rows = [...(items ?? []), ...(pinned ?? [])]
     return rows.filter((row): row is ActionItem =>
@@ -314,10 +315,13 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       && !row.creation
       && !row.kept
       && !row.goesAhead
-      && row.gatekeeperId !== undefined
-      && actionCards.has(row.gatekeeperId),
+      && row.gatekeeperId !== undefined,
     )
-  }, [items, pinned, actionCards])
+  }, [items, pinned])
+  const cardEligibleActions = useMemo(
+    () => pendingConnectionActions.filter((row) => actionCards.has(row.gatekeeperId!)),
+    [pendingConnectionActions, actionCards],
+  )
   const cardToggleKeys = useMemo(
     () => cardEligibleActions.flatMap(({ actionId }) => {
       const keys = cardShownKeys(actionId)
@@ -327,20 +331,27 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   )
   const cardToggled = useOpenKeys(disclosure, cardToggleKeys)
   // First pending capable action per turn whose card has not resolved to `none` starts expanded;
-  // out-of-history rows (`turnId === 'start'` while older pages remain) start collapsed.
+  // wait while an earlier connection's `describe()` is still in flight so a faster later
+  // connection never flashes open and then collapses once the earlier one answers.
   const hasOlderHistory = chat.status === 'ready' && chat.hasEarlier
   const defaultExpandedCardIds = useMemo(() => {
     const expanded = new Set<number>()
-    const seenTurns = new Set<string>()
-    for (const action of cardEligibleActions) {
+    const blockedTurns = new Set<string>()
+    for (const action of pendingConnectionActions) {
       if (action.turnId === 'start' && hasOlderHistory) continue
+      if (blockedTurns.has(action.turnId)) continue
+      const gkId = action.gatekeeperId!
+      if (!settledCapabilities.has(gkId)) {
+        blockedTurns.add(action.turnId)
+        continue
+      }
+      if (!actionCards.has(gkId)) continue
       if (cardResults.get(action.actionId)?.status === 'none') continue
-      if (seenTurns.has(action.turnId)) continue
-      seenTurns.add(action.turnId)
+      blockedTurns.add(action.turnId)
       expanded.add(action.actionId)
     }
     return expanded
-  }, [cardEligibleActions, cardResults, hasOlderHistory])
+  }, [pendingConnectionActions, settledCapabilities, actionCards, cardResults, hasOlderHistory])
   const actionCardOf = useCallback((item: ActionItem) => {
     if (item.state !== 'pending' || item.creation || item.kept || item.goesAhead) return undefined
     if (item.gatekeeperId === undefined || !actionCards.has(item.gatekeeperId)) return undefined

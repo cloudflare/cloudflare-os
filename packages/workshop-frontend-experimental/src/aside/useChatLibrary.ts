@@ -34,6 +34,8 @@ export type ChatLibrary = {
   previews: ReadonlySet<number>
   /** Connections whose gatekeeper renders approval cards on demand (`hasActionCard`). */
   actionCards: ReadonlySet<number>
+  /** Connections whose `describe()` capability check has settled (or exhausted retries). */
+  settledCapabilities: ReadonlySet<number>
 }
 
 const NONE: readonly OutputSummary[] = []
@@ -55,7 +57,7 @@ export const useChatLibrary = (beside: BesideRef | undefined): ChatLibrary => {
   const connections = useWorkspaceConnections(workspaceId ?? '', workspaceId !== undefined && chatId !== undefined, connectionsSeen(snapshot))
   // The connections the chat's actions go through, which may draw what they reach or render cards.
   const acted = useMemo(() => actedThrough(snapshot), [snapshot])
-  const { previews, actionCards } = useConnectionCapabilities(workspaceId, acted)
+  const { previews, actionCards, settled: settledCapabilities } = useConnectionCapabilities(workspaceId, acted)
   const drawn = useMemo(
     () => (workspaceId === undefined || chatId === undefined ? [] : chatAsideItems(workspaceId, chatId, snapshot, (gatekeeperId, named) => named || previews.has(gatekeeperId))),
     [workspaceId, chatId, snapshot, previews],
@@ -89,5 +91,6 @@ export const useChatLibrary = (beside: BesideRef | undefined): ChatLibrary => {
     connections,
     previews,
     actionCards,
+    settledCapabilities,
   }
 }

@@ -16,8 +16,8 @@ import type {
   GitHubCommitFilter, GitHubCreatePullRequestOptions, GitHubPullRequestMergeOptions,
 } from "../../src/types";
 import type {
-  CreatePullRequestActionData, GatekeeperProps, MergePullRequestActionData, Outcome,
-  PostReviewActionData, PushActionData,
+  CreatePullRequestActionData, GatekeeperProps, GitHubActionData, MergePullRequestActionData,
+  Outcome, PostReviewActionData, PushActionData,
 } from "./worker";
 
 const OWNER = "acme";
@@ -432,6 +432,10 @@ async function repoGatekeeper() {
     submitReview: (queue: TestApprovalQueue, action: PostReviewActionData) =>
       unwrap(hooks.submitReview(scenario, props, stubOf(queue), action, {
         title: "review", description: "test review", implementsRevert: false,
+      })),
+    submitAction: (queue: TestApprovalQueue, action: GitHubActionData) =>
+      unwrap(hooks.submitAction(scenario, props, stubOf(queue), action, {
+        title: "action", description: "test action", implementsRevert: false,
       })),
     applyAction: (actionId: number, cache: TestGitCache) =>
       unwrap(hooks.applyAction(scenario, props, actionId, stubOf(cache))),
@@ -1118,5 +1122,33 @@ describe("pending commit walk", () => {
     const reviewCard = await gk.renderActionCard(reviewAction.approvalId, reviewQueue.submitted[0].description);
     expect(reviewCard).toContain("src/app.ts:42 (new)");
     expect(reviewCard).toContain("Check null &lt;guard&gt; before dereferencing.");
+
+    // removeLabels warns that it replaces the full label set from a submission-time snapshot.
+    const removeSome: GitHubActionData = {
+      type: "removeLabels",
+      approvalId: 100,
+      submittedAt: Date.now(),
+      owner: OWNER,
+      repo: REPO,
+      targetKind: "pull",
+      targetId: "7",
+      labels: ["bug"],
+      previousLabels: ["bug", "priority"],
+    };
+    const removeAll: GitHubActionData = {
+      ...removeSome,
+      approvalId: 101,
+      previousLabels: ["bug"],
+    };
+    const removeQueue = new TestApprovalQueue();
+    await gk.submitAction(removeQueue, removeSome);
+    await gk.submitAction(removeQueue, removeAll);
+    const removeSomeCard = await gk.renderActionCard(removeSome.approvalId, removeQueue.submitted[0].description);
+    expect(removeSomeCard).toContain("Replaces the full label set from a submission-time snapshot");
+    expect(removeSomeCard).toContain("Replace all labels with");
+    expect(removeSomeCard).toContain("priority");
+    const removeAllCard = await gk.renderActionCard(removeAll.approvalId, removeQueue.submitted[1].description);
+    expect(removeAllCard).toContain("Replace all labels with");
+    expect(removeAllCard).toContain("(none)");
   });
 });

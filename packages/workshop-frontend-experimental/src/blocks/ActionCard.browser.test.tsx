@@ -7,6 +7,7 @@
 import { useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
 import { ActionCard } from './ActionCard'
 import '@/styles.css'
 
@@ -217,4 +218,41 @@ it('opens the sidebar preview when clicking the Tier 3 sidebar tile', async () =
   const tile = await vi.waitUntil(() => [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Replace text in tab Goals')))
   tile.click()
   expect(onOpen).toHaveBeenCalledOnce()
+})
+
+it('moves focus to the Request trigger when pressing Enter on Preview resolves to no card', async () => {
+  const NullCard = () => {
+    const [hasPreview, setHasPreview] = useState(true)
+    const [cardOpen, setCardOpen] = useState(false)
+    const [open, setOpen] = useState(false)
+    return (
+      <ActionCard
+        title="Push branch"
+        description="Push 1 commit to feature."
+        fields={[{ label: 'Branch', kind: 'inline', value: 'feature' }]}
+        hasCardPreview={hasPreview}
+        cardOpen={cardOpen}
+        onCardToggle={() => {
+          setCardOpen(true)
+          setHasPreview(false)
+        }}
+        open={open}
+        onToggle={() => setOpen((was) => !was)}
+        state="queued"
+      />
+    )
+  }
+  root.render(<NullCard />)
+
+  const previewBtn = await vi.waitUntil(() =>
+    [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Preview')),
+  )
+  previewBtn.focus()
+  expect(document.activeElement).toBe(previewBtn)
+  await userEvent.keyboard('{Enter}')
+
+  const requestBtn = await vi.waitUntil(() =>
+    [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Request'),
+  )
+  expect(document.activeElement).toBe(requestBtn)
 })

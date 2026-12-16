@@ -541,15 +541,21 @@ function renderGitHubActionCard(action: GitHubAction) {
         key: `${repo}#${action.targetId}`,
         attributes: [{ label: "Add labels", value: { kind: "tags", items: action.labels } }],
       });
-    case "removeLabels":
+    case "removeLabels": {
+      const remaining = remainingLabels(action);
       return itemCard({
         iconUrl: action.targetKind === "pull" ? GITHUB_PR_ICON : GITHUB_ISSUE_ICON,
         key: `${repo}#${action.targetId}`,
+        body: "Replaces the full label set from a submission-time snapshot; concurrent label changes may be overwritten.",
         attributes: [
           { label: "Remove", value: { kind: "tags", items: action.labels } },
-          { label: "Resulting labels", value: { kind: "tags", items: remainingLabels(action) } },
+          {
+            label: "Replace all labels with",
+            value: remaining.length ? { kind: "tags", items: remaining } : "(none)",
+          },
         ],
       });
+    }
     case "changeState": {
       const iconUrl = action.targetKind === "pull" ? GITHUB_PR_ICON : GITHUB_ISSUE_ICON;
       if (action.state !== "closed") {
