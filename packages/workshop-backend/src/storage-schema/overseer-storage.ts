@@ -1585,7 +1585,7 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // - `"done"`: attempt claimed; a completed drawing publishes as `"custom"` while still here.
       // - `"pinned"`: someone explicitly picked a shape via `setLook()`, so automatic guesses and
       //   in-flight icon drawings leave the active shape alone.
-      customIcon: <"pending" | "done" | "pinned" | undefined>undefined,
+      customIcon: <"pending" | "pending_pinned" | "done" | "pinned" | undefined>undefined,
 
       // If present, this gadget was migrated from version zero, when a workspace had only one
 

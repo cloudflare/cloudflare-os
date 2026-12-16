@@ -333,7 +333,7 @@ nothing for code alone), each app they change with its format's icon and how man
 (`chat/proposedChanges.ts`, read back to the last keep however far that is, and again as more is
 written, plain and tested), opened beside the chat from its row, and what else they make, give and
 bring in (`chat/keepChanges.ts`, plain and tested), each gadget named and drawn as the workspace
-has it (`useGadgetTitles`) where the conversation does not. Keep waits while edits typed beside the
+has it (`ChatSession.workpieceTitles`) where the conversation does not. Keep waits while edits typed beside the
 chat are on their way (`KeepAsk.sending`), as it would leave them out (as do Deny and "Keep and
 switch to Auto", which keep too), and brings in what was kept
 elsewhere first where that has moved on, unless that leaves conflicts. Each keep is marked in the

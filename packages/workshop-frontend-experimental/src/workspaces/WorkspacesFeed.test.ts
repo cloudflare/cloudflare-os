@@ -210,6 +210,44 @@ describe('WorkspacesFeed', () => {
     list.finishLookChange('a', op2, true)
     expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'blue' })
   })
+
+  it('shows a conflicting collaborator update immediately while a local look save is still in flight', async () => {
+    const { list, server } = started()
+    await server().snapshot([workspace('a', 1, { look: { shape: 'folder', color: 'red' } })])
+
+    const op = list.beginLookChange('a', { color: 'blue' })
+    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'blue' })
+
+    // Collaborator sets green before our RPC settles: feed value shows right away.
+    await server().updated('a', workspace('a', 2, { look: { shape: 'folder', color: 'green' } }))
+    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'green' })
+
+    list.finishLookChange('a', op, true)
+    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'green' })
+  })
+
+  it('keeps a return to the original colour when an unrelated feed update arrives while pending', async () => {
+    const { list, server } = started()
+    await server().snapshot([workspace('a', 1, { look: { shape: 'folder', color: 'red' } })])
+
+    // Save blue (settles before echo), then return to red while a pin update arrives carrying old red.
+    const blueOp = list.beginLookChange('a', { color: 'blue' })
+    list.finishLookChange('a', blueOp, true)
+
+    const redOp = list.beginLookChange('a', { color: 'red' })
+    await server().updated('a', workspace('a', 2, { pinned: true, look: { shape: 'folder', color: 'red' } }))
+    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'red' })
+
+    // Settling red must not jump back to blue, and later blue -> red echoes reconcile cleanly.
+    list.finishLookChange('a', redOp, true)
+    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'red' })
+
+    await server().updated('a', workspace('a', 3, { pinned: true, look: { shape: 'folder', color: 'blue' } }))
+    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'red' })
+
+    await server().updated('a', workspace('a', 4, { pinned: true, look: { shape: 'folder', color: 'red' } }))
+    expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'red' })
+  })
 })
 
 

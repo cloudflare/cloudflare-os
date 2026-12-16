@@ -71,12 +71,6 @@ function auxiliaryCompletion(body: unknown): AuxiliaryCompletion | undefined {
       completion => parsed.data.messages[0].content.startsWith(completion.promptPrefix));
 }
 
-/** Whether a decoded `/chat/completions` payload is a Workshop auxiliary one-shot request. */
-export function isAuxiliaryModelRequest(body: unknown): boolean {
-  return auxiliaryCompletion(body) !== undefined;
-}
-
-
 const SYSTEM_PROMPT_REQUEST = z.object({
   messages: z.array(z.object({ role: z.string(), content: z.unknown() })),
 });

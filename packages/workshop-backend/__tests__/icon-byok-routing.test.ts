@@ -173,6 +173,7 @@ function makeAdminConfigKv(
 async function runByokWorkspaceTurn(options: {
   adminConfig?: Partial<AdminConfig>;
   cancelDuringConfigRead?: boolean;
+  pinPresetDuringConfigRead?: boolean;
   expectIconBalanceRefresh?: boolean;
 }) {
   const calls: CapturedCall[] = [];
@@ -247,7 +248,7 @@ async function runByokWorkspaceTurn(options: {
     };
 
     const serialized = serializeAdminConfig({ ...DEFAULT_ADMIN_CONFIG, ...options.adminConfig });
-    let holdConfigRead = Boolean(options.cancelDuringConfigRead);
+    let holdConfigRead = Boolean(options.cancelDuringConfigRead || options.pinPresetDuringConfigRead);
     impl.env = {
       ...impl.env,
       ENABLE_CLOUDFLARE_LIMITS: "true",
@@ -294,6 +295,17 @@ async function runByokWorkspaceTurn(options: {
       holdConfigRead = false;
       holdIcon.resolve();
       impl.startAgent(0, { profile: CHAT_MODEL, config: CHAT_MODEL_CONFIG }, OWNER, OWNER_USER_ID, false, true);
+      await impl.waitForAllAgentsToComplete();
+      await drainWaitUntil();
+    } else if (options.pinPresetDuringConfigRead) {
+      await adminConfigRead.promise;
+      // Simulate the user picking a preset shape while getGatewayModels() is in flight:
+      // customIcon transitions pending -> pending_pinned, so the preset stays active while the
+      // custom icon still completes and is saved for the picker.
+      impl.storage.look.put({ shape: "rocket" });
+      impl.storage.customIcon.put("pending_pinned");
+      releaseAdminConfig.resolve();
+      holdIcon.resolve();
       await impl.waitForAllAgentsToComplete();
       await drainWaitUntil();
     } else {
@@ -366,6 +378,14 @@ describe("custom icon BYOK isolation and cancellation", () => {
     expect(result.callsAfterStop).toBe(0);
     expect(result.calls.filter(c => c.source === "workspace-icon")).toHaveLength(1);
     expect(result.look?.shape).toBe("custom");
+  });
+
+  it("keeps the chosen preset active while still storing Custom artwork when a user picks a preset during gateway model lookup", async () => {
+    const result = await runByokWorkspaceTurn({ pinPresetDuringConfigRead: true });
+
+    expect(result.calls.filter(c => c.source === "workspace-icon")).toHaveLength(1);
+    expect(result.look?.shape).toBe("rocket");
+    expect(result.look?.custom?.layers).toHaveLength(2);
   });
 
   it("does not dispatch a gadget icon request if the gadget is removed while resolving gateway models", async () => {

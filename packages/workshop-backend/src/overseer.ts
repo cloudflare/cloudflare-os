@@ -1996,6 +1996,12 @@ class OverseerImpl implements AgentHooks {
           delete listing.hooksFull;
         }
       }
+      // Recheck storage.look after the awaits above so an in-flight observer check cannot publish
+      // prompt-derived custom artwork after deleteChat(0) has cleared it.
+      if ((listing.look?.custom || listing.look?.shape === "custom") && !this.storage.look.get()?.custom) {
+        listing.look = stripCustomLook(listing.look);
+        sent.set("look", canonicalJson(listing.look));
+      }
       // Checked again after the awaits above, as a shared open's seeding does: once deletion has
       // begun, nothing of the listing is sent, and the removal it queued (a new seq) follows.
       if ((sent.size || listing.hooks) && !this.storage.deleting.get()) {
@@ -4972,7 +4978,7 @@ class OverseerImpl implements AgentHooks {
       }
     }
 
-    let gadgetDraws: {gadgetId: WorkpieceId, subject: string}[] = [];
+    let gadgetDraws: {gadgetId: WorkpieceId, subject: string, expectedTitle: string}[] = [];
     let committed: boolean;
     try {
       committed = this.storage.transaction(() => {
@@ -5092,7 +5098,7 @@ class OverseerImpl implements AgentHooks {
             if (record?.type === "gadget" && record.upstream !== undefined && !record.look?.custom) {
               let subject = gadgetIconSubject(record.title, record.look?.icon);
               if (subject) {
-                gadgetDraws.push({gadgetId, subject});
+                gadgetDraws.push({gadgetId, subject, expectedTitle: record.title});
               }
             }
           }
@@ -5111,9 +5117,10 @@ class OverseerImpl implements AgentHooks {
       if (live?.iconTurn && !live.cancelController.signal.aborted) {
         let {modelConfig, initiator: turnInitiator, userGateway} = live.iconTurn;
         let signal = live.cancelController.signal;
-        for (let {gadgetId, subject} of gadgetDraws) {
+        for (let {gadgetId, subject, expectedTitle} of gadgetDraws) {
           this.#enqueueGadgetIconDraw(
-              gadgetId, subject, chatId, modelConfig, turnInitiator, userGateway, signal);
+              gadgetId, subject, expectedTitle, chatId, modelConfig, turnInitiator, userGateway,
+              signal);
         }
       }
     }
@@ -11093,12 +11100,13 @@ class OverseerImpl implements AgentHooks {
         // stopped, or non-opted-in turn never starts a background request. `customIcon` stays
         // `"pending"` until `#completeCustomIcon` finishes its gateway-model lookup so Stop
         // arriving before dispatch lets a later opted-in retry still draw once.
+        let iconStatus = this.storage.customIcon.get();
         if (chatId === 0 && this.storage.activeAgents.get(chatId)?.drawCustomIcon === true &&
             this.ownerId && !this.storage.deleting.get() &&
-            this.storage.customIcon.get() === "pending") {
+            (iconStatus === "pending" || iconStatus === "pending_pinned")) {
           let subject = this.#workspaceIconSubject();
           if (subject === undefined) {
-            this.storage.customIcon.put("done");
+            this.storage.customIcon.put(iconStatus === "pending_pinned" ? "pinned" : "done");
           } else {
             this.ctx.waitUntil(
                 this.#drawWorkspaceIcon(
@@ -12710,6 +12718,9 @@ class OverseerImpl implements AgentHooks {
       return;
     }
     let loop = (async () => {
+      // Yield once before the first check so `this.#balanceRefresh = loop` below always executes
+      // before `finally` can clear the slot on a synchronous exit or throw.
+      await Promise.resolve();
       try {
         do {
           this.#balanceRefreshPending = false;
@@ -12735,6 +12746,7 @@ class OverseerImpl implements AgentHooks {
     eventPrefix: "workspace.icon" | "gadget.icon";
     chatId: number;
     workpieceId?: WorkpieceId;
+    expectedTitle?: string;
     prompt: string;
     maxTokens: number;
     parse: (written: string) => T | null;
@@ -12755,12 +12767,16 @@ class OverseerImpl implements AgentHooks {
         return null;
       }
       if (opts.source === "workspace-icon") {
-        if (this.storage.customIcon.get() !== "pending") return null;
-        this.storage.customIcon.put("done");
+        let status = this.storage.customIcon.get();
+        if (status !== "pending" && status !== "pending_pinned") return null;
+        this.storage.customIcon.put(status === "pending_pinned" ? "pinned" : "done");
       }
       if (opts.workpieceId !== undefined) {
         let gadget = this.storage.gadgets.get(opts.workpieceId);
-        if (gadget?.type !== "gadget" || gadget.look?.custom) return null;
+        if (gadget?.type !== "gadget" || gadget.look?.custom ||
+            (opts.expectedTitle !== undefined && gadget.title !== opts.expectedTitle)) {
+          return null;
+        }
       }
       let platformIconModel = gatewayModels?.getFastQualityModelConfig();
       let modelConfig = platformIconModel ?? opts.modelConfig;
@@ -12851,13 +12867,14 @@ class OverseerImpl implements AgentHooks {
   }
 
   #enqueueGadgetIconDraw(
-    gadgetId: WorkpieceId, subject: string, chatId: number,
+    gadgetId: WorkpieceId, subject: string, expectedTitle: string, chatId: number,
     modelConfig: AiModelConfig, initiator: AiChatAuthorInfo,
     userGateway: UserGatewayRouting | undefined,
     signal: AbortSignal,
   ): void {
     let next = this.#gadgetIconQueue.then(() =>
-        this.#drawGadgetIcon(gadgetId, subject, chatId, modelConfig, initiator, userGateway, signal));
+        this.#drawGadgetIcon(
+            gadgetId, subject, expectedTitle, chatId, modelConfig, initiator, userGateway, signal));
     this.#gadgetIconQueue = next.catch(() => {});
     this.ctx.waitUntil(next);
   }
@@ -12866,20 +12883,21 @@ class OverseerImpl implements AgentHooks {
   // hint, then stores it on `GadgetRecord.look` so live workpiece subscribers and the outputs
   // listing fan it out.
   async #drawGadgetIcon(
-    gadgetId: WorkpieceId, subject: string, chatId: number,
+    gadgetId: WorkpieceId, subject: string, expectedTitle: string, chatId: number,
     modelConfig: AiModelConfig, initiator: AiChatAuthorInfo,
     userGateway: UserGatewayRouting | undefined,
     signal: AbortSignal,
   ): Promise<void> {
     if (signal.aborted || !this.ownerId || this.storage.deleting.get()) return;
     let initial = this.storage.gadgets.get(gadgetId);
-    if (initial?.type !== "gadget" || initial.look?.custom) return;
+    if (initial?.type !== "gadget" || initial.look?.custom || initial.title !== expectedTitle) return;
 
     let custom = await this.#completeCustomIcon({
       source: "gadget-icon",
       eventPrefix: "gadget.icon",
       chatId,
       workpieceId: gadgetId,
+      expectedTitle,
       prompt: gadgetIconPrompt(subject),
       maxTokens: 1000,
       parse: parseGadgetCustomIcon,
@@ -12889,10 +12907,10 @@ class OverseerImpl implements AgentHooks {
       signal,
     });
     if (!custom || !this.ownerId || this.storage.deleting.get()) return;
-    // Re-read synchronously right before putting so a reverted or deleted gadget is never
-    // resurrected and concurrent title/color/pin edits are preserved.
+    // Re-read synchronously right before putting so a reverted, deleted, or renamed gadget does
+    // not receive stale artwork, while concurrent colour/pin edits are preserved.
     let current = this.storage.gadgets.get(gadgetId);
-    if (current?.type !== "gadget") return;
+    if (current?.type !== "gadget" || current.title !== expectedTitle) return;
     current.look = {
       ...current.look,
       ...(current.iconPinned ? {} : { icon: "custom" }),
@@ -16419,7 +16437,13 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       ...(color !== undefined ? {color} : {}),
       ...(current?.custom !== undefined ? {custom: current.custom} : {}),
     });
-    if (look.shape !== undefined) this.impl.storage.customIcon.put("pinned");
+    if (look.shape !== undefined) {
+      let currentStatus = this.impl.storage.customIcon.get();
+      this.impl.storage.customIcon.put(
+          currentStatus === "pending" || currentStatus === "pending_pinned"
+              ? "pending_pinned"
+              : "pinned");
+    }
     // Awaited for the owner as setTitle() awaits the title.
     await this.impl.userUpdateAttempt(ownerId);
   }
@@ -17720,8 +17744,11 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     // Remove chat-0-derived custom artwork when its source chat is deleted, preserving any
     // user-chosen preset shape and colour and letting the existing listing sync update caches.
     if (chatId === 0) {
-      if (this.impl.storage.customIcon.get() === "pending") {
+      let status = this.impl.storage.customIcon.get();
+      if (status === "pending") {
         this.impl.storage.customIcon.put("done");
+      } else if (status === "pending_pinned") {
+        this.impl.storage.customIcon.put("pinned");
       }
       let look = this.impl.storage.look.get();
       if (look && (look.custom || look.shape === "custom")) {
@@ -19033,6 +19060,15 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
 
   async setTitle(title: string): Promise<void> {
     let record = this.impl.getGadgetRecord(this.id);
+    // Clear draft-title artwork when a provisional gadget is renamed before Keep so a discarded
+    // draft title's drawing cannot ship into a kept or shared gadget.
+    if (record.pending !== undefined && record.title !== title && record.look &&
+        (record.look.custom || record.look.icon === "custom")) {
+      let nextLook: GadgetLook = {};
+      if (record.look.icon && record.look.icon !== "custom") nextLook.icon = record.look.icon;
+      if (record.look.color) nextLook.color = record.look.color;
+      record.look = Object.keys(nextLook).length > 0 ? nextLook : undefined;
+    }
     record.title = title;
     this.impl.storage.gadgets.put(record);
   }

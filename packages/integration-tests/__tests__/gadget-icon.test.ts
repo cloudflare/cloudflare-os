@@ -220,4 +220,15 @@ it("keeps a user-pinned preset active when the background gadget icon lands late
   });
   expect(switched.look?.color).toBe("purple");
   expect(switched.look?.custom).toEqual(afterDraw.look?.custom);
+
+  // Renaming a provisional gadget before Keep clears artwork drawn for the old draft title while
+  // keeping the user-chosen colour.
+  await gadget.setTitle("Dinner Tab");
+  const renamed = await waitFor("draft-title custom artwork cleared on provisional rename", async () => {
+    const g = workpieces.summaries.get(pending.id);
+    return g?.type === "gadget" && g.title === "Dinner Tab" && g.look?.custom === undefined
+      ? g : null;
+  });
+  expect(renamed.look?.icon).not.toBe("custom");
+  expect(renamed.look?.color).toBe("purple");
 });
