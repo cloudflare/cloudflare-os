@@ -1110,7 +1110,7 @@ export interface EmDashLayoutMenu extends EmDashMenu {
   /** Deletes an item and its descendants. */
   deleteItem(id: string): Promise<void>;
 
-  /** Sets nonnegative integer positions and parents. Parent IDs must belong to this menu and form no cycles. */
+  /** Sets integer positions from 0 to 2147483647 and parents. Parent IDs must belong to this menu and form no cycles. */
   reorder(items: { id: string; parentId: string | null; sortOrder: number }[]): Promise<void>;
 
   /** Replaces the full menu. A nested item's parentIndex refers to an earlier array element. */

@@ -8,6 +8,7 @@ import {
   orderedWidgets,
   validMenuOrder,
   validMenuPositions,
+  nextMenuPosition,
   termUrlMatches,
   setsTermParent,
   termInputIssue,
@@ -221,7 +222,9 @@ function requireWriteAccess(ref: Ref, method: string, args: Data) {
   if (ref.pin && ["Menu", "Section", "WidgetArea"].includes(ref.kind))
     throw new ActionApplyError("Edit menus, sections and widget areas through Layout.");
   if (ref.kind === "Menu" && method === "reorder" && !validMenuPositions(rows(args.items)))
-    throw new ActionApplyError("Use a nonnegative integer for each menu position.");
+    throw new ActionApplyError(
+      "Use a nonnegative integer up to 2147483647 for each menu position.",
+    );
   if (ref.kind === "Taxonomy") {
     if (ref.pin) throw new ActionApplyError("Edit this family and its terms through Taxonomies.");
     const locale = obj(args.patch ?? {}).locale;
@@ -643,6 +646,15 @@ async function layoutRow(api: Source, r: Ref, method: string) {
   return row;
 }
 
+export function requireMenuSpace(members: Data[], parentId: unknown) {
+  if (parentId != null && !members.some((item) => item.id === parentId))
+    throw new ActionApplyError("The menu parent is missing. Read the menu again.");
+  if (nextMenuPosition(members, parentId) === undefined)
+    throw new ActionApplyError(
+      "Reorder this parent's menu items to leave room for another position.",
+    );
+}
+
 export function requireWidgetOrder(area: Data, ids: unknown) {
   if (!orderedWidgets(rows(area.widgets), ids))
     throw new ActionApplyError("Read the widget area and provide every widget ID exactly once.");
@@ -781,7 +793,8 @@ export async function sendChange(
   if (r.kind === "Asset") await asset(api, r);
   if (layout && r.kind === "Menu" && !["rename", "delete"].includes(method)) {
     const members = rows(layout.items);
-    checkMembers(members, [a.parentId, a.id]);
+    if (method === "addItem") requireMenuSpace(members, a.parentId);
+    else checkMembers(members, [a.parentId, a.id]);
     if (method === "reorder" && !validMenuOrder(members, rows(a.items)))
       throw new ActionApplyError(
         "A menu position is invalid, an item or parent is missing, or the order creates a cycle. Read the menu and submit a new order.",

@@ -371,12 +371,27 @@ export function matchesLayoutDeletion(change: Change, kind: Ref["kind"], row: Da
   return row.name === change.ref.id && (kind !== "Menu" || row.locale === change.ref.locale);
 }
 
-/** EmDash accepts gaps but not fractional, negative or unsafe positions. */
+// EmDash stores sort_order in a PostgreSQL integer, even on sites where
+// the application can represent larger positions.
+const maxMenuPosition = 2_147_483_647;
+
 export function validMenuPositions(order: Data[]) {
   return order.every(
     ({ sortOrder }) =>
-      typeof sortOrder === "number" && Number.isSafeInteger(sortOrder) && sortOrder >= 0,
+      typeof sortOrder === "number" &&
+      Number.isInteger(sortOrder) &&
+      sortOrder >= 0 &&
+      sortOrder <= maxMenuPosition,
   );
+}
+
+/** EmDash appends after the greatest position under this parent. */
+export function nextMenuPosition(items: Data[], parentId: unknown) {
+  let next = 0;
+  for (const item of items)
+    if ((item.parentId ?? null) === (parentId ?? null))
+      next = Math.max(next, Number(item.sortOrder ?? 0) + 1);
+  return next <= maxMenuPosition ? next : undefined;
 }
 
 /** Partial menu reorders are one batch, including any parent moves. */
@@ -1048,9 +1063,19 @@ export function overlay(
     if (r.kind === "Redirects" && method === "list") {
       const options = obj(args.options ?? {});
       const saved = new Map(rows(base.value).map((rule) => [rule.id, rule]));
-      result.value = result.value.filter((item) =>
+      const visible = result.value.filter((item) =>
         matchesRedirect(item, options, saved.get(item.id), base.supplementalIds?.has(item.id)),
       );
+      const cursor = result.cursor;
+      if (typeof cursor === "object" && cursor.hiddenRedirects) {
+        for (const item of visible) saved.delete(item.id);
+        for (const key of saved.keys()) {
+          const id = str(key);
+          if (cursor.redirectEdits?.has(id) && !base.supplementalIds?.has(id))
+            cursor.hiddenRedirects.add(id);
+        }
+      }
+      result.value = visible;
     }
   }
   if (r.kind === "MediaLibrary" && method === "list") {
@@ -1174,11 +1199,8 @@ export function overlay(
         if (x.method === "addItem") {
           const parentId = x.args.parentId ?? null;
           if (parentId !== null && !list.some((item) => item.id === parentId)) continue;
-          const sortOrder = list.reduce(
-            (next, item) =>
-              item.parentId === parentId ? Math.max(next, Number(item.sortOrder ?? 0) + 1) : next,
-            0,
-          );
+          const sortOrder = nextMenuPosition(list, parentId);
+          if (sortOrder === undefined) continue;
           list.push({ ...obj(x.args.item), id: x.key, parentId, sortOrder });
         }
         if (x.method === "addWidget") list.push({ ...obj(x.args.widget), id: x.key });

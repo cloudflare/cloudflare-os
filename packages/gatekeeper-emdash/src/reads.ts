@@ -82,6 +82,8 @@ export type Result = {
         redirectScan?: RedirectScan;
         /** Keep outstanding IDs across approval or rejection of their actions. */
         deferredRedirects?: Set<string>;
+        /** Provider matches consumed but hidden by a pending edit or deletion. */
+        hiddenRedirects?: Set<string>;
       });
   /** Rows fetched outside the provider's filtered page, before the preview is filtered. */
   supplementalIds?: Set<string>;
@@ -2584,12 +2586,18 @@ export async function lookup(
     case "Redirects.list": {
       const edits = pending.filter(
         (change) =>
-          sameResource(r, change) && change.method === "update" && !temporary(change.args.id),
+          sameResource(r, change) &&
+          (change.method === "update" || change.method === "delete") &&
+          !temporary(change.args.id),
       );
       const filters = pick(options, "search group enabled auto");
       // Broaden mutable filters so pending edits can enter the saved page.
       const equality = new Set<string>();
+      const redirectEdits = new Map<string, string>();
       for (const edit of edits) {
+        const target = str(edit.args.id);
+        redirectEdits.set(target, (redirectEdits.get(target) ?? "") + "/" + edit.key);
+        if (edit.method === "delete") continue;
         const patch = obj(edit.args.patch);
         if (options.enabled !== undefined && patch.enabled !== undefined) {
           delete filters.enabled;
@@ -2608,22 +2616,18 @@ export async function lookup(
           : await sizedPage(api, "redirects", { ...filters, cursor: query.cursor }, query.limit);
       const scan = previous?.redirectScan;
       const pendingIds = previous?.deferredRedirects;
-      if (!scan && !pendingIds?.size && (!edits.length || (!options.search && !equality.size)))
+      if (!scan && !pendingIds?.size && !previous?.hiddenRedirects?.size && !edits.length)
         return page(data, redirect);
       const paths = options.search ? editedRedirectPaths(edits) : new Set<string>();
       const items = rows(data.items);
       const supplementalIds = new Set<string>();
-      const redirectEdits = new Map<string, string>();
-      for (const edit of edits) {
-        const target = str(edit.args.id);
-        if (paths.has(target) || equality.has(target))
-          redirectEdits.set(target, (redirectEdits.get(target) ?? "") + "/" + edit.key);
-      }
+      const hiddenRedirects = new Set<string>();
       const revisit = new Set<string>();
       const missed = new Set<string>();
       const candidates = new Set([
         ...redirectEdits.keys(),
         ...(pendingIds ?? []),
+        ...(previous?.hiddenRedirects ?? []),
         ...(scan?.remaining ?? []),
       ]);
       for (const target of candidates) {
@@ -2634,9 +2638,11 @@ export async function lookup(
         )
           continue;
         const changed = previous?.redirectEdits?.get(target) !== redirectEdits.get(target);
-        const deferred = pendingIds?.has(target);
-        // An approval or rejection can remove a deferred path edit. Let the
-        // provider decide whether its now-saved paths match the search.
+        const hidden = previous?.hiddenRedirects?.has(target);
+        if (hidden && !changed) hiddenRedirects.add(target);
+        const deferred = pendingIds?.has(target) || (hidden && changed);
+        // Recheck consumed rows when the edit hiding them changes. Let the
+        // provider decide whether their saved paths still match the search.
         if (
           options.search &&
           (scan?.remaining.has(target) ||
@@ -2732,7 +2738,7 @@ export async function lookup(
       const matches = result(items.map(redirect), data);
       const main = typeof matches.cursor === "string" ? matches.cursor : undefined;
       if (main || redirectScan || deferredRedirects.size)
-        matches.cursor = { main, redirectEdits, redirectScan, deferredRedirects };
+        matches.cursor = { main, redirectEdits, redirectScan, deferredRedirects, hiddenRedirects };
       return { ...matches, supplementalIds };
     }
     case "Redirects.get":

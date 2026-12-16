@@ -46,6 +46,7 @@ import {
   termEditNeedsReview,
   projectChange,
   requireWidgetOrder,
+  requireMenuSpace,
   checkTermDeletion,
   checkTermParent,
   checkTranslationSource,
@@ -977,6 +978,10 @@ export class Actions {
       const saved = obj(rule.value);
       if (saved.id !== input.id) throw new ActionApplyError("Reopen the selected redirect.");
       preview.previousRedirect = redirectConfig(saved);
+    } else if (r.kind === "Menu" && method === "addItem") {
+      const menu = obj((await this.read(view, r, "read", {})).value);
+      if (!temporary(r.id)) preview.targetId = str(menu.id);
+      requireMenuSpace(rows(menu.items), input.parentId);
     } else if (r.kind === "Section" && method === "update") {
       // Classify against this chat's view, including any earlier patches
       // to the current saved ID. Dispatch independently checks the live row.

@@ -1566,6 +1566,54 @@ describe("queued changes", () => {
     expect(await pages.next()).toBeNull();
     pages.close();
   });
+  it.each(["path", "group", "enabled", "delete"])(
+    "rechecks a consumed redirect when a %s edit is rejected",
+    async (kind) => {
+      const { session, get, actions, queue } = setup();
+      const routes = await session({ kind: "Redirects" });
+      const rule = {
+        id: "r",
+        source: "/old",
+        destination: "/summer",
+        enabled: true,
+        groupName: "news",
+      };
+      const options =
+        kind === "group"
+          ? { group: "news" }
+          : kind === "enabled"
+            ? { enabled: true }
+            : { search: "summer" };
+      get.mockImplementation(async (path, query) => {
+        if (path === "redirects/r") return rule;
+        if (query?.cursor === "second") return { items: [], nextCursor: "third" };
+        if (query?.cursor === "third") return { items: [], nextCursor: "last" };
+        if (query?.cursor === "last") return { items: [rule] };
+        return { items: [rule], nextCursor: "second" };
+      });
+      if (kind === "delete") await routes.write("delete", { id: rule.id });
+      else
+        await routes.write("update", {
+          id: rule.id,
+          patch:
+            kind === "group"
+              ? { groupName: "hide" }
+              : kind === "enabled"
+                ? { enabled: false }
+                : { destination: "/winter" },
+        });
+      const pages = routes.pages("list", { options });
+      expect(await pages.next()).toEqual([]);
+      get.mockClear();
+      expect(await pages.next()).toEqual([]);
+      expect(get).toHaveBeenCalledTimes(1);
+      await actions.reject(queue.submitAction.mock.calls[0][0]);
+      expect(await pages.next()).toEqual([rule]);
+      expect(await pages.next()).toEqual([]);
+      expect(await pages.next()).toBeNull();
+      pages.close();
+    },
+  );
   it("keeps the provider's search decisions for stale and reverted redirect edits", async () => {
     const { session, get } = setup();
     const routes = await session({ kind: "Redirects" });
@@ -6857,7 +6905,14 @@ describe("domain behavior and observer coverage", () => {
     ];
     get.mockResolvedValue({ id: "nav", name: "main", locale: "en", items });
     const saved = await lookup(api, grant, ref, "read");
-    for (const sortOrder of [-1, 0.5, Number.NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    for (const sortOrder of [
+      -1,
+      0.5,
+      Number.NaN,
+      Infinity,
+      2_147_483_648,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
       const args = {
         items: [
           { ...items[0], sortOrder: 2 },
@@ -6880,6 +6935,30 @@ describe("domain behavior and observer coverage", () => {
     }
     expect(queue.submitAction).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
+  });
+  it("allows the greatest portable menu position but never appends beyond it", async () => {
+    const { session, actions, queue, get, send } = setup();
+    const menu = await session({ kind: "Menu", id: "main", locale: "en" });
+    const row = { id: "a", parentId: null, sortOrder: 0 };
+    const saved = { id: "nav", name: "main", locale: "en", items: [row] };
+    get.mockResolvedValue(saved);
+    const last = { ...row, sortOrder: 2_147_483_647 };
+    await menu.write("reorder", { items: [last] });
+    expect(await menu.read("read")).toMatchObject({ items: [last] });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    get.mockResolvedValue({ ...saved, items: [last] });
+    const item = { label: "Next", type: "custom", url: "/" };
+    await expect(menu.write("addItem", { item })).rejects.toThrow("leave room");
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+    get.mockResolvedValueOnce(saved);
+    await menu.write("addItem", { item });
+    expect(await menu.read("read")).toMatchObject({ items: [last] });
+    await expect(actions.apply(queue.submitAction.mock.calls[1][0])).rejects.toThrow("leave room");
+    expect(send).toHaveBeenCalledTimes(1);
+    await menu.write("addItem", { item, parentId: "a" });
+    expect(await menu.read("read")).toMatchObject({
+      items: [{ parentId: "a", sortOrder: 0 }, last],
+    });
   });
   it("requires a complete menu link, clears the old destination and sends its type", async () => {
     const { session, get, send, queue, actions } = setup();
