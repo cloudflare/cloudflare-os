@@ -123,12 +123,15 @@ function redirectSearch(value: unknown) {
   return String(value ?? "").replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }
 
-function matchesRedirect(rule: Data, options: Data, edited: Set<string>) {
+function matchesRedirect(rule: Data, options: Data, saved?: Data, supplemental = false) {
   // EmDash already filtered saved rules by auto. A local creation is always manual.
   if (temporary(rule.id) && options.auto === true) return false;
   if (options.group !== undefined && rule.groupName !== options.group) return false;
   if (options.enabled !== undefined && rule.enabled !== options.enabled) return false;
-  if (!temporary(rule.id) && !edited.has(str(rule.id))) return true;
+  // A stale or reverted patch leaves the saved paths intact. Trust the
+  // site's search for those rows, even if a local comparison would differ.
+  if (saved && rule.source === saved.source && rule.destination === saved.destination)
+    return !supplemental;
   const search = redirectSearch(options.search);
   return (
     !search || [rule.source, rule.destination].some((part) => redirectSearch(part).includes(search))
@@ -979,8 +982,10 @@ export function overlay(
     simulateList(result.value, r, method, args, changes, first);
     if (r.kind === "Redirects" && method === "list") {
       const options = obj(args.options ?? {});
-      const edited = editedRedirectPaths(changes);
-      result.value = result.value.filter((item) => matchesRedirect(item, options, edited));
+      const saved = new Map(rows(base.value).map((rule) => [rule.id, rule]));
+      result.value = result.value.filter((item) =>
+        matchesRedirect(item, options, saved.get(item.id), base.supplementalIds?.has(item.id)),
+      );
     }
   }
   if (r.kind === "MediaLibrary" && method === "list") {

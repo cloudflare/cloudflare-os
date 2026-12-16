@@ -76,7 +76,7 @@ export type Result = {
     | ((TransitionCursor | OrderedEntryCursor | { main: string } | InboxCursor) & {
         preview?: PreviewState;
       });
-  /** Rows fetched outside the status-filtered page, before the preview is filtered. */
+  /** Rows fetched outside the provider's filtered page, before the preview is filtered. */
   supplementalIds?: Set<string>;
   staleActions?: Set<string>;
   /** EmDash breaks field position ties by creation time. Keep it out of the public field projection. */
@@ -2590,14 +2590,20 @@ export async function lookup(
       if (cursor || !options.search || !edits.length) return page(data, redirect);
       const edited = editedRedirectPaths(edits);
       const items = rows(data.items);
+      const supplementalIds = new Set<string>();
       // Changed paths can enter a search from outside the saved results.
       // Only the first page supplements the provider's own matches.
       for (const redirectId of edited) {
         if (items.some((row) => row.id === redirectId)) continue;
         try {
           const rule = record(await api.get("redirects/" + seg(redirectId)));
-          if (rule.id === redirectId && (options.auto === undefined || options.auto === rule.auto))
+          if (
+            rule.id === redirectId &&
+            (options.auto === undefined || options.auto === rule.auto)
+          ) {
             items.push(rule);
+            supplementalIds.add(redirectId);
+          }
         } catch (error) {
           if (!(
             error instanceof ProviderError &&
@@ -2607,7 +2613,7 @@ export async function lookup(
             throw error;
         }
       }
-      return result(items.map(redirect), data);
+      return { ...result(items.map(redirect), data), supplementalIds };
     }
     case "Redirects.get":
       return result(redirect(record(await api.get("redirects/" + seg(a.id)))));

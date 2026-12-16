@@ -110,6 +110,7 @@ const fieldKeys =
 const bylineKeys = "displayName slug userId isGuest bio avatarMediaId websiteUrl customFields";
 const sectionKeys = "slug title content keywords description previewMediaId";
 const widgetKeys = "type title content menuName componentId componentProps";
+const assetChangeKeys = "alt caption width height focalX focalY";
 const redirectKeys = "source destination type enabled groupName";
 const actionObjects: Record<string, [string, string]> = {
   "Entry.postComment": ["input", "body authorName authorEmail parentId"],
@@ -145,6 +146,7 @@ const actionObjects: Record<string, [string, string]> = {
     "title tagline url staging postsPerPage dateFormat timezone logo favicon social seo",
   ],
   "Administration.invalidateCache": ["target", "all entries paths tags"],
+  "Asset.update": ["changes", assetChangeKeys],
   "Redirects.create": ["rule", redirectKeys],
   "Redirects.update": ["patch", redirectKeys],
   "Users.update": ["patch", "name email role"],
@@ -160,6 +162,8 @@ function only(value: unknown, keys: string) {
     throw new Error("Unexpected property in EmDash change.");
   return projected;
 }
+
+const focalCoordinate = (value: unknown) => typeof value === "number" && value >= 0 && value <= 1;
 
 function requireWriteAccess(ref: Ref, method: string, args: Data) {
   if (ref.kind === "Layout" && (method === "createWidgetArea" || method === "createMenu")) {
@@ -232,6 +236,23 @@ function requireWriteAccess(ref: Ref, method: string, args: Data) {
   // The media endpoints accept an asset ID but cannot enforce folder membership.
   if (ref.kind === "Asset" && ref.folder)
     throw new ActionApplyError("Open the asset directly or through the media library to edit it.");
+  if (ref.kind === "Asset" && method === "update") {
+    const { focalX, focalY, width, height } = obj(args.changes);
+    if (
+      !(focalX === undefined && focalY === undefined) &&
+      !(focalX === null && focalY === null) &&
+      !(focalCoordinate(focalX) && focalCoordinate(focalY))
+    )
+      throw new ActionApplyError(
+        "Supply focalX and focalY together, both from 0 to 1 or both null.",
+      );
+    for (const size of [width, height])
+      if (
+        size !== undefined &&
+        !(typeof size === "number" && Number.isSafeInteger(size) && size > 0)
+      )
+        throw new ActionApplyError("Use positive integers for image dimensions.");
+  }
 }
 
 // EmDash reserves top-level underscore keys for revision state. Nested
@@ -992,7 +1013,7 @@ export async function sendChange(
     case "MediaFolder.delete":
       return del("media/folders/" + id());
     case "Asset.update":
-      return put("media/" + id(), pick(obj(a.changes), "alt caption width height focalX focalY"));
+      return put("media/" + id(), pick(obj(a.changes), assetChangeKeys));
     case "Asset.replaceImage": {
       const info = obj(a.file),
         dims = obj(a.dimensions);

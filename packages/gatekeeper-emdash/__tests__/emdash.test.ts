@@ -1170,6 +1170,34 @@ describe("queued changes", () => {
       "redirects/route",
     ]);
   });
+  it.each(["create", "update"])(
+    "distinguishes redirect %s refusals from ambiguous failures",
+    async (method) => {
+      const { session, queue, get, send, actions } = setup();
+      const routes = await session({ kind: "Redirects" });
+      const saved = { id: "route", source: "/old", destination: "/home", enabled: true };
+      get.mockResolvedValue(saved);
+      for (const [status, code, reason] of [
+        [409, "CONFLICT", "Choose another source"],
+        [400, "VALIDATION_ERROR", "redirect loops"],
+        [404, "NOT_FOUND", method === "update" ? "no longer exists" : null],
+        [500, "CONFLICT", null],
+        [409, "OTHER", null],
+      ] as const) {
+        await routes.write(
+          method,
+          method === "update"
+            ? { id: "route", patch: { source: "/new" } }
+            : { rule: { source: "/new", destination: "/home" } },
+        );
+        send.mockRejectedValueOnce(new ProviderError(status, code));
+        const { failed } = await actions.applyResult(queue.submitAction.mock.calls.at(-1)![0]);
+        expect(failed?.retryable).toBe(false);
+        expect(!!failed?.outcomeUnknown).toBe(reason === null);
+        if (reason) expect(failed?.message).toContain(reason);
+      }
+    },
+  );
   it("keeps a chained redirect approval tied to the preceding patch", async () => {
     const { session, get, send, actions, queue } = setup();
     const routes = await session({ kind: "Redirects" });
@@ -1292,6 +1320,32 @@ describe("queued changes", () => {
     ]);
     expect(get).toHaveBeenCalledWith("redirects", expect.objectContaining({ search: "News" }));
     expect(get).not.toHaveBeenCalledWith("redirects/lower");
+  });
+  it("keeps the provider's search decisions for stale and reverted redirect edits", async () => {
+    const { session, get } = setup();
+    const routes = await session({ kind: "Redirects" });
+    const rule = { source: "/news", destination: "/home" };
+    const missing = { ...rule, id: "missing" };
+    const matched = { ...rule, id: "matched", source: "/Néws" };
+    const reverted = { ...rule, id: "reverted" };
+    get.mockImplementation(async (path) => {
+      if (path === "redirects/missing") return missing;
+      if (path === "redirects/matched") return matched;
+      if (path === "redirects/reverted") return reverted;
+      // The provider's collation ignores accents but respects case.
+      return { items: [matched], nextCursor: "more" };
+    });
+    for (const { id } of [missing, matched, reverted])
+      await routes.write("update", { id, patch: { destination: "/News" } });
+    await routes.write("update", { id: reverted.id, patch: { destination: "/home" } });
+    missing.destination = "/other";
+    matched.destination = "/other";
+    const pages = routes.pages("list", { options: { search: "News" } });
+    expect(await pages.next()).toEqual([matched]);
+    get.mockResolvedValueOnce({ items: [{ ...missing, source: "/News" }] });
+    expect(await pages.next()).toMatchObject([{ id: missing.id, destination: "/other" }]);
+    expect(get).toHaveBeenLastCalledWith("redirects", expect.objectContaining({ cursor: "more" }));
+    pages.close();
   });
   it("opens a provisional redirect only in its branch and follows edits through approval", async () => {
     const { session, queue, get, send, actions } = setup();
@@ -9485,6 +9539,44 @@ describe("domain behavior and observer coverage", () => {
     expect(await other.read("read")).toMatchObject({ fields: draft });
     await actions.reject(queue.submitAction.mock.calls[0][0]);
     expect(await entry.read("read")).toMatchObject({ fields: draft });
+  });
+  it("rejects invalid media edits before either a saved or provisional asset can preview them", async () => {
+    const { session, queue, get } = setup();
+    const asset = await session({ kind: "Asset", id: "a" });
+    for (const changes of [
+      { focalX: null },
+      { focalY: 0 },
+      { focalX: null, focalY: 1 },
+      { focalX: 0.1, focalY: null },
+      { focalX: -0.1, focalY: 0 },
+      { focalX: 0, focalY: 1.1 },
+      { focalX: Number.NaN, focalY: 1 },
+      { focalX: 0, focalY: Infinity },
+    ])
+      await expect(
+        asset.write("update", { changes: { caption: "New", ...changes } }),
+      ).rejects.toThrow("focalX and focalY");
+    for (const changes of [{ width: -1 }, { height: 0.1 }])
+      await expect(asset.write("update", { changes })).rejects.toThrow("positive integers");
+    expect(get).not.toHaveBeenCalled();
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    get.mockResolvedValue({ item: { id: "a" } });
+    await asset.write("update", { changes: { caption: "New", focalX: 0, focalY: 1 } });
+    expect(await asset.read("read")).toMatchObject({ caption: "New", focalX: 0, focalY: 1 });
+    const library = await session({ kind: "MediaLibrary" });
+    const id = await library.write("upload", {
+      file: {
+        filename: "photo.jpg",
+        contentType: "image/jpeg",
+        size: 1,
+        bytes: new Uint8Array([1]),
+      },
+    });
+    const provisional = library.child("Asset", id);
+    await expect(provisional.write("update", { changes: { focalY: 1 } })).rejects.toThrow(
+      "focalX and focalY",
+    );
+    expect(queue.submitAction).toHaveBeenCalledTimes(2);
   });
   it("requires review to remove a saved focal point, including zero coordinates", async () => {
     const { session, queue, get, actions, send } = setup();

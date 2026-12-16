@@ -1408,6 +1408,24 @@ export class Actions {
         throw new ActionApplyError(
           "EmDash refused this import file. Check the import status, path, size and SHA-256 digest.",
         );
+      if (dispatched && x.ref.kind === "Redirects" && e instanceof ProviderError) {
+        if (x.method === "create" || x.method === "update") {
+          if (e.status === 409 && e.code === "CONFLICT")
+            throw new ActionApplyError(
+              "That redirect source is already in use. Choose another source.",
+            );
+          if (e.status === 400 && e.code === "VALIDATION_ERROR")
+            throw new ActionApplyError(
+              "EmDash refused the redirect. Check the paths, pattern and possible redirect loops.",
+            );
+        }
+        if (
+          (x.method === "update" || x.method === "delete") &&
+          e.status === 404 &&
+          e.code === "NOT_FOUND"
+        )
+          throw new ActionApplyError("The redirect no longer exists. Read the rules again.");
+      }
       if (
         dispatched &&
         ((x.ref.kind === "MediaLibrary" && x.method === "createFolder") ||

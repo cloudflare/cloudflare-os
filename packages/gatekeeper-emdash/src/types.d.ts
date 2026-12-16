@@ -730,14 +730,16 @@ export interface EmDashMediaDetails {
 }
 
 /** Caption, dimensions and crop focal point. Pass both coordinates from 0 to 1, or both null to reset. */
-export interface EmDashMediaChanges {
+export type EmDashMediaChanges = {
   alt?: string;
   caption?: string;
   width?: number;
   height?: number;
-  focalX?: number | null;
-  focalY?: number | null;
-}
+} & (
+  | { focalX?: undefined; focalY?: undefined }
+  | { focalX: number; focalY: number }
+  | { focalX: null; focalY: null }
+);
 
 /** A folder summary. Folders are flat. */
 export interface EmDashFolderInfo {
