@@ -449,6 +449,7 @@ export type GadgetThumbnailCaptureResult =
       renderMs: number;
     }
   | { kind: "non_capturable" }
+  | { kind: "opted_out" }
   | { kind: "blank_frame" }
   | { kind: "retryable_error" }
   | { kind: "browser_dead" };
@@ -623,12 +624,12 @@ export async function captureGadgetThumbnailInBrowser(
         THUMBNAIL_DOM_SETTLE_MS,
         THUMBNAIL_MAX_SETTLE_MS,
       );
-      if (moduleError || await page.evaluate(isThumbnailUnavailable)) {
-        return { kind: "non_capturable" };
-      }
+      if (await page.evaluate(isThumbnailUnavailable)) return { kind: "opted_out" };
+      if (moduleError) return { kind: "non_capturable" };
 
       let lastLightShotAt = Date.now();
       let light = await page.screenshot({ type: "webp", quality: 80 });
+      if (await page.evaluate(isThumbnailUnavailable)) return { kind: "opted_out" };
       let lightBlank = await isolatedRealm.evaluate(isWebpUniformBlank, Buffer.from(light).toString("base64"));
       // Resample blank frames through lightBudgetEnd (including one final sample at the deadline
       // based on the screenshot timestamp, not post-decode time).
@@ -639,11 +640,11 @@ export async function captureGadgetThumbnailInBrowser(
         if (settleBudget > THUMBNAIL_DOM_SETTLE_MS) {
           await isolatedRealm.evaluate(settleThumbnailFrame, "", THUMBNAIL_DOM_SETTLE_MS, settleBudget);
         }
-        if (moduleError || await page.evaluate(isThumbnailUnavailable)) {
-          return { kind: "non_capturable" };
-        }
+        if (await page.evaluate(isThumbnailUnavailable)) return { kind: "opted_out" };
+        if (moduleError) return { kind: "non_capturable" };
         lastLightShotAt = Date.now();
         light = await page.screenshot({ type: "webp", quality: 80 });
+        if (await page.evaluate(isThumbnailUnavailable)) return { kind: "opted_out" };
         lightBlank = await isolatedRealm.evaluate(isWebpUniformBlank, Buffer.from(light).toString("base64"));
       }
       const lightDims = parseWebpDimensions(light);
@@ -667,45 +668,61 @@ export async function captureGadgetThumbnailInBrowser(
       let hasDark = false;
       let darkOptedOut = false;
       try {
-        // Optional dark variant: once the light frame is validated, a renderer/transport error or
-        // capture deadline during dark capture degrades cleanly to light-only (while an explicit
-        // gadget opt-out during dark mode still suppresses capture).
+        // Optional dark variant: a dark-mode pageerror or transport/deadline failure falls back to
+        // the validated light preview, while an explicit isThumbnailUnavailable() opt-out (checked
+        // before and after each dark screenshot) withdraws and suppresses capture.
         await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
         const darkBudgetEnd = Date.now() + 800;
         await isolatedRealm.evaluate(settleThumbnailFrame, "", THUMBNAIL_DOM_SETTLE_MS, 800);
-        if (moduleError || await page.evaluate(isThumbnailUnavailable)) {
+        if (await page.evaluate(isThumbnailUnavailable)) {
           darkOptedOut = true;
-        } else {
+        } else if (!moduleError) {
           let lastDarkShotAt = Date.now();
           darkCandidate = await page.screenshot({ type: "webp", quality: 80 });
-          darkHash = await sha256Hex(darkCandidate);
-          hasDark = darkHash !== lightHash;
-          let darkBlank = hasDark
-            ? await isolatedRealm.evaluate(isWebpUniformBlank, Buffer.from(darkCandidate).toString("base64"))
-            : false;
-          while ((darkBlank || !hasDark) && lastDarkShotAt < darkBudgetEnd) {
-            const waitMs = Math.min(300, Math.max(0, darkBudgetEnd - Date.now()));
-            if (waitMs > 0) await new Promise<void>(resolve => setTimeout(resolve, waitMs));
-            const settleBudget = darkBudgetEnd - Date.now();
-            if (settleBudget > THUMBNAIL_DOM_SETTLE_MS) {
-              await isolatedRealm.evaluate(settleThumbnailFrame, "", THUMBNAIL_DOM_SETTLE_MS, settleBudget);
-            }
-            if (moduleError || await page.evaluate(isThumbnailUnavailable)) {
-              darkOptedOut = true;
-              break;
-            }
-            lastDarkShotAt = Date.now();
-            darkCandidate = await page.screenshot({ type: "webp", quality: 80 });
+          if (await page.evaluate(isThumbnailUnavailable)) {
+            darkOptedOut = true;
+          } else if (!moduleError) {
             darkHash = await sha256Hex(darkCandidate);
             hasDark = darkHash !== lightHash;
-            darkBlank = hasDark
+            let darkBlank = hasDark
               ? await isolatedRealm.evaluate(isWebpUniformBlank, Buffer.from(darkCandidate).toString("base64"))
               : false;
-          }
-          if (!darkOptedOut && hasDark) {
-            const darkDims = parseWebpDimensions(darkCandidate);
-            if (!darkDims || lightDims.width !== darkDims.width || lightDims.height !== darkDims.height || darkBlank) {
-              hasDark = false;
+            while ((darkBlank || !hasDark) && lastDarkShotAt < darkBudgetEnd) {
+              const waitMs = Math.min(300, Math.max(0, darkBudgetEnd - Date.now()));
+              if (waitMs > 0) await new Promise<void>(resolve => setTimeout(resolve, waitMs));
+              const settleBudget = darkBudgetEnd - Date.now();
+              if (settleBudget > THUMBNAIL_DOM_SETTLE_MS) {
+                await isolatedRealm.evaluate(settleThumbnailFrame, "", THUMBNAIL_DOM_SETTLE_MS, settleBudget);
+              }
+              if (await page.evaluate(isThumbnailUnavailable)) {
+                darkOptedOut = true;
+                break;
+              }
+              if (moduleError) {
+                hasDark = false;
+                break;
+              }
+              lastDarkShotAt = Date.now();
+              darkCandidate = await page.screenshot({ type: "webp", quality: 80 });
+              if (await page.evaluate(isThumbnailUnavailable)) {
+                darkOptedOut = true;
+                break;
+              }
+              if (moduleError) {
+                hasDark = false;
+                break;
+              }
+              darkHash = await sha256Hex(darkCandidate);
+              hasDark = darkHash !== lightHash;
+              darkBlank = hasDark
+                ? await isolatedRealm.evaluate(isWebpUniformBlank, Buffer.from(darkCandidate).toString("base64"))
+                : false;
+            }
+            if (!darkOptedOut && hasDark) {
+              const darkDims = parseWebpDimensions(darkCandidate);
+              if (!darkDims || lightDims.width !== darkDims.width || lightDims.height !== darkDims.height || darkBlank) {
+                hasDark = false;
+              }
             }
           }
         }
@@ -714,7 +731,7 @@ export async function captureGadgetThumbnailInBrowser(
       }
       if (darkOptedOut) {
         validatedLightResult = undefined;
-        return { kind: "non_capturable" };
+        return { kind: "opted_out" };
       }
       const digest = hasDark ? await sha256Hex(light, darkCandidate) : lightHash;
 

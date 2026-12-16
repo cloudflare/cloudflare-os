@@ -921,8 +921,14 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
             `UPDATE scheduler_state SET quota_blocked_until = MAX(quota_blocked_until, ?) WHERE id = 1`,
             errNow + QUOTA_TRANSIENT_BACKOFF_MS,
           );
+        } else if (!acquireOp) {
+          // Failed or timed out before acquire() was ever dispatched (e.g. limits() timeout):
+          // no browser could have been created, so free the lane slot immediately.
+          this.#sql.exec(`DELETE FROM lanes WHERE lane_id = ? AND lease_id = ?`, nextLaneId, leaseId);
+          this.#recordInfraBackoff(errNow);
         } else {
-          // Ambiguous transport/timeout error: retain reservation across requested keep_alive + margin.
+          // Ambiguous transport error after acquire() was dispatched: retain reservation across
+          // requested keep_alive + margin.
           this.#sql.exec(
             `UPDATE lanes SET unknown_acquire_until = ? WHERE lane_id = ? AND lease_id = ?`,
             Math.max(errNow, acquireDispatchedAt) + unknownWindowMs,
