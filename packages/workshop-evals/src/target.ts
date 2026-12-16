@@ -324,7 +324,8 @@ export async function openLocalEvalTarget(
       const [fields, error] = at < 0 ? [message, ""] : [message.slice(0, at), message.slice(at)];
       const event = COMPACTION_FAILURE_EVENTS.find(name => fields.includes(`event: '${name}'`));
       if (event === undefined || !fields.includes(`gadgetId: '${session.workspaceId}'`)) return [];
-      const status = /\bstatusCode: (\d{3})\b/.exec(fields)?.[1];
+      // A refusal's status only: a stream that opened with 200 and then failed logs that 200.
+      const status = /\bstatusCode: ([45]\d{2})\b/.exec(fields)?.[1];
       const text = /^error: ['"`](?:\w+: )?(.*)/s.exec(error)?.[1] ?? "";
       const reason = WORKSHOP_REASON.exec(text)?.[0];
       return [reason !== undefined ? `${event}: ${reason}`

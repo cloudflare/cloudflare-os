@@ -224,6 +224,8 @@ it("lists a trial's own compaction failures by event, status and the Workshop's 
         `Error: 400 {"message":"Compaction produced no summary (stop reason PROVIDER)."}`),
     logged("workspace-b", "agent.compaction.failed", undefined,
         "Error: upstream said statusCode: 500"),
+    // A stream that opened with 200 and then failed: its status says nothing of why.
+    logged("workspace-a", "agent.compaction.failed", 200, "Error: PROVIDER-BODY"),
     logged("workspace-a", "agent.compaction.started", undefined, ""),
     logged("workspace-a", "agent.run.finished", undefined, ""),
     // Another workspace's failure whose error mentions workspace-a, and an unrelated event whose
@@ -237,6 +239,7 @@ it("lists a trial's own compaction failures by event, status and the Workshop's 
   expect(first.compactionFailures()).toEqual([
     "agent.compaction.failed (HTTP 400)",
     "agent.compaction.failed: Compaction produced no summary (stop reason tool_use).",
+    "agent.compaction.failed",
   ]);
   expect(second.compactionFailures()).toEqual([
     "agent.compaction.earlier.messages.failed",
