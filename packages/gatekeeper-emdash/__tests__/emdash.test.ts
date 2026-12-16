@@ -7384,11 +7384,9 @@ describe("domain behavior and observer coverage", () => {
         ],
       };
     });
-    await directory
-      .child("Byline", "one")
-      .write("update", {
-        patch: { bio: "New", customFields: { region: "West", temporary: null } },
-      });
+    await directory.child("Byline", "one").write("update", {
+      patch: { bio: "New", customFields: { region: "West", temporary: null } },
+    });
     await directory
       .child("Byline", "two")
       .write("update", { patch: { customFields: { homepage: "nouveau" } } });
@@ -7408,6 +7406,74 @@ describe("domain behavior and observer coverage", () => {
       requirements(origin, [["bylines"]]),
     );
     expect(await canRead(api, needs)).toContain(false);
+  });
+  it("inherits only shared fields without a patch, and scopes locale requirements to changed values", async () => {
+    const { session, get, tool, queue } = setup();
+    const en = {
+      id: "one",
+      slug: "one",
+      locale: "en",
+      customFields: { region: "Old", homepage: "en" },
+    };
+    get.mockImplementation(async (path) =>
+      path === "manifest"
+        ? { i18n: { defaultLocale: "en", locales: ["en", "fr"] } }
+        : {
+            items: [
+              { slug: "region", translatable: false },
+              { slug: "homepage", translatable: true },
+            ],
+          },
+    );
+    tool.mockImplementation(async (name, args) => {
+      if (name === "byline_get") return en;
+      if (args.locale === "fr-CA") return { items: [{ id: "proof", locale: "fr" }] };
+      return { items: [en] };
+    });
+    const directory = await session({ kind: "Bylines" });
+    const other = await session({ kind: "Bylines" }, "reader");
+    const author = directory.child("Byline", en.id);
+    const fields = requirements(origin, [["bylines"], ["byline-fields"]]);
+    const needs = () => queue.authorizeObservation.mock.calls.at(-1)![0].subresources;
+    const fr = await directory.write("create", {
+      input: { displayName: "Une", slug: "une", locale: "fr-CA", translationOf: en.id },
+    });
+    const expected = { id: fr, customFields: { region: "Old" } };
+    const family = await directory.read<Data[]>("translations", { id: en.id });
+    expect(family[1].customFields).toEqual(expected.customFields);
+    expect(await directory.child("Byline", fr).read("read")).toMatchObject(expected);
+    expect(needs()).toEqual(fields);
+    await author.write("update", { patch: { customFields: { region: "West" } } });
+    expect(await author.read("read")).toMatchObject({
+      customFields: { region: "West", homepage: "en" },
+    });
+    expect(needs()).toEqual(fields);
+    await other
+      .child("Byline", fr)
+      .write("update", { patch: { customFields: { region: "East" } } });
+    expect(await other.child("Byline", en.id).read("read")).toMatchObject({
+      customFields: { region: "East" },
+    });
+    expect(needs()).toContain(requirements(origin, [["content-locales"]])[0]);
+  });
+  it("retains shared edits on surviving siblings when the edited byline is deleted", async () => {
+    const { session, get, tool } = setup();
+    const en = { id: "one", locale: "en", slug: "one", customFields: { region: "Old" } };
+    const fr = { id: "two", locale: "fr", slug: "une", customFields: { region: "Old" } };
+    get.mockResolvedValue({ items: [{ slug: "region", translatable: false }] });
+    tool.mockImplementation(async (name, args) =>
+      name === "byline_get" ? (args.id === en.id ? en : fr) : { items: [en, fr] },
+    );
+    const directory = await session({ kind: "Bylines" });
+    await directory
+      .child("Byline", en.id)
+      .write("update", { patch: { customFields: { region: "New" } } });
+    await directory.write("delete", { id: en.id });
+    const expected = { ...fr, customFields: { region: "New" } };
+    expect(await directory.read("translations", { id: fr.id })).toEqual([expected]);
+    await expect(directory.read("translations", { id: en.id })).rejects.toThrow("unavailable");
+    expect(await directory.read("list")).toEqual([expected]);
+    expect(await directory.child("Byline", fr.id).read("read")).toEqual(expected);
   });
   it("shrinks oversized MCP byline pages on the same cursor and preserves all filters", async () => {
     const api = new EmDashApi(origin, {

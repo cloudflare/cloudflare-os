@@ -790,7 +790,7 @@ export async function pendingByline(api: Source, pending: Change[], id: string):
 
 // Resolve a local variant through its chain of sources. A newly created
 // family can consist entirely of provisional IDs, with no provider anchor.
-async function bylineTranslations(api: Source, id: string, pending: Change[]): Promise<Result> {
+async function foldBylineFamily(api: Source, id: string, pending: Change[]) {
   const sources = new Map<string, string | undefined>();
   for (const change of pending) {
     if (change.ref.kind !== "Bylines" || change.method !== "create") continue;
@@ -851,13 +851,24 @@ async function bylineTranslations(api: Source, id: string, pending: Change[]): P
     const code = input.locale ?? locales?.fallback;
     const locale = code ? await path(str(code)) : undefined;
     if (!locale || [...occupied.values()].some((other) => !other || other === locale)) continue;
-    if (input.locale !== locale) localized.add(change.key);
+    if (input.locale !== locale || (source && localized.has(source))) localized.add(change.key);
     family.add(change.key);
     occupied.set(change.key, locale);
     changes.push({ ...change, args: { ...change.args, input: { ...input, locale } } });
   }
-  await previewBylinePage(api, result, {}, changes, true, undefined, true);
-  if ([...localized].some((key) => family.has(key))) result.needs.push(["content-locales"]);
+  const fieldNeeds = new Map<string, Need[]>();
+  await previewBylinePage(api, result, {}, changes, true, undefined, { localized, fieldNeeds });
+  if (fieldNeeds.size) result.needs.push(["byline-fields"]);
+  if (
+    [...localized].some((key) => family.has(key)) ||
+    [...fieldNeeds.values()].some((needs) => needs.some(([kind]) => kind === "content-locales"))
+  )
+    result.needs.push(["content-locales"]);
+  return { result, fieldNeeds };
+}
+
+async function bylineTranslations(api: Source, id: string, pending: Change[]): Promise<Result> {
+  const { result } = await foldBylineFamily(api, id, pending);
   const items = rows(result.value);
   if (!items.some((row) => row.id === id))
     throw new Error(
@@ -879,26 +890,37 @@ function bylineFieldPatch(change: Change) {
 /** Project shared field changes only from a verified complete family. A
  * directory page alone cannot establish which credits are siblings. */
 export async function previewBylineFields(api: Source, result: Result, pending: Change[]) {
-  const changes = pending.filter(bylineFieldPatch);
-  if (!changes.length) return;
   const page = Array.isArray(result.value) ? rows(result.value) : [obj(result.value)];
   if (!page.length) return;
+  const ids = new Set(page.map((row) => row.id));
+  const changes = pending.filter(
+    (change) =>
+      bylineFieldPatch(change) ||
+      (ids.has(change.key) &&
+        change.ref.kind === "Bylines" &&
+        change.method === "create" &&
+        obj(change.args.input).translationOf),
+  );
   const seen = new Set<string>();
   for (const change of changes) {
     const id = change.method === "create" ? change.key : str(change.ref.id);
     if (seen.has(id)) continue;
-    const family = await bylineTranslations(api, id, pending).catch(() => undefined);
+    const family = await foldBylineFamily(api, id, pending).catch(() => undefined);
     if (!family) continue;
-    const members = new Map(rows(family.value).map((row) => [str(row.id), row]));
+    const members = new Map(rows(family.result.value).map((row) => [str(row.id), row]));
     for (const key of members.keys()) seen.add(key);
-    if (!family.needs.some(([key]) => key === "byline-fields")) continue;
     for (const row of page) {
       const variant = members.get(str(row.id));
-      if (!variant || JSON.stringify(variant.customFields) === JSON.stringify(row.customFields))
+      const needs = family.fieldNeeds.get(str(row.id));
+      if (
+        !needs ||
+        !variant ||
+        JSON.stringify(variant.customFields) === JSON.stringify(row.customFields)
+      )
         continue;
       if (variant.customFields !== undefined) row.customFields = variant.customFields;
       else delete row.customFields;
-      for (const [key] of family.needs)
+      for (const [key] of needs)
         if (!result.needs.some(([existing]) => existing === key)) result.needs.push([key]);
     }
   }
@@ -926,21 +948,30 @@ async function previewBylinePage(
   pending: Change[],
   first: boolean,
   only?: string,
-  family = false,
+  family?: { localized: Set<string>; fieldNeeds: Map<string, Need[]> },
 ) {
   const saved = rows(result.value);
+  const inherit =
+    saved.some((row) => row.customFields) &&
+    pending.some(
+      (x) => x.ref.kind === "Bylines" && x.method === "create" && obj(x.args.input).translationOf,
+    );
   const scopes =
-    family && pending.some(bylineFieldPatch) ? await bylineFieldScopes(api) : undefined;
-  const shared = new Map<string, unknown>();
-  const fields = new Map<string, Map<string, unknown>>();
+    family && (inherit || pending.some(bylineFieldPatch))
+      ? await bylineFieldScopes(api)
+      : undefined;
+  type FieldWrite = { value: unknown; author: string };
+  const shared = new Map<string, FieldWrite>();
+  const fields = new Map<string, Map<string, FieldWrite>>();
   function updateFields(id: string, custom: unknown) {
     if (!scopes || !custom) return;
     for (const [key, value] of Object.entries(obj(custom))) {
       if (!scopes.has(key)) continue;
-      if (!scopes.get(key)) shared.set(key, value);
+      const write = { value, author: id };
+      if (!scopes.get(key)) shared.set(key, write);
       else {
         if (!fields.has(id)) fields.set(id, new Map());
-        fields.get(id)!.set(key, value);
+        fields.get(id)!.set(key, write);
       }
     }
   }
@@ -1032,16 +1063,22 @@ async function previewBylinePage(
     if (options.userId === undefined || options.userId === row.userId) visible.push(row);
   }
   if (visible.some((row) => candidates.localized.has(row))) result.needs.push(["content-locales"]);
-  if (scopes?.size) {
+  if (family && scopes?.size) {
     for (const row of working.values()) {
       const original = obj(row.customFields ?? {});
+      let usesLocale = false;
       const values = new Map(Object.entries(original));
       for (const [key, local] of scopes) {
         const changes = local ? fields.get(str(row.id)) : shared;
-        if (changes?.has(key)) {
-          const value = changes.get(key);
-          if (value === null) values.delete(key);
-          else values.set(key, value);
+        const write = changes?.get(key);
+        if (write) {
+          if (write.value === null) values.delete(key);
+          else values.set(key, write.value);
+          if (
+            family.localized.has(write.author) &&
+            JSON.stringify(original[key]) !== JSON.stringify(values.get(key))
+          )
+            usesLocale = true;
         } else if (!local && temporary(row.id)) {
           const existing = saved.find(
             (item) => item.customFields && Object.hasOwn(obj(item.customFields), key),
@@ -1053,8 +1090,9 @@ async function previewBylinePage(
       if (JSON.stringify(original) !== JSON.stringify(preview)) {
         if (values.size) row.customFields = preview;
         else delete row.customFields;
-        if (!result.needs.some(([kind]) => kind === "byline-fields"))
-          result.needs.push(["byline-fields"]);
+        const needs: Need[] = [["byline-fields"]];
+        if (usesLocale) needs.push(["content-locales"]);
+        family.fieldNeeds.set(str(row.id), needs);
       }
     }
   }
