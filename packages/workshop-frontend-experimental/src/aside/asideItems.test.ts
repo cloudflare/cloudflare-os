@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ChatSnapshot } from '@/chat/ChatSession'
 import type { ActionItem, ChatItem, OutputItem, UserItem } from '@/chat/chatItems'
 import type { OutputSummary } from '@gadgets/workshop-shared/api'
-import { actedThrough, asideItemFor, carriedOpen, chatAsideItems, connectionItems, drawnWith, connectionsSeen, formatAsideRef, gadgetLinkOfPath, itemPageId, keptVersion, listedBesideChat, parseAsideRef, parseGadgetLinkId, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, workspaceAsideItems } from './asideItems'
+import { actedThrough, asideItemFor, carriedOpen, chatAsideItems, connectionItems, drawnWith, connectionsSeen, formatAsideRef, gadgetLinkOfPath, itemPageId, keptVersion, listedBesideChat, parseAsideRef, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, workspaceAsideItems } from './asideItems'
 
 const output = (id: number, workpieceId: number, title: string): OutputItem => ({
   kind: 'output', id, key: `output:${id}`, workpieceId, title, type: 'gadget', draft: false,
@@ -82,27 +82,21 @@ describe('aside refs', () => {
     for (const id of ['3f9a0c2e', '3f9a0c2e-', '3f9a0c2e-abc', '-12', '3f9a0c2e-file-']) expect(parseItemPageId(id)).toBeUndefined()
   })
 
-  it('reads a link to one gadget by its link id', () => {
-    const urlId = '0123456789abcdef'
-    expect(parseGadgetLinkId(`3f9a0c2e-${urlId}`)).toEqual({ workspaceId: '3f9a0c2e', urlId })
-    expect(parseItemPageId(`3f9a0c2e-${urlId}`)).toBeUndefined()
-    // Gadget numbers and files are items, as they were.
-    for (const id of ['3f9a0c2e-12', `3f9a0c2e-file-${urlId}`, '3f9a0c2e-file-a-b-1']) {
-      expect(parseGadgetLinkId(id)).toBeUndefined()
-      expect(parseItemPageId(id)).toBeDefined()
+  it('finds the gadget a link page opens alone by its link id, and only on a link page', () => {
+    const urlId = '0123456789abcdef0123456789abcdef'
+    expect(gadgetLinkOfPath(`/gadget/${urlId}`)).toBe(urlId)
+    expect(gadgetLinkOfPath(`/gadget/${urlId}/`)).toBe(urlId)
+    // Anything else there is the old app's workspace: its id, or the link as it was once written, its workspace first.
+    for (const id of ['ws1', 'ws1-3', urlId.repeat(2), `ws1-${urlId}`, `ws1-${urlId.slice(16)}`, urlId.toUpperCase(), `${urlId}0`, urlId.slice(1)]) {
+      expect(gadgetLinkOfPath(`/gadget/${id}`)).toBeUndefined()
     }
-    for (const id of [urlId, `-${urlId}`, `3f9a0c2e-${urlId.toUpperCase()}`, `3f9a0c2e-${urlId}0`, `3f9a0c2e-${urlId.slice(1)}`]) expect(parseGadgetLinkId(id)).toBeUndefined()
-  })
-
-  it('finds the gadget a link page opens alone, and only on a link page', () => {
-    const urlId = '0123456789abcdef'
-    expect(gadgetLinkOfPath(`/gadget/ws1-${urlId}`)).toEqual({ workspaceId: 'ws1', urlId })
-    expect(gadgetLinkOfPath('/gadget/ws1')).toBeUndefined()
-    expect(gadgetLinkOfPath('/gadget/ws1-3')).toBeUndefined()
-    expect(gadgetLinkOfPath(`/app/ws1-${urlId}`)).toBeUndefined()
-    expect(gadgetLinkOfPath(`/library/ws1-${urlId}`)).toBeUndefined()
-    expect(gadgetLinkOfPath(`/gadget/ws1-${urlId}/more`)).toBeUndefined()
+    expect(gadgetLinkOfPath(`/app/${urlId}`)).toBeUndefined()
+    expect(gadgetLinkOfPath(`/library/${urlId}`)).toBeUndefined()
+    expect(gadgetLinkOfPath(`/gadget/${urlId}/more`)).toBeUndefined()
     expect(gadgetLinkOfPath('/gadget/%')).toBeUndefined()
+    // A link id is no item's: an item's page takes a gadget's number or a file, after its workspace.
+    expect(parseItemPageId(urlId)).toBeUndefined()
+    expect(parseItemPageId(`3f9a0c2e-${urlId}`)).toBeUndefined()
   })
 })
 

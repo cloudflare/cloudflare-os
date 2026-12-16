@@ -38,7 +38,7 @@ const BUILD: CollaboratorAccess = { role: 'build' }
 const uses = (...gadgetIds: number[]): CollaboratorAccess => ({ role: 'use', gadgetIds })
 const collaborator = (id: string, access: CollaboratorAccess = BUILD, addedBy: PermissionEdge[] = [by('ada')]): CollaboratorInfo => ({ profile: person(id), addedBy, access })
 const WHOLE: ShareTarget = { kind: 'workspace' }
-const URL_ID = '0123456789abcdef'
+const URL_ID = '0123456789abcdef0123456789abcdef'
 const gadget = (gadgetId: number, title = 'Budget'): ShareTarget => ({ kind: 'gadget', gadgetId, title })
 const metadata = (change: Partial<WorkspaceMetadata> = {}): WorkspaceMetadata => ({ id: 'ws', title: 'Engineering', ...change })
 const ada = person('ada', 'Ada Lovelace')
@@ -129,32 +129,35 @@ describe('links', () => {
     expect(shareKeyOf('#other')).toBeUndefined()
   })
 
-  it('links to a gadget alone at its page in both apps once its link id is known, and to a workspace from where it is shared', () => {
+  it('links to a gadget alone at its page in both apps once its link id is known, with nothing of its workspace', () => {
     const gadget: ShareTarget = { kind: 'gadget', gadgetId: 3, title: 'Budget' }
-    const page = sharedPage('https://os.example/app/ws1-3?chat=2', 'ws1', gadget, URL_ID)
-    expect(page).toBe(`https://os.example/gadget/ws1-${URL_ID}`)
-    expect(withShareKey(page!, 'k3y')).toBe(`https://os.example/gadget/ws1-${URL_ID}#share=k3y`)
-    expect(sharedPage('https://os.example/library/ws1-3', 'ws1', gadget, URL_ID)).toBe(`https://os.example/gadget/ws1-${URL_ID}`)
-    expect(sharedPage('https://os.example/app/ws1-3', 'ws1', gadget, undefined)).toBeUndefined()
-    expect(sharedPage('https://os.example/workspace/ws1', 'ws1', { kind: 'workspace' }, undefined)).toBe('https://os.example/workspace/ws1')
+    const page = sharedPage('https://os.example/app/ws1-3?chat=2', gadget, URL_ID)
+    expect(page).toBe(`https://os.example/gadget/${URL_ID}`)
+    expect(withShareKey(page!, 'k3y')).toBe(`https://os.example/gadget/${URL_ID}#share=k3y`)
+    expect(sharedPage('https://os.example/library/ws1-3', gadget, URL_ID)).toBe(`https://os.example/gadget/${URL_ID}`)
+    expect(sharedPage('https://os.example/app/ws1-3', gadget, undefined)).toBeUndefined()
   })
 
-  it('finds the workspace a page is in', () => {
+  it('links to a workspace by its url id once it has said it, and from where it is shared until then', () => {
+    expect(sharedPage('https://os.example/workspace/ws1', WHOLE, undefined)).toBe('https://os.example/workspace/ws1')
+    expect(sharedPage('https://os.example/workspace/ws1', WHOLE, URL_ID)).toBe(`https://os.example/workspace/${URL_ID}`)
+  })
+
+  it('finds the workspace a page is in, as its path names it', () => {
     expect(workspaceOfPath('/workspace/ws1')).toBe('ws1')
     expect(workspaceOfPath('/workspace/ws1/chat/2')).toBe('ws1')
+    expect(workspaceOfPath(`/workspace/${URL_ID}/chat/2`)).toBe(URL_ID)
     expect(workspaceOfPath('/app/ws1-3')).toBe('ws1')
     expect(workspaceOfPath('/app/ws1-3/settings')).toBe('ws1')
-    expect(workspaceOfPath(`/gadget/ws1-${URL_ID}`)).toBe('ws1')
     expect(workspaceOfPath(`/app/ws1-${URL_ID}`)).toBeUndefined()
-    expect(workspaceOfPath('/gadget/ws1')).toBeUndefined()
     expect(workspaceOfPath('/library/ws1-file-abc')).toBe('ws1')
     expect(workspaceOfPath('/library/templates/t1')).toBeUndefined()
     expect(workspaceOfPath('/library')).toBeUndefined()
     expect(workspaceOfPath('/settings')).toBeUndefined()
     expect(workspaceOfPath('/')).toBeUndefined()
-    // Only a whole link page names a linked gadget's workspace; malformed escapes name none.
-    expect(workspaceOfPath(`/gadget/ws1-${URL_ID}/more`)).toBeUndefined()
-    expect(workspaceOfPath('/gadget/%')).toBeUndefined()
+    // A link page says nothing of its gadget's workspace; malformed escapes name none.
+    expect(workspaceOfPath(`/gadget/${URL_ID}`)).toBeUndefined()
+    expect(workspaceOfPath('/gadget/ws1')).toBeUndefined()
     expect(workspaceOfPath('/workspace/%')).toBeUndefined()
   })
 })

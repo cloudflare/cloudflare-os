@@ -3,7 +3,7 @@ import type { RpcStub } from 'capnweb'
 import type { AuthenticatedApi, GadgetSummary, WorkpieceSummary, WorkpiecesSubscriber } from '@gadgets/workshop-shared/api'
 import { findGadget, overseerFor } from './gadgetLink'
 
-const URL_ID = '0123456789abcdef'
+const URL_ID = '0123456789abcdef0123456789abcdef'
 const gadget = (id: number, urlId: string, title = 'Budget'): GadgetSummary => ({ id, urlId, type: 'gadget', title, commitId: 'c' })
 
 // A session listing `listed`, as `subscribeToWorkpieces()` does: each, then ready. Says once its subscription is let go.
@@ -22,10 +22,10 @@ const session = (listed: WorkpieceSummary[]) => {
 
 describe('a link to one gadget', () => {
   it('opens through the link, not the workspace, where it was come to by one', () => {
-    const api = { openWorkspace: vi.fn<(id: string) => string>(() => 'workspace'), openGadget: vi.fn<(id: string, urlId: string) => string>(() => 'gadget') }
+    const api = { openWorkspace: vi.fn<(id: string) => string>(() => 'workspace'), openGadget: vi.fn<(urlId: string) => string>(() => 'gadget') }
     const stub = api as unknown as RpcStub<AuthenticatedApi>
     expect(overseerFor(stub, { workspaceId: 'ws', urlId: URL_ID })).toBe('gadget')
-    expect(api.openGadget).toHaveBeenCalledWith('ws', URL_ID)
+    expect(api.openGadget).toHaveBeenCalledWith(URL_ID)
     expect(api.openWorkspace).not.toHaveBeenCalled()
     expect(overseerFor(stub, { workspaceId: 'ws' })).toBe('workspace')
     expect(api.openWorkspace).toHaveBeenCalledWith('ws')
@@ -34,8 +34,8 @@ describe('a link to one gadget', () => {
 
 describe('finding a gadget in a listing', () => {
   it('takes it as the listing has it once it is all there, lets the listing go, and leaves out one removed meanwhile', async () => {
-    const listing = session([gadget(7, URL_ID), gadget(8, 'a'.repeat(16))])
-    expect(await findGadget(listing, ({ id }) => id === 8)).toEqual(gadget(8, 'a'.repeat(16)))
+    const listing = session([gadget(7, URL_ID), gadget(8, 'a'.repeat(32))])
+    expect(await findGadget(listing, ({ id }) => id === 8)).toEqual(gadget(8, 'a'.repeat(32)))
     expect(listing.released).toHaveBeenCalled()
     const removing = {
       subscribeToWorkpieces: async (subscriber: unknown) => {

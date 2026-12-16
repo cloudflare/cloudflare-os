@@ -69,7 +69,7 @@ export const useGadgetConnection = (output: AsideOutput | undefined, { onEscape,
           },
           connection: notice ?? undefined,
           // While the user is asked to confirm their access to it, which its loading waits on.
-          waitsOnViewer: () => waiting(output.workspaceId, output.workpieceId),
+          waitsOnViewer: () => waiting(output),
           // Someone it was shared with, or anyone whose workspace is not listed yet, as after
           // following a link to it, may hold it to view only, as may anyone opening it by its
           // link alone, which is a session to use it whatever they hold of the workspace.

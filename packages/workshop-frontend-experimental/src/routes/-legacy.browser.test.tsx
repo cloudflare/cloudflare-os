@@ -22,23 +22,25 @@ describe('old addresses', () => {
   })
 
   it('opens a link to one gadget alone where it is, its link page, with its key and its spot', async () => {
-    const urlId = '0123456789abcdef'
-    const router = await opened(`/gadget/abc-${urlId}?at=cell%2FB7#share=k3y`)
+    const urlId = '0123456789abcdef0123456789abcdef'
+    const router = await opened(`/gadget/${urlId}?at=cell%2FB7#share=k3y`)
     const { pathname, search, hash } = router.state.location
-    expect({ pathname, search, hash }).toEqual({ pathname: `/gadget/abc-${urlId}`, search: { at: 'cell/B7' }, hash: 'share=k3y' })
+    expect({ pathname, search, hash }).toEqual({ pathname: `/gadget/${urlId}`, search: { at: 'cell/B7' }, hash: 'share=k3y' })
     expect(router.state.matches.at(-1)!.routeId).toBe('/_app/gadget/$linkId')
     expect(router.history.location.hash).toBe('#share=k3y')
   })
 
-  it('takes a workspace from its oldest address, which is no link page', async () => {
-    const router = await opened('/gadget/abc#share=k3y')
-    const { pathname, hash } = router.state.location
-    expect({ pathname, hash }).toEqual({ pathname: '/workspace/abc', hash: 'share=k3y' })
+  it('takes a workspace from its oldest address, which is no link page, with what it showed and its key', async () => {
+    const workspaceId = 'a'.repeat(64)
+    const router = await opened(`/gadget/${workspaceId}?w=3#share=k3y`)
+    const { pathname, search, hash } = router.state.location
+    expect({ pathname, search, hash }).toEqual({ pathname: `/workspace/${workspaceId}`, search: { open: '3' }, hash: 'share=k3y' })
     expect(router.state.matches.at(-1)!.routeId).toBe('/_app/workspace/$workspaceId/')
+    expect(router.state.matches.at(-1)!.params).toMatchObject({ workspaceId })
   })
 
   it('has no app page for a link id', async () => {
-    const router = await opened('/app/abc-0123456789abcdef')
+    const router = await opened('/app/abc-0123456789abcdef0123456789abcdef')
     expect(router.state.matches.find(({ routeId }) => routeId === '/_app/app/$itemId')?.status).toBe('notFound')
   })
 

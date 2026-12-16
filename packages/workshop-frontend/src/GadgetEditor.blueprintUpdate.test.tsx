@@ -53,7 +53,9 @@ const mocks = vi.hoisted(() => {
     }) => void>(),
     search: {} as Record<string, unknown>,
     workspaceId: 'workspace',
-    // The link id of a /gadget/<workspace>-<urlId> address, on one.
+    // What the address names the workspace by, where not by its id: its url id.
+    workspaceUrlId: undefined as string | undefined,
+    // The link id of a /gadget/<urlId> address, on one.
     urlId: undefined as string | undefined,
     // The editor's handler for its gadget UI's host.openAgentChat(), as last rendered.
     onOpenAgentChat: null as null | ((chatToken: string, signal: AbortSignal) => Promise<void>),
@@ -131,7 +133,7 @@ const mocks = vi.hoisted(() => {
 })
 
 vi.mock('@tanstack/react-router', () => ({
-  useParams: () => ({ id: mocks.workspaceId, urlId: mocks.urlId }),
+  useParams: () => ({ id: mocks.workspaceUrlId ?? mocks.workspaceId, urlId: mocks.urlId }),
   useNavigate: () => mocks.navigate,
   useSearch: () => mocks.search,
   Link: ({ children, to }: { children: ReactNode; to: string }) => <a href={to}>{children}</a>,
@@ -159,7 +161,8 @@ vi.mock('./AuthContext', () => ({
 }))
 vi.mock('./RpcContext', () => ({ useConnectionLost: () => false, useRpcStub: () => ({}) }))
 vi.mock('./useWorkspaceOpen', () => ({
-  useWorkspaceOpen: () => mocks.workspace,
+  // The session says which workspace it is of, which a link to one gadget doesn't.
+  useWorkspaceOpen: () => ({ ...mocks.workspace, workspaceId: mocks.workspaceId }),
   observerOpenFailureMessage: () => null,
 }))
 vi.mock('./useActions', () => ({ useActions: () => ({ pending: [] }), useActionEntries: () => {} }))
@@ -438,6 +441,19 @@ describe('GadgetEditor, opening a chat from a notification', () => {
     const [{ search, replace }] = mocks.navigate.mock.calls.at(-1)!
     expect(replace).toBe(true)
     expect(search(mocks.search)).toEqual({ chat: 3, showChat: undefined })
+  })
+
+  it('waits for the workspace an address names by a url id it has yet to learn', async () => {
+    mocks.navigate.mockClear()
+    mocks.workspaceUrlId = 'a'.repeat(32)
+    mocks.search = { chat: 3, showChat: true }
+    try {
+      await openEditor('desktop')
+    } finally {
+      mocks.workspaceUrlId = undefined
+    }
+    // Nothing has said which workspace it is, so there is no page of it to go to yet.
+    expect(mocks.navigate).not.toHaveBeenCalled()
   })
 
   it('leaves full-screen preview, which would cover the chat', async () => {

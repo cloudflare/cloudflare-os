@@ -7,7 +7,7 @@ import type { AsideOutput } from './asideItems'
  * which opens nothing of its workspace but it, else its whole workspace.
  */
 export const overseerFor = (api: RpcStub<AuthenticatedApi>, { workspaceId, urlId }: Pick<AsideOutput, 'workspaceId' | 'urlId'>) =>
-  urlId === undefined ? api.openWorkspace(workspaceId) : api.openGadget(workspaceId, urlId)
+  urlId === undefined ? api.openWorkspace(workspaceId) : api.openGadget(urlId)
 
 /**
  * The part of an Overseer a workspace's gadgets are listed through. Not a `Pick` of `Overseer`:

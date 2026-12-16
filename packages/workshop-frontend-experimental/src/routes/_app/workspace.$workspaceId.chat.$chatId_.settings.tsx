@@ -6,6 +6,7 @@ import { CHAT_SETTINGS_TABS, ChatSettingsPane, type ChatSettingsTab } from '@/ch
 import { useEscapeBack } from '@/hooks/useEscapeBack'
 import { writeLayoutPrefs } from '@/prefs/layoutPrefs'
 import { usePreferences } from '@/prefs/UserPreferencesContext'
+import { workspaceAddressOf, workspaceIdOf } from '@/workspaces/workspaceUrlIds'
 
 const validateTab = (value: unknown): ChatSettingsTab | undefined =>
   CHAT_SETTINGS_TABS.find((tab) => tab.value === value && value !== 'settings')?.value
@@ -16,13 +17,14 @@ const validateTab = (value: unknown): ChatSettingsTab | undefined =>
  */
 export const Route = createFileRoute('/_app/workspace/$workspaceId/chat/$chatId_/settings')({
   validateSearch: (search: Record<string, unknown>): { tab?: ChatSettingsTab } => ({ tab: validateTab(search.tab) }),
+  // The workspace as every page of it has it: named by its id or its url id, and read as its id.
   params: {
     parse: ({ workspaceId, chatId }) => {
       const id = Number(chatId)
       if (!Number.isSafeInteger(id) || id < 0) throw notFound()
-      return { workspaceId, chatId: id }
+      return { workspaceId: workspaceIdOf(workspaceId) ?? workspaceId, chatId: id }
     },
-    stringify: ({ workspaceId, chatId }) => ({ workspaceId, chatId: String(chatId) }),
+    stringify: ({ workspaceId, chatId }) => ({ workspaceId: workspaceAddressOf(workspaceId), chatId: String(chatId) }),
   },
   component: ChatSettings,
 })

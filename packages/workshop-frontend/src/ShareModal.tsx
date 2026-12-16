@@ -35,6 +35,7 @@ import { ProtectedResourceList, protectedResourceIdentity } from './ProtectedRes
 import { ShareSnapshotPreview } from './ShareSnapshotPreview'
 import { getStoredSelectedModel, newChatMode } from './modelSelection'
 import { logRpcFailure } from './rpcErrors'
+import { workspaceAddressOf } from './workspaceUrlIds'
 
 /**
  * What a share dialog hands out: the workspace, whose members edit every gadget and use chat
@@ -61,14 +62,15 @@ function holdsOnlyView(access: CollaboratorAccess, gadgetId: WorkpieceId): boole
   return access.role === 'use' && access.viewOnly?.includes(gadgetId) === true
 }
 
-// Where a recipient lands: the workspace, or the shared gadget alone, named by its workspace and
-// link id (GadgetSummary.urlId; see routes/gadget.$id.tsx), which a link to it keeps opening
-// whatever wider access they are given later. A share link carries its key in the fragment, which
-// browsers never send to a server.
+// Where a recipient lands: the workspace, as its address names it (its url id, which the session
+// this dialog was opened from said; see workspaceUrlIds.ts), or the shared gadget alone, named
+// by its link id (GadgetSummary.urlId; see routes/gadget.$id.tsx) and nothing of its workspace,
+// which a link to it keeps opening whatever wider access they are given later. A share link
+// carries its key in the fragment, which browsers never send to a server.
 function destinationUrl(workspaceId: string, gadgetUrlId: string | undefined, key?: string): string {
   const path = gadgetUrlId === undefined
-    ? `/workspace/${workspaceId}`
-    : `/gadget/${workspaceId}-${gadgetUrlId}`
+    ? `/workspace/${workspaceAddressOf(workspaceId)}`
+    : `/gadget/${gadgetUrlId}`
   const url = new URL(path, window.location.origin)
   if (key !== undefined) url.hash = `share=${key}`
   return url.href

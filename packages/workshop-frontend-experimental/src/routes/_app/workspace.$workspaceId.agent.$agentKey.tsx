@@ -3,12 +3,18 @@ import { formatAsideRef } from '@/aside/asideItems'
 import { asideFor } from '@/aside/useAsideNavigation'
 import { AgentPane } from '@/automations/AgentPane'
 import { usePreferences } from '@/prefs/UserPreferencesContext'
+import { workspaceAddressOf, workspaceIdOf } from '@/workspaces/workspaceUrlIds'
 
 /**
  * One of a workspace's agents (`agentKey`, its spawner's id, as a gadget's settings name it):
  * what it is, and its runs.
  */
 export const Route = createFileRoute('/_app/workspace/$workspaceId/agent/$agentKey')({
+  // As every page of a workspace: named by its id or its url id, and read as its id.
+  params: {
+    parse: ({ workspaceId, agentKey }) => ({ workspaceId: workspaceIdOf(workspaceId) ?? workspaceId, agentKey }),
+    stringify: ({ workspaceId, agentKey }) => ({ workspaceId: workspaceAddressOf(workspaceId), agentKey }),
+  },
   component: WorkspaceAgent,
 })
 

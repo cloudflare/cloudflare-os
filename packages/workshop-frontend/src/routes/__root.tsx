@@ -25,6 +25,7 @@ import {
 import { NativeAppBridge } from '../features/native-app/NativeAppBridge'
 import { PageUpdateNotice } from '../features/stale-session/PageUpdateNotice'
 import { ReportFeedbackProvider } from '../features/feedback-reports/ReportFeedbackHost'
+import { useWorkspaceId } from '../workspaceUrlIds'
 
 export const Route = createRootRoute({
   component: RootComponent,
@@ -35,7 +36,9 @@ function RootComponent() {
   const connectionLost = useConnectionLost()
   const { isAuthenticated, authenticatedApi, isLoading, error, logout, login } = useAuth(rpcStub)
   const pathname = useRouterState({ select: (s) => s.location.pathname })
-  const workspace = useMatch({ from: '/workspace/$id', shouldThrow: false })
+  // The workspace its address names, once known (see workspaceUrlIds.ts).
+  const workspaceId = useWorkspaceId(
+    useMatch({ from: '/workspace/$id', shouldThrow: false })?.params.id)
 
   // Routes that don't require auth (public routes)
   const isSignup = pathname === '/signup'
@@ -134,7 +137,7 @@ function RootComponent() {
         <TooltipProvider>
           <Toasty>
             <UnreadStateBridge authenticatedApi={authenticatedApi}
-              scope={workspace ? {workspaceId: workspace.params.id} : 'summary'}>
+              scope={workspaceId !== undefined ? {workspaceId} : 'summary'}>
               <NotificationBridge authenticatedApi={authenticatedApi} />
               <BrowserPushBridge />
               <NativeAppBridge />

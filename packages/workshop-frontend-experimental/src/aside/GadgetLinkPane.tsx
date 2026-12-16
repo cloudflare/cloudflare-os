@@ -2,12 +2,13 @@ import { AlertCircleIcon } from '@/components/icons'
 import { PaneNotice } from '@/blocks/PaneNotice'
 import { SidePane } from '@/blocks/SidePane'
 import { AsidePane } from './AsidePane'
-import { formatAsideRef, type AsideItem, type GadgetLink } from './asideItems'
+import { formatAsideRef, type AsideItem } from './asideItems'
 import { useGadgetLink } from './useGadgetLink'
 import type { SpotAddress } from './useGadgetFocus'
 
 export type GadgetLinkPaneProps = {
-  link: GadgetLink
+  /** The gadget's link id, which is all its link names it by (`gadgetLinkOfPath`). */
+  urlId: string
   /** An address for the page, to copy. */
   address?: string
   spot?: SpotAddress
@@ -19,29 +20,31 @@ export type GadgetLinkPaneProps = {
 }
 
 /**
- * A link to one gadget, as its page (`/gadget/<workspaceId>-<urlId>`): that gadget alone, opened
- * through its link (`openGadget`), which nothing else of its workspace is, so that whatever else
- * of it the viewer holds, a gadget shared with them opens however much the rest of the workspace
- * would ask of them. Shown as an app to use (`AsidePane`, given the output's `urlId`), with none of
- * what would open the whole workspace, to its owner too, who sees it as whoever they share it
+ * A link to one gadget, as its page (`/gadget/<urlId>`): that gadget alone, opened through its
+ * link (`openGadget`), which nothing else of its workspace is, so that whatever else of it the
+ * viewer holds, a gadget shared with them opens however much the rest of the workspace would ask
+ * of them. The link says nothing of its workspace: the session it opens says which that is
+ * (`useGadgetLink`). Shown as an app to use (`AsidePane`, given the output's `urlId`), with none
+ * of what would open the whole workspace, to its owner too, who sees it as whoever they share it
  * with does. A gadget the session does not list, as the viewer's access does not include it or
- * the link names none, can't be opened, and says so.
+ * the link names none, can't be opened, and says so, as does a link that finds nothing, which one
+ * only just made may for a moment: each offers Try again.
  */
-export const GadgetLinkPane = ({ link, address, spot, fullScreen, onFullScreenChange, narrow, onBack }: GadgetLinkPaneProps) => {
-  const { state, retry } = useGadgetLink(link)
+export const GadgetLinkPane = ({ urlId, address, spot, fullScreen, onFullScreenChange, narrow, onBack }: GadgetLinkPaneProps) => {
+  const { state, retry } = useGadgetLink(urlId)
 
   if (state.status === 'found') {
-    const { gadget } = state
+    const { workspaceId, gadget } = state
     const item: AsideItem = {
       key: formatAsideRef({ kind: 'output', workpieceId: gadget.id }),
       title: gadget.title || 'Untitled',
       kind: 'output',
       output: {
-        workspaceId: link.workspaceId,
+        workspaceId,
         workpieceId: gadget.id,
         type: 'gadget',
         format: gadget.output && { noun: gadget.output.noun, icon: gadget.output.icon },
-        urlId: link.urlId,
+        urlId,
       },
     }
     return (
@@ -58,12 +61,13 @@ export const GadgetLinkPane = ({ link, address, spot, fullScreen, onFullScreenCh
     )
   }
 
-  // Access granted later is found by trying again; a workspace that is gone stays gone.
-  const tryAgain = { label: 'Try again', onClick: retry }
+  // Access granted later is found by trying again, and so is a link too new for the server to
+  // have found yet, which it refuses as it does one whose app is gone.
+  const action = { label: 'Try again', onClick: retry }
   const notice = state.status === 'missing'
-    ? { title: 'Couldn’t open this app', description: 'It isn’t shared with you, or it was deleted. Ask whoever sent you the link to share it with you, then try again.', action: tryAgain }
+    ? { title: 'Couldn’t open this app', description: 'It isn’t shared with you, or it was deleted. Ask whoever sent you the link to share it with you, then try again.', action }
     : state.status === 'failed'
-      ? { title: 'Couldn’t open this app', description: state.message, action: state.gone ? undefined : tryAgain }
+      ? { title: 'Couldn’t open this app', description: state.gone ? 'The link may be too new to work yet, or the app was deleted. If it was only just shared with you, try again in a moment.' : state.message, action }
       : undefined
   return (
     <SidePane placement="page" narrow={narrow} onBack={onBack}>

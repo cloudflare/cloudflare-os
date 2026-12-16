@@ -1,18 +1,19 @@
 import { useEffect, useState } from 'react'
 import { getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES, type GadgetSummary } from '@gadgets/workshop-shared/api'
 import { useApi } from '@/rpc/ApiContext'
-import type { GadgetLink } from './asideItems'
 import { findGadget } from './gadgetLink'
 
 /**
  * What a link to one gadget opens, as far as it has got: the gadget, `found` among what the
- * session lists, to use alone, as everyone, its owner included, is given it; or nothing, as the
+ * session lists, to use alone, as everyone, its owner included, is given it, in the workspace
+ * the session says it is of (`workspaceId`), which the link itself does not; or nothing, as the
  * session it opened lists nothing (`missing`: their access does not include the gadget, or the
- * link names none), or it could not be opened at all (`gone` where there is no such workspace).
+ * link names none), or it could not be opened at all (`gone` where the link finds nothing, as
+ * one whose workspace was deleted does, and one only just made may for a moment).
  */
 export type GadgetLinkState =
   | { status: 'opening' }
-  | { status: 'found'; gadget: GadgetSummary }
+  | { status: 'found'; workspaceId: string; gadget: GadgetSummary }
   | { status: 'missing' }
   | { status: 'failed'; message: string; gone: boolean }
 
@@ -21,15 +22,16 @@ const OPENING: GadgetLinkState = { status: 'opening' }
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /**
- * Opens what a gadget's link names (`openGadget`), once, to find which of its workspace's
- * gadgets it is, then lets the session go: the gadget is shown through a connection of its own
- * (`GadgetConnection`, over `overseerFor`), which opens the link again, and again over a new
- * connection, by itself. A failure is read again on `retry`.
+ * Opens what a gadget's link names (`openGadget`, by its link id, `urlId`), once, to find which
+ * workspace it is of and which of that workspace's gadgets it is, then lets the session go: the
+ * gadget is shown through a connection of its own (`GadgetConnection`, over `overseerFor`), which
+ * opens the link again, and again over a new connection, by itself. A failure is read again on
+ * `retry`.
  */
-export const useGadgetLink = ({ workspaceId, urlId }: GadgetLink) => {
+export const useGadgetLink = (urlId: string) => {
   const { api, reconnecting } = useApi()
   const [attempt, setAttempt] = useState(0)
-  const key = `${workspaceId}-${urlId}/${attempt}`
+  const key = `${urlId}/${attempt}`
   const [read, setRead] = useState<{ key: string; state: GadgetLinkState }>()
   const known = read !== undefined && read.key === key
 
@@ -39,16 +41,17 @@ export const useGadgetLink = ({ workspaceId, urlId }: GadgetLink) => {
     // the open may still be parked on the server.
     const left = new AbortController()
     // Disposed by hand: `using` is not lowered for every browser this runs in.
-    const overseer = api.openGadget(workspaceId, urlId)
+    const overseer = api.openGadget(urlId)
     let released = false
     const release = () => {
       if (released) return
       released = true
       overseer[Symbol.dispose]()
     }
-    findGadget(overseer, (summary) => summary.urlId === urlId, left.signal).then(
-      (gadget) => {
-        if (!left.signal.aborted) setRead({ key, state: gadget ? { status: 'found', gadget } : { status: 'missing' } })
+    // Both over the one session, pipelined: which workspace it is, and the gadget as it lists it.
+    Promise.all([overseer.getMetadata(), findGadget(overseer, (summary) => summary.urlId === urlId, left.signal)]).then(
+      ([{ id: workspaceId }, gadget]) => {
+        if (!left.signal.aborted) setRead({ key, state: gadget ? { status: 'found', workspaceId, gadget } : { status: 'missing' } })
       },
       (error: unknown) => {
         if (left.signal.aborted) return
@@ -60,7 +63,7 @@ export const useGadgetLink = ({ workspaceId, urlId }: GadgetLink) => {
       left.abort()
       release()
     }
-  }, [api, reconnecting, known, key, workspaceId, urlId])
+  }, [api, reconnecting, known, key, urlId])
 
   return { state: known ? read.state : OPENING, retry: () => setAttempt((was) => was + 1) }
 }

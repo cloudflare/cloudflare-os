@@ -102,6 +102,7 @@ import DeleteConfirmationDialog from './components/DeleteConfirmationDialog'
 import ReconnectingChip from './components/ReconnectingChip'
 import WorkspaceOpenErrorPage from './components/WorkspaceOpenErrorPage'
 import { observerOpenFailureMessage, useWorkspaceOpen } from './useWorkspaceOpen'
+import { useWorkspaceAddress, useWorkspaceId } from './workspaceUrlIds'
 import { reportIssue } from './errorReporting'
 import GadgetExportMenu from './GadgetExportMenu'
 import { MENU_CONTENT, MENU_ITEM, MENU_ITEM_DANGER, MENU_POSITIONER_STYLE } from './components/menuStyles'
@@ -475,12 +476,16 @@ function NoGadgetPlaceholder({ height }: { height: string }) {
 
 export default function GadgetEditor() {
   const params = useParams({ strict: false }) as { id?: string; urlId?: string }
-  const id = params.id
-  // Set on a link to one gadget (/gadget/<id>-<urlId>; see routes/gadget.$id.tsx), which names it
+  // Set on a link to one gadget (/gadget/<urlId>; see routes/gadget.$id.tsx), which names it
   // by its link id (GadgetSummary.urlId) and opens it alone, as a "use" session whatever the
   // visitor's access (see AuthenticatedApi.openGadget()), so that being given the rest of the
   // workspace never takes the gadget away.
   const linkedUrlId = params.urlId ?? null
+  // What the address names the workspace by: its id, or its url id (see workspaceUrlIds.ts). A
+  // link to one gadget names no workspace.
+  const routeId = linkedUrlId === null ? params.id : undefined
+  const namedWorkspaceId = useWorkspaceId(routeId)
+  const address = useWorkspaceAddress(routeId)
   const navigate = useNavigate()
   const { authenticatedApi, currentUser, isCurrentUserConfirmed } = useAuthenticatedApi()
   const publicApi = useRpcStub()
@@ -513,8 +518,6 @@ export default function GadgetEditor() {
     return null
   }, [linkedUrlId, workpieces])
   const urlWorkpieceId = linkedUrlId === null ? workpieceParam ?? null : linkedGadgetId
-  // The workspace the per-workspace state was last reset for.
-  const [resetWorkspaceId, setResetWorkspaceId] = useState(id)
   const knownWorkpieceIdsRef = useRef<Set<WorkpieceId> | null>(null)
   // GadgetClient stub for the currently-selected gadget workpiece. Per-gadget operations (UI
   // bundle, RPC connection, bindings, blueprints) go through this stub. Null while the workspace
@@ -534,25 +537,15 @@ export default function GadgetEditor() {
   const [titleInput, setTitleInput] = useState('')
 
   const rpcConnectionLost = useConnectionLost()
-  const {
-    overseer,
-    metadata,
-    error,
-    connectionLost,
-    observerConfig,
-    createObserverConfigCallback,
-    retry: retryOpen,
-    cancelObserverConfig,
-    updateTitle,
-  } = useWorkspaceOpen({
-    id,
+  const session = useWorkspaceOpen({
+    id: routeId,
     gadgetUrlId: linkedUrlId ?? undefined,
     authenticatedApi,
     onMetadata: nextMetadata => {
       if (!isEditingTitleRef.current) setTitleInput(nextMetadata.title)
     },
     onShareKeyConsumed: () => {
-      if (!id) return
+      if (routeId === undefined && linkedUrlId === null) return
       // Stay on the page the link opened, and on its gadget, and where in it; drop the rest of the
       // address. A link to one gadget names its gadget in its path.
       navigate({
@@ -566,6 +559,30 @@ export default function GadgetEditor() {
       toasts.add({ title: 'Invalid or expired share link.', variant: 'error' })
     },
   })
+  // The workspace's id, which everything here is keyed by. The address says it, unless it names
+  // the workspace by a url id this browser hasn't seen, or names one gadget alone: then the
+  // session says, once open, and nothing uses the session before it has, so that what is loaded
+  // is always a known workspace's.
+  const id = routeId !== undefined ? namedWorkspaceId : session.workspaceId
+  const overseer = id === undefined ? null : session.overseer
+  const metadata = id === undefined ? null : session.metadata
+  const {
+    error,
+    connectionLost,
+    observerConfig,
+    createObserverConfigCallback,
+    retry: retryOpen,
+    cancelObserverConfig,
+    updateTitle,
+  } = session
+  // The workspace the per-workspace state was last reset for.
+  const [resetWorkspaceId, setResetWorkspaceId] = useState(id)
+  // An address that names the workspace by its id is rewritten in place, once a session has said
+  // its url id, as the route writes every address from then on (see routes/workspace.$id.tsx).
+  useEffect(() => {
+    if (address === undefined || address === routeId) return
+    void navigate({ to: '.', search: true, hash: true, replace: true })
+  }, [address, routeId, navigate])
   const [userInfo, setUserInfo] = useState<AiChatAuthorInfo | null>(null)
 
   // The workspace-level flag covers reopen failures; the socket-level flag covers the outage
@@ -1364,14 +1381,15 @@ export default function GadgetEditor() {
   // ?showChat (a notification's "Open task") asks to see the chat, not merely select it: full-screen
   // preview covers it, and on a phone so does the pane. Declared after the reset above, so arriving
   // from another workspace beats its stored view; dropped once honoured, so the next request for
-  // the same chat works too.
+  // the same chat works too. Not before the workspace is known, which an address with a url id
+  // this browser hasn't seen leaves to its session: the reset for it comes then.
   useEffect(() => {
-    if (!showChatParam) return
+    if (!showChatParam || id === undefined) return
     exitGadgetFullscreen()
     if (isSinglePaneLayout()) setWorkspaceVisibility('closed')
     navigate({
       to: '/workspace/$id',
-      params: { id: id! },
+      params: { id },
       search: (prev: Record<string, unknown>) => ({ ...prev, showChat: undefined }),
       replace: true,
     })

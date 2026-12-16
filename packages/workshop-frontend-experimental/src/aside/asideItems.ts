@@ -1,4 +1,4 @@
-import { MAX_FOCUS_ANCHOR_LENGTH, type GadgetLook, type OutputSummary } from '@gadgets/workshop-shared/api'
+import { isUrlId, MAX_FOCUS_ANCHOR_LENGTH, type GadgetLook, type OutputSummary } from '@gadgets/workshop-shared/api'
 import type { ChatOutline } from '@/chat/useChatSession'
 import type { ChatAttachment, OutputFormat } from '@/chat/chatItems'
 
@@ -14,7 +14,7 @@ export type AsideOutput = {
   chatId?: number
   /**
    * Its link id (`GadgetSummary.urlId`), where it was come to by a link to it alone (see
-   * `parseGadgetLinkId`): it is opened through that link (`openGadget`), and nothing of the rest
+   * `gadgetLinkOfPath`): it is opened through that link (`openGadget`), and nothing of the rest
    * of its workspace is opened, whatever else of it the viewer holds.
    */
   urlId?: string
@@ -149,30 +149,18 @@ export const parseItemPageId = (id: string): { workspaceId: string; ref: AsideRe
 }
 
 /**
- * One gadget, as a link to it alone names it, at the same address in this app and the old one,
- * which both hand it out (`/gadget/<id>`): its workspace, then its link id (`GadgetSummary.urlId`),
- * 16 lowercase hex digits, fixed for the gadget's life.
- */
-export type GadgetLink = { workspaceId: string; urlId: string }
-
-/**
- * The gadget a link page's id (`/gadget/<id>`) names alone, or nothing when it is not one. Only
- * link pages take these: an item's page (`/app/`, `/library/`) takes an item's id instead.
- */
-export const parseGadgetLinkId = (id: string): GadgetLink | undefined => {
-  const found = /^([^-]+)-([0-9a-f]{16})$/.exec(id)
-  return found ? { workspaceId: found[1], urlId: found[2] } : undefined
-}
-
-/**
- * The gadget a link page (`/gadget/<workspaceId>-<urlId>`, the whole path) opens alone, or nothing
- * where the path is no link page, malformed escapes included.
+ * The gadget a link page (`/gadget/<urlId>`, the whole path) opens alone, as its link names it,
+ * at the same address in this app and the old one, which both hand it out: its link id
+ * (`GadgetSummary.urlId`, a url id, `isUrlId`), fixed for the gadget's life, which says nothing
+ * of its workspace. Nothing where the path is no link page, malformed escapes included. Only link
+ * pages take these: an item's page (`/app/`, `/library/`) takes an item's id instead.
  */
 export const gadgetLinkOfPath = (pathname: string) => {
   const page = /^\/gadget\/([^/]+)\/?$/.exec(pathname)
   if (!page) return undefined
   try {
-    return parseGadgetLinkId(decodeURIComponent(page[1]))
+    const id = decodeURIComponent(page[1])
+    return isUrlId(id) ? id : undefined
   } catch {
     return undefined
   }

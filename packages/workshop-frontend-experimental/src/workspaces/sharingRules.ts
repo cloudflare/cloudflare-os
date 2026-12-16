@@ -11,7 +11,7 @@ import type {
 } from '@gadgets/workshop-shared/api'
 import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
 import { resolveBindingResource } from '@gadgets/workshop-shared/gatekeeper'
-import { gadgetLinkOfPath, parseItemPageId } from '@/aside/asideItems'
+import { parseItemPageId } from '@/aside/asideItems'
 
 /** What a workspace's metadata says of who may share it, as the viewer. */
 export type ShareStanding = {
@@ -112,17 +112,18 @@ export const inviteRefusal = (userId: string, target: ShareTarget, owner: AiChat
 const SHARE = 'share='
 
 /**
- * The page a link to `target` lets people in to, given `page`, the one it is shared from. A
- * gadget's is the gadget alone (`/gadget/<workspace>-<urlId>`), named by its link id
- * (`GadgetSummary.urlId`), the same page in this app and the old one, so that the link works for
- * whoever is served either, and opens that gadget alone whatever else of its workspace they are
- * given later; unknown until that id is. Its own page here (`/app/`, `/library/`) is unknown to
- * the old one.
+ * The page a link to `target` lets people in to, given `page`, the one it is shared from, and
+ * `urlId`, what its address names it by, once that is known. A gadget's is the gadget alone
+ * (`/gadget/<urlId>`), named by its link id (`GadgetSummary.urlId`), with nothing of its
+ * workspace, the same page in this app and the old one, so that the link works for whoever is
+ * served either, and opens that gadget alone whatever else of its workspace they are given later;
+ * unknown until that id is. Its own page here (`/app/`, `/library/`) is unknown to the old one.
+ * A workspace's is its own page, named by its url id (`WorkspaceMetadata.urlId`, which it tells
+ * whoever builds in it) rather than its id, once it has said it; until then, `page` as it is.
  */
-export const sharedPage = (page: string, workspaceId: string, target: ShareTarget, urlId: string | undefined) =>
-  target.kind !== 'gadget' ? page
-    : urlId === undefined ? undefined
-    : new URL(`/gadget/${encodeURIComponent(workspaceId)}-${urlId}`, page).href
+export const sharedPage = (page: string, target: ShareTarget, urlId: string | undefined) =>
+  urlId === undefined ? (target.kind === 'gadget' ? undefined : page)
+    : new URL(target.kind === 'gadget' ? `/gadget/${urlId}` : `/workspace/${urlId}`, page).href
 
 /**
  * An address that lets whoever opens it in: `page`, with the link's key in its fragment, which a
@@ -141,13 +142,13 @@ export const shareKeyOf = (hash: string) => {
 }
 
 /**
- * The workspace a page's path is in, which is the one the page shows: a workspace's own pages,
- * an item's (`/app/`, `/library/`) and a link page (`gadgetLinkOfPath`), which name it first.
- * Nothing for a path with malformed escapes.
+ * The workspace a page's path is in, which is the one the page shows, as the path names it: a
+ * workspace's own pages, by its id or its url id (`workspaceUrlIds`), and an item's (`/app/`,
+ * `/library/`), which name it first, by its id. Nothing for a link page (`gadgetLinkOfPath`),
+ * which says nothing of its workspace, nor for a path with malformed escapes.
  */
 export const workspaceOfPath = (pathname: string) => {
   const [first, second] = pathname.split('/').filter(Boolean)
-  if (first === 'gadget') return gadgetLinkOfPath(pathname)?.workspaceId
   if (second === undefined) return undefined
   let id: string
   try {

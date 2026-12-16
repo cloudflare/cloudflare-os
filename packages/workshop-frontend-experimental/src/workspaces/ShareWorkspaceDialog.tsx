@@ -41,7 +41,8 @@ export type ShareWorkspaceDialogProps = {
   title: string
   /**
    * The page it is shared from, which Copy link copies and its link lets anyone in to; from a
-   * gadget, that gadget alone, as both this app and the old one name it (`sharedPage`).
+   * gadget, that gadget alone, as both this app and the old one name it, and a workspace by its
+   * url id once it has said it (`sharedPage`).
    */
   page: string
   open: boolean
@@ -108,8 +109,9 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
 
   const ready = snapshot.status === 'ready' ? snapshot : undefined
   // A gadget's link is to it as both this app and the old one name it, which is served to whoever
-  // has not moved to this one, and is unknown until its link id is read.
-  const linkPage = sharedPage(page, workspaceId, target, ready?.urlId?.status === 'ready' ? ready.urlId.urlId : undefined)
+  // has not moved to this one, and is unknown until its link id is read. A workspace's names it
+  // by its url id, which its own metadata says to whoever builds in it.
+  const linkPage = sharedPage(page, target, target.kind === 'gadget' ? (ready?.urlId?.status === 'ready' ? ready.urlId.urlId : undefined) : ready?.metadata.urlId)
   const title = ready?.metadata.title || knownTitle
   const gadget = target.kind === 'gadget' ? target : undefined
   const standing = ready && shareStanding(ready.metadata, user)
@@ -855,8 +857,8 @@ export const ShareWorkspaceDialog = ({ open, onOpenChange, gadget, ...props }: S
   if (!open && expanded) setExpanded(false)
   return (
     <Dialog open={open} onOpenChange={onOpenChange} expanded={expanded}>
-      {/* Keyed, so that another workspace, or what is shared of it, is read afresh. */}
-      <ShareContent key={`${props.workspaceId} ${props.page} ${gadget?.id ?? ''}`} {...props} target={target} expanded={expanded} onExpandedChange={setExpanded} onClose={() => onOpenChange(false)} />
+      {/* Keyed, so that another workspace, or what is shared of it, is read afresh: not by its page, whose address names its workspace by a url id once that is known, while this is open too. */}
+      <ShareContent key={`${props.workspaceId} ${gadget?.id ?? ''}`} {...props} target={target} expanded={expanded} onExpandedChange={setExpanded} onClose={() => onOpenChange(false)} />
     </Dialog>
   )
 }

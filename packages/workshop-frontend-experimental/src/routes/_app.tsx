@@ -1,6 +1,7 @@
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createFileRoute, Outlet, useLocation, useMatch, useNavigate, useParams, useRouter } from '@tanstack/react-router'
-import { asideItemFor, carriedOpen, formatAsideRef, itemPage as itemPageTo, itemPageId, keptVersion, outputPage, pageOf, parseAsideRef, parseGadgetLinkId, parseItemPageId, type AsideItem, type AsideOutput } from '@/aside/asideItems'
+import { isUrlId } from '@gadgets/workshop-shared/api'
+import { asideItemFor, carriedOpen, formatAsideRef, itemPage as itemPageTo, itemPageId, keptVersion, outputPage, pageOf, parseAsideRef, parseItemPageId, type AsideItem, type AsideOutput } from '@/aside/asideItems'
 import { GadgetLinkPane } from '@/aside/GadgetLinkPane'
 import { asideItemIcon } from '@/aside/asideItemIcon'
 import { AsidePane } from '@/aside/AsidePane'
@@ -63,6 +64,8 @@ import { isWorkspaceMuted } from '@/workspaces/workspaceMute'
 import { RecentChatsProvider } from '@/workspaces/RecentChatsProvider'
 import { useLiveWorkspace } from '@/workspaces/useLiveWorkspace'
 import { useRecordVisit } from '@/workspaces/useFrequentVisits'
+import { useWorkspaceAddress } from '@/workspaces/useWorkspaceAddress'
+import { WorkspaceUrlIdPage } from '@/workspaces/WorkspaceUrlIdPage'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { chatTitle } from '@/workspaces/chatList'
@@ -139,7 +142,7 @@ const absolute = (href: string) => new URL(href, window.location.origin).href
 /**
  * The frame, laid out for the page the URL names (see `AppShell`): beside a chat or a workspace's
  * page, what it names there (`?open=`); as an item's own page (an app's, or one in the library), the item alone. Both are the same card, so going from
- * one to the other keeps what is in it running. A link to one gadget (`/gadget/<workspaceId>-<urlId>`)
+ * one to the other keeps what is in it running. A link to one gadget (`/gadget/<urlId>`)
  * is laid out as an app's page, the gadget opened by its link alone (`GadgetLinkPane`).
  *
  * On a narrow screen there is room for one thing at a time (see `NarrowShell`): the sidebar is
@@ -163,7 +166,16 @@ const AppFrame = () => {
   const spot = useSpotAddress()
   // Asked first where the reload to the classic design would lose something unsent.
   const [askingClassic, setAskingClassic] = useState(false)
-  const { workspaceId: pathWorkspaceId } = useParams({ strict: false })
+  const { workspaceId: addressedWorkspace } = useParams({ strict: false })
+  // A workspace's pages read their address as its id, whichever it names it by, but for a url id
+  // this browser is yet to learn (`workspaceUrlIds`), as a link followed for the first time has:
+  // that is no workspace the frame knows, so nothing of its pages is laid out, and nothing is read
+  // or kept by it, until what is shown in the page's place has found which it is and come back
+  // by its id (`WorkspaceUrlIdPage`).
+  const unresolved = addressedWorkspace !== undefined && isUrlId(addressedWorkspace) ? addressedWorkspace : undefined
+  const pathWorkspaceId = unresolved === undefined ? addressedWorkspace : undefined
+  // Its address names it by its url id from as soon as that is known.
+  useWorkspaceAddress(pathWorkspaceId)
   const [prefs] = useState(readLayoutPrefs)
   const narrow = useNarrowScreen()
   // Whether the deployment's own settings are listed after the user's.
@@ -178,8 +190,10 @@ const AppFrame = () => {
   const reportFeedback = useReportFeedback()
 
   const homePage = useMatch({ from: '/_app/', shouldThrow: false })
-  const workspacePage = useMatch({ from: '/_app/workspace/$workspaceId/', shouldThrow: false })
-  const chatPage = useMatch({ from: '/_app/workspace/$workspaceId/chat/$chatId', shouldThrow: false })
+  const workspaceMatch = useMatch({ from: '/_app/workspace/$workspaceId/', shouldThrow: false })
+  const chatMatch = useMatch({ from: '/_app/workspace/$workspaceId/chat/$chatId', shouldThrow: false })
+  const workspacePage = unresolved === undefined ? workspaceMatch : undefined
+  const chatPage = unresolved === undefined ? chatMatch : undefined
   // A new chat in a workspace is home, with the workspace chosen.
   const newChatIn = homePage?.search.workspace
   const workspaceId = pathWorkspaceId ?? newChatIn
@@ -198,12 +212,11 @@ const AppFrame = () => {
   const inSettings = settingsPage !== undefined || gatekeeperAppPage !== undefined
   const itemPage = appPage ?? libraryItemPage
   const pageItem = itemPage && parseItemPageId(itemPage.params.itemId)
-  // A link to one gadget (`/gadget/<workspaceId>-<urlId>`), which opens it alone, and nothing else
-  // of its workspace (`GadgetLinkPane`).
+  // A link to one gadget (`/gadget/<urlId>`), which opens it alone, and nothing else of its
+  // workspace (`GadgetLinkPane`), which the link does not say: the route takes only link ids.
   const linkPage = useMatch({ from: '/_app/gadget/$linkId', shouldThrow: false })
-  const pageLink = linkPage && parseGadgetLinkId(linkPage.params.linkId)
   // The page is an item, or a linked gadget, on its own.
-  const ownPage = pageItem !== undefined || pageLink !== undefined
+  const ownPage = pageItem !== undefined || linkPage !== undefined
   // The workspace that is open, whose title and the viewer's role in it are kept live. Not a
   // linked gadget's, which the link page leaves unopened.
   useLiveWorkspace(workspaceId ?? pageItem?.workspaceId)
@@ -364,13 +377,13 @@ const AppFrame = () => {
         onNewChat={(gadgetTitle) => newChatWith(pageWorkspaceId, open, gadgetTitle)}
       />
     )
-  } else if (linkPage && pageLink) {
+  } else if (linkPage) {
     const { linkId } = linkPage.params
     asideElement = (
       <GadgetLinkPane
         // Keyed, so that one link's gadget is never shown as another's.
         key={linkId}
-        link={pageLink}
+        urlId={linkId}
         // Its own address, which the old UI opens too, at the spot it is at.
         address={absolute(router.buildLocation({ to: '/gadget/$linkId', params: { linkId }, search: { at: spot.anchor } }).href)}
         spot={spot}
@@ -812,6 +825,9 @@ const AppFrame = () => {
       </>
     )
   }
+  // In the page's place: the page, or, where the address is yet to say which workspace it is of,
+  // what finds out.
+  const page = unresolved === undefined ? <Outlet /> : <WorkspaceUrlIdPage key={unresolved} urlId={unresolved} />
 
   // What search can do where the user is, in a workspace's chat or on its page: a new chat in the
   // workspace as the page's own button starts one, keeping what is shown beside it, and inviting
@@ -854,13 +870,13 @@ const AppFrame = () => {
           // On the pages the sidebar goes to. Those further in have their way up already, such as
           // a chat's workspace crumb, or an item's own back button.
           // The settings' list of parts is one of them; a part has its way back to the list.
-          button: [homePage, workspacePage, libraryPage, workspacesPage, connectionsPage, feedbackPage?.search.report === undefined ? feedbackPage : undefined, settingsPage?.search.section === undefined ? settingsPage : undefined].some((match) => match !== undefined),
+          button: [homePage, workspacePage, unresolved, libraryPage, workspacesPage, connectionsPage, feedbackPage?.search.report === undefined ? feedbackPage : undefined, settingsPage?.search.section === undefined ? settingsPage : undefined].some((match) => match !== undefined),
         }}
         status={status}
         aside={ownPage ? undefined : asideElement}
       >
         <ChatLibraryContext value={sharedLibrary}>
-          {asked(ownPage ? asideElement : <Outlet />, true)}
+          {asked(ownPage ? asideElement : page, true)}
         </ChatLibraryContext>
       </NarrowShell>
       {search}
@@ -885,7 +901,7 @@ const AppFrame = () => {
       asideChoices={asideChoices}
     >
       <ChatLibraryContext value={sharedLibrary}>
-        {asked(<Outlet />, !ownPage)}
+        {asked(page, !ownPage)}
       </ChatLibraryContext>
     </AppShell>
     {search}
