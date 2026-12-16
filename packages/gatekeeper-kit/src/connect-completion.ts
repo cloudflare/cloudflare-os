@@ -56,7 +56,8 @@ export type OAuthCompletionOutcome<Grant, Stage, Refusal = never> =
     stage: Stage;
     /**
      * Synchronous companion writes (for example pinned identity) executed in the same storage turn
-     * as `creds.connect()` on first connect.
+     * as `creds.connect()` on first connect. Must not throw: the grant is already installed, and a
+     * throw does not undo that.
      */
     writeMetadata?(): void;
     /** Synchronous companion cleanup executed if `callback.complete()` fails and rolls back. */
@@ -109,7 +110,7 @@ export type CompleteOAuthAttemptOptions<
     missingCallback?: string;
     /** Message when the account was disconnected before or during the exchange. */
     disconnected: string;
-    /** Message when another reconnect overtook this reconnect during the exchange. */
+    /** Message when a newer connect attempt or reconnect overtook this one during the exchange. */
     superseded: string;
   };
 };
@@ -149,7 +150,10 @@ export type CommitOAuthReconnectOptions<Grant, Stage> = {
     grant: Grant;
     /** Connection generation active when the reconnect started. */
     startedUnder: string;
-    /** Synchronous companion write executed after `creds.connect()` succeeds. */
+    /**
+     * Synchronous companion write executed after `creds.connect()` succeeds. Must not throw: the
+     * stage is consumed and the grant installed, and a throw does not undo either.
+     */
     writeMetadata?(): void;
   };
   /** Optional provider disposal when a staged grant was overtaken before commit. */
@@ -207,11 +211,14 @@ export async function completeOAuthAttempt<
     throw new Error(messages.disconnected);
   }
 
+  // A newer attempt, such as a re-armed connect link, owns the callback now; a first connect's
+  // generation is fenced by `connect()` below.
+  if (!isCurrentConnectAttempt(kv, oauthNonce) || (!firstConnect && !creds.isCurrentConnection(startedUnder))) {
+    await dispose?.(outcome.grant, "superseded");
+    throw new Error(messages.superseded);
+  }
+
   if (!firstConnect) {
-    if (!isCurrentConnectAttempt(kv, oauthNonce) || !creds.isCurrentConnection(startedUnder)) {
-      await dispose?.(outcome.grant, "superseded");
-      throw new Error(messages.superseded);
-    }
     const stageId = stageCredentials<Stage>(kv, outcome.stage, options.now ?? Date.now());
     const handoff = await liveCallback.reconnectComplete(stageId);
     await storage.deleteAlarm();

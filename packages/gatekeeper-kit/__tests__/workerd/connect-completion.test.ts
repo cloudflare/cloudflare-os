@@ -331,6 +331,26 @@ describe("completeOAuthAttempt", () => {
     expect(dispose).not.toHaveBeenCalled();
   });
 
+  it("discards a first connect whose link was re-armed during code exchange", async () => {
+    const { kv, creds, storage, complete, createUser, dispose } = makeHarness();
+    const oauthNonce = armOAuth(kv, creds, { firstConnect: true });
+    const grant: Grant = { accessToken: "old-attempt", refreshToken: "ref-o", expiresAt: 100_000 };
+
+    await expect(completeOAuthAttempt<Attempt, Grant, Stage, never, string>({
+      kv, storage, creds, oauthNonce, now: 1_005,
+      exchange: async (_attempt, ctx) => {
+        // Re-arming replaces the nonce but leaves the connection generation alone.
+        putInitiation(kv, "init-nonce-2", 1_004, { firstConnect: true });
+        return { kind: "authorized", grant, stage: { grant, startedUnder: ctx.startedUnder } };
+      },
+      createUser, dispose, messages: MESSAGES,
+    })).rejects.toThrow(MESSAGES.superseded);
+
+    expect(complete).not.toHaveBeenCalled();
+    expect(dispose).toHaveBeenCalledWith(grant, "superseded");
+    expect(creds.stored()).toBeUndefined();
+  });
+
   it("refuses an attempt or stage missing startedUnder instead of installing it unfenced", async () => {
     const { kv, creds, storage, createUser, dispose } = makeHarness();
     const live: Grant = { accessToken: "live-1", refreshToken: "ref-live", expiresAt: 100_000 };
