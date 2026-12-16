@@ -539,9 +539,10 @@ export async function captureGadgetThumbnailInBrowser(
       await isolatedRealm.evaluate(waitForDomSettledBounded, DOM_SETTLE_MS, THUMBNAIL_MAX_SETTLE_MS);
       await isolatedRealm.evaluate(setDocumentTitle, documentTitle);
       if (await page.evaluate(isThumbnailUnavailable)) return { kind: "non_capturable" };
-      const hasContent = await isolatedRealm.evaluate(prepareThumbnailCapture);
+      const readiness = await isolatedRealm.evaluate(prepareThumbnailCapture);
       if (moduleError) return { kind: "non_capturable" };
-      if (!hasContent) return { kind: "blank_frame" };
+      if (readiness === "inconclusive") return { kind: "retryable_error" };
+      if (readiness === "blank") return { kind: "blank_frame" };
 
       const light = await page.screenshot({ type: "webp", quality: 80 });
       await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);

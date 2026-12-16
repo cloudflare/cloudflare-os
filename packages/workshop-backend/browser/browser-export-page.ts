@@ -96,39 +96,29 @@ export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Pr
   const observedRoots = new WeakSet<Node>([document.documentElement]);
   const observeOpts = { subtree: true, childList: true, attributes: true, characterData: true };
   // Functions in this file cannot declare or assign nested functions (build-browser-runtime.ts
-  // forbids keep_names wrappers). Keep the media-first + open shadow-root check inline and
-  // observe newly discovered shadow roots so shadow DOM updates reset the quiet timer.
+  // forbids keep_names wrappers). Attach shadow-root observers during initial setup and mutation
+  // callbacks, and require positive content evidence to end the settle wait early.
   const observer = new MutationObserver(() => {
+    if (document.body) {
+      const scan: Element[] = Array.from(document.body.children);
+      let seen = 0;
+      while (scan.length > 0 && seen < 200) {
+        const el = scan.pop()!;
+        seen++;
+        if (el.shadowRoot) {
+          if (!observedRoots.has(el.shadowRoot)) {
+            observedRoots.add(el.shadowRoot);
+            observer.observe(el.shadowRoot, observeOpts);
+          }
+          for (const child of el.shadowRoot.children) scan.push(child);
+        }
+        for (const child of el.children) scan.push(child);
+      }
+    }
     clearTimeout(quietTimer);
     quietTimer = setTimeout(() => {
       const b = document.body;
       let ready = Boolean(b && (b.innerText ?? "").trim().length > 0);
-      if (b) {
-        const scanStack: Element[] = Array.from(b.children);
-        let newShadowObserved = false;
-        let seen = 0;
-        while (scanStack.length > 0 && seen < 200) {
-          const el = scanStack.pop()!;
-          seen++;
-          if (el.shadowRoot) {
-            if (!observedRoots.has(el.shadowRoot)) {
-              observedRoots.add(el.shadowRoot);
-              observer.observe(el.shadowRoot, observeOpts);
-              newShadowObserved = true;
-            }
-            for (const child of el.shadowRoot.children) scanStack.push(child);
-          }
-          for (const child of el.children) scanStack.push(child);
-        }
-        if (newShadowObserved) {
-          quietTimer = setTimeout(() => {
-            clearTimeout(maxTimer);
-            observer.disconnect();
-            resolve();
-          }, quietMs);
-          return;
-        }
-      }
       if (!ready && b) {
         for (const el of b.querySelectorAll("svg, canvas, img")) {
           const r = el.getBoundingClientRect();
@@ -160,11 +150,14 @@ export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Pr
             }
           }
           if (el.shadowRoot) {
+            if (!observedRoots.has(el.shadowRoot)) {
+              observedRoots.add(el.shadowRoot);
+              observer.observe(el.shadowRoot, observeOpts);
+            }
             for (const child of el.shadowRoot.children) stack.push(child);
           }
           for (const child of el.children) stack.push(child);
         }
-        if (!ready && stack.length > 0) ready = true;
       }
       if (!ready) return;
       clearTimeout(maxTimer);
@@ -173,35 +166,25 @@ export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Pr
     }, quietMs);
   });
   observer.observe(document.documentElement, observeOpts);
+  if (document.body) {
+    const initScan: Element[] = Array.from(document.body.children);
+    let initSeen = 0;
+    while (initScan.length > 0 && initSeen < 200) {
+      const el = initScan.pop()!;
+      initSeen++;
+      if (el.shadowRoot) {
+        if (!observedRoots.has(el.shadowRoot)) {
+          observedRoots.add(el.shadowRoot);
+          observer.observe(el.shadowRoot, observeOpts);
+        }
+        for (const child of el.shadowRoot.children) initScan.push(child);
+      }
+      for (const child of el.children) initScan.push(child);
+    }
+  }
   quietTimer = setTimeout(() => {
     const b = document.body;
     let ready = Boolean(b && (b.innerText ?? "").trim().length > 0);
-    if (b) {
-      const scanStack: Element[] = Array.from(b.children);
-      let newShadowObserved = false;
-      let seen = 0;
-      while (scanStack.length > 0 && seen < 200) {
-        const el = scanStack.pop()!;
-        seen++;
-        if (el.shadowRoot) {
-          if (!observedRoots.has(el.shadowRoot)) {
-            observedRoots.add(el.shadowRoot);
-            observer.observe(el.shadowRoot, observeOpts);
-            newShadowObserved = true;
-          }
-          for (const child of el.shadowRoot.children) scanStack.push(child);
-        }
-        for (const child of el.children) scanStack.push(child);
-      }
-      if (newShadowObserved) {
-        quietTimer = setTimeout(() => {
-          clearTimeout(maxTimer);
-          observer.disconnect();
-          resolve();
-        }, quietMs);
-        return;
-      }
-    }
     if (!ready && b) {
       for (const el of b.querySelectorAll("svg, canvas, img")) {
         const r = el.getBoundingClientRect();
@@ -233,11 +216,14 @@ export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Pr
           }
         }
         if (el.shadowRoot) {
+          if (!observedRoots.has(el.shadowRoot)) {
+            observedRoots.add(el.shadowRoot);
+            observer.observe(el.shadowRoot, observeOpts);
+          }
           for (const child of el.shadowRoot.children) stack.push(child);
         }
         for (const child of el.children) stack.push(child);
       }
-      if (!ready && stack.length > 0) ready = true;
     }
     if (!ready) return;
     clearTimeout(maxTimer);
@@ -253,7 +239,7 @@ export function waitForDomSettledBounded(quietMs: number, maxWaitMs: number): Pr
 }
 
 /** Disables transitions and animations for deterministic capture, and checks for blank output. */
-export async function prepareThumbnailCapture(): Promise<boolean> {
+export async function prepareThumbnailCapture(): Promise<"ready" | "blank" | "inconclusive"> {
   if (!document.getElementById("__workshop-thumbnail-css")) {
     const style = document.createElement("style");
     style.id = "__workshop-thumbnail-css";
@@ -273,15 +259,13 @@ export async function prepareThumbnailCapture(): Promise<boolean> {
   await painted;
 
   const body = document.body;
-  if (!body) return false;
-  if ((body.innerText ?? "").trim().length > 0) return true;
-  // Prioritize visible media elements before the bounded generic DOM walk so large subtrees never
-  // truncate media detection.
+  if (!body) return "blank";
+  if ((body.innerText ?? "").trim().length > 0) return "ready";
   for (const el of body.querySelectorAll("svg, canvas, img")) {
     const rect = el.getBoundingClientRect();
     const style = getComputedStyle(el);
     if (rect.width > 1 && rect.height > 1 && style.visibility !== "hidden" && style.opacity !== "0") {
-      return true;
+      return "ready";
     }
   }
   const stack: Element[] = Array.from(body.children);
@@ -293,15 +277,15 @@ export async function prepareThumbnailCapture(): Promise<boolean> {
     const style = getComputedStyle(el);
     if (rect.width > 1 && rect.height > 1 && style.visibility !== "hidden" && style.opacity !== "0") {
       const tag = el.tagName.toLowerCase();
-      if (tag === "svg" || tag === "canvas" || tag === "img") return true;
+      if (tag === "svg" || tag === "canvas" || tag === "img") return "ready";
       const hasBg = style.backgroundColor !== "rgba(0, 0, 0, 0)" && style.backgroundColor !== "transparent";
       const hasBgImg = style.backgroundImage !== "none";
       const hasBorder =
         (Number.parseFloat(style.borderTopWidth) > 0 && style.borderTopStyle !== "none") ||
         (Number.parseFloat(style.borderLeftWidth) > 0 && style.borderLeftStyle !== "none");
-      if (hasBg || hasBgImg || hasBorder) return true;
+      if (hasBg || hasBgImg || hasBorder) return "ready";
       if (el.childElementCount === 0 && !el.shadowRoot && (el.textContent ?? "").trim().length > 0) {
-        return true;
+        return "ready";
       }
     }
     if (el.shadowRoot) {
@@ -309,8 +293,7 @@ export async function prepareThumbnailCapture(): Promise<boolean> {
     }
     for (const child of el.children) stack.push(child);
   }
-  // Treat a truncated walk (over 200 elements) as inconclusive rather than falsely blank.
-  return stack.length > 0;
+  return stack.length > 0 ? "inconclusive" : "blank";
 }
 
 /** Waits two animation frames for style recalculation and paint after theme emulation changes. */
