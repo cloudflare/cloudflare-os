@@ -2,7 +2,7 @@ import type { FrequentVisit, UserPreferencesSubscriber } from '@gadgets/workshop
 import { describe, expect, it } from 'vitest'
 import { UserPreferences } from '@/prefs/UserPreferences'
 import {
-  appPinKey, dismissAutoShortcut, fillHybridShortcuts, keepStarOrder, leaveStarOrder,
+  addHybridShortcut, appPinKey, dismissAutoShortcut, fillHybridShortcuts, keepStarOrder, leaveStarOrder,
   orderShortcuts, reorderHybridShortcuts, setShortcutStarred, workspacePinKey,
 } from './shortcutOrder'
 
@@ -167,6 +167,70 @@ describe('shortcutOrder preferences', () => {
     expect(third.store.getSnapshot().workspaceStars).toEqual(['c2', 'c1'])
     expect(third.store.getSnapshot().starOrder).toEqual(['workspace:c2', 'workspace:c1'])
   })
+
+  it('lands an incoming shortcut at the exact hybrid slot dropped on, promoting preceding suggestions', async () => {
+    const candidates = [
+      { key: 'workspace:c', lastActive: 500 },
+      { key: 'workspace:a', lastActive: 400 },
+      { key: 'workspace:b', lastActive: 300 },
+      { key: 'workspace:d', lastActive: 200 },
+      { key: 'workspace:x', lastActive: 100 },
+    ]
+    const setup = async () => {
+      const env = started()
+      await env.server().updated({})
+      setShortcutStarred(env.store, workspacePinKey('c'), true, [])
+      const render = () => {
+        const { workspaceStars, starOrder, dismissedAutoShortcuts } = env.store.getSnapshot()
+        const starred = orderShortcuts(
+          workspaceStars.map((id) => ({ key: workspacePinKey(id) })),
+          starOrder,
+        )
+        return fillHybridShortcuts({ starred, candidates, frequentVisits: [], dismissed: dismissedAutoShortcuts })
+      }
+      return { store: env.store, render }
+    }
+
+    // Drop X onto slot 3 of [C, A*, B*, D*] -> [C, A, B, X] (D* steps aside; A and B promote).
+    const dropAt3 = await setup()
+    addHybridShortcut(dropAt3.store, ['workspace:c', 'workspace:a', 'workspace:b', 'workspace:d'], ['workspace:c'], 'workspace:x', 3)
+    expect(dropAt3.render().map(({ key, suggested }) => ({ key, suggested }))).toEqual([
+      { key: 'workspace:c', suggested: false },
+      { key: 'workspace:a', suggested: false },
+      { key: 'workspace:b', suggested: false },
+      { key: 'workspace:x', suggested: false },
+    ])
+
+    // Drop X onto slot 2 of [C, A*, B*, D*] -> [C, A, X, B*] (A promotes, B* stays suggested, D* steps aside).
+    const dropAt2 = await setup()
+    addHybridShortcut(dropAt2.store, ['workspace:c', 'workspace:a', 'workspace:b', 'workspace:d'], ['workspace:c'], 'workspace:x', 2)
+    expect(dropAt2.render().map(({ key, suggested }) => ({ key, suggested }))).toEqual([
+      { key: 'workspace:c', suggested: false },
+      { key: 'workspace:a', suggested: false },
+      { key: 'workspace:x', suggested: false },
+      { key: 'workspace:b', suggested: true },
+    ])
+
+    // Drop X onto slot 1 (right after C) -> [C, X, A*, B*] (no suggestions promoted).
+    const dropAt1 = await setup()
+    addHybridShortcut(dropAt1.store, ['workspace:c', 'workspace:a', 'workspace:b', 'workspace:d'], ['workspace:c'], 'workspace:x', 1)
+    expect(dropAt1.render().map(({ key, suggested }) => ({ key, suggested }))).toEqual([
+      { key: 'workspace:c', suggested: false },
+      { key: 'workspace:x', suggested: false },
+      { key: 'workspace:a', suggested: true },
+      { key: 'workspace:b', suggested: true },
+    ])
+
+    // Adding via `+` (at omitted) appends after custom shortcuts without promoting suggestions.
+    const picker = await setup()
+    addHybridShortcut(picker.store, ['workspace:c', 'workspace:a', 'workspace:b', 'workspace:d'], ['workspace:c'], 'workspace:x')
+    expect(picker.render().map(({ key, suggested }) => ({ key, suggested }))).toEqual([
+      { key: 'workspace:c', suggested: false },
+      { key: 'workspace:x', suggested: false },
+      { key: 'workspace:a', suggested: true },
+      { key: 'workspace:b', suggested: true },
+    ])
+  })
 })
 
 describe('fillHybridShortcuts', () => {
@@ -196,6 +260,28 @@ describe('fillHybridShortcuts', () => {
       { key: 'app:w/1', suggested: true },
       { key: 'workspace:d', suggested: true },
     ])
+  })
+
+  it('mixes workspaces and outputs purely by visit frecency and recency when no custom shortcuts are added', () => {
+    const visits: FrequentVisit[] = [
+      { kind: 'output', workspaceId: 'w', workpieceId: 1, score: 6.0, lastVisited: new Date(2000) },
+      { kind: 'workspace', workspaceId: 'a', score: 3.0, lastVisited: new Date(1500) },
+    ]
+    const mixedCandidates = [
+      { key: 'workspace:a', lastActive: 100 },
+      { key: 'workspace:b', lastActive: 400 },
+      { key: 'workspace:c', lastActive: 200 },
+      { key: 'app:w/1', lastActive: 150 },
+      { key: 'app:w/2', lastActive: 500 },
+    ]
+    const result = fillHybridShortcuts({
+      starred: [],
+      candidates: mixedCandidates,
+      frequentVisits: visits,
+      dismissed: [],
+      targetSlots: 4,
+    })
+    expect(result.map(({ key }) => key)).toEqual(['app:w/1', 'workspace:a', 'app:w/2', 'workspace:b'])
   })
 
   it('stops auto-populating once custom stars reach targetSlots', () => {

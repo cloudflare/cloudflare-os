@@ -69,16 +69,16 @@ export const ChatStart = ({ greeting, workspaceHero, onSend, initialDraft, draft
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-3">
-      <div className="grid h-full w-full grid-rows-[minmax(3rem,0.55fr)_auto_minmax(0,1fr)] justify-items-center">
+      <div className="grid h-full w-full grid-cols-[minmax(0,1fr)] grid-rows-[minmax(3rem,0.55fr)_auto_minmax(0,1fr)] justify-items-center">
         <div aria-hidden="true" />
-        <div className="flex w-full max-w-lg flex-col items-center">
+        <div className="flex w-full max-w-lg min-w-0 flex-col items-center">
           {workspaceHero
             ? (
-                <div ref={heroRef} className="flex max-w-full flex-col items-center gap-2 text-center">
+                <div ref={heroRef} className="flex max-w-full min-w-0 flex-col items-center gap-2 text-center">
                   <WorkspaceIcon label={workspaceHero.label} {...workspaceHero.look} />
                   <span className="mt-3 -mb-2 text-sm text-kumo-subtle">Workspace</span>
-                  <h1 className="flex max-w-full justify-center text-xl font-medium text-kumo-default">
-                    <span className="px-2.5 py-1">{workspaceHero.title}</span>
+                  <h1 className="flex max-w-full min-w-0 justify-center text-xl font-medium text-kumo-default">
+                    <span className="max-w-full px-2.5 py-1 wrap-break-word">{workspaceHero.title}</span>
                   </h1>
                 </div>
               )
@@ -86,7 +86,7 @@ export const ChatStart = ({ greeting, workspaceHero, onSend, initialDraft, draft
                 <>
                   {/* Small on a page that is mostly empty, so it notices a pointer from well away. */}
                   <Mascot emotion="idle" color="brand" interactive reach={4} className="w-12" />
-                  <h1 className="mt-5 text-center text-lg/6 font-medium text-kumo-default">{greeting}</h1>
+                  <h1 className="mt-5 max-w-full text-center text-lg/6 font-medium wrap-break-word text-kumo-default">{greeting}</h1>
                 </>
               )}
           <motion.div

@@ -21,7 +21,7 @@ import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { UpdateNotice } from '@/settings/admin/UpdateNotice'
 import { leavePinOrder } from '@/workspaces/pinOrder'
-import { dismissAutoShortcut, fillHybridShortcuts, orderShortcuts, reorderHybridShortcuts, setShortcutStarred } from '@/workspaces/shortcutOrder'
+import { AUTO_SHORTCUT_SLOTS, addHybridShortcut, dismissAutoShortcut, fillHybridShortcuts, orderShortcuts, reorderHybridShortcuts, setShortcutStarred } from '@/workspaces/shortcutOrder'
 import { useFrequentVisits } from '@/workspaces/useFrequentVisits'
 import { useRecentChats } from '@/workspaces/useRecentChats'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
@@ -253,6 +253,7 @@ function Home() {
     shortcuts = {
       shortcuts: hybrid.map(({ shortcut, suggested }) => ({ ...shortcut, ...(suggested ? { suggested: true } : {}) })),
       addable,
+      autoSlots: AUTO_SHORTCUT_SLOTS,
       onSelect: (shortcut) => {
         if (shortcut.kind === 'workspace') {
           void navigate({ to: '/workspace/$workspaceId', params: { workspaceId: shortcut.workspace.id } })
@@ -262,7 +263,7 @@ function Home() {
         if (output) void navigate(outputPage(output))
       },
       onAdd: (key, at) => {
-        if (!connection?.blocked()) setShortcutStarred(preferences, key, true, customKeys, at)
+        if (!connection?.blocked()) addHybridShortcut(preferences, hybridKeys, customKeys, key, at)
       },
       onKeep: (shortcut) => {
         if (!connection?.blocked()) setShortcutStarred(preferences, shortcutKey(shortcut), true, customKeys)

@@ -151,6 +151,73 @@ export const leaveStarOrder = (preferences: UserPreferences, key: string) => {
   preferences.change((current) => ({ starOrder: current.starOrder.filter((other) => other !== key) }))
 }
 
+const starKeysAndOrder = (
+  preferences: UserPreferences,
+  keysToStar: Iterable<string>,
+  order: string[],
+) => {
+  preferences.change((current) => {
+    let workspaceStars = current.workspaceStars
+    let appKeys = current.starredOutputs.map(({ workspaceId, workpieceId }) => `${workspaceId}/${workpieceId}`)
+    let dismissedAutoShortcuts = current.dismissedAutoShortcuts
+
+    for (const key of keysToStar) {
+      dismissedAutoShortcuts = withoutDismissed(dismissedAutoShortcuts, key)
+      const workspaceId = workspaceOfPinKey(key)
+      if (workspaceId !== undefined) {
+        workspaceStars = withStar(workspaceStars, workspaceId, true).slice(0, MAX_WORKSPACE_STARS)
+        continue
+      }
+      const appRef = appOfPinKey(key)
+      if (appRef !== undefined) {
+        appKeys = withStar(appKeys, `${appRef.workspaceId}/${appRef.workpieceId}`, true).slice(0, MAX_STARRED_OUTPUTS)
+      }
+    }
+
+    return {
+      workspaceStars,
+      starredOutputs: appKeys.map((entry) => {
+        const slash = entry.lastIndexOf('/')
+        return { workspaceId: entry.slice(0, slash), workpieceId: Number(entry.slice(slash + 1)) }
+      }),
+      starOrder: withStarOrder(current.starOrder, order).slice(0, MAX_STAR_ORDER),
+      dismissedAutoShortcuts,
+    }
+  })
+}
+
+/**
+ * Adds `key` as a starred shortcut in the hybrid Start Page grid: at the end of `customKeys` when
+ * `at` is omitted (from the `+` picker), or at slot `at` in `hybridKeys` (from a pointer drop).
+ * When dropped past one or more auto-suggested tiles, every suggestion ahead of `at` is promoted
+ * into a starred shortcut too so `key` lands in the exact slot the drag preview showed.
+ */
+export const addHybridShortcut = (
+  preferences: UserPreferences,
+  hybridKeys: readonly string[],
+  customKeys: readonly string[],
+  key: string,
+  at?: number,
+) => {
+  if (at === undefined) {
+    setShortcutStarred(preferences, key, true, customKeys)
+    return
+  }
+  if (workspaceOfPinKey(key) === undefined && appOfPinKey(key) === undefined) return
+
+  const clamped = Math.max(0, Math.min(at, hybridKeys.length))
+  const customSet = new Set(customKeys)
+  const promoted = hybridKeys.slice(0, clamped).filter((other) => other !== key && !customSet.has(other))
+  if (promoted.length === 0) {
+    setShortcutStarred(preferences, key, true, customKeys, clamped)
+    return
+  }
+
+  const placed = [...hybridKeys.slice(0, clamped).filter((other) => other !== key), key]
+  const remainingCustom = customKeys.filter((other) => other !== key && !placed.includes(other))
+  starKeysAndOrder(preferences, [...promoted, key], [...placed, ...remainingCustom])
+}
+
 /**
  * Reorders the hybrid Start Page shortcuts to match `nextKeys`. When a tile moves past or into the
  * suggestion range, every suggestion up through the furthest custom shortcut or `movedKey`'s new
@@ -193,34 +260,7 @@ export const reorderHybridShortcuts = (
     return
   }
 
-  preferences.change((current) => {
-    let workspaceStars = current.workspaceStars
-    let appKeys = current.starredOutputs.map(({ workspaceId, workpieceId }) => `${workspaceId}/${workpieceId}`)
-    let dismissedAutoShortcuts = current.dismissedAutoShortcuts
-
-    for (const key of promoted) {
-      dismissedAutoShortcuts = withoutDismissed(dismissedAutoShortcuts, key)
-      const workspaceId = workspaceOfPinKey(key)
-      if (workspaceId !== undefined) {
-        workspaceStars = withStar(workspaceStars, workspaceId, true).slice(0, MAX_WORKSPACE_STARS)
-        continue
-      }
-      const appRef = appOfPinKey(key)
-      if (appRef !== undefined) {
-        appKeys = withStar(appKeys, `${appRef.workspaceId}/${appRef.workpieceId}`, true).slice(0, MAX_STARRED_OUTPUTS)
-      }
-    }
-
-    return {
-      workspaceStars,
-      starredOutputs: appKeys.map((entry) => {
-        const slash = entry.lastIndexOf('/')
-        return { workspaceId: entry.slice(0, slash), workpieceId: Number(entry.slice(slash + 1)) }
-      }),
-      starOrder: withStarOrder(current.starOrder, nextCustomOrder).slice(0, MAX_STAR_ORDER),
-      dismissedAutoShortcuts,
-    }
-  })
+  starKeysAndOrder(preferences, promoted, nextCustomOrder)
 }
 
 export { appPinKey, workspacePinKey }

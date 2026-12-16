@@ -333,4 +333,96 @@ describe('StartShortcuts', () => {
       expect(host!.querySelector('a[aria-label="Q3 Plan, 3 waiting"]')).not.toBeNull()
     })
   })
+
+  it('keeps the + tile on the same row and previews the trailing suggestion stepping aside on an incoming drop', async () => {
+    const onAdd = vi.fn<(key: string, at?: number) => void>()
+    const hybrid: StartShortcut[] = [
+      { kind: 'workspace', workspace: { id: 'c', title: 'Custom', workspaceLabel: 'CU' } },
+      { kind: 'workspace', workspace: { id: 'a', title: 'Alpha', workspaceLabel: 'AL' }, suggested: true },
+      { kind: 'workspace', workspace: { id: 'b', title: 'Beta', workspaceLabel: 'BE' }, suggested: true },
+      { kind: 'workspace', workspace: { id: 'd', title: 'Delta', workspaceLabel: 'DE' }, suggested: true },
+    ]
+
+    function DragIntoStart() {
+      const trigger = usePinTrigger((el) => {
+        const source = el.closest('[data-drag-source]')
+        if (!source) return undefined
+        return { key: 'workspace:x', ghost: <span>XX</span>, pinned: false, from: source }
+      })
+      return (
+        <div className="flex w-[640px] flex-col items-center gap-8 p-6">
+          <div {...trigger}>
+            <button type="button" data-drag-source className="size-10 rounded-lg bg-kumo-fill">XX</button>
+          </div>
+          <StartShortcuts
+            shortcuts={hybrid}
+            addable={[{ kind: 'workspace', key: 'workspace:x', label: 'Extra', workspaceLabel: 'XX' }]}
+            autoSlots={4}
+            onSelect={() => {}}
+            onAdd={onAdd}
+          />
+        </div>
+      )
+    }
+
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+    root.render(<PinDragProvider><DragIntoStart /></PinDragProvider>)
+
+    const source = await vi.waitFor(() => {
+      const el = host!.querySelector<HTMLElement>('[data-drag-source]')
+      expect(el).not.toBeNull()
+      return el!
+    })
+    const addTile = host.querySelector<HTMLElement>('[data-card="shortcut:add"]')!
+    const fourthTile = host.querySelector<HTMLElement>('[data-card="workspace:d"]')!
+    const addTopBefore = addTile.getBoundingClientRect().top
+    const from = source.getBoundingClientRect()
+    const target = fourthTile.getBoundingClientRect()
+
+    source.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1, pointerType: 'mouse', clientX: from.left + 10, clientY: from.top + 10 }))
+    window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 1, pointerType: 'mouse', clientX: target.left + target.width / 2, clientY: target.top + target.height / 2 }))
+
+    // Trailing suggestion `workspace:d` steps aside so `+` stays on the same row during drag hover.
+    await vi.waitFor(() => {
+      expect(host!.querySelector('[data-card="shortcut:incoming"]')).not.toBeNull()
+      expect(host!.querySelector('[data-card="workspace:d"]')).toBeNull()
+    })
+    const addTopDuring = host.querySelector<HTMLElement>('[data-card="shortcut:add"]')!.getBoundingClientRect().top
+    expect(Math.abs(addTopDuring - addTopBefore)).toBeLessThan(1)
+
+    window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1, pointerType: 'mouse', clientX: target.left + target.width / 2, clientY: target.top + target.height / 2 }))
+    expect(onAdd).toHaveBeenCalledWith('workspace:x', 3)
+  })
+
+  it('keeps long unbroken workspace titles from widening the composer on a narrow screen', async () => {
+    host = document.createElement('div')
+    host.className = 'flex h-[600px] w-[360px] flex-col'
+    document.body.appendChild(host)
+    root = createRoot(host)
+
+    root.render(
+      <ChatStart
+        greeting="Hello Ada"
+        workspaceHero={{
+          id: 'ws-long',
+          title: 'SuperLongUnbrokenWorkspaceTitleThatWouldOverflowAThreeSixtyPixelViewport',
+          label: 'SL',
+        }}
+        onSend={() => true}
+      />,
+    )
+
+    const sendButton = await vi.waitFor(() => {
+      const btn = host!.querySelector<HTMLButtonElement>('button[aria-label="Send"]')
+      expect(btn).not.toBeNull()
+      return btn!
+    })
+    const hostRect = host.getBoundingClientRect()
+    const headingRect = host.querySelector('h1')!.getBoundingClientRect()
+    const sendRect = sendButton.getBoundingClientRect()
+
+    expect(headingRect.right).toBeLessThanOrEqual(hostRect.right + 1)
+    expect(sendRect.right).toBeLessThanOrEqual(hostRect.right + 1)
+  })
 })

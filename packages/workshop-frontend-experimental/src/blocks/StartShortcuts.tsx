@@ -65,6 +65,12 @@ export type StartShortcutsProps = {
   shortcuts: StartShortcut[]
   /** Workspaces and library items not yet on the start page, offered by the `+` button. */
   addable?: StartShortcutChoice[]
+  /**
+   * How many slots auto-suggestions fill up to (default `4`). While full and ending in a
+   * suggested tile, hovering an incoming drag lets that trailing suggestion step aside so the
+   * preview matches the committed grid and the `+` tile stays in place.
+   */
+  autoSlots?: number
   onSelect: (shortcut: StartShortcut) => void
   /** Adds the chosen or dropped workspace or library item (by its `prefs/pinKeys.ts` key), optionally at slot `at`. */
   onAdd?: (key: string, at?: number) => void
@@ -275,7 +281,7 @@ const AddShortcutPicker = ({ addable, onChoose }: { addable: StartShortcutChoice
   )
 }
 
-const StartShortcutsInner = ({ shortcuts, addable = [], onSelect, onAdd, onKeep, onRemove, onReorder, onPinChange }: StartShortcutsProps) => {
+const StartShortcutsInner = ({ shortcuts, addable = [], autoSlots = 4, onSelect, onAdd, onKeep, onRemove, onReorder, onPinChange }: StartShortcutsProps) => {
   const dropRef = useRef<HTMLDivElement>(null)
   const gridRef = useRef<HTMLDivElement>(null)
   const motionRef = useRef<CardGridMotion>(undefined)
@@ -343,7 +349,14 @@ const StartShortcutsInner = ({ shortcuts, addable = [], onSelect, onAdd, onKeep,
   // Hovering over another drop zone (e.g. the sidebar dock) copies the tile rather than moving it
   // off the start page, so keep a translucent ghost in its original slot to show it stays here.
   const copyingAway = Boolean(held && startDrag.pinned && ((startDrag.overZone !== undefined && startDrag.overZone !== START_ZONE) || startDrag.occupiedZone !== undefined))
-  const shown = held && startDrag.pinned && !copyingAway ? shortcuts.filter((shortcut) => shortcutKey(shortcut) !== startDrag.key) : shortcuts
+  // Dropping an incoming tile onto a full hybrid grid pushes the last auto-suggestion aside so the
+  // grid keeps `autoSlots` tiles and `+` stays in place; preview the exact same layout during drag.
+  const stepsAside = Boolean(held && !startDrag.pinned && startDrag.over && shortcuts.length >= autoSlots && shortcuts[shortcuts.length - 1]?.suggested)
+  const shown = held && startDrag.pinned && !copyingAway
+    ? shortcuts.filter((shortcut) => shortcutKey(shortcut) !== startDrag.key)
+    : stepsAside
+      ? shortcuts.slice(0, -1)
+      : shortcuts
   const placeholder = startDrag !== undefined && shown.length === 0 && (held || startDrag.result === 'back')
   const cells: Array<StartShortcut | typeof INCOMING> = [...shown]
   if (placeholder) cells.push(INCOMING)

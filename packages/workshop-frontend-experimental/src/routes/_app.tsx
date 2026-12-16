@@ -221,6 +221,13 @@ const AppFrame = () => {
   const pageChatId = itemPage?.search.chat
   const shownFrom = besideRef ?? (pageItem && pageChatId !== undefined ? { workspaceId: pageItem.workspaceId, chatId: pageChatId } : undefined)
   const named = besideOf && parseAsideRef(besideOf.open)
+  // Record outputs opened beside a chat or workspace (`?open=`) too so apps, docs, sheets, and
+  // slides build visit frecency alongside workspaces rather than only on standalone `/app/<id>`.
+  useRecordVisit(
+    besideOf && named?.kind === 'output'
+      ? { kind: 'output', workspaceId: besideOf.workspaceId, workpieceId: named.workpieceId }
+      : undefined,
+  )
   const library = useChatLibrary(shownFrom)
   const { items, known } = library
 
