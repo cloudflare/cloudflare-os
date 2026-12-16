@@ -773,10 +773,12 @@ export async function sendChange(
     }
     case "Taxonomy.updateTerm":
     case "Taxonomy.deleteTerm": {
-      const term = await memberTerm(api, str(r.id), a.id);
-      if (change.auto && term.description && clearsTermDescription(patch))
-        throw new ActionApplyError("Clearing the saved term description requires manual review.");
       if (patch.parentId) await memberTerm(api, str(r.id), patch.parentId);
+      const term = await memberTerm(api, str(r.id), a.id);
+      if (change.auto && termEditNeedsReview(patch, term))
+        throw new ActionApplyError(
+          "Changing the term slug or clearing its description requires manual review.",
+        );
       const resource = taxonomy() + "/terms/" + seg(term.slug);
       return method === "updateTerm"
         ? put(resource, patch, { locale: term.locale })
@@ -1070,8 +1072,15 @@ function clearedKeys(patch: Data, keys: string[]) {
   );
 }
 
-export function clearsTermDescription(patch: Data) {
-  return clearedKeys(patch, ["description"]).length > 0;
+/**
+ * Rule 1 covers removing a description or taking a public archive URL offline.
+ * Until a term is saved, assume an explicit slug or removal can replace content.
+ */
+export function termEditNeedsReview(patch: Data, saved?: Data) {
+  return (
+    (patch.slug !== undefined && patch.slug !== saved?.slug) ||
+    (clearedKeys(patch, ["description"]).length > 0 && (!saved || !!saved.description))
+  );
 }
 
 /** Recheck the saved item, including changes to publication state after submission. */
@@ -1094,8 +1103,13 @@ export async function checkEdit(
       "Custom fields may affect other translations. Open this credit through Bylines.",
     );
   await ensureParent(api, r);
-  if (r.kind === "Taxonomy" && method === "updateTerm" && clearsTermDescription(obj(a.patch)))
-    return !!(await memberTerm(api, str(r.id), a.id)).description;
+  if (r.kind === "Taxonomy" && method === "updateTerm") {
+    const patch = obj(a.patch);
+    return (
+      termEditNeedsReview(patch) &&
+      termEditNeedsReview(patch, await memberTerm(api, str(r.id), a.id))
+    );
+  }
   if (r.kind === "Asset") {
     const saved = await asset(api, r);
     return (

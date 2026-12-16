@@ -33,7 +33,7 @@ import { actionPolicies, definitionName, describeAction, verdict } from "./polic
 import {
   checkEdit,
   contentTransport,
-  clearsTermDescription,
+  termEditNeedsReview,
   collectionDeletion,
   projectChange,
   sendChange,
@@ -527,8 +527,7 @@ export class Actions {
     let requiresReview = false;
     const preview: ChangePreview = {};
     if (method === "updateTerm" && (temporary(r.id) || temporary(input.id))) {
-      // Until the term exists, a clear cannot be compared with the saved description.
-      requiresReview = clearsTermDescription(obj(input.patch));
+      requiresReview = termEditNeedsReview(obj(input.patch));
     } else if (
       !temporary(r.id) &&
       !temporary(r.entry) &&

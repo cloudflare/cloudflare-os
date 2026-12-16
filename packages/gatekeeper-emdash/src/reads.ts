@@ -1474,17 +1474,15 @@ export async function lookup(
               query.limit,
             )
           : await all(path),
-        (x) => {
-          // Section lists include content. Area lists expose only names
-          // and labels under the inventory's widgets:read permission.
-          if (sections) add("section", str(x.slug), str(x.id));
-          return pick(
+        // Each inventory has one site-wide permission, including section
+        // content. Direct reads below still verify the selected identity.
+        (x) =>
+          pick(
             x,
             sections
               ? "id slug title content keywords description previewMediaId source themeId"
               : "name label",
-          );
-        },
+          ),
       );
     }
     case "Section.read":

@@ -2848,6 +2848,33 @@ describe("domain behavior and observer coverage", () => {
     ).write("createDraft", { input: { fields: { body: [{ _key: "k", _type: "block" }] } } });
     expect(queue.submitAction).toHaveBeenCalledTimes(1);
   });
+  it("reviews public term slug changes and rechecks a no-op just before applying it", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const term = { id: "term1", slug: "archive", locale: "en" };
+    const taxonomy = await session({ kind: "Taxonomy", id: "topics" });
+    const rename = (slug: string) => taxonomy.write("updateTerm", { id: term.id, patch: { slug } });
+    get.mockResolvedValue({ terms: [term] });
+    await rename("archive");
+    const [id, same] = queue.submitAction.mock.calls[0];
+    expect(same.autoApprovable).toBe(true);
+    term.slug = "revised";
+    await expect(actions.apply(id)).rejects.toThrow("manual review");
+    expect(send).not.toHaveBeenCalled();
+    await rename("archive");
+    const [approved, change] = queue.submitAction.mock.calls[1];
+    expect(change.autoApprovable).toBe(false);
+    expect(JSON.stringify(change)).toContain("break links");
+    await actions.apply(approved);
+    expect(send).toHaveBeenCalledWith(
+      "PUT",
+      "taxonomies/topics/terms/revised",
+      { slug: "archive" },
+      { locale: "en" },
+    );
+    const pending = await taxonomy.write("createTerm", { input: { label: "Pending" } });
+    await taxonomy.write("updateTerm", { id: pending, patch: { slug: "new" } });
+    expect(queue.submitAction.mock.calls.at(-1)![1].autoApprovable).toBe(false);
+  });
   it("checks for saved term copy before approving or applying a description clear", async () => {
     const { session, get, queue, actions, send } = setup();
     const term = { id: "term1", slug: "tag", locale: "en", description: "" };
@@ -2994,7 +3021,9 @@ describe("domain behavior and observer coverage", () => {
       label: "Original",
     }));
     get.mockImplementation(async (path, params) => {
-      const localized = terms.filter((term) => term.locale === params?.locale);
+      const localized = params?.locale
+        ? terms.filter((term) => term.locale === params.locale)
+        : terms;
       if (path.endsWith("/old")) return { term: localized[0] };
       if (path !== "taxonomies/topics/terms") throw new Error("unknown term");
       return { terms: localized };
@@ -4572,8 +4601,12 @@ describe("domain behavior and observer coverage", () => {
       ["section", section.id],
       ["sections"],
     ]);
-    for (const [observation] of queue.authorizeObservation.mock.calls)
-      expect(observation.subresources).toContain(hinted);
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual([hinted]);
+    expect(queue.authorizeObservation.mock.calls[1][0].subresources).toEqual([list]);
+    get.mockResolvedValueOnce({ items: [] });
+    expect(await canRead(api, [list])).toEqual([true]);
+    get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, [list])).toEqual([false]);
     get
       .mockClear()
       .mockResolvedValueOnce(section)

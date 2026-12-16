@@ -967,7 +967,8 @@ export interface EmDashEditableTaxonomy extends EmDashTaxonomy {
     description?: string;
   }): Promise<string>;
 
-  /** Updates a term's label, slug, parent or description. The parent must belong to this taxonomy. */
+  /** Updates a term's label, slug, parent or description. The parent must belong to this taxonomy.
+   * Changing the slug requires approval because links to the previous archive URL can break. */
   updateTerm(
     id: string,
     patch: { label?: string; slug?: string; parentId?: string | null; description?: string },

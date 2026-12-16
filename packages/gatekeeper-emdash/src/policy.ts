@@ -299,6 +299,14 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   )
     summary =
       "Replace the collections linked to this taxonomy in every locale. This can change public term counts and remove links to deleted collections that EmDash hides from the list.";
+  if (
+    x.ref.kind === "Taxonomy" &&
+    x.method === "updateTerm" &&
+    obj(x.args.patch).slug !== undefined &&
+    !x.auto
+  )
+    summary =
+      "Update this taxonomy term. Changing the slug can break links to the old archive URL.";
   if (x.ref.kind === "Taxonomy" && x.method === "deleteTerm")
     summary =
       "Delete this term. If this is the last locale variant, EmDash removes every assignment to the term across the site, including on published entries.";
