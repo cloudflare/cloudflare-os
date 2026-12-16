@@ -8710,8 +8710,16 @@ describe("Gmail Send mail as addresses", () => {
     expect(sentCard).toContain("bob@example.com");
     expect(sentCard).toContain("Q1 &lt;rollout&gt;");
     expect(sentCard).toContain("audit@example.com");
-    expect(sentCard).toContain("HTML body included");
+    expect(sentCard).toContain("HTML body included; see Exact request below.");
     expect(sentCard).not.toContain("<b>HTML</b>");
+    const truncatedHtmlDesc: ActionDescription = {
+      ...sentDesc,
+      fields: sentDesc.fields?.map(f => (
+        f.label === "HTML" && f.kind === "text" ? { ...f, truncated: { totalBytes: 5000, shownBytes: 100 } } : f
+      )),
+    };
+    const truncatedHtmlCard = await gatekeeper.renderActionCard(sent.actionId, truncatedHtmlDesc);
+    expect(truncatedHtmlCard).toContain("HTML body included; not fully shown below.");
 
     const delegatedCard = await gatekeeper.renderActionCard(delegatedSent.actionId, delegatedDesc);
     expect(delegatedCard).toContain("exec@example.com");

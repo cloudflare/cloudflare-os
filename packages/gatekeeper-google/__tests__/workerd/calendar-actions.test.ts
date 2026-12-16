@@ -346,6 +346,7 @@ describe("Google Calendar on a calendar the account can only read", () => {
       title: "Design <sync>",
       location: "Google Meet",
       visibility: "public",
+      reminders: [],
       start: { kind: "dateTime", dateTime: new Date("2026-11-01T05:30:15Z"), timeZone: "America/New_York" },
       end: { kind: "dateTime", dateTime: new Date("2026-11-01T06:30:45Z"), timeZone: "America/New_York" },
       attendees: [
@@ -363,6 +364,7 @@ describe("Google Calendar on a calendar the account can only read", () => {
     expect(createdCard).toContain(":45");
     expect(createdCard).toContain("GMT-4");
     expect(createdCard).toContain("GMT-5");
+    expect(createdCard).toContain("No reminders");
     expect(createdCard).toContain("Ada (ada@example.com)");
     expect(createdCard).toContain("lin@example.com (optional)");
 

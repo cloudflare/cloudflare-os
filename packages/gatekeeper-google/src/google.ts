@@ -2968,6 +2968,11 @@ function formatCalendarGuest(attendee: { email: string; displayName?: string; op
   return attendee.optional ? `${base} (optional)` : base;
 }
 
+function formatCalendarReminders(reminders: ReadonlyArray<{ method: "email" | "popup"; minutes: number }>): string {
+  if (reminders.length === 0) return "No reminders";
+  return `Reminders: ${reminders.map(r => `${r.method} ${r.minutes}m before`).join(", ")}`;
+}
+
 function renderCalendarCreateCard(event: CalendarEventDraft, sendUpdates: CalendarSendUpdates): SafeHtml {
   const badge = calendarDateBadge(event.start);
   const range = formatCalendarRange(event.start, event.end);
@@ -2977,6 +2982,7 @@ function renderCalendarCreateCard(event: CalendarEventDraft, sendUpdates: Calend
     details.push(`Visibility: ${event.visibility}`);
   }
   if (event.transparency === "transparent") details.push("Show as: free");
+  if (event.reminders !== undefined) details.push(formatCalendarReminders(event.reminders));
   details.push(SEND_UPDATES_LABEL[sendUpdates]);
   const excerpt = event.description ? cardExcerpt(event.description, 320) : "";
   const attendees = event.attendees ?? [];

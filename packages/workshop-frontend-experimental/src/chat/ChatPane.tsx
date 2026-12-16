@@ -190,13 +190,28 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     [chat],
   )
   const connectionWarningFor = usePendingConnectWarnings(workspaceId, pendingConnectionRequests)
-  // What an action changes, shown beside the chat where its connection draws it: one that names
-  // the item it changes always does, and any other connection says whether it draws what it reaches.
-  const acted = useMemo(() => actedThrough(chat), [chat])
+  const items = chat.status === 'ready' ? chat.items : undefined
+  const pinned = chat.status === 'ready' ? chat.pinned : undefined
+  // What an action changes, shown beside the chat where its connection draws it: skip the full
+  // chat walk entirely when the route frame's `sharedLibrary` already supplies connections and
+  // capabilities, and keep the standalone fallback keyed on stable `items`/`pinned` rather than
+  // the per-token `chat` snapshot.
+  const acted = useMemo(
+    () => (sharedLibrary || !items
+      ? []
+      : actedThrough({ status: 'ready', items, pinned: pinned ?? [], title: undefined, agentActive: false, mode: 'review' })),
+    [sharedLibrary, items, pinned],
+  )
+  const fallbackConnectionRevision = useMemo(
+    () => (sharedLibrary || !items
+      ? 0
+      : connectionsSeen({ status: 'ready', items, pinned: pinned ?? [], title: undefined, agentActive: false, mode: 'review' })),
+    [sharedLibrary, items, pinned],
+  )
   const fallbackConnections = useWorkspaceConnections(
     workspaceId,
     !sharedLibrary && (acted.length > 0 || queued.length > 0),
-    connectionsSeen(chat),
+    fallbackConnectionRevision,
   )
   const workspaceConnections = sharedLibrary ? sharedLibrary.connections : fallbackConnections
   const actionServices = useMemo(() => {
@@ -254,8 +269,6 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const keepKeys = useMemo(() => (chat.status === 'ready' && chat.keep ? [keepKey(chat.keep)] : []), [chat])
   const keepOpen = useOpenKeys(disclosure, keepKeys)
   const title = (chat.status === 'ready' ? chat.title : undefined) ?? initialTitle
-  const items = chat.status === 'ready' ? chat.items : undefined
-  const pinned = chat.status === 'ready' ? chat.pinned : undefined
   const cardEpoch = chat.status === 'ready' ? chat.actionCardEpoch : undefined
   // The replies that arrived while the steps behind them were showing: each comes with how it came about open
   // above it, where the steps were, so that it arrives into them as a message does into the conversation.
