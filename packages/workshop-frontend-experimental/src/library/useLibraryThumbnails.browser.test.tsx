@@ -185,3 +185,46 @@ it('falls back to the format sketch in TemplatePreview when an image fails to lo
     expect(container.querySelector('img')).toBeNull()
   })
 })
+
+it('discards an in-flight shared byte read after output removal and re-addition without reusing the old epoch', async () => {
+  const firstRead = Promise.withResolvers<Uint8Array | null>()
+  let call = 0
+  const resolveOutputThumbnails = vi.fn<(targets: OutputThumbnailTarget[]) => Promise<OutputThumbnailStatus[]>>(async (targets) =>
+    targets.map(t => ({ workspaceId: t.workspaceId, workpieceId: t.workpieceId, thumbnail: { digest: 'shared-d1' } })))
+  const getOutputThumbnail = vi.fn<(workspaceId: string, workpieceId: number, digest: string, dark?: boolean) => Promise<Uint8Array | null>>(async () => {
+    call += 1
+    if (call === 1) return firstRead.promise
+    return VALID_WEBP
+  })
+  const session = {
+    api: { resolveOutputThumbnails, getOutputThumbnail },
+    user: { type: 'user', id: 'u1', name: 'Alice' },
+    userChanged: () => {},
+    reconnecting: false,
+  } as unknown as ApiSession
+
+  const shared = makeOutput({
+    workspaceId: 'ws-shared',
+    workpieceId: 2,
+    owner: { type: 'user', id: 'bob', name: 'Bob' },
+  })
+  await act(async () => root.render(<ApiContext value={session}><Harness outputs={[shared]} enabled /></ApiContext>))
+  await vi.waitFor(() => {
+    expect(getOutputThumbnail).toHaveBeenCalledTimes(1)
+  })
+
+  // Remove the shared output from the feed, then let the stale read from epoch 1 resolve.
+  await act(async () => root.render(<ApiContext value={session}><Harness outputs={[]} enabled /></ApiContext>))
+  firstRead.resolve(VALID_WEBP)
+  await new Promise(resolve => setTimeout(resolve, 40))
+
+  // Re-adding the shared output must NOT reuse the stale bytes; it must issue a fresh getOutputThumbnail call.
+  await act(async () => root.render(<ApiContext value={session}><Harness outputs={[shared]} enabled /></ApiContext>))
+  await vi.waitFor(() => {
+    expect(getOutputThumbnail).toHaveBeenCalledTimes(2)
+    expect(container.querySelectorAll('img')).toHaveLength(1)
+  })
+  // Card remains mounted once bytes arrive (no remount refetch loop).
+  await new Promise(resolve => setTimeout(resolve, 60))
+  expect(getOutputThumbnail).toHaveBeenCalledTimes(2)
+})

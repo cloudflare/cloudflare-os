@@ -10,7 +10,10 @@ export const useObjectUrl = (content: Blob | Uint8Array | undefined, type: strin
     if (!content) return
     const url = URL.createObjectURL(new Blob([content as BlobPart], { type }))
     setMade({ content, type, url })
-    return () => URL.revokeObjectURL(url)
+    return () => {
+      URL.revokeObjectURL(url)
+      setMade(undefined)
+    }
   }, [content, type])
   // Only the URL made for what is asked for now: a revoked one shows nothing.
   return made && made.content === content && made.type === type ? made.url : undefined

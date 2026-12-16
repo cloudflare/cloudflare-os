@@ -951,6 +951,17 @@ export class ThumbnailPoolDurableObject extends DurableObject<Cloudflare.Env> {
           lane.lease_id,
           now,
         );
+      } else {
+        // Back off failed reconciliation so neither the scheduler nor #armNextAlarm() spins on a
+        // past timestamp during a Browser Run outage.
+        this.#sql.exec(
+          `UPDATE lanes SET unknown_acquire_until = ?
+           WHERE lane_id = ? AND lease_id = ? AND state = 'acquiring' AND unknown_acquire_until <= ?`,
+          now + CLOSING_RETRY_MS,
+          lane.lane_id,
+          lane.lease_id,
+          now,
+        );
       }
     }
   }
