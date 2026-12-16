@@ -293,6 +293,64 @@ describe("observations", () => {
         expect.objectContaining({ cursor, order: sort.order, orderBy: field }),
       );
   });
+  it.each(["asc", "desc"])(
+    "places new drafts on the newest page for %s creation order",
+    async (order) => {
+      const { session, get, queue } = setup();
+      const posts = await session({ kind: "Collection", id: "posts" });
+      const first = await posts.write("createDraft", { input: { fields: { title: "First" } } });
+      const next = await posts.write("createDraft", { input: { fields: { title: "Next" } } });
+      const fallback = get.getMockImplementation()!;
+      const saved = order === "asc" ? ["oldest", "latest"] : ["latest", "oldest"];
+      get.mockImplementation(async (path, params) =>
+        path === "content/posts"
+          ? {
+              items: [{ ...story, id: saved[params?.cursor ? 1 : 0] }],
+              nextCursor: params?.cursor ? undefined : "second",
+            }
+          : fallback(path, params),
+      );
+      const pages = posts.pages<Data[]>("listEntries", { options: { order, status: "draft" } });
+      expect((await pages.next())?.map((row) => row.id)).toEqual(
+        order === "asc" ? ["oldest"] : [next, first, "latest"],
+      );
+      expect((await pages.next())?.map((row) => row.id)).toEqual(
+        order === "asc" ? ["latest", first, next] : ["oldest"],
+      );
+      expect(await pages.next()).toBeNull();
+      pages.close();
+      expect(
+        queue.authorizeObservation.mock.calls.every(
+          ([o]) => !o.subresources?.some((id) => id.includes("pending")),
+        ),
+      ).toBe(true);
+      expect(
+        await posts.read("listEntries", { options: { orderBy: "slug", order } }),
+      ).toMatchObject([{ id: saved[0] }]);
+    },
+  );
+  it("merges a pending publication in the site's order across the page boundary", async () => {
+    const { session, get } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    await posts.child("Entry", story.id).write("publish", { revision: "1" });
+    const fallback = get.getMockImplementation()!;
+    get.mockImplementation(async (path, params) => {
+      if (path !== "content/posts") return fallback(path, params);
+      expect(params).toMatchObject({ order: "asc", orderBy: "createdAt", status: undefined });
+      const published = (id: string) => ({ ...story, id, status: "published" });
+      return params?.cursor
+        ? { items: [story, published("last")] }
+        : { items: [published("first"), { ...story, id: "private" }], nextCursor: "two" };
+    });
+    const pages = posts.pages("listEntries", { options: { order: "asc", status: "published" } });
+    expect(await pages.next()).toMatchObject([{ id: "first" }]);
+    expect(await pages.next()).toMatchObject([
+      { id: story.id, status: "published" },
+      { id: "last" },
+    ]);
+    expect(await pages.next()).toBeNull();
+    pages.close();
+  });
   it("authorizes every page of an array read and rejects repeating cursors", async () => {
     const { session, get, queue } = setup();
     const schema = await session({ kind: "Schema" });
@@ -5761,6 +5819,26 @@ describe("domain behavior and observer coverage", () => {
       } finally {
         vi.unstubAllGlobals();
       }
+    },
+  );
+  it.each(["INSUFFICIENT_SCOPE", "INSUFFICIENT_PERMISSIONS", "PLUGIN_ERROR"])(
+    "reports the provider's %s result for an approved plugin call",
+    async (code) => {
+      const name = "plugin__example";
+      const ref = { kind: "PluginTools" } as const;
+      const { session, actions, queue, tool } = setup({ ...grant, ref, tools: { [name]: "hash" } });
+      const tools = await session(ref);
+      const id = await tools.write("call", { name, input: {} });
+      const denied = code !== "PLUGIN_ERROR";
+      tool.mockRejectedValueOnce(new ProviderError(denied ? 403 : 400, code));
+      const message = denied ? /connection's permissions/ : /may or may not have taken effect/;
+      await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(message);
+      const reopened = (await session(ref)).child("PluginCall", id);
+      expect(await reopened.read("result")).toMatchObject({
+        state: "failed",
+        message: expect.stringMatching(message),
+      });
+      expect(tool).toHaveBeenCalledTimes(1);
     },
   );
   it.each(["changed", "removed", "ambiguous", "oversized"])(

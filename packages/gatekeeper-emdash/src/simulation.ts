@@ -596,7 +596,17 @@ export function overlay(
     const sources = result.titleSources ?? new Map<string, Data>();
     for (const change of changes) {
       // The title and searchable fields of a translation may be inherited.
-      if (first && sameResource(r, change) && change.method === "createDraft") {
+      if (sameResource(r, change) && change.method === "createDraft") {
+        // The provider assigns the creation time at approval. Place these
+        // rows at the newest end of the entire cursor. A migration timestamp
+        // or custom sort needs a saved key before we can place the row.
+        const ascending = options.order === "asc";
+        if (
+          (ascending ? !!result.cursor : !first) ||
+          (options.orderBy && options.orderBy !== "createdAt") ||
+          obj(change.args.input).createdAt !== undefined
+        )
+          continue;
         const item = draft(change, result.titleField);
         sources.set(change.key, obj(item.fields));
         if (
@@ -605,13 +615,9 @@ export function overlay(
         )
           continue;
         if (options.date || options.fieldFilters || options.authorId || options.bylines) continue;
-        items.unshift({
-          id: item.id,
-          locale: item.locale,
-          slug: item.slug,
-          status: item.status,
-          title: item.title,
-        });
+        const preview = pick(item, "id locale slug status title");
+        if (ascending) items.push(preview);
+        else items.unshift(preview);
       }
       if (change.ref.kind === "Entry" && change.ref.collection === r.id) {
         const i = items.findIndex((x) => x.id === change.ref.id);

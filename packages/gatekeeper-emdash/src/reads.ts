@@ -46,6 +46,7 @@ import {
 // The transition scan has its own provider cursor. Never pass a cursor for
 // one status filter to a query with a different filter.
 type TransitionCursor = { main?: string; scan: string; remaining: string[] };
+type OrderedEntryCursor = { main: string; allStatuses: true };
 type RedirectCursor = { main: string; firstPageIds: string[] };
 type InboxCursor = {
   main?: string;
@@ -56,7 +57,7 @@ type InboxCursor = {
 export type Result = {
   value: unknown;
   needs: Need[];
-  cursor?: string | TransitionCursor | RedirectCursor | InboxCursor;
+  cursor?: string | TransitionCursor | OrderedEntryCursor | RedirectCursor | InboxCursor;
   staleActions?: Set<string>;
   titleField?: string;
   /** Keep fallback values for pending edits separate from the RPC summary. */
@@ -771,10 +772,12 @@ export async function lookup(
       const trash = method === "listTrash",
         translations = method === "translations";
       const publishedOnly = method === "listEntries" && options.status === "published";
+      const resumeAll = typeof cursor === "object" && "allStatuses" in cursor;
       const draft =
         trash ||
-        ((!publishedOnly || !!transitions?.length) && (await drafts(api, collectionSlug())));
-      if (!draft && options.status && options.status !== "published")
+        ((!publishedOnly || !!transitions?.length || resumeAll) &&
+          (await drafts(api, collectionSlug())));
+      if (!draft && (resumeAll || (options.status && options.status !== "published")))
         throw new Error("Draft access is required.");
       add(draft && !publishedOnly ? "editorial" : "list", collectionSlug());
       const date = obj(options.date ?? {});
@@ -790,12 +793,23 @@ export async function lookup(
         });
         add(draft ? "draft" : "published", collectionSlug(), source.item.id);
       }
+      // Two independent cursors cannot establish a shared sort boundary.
+      // For an explicit creation-time sort, scan the ordered provider stream
+      // once and apply the status filter after previewing each row.
+      const ordered = method === "listEntries" && !!(options.order || options.orderBy);
+      const allStatuses =
+        resumeAll ||
+        (ordered &&
+          !cursor &&
+          draft &&
+          !!transitions?.length &&
+          (!options.orderBy || options.orderBy === "createdAt"));
       const params = {
         ...query,
         ...pick(options, "locale order orderBy authorId fieldFilters includeInferredBylines"),
         // EmDash ignores direction unless the sort field is also present.
         ...(options.order && !options.orderBy ? { orderBy: "createdAt" } : {}),
-        status: options.status,
+        status: allStatuses ? undefined : options.status,
         q: options.query,
         bylines: Array.isArray(options.bylines) ? options.bylines.join(",") : options.bylines,
         dateField: date.field,
@@ -868,6 +882,12 @@ export async function lookup(
           add(working || (draft && !publicSummary) ? "draft" : "published", collectionSlug(), x.id);
         return working ?? summary(x, titleField);
       };
+      if (ordered) {
+        const sorted = page(main, project);
+        if (allStatuses && typeof sorted.cursor === "string")
+          sorted.cursor = { main: sorted.cursor, allStatuses: true };
+        return sorted;
+      }
       const candidates = resume
         ? resume.remaining.filter((candidate) => transitions?.includes(candidate))
         : cursor

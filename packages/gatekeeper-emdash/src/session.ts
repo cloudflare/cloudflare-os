@@ -377,7 +377,7 @@ export class Actions {
     )
       await ensureParent(this.api, r);
     const result = overlay(base, r, method, args, relevant, !cursor);
-    if (r.kind === "Collection" && method === "listEntries" && !cursor)
+    if (r.kind === "Collection" && method === "listEntries")
       await filterDraftLocales(this.api, result, str(r.id), obj(args.options ?? {}).locale);
     if ((await this.api.epoch()) !== epoch)
       throw new Error("Your EmDash account changed during this read.");
@@ -705,11 +705,23 @@ export class Actions {
       // Reselection creates a new binding. This queued call cannot acquire
       // its new fingerprint, whereas a catalog outage can still be retried.
       const changed = x.method === "call" && !dispatched && e instanceof PluginDefinitionError;
-      const failure = changed
-        ? new ActionApplyError(
-            "The selected plugin changed or is unavailable. Reselect the tool and submit a new call.",
-          )
-        : e;
+      let failure = e;
+      if (changed) {
+        failure = new ActionApplyError(
+          "The selected plugin changed or is unavailable. Reselect the tool and submit a new call.",
+        );
+      } else if (
+        x.method === "call" &&
+        dispatched &&
+        e instanceof ProviderError &&
+        e.status === 403 &&
+        (e.code === "INSUFFICIENT_SCOPE" || e.code === "INSUFFICIENT_PERMISSIONS")
+      ) {
+        // EmDash checks this scope and role before invoking the plugin.
+        failure = new ActionApplyError(
+          "EmDash declined the plugin call. Check the connection's permissions before submitting a new call.",
+        );
+      }
       if (!dispatched && !(failure instanceof ActionApplyError)) throw failure;
       releaseFile = true;
       if (x.method === "call")
@@ -718,9 +730,7 @@ export class Actions {
           result: {
             state: "failed",
             message:
-              failure instanceof ActionApplyError
-                ? failure.message
-                : "EmDash could not complete this plugin call.",
+              failure instanceof ActionApplyError ? failure.message : APPLY_OUTCOME_UNKNOWN_MESSAGE,
           },
         });
       if (failure instanceof ActionApplyError) throw failure;
