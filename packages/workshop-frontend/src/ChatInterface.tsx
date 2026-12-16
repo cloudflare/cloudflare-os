@@ -7349,13 +7349,22 @@ function ChatInterface({
       <DeleteConfirmationDialog
         open={deleteTarget !== null}
         title="Delete conversation?"
-        description={<>This removes <span className="font-medium text-kumo-default">{deleteTarget?.title}</span>. You can&apos;t undo this.</>}
+        description={(() => {
+          const childCount = deleteTarget
+            ? chatList.filter(c => c.parentChatId === deleteTarget.id).length
+            : 0;
+          if (childCount > 0) {
+            return <>This removes <span className="font-medium text-kumo-default">{deleteTarget?.title}</span> and its {childCount === 1 ? "spawned agent conversation" : `${childCount} spawned agent conversations`}. You can&apos;t undo this.</>;
+          }
+          return <>This removes <span className="font-medium text-kumo-default">{deleteTarget?.title}</span>. You can&apos;t undo this.</>;
+        })()}
         isDeleting={isDeleting}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null);
         }}
         onConfirm={handleDeleteConfirm}
       />
+
 
       {/* The workspace latched: the affordance is gone and confirming could only error. */}
       {!restricted && autoApproveConfirm && (

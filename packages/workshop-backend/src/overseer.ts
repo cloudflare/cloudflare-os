@@ -3882,6 +3882,25 @@ class OverseerImpl implements AgentHooks {
   // chat (stamped or not -- deleting the chat discards its proposed changes, which were never
   // accepted), every worktree belonging to it (an accepted worktree is still this chat's alone;
   // chatId is permanent), and any binding edges still provisional to it.
+  // Phase 2 helper for deleteChat: complete all fallible hook controller.disable() calls for a
+  // chat's provisional gadgets BEFORE any destructive cleanup begins so a gatekeeper refusal leaves
+  // the entire chat subtree intact for retry.
+  async disableChatHooks(chatId: number): Promise<void> {
+    let pendingIds = new Set(this.listPendingGadgets(chatId).map(g => g.id));
+    if (pendingIds.size === 0) return;
+    let def = this.defaultGadgetId;
+    for (let hook of Array.from(this.storage.boundHooks.list())) {
+      let targetGadgetId = hook.gadgetId ?? def;
+      if (hook.enabled && targetGadgetId !== undefined && pendingIds.has(targetGadgetId)) {
+        await hook.controller.disable();
+        let current = this.storage.boundHooks.get(hook.id);
+        if (current && current.enabled) {
+          this.storage.boundHooks.put({ ...current, enabled: false });
+        }
+      }
+    }
+  }
+
   async removeChatWorkpieces(chatId: number): Promise<void> {
     for (let gadget of this.listPendingGadgets(chatId)) {
       await this.removeWorkpiece(gadget.id);
@@ -5564,7 +5583,12 @@ class OverseerImpl implements AgentHooks {
             }
           }
 
-          for (let send of stagedBatch.sends) {
+          let senderCtx = this.storage.chatContext.get(chatId);
+          // Once a human has taken over a delegated lane, do not relay its follow-up turns into
+          // automated siblings via staged peer sends.
+          let senderTakenOver = senderCtx?.delegation !== undefined &&
+              senderCtx.humanTakeoverOutcome !== undefined;
+          for (let send of senderTakenOver ? [] : stagedBatch.sends) {
             let targetMeta = this.storage.chatMeta.get(send.targetChatId);
             let targetCtx = this.storage.chatContext.get(send.targetChatId);
             if (!targetMeta || this.#deletingChats.has(send.targetChatId)) {
@@ -5577,6 +5601,12 @@ class OverseerImpl implements AgentHooks {
               admissionNotes.push(
                   `Peer message to ${JSON.stringify(send.targetLabel)} was not delivered because ` +
                   `that agent was stopped or denied.`);
+              continue;
+            }
+            if (targetCtx?.delegation !== undefined && targetCtx.humanTakeoverOutcome !== undefined) {
+              admissionNotes.push(
+                  `Peer message to ${JSON.stringify(send.targetLabel)} was not delivered because ` +
+                  `a human took over that chat.`);
               continue;
             }
             if (targetCtx?.delegation && targetCtx.delegation.delegationId !== send.delegationId) {
@@ -9795,7 +9825,8 @@ class OverseerImpl implements AgentHooks {
     // Nor could one join the branch of a deleted chat, which nothing would accept or discard
     // again (see deleteChat).
     let chatId = caller.from !== "hook" ? caller.chatId : undefined;
-    if (chatId !== undefined && !this.storage.chatMeta.get(chatId)) {
+    if (chatId !== undefined &&
+        (!this.storage.chatMeta.get(chatId) || this.#deletingChats.has(chatId))) {
       throw new Error("This action was blocked because its chat has been deleted.");
     }
 
@@ -10776,6 +10807,9 @@ class OverseerImpl implements AgentHooks {
   }
 
   assertChatNotActive(chatId: number, allowMessagePreparation = false): AiChatMetadata {
+    if (this.#deletingChats.has(chatId)) {
+      throw new Error("Chat is being deleted.");
+    }
     let meta = this.getChatMetaOrThrow(chatId);
     if (meta.activeAgent || !allowMessagePreparation && this.isPreparingChatMessage(chatId)) {
       throw new Error(AGENT_RUNNING_ERROR_MESSAGE);
@@ -11144,6 +11178,11 @@ class OverseerImpl implements AgentHooks {
             ...spawnedCtx,
             humanTakeoverOutcome: frozenOutcomeToStore,
           });
+          // End delegated peer delivery atomically at takeover so queued peer text cannot steer
+          // or wake the human-owned conversation.
+          if (spawnedCtx.delegation !== undefined) {
+            this.#discardPendingTextCalls(chatId);
+          }
         }
         this.storage.chatMeta.put(meta);
         this.#commitPreparedChatMessage(
@@ -11200,6 +11239,9 @@ class OverseerImpl implements AgentHooks {
     if (frozen !== undefined) {
       let ctx = this.getChatAgentContext(chatId);
       this.storage.chatContext.put({ ...ctx, humanTakeoverOutcome: frozen });
+      if (ctx.delegation !== undefined) {
+        this.#discardPendingTextCalls(chatId);
+      }
     }
   }
 
@@ -11320,10 +11362,19 @@ class OverseerImpl implements AgentHooks {
     let pendingTexts = [...this.storage.pendingAgentCalls.list({prefix: chatKeyPrefix(chatId)})]
         .filter(isTextPendingCall);
     if (pendingTexts.length > 0 && meta) {
+      let chatCtx = this.storage.chatContext.get(chatId);
+      let delegatedTakenOver = chatCtx?.delegation !== undefined &&
+          chatCtx.humanTakeoverOutcome !== undefined;
       let active = this.storage.activeAgents.get(chatId);
-      let fallbackProfileId = this.storage.chatContext.get(chatId)?.delegation?.initiatorProfileId ??
+      let fallbackProfileId = chatCtx?.delegation?.initiatorProfileId ??
           active?.initiator.id ?? "agent";
       for (let entry of pendingTexts) {
+        // Drop delegated peer messages once a human has taken over this delegated lane.
+        if (delegatedTakenOver &&
+            (entry.senderKind === "agent" || entry.delegationId !== undefined)) {
+          this.storage.pendingAgentCalls.deleteRecord(entry);
+          continue;
+        }
         let fromAgent: AgentMessageOrigin = {
           ...(entry.senderChatId !== undefined ? { chatId: entry.senderChatId } : {}),
           label: entry.senderLabel,
@@ -11893,7 +11944,7 @@ class OverseerImpl implements AgentHooks {
     if (!this.ownerId) throw new Error("Workspace has been deleted.");
 
     let meta = this.storage.chatMeta.get(chatId);
-    if (!meta) throw new Error("No such chatId: " + chatId);
+    if (!meta || this.#deletingChats.has(chatId)) throw new Error("No such chatId: " + chatId);
 
     let callId = this.storage.nextAgentCallId.get();
     try {
@@ -11950,6 +12001,12 @@ class OverseerImpl implements AgentHooks {
     let ctx = this.storage.chatContext.get(chatId);
     if (ctx?.delegationClosed === true) {
       throw new Error("This delegated agent has been stopped.");
+    }
+    // End delegated peer delivery at human takeover so incoming peer messages cannot wake or
+    // steer a human-owned delegated chat on its original model.
+    if (ctx?.delegation !== undefined && ctx.humanTakeoverOutcome !== undefined &&
+        (opts.senderKind === "agent" || opts.delegationId !== undefined)) {
+      return;
     }
 
     let callId = this.storage.nextAgentCallId.get();
@@ -12124,7 +12181,8 @@ class OverseerImpl implements AgentHooks {
       if (!meta || this.#deletingChats.has(chatId)) return;
       if (meta.activeAgent || this.storage.activeAgents.get(chatId) !== undefined) return;
       let currentCtx = this.storage.chatContext.get(chatId);
-      if (currentCtx?.delegationClosed === true) {
+      if (currentCtx?.delegationClosed === true ||
+          (currentCtx?.delegation !== undefined && currentCtx.humanTakeoverOutcome !== undefined)) {
         this.#discardPendingTextCalls(chatId);
         return;
       }
@@ -13894,7 +13952,10 @@ class OverseerImpl implements AgentHooks {
           }
         }
       }
-      let peerNames = Object.keys(chatCtx.peerSenders ?? {});
+      // Do not mount delegated peer senders once a human has taken over the lane.
+      let peerNames = chatCtx.delegation !== undefined && chatCtx.humanTakeoverOutcome !== undefined
+          ? []
+          : Object.keys(chatCtx.peerSenders ?? {});
       let delegator = new CodeModeDelegatorImpl(
           this, chatId, executionId, bindings, liveGrants, canSpawn, observeHead);
       let delegatorMeta: CodeModeDelegatorMeta = { grantTokens, canSpawn, peerNames };
@@ -18660,27 +18721,53 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 
   async deleteChat(chatId: number): Promise<void> {
     let startedAt = Date.now();
-    // Fence new spawns/sends on this chat and stop it before enumerating children so a waking
-    // parent cannot spawn orphan replacements during recursive deletion, and discard the parent's
-    // branch first so a gatekeeper refusal leaves the workspace intact for retry.
-    this.impl.markChatDeleting(chatId);
+    // Two-phase cascade: fence, stop, and complete every fallible discardBranch() across the
+    // parent and all descendants BEFORE destroying any transcript or worktree, so a gatekeeper
+    // refusal on a later child leaves the entire tree intact for retry.
+    let subtreeIds: number[] = [];
+    let seen = new Set<number>();
+    let queue: number[] = [chatId];
     try {
       let discarding = await this.#getClientProfile();
-      this.impl.cancelAgent(chatId);
-      await this.impl.waitForAgentIdle(chatId);
-
-      // Before anything is deleted: a gatekeeper refusing a rejection fails the deletion with the
-      // chat as it was, for the user to retry.
-      await this.impl.discardBranch(chatId, 0, discarding);
-
-      let childIds = Array.from(
-          this.impl.storage.chatMeta.byListing.get(chatListingParentKey(chatId)),
-          child => child.id);
-      for (let childId of childIds) {
-        await this.deleteChat(childId);
+      while (queue.length > 0) {
+        let id = queue.shift()!;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        subtreeIds.push(id);
+        this.impl.markChatDeleting(id);
+        this.impl.cancelAgent(id);
+        await this.impl.waitForAgentIdle(id);
+        for (let child of Array.from(
+            this.impl.storage.chatMeta.byListing.get(chatListingParentKey(id)))) {
+          if (!seen.has(child.id)) queue.push(child.id);
+        }
       }
 
+      // Complete all fallible gatekeeper work (branch discards and hook disables) across the whole
+      // subtree before purging any chat data. Because every chat in subtreeIds is fenced against
+      // new turns, callable RPCs, and submitAction calls, no new branch actions can arrive after
+      // this phase.
+      for (let id of subtreeIds) {
+        await this.impl.discardBranch(id, 0, discarding);
+        await this.impl.disableChatHooks(id);
+      }
 
+      // Purge bottom-up (children first, then parent) using strictly local cleanup.
+      for (let id of subtreeIds.toReversed()) {
+        await this.#purgeDeletedChat(id);
+      }
+
+      this.impl.logger.info("deleted chat", {
+        event: "chat.delete.completed", chatId, durationMs: Date.now() - startedAt,
+      });
+    } finally {
+      for (let id of subtreeIds) {
+        this.impl.unmarkChatDeleting(id);
+      }
+    }
+  }
+
+  async #purgeDeletedChat(chatId: number): Promise<void> {
     // Delete the chat's workpiece registry footprint: provisional gadgets, all of its worktrees,
     // and provisional binding edges. Its drafts of surviving gadgets stop too, so none keeps
     // running the discarded code.
@@ -18750,18 +18837,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 
     // Clean up all in-memory live state for this chat.
     this.impl.destroyLiveChat(chatId);
-
-    // Again last, once no turn can start in the chat (see deliverAgentCallback), for any action
-    // one submitted since the discard above.
-    await this.impl.discardBranch(chatId, 0, discarding);
-
-      this.impl.logger.info("deleted chat", {
-        event: "chat.delete.completed", chatId, durationMs: Date.now() - startedAt,
-      });
-    } finally {
-      this.impl.unmarkChatDeleting(chatId);
-    }
   }
+
+
 
   async stopAgent(chatId: number): Promise<void> {
     this.impl.cancelAgent(chatId);

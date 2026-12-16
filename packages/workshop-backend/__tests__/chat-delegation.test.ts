@@ -913,6 +913,145 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
       expect(delEntry?.type === "action" && delEntry.description.autoApprovable).toBe(false);
       expect(regEntry?.type === "action" && regEntry.description.autoApprovable).toBe(true);
 
+      // End delegated peer delivery at human takeover on BOTH ends (incoming & outgoing).
+      const takenOverLaneId = impl.nextChatId();
+      const siblingLaneId = impl.nextChatId();
+      const tsPeer = impl.getChatTimestamp();
+      const tsSib = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: takenOverLaneId, title: "Taken Over Lane", started: tsPeer, lastActive: tsPeer,
+        parentChatId: cascadeParentId, mode: "review", activeAgent: AGENT,
+      });
+      impl.storage.chatMeta.put({
+        id: siblingLaneId, title: "Sibling Lane", started: tsSib, lastActive: tsSib,
+        parentChatId: cascadeParentId, mode: "review", activeAgent: AGENT,
+      });
+      impl.storage.activeAgents.put({
+        chatId: takenOverLaneId, initiator: USER, initiatorUserId: impl.ownerId!,
+        modelId: "test-model", mode: "review",
+      });
+      impl.storage.chatContext.put({
+        chatId: takenOverLaneId, bindings: {}, alwaysAvailableCapsuleIds: [],
+        delegation: {
+          parentChatId: cascadeParentId, delegationId: "del-takeover",
+          initiatorUserId: impl.ownerId!, initiatorProfileId: USER.id,
+          initiatorModelId: "test-model", depth: 1,
+        },
+        peerSenders: {
+          sibling: {
+            targetChatId: siblingLaneId, targetLabel: "Sibling Lane",
+            delegationId: "del-takeover",
+          },
+        },
+      });
+      impl.storage.chatContext.put({
+        chatId: siblingLaneId, bindings: {}, alwaysAvailableCapsuleIds: [],
+        delegation: {
+          parentChatId: cascadeParentId, delegationId: "del-takeover",
+          initiatorUserId: impl.ownerId!, initiatorProfileId: USER.id,
+          initiatorModelId: "test-model", depth: 1,
+        },
+        peerSenders: {
+          taken: {
+            targetChatId: takenOverLaneId, targetLabel: "Taken Over Lane",
+            delegationId: "del-takeover",
+          },
+        },
+      });
+      // Control: before takeover, an outgoing peer send through commitAgentStep queues on sibling.
+      impl.mergeStagedDelegationBatch(takenOverLaneId, {
+        spawns: [],
+        sends: [{
+          bindingName: "sibling", targetChatId: siblingLaneId, targetLabel: "Sibling Lane",
+          text: "legit pre-takeover peer fact", delegationId: "del-takeover",
+        }],
+      });
+      await impl.commitAgentStep(takenOverLaneId, AGENT, [{ type: "message", message: "step 1" }], {
+        changes: [], createdGadgets: [], createdWorktrees: [],
+        addedBindings: [], worktreeCommits: [], blueprintMerges: [],
+      });
+      expect(impl.hasPendingAgentCalls(siblingLaneId)).toBe(true);
+      // Clear sibling's pending queue before testing the post-takeover cutoff.
+      for (const entry of Array.from(impl.storage.pendingAgentCalls.list({ prefix: chatKeyPrefix(siblingLaneId) }))) {
+        impl.storage.pendingAgentCalls.deleteRecord(entry);
+      }
+      // Queue an automated peer message BEFORE human takeover; freezing takeover must discard it.
+      impl.storage.pendingAgentCalls.put({
+        kind: "text", chatId: takenOverLaneId, callId: 901, text: "queued before takeover",
+        senderKind: "agent", senderChatId: siblingLaneId, senderLabel: "Sibling Lane",
+        delegationId: "del-takeover", initiatorUserId: impl.ownerId!, initiatorModelId: "test-model",
+      });
+      impl.freezeOutcomeForHumanTakeover(takenOverLaneId);
+      expect(impl.hasPendingAgentCalls(takenOverLaneId)).toBe(false);
+      // Incoming peer delivery to the taken-over lane is dropped.
+      impl.deliverAgentTextMessage(takenOverLaneId, "late peer wake", {
+        senderKind: "agent", senderChatId: siblingLaneId, senderLabel: "Sibling Lane",
+        delegationId: "del-takeover", initiatorUserId: impl.ownerId!, initiatorModelId: "test-model",
+      });
+      expect(impl.hasPendingAgentCalls(takenOverLaneId)).toBe(false);
+      // Outgoing staged peer send FROM the taken-over lane is ignored at commitAgentStep even with
+      // an active execution record present.
+      impl.mergeStagedDelegationBatch(takenOverLaneId, {
+        spawns: [],
+        sends: [{
+          bindingName: "sibling", targetChatId: siblingLaneId, targetLabel: "Sibling Lane",
+          text: "human secret leaked to sibling", delegationId: "del-takeover",
+        }],
+      });
+      await impl.commitAgentStep(takenOverLaneId, AGENT, [{ type: "message", message: "step 2" }], {
+        changes: [], createdGadgets: [], createdWorktrees: [],
+        addedBindings: [], worktreeCommits: [], blueprintMerges: [],
+      });
+      expect(impl.hasPendingAgentCalls(siblingLaneId)).toBe(false);
+
+      // Two-phase deleteChat: if child 2's discardBranch() rejects, child 1 and parent stay intact.
+      const delParentId = impl.nextChatId();
+      const delChild1Id = impl.nextChatId();
+      const delChild2Id = impl.nextChatId();
+      const tsDP = impl.getChatTimestamp();
+      const tsDC1 = impl.getChatTimestamp();
+      const tsDC2 = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: delParentId, title: "Delete Parent", started: tsDP, lastActive: tsDP, mode: "review",
+      });
+      impl.storage.chatMeta.put({
+        id: delChild1Id, title: "Delete Child 1", started: tsDC1, lastActive: tsDC1,
+        parentChatId: delParentId, mode: "review",
+      });
+      impl.storage.chatMeta.put({
+        id: delChild2Id, title: "Delete Child 2", started: tsDC2, lastActive: tsDC2,
+        parentChatId: delParentId, mode: "review",
+      });
+      impl.storage.chats.put({
+        chatId: delChild1Id, sequence: impl.nextChatSequence(delChild1Id),
+        timestamp: impl.getChatTimestamp(), author: AGENT, type: "message", message: "Keep Child 1",
+      });
+      const discardSpy = impl.discardBranch.bind(impl);
+      const fakeDelClient = await openFakeOverseer(impl.storage, {
+        impl: {
+          markChatDeleting: (cid: number) => impl.markChatDeleting(cid),
+          unmarkChatDeleting: (cid: number) => impl.unmarkChatDeleting(cid),
+          cancelAgent: (cid: number) => impl.cancelAgent(cid),
+          waitForAgentIdle: (cid: number) => impl.waitForAgentIdle(cid),
+          discardBranch: async (cid: number, rev: number, who: AiChatAuthorInfo) => {
+            if (cid === delChild2Id) throw new Error("Gatekeeper refused child 2 discard");
+            return await discardSpy(cid, rev, who);
+          },
+          disableChatHooks: (cid: number) => impl.disableChatHooks(cid),
+          removeChatWorkpieces: (cid: number) => impl.removeChatWorkpieces(cid),
+          proposedChangesChanged: (cid: number) => impl.proposedChangesChanged(cid),
+          deleteAllChatChanges: (cid: number) => impl.deleteAllChatChanges(cid),
+          destroyLiveChat: (cid: number) => impl.destroyLiveChat(cid),
+          ctx: impl.ctx,
+          logger: impl.logger,
+        },
+      });
+      await expect(fakeDelClient.deleteChat(delParentId))
+          .rejects.toThrow("Gatekeeper refused child 2 discard");
+      expect(impl.storage.chatMeta.get(delParentId)).toBeDefined();
+      expect(impl.storage.chatMeta.get(delChild1Id)).toBeDefined();
+      expect([...impl.storage.chats.list({ prefix: chatKeyPrefix(delChild1Id) })].length).toBe(1);
+
 
 
       // Human takeover on a long multi-turn delegated lane must bound persisted humanTakeoverOutcome

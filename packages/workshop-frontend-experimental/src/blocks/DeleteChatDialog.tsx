@@ -37,9 +37,10 @@ const DeleteChatContent = ({ title, onConfirm, pending, run }: Pick<DeleteChatDi
         <div className="flex min-w-0 flex-1 flex-col gap-1 leading-snug">
           <Dialog.Title className="text-lg font-medium wrap-anywhere text-kumo-default">Delete “{title}”?</Dialog.Title>
           <Dialog.Description className="text-sm text-kumo-subtle">
-            What was said in it goes for everyone in the workspace, with any changes it hasn’t kept. What it made stays in the
+            What was said in it and any spawned lanes goes for everyone in the workspace, with any changes not kept. What it made stays in the
             library. This can’t be undone.
           </Dialog.Description>
+
         </div>
         <Dialog.Close render={(props) => <Button {...props} variant="ghost" icon={<Cancel01Icon weight="bold" />} aria-label="Close" disabled={pending} className="text-kumo-subtle hover:text-kumo-default focus-visible:text-kumo-default" />} />
       </header>

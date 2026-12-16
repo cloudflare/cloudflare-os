@@ -3651,7 +3651,11 @@ async function runAgentPass(
           `You have access to the following bindings via the \`env\` object:\n${lines.join("\n")}`;
     }
 
-    let peerPrompt = formatPeerSendersPrompt(Object.keys(agentContext.peerSenders ?? {}));
+    let peerPrompt = agentContext.delegation !== undefined &&
+        agentContext.humanTakeoverOutcome !== undefined
+        ? ""
+        : formatPeerSendersPrompt(Object.keys(agentContext.peerSenders ?? {}));
+
     let isDelegated = agentContext.delegation !== undefined;
     systemPromptSlots = [
       isDelegated ? DELEGATED_WORKER_SYSTEM_PROMPT : SPAWNER_SYSTEM_PROMPT,
