@@ -71,8 +71,36 @@ export type ActivityTitleContext = {
   nextSequence: number;
   active: boolean;
   restricted: boolean;
+  isOwner: boolean;
   getCallerQuickModel: () => Promise<ActivityTitleQuickModel | undefined>;
 };
+// Per-(storage, chatId) serialization queue so concurrent viewers requesting the same uncached
+// spans wait on the first call, hit the populated cache, and never multiply budget spend.
+const chatNamingQueues = new WeakMap<OverseerStorage, Map<number, Promise<void>>>();
+
+async function withChatNamingLock<T>(
+  storage: OverseerStorage,
+  chatId: number,
+  fn: () => Promise<T>,
+): Promise<T> {
+  let byChat = chatNamingQueues.get(storage);
+  if (!byChat) {
+    byChat = new Map();
+    chatNamingQueues.set(storage, byChat);
+  }
+  const prev = byChat.get(chatId) ?? Promise.resolve();
+  const done = Promise.withResolvers<void>();
+  const tail = prev.then(() => done.promise);
+  byChat.set(chatId, tail);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    done.resolve();
+    if (byChat.get(chatId) === tail) byChat.delete(chatId);
+  }
+}
+
 /**
  * Reads persisted quick-model activity titles whose first message sits in `messages` (assumed
  * ascending by `sequence`). Returns `undefined` when empty so callers omit `activityTitles`.
@@ -359,92 +387,115 @@ export async function nameChatActivitySpans(
 
   // Only generate titles while the chat is idle so live phases never freeze prematurely.
   if (missing.length === 0 || ctx.active) return resolved;
-  const sections: string[] = [];
-  const eligible = new Map<string, ChatActivitySpan>();
-  for (const { key, span } of missing) {
-    const digest = buildSpanDigest(ctx.storage, chatId, span);
-    if (!digest) continue;
-    const ask = findPrecedingAsk(ctx.storage, chatId, span.firstSequence);
-    const lines = [`Key: ${key} (${span.kind})`];
-    if (ask) lines.push(`Ask: ${ask}`);
-    lines.push(`Work: ${digest}`);
-    sections.push(lines.join("\n"));
-    eligible.set(key, span);
-  }
-  if (eligible.size === 0) return resolved;
 
-  let quick: ActivityTitleQuickModel | undefined;
-  try {
-    quick = await ctx.getCallerQuickModel();
-  } catch (err) {
-    logger.warn("Failed to resolve quick model for chat activity titles", {
-      event: "chat.activity_titles.quick_model.failed",
-      chatId,
-      statusCode: extractStatusCode(err),
-    });
+  return withChatNamingLock(ctx.storage, chatId, async () => {
+    if (ctx.isDeleted()) return resolved;
+    // Re-check storage after acquiring the per-chat lock so concurrent viewers coalesce onto
+    // titles just written by an earlier request without spending another model call or slot.
+    const stillMissing: { key: string; span: ChatActivitySpan }[] = [];
+    for (const item of missing) {
+      const existing = ctx.storage.chatActivityTitles.get(
+        chatKey(chatId, item.span.firstSequence, item.span.kind === "rollup" ? 1 : 0),
+      );
+      if (existing && existing.lastSequence === item.span.lastSequence) {
+        resolved[item.key] = existing.title;
+      } else {
+        stillMissing.push(item);
+      }
+    }
+    if (stillMissing.length === 0) return resolved;
+
+    const sections: string[] = [];
+    const eligible = new Map<string, ChatActivitySpan>();
+    for (const { key, span } of stillMissing) {
+      const digest = buildSpanDigest(ctx.storage, chatId, span);
+      if (!digest) continue;
+      const ask = findPrecedingAsk(ctx.storage, chatId, span.firstSequence);
+      const lines = [`Key: ${key} (${span.kind})`];
+      if (ask) lines.push(`Ask: ${ask}`);
+      lines.push(`Work: ${digest}`);
+      sections.push(lines.join("\n"));
+      eligible.set(key, span);
+    }
+    if (eligible.size === 0) return resolved;
+
+    let quick: ActivityTitleQuickModel | undefined;
+    try {
+      quick = await ctx.getCallerQuickModel();
+    } catch (err) {
+      logger.warn("Failed to resolve quick model for chat activity titles", {
+        event: "chat.activity_titles.quick_model.failed",
+        chatId,
+        statusCode: extractStatusCode(err),
+      });
+      return resolved;
+    }
+    if (!quick || ctx.isDeleted()) return resolved;
+    // Deployment's own Cloudflare AI Gateway quick model (never third-party tokens, keyless
+    // Ollama, or custom apiUrls).
+    const isDeploymentGateway =
+      quick.config.provider === "cloudflare" &&
+      quick.config.apiToken === "" &&
+      !quick.config.apiUrl;
+    if (ctx.restricted && !isDeploymentGateway) return resolved;
+
+    const preMeta = ctx.storage.chatMeta.get(chatId);
+    if (!preMeta || preMeta.activeAgent !== undefined) return resolved;
+
+    // Reserve one call atomically before inference on usage-limited deployments so failed/empty
+    // replies still count toward the chat's passive naming allowance.
+    if (isCloudflareLimitsEnabled(ctx.env)) {
+      const used = ctx.storage.chatActivityNamingBudget.get(chatId)?.used ?? 0;
+      if (used >= MAX_LIMITED_NAMING_CALLS_PER_CHAT) return resolved;
+      ctx.storage.chatActivityNamingBudget.put({ chatId, used: used + 1 });
+    }
+    let text: string;
+    try {
+      text = await completeText(
+        getModel(ctx.env, quick.config, quick.initiator, {
+          metadata: { source: "activity-titles", gadgetId: ctx.gadgetId, chatId },
+        }),
+        {
+          signal: AbortSignal.timeout(QUICK_MODEL_TIMEOUT_MS),
+          prompt: `${PROMPT_PREAMBLE}\n\n${sections.join("\n\n")}`,
+        },
+      );
+    } catch (err) {
+      // Omit raw Error text so upstream provider bodies never reach server logs.
+      logger.warn("Failed to generate chat activity titles", {
+        event: "chat.activity_titles.generate.failed",
+        chatId,
+        statusCode: extractStatusCode(err),
+      });
+      return resolved;
+    }
+
+    const parsed = parseTitleMap(text, new Set(eligible.keys()));
+    if (!parsed) {
+      logger.warn("Quick model returned unparseable chat activity titles", {
+        event: "chat.activity_titles.parse.failed",
+        chatId,
+      });
+      return resolved;
+    }
+
+    // Re-verify chat existence and idle state after inference.
+    if (ctx.isDeleted()) return resolved;
+    const postMeta = ctx.storage.chatMeta.get(chatId);
+    if (!postMeta || postMeta.activeAgent !== undefined) return resolved;
+
+    // Persist into the shared title cache only when generated by the deployment gateway or the
+    // workspace owner; a collaborator's personal model still returns titles to that viewer only.
+    const canPersistShared = isDeploymentGateway || ctx.isOwner;
+    for (const [key, title] of parsed) {
+      const span = eligible.get(key);
+      if (!span) continue;
+      if (canPersistShared) {
+        const { kind, firstSequence, lastSequence } = span;
+        ctx.storage.chatActivityTitles.put({ chatId, kind, firstSequence, lastSequence, title });
+      }
+      resolved[key] = title;
+    }
     return resolved;
-  }
-  if (!quick || ctx.isDeleted()) return resolved;
-  // On restricted-data workspaces, allow passive naming only on the deployment's own Cloudflare
-  // AI Gateway quick model (never third-party tokens, keyless Ollama, or custom apiUrls).
-  const isDeploymentGateway =
-    quick.config.provider === "cloudflare" &&
-    quick.config.apiToken === "" &&
-    !quick.config.apiUrl;
-  if (ctx.restricted && !isDeploymentGateway) return resolved;
-
-  if (ctx.isDeleted()) return resolved;
-  const preMeta = ctx.storage.chatMeta.get(chatId);
-  if (!preMeta || preMeta.activeAgent !== undefined) return resolved;
-
-  // Reserve one call atomically before inference on usage-limited deployments so concurrent
-  // viewers and failed/empty replies still stay within the chat's passive naming allowance.
-  if (isCloudflareLimitsEnabled(ctx.env)) {
-    const used = ctx.storage.chatActivityNamingBudget.get(chatId)?.used ?? 0;
-    if (used >= MAX_LIMITED_NAMING_CALLS_PER_CHAT) return resolved;
-    ctx.storage.chatActivityNamingBudget.put({ chatId, used: used + 1 });
-  }
-  let text: string;
-  try {
-    text = await completeText(
-      getModel(ctx.env, quick.config, quick.initiator, {
-        metadata: { source: "activity-titles", gadgetId: ctx.gadgetId, chatId },
-      }),
-      {
-        signal: AbortSignal.timeout(QUICK_MODEL_TIMEOUT_MS),
-        prompt: `${PROMPT_PREAMBLE}\n\n${sections.join("\n\n")}`,
-      },
-    );
-  } catch (err) {
-    // Omit raw Error text so upstream provider bodies never reach server logs.
-    logger.warn("Failed to generate chat activity titles", {
-      event: "chat.activity_titles.generate.failed",
-      chatId,
-      statusCode: extractStatusCode(err),
-    });
-    return resolved;
-  }
-
-  const parsed = parseTitleMap(text, new Set(eligible.keys()));
-  if (!parsed) {
-    logger.warn("Quick model returned unparseable chat activity titles", {
-      event: "chat.activity_titles.parse.failed",
-      chatId,
-    });
-    return resolved;
-  }
-
-  // Re-verify chat existence and idle state after inference.
-  if (ctx.isDeleted()) return resolved;
-  const postMeta = ctx.storage.chatMeta.get(chatId);
-  if (!postMeta || postMeta.activeAgent !== undefined) return resolved;
-
-  for (const [key, title] of parsed) {
-    const span = eligible.get(key);
-    if (!span) continue;
-    const { kind, firstSequence, lastSequence } = span;
-    ctx.storage.chatActivityTitles.put({ chatId, kind, firstSequence, lastSequence, title });
-    resolved[key] = title;
-  }
-  return resolved;
+  });
 }

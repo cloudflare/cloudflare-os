@@ -188,6 +188,7 @@ function makeCtx(
     nextSequence?: number;
     active?: boolean;
     restricted?: boolean;
+    isOwner?: boolean;
     isDeleted?: () => boolean;
     getCallerQuickModel?: () => Promise<ActivityTitleQuickModel | undefined>;
   } = {},
@@ -200,6 +201,7 @@ function makeCtx(
     nextSequence: opts.nextSequence ?? 3,
     active: opts.active ?? false,
     restricted: opts.restricted ?? false,
+    isOwner: opts.isOwner ?? true,
     getCallerQuickModel:
       opts.getCallerQuickModel ?? (async () => ({ config: QUICK_CONFIG, initiator: USER })),
   };
@@ -384,6 +386,38 @@ describe("activity-titles", () => {
     }));
     extraSpans.push({ kind: "phase", firstSequence: 1, lastSequence: 1 });
     expect(await nameChatActivitySpans(makeCtx(storage, { nextSequence }), 1, extraSpans)).toEqual({});
+
+    // Collaborator using a personal (non-deployment) model receives titles without writing shared cache.
+    const collabStorage = makeOverseerStorage(makeMockStorage());
+    const { nextSequence: collabNext } = seedChat(collabStorage, 3);
+    spyFetch(() => makeSseResponse(JSON.stringify({ "p:1:1": "Personal endpoint title" })));
+    expect(await nameChatActivitySpans(
+      makeCtx(collabStorage, { nextSequence: collabNext, isOwner: false }),
+      3,
+      [{ kind: "phase", firstSequence: 1, lastSequence: 1 }],
+    )).toEqual({ "p:1:1": "Personal endpoint title" });
+    expect([...collabStorage.chatActivityTitles.list()]).toEqual([]);
+
+    // Concurrent viewers requesting the same span coalesce under the per-chat lock and spend 1 budget slot.
+    const concStorage = makeOverseerStorage(makeMockStorage());
+    const { nextSequence: concNext } = seedChat(concStorage, 4);
+    const { spy: concSpy } = spyFetch(async () => {
+      await Promise.resolve();
+      return makeSseResponse(JSON.stringify({ "p:1:1": "Coalesced once" }));
+    });
+    concSpy.mockClear();
+    const concurrentResults = await Promise.all(
+      Array.from({ length: 16 }, () =>
+        nameChatActivitySpans(
+          makeCtx(concStorage, { env: limitedEnv, nextSequence: concNext }),
+          4,
+          [{ kind: "phase", firstSequence: 1, lastSequence: 1 }],
+        ),
+      ),
+    );
+    expect(concSpy).toHaveBeenCalledTimes(1);
+    expect(concStorage.chatActivityNamingBudget.get(4)?.used).toBe(1);
+    for (const r of concurrentResults) expect(r).toEqual({ "p:1:1": "Coalesced once" });
 
     // Wide span (>80 rows) with intervening changes records stops early and keeps head + tail.
     const wideStorage = makeOverseerStorage(makeMockStorage());

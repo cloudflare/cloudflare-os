@@ -17224,6 +17224,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         nextSequence: this.impl.nextChatSequencePeek(chatId),
         active: meta.activeAgent !== undefined,
         restricted: this.impl.storage.containsRestrictedData.get(),
+        isOwner: this.clientUserId === this.impl.ownerId,
         getCallerQuickModel: async () => {
           let userMeta = await retryOnDoReset(
               () => this.#clientUser.getChatContext(null), this.impl.logger);

@@ -104,12 +104,15 @@ function clipAtWordBoundary(text: string, maxChars: number): string {
   return `${trimTrailingChars(cut, ",;:-").trimEnd()}...`;
 }
 
+/** Maximum prefix scanned for a leading `//` intent comment (bounds streaming render work). */
+const MAX_CODE_PREFIX_CHARS = 512;
+
 /**
  * Extracts a short, single-line intent from the leading `//` comment of an `executeCode` module.
  *
- * Returns `null` when the code has no usable leading comment, when the comment is a directive or
- * placeholder, when the input is malformed, or (with `streaming: true`) before the first non-blank
- * line ends with a newline.
+ * Returns `null` when the code has no usable leading comment within the scanned prefix, when the
+ * comment is a directive or placeholder, when the input is malformed, or (with `streaming: true`)
+ * before the first non-blank line ends with a newline.
  */
 export function extractCodeIntent(
   code: unknown,
@@ -117,15 +120,20 @@ export function extractCodeIntent(
 ): string | null {
   if (typeof code !== "string" || code.length === 0) return null;
 
+  const truncated = code.length > MAX_CODE_PREFIX_CHARS;
+  const head = truncated ? code.slice(0, MAX_CODE_PREFIX_CHARS) : code;
   let lineStart = 0;
   let firstLine = "";
   let terminated = false;
 
-  while (lineStart < code.length) {
-    const nl = code.indexOf("\n", lineStart);
-    const rawLine = nl === -1 ? code.slice(lineStart) : code.slice(lineStart, nl);
+  while (lineStart < head.length) {
+    const nl = head.indexOf("\n", lineStart);
+    const rawLine = nl === -1 ? head.slice(lineStart) : head.slice(lineStart, nl);
     const trimmed = rawLine.trim();
     if (trimmed.length > 0) {
+      // If the buffer was clipped before this line ended, fall back rather than parsing a partial
+      // line (which could also split a credential token across the prefix boundary).
+      if (nl === -1 && truncated) return null;
       firstLine = trimmed;
       terminated = nl !== -1;
       break;
