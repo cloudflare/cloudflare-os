@@ -245,36 +245,10 @@ export function matchesMedia(item: Data, options: Data) {
   );
 }
 
-function simulateMedia(
-  items: Data[],
-  r: Ref,
-  method: string,
-  args: Data,
-  changes: Change[],
-  first: boolean,
-) {
-  const folders = method === "listFolders";
+function simulateMedia(items: Data[], r: Ref, args: Data, changes: Change[], first: boolean) {
   const options = obj(args.options ?? {});
-  const query = String(args.query ?? options.query ?? "")
-    .trim()
-    .toLowerCase();
   const folder = r.kind === "MediaFolder" ? r.id : undefined;
   for (const x of changes) {
-    if (folders) {
-      if (
-        first &&
-        x.method === "createFolder" &&
-        String(x.args.name).toLowerCase().includes(query)
-      ) {
-        items.unshift({ id: x.key, name: x.args.name });
-      }
-      if (x.ref.kind === "MediaFolder") {
-        const i = items.findIndex((item) => item.id === x.ref.id);
-        if (i >= 0 && x.method === "delete") items.splice(i, 1);
-        if (i >= 0 && x.method === "rename") items[i].name = x.args.name;
-      }
-      continue;
-    }
     if (first && x.method === "upload") {
       const data = provisionalAsset(x, x.ref.kind === "MediaFolder" ? x.ref.id : undefined);
       if (matchesMedia(data, options)) items.unshift(data);
@@ -288,7 +262,7 @@ function simulateMedia(
   }
   // Filter once after the last move so an asset can leave and return, and a
   // pending upload can be moved before the provider has assigned it an ID.
-  if (!folders && (folder || options.unfiledOnly))
+  if (folder || options.unfiledOnly)
     for (let i = items.length - 1; i >= 0; i--) {
       if (folder ? items[i].folderId !== folder : items[i].folderId != null) items.splice(i, 1);
     }
@@ -478,11 +452,8 @@ function simulateList(
   changes: Change[],
   first: boolean,
 ) {
-  if (
-    ["MediaLibrary", "MediaFolder"].includes(r.kind) &&
-    ["listFolders", "list"].includes(method)
-  ) {
-    simulateMedia(items, r, method, args, changes, first);
+  if (["MediaLibrary", "MediaFolder"].includes(r.kind) && method === "list") {
+    simulateMedia(items, r, args, changes, first);
     return;
   }
   if (r.kind === "Discussion" && method === "list")

@@ -9,7 +9,7 @@ import type { Change } from "./writes";
 // capabilities inherit only the groups that are reachable from the binding.
 const eligible: Partial<Record<Kind, string>> = {
   Collection: "createDraft createTranslation duplicate",
-  Entry: "update setTerms acquireLock releaseLock",
+  Entry: "update setTerms releaseLock",
   // Rule 1 allows restore. EmDash clears the live revision and schedule and restores a draft.
   TrashedEntry: "restore",
   Discussion: "start updateAnchors",
@@ -41,7 +41,9 @@ const reviewOnly: Partial<Record<Kind, string>> = {
   // Rule 5 covers publication, including a visitor comment that can go live immediately.
   // Rule 1 covers unpublished removals, discarded drafts and trash.
   // Restoring a revision also replaces live references on the translation group.
-  Entry: "restoreRevision postComment publish unpublish schedule unschedule discardDraft trash",
+  // Rule 7. Even a claim without takeover can revoke a same-account lease.
+  Entry:
+    "acquireLock restoreRevision postComment publish unpublish schedule unschedule discardDraft trash",
   // Rule 1 covers permanent deletion, replacement and cleanup.
   TrashedEntry: "deletePermanently",
   // Rule 2 covers email to earlier participants, even on replies without mentions.
@@ -196,8 +198,6 @@ export function verdict(ref: Ref, method: string, args: Data, requiresReview: bo
     (method !== "update" || Object.keys(obj(args.patch)).some((key) => key !== "name"))
   )
     return false;
-  // Rule 7 covers revoking another editor’s lock.
-  if (method === "acquireLock" && obj(args.options ?? {}).takeover) return false;
   // Rule 5 covers publishing, deployment, live navigation, moderation and import execution.
   if (requiresReview || ref.kind === "WidgetArea" || (ref.kind === "Menu" && method !== "rename"))
     return false;
@@ -262,6 +262,10 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
         ? " The existing publication schedule stays in place. The restored content can go live at the scheduled time without another approval."
         : "") +
       " Workshop checks for changes just before the restore, but EmDash can still overwrite a simultaneous edit.";
+  if (x.ref.kind === "Entry" && x.method === "acquireLock")
+    summary = obj(x.args.options ?? {}).takeover
+      ? "Take over the edit lock. This can replace another editor’s lease, including one held by a different account."
+      : "Acquire the edit lock. This can replace another chat’s or browser’s lease on the same EmDash account.";
   if (x.ref.kind === "Entry" && x.method === "unschedule")
     summary =
       "Cancel the scheduled publication. Workshop checks the saved time just before cancellation, but a simultaneous change can still be cancelled.";

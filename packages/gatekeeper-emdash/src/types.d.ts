@@ -159,7 +159,8 @@ export interface EmDashCollectionEntry extends EmDashEntry {
    */
   unschedule(): Promise<void>;
 
-  /** Takes or refreshes this chat's lease on this binding. An explicit takeover replaces the holder. */
+  /** Requires approval. Can replace another chat's or browser's lease on this account.
+   * With takeover, it can also replace a different user's lease. */
   acquireLock(options?: { takeover?: boolean }): Promise<void>;
 
   /** Releases this chat's lease. Reports a failed action if it has expired or belongs to another chat. */

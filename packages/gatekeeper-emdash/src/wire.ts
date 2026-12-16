@@ -73,6 +73,15 @@ export class ProviderError extends Error {
 /** A complete catalog check found the selected definition unusable. */
 export class PluginDefinitionError extends Error {}
 
+// JSON-RPC errors can quote site data, including in a nested cause. Keep
+// locally constructed refusals distinct from an indeterminate MCP failure.
+function mcpFailure(error: unknown): never {
+  if (error instanceof PluginDefinitionError || error instanceof ProviderError) throw error;
+  if (error instanceof McpCallNotDispatchedError)
+    throw new McpCallNotDispatchedError("The EmDash MCP request could not be sent.");
+  throw new Error("The EmDash MCP request failed.");
+}
+
 type PluginView = "pin" | "summary" | "schema";
 type Plugin = McpTool & { hash: string };
 type PluginSummary = McpTool & { unavailable?: string };
@@ -349,7 +358,7 @@ export class EmDashApi implements Source {
   plugins(names: string[], view: PluginView) {
     return withClient({}, this.account, endpoint(this.origin), (client) =>
       catalogTools(client, names, view),
-    );
+    ).catch(mcpFailure);
   }
   #catalog?: { epoch: string; expires: number; value: Promise<McpTool[]> };
   async tools() {
@@ -367,7 +376,7 @@ export class EmDashApi implements Source {
       endpoint(this.origin),
       async (client) =>
         (await client.listMatchingToolIndex(512, (tool) => !tool.name.includes("__"))).tools,
-    );
+    ).catch(mcpFailure);
   }
   async pluginPage(search: string, offset: number) {
     return withClient({}, this.account, endpoint(this.origin), async (client) => {
@@ -385,7 +394,7 @@ export class EmDashApi implements Source {
         return true;
       });
       return summaries.map((tool) => ({ ...tool, unavailable: issues.get(tool.name) }));
-    });
+    }).catch(mcpFailure);
   }
   async tool(name: string, args: Data, write = false, hash?: string) {
     let attempted = false;
@@ -413,7 +422,7 @@ export class EmDashApi implements Source {
       // withClient checks the live generation inside tools/call. A typed
       // refusal guarantees this call never ran. Preserve earlier dispatches.
       if (attempted && !(error instanceof McpCallNotDispatchedError)) this.onDispatch?.();
-      throw error;
+      return mcpFailure(error);
     });
     if (write) this.onDispatch?.();
     const text = result.content

@@ -164,6 +164,10 @@ function listSearch(value: unknown) {
   return q ? { q } : {};
 }
 
+function folderNameKey(value: string) {
+  return value.trim().normalize("NFKC").toLowerCase();
+}
+
 function configuredTitle(model?: Data) {
   return typeof model?.titleField === "string" ? model.titleField : undefined;
 }
@@ -1178,12 +1182,56 @@ export async function lookup(
         return media(x, api);
       });
     }
-    case "MediaLibrary.listFolders":
+    case "MediaLibrary.listFolders": {
       add("folders");
-      return page(await api.get("media/folders", { ...query, ...listSearch(a.query) }), (x) => {
-        add("folder", x.id);
-        return pick(x, "id name");
-      });
+      const data = await api.get("media/folders", { ...query, ...listSearch(a.query) });
+      const items = rows(data.items);
+      const names = new Map<string, string | null>();
+      for (const change of pending) {
+        if (change.method === "createFolder") names.set(change.key, str(change.args.name).trim());
+        if (change.ref.kind !== "MediaFolder") continue;
+        if (change.method === "delete") names.set(str(change.ref.id), null);
+        if (change.method === "rename") names.set(str(change.ref.id), str(change.args.name).trim());
+      }
+      const term = folderNameKey(String(a.query ?? ""));
+      const matches = (name: string) => folderNameKey(name).includes(term);
+      // Saved matches stay on their provider page. Add only new matches to
+      // the first page so a rename cannot duplicate a later cursor row.
+      if (!cursor) {
+        for (const [folderId, name] of names) {
+          if (!name || !matches(name) || items.some((item) => item.id === folderId)) continue;
+          if (!temporary(folderId)) {
+            if (!term) continue;
+            try {
+              const saved = assertId(
+                record(await api.get("media/folders/" + seg(folderId))),
+                folderId,
+              );
+              if (matches(str(saved.name))) continue;
+            } catch (error) {
+              if (
+                error instanceof ProviderError &&
+                error.status === 404 &&
+                error.code === "NOT_FOUND"
+              )
+                continue;
+              throw error;
+            }
+          }
+          items.unshift({ id: folderId, name });
+        }
+      }
+      return result(
+        items.flatMap((item) => {
+          const folderId = str(item.id);
+          const name = names.has(folderId) ? names.get(folderId) : str(item.name);
+          if (!name || !matches(name)) return [];
+          if (!temporary(folderId)) add("folder", folderId);
+          return [{ id: folderId, name }];
+        }),
+        data,
+      );
+    }
     case "MediaFolder.read":
       add("folder", r.id);
       return result(

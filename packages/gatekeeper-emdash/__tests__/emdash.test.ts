@@ -1332,7 +1332,7 @@ describe("queued changes", () => {
       const collection = await session({ kind: "Collection", id: "posts" });
       await collection.write("createDraft", { input: { fields: { title: "Editorial" } } });
       const [id] = queue.submitAction.mock.calls[0];
-      await expect(actions.apply(id)).rejects.toThrow("generation changed");
+      await expect(actions.apply(id)).rejects.toThrow("The EmDash MCP request could not be sent.");
       expect(fetcher).not.toHaveBeenCalled();
       await actions.apply(id);
       expect(fetcher).toHaveBeenCalledTimes(1);
@@ -4539,6 +4539,20 @@ describe("domain behavior and observer coverage", () => {
     ).rejects.toThrow("8 MiB");
     expect(queue.submitAction).not.toHaveBeenCalled();
   });
+  it.each([undefined, false, true])(
+    "requires review for an edit lock with takeover %s",
+    async (takeover) => {
+      const { session, queue } = setup();
+      const entry = await session(collectionEntry);
+      await entry.write("acquireLock", takeover === undefined ? {} : { options: { takeover } });
+      const [, approval] = queue.submitAction.mock.calls[0];
+      expect(approval.autoApprovable).toBe(false);
+      expect(JSON.stringify(approval)).toContain(
+        takeover ? "different account" : "same EmDash account",
+      );
+      expect(allowedKinds(grant).map((kind) => kind.tag)).not.toContain("emdash-entry-acquirelock");
+    },
+  );
   it("keeps edit leases stable across turns and separate across branches", async () => {
     const { session, queue, actions, send, get } = setup();
     const ref = { ...article, single: false };
@@ -5654,6 +5668,50 @@ describe("domain behavior and observer coverage", () => {
     get.mockResolvedValue({ taxonomy: { ...current, translationGroup: "other" } });
     await expect(taxonomy.read("read")).rejects.toThrow("taxonomy changed");
   });
+  it("matches the final folder names without pulling a later provider match onto page one", async () => {
+    const { session, get, queue } = setup();
+    const news = { id: "news", name: "News" };
+    const old = { id: "old", name: "Archive 2020" };
+    const other = { id: "other", name: "Archive 2019" };
+    get.mockImplementation(async (path, params) => {
+      if (path === "media/folders/news") return { item: news };
+      if (path === "media/folders/old") return { item: old };
+      if (path !== "media/folders") throw Error(path);
+      if (params?.q === "news") return { items: [news] };
+      if (params?.cursor === "next") return { items: [old] };
+      return { items: [other], nextCursor: "next" };
+    });
+    const library = await session({ kind: "MediaLibrary" }, "editing");
+    const rename = (id: string, name: string) =>
+      library.child("MediaFolder", id).write("rename", { name });
+    await rename(news.id, " Ａrchive ");
+    await rename(old.id, "Archive 2021");
+    const created = await library.write("createFolder", { name: "News copy" });
+    await rename(created, "Archive copy");
+    expect(await library.read("listFolders", { query: "news" })).toEqual([]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["folders"]]),
+    );
+    const pages = library.pages<Data[]>("listFolders", { query: " ARCHIVE " });
+    expect(await pages.next()).toEqual([
+      { id: created, name: "Archive copy" },
+      { id: news.id, name: "Ａrchive" },
+      other,
+    ]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["folders"], ["folder", news.id], ["folder", other.id]]),
+    );
+    expect(await pages.next()).toEqual([{ id: old.id, name: "Archive 2021" }]);
+    expect(get).toHaveBeenLastCalledWith("media/folders", {
+      cursor: "next",
+      q: "ARCHIVE",
+      limit: 40,
+    });
+    expect(await pages.next()).toBeNull();
+    pages.close();
+    const reader = await session({ kind: "MediaLibrary" }, "other");
+    expect(await reader.read("listFolders", { query: "news" })).toEqual([news]);
+  });
   it.each(["target", null])(
     "previews an incoming asset in %s and records the destination and asset",
     async (target) => {
@@ -5864,6 +5922,42 @@ describe("domain behavior and observer coverage", () => {
     expect(queue.authorizeObservation.mock.calls.every(([d]) => d.containsRestrictedData)).toBe(
       true,
     );
+  });
+  it("keeps MCP error text out of observer failures and preserves dispatch state", async () => {
+    let sessionId: string | null = "current";
+    const real = new EmDashApi(origin, {
+      epoch: async () => "first",
+      getConnection: async () => ({ authorization: "test", sessionId, generation: 1 }),
+      hasPluginScope: async () => true,
+      assertConnectionCurrent: vi.fn(),
+      setMcpSessionId: vi.fn(),
+      noteCredentialsExpired: vi.fn(),
+    });
+    const error = { code: -32603, message: "provider detail" };
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const { id } = (await new Request(url, init).json()) as Data;
+      return Response.json({ jsonrpc: "2.0", id, error });
+    });
+    try {
+      for (const need of [
+        ["history", "posts", "one"],
+        ["byline", "writer"],
+      ] as const) {
+        await expect(canRead(real, requirements(origin, [[...need]]))).rejects.toThrow(
+          /^The EmDash MCP request failed\.$/,
+        );
+      }
+      await expect(real.pluginPage("", 0)).rejects.toThrow(/^The EmDash MCP request failed\.$/);
+      const dispatch = vi.fn();
+      const action = real.forAction("first", dispatch);
+      await expect(action.tool("content_update", {}, true)).rejects.toThrow("request failed");
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      sessionId = null;
+      await expect(action.tool("content_update", {}, true)).rejects.toThrow("could not be sent");
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
   it.each(["schema", "description"])(
     "checks changes beyond the MCP %s display limit",
