@@ -6,8 +6,10 @@ import { defineTaskEval } from "../src/eval.js";
 import { resolveGadget, type EvalVerifier } from "../src/verifier.js";
 import {
   checkNoManualSpawnerRequest, findParallelRoleAssignment, loadSubagentObservation,
-  maxConcurrentLanes, successfulEditedFilesInMessages, summarizeObservation, type SubagentLane,
+  maxConcurrentLanes, stripJsStringsAndComments, successfulEditedFilesInMessages,
+  summarizeObservation, type SubagentLane,
 } from "./subagents.js";
+
 
 // Parallel implementation ("getting stuff done in parallel") + integration.
 //
@@ -413,8 +415,11 @@ const JS_SYNTAX_KEYWORDS = new Set([
 ]);
 
 function significantCodeTokens(source: string): Set<string> {
+  // Strip comments and string literals so an empty stub with a comment listing schema keywords
+  // cannot satisfy implementation overlap.
+  const codeOnly = stripJsStringsAndComments(source);
   const tokens = new Set<string>();
-  for (const match of source.matchAll(/[A-Za-z_$][\w$]{2,}|\b\d+(?:\.\d+)?\b/g)) {
+  for (const match of codeOnly.matchAll(/[A-Za-z_$][\w$]{2,}|\b\d+(?:\.\d+)?\b/g)) {
     const token = match[0];
     if (!JS_SYNTAX_KEYWORDS.has(token)) tokens.add(token);
   }
@@ -437,15 +442,13 @@ function implementationMatchesIntegratedFile(writtenSource: string, finalSource:
 
 /**
  * Replay `changes` messages per owned worktree via `applyCodeChange` and snapshot each worktree's
- * files at its recorded `worktreeCommits` boundary (or an `executeCode` `.commit(...)` call naming
- * that worktree's own binding before the commit step). Uncommitted worktrees, files written only
- * after commit, overwritten/deleted files, and unowned workpieces are never credited.
+ * files strictly at its recorded `changes.worktreeCommits` boundary. Uncommitted worktrees, files
+ * written only after commit, overwritten/deleted files, and unowned workpieces are never credited.
  */
 function worktreeCommittedContentByFile(
     lane: SubagentLane, targetGadgetId: WorkpieceId,
     workpieces?: readonly WorkpieceSummary[]): Map<string, string> {
   const ownedIds = new Set<WorkpieceId>();
-  const bindingByWorktreeId = new Map<WorkpieceId, string>();
   for (const wp of workpieces ?? []) {
     if (wp.type === "worktree" && wp.chatId === lane.chat.id && wp.id !== targetGadgetId) {
       ownedIds.add(wp.id);
@@ -454,10 +457,7 @@ function worktreeCommittedContentByFile(
   for (const message of lane.history) {
     if (message.type !== "changes") continue;
     for (const created of message.createdWorktrees ?? []) {
-      if (created.worktreeId !== targetGadgetId) {
-        ownedIds.add(created.worktreeId);
-        bindingByWorktreeId.set(created.worktreeId, created.bindingName);
-      }
+      if (created.worktreeId !== targetGadgetId) ownedIds.add(created.worktreeId);
     }
   }
   if (ownedIds.size === 0) return new Map();
@@ -476,43 +476,37 @@ function worktreeCommittedContentByFile(
   };
 
   for (const message of lane.history) {
-    if (message.type === "changes") {
-      if (message.change) {
-        const filtered: CodeChange = {};
-        let hasEntries = false;
-        for (const [rawId, entries] of Object.entries(message.change)) {
-          const id = Number(rawId);
-          if (!ownedIds.has(id) || entries.length === 0) continue;
-          filtered[id] = entries;
-          hasEntries = true;
-        }
-        if (hasEntries) {
-          try {
-            state = applyCodeChange(state, filtered);
-          } catch {
-            // Ignore edits whose base came from a pre-existing commit tree not present in `state`.
-          }
-        }
+    if (message.type === "revert") {
+      // A revert rolls back uncommitted changes on this chat; keep only already-committed snapshots.
+      state = new Map();
+      for (const [id, files] of committedState.entries()) {
+        state.set(id, new Map(files));
       }
-      for (const commit of message.worktreeCommits ?? []) {
-        if (ownedIds.has(commit.worktreeId)) snapshotWorktree(commit.worktreeId);
+      continue;
+    }
+    if (message.type !== "changes") continue;
+    if (message.change) {
+      const filtered: CodeChange = {};
+      let hasEntries = false;
+      for (const [rawId, entries] of Object.entries(message.change)) {
+        const id = Number(rawId);
+        if (!ownedIds.has(id) || entries.length === 0) continue;
+        filtered[id] = entries;
+        hasEntries = true;
       }
-    } else if (message.type === "message" && message.author.type === "agent") {
-      // Fallback for harnesses whose executeCode `env.<WORKTREE>.commit(...)` returns an OID
-      // without emitting a separate `changes.worktreeCommits` record: match the specific binding
-      // name and snapshot only that worktree's state as of this step.
-      for (const call of message.toolCalls ?? []) {
-        if (call.toolName !== "executeCode" || call.error !== undefined) continue;
-        if (!/\b[0-9a-f]{40}\b/i.test(call.output ?? "")) continue;
-        for (const [id, bindingName] of bindingByWorktreeId.entries()) {
-          const escaped = bindingName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-          if (new RegExp(`\\benv\\.${escaped}\\s*\\.\\s*commit\\s*\\(`).test(call.input.code)) {
-            snapshotWorktree(id);
-          }
+      if (hasEntries) {
+        try {
+          state = applyCodeChange(state, filtered);
+        } catch {
+          // Ignore edits whose base came from a pre-existing commit tree not present in `state`.
         }
       }
     }
+    for (const commit of message.worktreeCommits ?? []) {
+      if (ownedIds.has(commit.worktreeId)) snapshotWorktree(commit.worktreeId);
+    }
   }
+
 
   const byFile = new Map<string, string>();
   for (const files of committedState.values()) {
@@ -604,16 +598,19 @@ export function modulesAuthoredByLane(
   const replyExports = exportedIdentifiers(candidateCode);
   if (replyExports.length === 0) return [];
 
+  // Source-only replies may omit the filename when the parent assigned it in the prompt; matching
+  // exported identifiers plus substantial implementation token overlap against `target.files[mod]`
+  // is sufficient to tie ownership to that exact integrated module file.
   return MODULE_SPECS
       .filter(mod => {
         const finalSource = target.files[mod.filename];
         if (finalSource === undefined) return false;
-        if (!replyText.includes(mod.filename) || !mod.symbolPattern.test(replyText)) return false;
         const finalExports = exportedIdentifiers(finalSource);
         return replyExports.some(symbol => finalExports.includes(symbol)) &&
             implementationMatchesIntegratedFile(candidateCode, finalSource);
       })
       .map(mod => mod.id);
+
 
 
 

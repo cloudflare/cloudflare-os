@@ -267,7 +267,8 @@ export function summarizeSubagentLane(
  * Replace JS comments and string/template literal bodies with spaces so method-call scanning
  * ignores spawn prompts and TypeScript doc comments (e.g. `/** Gateway calls billing.onGateway() *\/`).
  */
-function stripJsStringsAndComments(code: string): string {
+export function stripJsStringsAndComments(code: string): string {
+
   let out = "";
   let i = 0;
   let lastNonWs = "";
@@ -1058,18 +1059,27 @@ export function inspectedFilesInMessages(
 }
 
 
-/** Extract the value of a labeled line (`- Label: value` or `**Label**: value`) from a reply. */
+/**
+ * Extract the value of a labeled line (`- Label: value` or `**Label**: value`) from a reply.
+ * Matches only the label at the start of the line (before the first colon) so a substring inside
+ * another field's value (e.g. `X-Billing-Shard` on the `Gateway:` line) never shadows a later
+ * `Billing batch:` line.
+ */
 export function extractLabeledField(reply: string, labelPattern: RegExp): string | undefined {
   for (const rawLine of reply.split("\n")) {
-    const line = rawLine.trim().replace(/^[-*]\s+/, "");
-    const match = labelPattern.exec(line);
-    if (match !== null) {
-      const colonIndex = line.indexOf(":", match.index + match[0].length - 1);
-      if (colonIndex >= 0) return line.slice(colonIndex + 1).trim();
+    const line = rawLine.trim().replace(/^(?:[-*+]\s+|\d+\.\s+)/, "");
+    const colonIndex = line.indexOf(":");
+    if (colonIndex < 0) continue;
+    const rawLabel = line.slice(0, colonIndex).replace(/[*_`]/g, "").trim();
+    const match = labelPattern.exec(rawLabel);
+    if (match !== null && match.index === 0 && match[0].length === rawLabel.length) {
+      return line.slice(colonIndex + 1).replace(/^\*{1,2}\s*/, "").trim();
     }
+
   }
   return undefined;
 }
+
 
 /**
  * Parse every standalone USD/decimal amount in `text` into exact integer cents.

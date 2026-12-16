@@ -63,7 +63,8 @@ export interface AgentMessageSender extends RpcTarget {
   /**
    * Deliver a plain text message to this agent. If the agent is running, it receives the message
    * at its next step boundary without ending its turn. If the agent is idle, the message wakes it.
-   * Resolves once durably queued.
+   * Messages sent through a spawner-issued sender are attributed to the spawner that created this
+   * agent. Resolves once durably queued.
    */
   sendMessage(text: string): Promise<void>;
 }
@@ -107,8 +108,10 @@ export interface SpawnedAgent extends RpcTarget {
   /**
    * Returns a persistent, send-only capability for this agent (`AgentMessageSender`). Hand this
    * stub to another agent to enable direct peer messaging without exposing outcome reads or stop().
+   * Messages delivered through this sender are attributed to the spawner that created this agent.
    */
   getMessageSender(): Promise<RpcStub<AgentMessageSender>>;
+
 
   /**
    * Read the current or settled outcome of this handle's assigned task. If a human later prompts

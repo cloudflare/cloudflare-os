@@ -321,13 +321,54 @@ export function validateGrantBindingName(name: string): void {
 }
 
 /**
+ * Truncate text to at most `limit` chars while preserving both head (turn-1 findings) and tail
+ * (later peer revisions) around an explicit truncation notice.
+ */
+function truncateHeadTail(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  if (limit <= 40) return text.slice(0, Math.max(0, limit));
+  const notice = `\n...[truncated ${text.length - limit} chars]...\n`;
+  const keep = Math.max(0, limit - notice.length);
+  const head = Math.floor(keep * 0.45);
+  const tail = keep - head;
+  return `${text.slice(0, head)}${notice}${text.slice(text.length - tail)}`;
+}
+
+/**
+ * Bound a single `SpawnedAgentOutcome` before persisting it inside `chatContext` (e.g. on human
+ * takeover) so arbitrarily long multi-turn worker histories never exceed the DO storage value cap.
+ */
+export function boundSpawnedAgentOutcome(
+    outcome: SpawnedAgentOutcome, maxReplyChars: number): SpawnedAgentOutcome {
+  if (outcome.status === "running") return outcome;
+  const { lastReply, ...rest } = outcome;
+  const boundedReply = lastReply !== undefined && maxReplyChars > 0
+      ? truncateHeadTail(lastReply, maxReplyChars)
+      : undefined;
+  if (rest.status === "failed") {
+    return {
+      ...rest,
+      error: truncateHeadTail(rest.error, Math.min(Math.max(maxReplyChars, 64), 512)),
+      ...(boundedReply !== undefined ? { lastReply: boundedReply } : {}),
+    };
+  }
+  return {
+    ...rest,
+    ...(boundedReply !== undefined ? { lastReply: boundedReply } : {}),
+  };
+}
+
+/**
  * Bound a `waitForAgents` result so its serialized JSON (both model-visible and persisted on
  * `AiToolCall.output`) is guaranteed to stay within `maxChars`. Preserves head and tail of long
- * worker replies; if even compact metadata for every lane cannot fit, drops trailing lanes and
- * returns `includedTokens` so callers advance `pendingWaitObservations` only for disclosed lanes.
+ * worker replies; if even compact metadata for every lane cannot fit, prioritizes lanes in
+ * `priorityTokens` (e.g. unobserved transitions that woke the wait) first and omits trailing lanes
+ * so callers advance `pendingWaitObservations` only for disclosed lanes.
  */
 export function boundWaitForAgentsOutput(
-    output: WaitForAgentsOutput, maxChars: number): {
+    output: WaitForAgentsOutput,
+    maxChars: number,
+    priorityTokens?: ReadonlySet<string>): {
       output: WaitForAgentsOutput;
       includedTokens: Set<string>;
     } {
@@ -335,15 +376,14 @@ export function boundWaitForAgentsOutput(
     return { output, includedTokens: new Set(output.agents.map(a => a.token)) };
   }
 
-  const truncateText = (text: string, limit: number): string => {
-    if (text.length <= limit) return text;
-    if (limit <= 40) return text.slice(0, Math.max(0, limit));
-    const notice = `\n...[truncated ${text.length - limit} chars]...\n`;
-    const keep = Math.max(0, limit - notice.length);
-    const head = Math.floor(keep * 0.45);
-    const tail = keep - head;
-    return `${text.slice(0, head)}${notice}${text.slice(text.length - tail)}`;
-  };
+  // Place waking/unobserved transitions first whenever truncation occurs so the lane that woke
+  // waitForAgents always gets first claim on the budget and can advance its observation cursor.
+  const orderedAgents = priorityTokens && priorityTokens.size > 0
+      ? [
+        ...output.agents.filter(a => priorityTokens.has(a.token)),
+        ...output.agents.filter(a => !priorityTokens.has(a.token)),
+      ]
+      : output.agents;
 
   const applyBudget = (
       agents: WaitForAgentsOutput["agents"],
@@ -351,48 +391,24 @@ export function boundWaitForAgentsOutput(
       titleLimit: number): WaitForAgentsOutput => ({
     reason: output.reason,
     agents: agents.map((agent) => {
-      const title = truncateText(agent.title, titleLimit);
-      const { outcome } = agent;
-      if (outcome.status === "running") return { ...agent, title };
-      const nextReply = outcome.lastReply !== undefined && perAgentLimit > 0
-          ? truncateText(outcome.lastReply, perAgentLimit)
-          : undefined;
-      if (outcome.status === "failed") {
-        const nextErr = truncateText(outcome.error, Math.min(Math.max(perAgentLimit, 64), 256));
-        return {
-          ...agent,
-          title,
-          outcome: {
-            ...outcome,
-            error: nextErr,
-            ...(nextReply !== undefined ? { lastReply: nextReply } : {}),
-          },
-        };
-      }
-      return {
-        ...agent,
-        title,
-        outcome: {
-          ...outcome,
-          ...(nextReply !== undefined ? { lastReply: nextReply } : {}),
-        },
-      };
+      const title = truncateHeadTail(agent.title, titleLimit);
+      const boundedOutcome = boundSpawnedAgentOutcome(agent.outcome, perAgentLimit);
+      return { ...agent, title, outcome: boundedOutcome };
     }),
   });
 
   const replyCount = Math.max(
-      1, output.agents.filter(a => a.outcome.status !== "running" && a.outcome.lastReply).length);
+      1, orderedAgents.filter(a => a.outcome.status !== "running" && a.outcome.lastReply).length);
   let budget = Math.max(128, Math.floor((maxChars - 1024) / replyCount));
-  let bounded = applyBudget(output.agents, budget, 120);
+  let bounded = applyBudget(orderedAgents, budget, 120);
   while (JSON.stringify(bounded).length > maxChars && budget > 32) {
     budget = Math.max(32, Math.floor(budget * 0.65));
-    bounded = applyBudget(output.agents, budget, 120);
+    bounded = applyBudget(orderedAgents, budget, 120);
   }
   if (JSON.stringify(bounded).length > maxChars) {
-    bounded = applyBudget(output.agents, 0, 80);
+    // Zero-reply metadata-only fallback: boundSpawnedAgentOutcome(outcome, 0) omits `lastReply`.
+    bounded = applyBudget(orderedAgents, 0, 80);
   }
-  // If too many lanes were requested to fit even zero-reply metadata, keep only the prefix that
-  // fits cleanly inside `maxChars`; omitted lanes stay unobserved for a subsequent waitForAgents.
   if (JSON.stringify(bounded).length > maxChars) {
     const fitted: WaitForAgentsOutput["agents"] = [];
     for (const agent of bounded.agents) {
@@ -405,7 +421,6 @@ export function boundWaitForAgentsOutput(
   return { output: bounded, includedTokens: new Set(bounded.agents.map(a => a.token)) };
 }
 
-
 /** Compact agent-facing docs for `env.AGENTS` and `env.<GADGET>.code.snapshot()` in executeCode. */
 export const CHAT_AGENTS_EXECUTE_CODE_DOCS = `
 * \`env.AGENTS\` lets this chat spawn parallel specialist agents using this chat's model without requesting a connection:
@@ -414,9 +429,11 @@ export const CHAT_AGENTS_EXECUTE_CODE_DOCS = `
   - \`grants\` MUST be a plain object mapping binding names to capabilities (NOT an array):
     \`laneA.start({ prompt: "...", grants: { CONTEXT: env.CONTEXT, VAULT_CODE: await env.VAULT_API.code.snapshot(), peerB: laneB.sender() } });\`
   - Shorthand for independent lanes: \`env.AGENTS.spawn(title, { prompt, grants: { CONTEXT: env.CONTEXT } })\`.
+  - For code-authoring builds, ask each worker to write named ES modules (\`export function ...\`) in its private worktree, commit with \`await env.<WORKTREE>.commit(message)\`, and return the commit OID so you can read via \`(await env.GIT.newWorktree(oid)).readFile(path)\` and integrate into the Gadget.
   - After spawning in \`executeCode\`, call \`waitForAgents\` in your next step to collect outcomes.
-  - Spawned agents can read granted bindings/snapshots, create private worktrees with \`createWorktree\` and commit (\`await env.<WORKTREE>.commit(message)\` -> report commit OID for \`(await env.GIT.newWorktree(oid)).readFile(path)\`), and message peers directly via \`await env.<peerName>.sendMessage(text)\`. They cannot edit Gadgets directly.
+  - Spawned agents can read granted bindings/snapshots, work in private worktrees, and message peers directly via \`await env.<peerName>.sendMessage(text)\`. They cannot edit Gadgets directly.
 `.trim();
+
 
 
 

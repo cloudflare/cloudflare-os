@@ -665,7 +665,8 @@ export interface AgentHooks {
                    initiator: AiChatAuthorInfo, initiatorModelId: string,
                    bindings: Record<string, ChatBindingEntry>,
                    onOutputText?: (delta: string) => void,
-                   worktreeTurn?: WorktreeTurnAccess, stopSignal?: AbortSignal): Promise<string>;
+                   worktreeTurn?: WorktreeTurnAccess, stopSignal?: AbortSignal,
+                   observeHead?: (gadgetId: WorkpieceId) => string | undefined): Promise<string>;
   consumeCapturedActions(chatId: number)
       : {actions: number[], accessedGadget: boolean, awaitDecision: boolean} | undefined;
   emitChatStreamEvent(chatId: number, event: AiChatStreamEvent): void;
@@ -1609,7 +1610,9 @@ The 'env' object contains this agent's granted bindings:
 let DELEGATED_WORKER_SYSTEM_PROMPT = `
 You are a specialist agent spawned by a workspace chat to perform a focused task.
 
-Use the regular file tools (\`readFile\`, \`grep\`, \`writeFile\`, \`editFile\`, \`createWorktree\`) and \`executeCode\` with the bindings granted to you below. You cannot modify Gadgets directly: for code-authoring tasks, create a private worktree with \`createWorktree\`, write and test your files there, commit them with \`await env.<WORKTREE>.commit(message)\` in \`executeCode\`, and include the commit OID and summary in your final response. When responding after an inbound peer message, include your complete reconciled findings.
+Use file tools (\`readFile\`, \`grep\`, \`writeFile\`, \`editFile\`, \`createWorktree\`) ONLY for worktrees and read-only code snapshots. For external resources such as Skills/Context Library or connected services, inspect their API with \`describeBinding\` and call them via \`executeCode\`.
+
+You cannot modify Gadgets directly: for code-authoring tasks, create a private worktree with \`createWorktree\`, write named ES modules (\`export function ...\`) there, commit with \`await env.<WORKTREE>.commit(message)\` in \`executeCode\`, and include the commit OID and summary in your final response. When responding after an inbound peer message, include your complete reconciled findings.
 
 Your \`env\` always contains \`env.GIT\` for reading and writing workspace git commits.
 `.trim();
@@ -4473,7 +4476,7 @@ async function runAgentPass(
                   toolCallId,
                   delta,
                 }),
-                worktreeTurnAccess, abortSignal);
+                worktreeTurnAccess, abortSignal, observeHead);
           } finally {
             // The buffer was empty when the execution started (above), so whatever it holds
             // now is the execution's.
@@ -4645,7 +4648,12 @@ async function runAgentPass(
           }
           let { output: rawOutput, observations } = await hooks.waitForAgents(
               chatId, tokens, mode ?? "any", abortSignal);
-          let { output, includedTokens } = boundWaitForAgentsOutput(rawOutput, MAX_TOOL_RESULT_CHARS);
+          let wakingChatIds = new Set(observations.map(obs => obs.chatId));
+          let priorityTokens = new Set(
+              rawOutput.agents.filter(a => wakingChatIds.has(a.chatId)).map(a => a.token));
+          let { output, includedTokens } = boundWaitForAgentsOutput(
+              rawOutput, MAX_TOOL_RESULT_CHARS, priorityTokens);
+
           let includedChatIds = new Set(
               output.agents.filter(a => includedTokens.has(a.token)).map(a => a.chatId));
           pendingWaitObservations.push(

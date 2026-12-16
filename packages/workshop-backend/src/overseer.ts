@@ -50,8 +50,9 @@ import {
   type StoredActionDescription, type TrackedSpawnedTaskRecord, type WorkpieceRecord, type WorktreeRecord,
 } from "./storage-schema/overseer-storage";
 import {
-  AGENTS_BINDING_NAME, deriveSpawnedAgentOutcome, findLegacyHumanTakeoverSeq,
-  hasUnobservedTaskTransition, isTextPendingCall, summarizeQueuedText, validateGrantBindingName,
+  AGENTS_BINDING_NAME, boundSpawnedAgentOutcome, deriveSpawnedAgentOutcome,
+  findLegacyHumanTakeoverSeq, hasUnobservedTaskTransition, isTextPendingCall, summarizeQueuedText,
+  validateGrantBindingName,
   type DecisionSummary, type ResolvedGrantDescriptor, type StagedAgentSpawn,
   type StagedDelegationBatch, type StagedPeerSend, type WaitForAgentsObservation,
   type WaitForAgentsOutput,
@@ -90,7 +91,8 @@ import {
   getGatewayModels,
   type AiGatewayLogRoute,
 } from "./ai-gateway";
-import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME } from "./agent";
+import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, MAX_TOOL_RESULT_CHARS, runAgent, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME } from "./agent";
+
 import { WorktreeSessionImpl } from "./worktree-session";
 import { GitImpl } from "./git-binding";
 import type { WorktreeGitPullHints, WorktreeReplicator } from "@gadgets/workshop-shared/worktree-replica";
@@ -615,6 +617,7 @@ class CodeModeDelegatorImpl extends NativeRpcTarget {
   #bindings: Record<string, ChatBindingEntry>;
   #liveGrants: Map<string, ResolvedGrantDescriptor>;
   #canSpawn: boolean;
+  #observeHead?: (gadgetId: WorkpieceId) => string | undefined;
   // Held per executeCode invocation so an outer failure (e.g. trace/log collection timeout after
   // entrypoint.run) drops the batch cleanly instead of publishing half-failed tool state.
   #resolvedBatch?: StagedDelegationBatch;
@@ -625,7 +628,8 @@ class CodeModeDelegatorImpl extends NativeRpcTarget {
       executionId: string,
       bindings: Record<string, ChatBindingEntry>,
       liveGrants: Map<string, ResolvedGrantDescriptor>,
-      canSpawn: boolean) {
+      canSpawn: boolean,
+      observeHead?: (gadgetId: WorkpieceId) => string | undefined) {
     super();
     this.#impl = impl;
     this.#chatId = chatId;
@@ -633,6 +637,7 @@ class CodeModeDelegatorImpl extends NativeRpcTarget {
     this.#bindings = bindings;
     this.#liveGrants = liveGrants;
     this.#canSpawn = canSpawn;
+    this.#observeHead = observeHead;
   }
 
   async snapshotGadget(bindingName: string): Promise<{ commitId: string; grantToken: string }> {
@@ -640,7 +645,7 @@ class CodeModeDelegatorImpl extends NativeRpcTarget {
       throw new Error("Code execution has ended.");
     }
     let snapshot = await this.#impl.snapshotGadgetForCodeMode(
-        this.#chatId, this.#bindings, bindingName);
+        this.#chatId, this.#bindings, bindingName, this.#observeHead);
     let grantToken = crypto.randomUUID();
     this.#liveGrants.set(grantToken, {
       kind: "codeSnapshot",
@@ -11178,7 +11183,12 @@ class OverseerImpl implements AgentHooks {
           hasQueuedWork: this.hasRunnablePendingAgentCalls(chatId) || this.#pendingCallDrains.has(chatId),
           ignoreActiveState: true,
         });
-    return { frozenAtSeq: this.nextChatSequencePeek(chatId), outcome };
+    // Bound persisted reply text well below DO storage's 2 MB single-value limit so long multi-turn
+    // delegated histories never block human follow-up messages.
+    return {
+      frozenAtSeq: this.nextChatSequencePeek(chatId),
+      outcome: boundSpawnedAgentOutcome(outcome, MAX_TOOL_RESULT_CHARS),
+    };
   }
 
   freezeOutcomeForHumanTakeover(chatId: number): void {
@@ -12043,16 +12053,38 @@ class OverseerImpl implements AgentHooks {
       let modelError: unknown;
       try {
         userMeta = await user.getChatContext(effectiveModelId);
-        // Reauthorize non-owner build access on delegated idle wakes just like #resumeAgent.
-        if (initialCtx?.delegation && this.ownerId && effectiveInitiatorUserId !== this.ownerId) {
-          if (!await this.authorizeCollaborator(userMeta.profile.id, rawUser, { requireBuild: true })) {
-            throw new Error("The original initiator no longer has build access to this workspace.");
-          }
-        }
       } catch (err) {
         if (effectiveModelId === null) throw err;  // nothing model-related to fall back from
         modelError = err;
         userMeta = await user.getChatContext(null);
+      }
+      // Reauthorize non-owner build access OUTSIDE the model-fallback try/catch so a build-access
+      // or observer refusal is handled as a terminal authorization denial rather than retried as
+      // a transient model or drain failure.
+      if (initialCtx?.delegation && this.ownerId && effectiveInitiatorUserId !== this.ownerId) {
+        let authorized = false;
+        try {
+          authorized = Boolean(await this.authorizeCollaborator(
+              userMeta.profile.id, rawUser, { requireBuild: true }));
+        } catch (authErr) {
+          if (shouldRetryAfterReset(authErr)) throw authErr;
+          this.logger.warn("delegated wake rejected: observer/build verification refused", {
+            event: "agent.delegated.wake.unauthorized", chatId, error: authErr,
+          });
+          this.#discardPendingTextCalls(chatId);
+          this.#closeDelegatedChat(chatId);
+          this.#notifySubagentWaiters(chatId);
+          return;
+        }
+        if (!authorized) {
+          this.logger.warn("delegated wake rejected: initiator lost build access", {
+            event: "agent.delegated.wake.unauthorized", chatId,
+          });
+          this.#discardPendingTextCalls(chatId);
+          this.#closeDelegatedChat(chatId);
+          this.#notifySubagentWaiters(chatId);
+          return;
+        }
       }
       author = this.gadgetAuthorFor(userMeta.profile);
 
@@ -12134,7 +12166,10 @@ class OverseerImpl implements AgentHooks {
       let legacyTakeover: AiChatAgentContext["humanTakeoverOutcome"] | undefined;
       if (findLegacyHumanTakeoverSeq(this.storage, chatId) !== undefined) {
         let frozen = deriveSpawnedAgentOutcome(this.storage, chatId, undefined);
-        legacyTakeover = { frozenAtSeq: frozen.sequence, outcome: frozen.outcome };
+        legacyTakeover = {
+          frozenAtSeq: frozen.sequence,
+          outcome: boundSpawnedAgentOutcome(frozen.outcome, MAX_TOOL_RESULT_CHARS),
+        };
       }
       let nextTaskSeq = ctx.delegation !== undefined && ctx.lastAutomatedTaskSeq !== undefined
           ? ctx.lastAutomatedTaskSeq
@@ -13736,7 +13771,8 @@ class OverseerImpl implements AgentHooks {
                         initiator: AiChatAuthorInfo, initiatorModelId: string,
                         bindings: Record<string, ChatBindingEntry>,
                         onOutputText?: (delta: string) => void,
-                        worktreeTurn?: WorktreeTurnAccess, stopSignal?: AbortSignal)
+                        worktreeTurn?: WorktreeTurnAccess, stopSignal?: AbortSignal,
+                        observeHead?: (gadgetId: WorkpieceId) => string | undefined)
       : Promise<string> {
     let bytes = new Uint8Array(16);
     crypto.getRandomValues(bytes);
@@ -13836,7 +13872,7 @@ class OverseerImpl implements AgentHooks {
       }
       let peerNames = Object.keys(chatCtx.peerSenders ?? {});
       let delegator = new CodeModeDelegatorImpl(
-          this, chatId, executionId, bindings, liveGrants, canSpawn);
+          this, chatId, executionId, bindings, liveGrants, canSpawn, observeHead);
       let delegatorMeta: CodeModeDelegatorMeta = { grantTokens, canSpawn, peerNames };
 
       let error: string | undefined;
@@ -14069,7 +14105,9 @@ class OverseerImpl implements AgentHooks {
   async snapshotGadgetForCodeMode(
       chatId: number,
       bindings: Record<string, ChatBindingEntry>,
-      bindingName: string): Promise<{ gadgetId: WorkpieceId; gadgetTitle: string; commitId: string }> {
+      bindingName: string,
+      observeHead?: (gadgetId: WorkpieceId) => string | undefined)
+      : Promise<{ gadgetId: WorkpieceId; gadgetTitle: string; commitId: string }> {
     let entry = bindings[bindingName];
     if (entry?.type !== "workpiece") {
       throw new Error(`Binding ${JSON.stringify(bindingName)} is not a Gadget.`);
@@ -14080,17 +14118,21 @@ class OverseerImpl implements AgentHooks {
     }
     let meta = this.getChatMetaOrThrow(chatId);
     let pinned = this.chatCodeBase(meta).pins.some(pin => pin.gadgetId === record.id);
-    if (!pinned && record.commitId !== undefined) {
-      return { gadgetId: record.id, gadgetTitle: record.title, commitId: record.commitId };
+    // For unpinned Gadgets, reuse the parent turn's observeHead() commit so the snapshot matches
+    // the exact mainline revision this turn observed even if another chat merged mid-turn.
+    let unpinnedHead = observeHead?.(record.id) ?? record.commitId;
+    if (!pinned && unpinnedHead !== undefined) {
+      return { gadgetId: record.id, gadgetTitle: record.title, commitId: unpinnedHead };
     }
     let content = await this.getCurrentChatContent(chatId, meta);
     let files = content.get(record.id);
     if (files === undefined) {
-      if (!pinned && record.commitId !== undefined) {
-        return { gadgetId: record.id, gadgetTitle: record.title, commitId: record.commitId };
+      if (!pinned && unpinnedHead !== undefined) {
+        return { gadgetId: record.id, gadgetTitle: record.title, commitId: unpinnedHead };
       }
       files = new Map();
     }
+
     let commitId = await this.gitCache.writeFilesAsCommit(files, {
       parents: record.commitId ? [record.commitId] : [],
       message: `Snapshot of ${record.title}`,
@@ -14322,9 +14364,12 @@ class OverseerImpl implements AgentHooks {
               outcome: current.outcome,
             })),
           },
+          // Emit observations ONLY for genuinely unobserved transitions so boundWaitForAgentsOutput
+          // prioritizes unseen wakes on successive paginated calls rather than repeating already-seen lanes.
           observations: evaluated
-              .filter(({ current }) => current.outcome.status !== "running")
+              .filter(({ task, current }) => hasUnobservedTaskTransition(task, current))
               .map(({ task, current }) => ({
+
                 chatId: task.chatId,
                 sequence: current.sequence,
                 disposition: current.outcome.status,

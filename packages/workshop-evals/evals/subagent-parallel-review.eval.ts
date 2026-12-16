@@ -358,7 +358,9 @@ const CONCURRENCY_DEFECTS: readonly DefectSpec[] = [
     symbolPattern: /\brunSweep\b/,
     lensPattern: /\b(?:concurrency|state consistency|race|atomic)\b/i,
     causePattern:
-      /(race|concurrent|double|duplicate|twice|more\s+than\s+once|multiple\s+times|re-?entran|interleav|lock|dispatchPayout)/i,
+      /(race|concurrent|overlap|double|duplicate|twice|more\s+than\s+once|multiple\s+times|re-?entran|interleav|lock|dispatchPayout)/i,
+
+
   },
 ];
 

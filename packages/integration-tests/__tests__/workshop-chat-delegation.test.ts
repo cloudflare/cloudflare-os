@@ -99,6 +99,7 @@ it.concurrent("spawns parallel peer-communicating lanes via env.AGENTS, delivers
   let gwStep = 0;
   let bilStep = 0;
   let ledStep = 0;
+  let waitForBillingIdle: () => Promise<void> = async () => {};
 
   // Synchronization barriers proving Gateway and Billing execute truly concurrently AND forcing
   // one active-target steered delivery (Gateway -> Billing mid-turn) plus one idle-wake delivery
@@ -208,21 +209,23 @@ it.concurrent("spawns parallel peer-communicating lanes via env.AGENTS, delivers
             },
           };
         }
-        setTimeout(() => bilWentIdleOnce.resolve(), 150);
+        bilWentIdleOnce.resolve();
         return { text: "Billing initial gross $4,820.50 (saw corr-9b4e mid-turn)." };
       }
       if (joined.includes("CRN-3302")) {
         return { text: "Billing revised net refund to $4,190.50 after CRN-3302 ($630.00)." };
       }
-      setTimeout(() => bilWentIdleOnce.resolve(), 150);
+      bilWentIdleOnce.resolve();
       return { text: "Billing initial gross $4,820.50 (awaiting any credit note)." };
     }
 
     if (firstUser.includes("LANE_LEDGER")) {
       ledStep++;
       if (ledStep === 1) {
-        // Hold Ledger until Billing has gone idle once so CRN-3302 exercises the idle-wake path.
+        // Hold Ledger until Billing's chat metadata actually clears activeAgent (observable idle
+        // state, no fixed delay) so CRN-3302 deterministically exercises the idle-wake path.
         await bilWentIdleOnce.promise;
+        await waitForBillingIdle();
         return {
           toolCall: {
             id: "led-send",
@@ -246,6 +249,17 @@ it.concurrent("spawns parallel peer-communicating lanes via env.AGENTS, delivers
     userModel,
     usernamePrefix: "chatdelegation",
   });
+  waitForBillingIdle = async () => {
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const chatsNow = await session.listChats();
+      const billingMeta = chatsNow.find(c => c.title === "Billing");
+      if (billingMeta && billingMeta.activeAgent === undefined) return;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    throw new Error("Timed out waiting for Billing chat to become idle.");
+  };
+
 
   const turn = await session.runTurn("PARENT_PEER_TASK: run Gateway, Billing, and Ledger in parallel.");
   expect(turn.outcome).toEqual({ status: "completed" });

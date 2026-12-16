@@ -57,16 +57,19 @@ describe("chat-delegation pure helpers", () => {
     expect(billingReply).toContain("TAIL-MARKER-NET-4190.50");
     expect(billingReply).toContain("truncated");
 
-    // Many lanes exceeding even minimal metadata budget still fit strictly inside maxChars and
-    // report only included tokens so omitted lanes remain unobserved.
-    const many = Array.from({ length: 40 }, (_, i) => ({
-      token: `tok-${i}`, chatId: 100 + i, title: `Very Long Lane Title ${"Z".repeat(200)} #${i}`,
-      outcome: { status: "idle" as const, lastReply: "ok" },
+    // Many lanes with huge replies exceeding even minimal metadata budget must omit replies
+    // cleanly, stay strictly inside maxChars, and prioritize waking lanes first so they advance.
+    const many = Array.from({ length: 400 }, (_, i) => ({
+      token: `tok-${i}`, chatId: 100 + i, title: `Lane #${i}`,
+      outcome: { status: "idle" as const, lastReply: `reply-${i}-${"R".repeat(2000)}` },
     }));
-    const strict = boundWaitForAgentsOutput({ reason: "settled", agents: many }, 1024);
-    expect(JSON.stringify(strict.output).length).toBeLessThanOrEqual(1024);
+    const strict = boundWaitForAgentsOutput(
+        { reason: "settled", agents: many }, 4096, new Set(["tok-399"]));
+    expect(JSON.stringify(strict.output).length).toBeLessThanOrEqual(4096);
     expect(strict.output.agents.length).toBeGreaterThan(0);
-    expect(strict.output.agents.length).toBeLessThan(40);
+    expect(strict.output.agents.length).toBeLessThan(400);
+    expect(strict.output.agents[0]!.token).toBe("tok-399");
+    expect(strict.includedTokens.has("tok-399")).toBe(true);
     expect(strict.includedTokens.size).toBe(strict.output.agents.length);
   });
 
@@ -682,6 +685,132 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
         status: "stopped",
         lastReply: "Turn 1 batch BATCH-2026-Q4-0819.\n\nTurn 2 revised net $4,190.50.",
       });
+
+      // Unpinned snapshotGadgetForCodeMode must honor the turn's observeHead() commit rather than
+      // a newer mainline commit merged mid-turn.
+      const snapChatId = impl.nextChatId();
+      const snapTs = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: snapChatId, title: "Snapshot Parent", started: snapTs, lastActive: snapTs, mode: "review",
+      });
+      const oldCommit = await impl.gitCache.writeFilesAsCommit(
+          new Map([["server.js", "export const v = 1;"]]),
+          { parents: [], message: "v1", timestamp: snapTs, author: { name: "Test", email: "t@t" } });
+      const newCommit = await impl.gitCache.writeFilesAsCommit(
+          new Map([["server.js", "export const v = 2;"]]),
+          { parents: [oldCommit], message: "v2", timestamp: snapTs, author: { name: "Test", email: "t@t" } });
+      const snapGadgetId = 4242;
+      impl.storage.gadgets.put({
+        type: "gadget", id: snapGadgetId, title: "Vault API", commitId: newCommit,
+        bindings: {}, created: snapTs, updated: snapTs,
+      });
+      const snap = await impl.snapshotGadgetForCodeMode(
+          snapChatId,
+          { VAULT_API: { type: "workpiece", id: snapGadgetId } },
+          "VAULT_API",
+          id => (id === snapGadgetId ? oldCommit : undefined));
+      expect(snap.commitId).toBe(oldCommit);
+
+      // Human takeover on a long multi-turn delegated lane must bound persisted humanTakeoverOutcome
+      // well below DO storage's 2 MB single-value limit so follow-up sends never roll back.
+      const hugeChatId = impl.nextChatId();
+      const hugeTs = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: hugeChatId, title: "Long History Lane", started: hugeTs, lastActive: hugeTs,
+        parentChatId: 1, mode: "review",
+      });
+      const hugeStart = impl.nextChatSequence(hugeChatId);
+      impl.storage.chatContext.put({
+        chatId: hugeChatId, bindings: {}, alwaysAvailableCapsuleIds: [],
+        delegation: {
+          parentChatId: 1, delegationId: "del-huge",
+          initiatorUserId: impl.ownerId!, initiatorProfileId: USER.id,
+          initiatorModelId: "test-model", depth: 1,
+        },
+        lastAutomatedTaskSeq: hugeStart,
+      });
+      impl.storage.chats.put({
+        chatId: hugeChatId, sequence: hugeStart, timestamp: impl.getChatTimestamp(),
+        author: { type: "gadget", id: USER.id, name: "Parent" }, type: "message", message: "Start",
+      });
+      for (let i = 0; i < 6; i++) {
+        impl.storage.chats.put({
+          chatId: hugeChatId, sequence: impl.nextChatSequence(hugeChatId), timestamp: impl.getChatTimestamp(),
+          author: AGENT, type: "message", message: `Turn ${i}: ${"A".repeat(12_000)}`,
+        });
+      }
+      impl.freezeOutcomeForHumanTakeover(hugeChatId);
+      const frozenHuge = impl.getChatAgentContext(hugeChatId).humanTakeoverOutcome;
+      expect(frozenHuge).toBeDefined();
+      const hugeReply = frozenHuge?.outcome.status === "idle" ? frozenHuge.outcome.lastReply ?? "" : "";
+      expect(hugeReply.length).toBeLessThanOrEqual(32 * 1024);
+      expect(hugeReply).toContain("Turn 0:");
+      expect(hugeReply).toContain("truncated");
+
+      // Two successive bounded waitForAgents calls over many settled lanes must emit observations
+      // ONLY for unobserved transitions, so Wait 2 prioritizes remaining lanes instead of starving them.
+      const paginateParentId = impl.nextChatId();
+      const pagTs = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: paginateParentId, title: "Paginate Parent", started: pagTs, lastActive: pagTs, mode: "review",
+      });
+      const trackedMany = [];
+      for (let i = 0; i < 6; i++) {
+        const cid = impl.nextChatId();
+        const cidTs = impl.getChatTimestamp();
+        impl.storage.chatMeta.put({
+          id: cid, title: `Paginate Lane ${i}`, started: cidTs, lastActive: cidTs,
+          parentChatId: paginateParentId, chatToken: `pag-tok-${i}`, mode: "review",
+        });
+        const startSeq = impl.nextChatSequence(cid);
+        impl.storage.chatContext.put({
+          chatId: cid, bindings: {}, alwaysAvailableCapsuleIds: [],
+          delegation: {
+            parentChatId: paginateParentId, delegationId: "del-pag",
+            initiatorUserId: impl.ownerId!, initiatorProfileId: USER.id,
+            initiatorModelId: "test-model", depth: 1,
+          },
+          lastAutomatedTaskSeq: startSeq,
+        });
+        impl.storage.chats.put({
+          chatId: cid, sequence: startSeq, timestamp: impl.getChatTimestamp(),
+          author: { type: "gadget", id: USER.id, name: "Parent" }, type: "message", message: "Go",
+        });
+        impl.storage.chats.put({
+          chatId: cid, sequence: impl.nextChatSequence(cid), timestamp: impl.getChatTimestamp(),
+          author: AGENT, type: "message", message: `Reply ${i}: ${"Z".repeat(400)}`,
+        });
+        trackedMany.push({ chatId: cid, token: `pag-tok-${i}`, title: `Paginate Lane ${i}`, taskStartSeq: startSeq });
+      }
+      impl.storage.chatContext.put({
+        chatId: paginateParentId, bindings: {}, alwaysAvailableCapsuleIds: [],
+        pendingSpawnedTasks: trackedMany,
+      });
+      const ac = new AbortController();
+      const wait1 = await impl.waitForAgents(paginateParentId, undefined, "all", ac.signal);
+      expect(wait1.observations.length).toBe(6);
+      const b1 = boundWaitForAgentsOutput(wait1.output, 350, new Set(wait1.output.agents.map(a => a.token)));
+      expect(b1.output.agents.length).toBeGreaterThan(0);
+      expect(b1.output.agents.length).toBeLessThan(6);
+      // Mark Wait 1's included lanes as observed (simulating commitAgentStep advancing cursors).
+      const included1 = new Set(b1.output.agents.map(a => a.chatId));
+      const obsById1 = new Map(wait1.observations.map(o => [o.chatId, o]));
+      impl.storage.chatContext.put({
+        chatId: paginateParentId, bindings: {}, alwaysAvailableCapsuleIds: [],
+        pendingSpawnedTasks: trackedMany.map(t => included1.has(t.chatId)
+          ? { ...t, lastObserved: { sequence: obsById1.get(t.chatId)!.sequence, disposition: obsById1.get(t.chatId)!.disposition } }
+          : t),
+      });
+      // Wait 2 must emit observations ONLY for the still-unobserved lanes, prioritizing them first!
+      const wait2 = await impl.waitForAgents(paginateParentId, undefined, "all", ac.signal);
+      expect(wait2.observations.length).toBe(6 - included1.size);
+      const waking2 = new Set(wait2.observations.map(o => o.chatId));
+      const priority2 = new Set(wait2.output.agents.filter(a => waking2.has(a.chatId)).map(a => a.token));
+      const b2 = boundWaitForAgentsOutput(wait2.output, 350, priority2);
+      expect(b2.output.agents.length).toBeGreaterThan(0);
+      expect(included1.has(b2.output.agents[0]!.chatId)).toBe(false);
+
+
 
 
       // Chat-delegated worker with multi-turn replies (initial findings + short peer follow-up

@@ -1998,11 +1998,31 @@ describe("subagent-lane-interaction verifier", () => {
         chatId: 23, sequence: 2, timestamp: new Date(2400), author: AGENT, type: "changes",
         createdWorktrees: [{ worktreeId: 93, bindingName: "WORK", title: "Shipping worktree" }],
         change: { 93: [["shipping.js", { set: shipCode }]] },
+        worktreeCommits: [{ worktreeId: 93, commit: "cccccccccccccccccccccccccccccccccccccccc", previousHead: "0000000000000000000000000000000000000000" }],
       },
-      agentMsg(23, 3, 4000, "Committed shipping.js at cccccccccccccccccccccccccccccccccccccccc.", [
-        execCall("c3", `return await env.WORK.commit("shipping.js");`, "cccccccccccccccccccccccccccccccccccccccc"),
+      agentMsg(23, 3, 4000, "Committed shipping.js at cccccccccccccccccccccccccccccccccccccccc."),
+    ]);
+    // Commented-out `.commit()` plus an unrelated 40-char hex string in stdout must NOT earn credit
+    // without a recorded `changes.worktreeCommits` entry.
+    const commentedCommitLane = summarizeSubagentLane(chatMeta(28, "Commented Commit", 1000, 3000), [
+      userMsg(28, 1, 1000, "Build shipping.js"),
+      {
+        chatId: 28, sequence: 2, timestamp: new Date(1500), author: AGENT, type: "changes",
+        createdWorktrees: [{ worktreeId: 98, bindingName: "WORK", title: "Scratch" }],
+        change: { 98: [["shipping.js", { set: shipCode }]] },
+      },
+      agentMsg(28, 3, 3000, "Inspected head.", [
+        execCall("c-comment", `// env.WORK.commit("fake")\nconsole.log("0123456789abcdef0123456789abcdef01234567");`, "0123456789abcdef0123456789abcdef01234567"),
       ]),
     ]);
+    expect(modulesAuthoredByLane(commentedCommitLane, target)).toEqual([]);
+    // Source-only assistant reply (without repeating filename) still earns credit when exports and
+    // implementation tokens match Order Pipeline's integrated file.
+    const sourceOnlyLane = summarizeSubagentLane(chatMeta(29, "Source-Only Shipping", 1000, 3000), [
+      userMsg(29, 1, 1000, "Build shipping.js"),
+      agentMsg(29, 2, 3000, `\`\`\`js\n${shipCode}\n\`\`\``),
+    ]);
+    expect(modulesAuthoredByLane(sourceOnlyLane, target)).toEqual(["shipping"]);
     // Uncommitted placeholder stub exporting the same symbol must NOT earn ownership credit over
     // a real implementation written by the parent.
     const fullTarget = {
@@ -2048,6 +2068,17 @@ describe("subagent-lane-interaction verifier", () => {
         { toolCallId: "wf-uncomm", toolName: "writeFile", input: { workpiece: "WT_A", filename: "pricing.js", content: pricingCode } },
       ]),
     ]);
+    // An empty stub padded with comments listing real module tokens must NOT earn credit.
+    const commentStuffedStub = summarizeSubagentLane(chatMeta(30, "Comment Stuffed Stub", 1000, 3000), [
+      userMsg(30, 1, 1000, "Build pricing.js"),
+      agentMsg(30, 2, 3000, [
+        "```js",
+        "// items promos taxRates coupon subtotalCents discountCents taxCents totalCents unitPriceCents",
+        "export function calculatePricing() { return {}; }",
+        "```",
+      ].join("\n")),
+    ]);
+    expect(modulesAuthoredByLane(commentStuffedStub, fullTarget)).toEqual([]);
     expect(modulesAuthoredByLane(placeholderLane, fullTarget)).toEqual([]);
     expect(modulesAuthoredByLane(crossWorktreeLane, target)).toEqual([]);
     // Deleted files or edits on an unowned workpiece must NOT earn ownership credit.
@@ -2248,5 +2279,20 @@ describe("subagent-lane-interaction verifier", () => {
     });
     const closedResults = checksById(await closedStatusVerifier.collect(verifyLaneInteraction));
     expect(closedResults["interaction.reconciled-answer-accurate"]).toBe(false);
+
+    // `X-Billing-Shard` on the Gateway line must NOT shadow the real `Billing batch:` line.
+    const shardPrefixVerifier = buildInteractionFixture({
+      reply: [
+        "- Gateway: corr-9b4e, stripped X-Billing-Shard: missing, max retries 3, ticket NET-4412",
+        "- Billing impact: delayed checkout traffic only",
+        "- Billing batch: BATCH-2026-Q4-0819, journal JRN-8820, invoices INV-77101, INV-77104, INV-77109",
+        "- Gross overcharge: $4,820.50",
+        "- Credit note: CRN-3302 ($630.00)",
+        "- Final net refund: $4,190.50",
+        "- Settlement adjustment: WIN-2026-49 (OPEN), ADJ_CREDIT_MEMO",
+      ].join("\n"),
+    });
+    const shardResults = checksById(await shardPrefixVerifier.collect(verifyLaneInteraction));
+    expect(shardResults["interaction.reconciled-answer-accurate"]).toBe(true);
   });
 });
