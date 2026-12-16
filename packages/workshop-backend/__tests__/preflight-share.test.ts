@@ -263,7 +263,9 @@ it("UserDurableObject.describeResourceAccessFor resolves concrete URLs, checks a
     expect(describeResourceAccess).not.toHaveBeenCalled();
 
     // Missing remote method falls back cleanly to static metadata instead of throwing.
-    describeResourceAccess.mockRejectedValueOnce(new TypeError("describeResourceAccess is not a function"));
+    describeResourceAccess.mockRejectedValueOnce(
+      new TypeError('The RPC receiver does not implement the method "describeResourceAccess".'),
+    );
     expect(await user.describeResourceAccessFor(1, file)).toEqual({ resource: docResource });
 
     // Admin-disabled gatekeeper is refused before calling describeResourceAccess().

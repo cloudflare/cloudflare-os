@@ -3594,7 +3594,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     } catch (error) {
       // A vendor may advertise `hasAccessDescription` for `Gatekeeper.describeAccess()` without
       // implementing `GatekeeperUser.describeResourceAccess()`; fall back to static metadata.
-      if (error instanceof TypeError || (error instanceof Error && /not a function|no such method/i.test(error.message))) {
+      if (error instanceof TypeError &&
+          error.message === 'The RPC receiver does not implement the method "describeResourceAccess".') {
         return { resource };
       }
       throw error;
