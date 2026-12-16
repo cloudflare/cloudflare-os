@@ -56,7 +56,7 @@ vi.mock("@cloudflare/puppeteer", () => ({
     let closeHandler: (() => void) | undefined;
     const mainFrame = {
       isolatedRealm: () => ({
-        evaluate: vi.fn(async () => true),
+        evaluate: vi.fn(async () => "ready"),
       }),
     };
     const fakePage = {

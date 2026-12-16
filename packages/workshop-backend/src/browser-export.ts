@@ -615,7 +615,7 @@ export async function captureGadgetThumbnailInBrowser(
       }
 
       if (moduleError) return { kind: "non_capturable" };
-      const hasContent = await isolatedRealm.evaluate(
+      const readiness = await isolatedRealm.evaluate(
         prepareThumbnailLightFrame,
         documentTitle,
         THUMBNAIL_DOM_SETTLE_MS,
@@ -624,9 +624,8 @@ export async function captureGadgetThumbnailInBrowser(
       if (moduleError || await page.evaluate(isThumbnailUnavailable)) {
         return { kind: "non_capturable" };
       }
-      // Return a distinct `blank_frame` outcome so the scheduler retries up to THUMBNAIL_MAX_ATTEMPTS
-      // across backoff before suppressing a genuinely blank generation (leaving transport/R2 errors unsuppressed).
-      if (!hasContent) return { kind: "blank_frame" };
+      if (readiness === "inconclusive") return { kind: "retryable_error" };
+      if (readiness === "blank") return { kind: "blank_frame" };
 
       const light = await page.screenshot({ type: "webp", quality: 80 });
       await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
