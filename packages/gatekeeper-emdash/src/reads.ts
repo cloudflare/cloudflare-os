@@ -2599,7 +2599,10 @@ export async function lookup(
     case "Maintenance.mediaWork":
       return page(await api.get(usage + "work", { ...query, collection: a.collection }), job);
     case "Maintenance.collectionDeletions":
-      return page(await api.get(usage + "collection-deletions", query), job);
+      return page(
+        await api.get(usage + "collection-deletions", { ...query, state: a.state ?? "failed" }),
+        job,
+      );
     case "Transfers.capabilities": {
       const x = await route(api, "site_transfer_capabilities", {}, () =>
         api.get(transfer + "capabilities"),

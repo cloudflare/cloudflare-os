@@ -293,28 +293,19 @@ export class Picker extends RpcTarget implements PickerApi {
       };
     }
     if (this.#choice.card !== "Collection") {
-      let choices;
-      try {
-        choices = await this.#choices(query, members);
-      } catch (error) {
-        if (card !== "WidgetArea" || !(error instanceof ResponseTooLargeError)) throw error;
-        return {
-          items: [],
-          notice:
-            "The widget area list is too large. Select “Use a link” and paste " +
-            this.#api.origin +
-            "/_emdash/admin/widget-areas/NAME with NAME replaced by the exact area name.",
-        };
-      }
-      return inventoryPage(
-        choices.map(({ value, title, subtitle }) => ({
-          id: value,
-          title,
-          subtitle,
-          kind: "leaf",
-        })),
-        cursor,
-      );
+      const { choices, notice } = await this.#choices(query, members);
+      return {
+        ...inventoryPage(
+          choices.map(({ value, title, subtitle }) => ({
+            id: value,
+            title,
+            subtitle,
+            kind: "leaf",
+          })),
+          cursor,
+        ),
+        notice,
+      };
     }
     const collection = members.some((m) => m.kind === "Collection");
     const entries = members.some((m) => m.kind === "Entry");
@@ -326,10 +317,16 @@ export class Picker extends RpcTarget implements PickerApi {
       try {
         models = rows((await api.get("schema/collections")).items);
       } catch (error) {
-        if (!(error instanceof ProviderError && error.status === 403)) throw error;
+        if (
+          !(error instanceof ResponseTooLargeError) &&
+          !(error instanceof ProviderError && error.status === 403)
+        )
+          throw error;
         // Authors may know a slug even when they cannot list the schema.
         const slug = query.trim();
-        notice = "Enter the exact collection slug, such as posts, or use a link.";
+        notice =
+          (error instanceof ResponseTooLargeError ? "The collection list is too large. " : "") +
+          "Enter the exact collection slug, such as posts, or use a link.";
         models = /^[a-zA-Z0-9_-]+$/.test(slug) ? [{ slug }] : [];
       }
       const items = models.flatMap((model) => {
@@ -385,23 +382,38 @@ export class Picker extends RpcTarget implements PickerApi {
     };
   }
   async #choices(query: string, members: (typeof resources)[number][]) {
-    if (members.length === 1) return this.#options(members[0], query);
-    // A site may offer only a subset of the card's operations (e.g. no MCP).
-    const groups = await Promise.allSettled(
-      members.map(async (member) => {
-        const choices = await this.#options(member, query);
-        return choices.map((choice) => ({
+    // Preserve usable choices and tell the user which inventories are missing.
+    const groups = await Promise.allSettled(members.map((member) => this.#options(member, query)));
+    const notices: string[] = [];
+    const choices = groups.flatMap((group, index) => {
+      const member = members[index];
+      if (group.status === "fulfilled") {
+        if (members.length === 1) return group.value;
+        return group.value.map((choice) => ({
           ...choice,
           subtitle: [member.resource.title, choice.subtitle].filter(Boolean).join(" · "),
         }));
-      }),
-    );
-    const choices = groups.flatMap((group) => (group.status === "fulfilled" ? group.value : []));
-    if (!choices.length) {
-      const failed = groups.find((group) => group.status === "rejected");
-      if (failed) throw failed.reason;
-    }
-    return choices;
+      }
+      const oversized = group.reason instanceof ResponseTooLargeError;
+      if (members.length === 1 && !oversized) throw group.reason;
+      const label = member.resource.title;
+      const reason = oversized ? " list is too large." : " list could not be loaded.";
+      const bySlug = member.kind === "BlockType" || member.kind === "CollectionModel";
+      const path = member.path
+        .replace(":id", bySlug ? "SLUG" : "NAME")
+        .replace(":locale", "LOCALE");
+      const url = this.#api.origin + "/_emdash/admin/" + path;
+      const hint = bySlug
+        ? "the exact slug"
+        : member.kind === "Menu"
+          ? "the menu name and locale"
+          : "the exact name";
+      notices.push(
+        "The " + label + reason + " Select “Use a link” and paste " + url + " using " + hint + ".",
+      );
+      return [];
+    });
+    return { choices, notice: notices.join(" ") || undefined };
   }
   async #options(choice: (typeof resources)[number], query: string) {
     const api = this.#api;

@@ -261,15 +261,14 @@ async function probe(
       return ids.length === 2 && inventoryAccess("schema/block-types");
     case "list":
       return read(collectionPath(a), { status: "published", limit: 1 });
-    // EmDash gates the entire trash list on draft access, including
-    // legacy per-row observations whose entry has since left Trash.
     case "trashed":
     case "editorial":
-      return drafts(api, a);
     case "draft-reader":
-      // An empty collection has no entry to probe. The route checks the
-      // same site permission on an empty result for a placeholder ID.
-      return read(revisionEditors(a, "permission-check"));
+      // Historical Trash listings (including legacy per-row IDs) need the
+      // same site-wide draft permission even if the content table is gone.
+      return (
+        ids.length === (kind === "trashed" ? 2 : 1) && read(revisionEditors(a, "permission-check"))
+      );
     case "reference-target":
     case "published":
     // Older publication previews included the snapshot ID. EmDash can

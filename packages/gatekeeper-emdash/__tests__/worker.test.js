@@ -139,6 +139,29 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       ].includes(req.headers.get("Authorization"))
     )
       return new Response(null, { status: 401 });
+    if (path === "content/posts/permission-check/revisions/editors") {
+      if (req.headers.get("Authorization") === "Bearer ec_pat_viewer")
+        return Response.json({ error: { code: "FORBIDDEN" } }, { status: 403 });
+      return Response.json({ success: true, data: { items: [] } });
+    }
+    if (path === "schema/block-types" && new URL(req.url).searchParams.get("limit") === "50")
+      return Response.json({
+        success: true,
+        data: { items: [{ slug: "one", versions: ["x".repeat(2 * 1024 * 1024)] }] },
+      });
+    if (path === "admin/media-usage/collection-deletions") {
+      const params = new URL(req.url).searchParams;
+      const state = params.get("state");
+      const more = params.has("cursor");
+      if (more) assert.equal(params.get("cursor"), state + "-next");
+      return Response.json({
+        success: true,
+        data: {
+          items: [{ collectionId: more ? "late" : "first", state, attemptCount: 1 }],
+          nextCursor: more ? undefined : state + "-next",
+        },
+      });
+    }
     if (path === "content/limited") throw Error("picker read an unrelated collection");
     if (new URL(req.url).host === "login.example.org" && path?.startsWith("schema/"))
       return Response.json({ error: { code: "INSUFFICIENT_SCOPE" } }, { status: 403 });

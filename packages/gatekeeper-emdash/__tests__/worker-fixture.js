@@ -199,6 +199,19 @@ export class Test extends DurableObject {
       }
       if (queue.observations.length !== 1 || queue.observations[0].subresources.length === 0)
         throw Error("missing read approval for " + spec.id);
+      if (kind === "Maintenance") {
+        for (const state of [undefined, "pending", "leased", "retry", "failed"]) {
+          using jobs = await session.collectionDeletions(state);
+          const [first] = await jobs.next();
+          const [late] = await jobs.next();
+          if (
+            first.state !== (state ?? "failed") ||
+            late.state !== first.state ||
+            late.collectionId !== "late"
+          )
+            throw Error("lost collection deletion state across pages");
+        }
+      }
       if (kind === "Bylines") {
         let invalid = false;
         try {
@@ -489,6 +502,18 @@ export class Test extends DurableObject {
     await checkInventory(groupPicker, [collection.urlPattern], "News", 199);
     const schemaCard = await user.startResourceConfigurator("collection-model");
     using schemaPicker = schemaCard.ui;
+    const blockRoot = new URL(resourceUrl).origin + "/_emdash/admin/schema/block-types/";
+    for (const query of ["", "one"]) {
+      const partial = await schemaPicker.browse({ ...root, query });
+      if (
+        !partial.notice?.includes(blockRoot + "SLUG") ||
+        !partial.notice.includes("Use a link") ||
+        !partial.items.some((row) => row.id.endsWith("/schema"))
+      )
+        throw Error("missing Schema choice or block type fallback");
+    }
+    if ((await schemaPicker.selected(blockRoot + "one")) !== blockRoot + "one")
+      throw Error("could not select block type by slug");
     await checkInventory(
       schemaPicker,
       [specs.find((s) => s.id === "collection-model").urlPattern],

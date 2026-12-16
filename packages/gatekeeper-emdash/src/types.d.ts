@@ -1428,8 +1428,10 @@ export interface EmDashMaintenance {
   /** Retries one job identified by the collection and entry from mediaWork(). */
   retryMediaWork(collectionId: string, contentId: string): Promise<void>;
 
-  /** Lists durable jobs that finish deleting collections. */
-  collectionDeletions(): Promise<EmDashCursor<EmDashMediaJob>>;
+  /** Lists collection deletion jobs in one state. Defaults to failed. Check pending, leased and retry for ongoing work. */
+  collectionDeletions(
+    state?: "pending" | "retry" | "leased" | "failed",
+  ): Promise<EmDashCursor<EmDashMediaJob>>;
 
   /** Resumes the deletion for the identified collection. */
   retryCollectionDeletion(collectionId: string): Promise<void>;

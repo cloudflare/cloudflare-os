@@ -1344,8 +1344,10 @@ class Maintenance extends RpcTarget implements T.EmDashMaintenance {
     await this.#s.write("retryMediaWork", { collectionId, contentId });
   }
 
-  async collectionDeletions(): Promise<T.EmDashCursor<T.EmDashMediaJob>> {
-    return new Pages(this.#s.pages("collectionDeletions"));
+  async collectionDeletions(
+    state?: "pending" | "retry" | "leased" | "failed",
+  ): Promise<T.EmDashCursor<T.EmDashMediaJob>> {
+    return new Pages(this.#s.pages("collectionDeletions", { state }));
   }
 
   async retryCollectionDeletion(collectionId: string): Promise<void> {

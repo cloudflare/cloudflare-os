@@ -587,8 +587,8 @@ describe("observations", () => {
     const { api, session, get } = setup();
     const cancel = vi.fn();
     vi.mocked(api.binary).mockImplementation(async (path, params) => {
-      expect(path).toBe("content/posts/trash");
-      expect(params).toEqual({ limit: 1 });
+      if (path === "content/posts/trash") expect(params).toEqual({ limit: 1 });
+      else expect(path).toBe("content/posts/permission-check/revisions/editors");
       return new Response(
         new ReadableStream({
           start(controller) {
@@ -2438,6 +2438,26 @@ describe("queued changes", () => {
       expect(await editing.read("listTrash")).toMatchObject([{ id: story.id }]);
     },
   );
+  it("keeps historical Trash lists readable after the collection table is dropped", async () => {
+    const { get, session, queue, api } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    expect(await posts.read("listTrash")).toEqual([]);
+    const ids = [
+      ...queue.authorizeObservation.mock.calls[0][0].subresources!,
+      ...requirements(origin, [
+        ["trashed", "posts", "old"],
+        ["draft-reader", "posts"],
+      ]),
+    ];
+    get.mockImplementation(async (path) => {
+      if (path === "content/posts/permission-check/revisions/editors") return { items: [] };
+      throw new ProviderError(500, "CONTENT_LIST_ERROR");
+    });
+    expect(await canRead(api, ids)).toEqual([true, true, true]);
+    await expect(posts.read("listTrash")).rejects.toThrow();
+    get.mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, ids)).toEqual([false, false, false]);
+  });
   it("preserves Trash observations after a restore while still requiring draft access", async () => {
     const { get, session, queue, api } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
@@ -2479,8 +2499,8 @@ describe("queued changes", () => {
       const { session, api, get, send, queue, actions } = setup();
       const posts = await session({ kind: "Collection", id: "posts" });
       get.mockImplementation(async (path, params) => {
+        if (path === "content/posts/permission-check/revisions/editors") return { items: [] };
         expect(path).toBe("content/posts/trash");
-        if (params?.limit === 1) return { items: [] };
         expect(params?.locale).toBe("fr");
         const n = Number(params?.cursor ?? 0);
         return { items: [{ id: "row-" + n }], nextCursor: String(n + 1) };
