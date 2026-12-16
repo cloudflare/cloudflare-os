@@ -4,6 +4,7 @@ import {
   orderedWidgets,
   termUrlMatches,
   termChanges,
+  termInputIssue,
   temporary,
 } from "./simulation";
 import { richTextFields } from "./rich-text";
@@ -236,6 +237,10 @@ export function projectChange(ref: Ref, method: string, args: Data) {
       return { body, revision, options: target === undefined ? undefined : { anchor: target } };
     }
     return { ...args, body };
+  }
+  if (op === "Taxonomy.createTerm") {
+    const issue = termInputIssue(obj(args.input));
+    if (issue) throw new ActionApplyError(issue);
   }
   if (op === "Taxonomy.updateTerm" && obj(args.patch).slug === "")
     throw new ActionApplyError("Provide a nonempty term slug or omit it to keep the current URL.");
@@ -837,6 +842,8 @@ export async function sendChange(
     case "Taxonomy.delete":
       return del(taxonomy());
     case "Taxonomy.createTerm": {
+      const issue = termInputIssue(input);
+      if (issue) throw new ActionApplyError(issue);
       if (input.parentId) await memberTerm(api, str(r.id), input.parentId);
       if (input.translationOf) await memberTerm(api, str(r.id), input.translationOf);
       return post(taxonomy() + "/terms", input);

@@ -28,6 +28,7 @@ import {
   mediaMoves,
   previewTermUpdates,
   termChanges,
+  validTermLocale,
   matchesLayoutDeletion,
   sameResource,
   temporary,
@@ -627,6 +628,7 @@ export async function termPreview(
     : undefined;
   const matched = new Map<string, string>();
   const deferred = new Set<string>();
+  const empty = new Set<string>();
   if (locales && changes.length) {
     const codes = new Set<string>();
     const known = locales.canonical;
@@ -646,29 +648,58 @@ export async function termPreview(
     }
     if (requested && codes.size) codes.add(str(requested));
     const taxonomy = changes[0].ref.id;
+    const probes = new Map<string, Data[]>();
+    async function probe(code: string) {
+      const cached = probes.get(code);
+      if (cached) return cached;
+      const data = await api.get("taxonomies/" + seg(taxonomy) + "/terms", { locale: code });
+      const result = flattenTerms(rows(data.terms));
+      probes.set(code, result);
+      return result;
+    }
     for (const code of codes) {
       const lower = code.toLowerCase();
-      if (matched.has(lower) || (known.has(lower) && !legacy) || temporary(taxonomy)) continue;
-      // A site with no configured locale list can still match stored aliases.
-      // Skip an extra scan when a single locale already covers the inventory.
+      if (
+        !validTermLocale(code) ||
+        matched.has(lower) ||
+        (known.has(lower) && !legacy) ||
+        temporary(taxonomy)
+      )
+        continue;
       if (
         !known.size &&
+        terms.size &&
         [...terms.values()].every((row) => String(row.locale).toLowerCase() === lower)
       )
         continue;
-      const data = await api.get("taxonomies/" + seg(taxonomy) + "/terms", { locale: code });
-      const spellings = new Set(flattenTerms(rows(data.terms)).map((row) => str(row.locale)));
-      if (spellings.size) {
-        const canonical =
-          [...spellings].find((value) => known.has(value.toLowerCase())) ??
-          (known.has(lower) ? code : [...spellings].toSorted()[0]);
-        matched.set(lower, canonical);
-        for (const spelling of spellings) matched.set(spelling.toLowerCase(), canonical);
-      } else if (known.size && !known.has(lower)) {
-        // An empty locale query cannot tell which configured locale this alias
-        // names. Do not claim it can move a translation group.
-        deferred.add(lower);
+      const filtered = await probe(code);
+      if (!filtered.length) {
+        if (!known.size) empty.add(lower);
+        else if (!known.has(lower)) deferred.add(lower);
+        continue;
       }
+      const spellings = new Set(filtered.map((row) => str(row.locale)));
+      // A filter can return old code-stamped rows. Only the configured
+      // paths give the locale that EmDash will assign to a new translation.
+      let canonical = known.get(lower);
+      if (!canonical && known.size) {
+        const ids = new Set(filtered.map((row) => row.id));
+        for (const candidate of new Set(known.values())) {
+          if (!validTermLocale(candidate)) continue;
+          if ((await probe(candidate)).some((row) => ids.has(row.id))) {
+            canonical = candidate;
+            break;
+          }
+        }
+      }
+      if (!canonical && !known.size && spellings.size === 1 && spellings.has(code))
+        canonical = code;
+      if (!canonical) {
+        deferred.add(lower);
+        continue;
+      }
+      matched.set(lower, canonical);
+      for (const spelling of spellings) matched.set(spelling.toLowerCase(), canonical);
     }
   }
   const plain = (locale: unknown) =>
@@ -685,12 +716,14 @@ export async function termPreview(
     if (resolved !== code) used = true;
     return resolved;
   };
-  const view = previewTermUpdates(terms, changes, resolve);
+  const view = previewTermUpdates(terms, changes, resolve, empty);
   const filter = requested ? resolve(requested) : undefined;
   // Compare the final, filtered result with the same branch without admin
   // metadata. This also catches moves, removals and ordering changes.
   const compare = () =>
-    used ? { ...previewTermUpdates(terms, changes, plain), filter: plain(requested) } : undefined;
+    used
+      ? { ...previewTermUpdates(terms, changes, plain, empty), filter: plain(requested) }
+      : undefined;
   return { ...view, filter, compare };
 }
 

@@ -3296,6 +3296,71 @@ describe("domain behavior and observer coverage", () => {
       requirements(origin, [["content-locales"]])[0],
     );
   });
+  it("defers a second translation when empty locale filters could refer to the same language", async () => {
+    const { session, get } = setup();
+    const family = await session({ kind: "Taxonomy", id: "topics" });
+    const terms = [
+      { id: "old", locale: "en", slug: "old" },
+      { id: "other", locale: "en", slug: "other" },
+      { id: "source", locale: "en", slug: "name", parentId: "old" },
+    ];
+    get.mockImplementation(async (path, params) => {
+      if (path === "manifest") throw new ProviderError(403, "FORBIDDEN");
+      return { terms: terms.filter((row) => !params?.locale || row.locale === params.locale) };
+    });
+    const input = { translationOf: "source", label: "Nom", slug: "nom", locale: "fr" };
+    await family.write("createTerm", { input });
+    await family.write("createTerm", {
+      input: { ...input, slug: "autre", locale: "fr-CA", parentId: "other" },
+    });
+    const visible = await family.read<Data[]>("listTerms");
+    expect(visible.find((t) => t.id === "source")?.parentId).toBe("old");
+    expect(visible.some((t) => t.slug === "autre")).toBe(false);
+    await expect(family.write("deleteTerm", { id: "old" })).rejects.toThrow("child terms");
+  });
+  it("uses configured locale paths for new terms when only a legacy alias is stored", async () => {
+    const { session, get } = setup();
+    const family = await session({ kind: "Taxonomy", id: "topics" });
+    const original = { id: "source", slug: "source", locale: "en" };
+    const legacy = { id: "legacy", slug: "ancien", locale: "fr-FR" };
+    get.mockImplementation(async (path, params) => {
+      if (path === "manifest") return { i18n: { defaultLocale: "en", locales: ["en", "fr"] } };
+      if (!params?.locale) return { terms: [original, legacy] };
+      return { terms: params.locale === "en" ? [original] : [legacy] };
+    });
+    const id = await family.write("createTerm", {
+      input: { translationOf: "source", label: "Nom", slug: "nom", locale: "fr-CA" },
+    });
+    for (const locale of [undefined, "fr", "fr-CA", "fr-FR"]) {
+      const list = await family.read<Data[]>("listTerms", { options: { locale } });
+      expect(list.find((row) => row.id === id)).toMatchObject({ slug: "nom", locale: "fr" });
+      expect(list.find((row) => row.id === "legacy")).toMatchObject({ locale: "fr-FR" });
+    }
+  });
+  it("refuses invalid term locales and ignores old invalid actions without probing them", async () => {
+    const { session, get, api, queue } = setup();
+    const ref: Ref = { kind: "Taxonomy", id: "topics" };
+    const family = await session(ref);
+    const input = { locale: "not a locale", label: "Nom", slug: "nom" };
+    await expect(family.write("createTerm", { input })).rejects.toThrow("valid locale");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    const row = { id: "saved", locale: "en", slug: "news" };
+    get.mockResolvedValue({ terms: [row] });
+    const stale: Change = {
+      ref,
+      method: "createTerm",
+      args: { input },
+      key: "old",
+      epoch: "first",
+      auto: true,
+      createdAt: "",
+    };
+    expect(
+      (await lookup(api, grant, ref, "listTerms", {}, undefined, undefined, [stale])).value,
+    ).toEqual([row]);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith("taxonomies/topics/terms", { locale: undefined });
+  });
   it("checks parent deletion across locales and the editing chat's earlier moves", async () => {
     const { session, get, queue, actions, send } = setup();
     const taxonomy: Ref = { kind: "Taxonomy", id: "topics" };

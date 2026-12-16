@@ -315,11 +315,24 @@ export function orderedWidgets(widgets: Data[], ids: unknown): Data[] | undefine
   return ordered;
 }
 
+/** EmDash uses this locale grammar for both term creation and list filters. */
+export function validTermLocale(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i.test(value);
+}
+
+export function termInputIssue(input: Data) {
+  if (input.locale !== undefined && !validTermLocale(input.locale))
+    return "Choose a valid locale code such as en or fr-CA.";
+  if (input.label === "" || input.slug === "" || input.translationOf === "")
+    return "Provide a nonempty term label and omit unused slug and translation fields.";
+}
+
 export function termChanges(taxonomy: Ref, pending: Change[]) {
   return pending.filter(
     (change) =>
       change.ref.kind === "Taxonomy" &&
       change.ref.id === taxonomy.id &&
+      !(change.method === "createTerm" && termInputIssue(obj(change.args.input))) &&
       ["updateTerm", "createTerm", "reorderTerms", "deleteTerm"].includes(change.method),
   );
 }
@@ -333,6 +346,7 @@ export function previewTermUpdates(
   terms: Map<string, Data>,
   changes: Change[],
   resolve: (locale: unknown) => string | undefined,
+  emptyLocales: ReadonlySet<string>,
 ) {
   const moves = new Map<string, string | null>();
   const local = new Map<string, Data>();
@@ -341,8 +355,9 @@ export function previewTermUpdates(
   const anchors = new Map<string, string>();
   const occupied = new Map<string, string>();
   const variants = new Map<string, string>();
+  const unconfirmed = new Map<string, string>();
   for (const [id, row] of terms) {
-    const locale = row.locale && resolve(row.locale);
+    const locale = row.locale && (resolve(row.locale) ?? row.locale);
     if (!locale) continue;
     if (row.slug) occupied.set(termUrlKey(row.slug, locale), id);
     variants.set(termUrlKey(taxonomyGroup(row), locale), id);
@@ -432,13 +447,20 @@ export function previewTermUpdates(
       const locale = resolve(patch.locale);
       // A duplicate translation fails before the provider moves the group.
       // Without access to the default locale, defer an implicit translation.
-      if (source && !locale) continue;
+      if ((source || patch.locale) && !locale) continue;
       if (locale) {
+        // With no configured locale list, two empty filters can be aliases
+        // of the same locale. A second such translation cannot safely move
+        // an existing group until the first has a saved row.
+        const earlier = unconfirmed.get(group);
+        const empty = emptyLocales.has(locale.toLowerCase());
+        if (empty && earlier && !deleted.has(earlier)) continue;
         const key = termUrlKey(group, locale);
         const existing = variants.get(key);
         if (existing && !deleted.has(existing)) continue;
         if (patch.slug && !claimUrl(id, patch.slug, locale)) continue;
         variants.set(key, id);
+        if (empty && (source || patch.parentId)) unconfirmed.set(group, id);
       }
       groups.set(id, group);
       const anchor = source && (anchors.get(source) ?? (terms.has(source) ? source : undefined));
