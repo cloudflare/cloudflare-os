@@ -352,18 +352,21 @@ const ConfirmAccess = ({ what, surface, needs, onAnswer, cancellable = false }: 
       service: { id: serviceId, ...resource.service },
       accounts: theirs.map((each) => ({ id: each.id, name: accountNamed(each), expired: !each.credentialsValid })),
       chosen: account?.id,
-      ready: accountWillDo(resource, vendor, account),
-      issue: issueOf(account, missing, accessNames(missingForAll, vendor, account), account?.id === refused ? failure?.reason : undefined, {
-        signIn: () => account && during(fixing, async () => openConnectWindow(await api.reconnectAccount(account.id))),
-        grant: () => account && during(fixing, async () => {
-          const flow = await api.ensureAccountResources(account.id, missingForAll)
-          if (flow) openConnectWindow(flow)
-          else setGranted((current) => new Map(current).set(account.id, [...(current.get(account.id) ?? []), ...missingForAll]))
-        }),
-        pending: pending === fixing,
-      }),
+      ownerOnly: resource.ownerOnly,
+      ready: resource.ownerOnly ? false : accountWillDo(resource, vendor, account),
+      issue: resource.ownerOnly
+        ? undefined
+        : issueOf(account, missing, accessNames(missingForAll, vendor, account), account?.id === refused ? failure?.reason : undefined, {
+            signIn: () => account && during(fixing, async () => openConnectWindow(await api.reconnectAccount(account.id))),
+            grant: () => account && during(fixing, async () => {
+              const flow = await api.ensureAccountResources(account.id, missingForAll)
+              if (flow) openConnectWindow(flow)
+              else setGranted((current) => new Map(current).set(account.id, [...(current.get(account.id) ?? []), ...missingForAll]))
+            }),
+            pending: pending === fixing,
+          }),
       // For this resource alone: another account for it is not asked for what the rest are shown with theirs for.
-      connect: selfProvisions ? undefined : {
+      connect: resource.ownerOnly || selfProvisions ? undefined : {
         pending: pending === connectingHere,
         onSelect: () => during(connectingHere, async () => {
           if (automatic) return api.provisionAmbientAccount(resource.vendorId)
@@ -376,7 +379,7 @@ const ConfirmAccess = ({ what, surface, needs, onAnswer, cancellable = false }: 
         onSelect: () => during(connecting, async () => {
           if (automatic) return api.provisionAmbientAccount(resource.vendorId)
           // Asked to be given what everything read there needs, so that the one account will do for it all.
-          const required = requiredAccessFor(resources.filter((other) => sameService(other, resource)), vendor)
+          const required = requiredAccessFor(resources.filter((other) => !other.ownerOnly && sameService(other, resource)), vendor)
           openConnectWindow(await api.connectAccount(resource.vendorId, required.length > 0 ? required : undefined))
         }),
       },
