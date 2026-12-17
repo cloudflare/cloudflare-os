@@ -1451,7 +1451,10 @@ export interface EmDashUsers {
   /** Updates a user's profile or role. */
   update(id: string, patch: { name?: string; email?: string; role?: EmDashRole }): Promise<void>;
 
-  /** Enables or disables the account. */
+  /**
+   * Disabling an account revokes all its OAuth grants, including those outside Workshop.
+   * Re-enabling it does not restore the grants. Affected integrations must reconnect.
+   */
   setEnabled(id: string, enabled: boolean): Promise<void>;
 
   /** Lists signup domains and their default roles. */

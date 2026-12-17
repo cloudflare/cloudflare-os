@@ -377,6 +377,10 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (x.ref.kind === "Bylines" && x.method === "delete")
     summary =
       "Delete this byline. If this is the last locale variant, EmDash removes all credits to it and clears primary bylines across the site, including published entries.";
+  if (x.ref.kind === "Users" && x.method === "setEnabled")
+    summary = x.args.enabled
+      ? "Re-enable this user. Previously revoked OAuth grants stay revoked."
+      : "Disable this user and revoke all their OAuth grants, including those outside Workshop. Re-enabling the account does not restore these grants. Affected integrations must reconnect.";
   if (deletesComments(x))
     summary =
       "Permanently delete the selected comments and all their replies, including approved, pending, spam and trashed replies.";

@@ -165,6 +165,37 @@ function oversizedPlanKey(r: Ref, epoch: string) {
 function retryKey(r: Ref, epoch: string) {
   return "transferRetry:" + JSON.stringify([epoch, r.kind, r.id]);
 }
+// Only conditions EmDash checks before changing the user or signup domain.
+// A failure while rereading the profile can follow a successful update.
+function userRefusal(method: string, error: ProviderError) {
+  const { status, code } = error;
+  if (status === 403 && (code === "FORBIDDEN" || code === "INSUFFICIENT_SCOPE"))
+    return "EmDash refused this change. Check administrator access.";
+  if (method === "update" || method === "setEnabled") {
+    if (status === 404 && code === "NOT_FOUND")
+      return "This user no longer exists. Select another user.";
+    if (status === 400 && code === "VALIDATION_ERROR")
+      return method === "update"
+        ? "Check the name, email address and role before submitting the update."
+        : "Check the user ID. EmDash cannot disable your own account or the last administrator.";
+    if (method === "update") {
+      if (status === 409 && code === "EMAIL_IN_USE")
+        return "This email address is already in use. Choose another address.";
+      if (status === 400 && code === "SELF_ROLE_CHANGE")
+        return "Ask another administrator to change your role.";
+      if (status === 400 && code === "LAST_ADMIN")
+        return "Promote another administrator before changing this role.";
+    }
+  } else if (["addDomain", "updateDomain", "deleteDomain"].includes(method)) {
+    if (method === "addDomain" && status === 409 && code === "CONFLICT")
+      return "This domain is already allowed. Check listDomains() before changing it.";
+    if (method !== "addDomain" && status === 404 && code === "NOT_FOUND")
+      return "This signup domain no longer exists. Check listDomains().";
+    if (status === 400 && code === "VALIDATION_ERROR")
+      return "Check the signup domain and default role.";
+  }
+}
+
 // EmDash checks the role and token before dispatching any built-in
 // transfer handler. A readable operation is not proof of permission to
 // advance it, since a one-time approval belongs to the original token.
@@ -2082,31 +2113,6 @@ export class Actions {
         if (e.status === 413 && e.code === "PAYLOAD_TOO_LARGE")
           throw new ActionApplyError("Choose a smaller image within the site's upload limit.");
       }
-      if (
-        dispatched &&
-        x.ref.kind === "Users" &&
-        x.method === "update" &&
-        e instanceof ProviderError
-      ) {
-        // These checks precede the account update. Errors during the
-        // subsequent profile read can still mean the change landed.
-        if (e.status === 409 && e.code === "EMAIL_IN_USE")
-          throw new ActionApplyError(
-            "This email address is already in use. Choose another address.",
-          );
-        if (e.status === 400 && e.code === "SELF_ROLE_CHANGE")
-          throw new ActionApplyError("Ask another administrator to change your role.");
-        if (e.status === 400 && e.code === "LAST_ADMIN")
-          throw new ActionApplyError("Promote another administrator before changing this role.");
-        if (e.status === 404 && e.code === "NOT_FOUND")
-          throw new ActionApplyError("This user no longer exists. Select another user.");
-        if (e.status === 400 && e.code === "VALIDATION_ERROR")
-          throw new ActionApplyError(
-            "Check the name, email address and role before submitting the update.",
-          );
-        if (e.status === 403 && (e.code === "FORBIDDEN" || e.code === "INSUFFICIENT_SCOPE"))
-          throw new ActionApplyError("EmDash refused the user update. Check administrator access.");
-      }
       if (dispatched && x.ref.kind === "Redirects" && e instanceof ProviderError) {
         if (x.method === "create" || x.method === "update") {
           if (e.status === 409 && e.code === "CONFLICT")
@@ -2312,12 +2318,12 @@ export class Actions {
         (x.ref.kind === "Taxonomy" && x.method === "update");
       const assignmentEdit = x.ref.kind === "Entry" && x.method === "setTerms";
       if (
-        (taxonomyEdit || assignmentEdit) &&
+        (taxonomyEdit || assignmentEdit || x.ref.kind === "Users") &&
         e instanceof ProviderError &&
         e.status === 401 &&
         e.code === "INVALID_TOKEN"
       ) {
-        // Authentication precedes both routes. A rotated access token
+        // Authentication precedes each of these routes. A rotated access token
         // permits retry, while a different grant requires a new action.
         if (e.credentialChange === "replaced")
           throw new ActionApplyError(
@@ -2330,6 +2336,15 @@ export class Actions {
         throw new ActionApplyError(
           "EmDash rejected the credential before making the change. Reconnect and submit the change again.",
         );
+      }
+      if (dispatched && x.ref.kind === "Users") {
+        const refusal = e instanceof ProviderError && userRefusal(x.method, e);
+        if (refusal) throw new ActionApplyError(refusal);
+        // Disabling and revoking OAuth grants are separate writes.
+        if (x.method === "setEnabled" && x.args.enabled === false)
+          throw new ActionOutcomeUnknownError(
+            "The account may be disabled while some OAuth grants remain active. Check both the user and their integrations in EmDash before continuing.",
+          );
       }
       if (assignmentEdit && e instanceof ProviderError) {
         if (e.status === 403 && (e.code === "FORBIDDEN" || e.code === "INSUFFICIENT_SCOPE"))

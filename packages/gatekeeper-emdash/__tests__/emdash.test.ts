@@ -17413,6 +17413,73 @@ describe("domain behavior and observer coverage", () => {
     if (refusal) expect(failed?.message).toContain(refusal);
     expect(send).toHaveBeenCalledTimes(1);
   });
+  it.each([
+    ["superseded", "Retry this change"],
+    ["replaced", "Reopen the resource"],
+    [undefined, "Reconnect"],
+  ] as const)(
+    "handles a rejected user update with credential change %s",
+    async (change, message) => {
+      const { session, actions, queue, send } = setup();
+      const users = await session({ kind: "Users" });
+      await users.write("update", { id: "p", patch: { role: "editor" } });
+      const [id] = queue.submitAction.mock.calls[0];
+      send.mockRejectedValueOnce(new ProviderError(401, "INVALID_TOKEN", undefined, change));
+      const { failed } = await actions.applyResult(id);
+      expect(failed?.message).toContain(message);
+      expect(failed?.retryable).toBe(change === "superseded");
+      expect(failed?.outcomeUnknown).toBeFalsy();
+      expect(send).toHaveBeenCalledTimes(1);
+      if (change === "superseded") {
+        send.mockResolvedValueOnce({ item: { id: "p" } });
+        await actions.apply(id);
+        expect(send).toHaveBeenCalledTimes(2);
+      }
+    },
+  );
+  it.each([true, false])(
+    "explains OAuth revocation when setting enabled to %s",
+    async (enabled) => {
+      const { session, actions, queue, send } = setup();
+      const users = await session({ kind: "Users" });
+      await users.write("setEnabled", { id: "editor-1", enabled });
+      const [id, approval] = queue.submitAction.mock.calls[0];
+      expect(approval.autoApprovable).toBe(false);
+      expect(JSON.stringify(approval)).toContain("editor-1");
+      if (enabled) {
+        expect(JSON.stringify(approval)).toContain("stay revoked");
+        return;
+      }
+      expect(JSON.stringify(approval)).toContain(
+        "revoke all their OAuth grants, including those outside Workshop",
+      );
+      expect(JSON.stringify(approval)).toContain("integrations must reconnect");
+      send.mockRejectedValueOnce(new ProviderError(500, "USER_DISABLE_ERROR"));
+      const { failed } = await actions.applyResult(id);
+      expect(failed?.outcomeUnknown).toBe(true);
+      expect(failed?.message).toContain("OAuth grants remain active");
+    },
+  );
+  it.each([
+    ["setEnabled", { id: "p", enabled: false }, 400, "VALIDATION_ERROR", "last administrator"],
+    [
+      "addDomain",
+      { domain: "example.org", defaultRole: "editor" },
+      409,
+      "CONFLICT",
+      "already allowed",
+    ],
+    ["deleteDomain", { domain: "example.org" }, 404, "NOT_FOUND", "listDomains"],
+  ] as const)("reports a definite %s refusal", async (method, args, status, code, message) => {
+    const { session, actions, queue, send } = setup();
+    const users = await session({ kind: "Users" });
+    await users.write(method, args);
+    send.mockRejectedValueOnce(new ProviderError(status, code));
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(failed?.retryable).toBe(false);
+    expect(failed?.outcomeUnknown).toBeFalsy();
+    expect(failed?.message).toContain(message);
+  });
   it("requires review for a blank display name", async () => {
     const { session, queue } = setup();
     const users = await session({ kind: "Users" });
