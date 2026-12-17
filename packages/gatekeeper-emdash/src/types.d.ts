@@ -959,10 +959,11 @@ export interface EmDashTermSummary {
 
 /** All site taxonomies and their translations. */
 export interface EmDashTaxonomies {
-  /** Lists taxonomy definitions, optionally in one locale. */
+  /** Lists saved definitions and this branch's pending definitions with explicit locales. */
   list(locale?: string): Promise<EmDashTaxonomyInfo[]>;
 
-  /** Opens a taxonomy family by name. */
+  /** Opens a family by name. Read a listed variant with read(row.locale).
+   * To edit an unsaved definition, keep the handle returned by create(). */
   get(name: string): Promise<EmDashEditableTaxonomy>;
 
   /**
@@ -985,7 +986,8 @@ export interface EmDashTaxonomies {
 export interface EmDashTaxonomy {
   /**
    * Reads one definition, defaulting to the site's locale for saved families.
-   * A pending creation previews its supplied locale. Wait for EmDash to save
+   * A new family opens on its first pending definition with an explicit locale.
+   * A create() handle previews its own locale. Wait for EmDash to save
    * it if no locale was supplied or the requested variant isn't available.
    */
   read(locale?: string): Promise<EmDashTaxonomyInfo>;

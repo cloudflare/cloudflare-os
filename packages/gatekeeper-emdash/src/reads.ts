@@ -543,7 +543,7 @@ export function matchesCollectionDeletion(
 
 /** Resolve an approved name immediately before dispatch. A missing target
  * cannot be retried safely after another editor reuses its name. */
-export async function currentRow(request: Promise<Data>) {
+export async function currentRow<T extends Data>(request: Promise<T>) {
   try {
     return await request;
   } catch (error) {
@@ -1066,11 +1066,14 @@ function pendingAssignment(
 
 async function siteLocales(api: Source) {
   const canonical = new Map<string, string>();
+  let implicit = false;
   let fallback: string | undefined;
   try {
     const manifest = await api.get("manifest");
     const i18n = obj(manifest.i18n ?? {});
-    const defaultLocale = obj(manifest.contentLocale ?? {}).defaultLocale ?? i18n.defaultLocale;
+    const contentLocale = obj(manifest.contentLocale ?? {});
+    implicit = contentLocale.implicit === true;
+    const defaultLocale = contentLocale.defaultLocale ?? i18n.defaultLocale;
     if (typeof defaultLocale === "string") {
       fallback = defaultLocale;
       canonical.set(defaultLocale.toLowerCase(), defaultLocale);
@@ -1088,7 +1091,7 @@ async function siteLocales(api: Source) {
       throw error;
   }
   const resolve = (code: string) => canonical.get(code.toLowerCase()) ?? code;
-  return { resolve, fallback, canonical };
+  return { resolve, fallback, canonical, implicit };
 }
 
 function bylineLocaleResolver(api: Source, canonical: Map<string, string>) {
@@ -1561,7 +1564,9 @@ async function previewBylinePage(
  * configured locale paths and aliases without substituting another locale. */
 export async function taxonomyLocaleMatches(api: Source, row: Data, locale: unknown) {
   if (row.locale === locale) return true;
-  return !!(await taxonomyChecks(api).variant(str(row.name), str(locale), str(row.id)));
+  const locales = taxonomyChecks(api);
+  if (temporary(row.id)) return locales.matches(row, locale);
+  return !!(await locales.variant(str(row.name), str(locale), str(row.id)));
 }
 
 /** Share locale-filtered inventories within a single observation or write. */
@@ -1572,9 +1577,17 @@ export function taxonomyChecks(api: Source, preview = false) {
     if (input.locale && !resolveAlias) return str(input.locale).toLowerCase();
     const site = await (manifest ??= siteLocales(api));
     const locale = input.locale ?? site.fallback;
+    // Without a site i18n config, creation and the inventory preserve
+    // spelling, including for the implicit default "en".
+    if (site.implicit) return locale ? str(locale) : undefined;
     // The manifest lists configured paths but can omit the alias map.
     // An unknown spelling is not evidence of a separate locale.
     return locale ? site.canonical.get(str(locale).toLowerCase())?.toLowerCase() : undefined;
+  }
+  async function matches(input: Data, locale: unknown) {
+    if (input.locale === locale) return true;
+    const requested = await key({ locale }, true);
+    return !!requested && requested === (await key(input, true));
   }
   function inventory(locale?: string) {
     let page = inventories.get(locale);
@@ -1633,7 +1646,7 @@ export function taxonomyChecks(api: Source, preview = false) {
     if (typeof locale !== "string" || (await variant(name, str(input.locale ?? locale)))) return;
     return { locale, canonical };
   }
-  return { key, inventory, variant, destinations, probe, vacantLocale };
+  return { key, matches, inventory, variant, destinations, probe, vacantLocale };
 }
 
 const missingDestination =
@@ -1726,6 +1739,32 @@ export async function pendingTaxonomy(
       "Wait for the taxonomy deletion decision before using this variant.",
     );
   return preview;
+}
+
+/** The named handle and both inventories must agree on which explicit
+ * creations can still be previewed. Supplemental failures hide only the
+ * dependent variant. A direct, pinned grant cannot create a family. */
+async function pendingDefinitions(
+  api: Source,
+  pending: Change[],
+  locales: ReturnType<typeof taxonomyChecks>,
+  r: Ref,
+  locale?: unknown,
+) {
+  const items: Data[] = [];
+  if (r.pin) return items;
+  for (const change of pending) {
+    if (change.ref.kind !== "Taxonomies" || change.method !== "create") continue;
+    const input = obj(change.args.input);
+    // EmDash chooses an omitted locale at creation time.
+    if (!input.locale || (r.kind === "Taxonomy" && input.name !== r.id)) continue;
+    if (locale && !(await locales.probe(locales.matches(input, locale)))) continue;
+    const preview = await locales.probe(
+      pendingTaxonomy(api, input, pending, change.key, undefined, locales),
+    );
+    if (preview) items.push(pick(preview.value, taxonomyKeys));
+  }
+  return items;
 }
 
 /** The approval concerns the visible set. Provider order and duplicates do not change it. */
@@ -3000,15 +3039,19 @@ export async function lookup(
       const variants =
         method === "list"
           ? await locales.inventory(locale ? str(locale) : undefined)
-          : (await all("taxonomies/" + id() + "/translations", { locale }, "translations")).items;
+          : (
+              await currentRow(
+                all("taxonomies/" + id() + "/translations", { locale }, "translations"),
+              )
+            )?.items;
       const items = [];
       // A locale filter can normalize an old spelling away. Hydrate the
       // exact IDs in translation order from a single unfiltered inventory.
       const definitions =
-        method === "translations" && variants.length
+        method === "translations" && variants?.length
           ? new Map((await locales.inventory()).map((row) => [str(row.id), row]))
           : undefined;
-      for (const x of variants) {
+      for (const x of variants ?? []) {
         const value = method === "list" ? x : definitions?.get(str(x.id));
         if (!value || (method === "translations" && value.name !== r.id))
           throw new Error("The taxonomy translation changed. Read the family again.");
@@ -3025,35 +3068,28 @@ export async function lookup(
         );
         if (!preview.deleted) items.push(pick(preview.value, taxonomyKeys));
       }
-      for (const change of pending) {
-        if (change.ref.kind !== "Taxonomies" || change.method !== "create") continue;
-        const input = obj(change.args.input);
-        // EmDash chooses an omitted locale at creation time. Until then it
-        // isn't safe to claim that a particular variant exists.
-        if (!input.locale || (method === "translations" && input.name !== r.id)) continue;
-        if (locale && str(input.locale).toLowerCase() !== str(locale).toLowerCase()) {
-          const requested = await locales.probe(locales.key({ locale }, true));
-          if (!requested || requested !== (await locales.probe(locales.key(input, true)))) continue;
-        }
-        const preview = await locales.probe(
-          pendingTaxonomy(api, input, pending, change.key, undefined, locales),
-        );
-        if (preview) items.push(pick(preview.value, taxonomyKeys));
-      }
-      return result(items);
+      const created = await pendingDefinitions(api, pending, locales, r, locale);
+      if (!variants && !created.length) throw new ProviderError(404, "NOT_FOUND");
+      return result([...items, ...created]);
     }
     case "Taxonomy.read": {
-      const x = record(await api.get("taxonomies/" + id(), { locale }));
+      const locales = taxonomyChecks(api, true);
+      const data = await currentRow(api.get("taxonomies/" + id(), { locale }));
+      // A saved family supplies its default. A new family opens on the
+      // first valid explicit creation. An explicit locale can also select
+      // a pending variant ahead of EmDash's saved fallback.
+      if (!data || locale) {
+        const [created] = await pendingDefinitions(api, pending, locales, r, locale);
+        if (created) {
+          add("taxonomies");
+          return result(created);
+        }
+      }
+      if (!data) throw new ProviderError(404, "NOT_FOUND");
+      const x = record(data);
       if (r.pin && taxonomyGroup(x) !== r.pin)
         throw new Error("The taxonomy changed. Select it again.");
-      const preview = await replayTaxonomy(
-        api,
-        str(r.id),
-        x,
-        pending,
-        undefined,
-        taxonomyChecks(api, true),
-      );
+      const preview = await replayTaxonomy(api, str(r.id), x, pending, undefined, locales);
       if (preview.deleted) throw new Error("This resource was deleted.");
       add("taxonomies", x.locale);
       return result(pick(preview.value, taxonomyKeys));

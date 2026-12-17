@@ -15308,6 +15308,88 @@ describe("domain behavior and observer coverage", () => {
     await expect(actions.apply(update)).rejects.toThrow("definition changed");
     expect(send).toHaveBeenCalledTimes(1);
   });
+  it.each(["create", "update"])(
+    "retires a taxonomy %s after a revoked credential in preflight but retries a transient read",
+    async (method) => {
+      const { session, queue, actions, get, send } = setup();
+      const root = await session({ kind: "Taxonomies" });
+      const saved = { id: "en", name: "topics", locale: "en", label: "Topics", collections: [] };
+      let failure: ProviderError | undefined;
+      get.mockImplementation(async (path, params) => {
+        if (path !== "taxonomies") return { taxonomy: saved };
+        if (failure) throw failure;
+        return taxonomyInventory([saved], params);
+      });
+      if (method === "create")
+        await root.write(method, { input: { name: "topics", locale: "fr", label: "Sujets" } });
+      else
+        await root
+          .child("Taxonomy", saved.name)
+          .write(method, { patch: { locale: "en", label: "News" } });
+      const [id] = queue.submitAction.mock.calls[0];
+      failure = new ProviderError(503, "INVALID_TOKEN");
+      expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+      failure = new ProviderError(401, "INVALID_TOKEN");
+      const { failed } = await actions.applyResult(id);
+      expect(failed?.retryable).toBe(false);
+      expect(failed?.outcomeUnknown).toBeFalsy();
+      expect(failed?.message).toContain("Reconnect");
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+  it.each([true, false])(
+    "reopens pending families by name and respects confirmed locale spellings (configured %s)",
+    async (configured) => {
+      const { session, queue, get } = setup();
+      const root = await session({ kind: "Taxonomies" }, "editing");
+      const outside = await session({ kind: "Taxonomies" }, "outside");
+      get.mockImplementation(async (path) => {
+        if (path === "taxonomies") return { taxonomies: [] };
+        if (path === "manifest")
+          return {
+            contentLocale: { defaultLocale: "en", implicit: !configured },
+            i18n: configured ? { locales: ["en", "fr"], localeAliases: { "fr-FR": "fr" } } : null,
+          };
+        throw new ProviderError(404, "NOT_FOUND");
+      });
+      const name = "topics";
+      const first = await root.write("create", { input: { name, label: "Topics", locale: "en" } });
+      const second = await root.write("create", {
+        input: { name, label: "Sujets", locale: "fr", translationOf: first },
+      });
+      const handle = root.child("Taxonomy", second);
+      await handle.write("update", {
+        patch: { locale: "fr", label: "Thèmes", hierarchical: true },
+      });
+      const listed = await root.read<Data[]>("list");
+      expect(listed).toMatchObject([
+        { id: first, locale: "en", label: "Topics", hierarchical: true },
+        { id: second, locale: "fr", label: "Thèmes", hierarchical: true },
+      ]);
+      const family = root.child("Taxonomy", String(listed[0].name));
+      expect(await family.read("read")).toEqual(listed[0]);
+      expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+        requirements(origin, [["taxonomies"]]),
+      );
+      expect(await family.read("read", { locale: "fr" })).toEqual(listed[1]);
+      expect(await family.read("translations")).toEqual(listed);
+      expect(await handle.read("translations")).toEqual(listed);
+      expect(await handle.read("read", { locale: "en" })).toEqual(listed[0]);
+      expect(await root.read("list", { locale: "fr" })).toEqual([listed[1]]);
+      for (const locale of ["FR", "fr-FR", "EN"]) {
+        const row = locale === "EN" ? listed[0] : listed[1];
+        expect(await root.read("list", { locale })).toEqual(configured ? [row] : []);
+        if (configured) expect(await family.read("read", { locale })).toEqual(row);
+        else await expect(family.read("read", { locale })).rejects.toThrow("NOT_FOUND");
+      }
+      await expect(outside.child("Taxonomy", name).read("read")).rejects.toThrow("NOT_FOUND");
+      await expect(outside.child("Taxonomy", name).read("translations")).rejects.toThrow(
+        "NOT_FOUND",
+      );
+      get.mockRejectedValueOnce(new ProviderError(503, "HTTP_ERROR"));
+      await expect(family.read("read")).rejects.toThrow("503");
+    },
+  );
   it("uses pending translations when previewing the named family and checking parent edits", async () => {
     const { session, get, queue } = setup();
     const root = await session({ kind: "Taxonomies" }, "editing");
@@ -15340,6 +15422,7 @@ describe("domain behavior and observer coverage", () => {
     expect(await family.read("read")).toMatchObject(expected);
     const pending = { ...expected, label: "Sujets", id: key, locale: "fr" };
     expect(await root.read("list")).toMatchObject([expected, pending]);
+    expect(await family.read("read", { locale: "fr" })).toMatchObject(pending);
     expect(await family.read("translations")).toMatchObject([expected, pending]);
     expect(await root.read("list", { locale: "fr" })).toMatchObject([pending]);
     expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(

@@ -860,6 +860,7 @@ export class Actions {
       const create = relevant.find(
         (x) =>
           x.key === provisional &&
+          (r.kind !== "Taxonomy" || (x.ref.kind === "Taxonomies" && x.method === "create")) &&
           (!redirect || (x.ref.kind === "Redirects" && x.method === "create")),
       );
       if (!create)
@@ -873,6 +874,10 @@ export class Actions {
               saved: obj(obj(create.args.input).fields ?? {}),
             })
           : undefined;
+      if (r.kind === "Taxonomy" && method === "translations") {
+        const name = str(obj(create.args.input).name);
+        return this.read(view, { kind: "Taxonomy", id: name }, method, args);
+      }
       if (r.kind === "Taxonomy" && method === "read") {
         const input = obj(create.args.input);
         if (args.locale !== undefined && args.locale !== input.locale) {
@@ -2166,18 +2171,20 @@ export class Actions {
           "EmDash may have removed relations and linked fields even if the collection remains. Check the collection and its relations in EmDash before trying again.",
         );
       if (
-        dispatched &&
         e instanceof ProviderError &&
         ((x.ref.kind === "Taxonomies" && x.method === "create") ||
           (x.ref.kind === "Taxonomy" && x.method === "update"))
       ) {
-        if (e.status === 400 && e.code === "VALIDATION_ERROR")
-          throw new ActionApplyError(
-            "EmDash rejected the taxonomy definition. Refresh the collection selection and check the labels and shared settings.",
-          );
+        // Reconnection retires this action's credential generation, even
+        // if the rejection came from a read before the mutation.
         if (e.status === 401 && e.code === "INVALID_TOKEN")
           throw new ActionApplyError(
             "EmDash rejected the credential before editing the taxonomy. Reconnect and submit the change again.",
+          );
+        if (!dispatched) throw e;
+        if (e.status === 400 && e.code === "VALIDATION_ERROR")
+          throw new ActionApplyError(
+            "EmDash rejected the taxonomy definition. Refresh the collection selection and check the labels and shared settings.",
           );
         // Only creation can conflict with an existing locale. An update
         // error after the transaction can still mean the write succeeded.
