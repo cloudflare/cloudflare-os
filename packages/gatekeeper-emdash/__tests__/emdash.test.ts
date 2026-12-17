@@ -7473,6 +7473,56 @@ describe("domain behavior and observer coverage", () => {
       expect(list.find((row) => row.id === "legacy")).toMatchObject({ locale: "fr-FR" });
     }
   });
+  it("checks translation membership in each observer view for a provisional term without a slug", async () => {
+    const { session, get, queue } = hierarchicalTerms();
+    const family = await session({ kind: "Taxonomy", id: "topics" });
+    const visible = { id: "one", locale: "en", label: "News", slug: "news", parentId: null };
+    const saved = { ...visible, translationGroup: "group" };
+    let admin = true;
+    get.mockImplementation(async (path, params) => {
+      if (path === "manifest") {
+        if (!admin) throw new ProviderError(403, "FORBIDDEN");
+        return { i18n: { defaultLocale: "fr", locales: ["fr", "en"] } };
+      }
+      return termRoutes([saved])(path, params);
+    });
+    const id = await family.write("createTerm", {
+      input: { translationOf: saved.id, label: "Actualités" },
+    });
+    const observed = () => queue.authorizeObservation.mock.calls.at(-1)![0].subresources;
+    const locales = requirements(origin, [["content-locales"]])[0];
+    expect(await family.read("termTranslations", { id: saved.id })).toEqual([visible]);
+    expect(observed()).not.toContain(locales);
+    expect(await family.read("termTranslations", { id })).toEqual([visible]);
+    expect(observed()).toContain(locales);
+    admin = false;
+    await expect(family.read("termTranslations", { id })).rejects.toThrow("Wait for EmDash");
+    expect(queue.authorizeObservation).toHaveBeenCalledTimes(2);
+  });
+  it("retains saved term reads when a filtered probe fails only in the observer comparison", async () => {
+    const { session, get, queue } = hierarchicalTerms();
+    const family = await session({ kind: "Taxonomy", id: "topics" });
+    const saved = { id: "one", locale: "en", label: "Saved", slug: "saved" };
+    let available = false;
+    get.mockImplementation(async (path, params) => {
+      if (path === "manifest") return { i18n: { defaultLocale: "en", locales: ["fr", "en"] } };
+      if (!available && params?.locale === "fr") throw new ProviderError(503, "HTTP_ERROR");
+      return termRoutes([saved])(path, params);
+    });
+    const id = await family.write("createTerm", {
+      input: { locale: "fr", slug: "nouvelles", label: "Nouvelles" },
+    });
+    expect(await family.read("getTerm", { slug: "saved", locale: "en" })).toEqual(saved);
+    expect(await family.read("listTerms", { options: { locale: "en" } })).toEqual([saved]);
+    expect(get).toHaveBeenCalledWith("taxonomies/topics/terms", { locale: "fr" });
+    const observed = () => queue.authorizeObservation.mock.calls.at(-1)![0].subresources;
+    expect(observed()).toEqual(requirements(origin, [["term-list", "topics", "en"]]));
+    expect(await family.read("termTranslations", { id })).toMatchObject([{ id }]);
+    expect(observed()).toContain(requirements(origin, [["content-locales"]])[0]);
+    available = true;
+    expect(await family.read("listTerms")).toMatchObject([saved, { id }]);
+    expect(observed()).toEqual(requirements(origin, [["term-list", "topics"]]));
+  });
   it("compares term locale mappings independently of the admin manifest", async () => {
     const { session, get, queue } = hierarchicalTerms();
     const family = await session({ kind: "Taxonomy", id: "topics" });

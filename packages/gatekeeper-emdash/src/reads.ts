@@ -3202,7 +3202,16 @@ export async function lookup(
           ? await termPreview(api, inventory ?? new Map(), changes, termLocale, withoutManifest)
           : undefined;
 
-        return { inventory, preview, unsaved, other: await preview?.compare() };
+        const other = await preview?.compare().catch(() => null);
+        if (other === null) {
+          // A lookup needed only to estimate the observer's view must not
+          // take down the saved route. Provisional resources have no saved
+          // answer, so retain their preview with the stricter requirement.
+          if (!unsaved && !(method === "termTranslations" && temporary(a.id)))
+            return { inventory, preview: undefined, unsaved, other: undefined };
+          add("content-locales");
+        }
+        return { inventory, preview, unsaved, other };
       }
       const { inventory, preview, unsaved, other } = await prepareTerms().catch(
         (error: unknown) => {
@@ -3222,7 +3231,14 @@ export async function lookup(
         if (other) {
           const comparable = (items: Data[]) =>
             JSON.stringify(items.map((row) => pick(row, termKeys)));
-          if (comparable(visible) !== comparable(render(other))) add("content-locales");
+          // The other view can lack the requested provisional term or
+          // be unable to choose a unique slug. A successful read in this
+          // view then discloses the outcome of the locale check.
+          try {
+            if (comparable(visible) !== comparable(render(other))) add("content-locales");
+          } catch {
+            add("content-locales");
+          }
         }
         return visible.map((row) => pick(row, termKeys));
       }
@@ -3245,29 +3261,30 @@ export async function lookup(
       }
       if (method === "termTranslations") {
         const requested = str(a.id);
-        if (preview?.deleted.has(requested)) throw new Error("The term is pending deletion.");
-        const member = temporary(requested) ? preview?.anchors.get(requested) : requested;
-        let translations: Data[] = [];
-        if (member) {
-          // The membership inventory already includes every locale and
-          // group. Reopening a legacy locale by slug can select a newer
-          // canonical row. Use the same snapshot for both transports.
-          const terms = inventory ?? (await termInventory(api, str(r.id)));
-          const term = terms.get(member);
-          if (!term) throw new Error("The term is outside the selected taxonomy.");
-          const group = taxonomyGroup(term);
-          translations = [...terms.values()]
-            .filter((row) => taxonomyGroup(row) === group)
-            .toSorted((left, right) => str(left.locale).localeCompare(str(right.locale)));
-        }
+        // Share only the saved inventory. A provisional translation may
+        // resolve to a saved group in just one of the two locale views.
+        const provisional = temporary(requested);
+        const terms =
+          inventory ??
+          (provisional ? new Map<string, Data>() : await termInventory(api, str(r.id)));
         const visible = visibleTerms((view) => {
-          const group = view?.groups.get(requested);
+          if (view?.deleted.has(requested)) throw new Error("The term is pending deletion.");
+          const member = provisional ? view?.anchors.get(requested) : requested;
+          const saved = member ? terms.get(member) : undefined;
+          if (member && !saved) throw new Error("The term is outside the selected taxonomy.");
+          const group = saved ? taxonomyGroup(saved) : view?.groups.get(requested);
+          const translations = saved
+            ? [...terms.values()]
+                .filter((row) => taxonomyGroup(row) === group)
+                .toSorted((left, right) => str(left.locale).localeCompare(str(right.locale)))
+            : [];
           const variants =
             view?.created.filter((row) => group && group === view.groups.get(str(row.id))) ?? [];
-          return edited(view, [...translations, ...variants]);
+          const projected = edited(view, [...translations, ...variants]);
+          if (!member && !projected.length)
+            throw new Error("Wait for EmDash to create the term before opening its translations.");
+          return projected;
         });
-        if (!member && !visible.length)
-          throw new Error("Wait for EmDash to create the term before opening its translations.");
         return termResult(visible);
       }
       // EmDash resolves locale aliases and older stored locale codes.
