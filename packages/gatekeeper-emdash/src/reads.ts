@@ -167,6 +167,7 @@ export function mediaMoveIssue({ id, folderId }: Data) {
     if (typeof key !== "string" || !key.trim() || !(temporary(key) || supportsResourceKey(key)))
       return "Choose a valid asset ID and a folder ID or null.";
   }
+  if (folderId === "unfiled") return "Pass null to move the asset out of its folder.";
   if (typeof folderId === "string" && folderId.length > 64)
     return "Choose a media folder ID of at most 64 characters.";
 }
@@ -178,40 +179,61 @@ export async function effectiveMediaChanges(
   pending: Change[],
   sources: Map<string, Data>,
 ) {
-  const folders = new Map<string, boolean>();
+  let inventory: Map<string, string> | undefined;
+  const verified = new Set<string>();
   const deleted = new Set<string>();
   for (const [index, change] of pending.entries()) {
-    if (change.ref.kind === "Asset" && change.method === "delete") deleted.add(str(change.ref.id));
-    if (change.ref.kind === "MediaFolder") {
-      const id = str(change.ref.id);
-      if (folders.get(id) === false) return pending.slice(0, index);
-      if (change.method === "delete") folders.set(id, false);
-    }
-    if (change.ref.kind !== "MediaLibrary") continue;
-    if (change.method === "createFolder") folders.set(change.key, true);
-    if (change.method !== "move") continue;
-    // A previous Worker may have queued invalid IDs. Never send them to
-    // the read endpoints or let them make the saved inventory unavailable.
-    if (mediaMoveIssue(change.args)) return pending.slice(0, index);
-    const id = str(change.args.id);
-    if (temporary(id) || deleted.has(id)) return pending.slice(0, index);
+    const { ref, method, args } = change;
+    if (ref.kind === "Asset" && method === "delete") deleted.add(str(ref.id));
     try {
-      if (change.args.folderId !== null) {
-        const folder = str(change.args.folderId);
-        if (!folders.has(folder) && !temporary(folder)) {
-          await ensureParent(api, { kind: "Asset", folder });
-          folders.set(folder, true);
+      const creating = ref.kind === "MediaLibrary" && method === "createFolder";
+      if (
+        creating ||
+        (ref.kind === "MediaFolder" && (method === "rename" || method === "delete"))
+      ) {
+        // Read the complete inventory once, then replay earlier name changes
+        // and deletions in approval order, including provisional folders.
+        if (!inventory) {
+          const { items } = await collectRows((cursor) =>
+            api.get("media/folders", { limit: 100, cursor }),
+          );
+          inventory = new Map(items.map((row) => [str(row.id), folderNameKey(str(row.name))]));
         }
-        if (!folders.get(folder)) return pending.slice(0, index);
+        const id = creating ? change.key : str(ref.id);
+        if (!creating && !inventory.has(id)) return pending.slice(0, index);
+        if (method === "delete") {
+          inventory.delete(id);
+          continue;
+        }
+        const name = mediaFolderName(args.name);
+        if (!name) return pending.slice(0, index);
+        const key = folderNameKey(name);
+        for (const [other, existing] of inventory)
+          if (other !== id && existing === key) return pending.slice(0, index);
+        inventory.set(id, key);
+      }
+      if (ref.kind !== "MediaLibrary" || method !== "move") continue;
+      if (mediaMoveIssue(args)) return pending.slice(0, index);
+      const id = str(args.id);
+      if (temporary(id) || deleted.has(id)) return pending.slice(0, index);
+      if (args.folderId !== null) {
+        const folder = str(args.folderId);
+        if (inventory) {
+          if (!inventory.has(folder)) return pending.slice(0, index);
+        } else if (!verified.has(folder)) {
+          if (temporary(folder)) return pending.slice(0, index);
+          await ensureParent(api, { kind: "Asset", folder });
+          verified.add(folder);
+        }
       }
       if (!sources.has(id)) {
         const row = await asset(api, { kind: "Asset", id });
         sources.set(id, pick(row, assetKeys + " status storageKey mimeType width height url"));
       }
-    } catch (error) {
-      if (error instanceof ProviderError && error.status === 404 && error.code === "NOT_FOUND")
-        return pending.slice(0, index);
-      throw error;
+    } catch {
+      // Only supplemental preview checks run here. The requested read
+      // still runs separately and propagates its own errors and permissions.
+      return pending.slice(0, index);
     }
   }
   return pending;

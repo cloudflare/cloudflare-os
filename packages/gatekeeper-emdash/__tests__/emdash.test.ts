@@ -17020,6 +17020,24 @@ describe("domain behavior and observer coverage", () => {
     get.mockResolvedValue({ taxonomy: { ...current, translationGroup: "other" } });
     await expect(taxonomy.read("read")).rejects.toThrow("taxonomy changed");
   });
+  it.each(["delete", "rename"])(
+    "settles a missing folder during %s only for a confirmed refusal",
+    async (method) => {
+      for (const [status, code, unknown] of [
+        [404, "NOT_FOUND", false],
+        [404, "OTHER", true],
+        [503, "NOT_FOUND", true],
+      ] as const) {
+        const { session, actions, send, queue } = setup();
+        const folder = await session({ kind: "MediaFolder", id: "old" });
+        await folder.write(method, method === "rename" ? { name: "New" } : {});
+        send.mockRejectedValueOnce(new ProviderError(status, code));
+        const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+        expect(!!failed?.outcomeUnknown).toBe(unknown);
+        if (!unknown) expect(failed?.message).toContain("folder no longer exists");
+      }
+    },
+  );
   it.each(["createFolder", "rename"])(
     "distinguishes a duplicate name from ambiguous %s failures",
     async (method) => {
@@ -17071,6 +17089,7 @@ describe("domain behavior and observer coverage", () => {
     const asset = { id: "one", folderId: "news", filename: "today.png" };
     get.mockImplementation(async (path) => {
       if (path === "media/one") return { item: asset };
+      if (path === "media/folders") return { items: [{ id: "news", name: "News" }] };
       if (path === "media") return { items: [asset] };
       if (path === "media/folders/news") return { item: { id: "news", name: "News" } };
       throw Error(path);
@@ -17194,6 +17213,9 @@ describe("domain behavior and observer coverage", () => {
     const library = await session({ kind: "MediaLibrary" });
     const args = { id: "a", folderId: "f".repeat(65) };
     await expect(library.write("move", args)).rejects.toThrow("64 characters");
+    await expect(library.write("move", { id: "a", folderId: "unfiled" })).rejects.toThrow(
+      "Pass null",
+    );
     expect(queue.submitAction).not.toHaveBeenCalled();
     const move: Change = {
       ref: { kind: "MediaLibrary" },
@@ -17352,7 +17374,8 @@ describe("domain behavior and observer coverage", () => {
     expect(await library.read("listFolders")).toEqual([{ id: "news", name: "Later" }]);
   });
   it("validates trimmed folder names before queuing, including renames of pending folders", async () => {
-    const { session, queue } = setup();
+    const { session, queue, get } = setup();
+    get.mockResolvedValue({ items: [] });
     const library = await session({ kind: "MediaLibrary" });
     const folder = library.child("MediaFolder", "one");
     for (const name of ["", "  ", "x".repeat(201)]) {
@@ -17377,6 +17400,7 @@ describe("domain behavior and observer coverage", () => {
     get.mockImplementation(async (path, params) => {
       if (path === "media/folders/news") return { item: { id: "news", name: "News" } };
       if (path !== "media/folders") throw Error(path);
+      if (!params?.q) return { items: [first, next, { id: "news", name: "News" }] };
       return params?.cursor
         ? { items: [next, created, renamed] }
         : { items: [first], nextCursor: "next" };
@@ -17404,6 +17428,7 @@ describe("domain behavior and observer coverage", () => {
       if (path === "media/folders/news") return { item: news };
       if (path === "media/folders/old") return { item: old };
       if (path !== "media/folders") throw Error(path);
+      if (!params?.q) return { items: [other, old, news] };
       if (params?.q === "news") return { items: [news] };
       if (params?.cursor === "next") return { items: [old] };
       return { items: [other], nextCursor: "next" };
@@ -17541,8 +17566,8 @@ describe("domain behavior and observer coverage", () => {
         new ProviderError(503, "UNAVAILABLE"),
         new ProviderError(404, "HTTP_ERROR"),
       ])
-        await expect(dest.read("list", { options })).rejects.toThrow(failure);
-      expect(queue.authorizeObservation).toHaveBeenCalledTimes(1);
+        expect(await dest.read("list", { options })).toMatchObject([{ id: "kept" }]);
+      expect(queue.authorizeObservation).toHaveBeenCalledTimes(4);
     },
   );
   it("keeps saved media visible when its pending move loses the destination", async () => {
@@ -17575,8 +17600,8 @@ describe("domain behavior and observer coverage", () => {
       new ProviderError(503, "NOT_FOUND"),
       new ProviderError(403, "FORBIDDEN"),
     ]) {
-      await expect(from.read("list")).rejects.toThrow(failure);
-      await expect(photo.read("read")).rejects.toThrow(failure);
+      expect(await from.read("list")).toMatchObject([saved]);
+      expect(await photo.read("read")).toMatchObject(saved);
     }
     failure = new ProviderError(404, "NOT_FOUND");
     await library.write("move", { id: "photo", folderId: null });
@@ -17678,12 +17703,53 @@ describe("domain behavior and observer coverage", () => {
       "media",
     ]);
   });
+  it("keeps saved reads usable during an unavailable supplemental move lookup", async () => {
+    const { session, get } = setup();
+    const library = await session({ kind: "MediaLibrary" });
+    await library.write("move", { id: "offline", folderId: null });
+    get.mockImplementation(async (path) => {
+      if (path === "media/offline") throw new ProviderError(503, "UNAVAILABLE");
+      if (path === "media/other") return { item: { id: "other", filename: "Other.jpg" } };
+      if (path === "media/folders") return { items: [{ id: "a", name: "A" }] };
+      throw new ProviderError(403, "FORBIDDEN");
+    });
+    expect(await library.read("listFolders")).toEqual([{ id: "a", name: "A" }]);
+    expect(await library.child("Asset", "other").read("read")).toMatchObject({ id: "other" });
+    await expect(library.child("Asset", "offline").read("read")).rejects.toMatchObject({
+      status: 503,
+    });
+    await expect(library.read("list")).rejects.toThrow("FORBIDDEN");
+  });
+  it("stops previewing a move if another editor takes the provisional folder name", async () => {
+    const { session, get } = setup();
+    const library = await session({ kind: "MediaLibrary" });
+    const saved = { id: "one", folderId: "old", filename: "One.jpg" };
+    let taken = false;
+    get.mockImplementation(async (path, params) => {
+      if (path === "media/one") return { item: saved };
+      if (path === "media") return { items: [saved] };
+      if (path === "media/folders")
+        return params?.cursor
+          ? { items: taken ? [{ id: "other", name: "NEWS" }] : [] }
+          : { items: [{ id: "old", name: "Archive" }], nextCursor: "p2" };
+      throw Error(path);
+    });
+    const id = await library.write("createFolder", { name: " Ｎews " });
+    const photo = library.child("Asset", "one");
+    await library.write("move", { id: "one", folderId: id });
+    expect(await photo.read("read")).toMatchObject({ folderId: id });
+    taken = true;
+    expect(await photo.read("read")).toMatchObject(saved);
+    expect(await library.read("list")).toMatchObject([saved]);
+    expect(await library.read("listFolders")).toEqual([{ id: "old", name: "Archive" }]);
+  });
   it("moves an existing asset into a provisional folder and returns it to its original page", async () => {
     const { session, get, queue } = setup();
     const asset = { id: "photo", filename: "photo.png", mimeType: "image/png", folderId: "source" };
     get.mockImplementation(async (path) => {
       if (path === "media/photo") return { item: asset };
       if (path === "media/folders/source") return { item: { id: "source" } };
+      if (path === "media/folders") return { items: [{ id: "source", name: "Source" }] };
       if (path === "media") return { items: [asset] };
       throw Error(path);
     });

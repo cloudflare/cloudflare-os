@@ -2235,6 +2235,17 @@ export class Actions {
       }
       if (
         dispatched &&
+        x.ref.kind === "MediaFolder" &&
+        (x.method === "rename" || x.method === "delete") &&
+        e instanceof ProviderError &&
+        e.status === 404 &&
+        e.code === "NOT_FOUND"
+      )
+        throw new ActionApplyError(
+          "The media folder no longer exists. Read the folder list again.",
+        );
+      if (
+        dispatched &&
         ((x.ref.kind === "MediaLibrary" && x.method === "createFolder") ||
           (x.ref.kind === "MediaFolder" && x.method === "rename")) &&
         e instanceof ProviderError &&
