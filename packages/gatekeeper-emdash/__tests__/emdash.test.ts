@@ -1106,6 +1106,90 @@ describe("queued changes", () => {
       expect(await canRead(api, need)).toEqual([false]);
     },
   );
+  it("retains the saved draft page, cursor and observations during a manifest outage", async () => {
+    const { session, get, queue } = setup();
+    const fallback = get.getMockImplementation()!;
+    const first = { ...story, locale: "fr" };
+    const last = { ...first, id: "last" };
+    get.mockImplementation(async (path, params) => {
+      if (path === "manifest") throw new ProviderError(503, "HTTP_ERROR");
+      if (path === "content/posts")
+        return params?.cursor ? { items: [last] } : { items: [first], nextCursor: "next" };
+      return fallback(path, params);
+    });
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const options = { status: "draft", locale: "fr" };
+    const observed = () => queue.authorizeObservation.mock.calls.at(-1)![0].subresources;
+    const baseline = await posts.read("listEntries", { options });
+    const savedNeeds = observed();
+    await posts.write("createDraft", { input: { fields: story.data } });
+    await posts.write("createDraft", { input: { fields: story.data, locale: "fr-CA" } });
+    const pages = posts.pages("listEntries", { options });
+    expect(await pages.next()).toEqual(baseline);
+    expect(observed()).toEqual(savedNeeds);
+    expect(await pages.next()).toMatchObject([{ id: last.id }]);
+    expect(get.mock.calls.filter(([path]) => path === "manifest")).toHaveLength(1);
+  });
+  it("uses filtered collection rows to confirm draft aliases missing from the site manifest", async () => {
+    const { session, get, queue } = setup();
+    const fallback = get.getMockImplementation()!;
+    const french = { ...story, locale: "fr" };
+    let proof: "saved" | "empty" | "unavailable" = "saved";
+    get.mockImplementation(async (path, params) => {
+      if (path === "manifest")
+        return {
+          contentLocale: { defaultLocale: "en", implicit: false },
+          i18n: { defaultLocale: "en", locales: ["en", "fr"], prefixDefaultLocale: false },
+        };
+      if (path === "content/posts") {
+        if (params?.status === "draft") return { items: params.locale === "fr-CA" ? [french] : [] };
+        if (params?.locale === "fr-CA") {
+          if (proof === "unavailable") throw new ProviderError(503, "HTTP_ERROR");
+          return { items: proof === "saved" ? [{ ...french, status: "published" }] : [] };
+        }
+        return { items: [] };
+      }
+      return fallback(path, params);
+    });
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const create = (locale: string) =>
+      posts.write("createDraft", { input: { fields: story.data, locale } });
+    const first = await create("fr-CA");
+    const second = await create("fr-CA");
+    const native = await create("fr");
+    const list = (locale: string) =>
+      posts.read("listEntries", { options: { status: "draft", locale } });
+    const localeNeed = requirements(origin, [["content-locales"]])[0];
+    const observed = () => queue.authorizeObservation.mock.calls.at(-1)![0].subresources;
+    expect(await list("fr")).toMatchObject([
+      { id: native },
+      { id: second, locale: "fr" },
+      { id: first, locale: "fr" },
+    ]);
+    expect(observed()).toContain(localeNeed);
+    const probes = () =>
+      get.mock.calls.filter(
+        ([path, params]) =>
+          path === "content/posts" && params?.locale === "fr-CA" && !params.status,
+      );
+    expect(probes()).toHaveLength(1);
+    proof = "unavailable";
+    expect(await list("fr-CA")).toMatchObject([
+      { id: native, locale: "fr" },
+      { id: second },
+      { id: first },
+      { id: french.id },
+    ]);
+    expect(probes()).toHaveLength(1);
+    expect(observed()).toContain(localeNeed);
+    expect(await list("fr")).toMatchObject([{ id: native }]);
+    expect(observed()).not.toContain(localeNeed);
+    proof = "empty";
+    expect(await list("fr")).toMatchObject([{ id: native }]);
+    expect(observed()).not.toContain(localeNeed);
+    await create("de-AT");
+    expect(await list("de-AT")).toEqual([]);
+  });
   it.each([true, false])(
     "keeps saved pages independent of unrelated draft locales (manifest access %s)",
     async (admin) => {

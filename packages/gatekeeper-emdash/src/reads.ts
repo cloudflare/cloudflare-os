@@ -1096,27 +1096,43 @@ async function siteLocales(api: Source) {
   return { resolve, fallback, canonical, implicit };
 }
 
-function bylineLocaleResolver(api: Source, canonical: Map<string, string>, implicit = false) {
+function previewLocaleResolver(
+  api: Source,
+  canonical: Map<string, string>,
+  implicit = false,
+  collection?: string,
+) {
   // EmDash 1.7.1 publishes locale paths but omits Astro's alias map.
-  // A saved canonical byline returned by the locale filter proves an alias.
-  // Without that evidence, wait for approval instead of guessing a path.
+  // A saved canonical row returned by a locale filter proves the alias.
+  // Never use another provisional row to establish that equivalence.
   const deferred = new Set<string>();
-  async function path(code: string) {
-    if (implicit) return code;
+  function evidence(items: Data[]) {
+    for (const row of items) {
+      if (temporary(row.id) || typeof row.locale !== "string") continue;
+      const known = canonical.get(row.locale.toLowerCase());
+      if (known) return known;
+    }
+  }
+  async function path(code: string, saved: Data[] = []) {
+    // Without a manifest an explicit draft can still match exactly.
+    if (implicit || (collection && !canonical.size)) return code;
     const lower = code.toLowerCase();
     if (canonical.has(lower)) return canonical.get(lower);
-    if (!canonical.size || deferred.has(lower)) return;
+    if (!canonical.size || !validTermLocale(code) || deferred.has(lower)) return;
     deferred.add(lower);
     try {
-      const page = await bylinePage(api, { locale: code }, 40);
-      for (const row of rows(page.items)) {
-        if (typeof row.locale !== "string") continue;
-        const known = canonical.get(row.locale.toLowerCase());
-        if (known) {
-          canonical.set(lower, known);
-          return known;
-        }
+      // The main entry page may already prove the requested alias. For
+      // an input alias, query just its locale, independent of status,
+      // search and pagination, so other saved entries can supply proof.
+      let known = evidence(saved);
+      if (!known) {
+        const page = collection
+          ? await sizedPage(api, collectionPath(collection), { locale: code }, 40)
+          : await bylinePage(api, { locale: code }, 40);
+        known = evidence(rows(page.items));
       }
+      if (known) canonical.set(lower, known);
+      return known;
     } catch {
       // Optional evidence for the pending row cannot invalidate the saved page.
     }
@@ -1129,13 +1145,20 @@ function bylineLocaleResolver(api: Source, canonical: Map<string, string>, impli
  * Saved pages already match the site's query. A restricted manifest must
  * never make them depend on admin access or on a draft that was filtered out.
  */
-async function filterPendingLocales(api: Source, items: Data[], locale: unknown, bylines = false) {
+async function filterPendingLocales(
+  api: Source,
+  items: Data[],
+  locale: unknown,
+  collection?: string,
+) {
   const localized = new Set<Data>();
   if (!locale || !items.some((item) => temporary(item.id))) return { visible: items, localized };
   const requested = str(locale);
-  const { resolve, fallback, canonical, implicit } = await siteLocales(api);
-  const path = bylines ? bylineLocaleResolver(api, canonical, implicit) : resolve;
-  const target = await path(requested);
+  const site = await siteLocales(api).catch(() => undefined);
+  if (!site) return { visible: items.filter((item) => !temporary(item.id)), localized };
+  const { fallback, canonical, implicit } = site;
+  const path = previewLocaleResolver(api, canonical, implicit, collection);
+  const target = await path(requested, items);
   const visible = [];
   for (const item of items) {
     if (!temporary(item.id)) {
@@ -1160,7 +1183,12 @@ export async function filterDraftLocales(
   collection: string,
   locale: unknown,
 ) {
-  const { visible, localized } = await filterPendingLocales(api, rows(result.value), locale);
+  const { visible, localized } = await filterPendingLocales(
+    api,
+    rows(result.value),
+    locale,
+    collection,
+  );
   result.value = visible;
   if (localized.size) result.needs.push(["content-locales"]);
   if (visible.some((item) => temporary(item.id))) result.needs.push(["editorial", collection]);
@@ -1207,7 +1235,7 @@ async function foldBylineFamily(api: Source, id: string, pending: Change[]) {
   // later delete cannot make an earlier conflicting create or its children valid.
   const occupied = new Map<string, string | undefined>();
   let locales: Awaited<ReturnType<typeof siteLocales>> | undefined;
-  let path: ReturnType<typeof bylineLocaleResolver> | undefined;
+  let path: ReturnType<typeof previewLocaleResolver> | undefined;
   for (const change of pending) {
     if (change.ref.kind === "Byline") {
       if (family.has(str(change.ref.id))) changes.push(change);
@@ -1227,7 +1255,7 @@ async function foldBylineFamily(api: Source, id: string, pending: Change[]) {
     if (source ? !family.has(source) : change.key !== anchor) continue;
     if (!path) {
       locales = await siteLocales(api).catch(() => undefined);
-      path = bylineLocaleResolver(api, locales?.canonical ?? new Map(), locales?.implicit);
+      path = previewLocaleResolver(api, locales?.canonical ?? new Map(), locales?.implicit);
       for (const row of saved) {
         const key = str(row.id);
         if (family.has(key))
@@ -1473,7 +1501,7 @@ async function previewBylinePage(
     return [row];
   });
   // The manifest can fail independently of the already successful byline list.
-  const candidates = await filterPendingLocales(api, created, options.locale, true).catch(() => ({
+  const candidates = await filterPendingLocales(api, created, options.locale).catch(() => ({
     visible: [],
     localized: new Set<Data>(),
   }));
