@@ -392,13 +392,16 @@ export default function ObserverConfigModal({
     }
   }
 
+  // Only lock out an ownerOnly need once it has failed verification (or the viewer has no account
+  // for the vendor): a collaborator who connected their own ownerOnly resource (e.g. MCP Server
+  // Portal) can still verify it with their own account.
   const ownerOnlyIds = new Set(
     needs
       .filter(need => {
+        const matchingForVendor = [...accounts.values()].filter(a => a.vendorId === need.vendorId)
+        if (matchingForVendor.length > 0 && !need.failure) return false
         const chosen = choices[need.gatekeeperId]
-        const account = chosen !== undefined
-          ? accounts.get(chosen)
-          : [...accounts.values()].find(a => a.vendorId === need.vendorId)
+        const account = chosen !== undefined ? accounts.get(chosen) : matchingForVendor[0]
         return isOwnerOnlyNeed(need, vendorsById.get(need.vendorId), account)
       })
       .map(need => need.gatekeeperId),
