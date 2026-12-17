@@ -37,8 +37,9 @@ import {
   pendingByline,
   pendingTaxonomy,
   taxonomyLocaleMatches,
-  taxonomyLocales,
+  taxonomyChecks,
   taxonomyCollections,
+  requireTaxonomyDestinations,
   previewBylineFields,
   checkBylineFields,
   checkAttachments,
@@ -1207,6 +1208,8 @@ export class Actions {
     const variant = this.#taxonomyVariant(ref, method, projected, epoch);
     const input: Data = variant?.args ?? this.#arguments(r, method, projected, epoch);
     requireSavedAsset(r, method, input);
+    if (r.kind === "Taxonomy" && method === "update")
+      await requireTaxonomyDestinations(this.api, obj(input.patch));
     if (r.kind === "Asset" && method === "replaceImage") this.#checkPendingImage(view, r, epoch);
     if (r.kind === "Byline" || r.kind === "Bylines")
       await checkBylineFields(this.api, r, method, input);
@@ -1373,7 +1376,7 @@ export class Actions {
       const name = str(definition.name);
       preview.taxonomyName = name;
       if (patch.locale !== definition.locale) {
-        const sibling = await taxonomyLocales(this.api).variant(name, str(patch.locale));
+        const sibling = await taxonomyChecks(this.api).variant(name, str(patch.locale));
         if (!sibling || (create.targetId && taxonomyGroup(sibling) !== create.targetId))
           throw new ActionApplyError(
             "Choose the pending taxonomy locale or a saved sibling from translations().",

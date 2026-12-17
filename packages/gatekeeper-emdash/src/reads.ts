@@ -6,6 +6,7 @@ import {
   deliveryUrl,
   assertId,
   collectionPath,
+  canGet,
   draftSnapshot,
   discussionThreads,
   type ThreadPages,
@@ -1560,18 +1561,20 @@ async function previewBylinePage(
  * configured locale paths and aliases without substituting another locale. */
 export async function taxonomyLocaleMatches(api: Source, row: Data, locale: unknown) {
   if (row.locale === locale) return true;
-  return !!(await taxonomyLocales(api).variant(str(row.name), str(locale), str(row.id)));
+  return !!(await taxonomyChecks(api).variant(str(row.name), str(locale), str(row.id)));
 }
 
 /** Share locale-filtered inventories within a single observation or write. */
-export function taxonomyLocales(api: Source) {
+export function taxonomyChecks(api: Source) {
   const inventories = new Map<string, Promise<Data[]>>();
   let manifest: ReturnType<typeof siteLocales> | undefined;
   async function key(input: Data, resolveAlias: boolean) {
     if (input.locale && !resolveAlias) return str(input.locale).toLowerCase();
     const site = await (manifest ??= siteLocales(api));
     const locale = input.locale ?? site.fallback;
-    return locale ? site.resolve(str(locale)).toLowerCase() : undefined;
+    // The manifest lists configured paths but can omit the alias map.
+    // An unknown spelling is not evidence of a separate locale.
+    return locale ? site.canonical.get(str(locale).toLowerCase())?.toLowerCase() : undefined;
   }
   async function variant(name: string, locale: string, id?: string) {
     let inventory = inventories.get(locale);
@@ -1584,7 +1587,36 @@ export function taxonomyLocales(api: Source) {
     }
     return (await inventory).find((item) => item.name === name && (!id || item.id === id));
   }
-  return { key, variant };
+  const checked = new Map<string, boolean>();
+  async function destinations(input: Data) {
+    if (input.collections === undefined) return true;
+    for (const slug of taxonomyCollections(input)) {
+      if (!checked.has(slug)) {
+        try {
+          checked.set(slug, await canGet(api, collectionPath(slug), { limit: 1 }));
+        } catch (error) {
+          if (!(
+            error instanceof ProviderError &&
+            error.status === 404 &&
+            error.code === "COLLECTION_NOT_FOUND"
+          ))
+            throw error;
+          checked.set(slug, false);
+        }
+      }
+      if (!checked.get(slug)) return false;
+    }
+    return true;
+  }
+  return { key, variant, destinations };
+}
+
+/** Check target slugs independently of the links that will be replaced. */
+export async function requireTaxonomyDestinations(api: Source, input: Data) {
+  if (input.collections !== undefined && !(await taxonomyChecks(api).destinations(input)))
+    throw new ActionApplyError(
+      "A destination collection is missing. Refresh the collection selection and submit again.",
+    );
 }
 
 function createsTaxonomy(change: Change, name: string) {
@@ -1602,13 +1634,17 @@ const occupiedLocale =
 export async function requireFreeTaxonomyLocale(api: Source, input: Data, pending: Change[]) {
   const name = str(input.name);
   const earlier = pending.filter((x) => createsTaxonomy(x, name));
-  const locales = taxonomyLocales(api);
+  const locales = taxonomyChecks(api);
   const key = await locales.key(input, !!earlier.length);
   if (key && (await locales.variant(name, str(input.locale ?? key))))
     throw new ActionApplyError(occupiedLocale);
   for (const prior of earlier) {
     const previous = await locales.key(obj(prior.args.input), true);
-    if (!key || !previous || key === previous) throw new ActionApplyError(occupiedLocale);
+    if (!key || !previous)
+      throw new ActionApplyError(
+        "Wait for the pending taxonomy creation. EmDash may treat these locales as aliases.",
+      );
+    if (key === previous) throw new ActionApplyError(occupiedLocale);
   }
 }
 
@@ -1689,11 +1725,12 @@ export async function replayTaxonomy(
   saved: Data | undefined,
   pending: Change[],
   creating?: { input: Data; creationKey?: string },
-  locales = taxonomyLocales(api),
+  locales = taxonomyChecks(api),
 ) {
   const group = saved && taxonomyGroup(saved);
   const variants = new Map<string, unknown>();
   const occupied = new Set<string>();
+  let uncertainLocale = false;
   const resolveAliases = pending.filter((x) => createsTaxonomy(x, name)).length > 1;
   const changes: Change[] = [];
   const value: Data = creating
@@ -1719,9 +1756,11 @@ export async function replayTaxonomy(
           );
         continue;
       }
-      const locale = await locales.key(input, resolveAliases);
+      const canonical = await locales.key(input, resolveAliases);
+      const locale = canonical ?? (input.locale && str(input.locale).toLowerCase());
       if (
-        !locale ||
+        typeof locale !== "string" ||
+        (occupied.size > 0 && (!canonical || uncertainLocale)) ||
         occupied.has(locale) ||
         (await locales.variant(name, str(input.locale ?? locale)))
       ) {
@@ -1735,6 +1774,7 @@ export async function replayTaxonomy(
         value.hierarchical = input.hierarchical ?? false;
         value.collections = input.collections === undefined ? [] : taxonomyCollections(input);
       }
+      if (!canonical) uncertainLocale = true;
       occupied.add(locale);
       variants.set(change.key, input.locale);
       continue;
@@ -1768,7 +1808,8 @@ export async function replayTaxonomy(
         continue;
       if (
         patch.collections !== undefined &&
-        !matchesTaxonomyCollections(value, change.previousTaxonomyCollections)
+        (!matchesTaxonomyCollections(value, change.previousTaxonomyCollections) ||
+          !(await locales.destinations(patch)))
       )
         continue;
       editTaxonomy(value, patch);
@@ -2929,12 +2970,12 @@ export async function lookup(
         method === "list" ? "taxonomies" : "translations",
       );
       const items = [];
-      const locales = taxonomyLocales(api);
+      const locales = taxonomyChecks(api);
       for (const x of variants) {
         const value =
-          method === "list"
-            ? x
-            : record(await api.get("taxonomies/" + seg(x.name), { locale: x.locale }));
+          method === "list" ? x : await locales.variant(str(x.name), str(x.locale), str(x.id));
+        if (!value || (method === "translations" && value.name !== r.id))
+          throw new Error("The taxonomy translation changed. Read the family again.");
         if (r.pin && taxonomyGroup(value) !== r.pin)
           throw new Error("The taxonomy changed. Select it again.");
         assertId(value, x.id);

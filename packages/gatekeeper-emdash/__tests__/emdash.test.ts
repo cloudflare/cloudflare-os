@@ -150,7 +150,8 @@ function setup(binding: Grant = grant) {
   const get = vi.fn(async (path: string, _options?: Data): Promise<Data> => {
     if (path === "admin/transfer/imports/staged/plan") return stagedResponse;
     if (path === "taxonomies") return { taxonomies: [] };
-    if (path === "manifest") return { contentLocale: { defaultLocale: "en", implicit: true } };
+    if (path === "manifest") return { i18n: { defaultLocale: "en", locales: ["en", "fr"] } };
+    if (path === "content/pages") return { items: [] };
     if (path === "taxonomies/main" || path === "taxonomies/topics")
       throw new ProviderError(404, "NOT_FOUND");
     if (path === "schema/collections") return { items: [model] };
@@ -14904,7 +14905,7 @@ describe("domain behavior and observer coverage", () => {
     get.mockImplementation(async (path, params) => {
       if (path === "manifest")
         return {
-          i18n: { defaultLocale: "en", locales: ["en", "fr"], localeAliases: { "fr-FR": "fr" } },
+          i18n: { defaultLocale: "en", locales: ["en", "fr"] },
         };
       if (path === "taxonomies") return taxonomyInventory([saved], params);
       return { taxonomy: saved };
@@ -14915,8 +14916,104 @@ describe("domain behavior and observer coverage", () => {
     await expect(create()).rejects.toThrow("already exists");
     await create("fr");
     await expect(create("FR")).rejects.toThrow("pending");
-    await expect(create("fr-FR")).rejects.toThrow("pending");
+    await expect(create("fr-FR")).rejects.toThrow("may treat these locales as aliases");
     expect(queue.submitAction).toHaveBeenCalledTimes(1);
+  });
+  it("keeps the first queued translation when the manifest can no longer disambiguate the second", async () => {
+    const { session, get } = setup();
+    const saved = {
+      id: "en",
+      name: "topics",
+      locale: "en",
+      translationGroup: "family",
+      hierarchical: false,
+      collections: [],
+    };
+    const locales = ["en", "fr", "fr-FR"];
+    get.mockImplementation(async (path, params) => {
+      if (path === "manifest") return { i18n: { locales, defaultLocale: "en" } };
+      if (path === "taxonomies") return taxonomyInventory([saved], params);
+      return { taxonomy: saved };
+    });
+    const root = await session({ kind: "Taxonomies" });
+    const create = (locale: string) =>
+      root.write("create", {
+        input: { name: "topics", locale, label: "Sujets", translationOf: saved.id },
+      });
+    const first = root.child("Taxonomy", await create("fr"));
+    const second = root.child("Taxonomy", await create("fr-FR"));
+    await second.write("update", { patch: { locale: "fr-FR", hierarchical: true } });
+    const family = root.child("Taxonomy", "topics");
+    expect(await family.read("read")).toMatchObject({ hierarchical: true });
+    locales.pop();
+    expect(await family.read("read")).toMatchObject({ hierarchical: false });
+    expect(await first.read("read")).toMatchObject({ locale: "fr", hierarchical: false });
+    await expect(second.read("read")).rejects.toThrow("pending");
+    await expect(
+      family.write("createTerm", { input: { label: "Child", parentId: "root" } }),
+    ).rejects.toThrow("flat");
+  });
+  it("hydrates canonical and legacy taxonomy translations by ID and rechecks each family pin", async () => {
+    const { session, get, queue } = setup();
+    const family = await session({ kind: "Taxonomy", id: "topics", pin: "family" });
+    const canonical = {
+      name: "topics",
+      id: "canonical",
+      locale: "fr",
+      label: "Sujets",
+      translationGroup: "family",
+      collections: ["posts"],
+      hierarchical: true,
+    };
+    const legacy = { ...canonical, id: "older", locale: "fr-FR", label: "Anciens sujets" };
+    const translations = [canonical, legacy].map(({ id, name, locale }) => ({ id, name, locale }));
+    get.mockImplementation(async (path, params) => {
+      if (path.endsWith("/translations")) return { translations };
+      if (path === "taxonomies") {
+        expect(["fr", "fr-FR"]).toContain(params?.locale);
+        return { taxonomies: [canonical, legacy] };
+      }
+      return { taxonomy: canonical };
+    });
+    expect(await family.read("translations")).toMatchObject([
+      { id: "canonical", label: "Sujets" },
+      { id: "older", label: "Anciens sujets" },
+    ]);
+    legacy.translationGroup = "other";
+    await expect(family.read("translations")).rejects.toThrow("taxonomy changed");
+    expect(queue.authorizeObservation).toHaveBeenCalledTimes(1);
+  });
+  it("invalidates a whole taxonomy patch when a destination collection disappears", async () => {
+    const { session, queue, actions, get, send } = setup();
+    const family = (await session({ kind: "Taxonomies" })).child("Taxonomy", "topics");
+    const saved = {
+      name: "topics",
+      locale: "en",
+      id: "en",
+      hierarchical: false,
+      collections: ["posts"],
+    };
+    let missing = false;
+    get.mockImplementation(async (path) => {
+      if (path === "content/news" && missing) throw new ProviderError(404, "COLLECTION_NOT_FOUND");
+      return { taxonomy: saved };
+    });
+    const patch = { locale: "en", collections: ["news"], hierarchical: true, label: "Queued" };
+    await family.write("update", { patch });
+    expect(await family.read("read")).toMatchObject(patch);
+    missing = true;
+    expect(await family.read("read")).toMatchObject(saved);
+    await expect(
+      family.write("createTerm", { input: { label: "Child", parentId: "parent" } }),
+    ).rejects.toThrow("flat");
+    await expect(family.write("update", { patch })).rejects.toThrow(
+      "Refresh the collection selection",
+    );
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "Refresh the collection selection",
+    );
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
   });
   it("drops a now-occupied pending variant and its edits from hierarchy replay", async () => {
     const { session, queue, actions, get, send } = setup();

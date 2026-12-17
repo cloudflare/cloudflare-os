@@ -968,6 +968,7 @@ export interface EmDashTaxonomies {
   /**
    * Creates a definition or locale variant. Keep the source name for translations.
    * Supply a locale to preview the new definition before EmDash saves it.
+   * Wait for the first creation if two locale codes may be aliases.
    */
   create(input: {
     name: string;

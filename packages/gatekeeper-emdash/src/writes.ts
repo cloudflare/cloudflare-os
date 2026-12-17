@@ -72,6 +72,7 @@ import {
   replayTaxonomy,
   taxonomyCollections,
   matchesTaxonomyCollections,
+  requireTaxonomyDestinations,
   bylineConflict,
   entryModel,
   referenceConflict,
@@ -1357,6 +1358,7 @@ export async function sendChange(
       throw new ActionApplyError("Removing saved section content requires manual review.");
   }
   if (targetsTaxonomy(r, method)) {
+    if (method === "update") await requireTaxonomyDestinations(api, patch);
     const saved = await taxonomyTarget(api, r, method, a, change.taxonomyRowId);
     if (taxonomyGroup(saved) !== change.targetId)
       throw new ActionApplyError(
