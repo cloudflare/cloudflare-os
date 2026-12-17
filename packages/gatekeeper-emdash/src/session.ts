@@ -370,6 +370,10 @@ function dependencies(change: Change) {
   return [...refs];
 }
 
+function expiredSchedule(change: Change, now: number) {
+  return change.method === "schedule" && !(Date.parse(str(change.args.at)) > now);
+}
+
 const publicationActions = new Set([
   "schedule",
   "unschedule",
@@ -566,7 +570,16 @@ export class Actions {
   // overlapping calls in this branch while that decision is outstanding.
   readonly #submitting = new Map<Change, View["branch"]>();
   #pendingAndSubmitting(view: View) {
-    const pending = view.handle.pending().map(({ action }) => action.payload);
+    const now = Date.now();
+    // A schedule still awaiting a decision can no longer run. Keep a claimed
+    // one in the conflict checks until its in-flight request settles.
+    const pending = view.handle
+      .pending()
+      .filter(
+        ({ id, action }) =>
+          !expiredSchedule(action.payload, now) || this.#journal.get(id)?.state === "claimed",
+      )
+      .map(({ action }) => action.payload);
     for (const [change, branch] of this.#submitting)
       if (branch === null || branch === view.branch) pending.push(change);
     return pending;
@@ -805,10 +818,15 @@ export class Actions {
     };
   }
   #pending(view: View, epoch: string) {
+    // Provisional drafts have no vendor row. Apply the same deadline to
+    // every change before projecting either entry details or list filters.
+    const now = Date.now();
     return view.handle
       .pending()
       .map((x) => x.action.payload)
-      .filter((x) => x.epoch === epoch && !this.#answer(x.key, epoch)?.id)
+      .filter(
+        (x) => x.epoch === epoch && !expiredSchedule(x, now) && !this.#answer(x.key, epoch)?.id,
+      )
       .map((x) => this.#resolvedChange(x));
   }
   async read(

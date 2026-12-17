@@ -14970,6 +14970,40 @@ describe("domain behavior and observer coverage", () => {
       }
     },
   );
+  it("drops an expired schedule from provisional details and filtered lists, allowing a new time", async () => {
+    const { session, queue, actions, send } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const at = "2030-01-01T12:00:00Z";
+    const deadline = Date.parse(at);
+    using now = vi.spyOn(Date, "now").mockReturnValue(deadline - 60000);
+    const id = await posts.write("createDraft", { input: { fields: { title: "Pending" } } });
+    const draft = posts.child("Entry", id);
+    const { revision } = await draft.read<{ revision: string }>("read");
+    const list = (status: string) => posts.read("listEntries", { options: { status } });
+    await draft.write("schedule", { revision, at });
+    expect(await draft.read("read")).toMatchObject({ status: "scheduled", scheduledAt: at });
+    expect(await list("scheduled")).toMatchObject([{ id, status: "scheduled" }]);
+    expect(await list("draft")).toEqual([]);
+    now.mockReturnValue(deadline);
+    expect(await draft.read("read")).toMatchObject({ status: "draft", revision });
+    expect(await list("scheduled")).toEqual([]);
+    expect(await list("draft")).toMatchObject([{ id, status: "draft" }]);
+    const later = "2030-01-01T13:00:00Z";
+    await draft.write("schedule", { revision, at: later });
+    expect(await draft.read("read")).toMatchObject({ scheduledAt: later });
+    const [[create], [expired], [replacement]] = queue.submitAction.mock.calls;
+    send.mockResolvedValueOnce({ item: story, _rev: "1" });
+    await actions.apply(create);
+    await expect(actions.apply(expired)).rejects.toThrow("Choose a new time");
+    await actions.apply(replacement);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenLastCalledWith(
+      "POST",
+      "content/posts/en1/schedule",
+      { _rev: "1", scheduledAt: later },
+      undefined,
+    );
+  });
   it("requires a future, unambiguous publication instant before queueing a schedule", async () => {
     const { session, queue } = setup();
     const entry = await session(collectionEntry);
