@@ -563,6 +563,24 @@ export class Actions {
     }
     return change?.method === "update" && removesBlockMetadata(metadata, obj(change.args.patch));
   }
+  #checkMenuReplacement(view: View, change: Change) {
+    const { epoch, method } = change;
+    const menu = this.#ref(change.ref, epoch);
+    for (const prior of this.#pendingAndSubmitting(view)) {
+      if (
+        prior.epoch !== epoch ||
+        prior.ref.kind !== "Menu" ||
+        prior.method === "rename" ||
+        (method !== "replaceItems" && prior.method !== "replaceItems")
+      )
+        continue;
+      const other = this.#ref(prior.ref, epoch);
+      if (menu.id === other.id && menu.locale === other.locale)
+        throw new ActionApplyError(
+          "Wait for pending menu item changes to settle, then read the menu again before editing its links.",
+        );
+    }
+  }
   #checkSectionRename(view: View, change: Change) {
     const { epoch } = change;
     const pending = this.#pendingAndSubmitting(view);
@@ -1349,6 +1367,9 @@ export class Actions {
       } else if (r.kind === "BlockType") {
         // A preceding patch can introduce metadata without changing the fingerprint.
         if (this.#checkPendingBlock(view, r, epoch, change)) change.auto = false;
+        this.#submitting.set(change, view.branch);
+      } else if (r.kind === "Menu" && method !== "rename") {
+        this.#checkMenuReplacement(view, change);
         this.#submitting.set(change, view.branch);
       } else if (r.kind === "Section") {
         this.#checkSectionRename(view, change);

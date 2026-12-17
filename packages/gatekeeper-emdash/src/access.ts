@@ -302,10 +302,9 @@ async function probe(
       return item.status === "published" || !!data._rev;
     }
     case "comparison":
-      return read(collectionPath(a) + "/" + seg(b) + "/compare");
     case "history":
-      // Listing snapshots checks this same site-wide permission but also
-      // requires a row that may have been purged since the observation.
+      // Comparisons and revision lists check this same site-wide permission
+      // but also require a row that may have been purged since the observation.
       return ids.length === 2 && read(revisionEditors(a, "permission-check"));
     case "terms":
       return read(collectionPath(a) + "/" + seg(b) + "/terms/" + seg(c));

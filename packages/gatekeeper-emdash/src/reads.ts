@@ -1785,7 +1785,6 @@ export async function lookup(
     return previewCatalog(saved, pending, staleActions);
   };
   const locale = a.locale ?? r.locale;
-  const editorial = () => add("draft", r.collection, r.id);
   const publication = async (target: Ref, item: Data) => {
     if (!item.draftRevisionId) return item;
     const snapshotId = str(item.draftRevisionId);
@@ -2230,7 +2229,6 @@ export async function lookup(
       return result(await references(api, r, item, revision, { needs, fields }));
     }
     case "Entry.compare": {
-      editorial();
       add("comparison", r.collection, r.id);
       const { item, revision } = await entry(api, r);
       for (const change of pending)
@@ -2323,7 +2321,7 @@ export async function lookup(
       protect();
       return page(await all(current() + "/threads/mentionable", { q: a.query }), person);
     case "Discussion.list": {
-      editorial();
+      add("draft", r.collection, r.id);
       add("discussion", r.collection, r.id);
       // A changed thread can enter as well as leave a status filter.
       const changing = pending.some(

@@ -3924,6 +3924,42 @@ describe("queued changes", () => {
     expect(tool).not.toHaveBeenCalled();
     expect(await menu.read("read")).toMatchObject({ items: [] });
   });
+  it("holds a full replacement while link edits are submitting or pending on the branch", async () => {
+    const { session, get, queue, actions } = setupMenu();
+    const ref = { kind: "Menu", id: "main", locale: "en" } as const;
+    const menu = await session(ref, "editing");
+    const other = await session(ref, "other");
+    const saved = { id: "nav", name: "main", label: "Menu", locale: "en", items: [] };
+    get.mockResolvedValue(saved);
+    const { itemsVersion } = await menu.read<Data>("read");
+    const item = { type: "custom", label: "New", url: "/new" };
+    const args = { items: [item], expectedItemsVersion: itemsVersion };
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    queue.submitAction.mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    const adding = menu.write("addItem", { item });
+    await entered.promise;
+    try {
+      await expect(menu.write("replaceItems", args)).rejects.toThrow("pending menu item");
+    } finally {
+      release.resolve();
+      await adding;
+    }
+    expect((await menu.read<Data>("read")).itemsVersion).toBeUndefined();
+    await expect(menu.write("replaceItems", args)).rejects.toThrow("pending menu item");
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+    await other.write("replaceItems", args);
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    await menu.write("rename", { label: "Navigation" });
+    await menu.write("replaceItems", args);
+    await expect(
+      menu.write("reorder", { items: [{ id: "home", parentId: null, sortOrder: 0 }] }),
+    ).rejects.toThrow("pending menu item");
+    expect(queue.submitAction).toHaveBeenCalledTimes(4);
+  });
   it("requires the saved destination version even for an empty menu", async () => {
     const { session, queue, get } = setupMenu();
     const menu = await session({ kind: "Menu", id: "main", locale: "en" });
@@ -4188,6 +4224,26 @@ describe("queued changes", () => {
       expect(await sibling.read("references")).toHaveProperty("related");
     },
   );
+  it("keeps a comparison readable after a purge while still requiring draft access", async () => {
+    const { session, api, get, queue } = setup();
+    const entry = await session(collectionEntry);
+    get.mockImplementation(async (path) =>
+      path.endsWith("/compare")
+        ? { live: null, draft: story.data, hasChanges: true }
+        : { item: story, _rev: "1" },
+    );
+    await entry.read("compare");
+    const observed = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    expect(observed).toEqual(requirements(origin, [["comparison", "posts", story.id]]));
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/revisions/editors")) return { items: [] };
+      throw new ProviderError(404, "NOT_FOUND");
+    });
+    expect(await canRead(api, observed)).toEqual([true]);
+    await expect(entry.read("compare")).rejects.toThrow();
+    get.mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, observed)).toEqual([false]);
+  });
   it("checks draft permission for history in Trash and after permanent deletion", async () => {
     const { session, api, get, queue } = setup();
     const entry = await session(collectionEntry);
