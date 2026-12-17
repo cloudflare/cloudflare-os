@@ -32,6 +32,7 @@ import { useGadgetLooks } from '@/library/useGadgetLooks'
 import { useMadeTemplates } from '@/library/useMadeTemplates'
 import type { GadgetLook, OutputRef } from '@/prefs/preferenceFields'
 import { ShareWorkspaceDialog } from '@/workspaces/ShareWorkspaceDialog'
+import { AskForAccess } from '@/workspaces/AskForAccess'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
 import { formatActivity, webUrl } from '@gadgets/ui'
@@ -189,6 +190,10 @@ export const AsidePane = (props: AsidePaneProps) => {
   const listed = item.kind === 'output' && !linked && workspaces.status === 'ready'
     ? workspaces.workspaces.find(({ id }) => id === item.output.workspaceId)
     : undefined
+  // What a refused viewer asks for: the gadget its link names, or else the workspace it is in.
+  const asked = item.kind !== 'output' ? undefined : item.output.urlId !== undefined
+    ? { id: item.output.urlId, what: 'gadget' }
+    : { id: item.output.workspaceId, what: 'workspace' }
   const readsCode = gadget !== undefined && listed !== undefined && listed.role !== 'use'
   const title = snapshot.title ?? (fileState.status === 'ready' ? fileState.file.name : item.title)
   // Exported by whoever can use it, as the backend lets them, with the chat's changes where it is
@@ -316,6 +321,7 @@ export const AsidePane = (props: AsidePaneProps) => {
             offer={blocked && templateId ? () => void navigate({ to: '/library/templates/$templateId', params: { templateId } }) : undefined}
             onReload={connection?.reload}
             onAskAccess={connection && (() => { askAccessAgain(); connection.reconnect() })}
+            refused={asked && <AskForAccess id={asked.id} what={asked.what} onTryAgain={connection?.reload} onTint />}
           />
         )}
       </div>
@@ -481,7 +487,7 @@ const COPY_SHOWN_FOR = 1500
 const NEAR_TOP = 100
 
 
-const GadgetView = ({ title, ui, frame, question, offer, onReload, onAskAccess }: {
+const GadgetView = ({ title, ui, frame, question, offer, onReload, onAskAccess, refused }: {
   title: string
   ui: GadgetUi
   frame: RefObject<HTMLIFrameElement | null>
@@ -492,8 +498,10 @@ const GadgetView = ({ title, ui, frame, question, offer, onReload, onAskAccess }
   onReload?: () => void
   /** Opens it again, asking the user to confirm their access, which they did not. */
   onAskAccess?: () => void
+  /** In its place where its workspace does not let the viewer in: the way to ask for access. */
+  refused?: ReactNode
 }) => {
-  const body = gadgetBody({ title, ui, frame, question, onReload, onAskAccess })
+  const body = gadgetBody({ title, ui, frame, question, onReload, onAskAccess, refused })
   if (!offer) return body
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -503,7 +511,7 @@ const GadgetView = ({ title, ui, frame, question, offer, onReload, onAskAccess }
   )
 }
 
-const gadgetBody = ({ title, ui, frame, question, onReload, onAskAccess }: Omit<Parameters<typeof GadgetView>[0], 'offer'>) => {
+const gadgetBody = ({ title, ui, frame, question, onReload, onAskAccess, refused }: Omit<Parameters<typeof GadgetView>[0], 'offer'>) => {
   switch (ui.status) {
     case 'loading':
       return question || <PaneNotice title="Loading…" />
@@ -521,6 +529,7 @@ const gadgetBody = ({ title, ui, frame, question, onReload, onAskAccess }: Omit<
         />
       )
     case 'failed':
+      if (ui.reason === 'refused' && refused) return refused
       return (
         <PaneNotice
           onTint

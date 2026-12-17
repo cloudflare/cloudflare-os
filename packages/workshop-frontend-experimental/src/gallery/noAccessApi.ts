@@ -1,5 +1,6 @@
 import {
   createOpenWorkspaceError,
+  type AccessRequest,
   OPEN_WORKSPACE_ERROR_CODES,
   type BlueprintGadgetSummary,
   type ConnectedAccountsSubscriber,
@@ -18,14 +19,19 @@ import { VIEWER } from '@/chat/mock/scenario'
 import type { ApiSession } from '@/rpc/ApiContext'
 
 /** Why the viewer can't simply open the app a link took them to. */
-export type NoAccessCase = 'not-invited' | 'link-off' | 'gone' | 'connections' | 'refused'
+export type NoAccessCase = 'not-invited' | 'requested' | 'link-off' | 'gone' | 'connections' | 'refused'
 
 /** Each case, as the page's switcher lists it. */
 export const NO_ACCESS_CASES: { id: NoAccessCase; label: string; description: string }[] = [
   {
     id: 'not-invited',
     label: 'Not invited',
-    description: 'A link to a gadget in a workspace nobody shared with you.',
+    description: 'A link to a gadget in a workspace nobody shared with you: ask for access, with a message if you like.',
+  },
+  {
+    id: 'requested',
+    label: 'Asked for access',
+    description: 'As Not invited, once you asked: waiting on whoever shares it, with your message, which you can edit.',
   },
   {
     id: 'link-off',
@@ -205,6 +211,8 @@ export const createNoAccessApi = (which: NoAccessCase, { template = true }: { te
     ? createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound)
     : createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied)
   const gadget = new MockGadget(GADGET_TITLE, async () => {}, () => UI_CODE)
+  // The viewer's request for access, as the backend keeps it: one, whose message asking again replaces.
+  let request: AccessRequest | null = which === 'requested' ? { message: 'Grace said I could help with the budget.', requested: new Date(Date.now() - 2 * 60 * 60 * 1000) } : null
 
   // As a collaborator who may only use it, the viewer is verified for the gadget as they get it,
   // and asked again for what was refused until each account will do.
@@ -305,6 +313,11 @@ export const createNoAccessApi = (which: NoAccessCase, { template = true }: { te
     },
     // Given at once, with nothing to sign in to.
     ensureAccountResources: async () => null,
+    requestAccess: async (_id: string, message?: string) => {
+      request = { ...(message ? { message } : {}), requested: request?.requested ?? new Date() }
+      return request
+    },
+    getMyAccessRequest: async () => request,
   }
   const api = new Proxy(implemented, {
     get: (target, name) => {
