@@ -219,15 +219,15 @@ describe("Calendar configurator URLs", () => {
     }
   });
 
-  // A published template opens the form blank, and may change events or only read them.
-  it("waits on a blank form for the user to choose its access", () => {
-    const ui = {} as CalendarConfiguratorRpc;
-    const values = { ...calendarConfigurator.initial, calendarId: "c1" };
+  it("preselects the primary calendar but waits for the user to choose access", async () => {
+    const ui = { getPrimaryCalendarId: async () => "person@example.com" } as CalendarConfiguratorRpc;
+    const defaults = await calendarConfigurator.initialValuesWithoutResourceUrl({ ui });
+    const values = { ...calendarConfigurator.initial, ...defaults };
     expect(calendarConfigurator.isReady!({ values })).toBe(false);
     for (const [access, readOnly] of [["read", true], ["write", false]] as const) {
       expect(calendarConfigurator.isReady!({ values: { ...values, access } })).toBe(true);
       expect(parseResourceUrl(calendarConfigurator.resourceUrl!({ values: { ...values, access }, ui })))
-        .toMatchObject({ readOnly });
+        .toMatchObject({ calendarId: "person@example.com", readOnly });
     }
   });
 

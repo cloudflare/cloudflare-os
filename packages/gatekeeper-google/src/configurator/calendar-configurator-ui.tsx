@@ -107,6 +107,10 @@ export default {
       effectiveAccess(values) !== null;
   },
 
+  async initialValuesWithoutResourceUrl({ ui }) {
+    return { calendarId: await ui.getPrimaryCalendarId() };
+  },
+
   async initialValuesFromResourceUrl({ resourceUrl, ui }) {
     const parsed = new URL(resourceUrl);
     const availabilityMode = parsed.searchParams.get("availability") === "allVisible"
