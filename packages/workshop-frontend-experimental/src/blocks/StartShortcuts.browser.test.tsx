@@ -515,17 +515,18 @@ describe('StartShortcuts', () => {
       />,
     )
 
-    const sendButton = await vi.waitFor(() => {
-      const btn = host!.querySelector<HTMLButtonElement>('button[aria-label="Send"]')
+    // Empty drafts render the dictation mic in Send's slot when the browser supports local speech recognition.
+    const trailingAction = await vi.waitFor(() => {
+      const btn = host!.querySelector<HTMLButtonElement>('button[aria-label="Send"], button[data-dictation-button]')
       expect(btn).not.toBeNull()
       return btn!
     })
     const hostRect = host.getBoundingClientRect()
     const headingRect = host.querySelector('h1')!.getBoundingClientRect()
-    const sendRect = sendButton.getBoundingClientRect()
+    const actionRect = trailingAction.getBoundingClientRect()
 
     expect(headingRect.right).toBeLessThanOrEqual(hostRect.right + 1)
-    expect(sendRect.right).toBeLessThanOrEqual(hostRect.right + 1)
+    expect(actionRect.right).toBeLessThanOrEqual(hostRect.right + 1)
   })
 
   it('removes a shortcut when dropped over the clipped part of a scrolled grid', async () => {
