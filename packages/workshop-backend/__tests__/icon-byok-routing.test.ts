@@ -3,10 +3,11 @@
 // platform vs. user AI Gateway routes.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { RpcStub, RpcTarget } from "capnweb";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import type {
-  AiChatAuthorInfo, AiModelConfig, WorkspaceLook,
+  AiChatAuthorInfo, AiModelConfig, WorkpieceSummary, WorkpiecesSubscriber, WorkspaceLook,
 } from "@gadgets/workshop-shared/api";
 import { serializeAdminConfig } from "../src/admin-config.js";
 import type { OverseerDurableObject } from "../src/overseer.js";
@@ -696,6 +697,42 @@ describe("custom icon BYOK isolation and cancellation", () => {
       expect(iconCalls).toBe(1);
       expect(impl.workspaceIconGenerating()).toBe(false);
       expect(impl.storage.look.get()?.shape).toBe("custom");
+    });
+  });
+
+  it("clears generating gadget icon state when removeWorkpiece deletes an uncommitted gadget", async () => {
+    const stub = env.TEST_OVERSEER.getByName(`gadget-remove-reap-${crypto.randomUUID()}`);
+    await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+      const impl: OverseerImpl = instance["impl"];
+      impl.ownerId = OWNER_USER_ID;
+      impl.users = makeFakeUsers(() => {});
+      impl.storage.chatMeta.put({
+        id: 1, title: "Gadget Chat", mode: "auto", started: new Date(0), lastActive: new Date(0),
+        activeAgent: CHAT_MODEL,
+      });
+      const seen: WorkpieceSummary[] = [];
+      class Sub extends RpcTarget implements WorkpiecesSubscriber {
+        async entry(entry: WorkpieceSummary) { seen.push(entry); }
+        async removed(_id: number) {}
+        async ready() {}
+      }
+      using _lease = impl.subscribeToWorkpieces(new RpcStub(new Sub()), true);
+
+      // Simulate an opted-in turn creating a provisional gadget, then reaping it via removeWorkpiece
+      // before its step commits and enqueues an icon draw.
+      impl.storage.activeAgents.put({ chatId: 1, drawCustomIcon: true });
+      const created = impl.createGadget("Orphan Tool", "ORPHAN_TOOL", 1, undefined, { icon: "kanban" });
+      await vi.waitFor(() => {
+        const last = seen.at(-1);
+        expect(last?.type === "gadget" ? last.look?.generating : undefined).toBe(true);
+      });
+      await impl.removeWorkpiece(created.id);
+      // Re-inserting the same ID must not observe a leaked generating entry.
+      impl.storage.gadgets.put(created);
+      await vi.waitFor(() => {
+        const last = seen.at(-1);
+        expect(last?.type === "gadget" && last.id === created.id && last.look?.generating === undefined).toBe(true);
+      });
     });
   });
 });

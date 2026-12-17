@@ -215,7 +215,22 @@ describe('workspaceAsideItems', () => {
       ['9', 'App', tuesday],
     ])
   })
+
+  it('prefers live chat workpiece looks over library presets for kept gadgets still drawing', () => {
+    const library = [{ ...summary('w', 7, 'Budget', monday), look: { icon: 'wallet' } }]
+    const live = new Map([[7, { icon: 'wallet', generating: true as const }]])
+    expect(workspaceAsideItems('w', 3, library, [], live)[0]).toMatchObject({
+      kind: 'output',
+      output: { workpieceId: 7, look: { icon: 'wallet', generating: true } },
+    })
+    const custom = { paths: ['M4 4H20V20H4Z'] }
+    expect(workspaceAsideItems('w', 3, library, [], new Map([[7, { icon: 'custom', custom }]]))[0]).toMatchObject({
+      kind: 'output',
+      output: { workpieceId: 7, look: { icon: 'custom', custom } },
+    })
+  })
 })
+
 
 describe('asideItemFor', () => {
   it('is what the chat has, when it has it', () => {

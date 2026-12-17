@@ -23,18 +23,18 @@ describe('what the pane offers a draft', () => {
     expect(draftFocusOf({ id: 6, workspaceId: 'w1', look: { icon: 'wallet', color: 'green' }, focus: { gadgetId: 7, gadgetTitle: 'Budget' } })).toEqual({ offer: 6, gadgetId: 7, title: 'Budget', look: { icon: 'wallet', color: 'green' } })
   })
 
-  it('refreshes a retained narrow-layout focus offer from live workpiece looks while preserving format icons', () => {
-    const offer = { id: 7, workspaceId: 'w1', look: { icon: 'app', color: 'contrast', generating: true as const }, focus: { gadgetId: 9, gadgetTitle: 'Budget' } }
+  it('refreshes a retained narrow-layout focus offer from live workpiece looks without reviving cleared presets', () => {
+    const offer = { id: 7, workspaceId: 'w1', look: { icon: 'kanban', color: 'contrast', generating: true as const }, focus: { gadgetId: 9, gadgetTitle: 'Budget' } }
     const custom = { paths: ['M4 4H20V20H4Z'] }
     expect(draftFocusOf(offer, new Map([[9, { icon: 'custom', custom }]]))).toEqual({
-      offer: 7, gadgetId: 9, title: 'Budget', look: { icon: 'custom', custom },
+      offer: 7, gadgetId: 9, title: 'Budget', look: { icon: 'custom', color: 'contrast', custom },
     })
-    // Failed draw clearing live look to undefined strips stale generating without losing the preset.
+    // Live look cleared to undefined (e.g. rename clearing a preset) resolves to default app, not stale kanban.
     expect(draftFocusOf(offer, new Map([[9, undefined]]))).toEqual({
       offer: 7, gadgetId: 9, title: 'Budget', look: { icon: 'app', color: 'contrast' },
     })
-    // A format-derived icon on the offer survives when the live look only adds colour or stays undefined.
-    const docOffer = { id: 8, workspaceId: 'w1', look: { icon: 'document', color: 'contrast' }, focus: { gadgetId: 10, gadgetTitle: 'Brief' } }
+    // A format-typed gadget keeps its format fallback when the live look only adds colour or stays undefined.
+    const docOffer = { id: 8, workspaceId: 'w1', format: 'fileText' as const, look: { icon: 'document', color: 'contrast' }, focus: { gadgetId: 10, gadgetTitle: 'Brief' } }
     expect(draftFocusOf(docOffer, new Map([[10, { color: 'teal' }]]))).toEqual({
       offer: 8, gadgetId: 10, title: 'Brief', look: { icon: 'document', color: 'teal' },
     })
@@ -42,6 +42,7 @@ describe('what the pane offers a draft', () => {
       offer: 8, gadgetId: 10, title: 'Brief', look: { icon: 'document', color: 'contrast' },
     })
   })
+
 
   it('goes with a message as the gadget and the spot, without the title, which the workspace stamps', () => {
     expect(messageFocusOf({ offer: 4, gadgetId: 7, title: 'Budget' })).toEqual({ gadgetId: 7 })

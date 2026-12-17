@@ -64,11 +64,13 @@ export const useChatLibrary = (beside: BesideRef | undefined): ChatLibrary => {
   )
   // Each drawn with its service's logo, once the workspace's connections are read.
   const fromChat = useMemo(() => drawnWith(drawn, connections), [drawn, connections])
+  const liveLooks = snapshot.status === 'ready' ? snapshot.workpieceLooks : undefined
   // Listed with what the workspace made: of the chat's connections, only what a change waits on.
   const items = useMemo(
-    () => (workspaceId === undefined ? [] : workspaceAsideItems(workspaceId, chatId, outputs ?? [], listedBesideChat(fromChat))),
-    [workspaceId, chatId, outputs, fromChat],
+    () => (workspaceId === undefined ? [] : workspaceAsideItems(workspaceId, chatId, outputs ?? [], listedBesideChat(fromChat), liveLooks)),
+    [workspaceId, chatId, outputs, fromChat, liveLooks],
   )
+
   // The chat it is beside, where that chat's changes are on a branch of its own.
   const branch = snapshot.status === 'ready' && snapshot.mode === 'fork' ? chatId : undefined
   // What describes anything shown: also what the chat changed and sent, and the workspace's

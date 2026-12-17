@@ -345,7 +345,13 @@ export const connectionItems = (workspaceId: string, connections: readonly Liste
  * library's title is the current one. What has no time, as a connection the chat has not changed,
  * comes after all that has.
  */
-export const workspaceAsideItems = (workspaceId: string, chatId: number | undefined, library: OutputSummary[], chat: AsideItem[]): AsideItem[] => {
+export const workspaceAsideItems = (
+  workspaceId: string,
+  chatId: number | undefined,
+  library: OutputSummary[],
+  chat: AsideItem[],
+  liveLooks?: ReadonlyMap<number, GadgetLook | undefined>,
+): AsideItem[] => {
   // The chat's first, which are in the order it worked on them, for that to hold between equals:
   // what it made, and what its actions change through a connection.
   const found = new Map(chat.filter(({ kind }) => kind !== 'file').map((item) => [item.key, item]))
@@ -354,13 +360,15 @@ export const workspaceAsideItems = (workspaceId: string, chatId: number | undefi
     const key = formatAsideRef({ kind: 'output', workpieceId: summary.workpieceId })
     const worked = found.get(key)?.at
     const format = summary.output && { noun: summary.output.noun, icon: summary.output.icon }
+    const look = liveLooks?.has(summary.workpieceId) ? liveLooks.get(summary.workpieceId) : summary.look
     found.set(key, {
       key,
       title: summary.title || 'Untitled',
       at: worked && worked > summary.created ? worked : summary.created,
       kind: 'output',
-      output: { workspaceId, workpieceId: summary.workpieceId, type: 'gadget', format, look: summary.look, chatId },
+      output: { workspaceId, workpieceId: summary.workpieceId, type: 'gadget', format, look, chatId },
     })
   }
   return [...found.values()].toSorted((a, b) => (b.at?.getTime() ?? 0) - (a.at?.getTime() ?? 0))
 }
+

@@ -108,13 +108,13 @@ export type AsidePaneProps = {
     }
 )
 
-const paneItem = (item: AsideItem, lookOf: (gadget: OutputRef) => GadgetLook | undefined, title = item.title): SidePaneItem => ({
+const paneItem = (item: AsideItem, lookOf?: (gadget: OutputRef) => GadgetLook | undefined, title = item.title): SidePaneItem => ({
   key: item.key,
   title,
   icon: asideItemIcon(item, lookOf),
   // A gadget, which the library has, is pinned to the sidebar by its title; a worktree is not.
   pin: item.kind === 'output' && item.output.type === 'gadget'
-    ? appPinSource({ workspaceId: item.output.workspaceId, workpieceId: item.output.workpieceId, title, icon: item.output.format?.icon, look: lookOf(item.output) })
+    ? appPinSource({ workspaceId: item.output.workspaceId, workpieceId: item.output.workpieceId, title, icon: item.output.format?.icon, look: lookOf?.(item.output) ?? item.output.look })
     : undefined,
 })
 
@@ -169,7 +169,7 @@ export const AsidePane = (props: AsidePaneProps) => {
   // once its workspace has said it is one of its gadgets, which is when a message can name it.
   useGadgetFocus({
     connection,
-    gadget: gadget && { workspaceId: gadget.workspaceId, gadgetId: gadget.workpieceId, title: snapshot.title, pendingChatId: snapshot.pendingChatId, look: asideGadgetLook(gadget, gadgetLook) },
+    gadget: gadget && { workspaceId: gadget.workspaceId, gadgetId: gadget.workpieceId, title: snapshot.title, pendingChatId: snapshot.pendingChatId, format: gadget.format?.icon, look: asideGadgetLook(gadget, gadgetLook) },
     spot: props.spot,
     frame,
     narrow: narrow === true,
@@ -410,7 +410,12 @@ export const AsidePane = (props: AsidePaneProps) => {
       {...shared}
       placement="beside"
       onHide={props.onHide}
-      choices={props.choices && { items: props.choices.items.map((choice) => paneItem(choice, gadgetLook)), onSelect: props.choices.onSelect }}
+      choices={props.choices && {
+        items: props.choices.items.map((choice) => paneItem(choice, (ref) =>
+          (shownLook && gadget && ref.workspaceId === gadget.workspaceId && ref.workpieceId === gadget.workpieceId ? shownLook : undefined))),
+        onSelect: props.choices.onSelect,
+      }}
+
       expanded={props.expanded}
       onShrink={props.onShrink}
       onExpand={props.onExpand}
