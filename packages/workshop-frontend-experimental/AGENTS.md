@@ -333,7 +333,7 @@ nothing for code alone), each app they change with its format's icon and how man
 (`chat/proposedChanges.ts`, read back to the last keep however far that is, and again as more is
 written, plain and tested), opened beside the chat from its row, and what else they make, give and
 bring in (`chat/keepChanges.ts`, plain and tested), each gadget named and drawn as the workspace
-has it (`useGadgetTitles`) where the conversation does not. Keep waits while edits typed beside the
+has it (`ChatSession.workpieceTitles`) where the conversation does not. Keep waits while edits typed beside the
 chat are on their way (`KeepAsk.sending`), as it would leave them out (as do Deny and "Keep and
 switch to Auto", which keep too), and brings in what was kept
 elsewhere first where that has moved on, unless that leaves conflicts. Each keep is marked in the
@@ -2174,14 +2174,16 @@ cannot be undone. Once done, the account drops it from the list (`WorkspacesProv
 its page goes home. The `shared-workspace` scenario's page offers the removal, and
 any other's the deletion: its Settings tab opens it there.
 
-A workspace's icon is a folder with its initials until it has a look: one of the shapes
-and colours of the shared API (`WorkspaceLook`), named and filled by
-`components/workspaceLook.ts`. The look is the workspace's (`WorkspaceMetadata.look`), the same
-for everyone who sees it, as its title is. Nothing guesses one: every workspace starts as the
-folder in the page's opposite, so that a list of them is not a mix of shapes and colours nobody
-chose. On its page the icon is a button, as its title is a field
-(`WorkspaceIconPicker`): it opens a menu of the shapes and, under them, the colours
-(`DropdownMenu.SwatchGroup`), which stays open beside the icon so that each choice is seen on it.
+A workspace's icon is a folder with its initials until it has a look: one of the preset shapes or a
+server-generated `"custom"` icon (`WorkspaceLook.custom`, drawn once in the background from chat
+0's opening prompt in the same layered style, with no letters) and one of the colours of the
+shared API (`WorkspaceLook`), named and filled by `components/workspaceLook.ts`. The look is the
+workspace's (`WorkspaceMetadata.look`), the same for everyone who sees it, as its title is. Every
+workspace starts as the folder in the page's opposite until a custom icon lands (unless a user
+already pinned a shape) or someone picks one; the server never guesses a colour. On its page the
+icon is a button, as its title is a field (`WorkspaceIconPicker`): it opens a menu with the custom
+icon (when present), the preset shapes, and under them the colours (`DropdownMenu.SwatchGroup`),
+sending partial shape/colour patches while staying open beside the icon so each choice is seen live.
 A choice is sent to the workspace (`useSetWorkspaceLook`, `Overseer.setLook()`), shown at once and
 put back if it is refused. A shape or colour the app does not have is drawn as the first.
 Whatever draws a
@@ -2196,23 +2198,26 @@ both themes and in every colour. `workspace-icons/` has each as an SVG, beside t
 
 A gadget has an icon of its own, of another kind, so that the two are told apart where they are
 pinned side by side: a workspace's is a solid shape with letters on it, a gadget's is a glyph in
-line (`GadgetIcon`), on a tile of its own where it is pinned (`AppPinIcon`). It is one of fifty
-pictures (`GADGET_ICONS`), each of them one of the Hugeicons the rest of the app is drawn with
-(`components/GadgetIcon.tsx` says which, and draws the two the set has none good enough for, in
-its manner), in the colour of the text it is in or, once one is chosen, in one of a workspace's
-colours as a line (`--color-gadget-*`, each deeper than the fill on light and lighter on dark, as
-a thin line of the fill's own colour is faint on a tile). The
-look is the gadget's (`GadgetSummary.look`), the same for everyone who sees it: the agent that
-creates a gadget says which picture, and no colour (`createGadget`'s `icon`), whoever may rename
-it may change either (`GadgetClient.setLook()`), and one with none is drawn as its format, or as
-an app (`gadgetLookOf`). Whatever draws a gadget from something other than its own summary takes
-its look from `useGadgetLooks`, which has it as the library does now: a pinned tile, a card in a
-chat, search, the tab beside a page. It is changed where a workspace's is, on the icon at the top
-of the gadget's settings (`GadgetIconPicker`), which Change icon
-goes to with the picker already open (`pickingIcon` in the route's state), from a pinned
-gadget's menu and from an output's more menu in the Library. A new picture is a glyph of that set
-that is still itself at the size of the rail's tile (14px) and weighs what the others do, and a
-format's own glyph where it pictures one; check it beside the rest in the gallery (Workspace icons).
+line (`GadgetIcon`), on a tile of its own where it is pinned (`AppPinIcon`). Its glyph is either a
+server-generated custom stroke icon (`GadgetLook.custom`, drawn once in the background from the
+gadget's title for scratch-built gadgets), or one of fifty pictures (`GADGET_ICONS`), each of them
+one of the Hugeicons the rest of the app is drawn with (`components/GadgetIcon.tsx` says which, and
+draws the two the set has none good enough for, in its manner), in the colour of the text it is in
+or, once one is chosen, in one of a workspace's colours as a line (`--color-gadget-*`, each deeper
+than the fill on light and lighter on dark, as a thin line of the fill's own colour is faint on a
+tile). The look is the gadget's (`GadgetSummary.look`), the same for everyone who sees it: the
+agent that creates a gadget says which picture, and no colour (`createGadget`'s `icon`), whoever
+may rename it may change icon or colour (`GadgetClient.setLook()` partial patches, preserving
+generated custom artwork), and one with none is drawn as its format, or as an app (`gadgetLookOf`).
+Whatever draws a gadget from something other than its own summary takes its look from
+`useGadgetLooks` (with `ChatSession.workpieceLooks` supplying live provisional looks before
+acceptance): a pinned tile, a card in a chat, search, the tab beside a page. It is changed where a
+workspace's is, on the icon at the top of the gadget's settings (`GadgetIconPicker`), which opens
+with `Custom` above the preset grid whenever custom artwork exists (`pickingIcon` in the route's
+state), from a pinned gadget's menu and from an output's more menu in the Library. A new picture is
+a glyph of that set that is still itself at the size of the rail's tile (14px) and weighs what the
+others do, and a format's own glyph where it pictures one; check it beside the rest in the gallery
+(Workspace icons).
 
 Pages other than a chat (`PageLayout`) float their header over the content, unfilled, with the
 content fading under it as a conversation's does (`.chat-fade`).

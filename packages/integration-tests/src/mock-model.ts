@@ -8,14 +8,34 @@ const AUXILIARY_REQUEST = z.object({
   messages: z.tuple([z.object({ role: z.literal("user"), content: z.string() })]),
 });
 
-type AuxiliaryRequestKind = "thread-title" | "gadget-title" | "binding-name";
+type AuxiliaryRequestKind =
+  | "thread-title"
+  | "gadget-title"
+  | "binding-name"
+  | "workspace-icon"
+  | "gadget-icon";
 type AuxiliaryCompletion = {
   kind: AuxiliaryRequestKind;
   promptPrefix: string;
   response: string;
 };
 
-// Quick-model calls share the agent endpoint but are not agent steps, so they have their own queue.
+const TEST_WORKSPACE_ICON_SVG =
+  '<svg viewBox="0 0 64 60">' +
+  '<g id="back"><rect x="8" y="8" width="48" height="44" rx="12"/></g>' +
+  '<g id="front"><rect x="12" y="18" width="40" height="34" rx="10"/></g>' +
+  '<g id="marks"><circle cx="32" cy="35" r="5"/></g>' +
+  "</svg>";
+
+const TEST_GADGET_ICON_SVG =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' +
+  '<rect x="3" y="3" width="18" height="18" rx="4"/>' +
+  '<line x1="8" y1="8" x2="8" y2="14"/>' +
+  '<line x1="12" y1="8" x2="12" y2="12"/>' +
+  '<line x1="16" y1="8" x2="16" y2="16"/>' +
+  "</svg>";
+
+// Auxiliary one-shot calls share the agent endpoint but are not agent steps, so they have their own queue.
 const AUXILIARY_COMPLETIONS: AuxiliaryCompletion[] = [
   {
     kind: "thread-title",
@@ -31,6 +51,16 @@ const AUXILIARY_COMPLETIONS: AuxiliaryCompletion[] = [
     kind: "binding-name",
     promptPrefix: "Choose a short, meaningful JavaScript identifier in ALL_CAPS_WITH_UNDERSCORES",
     response: "TEST_BINDING",
+  },
+  {
+    kind: "workspace-icon",
+    promptPrefix: "Draw a custom workspace icon in one flat layered silhouette.",
+    response: TEST_WORKSPACE_ICON_SVG,
+  },
+  {
+    kind: "gadget-icon",
+    promptPrefix: "Draw a custom gadget icon in crisp stroke-only line art.",
+    response: TEST_GADGET_ICON_SVG,
   },
 ];
 
@@ -123,8 +153,12 @@ function stream(step: StreamedCompletionStep, index: number): Response {
 }
 
 /** Answer matching model requests with scripted text or tool-call responses, in order. */
-export function scriptedChatCompletions(script: readonly ChatCompletionStep[])
-    : ScriptedChatCompletions {
+export function scriptedChatCompletions(
+  script: readonly ChatCompletionStep[],
+  options?: {
+    onAuxiliary?: (kind: AuxiliaryRequestKind, body: unknown) => Promise<string | undefined> | string | undefined;
+  },
+): ScriptedChatCompletions {
   const requests: unknown[] = [];
   const auxiliaryRequests: { kind: AuxiliaryRequestKind; body: unknown }[] = [];
   const steps = [...script];
@@ -139,7 +173,8 @@ export function scriptedChatCompletions(script: readonly ChatCompletionStep[])
       const auxiliary = auxiliaryCompletion(body);
       if (auxiliary !== undefined) {
         auxiliaryRequests.push({ kind: auxiliary.kind, body });
-        return stream({ text: auxiliary.response }, responseIndex++);
+        const custom = await options?.onAuxiliary?.(auxiliary.kind, body);
+        return stream({ text: custom ?? auxiliary.response }, responseIndex++);
       }
       requests.push(body);
       const step = steps.shift();
@@ -178,15 +213,20 @@ export type RoutedScriptedModel = Omit<ScriptedChatCompletions, "handler"> & {
  */
 export function scriptedModelRouter(): {
   handler: Handler;
-  script(steps: readonly ChatCompletionStep[]): RoutedScriptedModel;
+  script(
+    steps: readonly ChatCompletionStep[],
+    options?: {
+      onAuxiliary?: (kind: AuxiliaryRequestKind, body: unknown) => Promise<string | undefined> | string | undefined;
+    },
+  ): RoutedScriptedModel;
 } {
   const routes = new Map<string, Handler>();
   return {
     handler: (url, ...rest) =>
       routes.get(WORKERS_AI_CHAT_COMPLETIONS.exec(url.pathname)?.[1] ?? "")?.(url, ...rest) ?? null,
-    script(steps) {
+    script(steps, options) {
       const accountId = `scripted-account-${++routedAccountSeq}`;
-      const { handler, ...model } = scriptedChatCompletions(steps);
+      const { handler, ...model } = scriptedChatCompletions(steps, options);
       routes.set(accountId, handler);
       return {
         ...model,

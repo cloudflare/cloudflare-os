@@ -8,6 +8,7 @@ import { RpcStub, RpcTarget } from 'capnweb'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { GadgetFrame } from '@/blocks/GadgetFrame'
 import { MockGadget } from '@/chat/mock/MockGadget'
+import type { GadgetLook } from '@/prefs/preferenceFields'
 import { GadgetConnection, type GadgetOverseer } from './GadgetConnection'
 import { paneFocus } from './PaneFocus'
 import { useGadgetFocus } from './useGadgetFocus'
@@ -76,7 +77,7 @@ const overseer = {
 } as unknown as GadgetOverseer
 
 // The pane, as far as a gadget's focus goes: its connection, the frame its page is in, and the address's spot.
-const Shown = ({ connection, gadgetId, anchor, onChange }: { connection: GadgetConnection; gadgetId: number; anchor: string | undefined; onChange: (anchor: string | undefined) => void }) => {
+const Shown = ({ connection, gadgetId, look, anchor, onChange }: { connection: GadgetConnection; gadgetId: number; look?: GadgetLook; anchor: string | undefined; onChange: (anchor: string | undefined) => void }) => {
   const frame = useRef<HTMLIFrameElement>(null)
   const snapshot = useSyncExternalStore(connection.subscribe, connection.getSnapshot)
   useEffect(() => {
@@ -85,7 +86,7 @@ const Shown = ({ connection, gadgetId, anchor, onChange }: { connection: GadgetC
   }, [connection])
   useEffect(() => connection.showIn(() => frame.current?.contentWindow), [connection])
   const spot = useMemo(() => ({ anchor, onChange }), [anchor, onChange])
-  useGadgetFocus({ connection, gadget: { workspaceId: 'w1', gadgetId, title: 'Budget' }, spot, frame, narrow: false })
+  useGadgetFocus({ connection, gadget: { workspaceId: 'w1', gadgetId, title: 'Budget', ...(look ? { look } : {}) }, spot, frame, narrow: false })
   return snapshot.ui.status === 'ready' ? <GadgetFrame key={snapshot.ui.load} ref={frame} page={snapshot.ui.page} title="Budget" /> : null
 }
 
@@ -94,7 +95,7 @@ let root: Root
 // The address, as the router has it: what it names, and each time it was written to.
 let address: string | undefined
 let writes: (string | undefined)[]
-let shown: { connection: GadgetConnection; gadgetId: number }
+let shown: { connection: GadgetConnection; gadgetId: number; look?: GadgetLook }
 
 beforeEach(() => {
   sent = []
@@ -200,4 +201,16 @@ it('has the scripted chats’ gadget start at the task the address names, and sa
   follow('task/Gone')
   await expect.poll(() => writes.at(-1) === undefined && address === undefined, { timeout: 5000 }).toBe(true)
   expect(offered()).toEqual({ gadgetId: 57, gadgetTitle: 'Budget' })
+})
+
+it('forwards gadget icon generating state to the composer focus offer and updates cleanly when custom artwork arrives', async () => {
+  shown = { connection: new GadgetConnection(() => overseer, 58), gadgetId: 58, look: { icon: 'app', color: 'teal', generating: true } }
+  address = undefined
+  render()
+  await expect.poll(() => paneFocus.getSnapshot()?.look).toEqual({ icon: 'app', color: 'teal', generating: true })
+
+  const custom = { paths: ['M4 4H20V20H4Z'] }
+  shown = { ...shown, look: { icon: 'custom', color: 'teal', custom } }
+  render()
+  await expect.poll(() => paneFocus.getSnapshot()?.look).toEqual({ icon: 'custom', color: 'teal', custom })
 })

@@ -40,11 +40,21 @@ export type OutputRef = { workspaceId: string; workpieceId: number }
 
 // A look is names the server keeps as they are (`WorkspaceMetadata.look`, `GadgetSummary.look`);
 // what they may be is the Workshop's own list, which the app draws and the agent picks from.
-export type { GadgetLook, WorkspaceLook } from '@gadgets/workshop-shared/api'
+export type {
+  GadgetCustomIcon, GadgetLook, GadgetLookChange,
+  WorkspaceCustomIcon, WorkspaceLook, WorkspaceLookChange,
+} from '@gadgets/workshop-shared/api'
 export {
   GADGET_ICONS, ICON_COLORS, WORKSPACE_ICON_SHAPES,
   type GadgetIcon, type IconColor, type WorkspaceIconShape,
 } from '@gadgets/workshop-shared/icons'
+import type { GadgetIcon, WorkspaceIconShape } from '@gadgets/workshop-shared/icons'
+
+/** One of `WORKSPACE_ICON_SHAPES`, or `'custom'` to draw a workspace's generated icon. */
+export type WorkspaceLookShape = WorkspaceIconShape | 'custom'
+
+/** One of `GADGET_ICONS`, or `'custom'` to draw a gadget's generated icon. */
+export type GadgetLookIcon = GadgetIcon | 'custom'
 
 /**
  * A chat pinned to the sidebar: its key (`recentChatKey`), and its title as it was pinned, which

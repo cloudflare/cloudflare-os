@@ -238,10 +238,17 @@ export type GadgetRecord = {
   output?: BlueprintOutput;
 
   /**
-   * How to draw the gadget's icon (GadgetSummary.look): as the agent that created it guessed, or
-   * as someone set it since. Purely descriptive, like `output`.
+   * How to draw the gadget's icon (GadgetSummary.look): as the agent that created it guessed, as
+   * the background icon generator drew it, or as someone set it since. Purely descriptive, like
+   * `output`.
    */
   look?: GadgetLook;
+
+  /**
+   * Set once someone explicitly chooses an icon via `GadgetClient.setLook()`, so an in-flight
+   * background icon draw stores `look.custom` for the picker without overriding the active `icon`.
+   */
+  iconPinned?: true;
 
   /**
    * Name of the gadget to use in the workspace's default binding list for new chats. That is, when
@@ -991,6 +998,8 @@ export type ActiveAgentRecord = {
   initiator: AiChatAuthorInfo;
   /** Whether this turn was initiated by a gadget callback (vs. a chat message). */
   callbackInitiated: boolean;
+  /** Whether this execution opted into drawing custom icons for scratch-built gadgets. */
+  drawCustomIcon?: boolean;
   /** Resume attempts since the turn last persisted a step, bounded across DO resets. */
   resumeAttempts?: number;
 };
@@ -1565,9 +1574,17 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // The workspace title. (Each chat, gatekeeper, and gadget has its own title, elsewhere.)
       title: "Untitled Workspace",
 
-      // How to draw the workspace's icon (WorkspaceMetadata.look), as someone set it. Absent until
-      // someone does.
+      // How to draw the workspace's icon (WorkspaceMetadata.look): as the background icon
+      // generator drew it or as someone set it. Absent until either.
       look: <WorkspaceLook | undefined>undefined,
+
+      // Lifecycle of this workspace's background LLM-generated icon:
+      // - `undefined`: no custom icon requested yet (or pre-existing workspace).
+      // - `"pending"`: chat 0 opened with `drawCustomIcon: true`, awaiting its admitted turn.
+      // - `"done"`: attempt claimed; a completed drawing publishes as `"custom"` while still here.
+      // - `"pinned"`: someone explicitly picked a shape via `setLook()`, so automatic guesses and
+      //   in-flight icon drawings leave the active shape alone.
+      customIcon: <"pending" | "pending_pinned" | "done" | "pinned" | undefined>undefined,
 
       // If present, this gadget was migrated from version zero, when a workspace had only one
       // gadget. Many stored records that normally contain a `gadgetId` might be missing it; they

@@ -1,7 +1,7 @@
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
 import type { ChatTimelineHead, GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
-import { Overseer, WorkspaceMetadata, WorkspaceLook, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetLook, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_LOOK_NAME_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
+import { Overseer, WorkspaceMetadata, WorkspaceLook, WorkspaceLookChange, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetLook, GadgetLookChange, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_LOOK_NAME_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
 import {
   ACCESS_CONFIRMATION_ERROR_CODES, ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_ACCOUNT_CACHE_SECONDS,
   ADMIN_GRANT_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, FEEDBACK_REPORT_ERROR_CODES,
@@ -46,6 +46,14 @@ import {
   isChatParticipation, type StoredAssistantMessage, type StoredChatMessage, type StoredChatMetadata,
   type StoredActionDescription, type WorkpieceRecord, type WorktreeRecord,
 } from "./storage-schema/overseer-storage";
+import {
+  gadgetIconPrompt,
+  gadgetIconSubject,
+  parseGadgetCustomIcon,
+  parseWorkspaceCustomIcon,
+  stripCustomLook,
+  workspaceIconPrompt,
+} from "./custom-icon";
 import type { UserAiModelRecord, WorkspaceOutputEntry } from "./storage-schema/user-storage";
 import {
   LISTING_PARTS, type ListingPart, type WorkspaceListing,
@@ -66,7 +74,7 @@ import {
   migrateToHeldStaging, migrateToMultiGadget, migrateToRejectedOrphans, migrateToSpawnerBindings,
   migrateToWorkpieceTypes,
 } from "./storage-schema/overseer-migrations";
-import type { Usage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
 import {
   AiModelGatekeeperProps,
   getModel,
@@ -183,7 +191,12 @@ import {
 
 const logger = createWorkshopLogger("workshop.overseer");
 
+// Per-request deadline for background custom icon completions so a stalled provider stream cannot
+// block queued gadget icon draws in the same workspace indefinitely.
+const CUSTOM_ICON_TIMEOUT_MS = 30_000;
+
 function isCountableChatMessage(message: StoredChatMessage): boolean {
+
   return message.type === "message" && message.generatedBySlashCommandSequence === undefined &&
     (!!message.message.trim() || !!message.attachments?.length);
 }
@@ -493,6 +506,13 @@ class RestoreForgerImpl extends NativeRpcTarget {
 type LiveChatContext = {
   // Abort controller for the running agent.
   cancelController: AbortController;
+  // Resolved model + gateway routing for the admitted turn, used by background gadget icon draws
+  // scheduled after a committed agent step (kept strictly in memory, never persisted).
+  iconTurn?: {
+    modelConfig: AiModelConfig;
+    initiator: AiChatAuthorInfo;
+    userGateway: UserGatewayRouting | undefined;
+  };
 };
 
 type PreparedChatMessage = {
@@ -815,7 +835,11 @@ async function computeSessionAffinity(gadgetId: string, chatId: number): Promise
 // A workpiece as clients see it (see subscribeToWorkpieces()). `includeUpstream` says whether to
 // name the blueprint a gadget follows: its id is a share link to code the reader may have no other
 // way to read.
-function workpieceSummary(record: WorkpieceRecord, includeUpstream: boolean): WorkpieceSummary {
+function workpieceSummary(
+  record: WorkpieceRecord,
+  includeUpstream: boolean,
+  iconGenerating: boolean = false,
+): WorkpieceSummary {
   if (record.type === "worktree") {
     return {
       id: record.id,
@@ -838,7 +862,9 @@ function workpieceSummary(record: WorkpieceRecord, includeUpstream: boolean): Wo
   if (record.output) {
     summary.output = record.output;
   }
-  if (record.look) {
+  if (iconGenerating) {
+    summary.look = { ...record.look, generating: true };
+  } else if (record.look) {
     summary.look = record.look;
   }
   if (record.upstream && includeUpstream) {
@@ -1422,6 +1448,52 @@ class OverseerImpl implements AgentHooks {
   // fastest: as large files are stored, and as agent turns start.
   #reportedStorageBytes: number | undefined;
   readonly storageBytesSubscribers = new Set<(storageBytes: number | undefined) => void>();
+  readonly #gadgetIconGeneratingSubscribers = new Set<(gadgetId: WorkpieceId) => void>();
+  // Active chat-0 custom icon draw attempt so an earlier stopped draw cannot clear a retry's
+  // loading state, and a later turn cannot displace an un-aborted draw still resolving models.
+  #workspaceIconAttempt: { signal: AbortSignal } | undefined;
+  #workspaceIconGeneratingSent = false;
+  readonly #generatingGadgetIcons = new Set<WorkpieceId>();
+
+  /** True while chat 0's custom icon is being drawn and no custom/pinned shape has superseded it. */
+  workspaceIconGenerating(): boolean {
+    if (!this.#workspaceIconAttempt || this.storage.deleting.get() ||
+        !this.storage.chatMeta.get(0) || this.storage.look.get()?.custom) {
+      return false;
+    }
+    let status = this.storage.customIcon.get();
+    return status !== "pinned" && status !== "pending_pinned";
+  }
+
+  /** Clears an active workspace-icon draw attempt and republishes the look if one was active. */
+  clearWorkspaceIconGenerating(): void {
+    if (this.#workspaceIconAttempt === undefined) return;
+    this.#workspaceIconAttempt = undefined;
+    if (this.ownerId && !this.storage.deleting.get()) {
+      this.markListingDirty("look");
+    }
+  }
+
+  #projectedWorkspaceLook(): WorkspaceLook | undefined {
+    let look = this.storage.look.get();
+    if (this.workspaceIconGenerating()) {
+      return { ...look, generating: true };
+    }
+    return look;
+  }
+
+  #isGadgetIconGenerating(record: WorkpieceRecord): boolean {
+    return record.type === "gadget" &&
+      this.#generatingGadgetIcons.has(record.id) &&
+      !record.iconPinned &&
+      !record.look?.custom &&
+      !this.storage.deleting.get();
+  }
+
+  clearGadgetIconGenerating(gadgetId: WorkpieceId, notify: boolean = true): void {
+    if (!this.#generatingGadgetIcons.delete(gadgetId) || !notify) return;
+    for (let subscriber of this.#gadgetIconGeneratingSubscribers) subscriber(gadgetId);
+  }
 
   // How many bytes the workspace stores. Metadata subscribers hear of a change by a tenth of a GB.
   sampleStorageBytes(): number {
@@ -1660,6 +1732,12 @@ class OverseerImpl implements AgentHooks {
   // Each user's send in flight, by User DO id. One at a time per user, so each user's updates
   // arrive in order; a slow or unreachable User DO holds up no one else's.
   #userSends = new Map<string, Promise<void>>();
+  // Serializes background BYOK balance refreshes so an earlier fetch cannot overwrite a newer one.
+  #balanceRefresh: Promise<void> | undefined;
+  #balanceRefreshPending = false;
+  // Serializes background gadget icon draws per workspace so multi-gadget steps don't fan out
+  // concurrent requests on the user's model key alongside the running turn.
+  #gadgetIconQueue: Promise<void> = Promise.resolve();
   // When a user whose send failed is due again, by User DO id, for passes some change starts; the
   // alarm's passes try them regardless, as does one a caller waits on (see userUpdateAttempt()).
   #userRetryAt = new Map<string, number>();
@@ -1820,6 +1898,8 @@ class OverseerImpl implements AgentHooks {
             if (owner && part === "chatAccess") continue;
             let value = part === "outputs" && access
                 ? whole.outputs?.filter(output => accessIncludesGadget(access, output.workpieceId))
+                : part === "look" && access && access.role !== "build"
+                ? stripCustomLook(whole.look)
                 : part === "chatAccess" ? this.#chatAccessRequired(profileId!) : whole[part];
             if (value === undefined) continue;
             let json = canonicalJson(value);
@@ -1922,25 +2002,37 @@ class OverseerImpl implements AgentHooks {
       else if (role === null) await boundedUserUpdate(user.forgetSharedWorkspace(workspaceId));
       else if (role) await boundedUserUpdate(user.updateSharedWorkspaceRole(workspaceId, role));
       event = "workspace.listing.push.failed";
-      // Hook titles and descriptions are free text an agent may have written from a protected
-      // read, so a collaborator is sent them only as chat state is (see mayReadChatState()), with
-      // the readers of the pass that read them; one refused keeps the hooks they hold until the
-      // resync of their next admitted open. A check that fails, or stops at its page budget,
-      // holds back only the hooks, which stay owed for the retry: the rest goes out on the role
-      // alone.
+      // Hook metadata and custom workspace artwork are derived from chat state, so a collaborator
+      // receives them only when admitted to read chat state (see mayReadChatState()), with the
+      // readers of the pass that read them. A check that fails, or stops at its page budget,
+      // holds back only the gated parts, which stay owed for retry while the rest goes out.
       let hooksOwed: Pick<PendingUserUpdate, "hookIds" | "hooksFull"> | undefined;
-      if (listing.hooks && profileId !== undefined && readers) {
+      let lookDeferred = false;
+      let hasCustomLook = Boolean(
+          listing.look?.custom || listing.look?.shape === "custom" || listing.look?.generating);
+      if ((listing.hooks || hasCustomLook) && profileId !== undefined && readers && userId !== this.ownerId) {
         let admitted = false;
         try {
           admitted = await this.mayReadChatState(userId, profileId, readers);
         } catch (error) {
-          hooksOwed = listing.hooksFull ? {hooksFull: true} : {hookIds: listing.hooks.map(({id}) => id)};
-          this.logger.warn("hooks deferred", {event: "workspace.listing.hooks.deferred", gadgetId: workspaceId, error});
+          if (listing.hooks) {
+            hooksOwed = listing.hooksFull ? {hooksFull: true} : {hookIds: listing.hooks.map(({id}) => id)};
+            this.logger.warn("hooks deferred", {event: "workspace.listing.hooks.deferred", gadgetId: workspaceId, error});
+          }
+          if (hasCustomLook) {
+            lookDeferred = true;
+            delete listing.look;
+            sent.delete("look");
+          }
           this.restartIfLoopLimited(error);
         }
         if (!admitted) {
           delete listing.hooks;
           delete listing.hooksFull;
+          if (!lookDeferred && listing.look) {
+            listing.look = stripCustomLook(listing.look);
+            sent.set("look", canonicalJson(listing.look));
+          }
         }
       }
       // Re-scoped after the awaits above, as access may have narrowed meanwhile: outputs to
@@ -1966,9 +2058,20 @@ class OverseerImpl implements AgentHooks {
             delete listing[part];
             sent.delete(part);
           }
+          if (listing.look?.custom || listing.look?.shape === "custom" || listing.look?.generating) {
+            listing.look = stripCustomLook(listing.look);
+            sent.set("look", canonicalJson(listing.look));
+          }
           delete listing.hooks;
           delete listing.hooksFull;
         }
+      }
+      // Recheck after the awaits above so an in-flight observer check cannot publish stale
+      // prompt-derived artwork or a generating flag after deleteChat(0) or draw completion.
+      if (((listing.look?.custom || listing.look?.shape === "custom") && !this.storage.look.get()?.custom) ||
+          (listing.look?.generating && !this.workspaceIconGenerating())) {
+        listing.look = stripCustomLook(listing.look);
+        sent.set("look", canonicalJson(listing.look));
       }
       // Checked again after the awaits above, as a shared open's seeding does: once deletion has
       // begun, nothing of the listing is sent, and the removal it queued (a new seq) follows.
@@ -1983,9 +2086,13 @@ class OverseerImpl implements AgentHooks {
       // Unless queued again meanwhile: that row supersedes this one, and still holds the hooks.
       if (this.storage.pendingUserUpdates.get(userId)?.seq !== seq) {
         this.#userRetryAt.delete(userId);
-      } else if (hooksOwed) {
-        this.storage.pendingUserUpdates.put({userId, profileId, seq: (seq ?? 0) + 1, ...hooksOwed});
+      } else if (hooksOwed || lookDeferred) {
+        this.storage.pendingUserUpdates.put({
+          userId, profileId, seq: (seq ?? 0) + 1, ...hooksOwed,
+          ...(lookDeferred ? {parts: ["look"]} : {}),
+        });
         this.#userRetryAt.set(userId, Date.now() + 30_000);
+
       } else {
         this.storage.pendingUserUpdates.delete(userId);
         this.#userRetryAt.delete(userId);
@@ -2700,6 +2807,7 @@ class OverseerImpl implements AgentHooks {
   // the turn ended. `turn` is the turn that ended, absent if none ran.
   #finishAgentTurn(chatId: number, turn?: {
     aiModel: UserAiModelRecord, initiator: AiChatAuthorInfo, initiatorUserId: string,
+    drawCustomIcon?: boolean,
   }): void {
     // A turn started by the drain gets a fresh context, and with it a fresh cancel controller --
     // this one may have been aborted.
@@ -2714,7 +2822,9 @@ class OverseerImpl implements AgentHooks {
       if (next) meta.activeAgent = next.aiModel.profile;
       this.#logQueuedSteers(meta, !next);
       if (next) {
-        this.startAgent(chatId, next.aiModel, next.initiator, next.initiatorUserId);
+        this.startAgent(
+            chatId, next.aiModel, next.initiator, next.initiatorUserId, false,
+            next.drawCustomIcon === true);
         return;
       }
     }
@@ -3021,6 +3131,21 @@ class OverseerImpl implements AgentHooks {
   createGadget(title: string, bindingName: string, chatId?: number,
                blueprint?: {output?: BlueprintOutput}, look?: GadgetLook,
                initialCommitId?: string, actorUserId?: string): GadgetRecord {
+    return this.#createGadgetRecord(
+        title, bindingName, chatId, blueprint, look, initialCommitId, actorUserId, true);
+  }
+
+  /** Creates a gadget from public `Overseer.createGadget()` (never schedules an agent icon draw). */
+  createUserGadget(title: string, bindingName: string, chatId?: number,
+                   initialCommitId?: string, actorUserId?: string): GadgetRecord {
+    return this.#createGadgetRecord(
+        title, bindingName, chatId, undefined, undefined, initialCommitId, actorUserId, false);
+  }
+
+  #createGadgetRecord(title: string, bindingName: string, chatId: number | undefined,
+                      blueprint: {output?: BlueprintOutput} | undefined, look: GadgetLook | undefined,
+                      initialCommitId: string | undefined, actorUserId: string | undefined,
+                      forAgent: boolean): GadgetRecord {
     title = title.trim();
     if (!title) {
       throw new Error("A gadget requires a non-empty title.");
@@ -3061,6 +3186,13 @@ class OverseerImpl implements AgentHooks {
         throw new Error("A permanent gadget must be created with its initial commit.");
       }
       record.commitId = initialCommitId;
+    }
+    // Mark scratch gadgets created by the agent tool inside an opted-in turn as generating before
+    // put() so live workpiece subscribers show the loading state from frame 0 with no preset flash.
+    if (forAgent && !blueprint && chatId !== undefined && !record.look?.custom &&
+        this.storage.activeAgents.get(chatId)?.drawCustomIcon === true &&
+        gadgetIconSubject(record.title, record.look?.icon) !== undefined) {
+      this.#generatingGadgetIcons.add(record.id);
     }
     this.storage.gadgets.put(record);
     if (chatId !== undefined) {
@@ -3559,7 +3691,9 @@ class OverseerImpl implements AgentHooks {
 
     let affectedChats = this.#chatsProposing(id);
     let facetName = this.gadgetFacetName(id);
+    this.clearGadgetIconGenerating(id, false);
     this.storage.gadgets.delete(id);  // notifies workpiece subscribers
+
     this.#runningChatIds.delete(id);
     this.ctx.facets.delete(facetName);
     this.deleteGadgetSnapshots(Array.from(this.storage.gadgetSnapshots.list())
@@ -3656,15 +3790,23 @@ class OverseerImpl implements AgentHooks {
     let gadgets = this.storage.gadgets;
     subscriber = subscriber.dup();  // keep stub after return
 
-    let toSummary = (record: WorkpieceRecord) => workpieceSummary(record, includePending);
+    let toSummary = (record: WorkpieceRecord) =>
+        workpieceSummary(record, includePending, this.#isGadgetIconGenerating(record));
 
     let gatekeepers = this.storage.gatekeepers;
     let disposed = false;
+    let gadgetIconGeneratingSubscriber = (gadgetId: WorkpieceId) => {
+      let record = gadgets.get(gadgetId);
+      if (record && published(record)) {
+        subscriber.entry(toSummary(record)).catch(unsubscribe);
+      }
+    };
     let unsubscribe = () => {
       if (disposed) return;
       disposed = true;
       gadgets.unsubscribe(dbSubscriber);
       gatekeepers.unsubscribe(spawnerSubscriber);
+      this.#gadgetIconGeneratingSubscribers.delete(gadgetIconGeneratingSubscriber);
       subscriber[Symbol.dispose]();
     };
 
@@ -3711,6 +3853,7 @@ class OverseerImpl implements AgentHooks {
 
     gadgets.subscribe(dbSubscriber);
     gatekeepers.subscribe(spawnerSubscriber);
+    this.#gadgetIconGeneratingSubscribers.add(gadgetIconGeneratingSubscriber);
 
     // @ts-expect-error Bugs in native RPC types make this not work currently.
     return new NativeRpcStub<{}>({
@@ -4939,8 +5082,10 @@ class OverseerImpl implements AgentHooks {
       }
     }
 
+    let gadgetDraws: {gadgetId: WorkpieceId, subject: string, expectedTitle: string}[] = [];
+    let committed: boolean;
     try {
-      return this.storage.transaction(() => {
+      committed = this.storage.transaction(() => {
         let fresh = this.storage.chatMeta.get(chatId);
         if (!fresh) return false;  // chat deleted during the prefetches
 
@@ -5049,6 +5194,19 @@ class OverseerImpl implements AgentHooks {
           updated.codeBase = codeBase;
           this.storage.chatMeta.put(updated);
         }
+        // Schedule custom icon draws only for scratch-built gadgets durably committed in this
+        // step (`upstream !== undefined` distinguishes scratch creations from blueprints).
+        if (step.createdGadgets.length > 0 && execution?.drawCustomIcon) {
+          for (let {gadgetId} of step.createdGadgets) {
+            let record = this.storage.gadgets.get(gadgetId);
+            if (record?.type === "gadget" && record.upstream !== undefined && !record.look?.custom) {
+              let subject = gadgetIconSubject(record.title, record.look?.icon);
+              if (subject) {
+                gadgetDraws.push({gadgetId, subject, expectedTitle: record.title});
+              }
+            }
+          }
+        }
         return written !== undefined;
       });
     } catch (err) {
@@ -5056,8 +5214,27 @@ class OverseerImpl implements AgentHooks {
       // in-memory caches to reflect them; drop both so later reads rebuild from storage.
       this.#chatContentCache.delete(chatId);
       this.#liveWindowCache.delete(chatId);
+      for (let {gadgetId} of step.createdGadgets) this.clearGadgetIconGenerating(gadgetId);
       throw err;
     }
+    let enqueued = new Set<WorkpieceId>();
+    if (gadgetDraws.length > 0 && this.ownerId && !this.storage.deleting.get()) {
+      let live = this.#liveChats.get(chatId);
+      if (live?.iconTurn && !live.cancelController.signal.aborted) {
+        let {modelConfig, initiator: turnInitiator, userGateway} = live.iconTurn;
+        let signal = live.cancelController.signal;
+        for (let {gadgetId, subject, expectedTitle} of gadgetDraws) {
+          enqueued.add(gadgetId);
+          this.#enqueueGadgetIconDraw(
+              gadgetId, subject, expectedTitle, chatId, modelConfig, turnInitiator, userGateway,
+              signal);
+        }
+      }
+    }
+    for (let {gadgetId} of step.createdGadgets) {
+      if (!enqueued.has(gadgetId)) this.clearGadgetIconGenerating(gadgetId);
+    }
+    return committed;
   }
 
   // The (user, clientId, seq) dedupe step of submitCodeChange: returns the recorded landing spot
@@ -9661,7 +9838,11 @@ class OverseerImpl implements AgentHooks {
     if (parts.has("outputs")) listing.outputs = this.outputsSnapshot();
     if (parts.has("attention")) listing.attention = this.#attention();
     if (parts.has("title")) listing.title = this.storage.title.get();
-    if (parts.has("look")) listing.look = this.storage.look.get();
+    if (parts.has("look")) {
+      let look = this.#projectedWorkspaceLook();
+      if (look !== undefined) listing.look = look;
+      else if (this.#workspaceIconGeneratingSent) listing.look = {};
+    }
     let lastActive = this.storage.lastActiveListed.get();
     if (parts.has("activity") && lastActive) {
       listing.activity = {lastActive, totalCost: this.storage.totalCost.get()};
@@ -10449,7 +10630,7 @@ class OverseerImpl implements AgentHooks {
     userMeta: UserChatContext,
     initialMessage: string | SlashCommandRequest,
     mode: ChatMode,
-    {capsules, attachments, formats, focus}: ChatMessageOptions = {},
+    {capsules, attachments, formats, focus, drawCustomIcon}: ChatMessageOptions = {},
   ): Promise<number> {
     if (typeof initialMessage !== "string" && (capsules?.length || attachments?.length || focus)) {
       throw new Error("Slash commands cannot include resources, attachments or a focus.");
@@ -10482,13 +10663,20 @@ class OverseerImpl implements AgentHooks {
       this.storage.chatMeta.put(meta);
       this.storage.chatContext.put({...this.getChatAgentContext(chatId), attachmentsMigrated: true});
 
+      if (chatId === 0 && drawCustomIcon && !this.storage.customIcon.get() &&
+          prepared.message !== undefined && userMeta.aiModel && !prepared.slashCommand) {
+        this.storage.customIcon.put("pending");
+      }
+
       this.#commitPreparedChatMessage(
           chatId, timestamp, userMeta.profile, prepared, capsules, canonicalAttachments, formats,
           focus, scratchWorktree, scratchWorktree?.commitId);
     });
 
     if (prepared.message !== undefined && userMeta.aiModel) {
-      this.startAgent(chatId, userMeta.aiModel, userMeta.profile, clientUser.id.toString());
+      this.startAgent(
+          chatId, userMeta.aiModel, userMeta.profile, clientUser.id.toString(), false,
+          drawCustomIcon === true);
     }
 
     if (userMeta.quickModel) {
@@ -10539,7 +10727,7 @@ class OverseerImpl implements AgentHooks {
     userMeta: UserChatContext,
     chatId: number,
     message: string | SlashCommandRequest,
-    {capsules, attachments, formats, focus}: ChatMessageOptions = {},
+    {capsules, attachments, formats, focus, drawCustomIcon}: ChatMessageOptions = {},
   ): Promise<void> {
     if (typeof message !== "string" && (capsules?.length || attachments?.length || focus)) {
       throw new Error("Slash commands cannot include resources, attachments or a focus.");
@@ -10603,7 +10791,9 @@ class OverseerImpl implements AgentHooks {
     }
 
     if (runsAgentTurn && userMeta.aiModel) {
-      this.startAgent(chatId, userMeta.aiModel, userMeta.profile, clientUser.id.toString());
+      this.startAgent(
+          chatId, userMeta.aiModel, userMeta.profile, clientUser.id.toString(), false,
+          drawCustomIcon === true);
     }
     this.recordGadgetAnalytics({
       event_name: "gadget_interaction",
@@ -10925,7 +11115,7 @@ class OverseerImpl implements AgentHooks {
   // needed to re-resolve the model config on resume.
   startAgent(chatId: number, aiModel: UserAiModelRecord,
              initiator: AiChatAuthorInfo, initiatorUserId: string,
-             callbackInitiated: boolean = false): void {
+             callbackInitiated: boolean = false, drawCustomIcon: boolean = false): void {
     // Register before starting the turn so registration always precedes the turn's teardown
     // (`#unregisterRunningAgent`, in `#runAgentTurn`'s finally).
     this.#registerRunningAgent(chatId);
@@ -10942,6 +11132,7 @@ class OverseerImpl implements AgentHooks {
       modelId: aiModel.profile.id,
       initiator,
       callbackInitiated,
+      ...(drawCustomIcon ? {drawCustomIcon: true} : {}),
     });
 
     let liveChat = this.#getLiveChat(chatId);
@@ -11060,6 +11251,30 @@ class OverseerImpl implements AgentHooks {
         let controller = liveChat.cancelController;
         controller.signal.throwIfAborted();
 
+        // Expose resolved model/gateway routing in memory for post-commit gadget icon draws
+        // during this turn (never persisted).
+        liveChat.iconTurn = {modelConfig: aiModel.config, initiator, userGateway: byokRouting};
+
+        // Draw the workspace's custom icon once, in the background (platform-funded via
+        // FAST_QUALITY_MODEL when available, else using this turn's model and billing). Checked
+        // after usage admission and cancellation, and gated on this turn's opt-in, so a blocked,
+        // stopped, or non-opted-in turn never starts a background request. `customIcon` stays
+        // `"pending"` until `#completeCustomIcon` finishes its gateway-model lookup so Stop
+        // arriving before dispatch lets a later opted-in retry still draw once.
+        let iconStatus = this.storage.customIcon.get();
+        if (chatId === 0 && this.storage.activeAgents.get(chatId)?.drawCustomIcon === true &&
+            this.ownerId && !this.storage.deleting.get() &&
+            (iconStatus === "pending" || iconStatus === "pending_pinned")) {
+          let subject = this.#workspaceIconSubject();
+          if (subject === undefined) {
+            this.storage.customIcon.put(iconStatus === "pending_pinned" ? "pinned" : "done");
+          } else {
+            this.ctx.waitUntil(
+                this.#drawWorkspaceIcon(
+                    subject, aiModel.config, initiator, byokRouting, controller.signal));
+          }
+        }
+
         await this.#migrateChatAttachments(chatId);
         lastRequest = await runAgent(
             this, chosenModel, chatId, aiModel.profile, controller.signal, initiator, aiModel.config);
@@ -11122,7 +11337,7 @@ class OverseerImpl implements AgentHooks {
         // on both the success and error paths — an "insufficient funds" failure is exactly when an
         // up-to-date balance matters most.
         if (byokOwnerStub) {
-          this.ctx.waitUntil(refreshCachedBalance(this.env, byokOwnerStub));
+          this.#scheduleBalanceRefresh();
         }
 
         // Reap any provisional gadget this turn created whose creating step never reached its
@@ -11163,6 +11378,8 @@ class OverseerImpl implements AgentHooks {
             // A tool that was already in flight may have committed its card after Stop's boundary.
             this.addChatMessages(chatId, initiator, [{type: "agentNudge"}]);
           }
+          delete liveChat.iconTurn;
+          let drawCustomIcon = this.storage.activeAgents.get(chatId)?.drawCustomIcon === true;
           let wait = this.#decisionWait(chatId);
           this.#unregisterRunningAgent(chatId,
               finished && !liveChat.cancelController.signal.aborted && !!meta && !!wait && !wait.denied);
@@ -11177,7 +11394,7 @@ class OverseerImpl implements AgentHooks {
 
           // A failed turn logged its unread steers before its error (see postAgentErrorMessage),
           // so it starts no follow-up, which would likely fail the same way.
-          this.#finishAgentTurn(chatId, {aiModel, initiator, initiatorUserId});
+          this.#finishAgentTurn(chatId, {aiModel, initiator, initiatorUserId, drawCustomIcon});
         }
       }
     }
@@ -12627,6 +12844,279 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
+  // Returns the user's plain opening text from chat 0's first record, stripping declared capsule
+  // spans so embedded attachment/binding placeholders never enter the icon prompt. Non-message,
+  // non-user, and slash-command expansion openings return undefined.
+  #workspaceIconSubject(): string | undefined {
+    let record = this.storage.chats.get(chatKey(0, 0));
+    if (!record || record.type !== "message" || record.author.type !== "user" ||
+        record.generatedBySlashCommandSequence !== undefined) {
+      return undefined;
+    }
+    let text = record.message;
+    if (record.capsules?.length) {
+      let spans = record.capsules.toSorted((a, b) => a.position - b.position);
+
+      let parts: string[] = [];
+      let cursor = 0;
+      for (let span of spans) {
+        let start = Math.max(cursor, Math.min(text.length, span.position));
+        let end = Math.max(start, Math.min(text.length, span.position + span.length));
+        if (start > cursor) parts.push(text.slice(cursor, start));
+        cursor = end;
+      }
+      if (cursor < text.length) parts.push(text.slice(cursor));
+      text = parts.join(" ");
+    }
+    let trimmed = text.trim();
+    return trimmed || undefined;
+  }
+
+  #scheduleBalanceRefresh(): void {
+    if (!this.ownerId) return;
+    if (this.#balanceRefresh) {
+      this.#balanceRefreshPending = true;
+      return;
+    }
+    let loop = (async () => {
+      // Yield once before the first check so `this.#balanceRefresh = loop` below always executes
+      // before `finally` can clear the slot on a synchronous exit or throw.
+      await Promise.resolve();
+      try {
+        do {
+          this.#balanceRefreshPending = false;
+          let ownerId = this.ownerId;
+          if (!ownerId || this.storage.deleting.get()) break;
+          let ownerStub = this.users.get(this.users.idFromString(ownerId));
+          await refreshCachedBalance(this.env, ownerStub);
+        } while (this.#balanceRefreshPending);
+      } finally {
+        this.#balanceRefresh = undefined;
+      }
+    })();
+    this.#balanceRefresh = loop;
+    this.ctx.waitUntil(loop);
+  }
+
+  // Shared one-shot completion + accounting runner for background workspace and gadget icon draws.
+  // When AI Gateway mode has FAST_QUALITY_MODEL enabled, icons run on the platform gateway and are
+  // not billed to the user (matching title generation); otherwise they fall back to the turn's
+  // model and billing route.
+  async #completeCustomIcon<T>(opts: {
+    source: "workspace-icon" | "gadget-icon";
+    eventPrefix: "workspace.icon" | "gadget.icon";
+    chatId: number;
+    workpieceId?: WorkpieceId;
+    expectedTitle?: string;
+    workspaceIconAttempt?: { signal: AbortSignal };
+    prompt: string;
+    maxTokens: number;
+    parse: (written: string) => T | null;
+    modelConfig: AiModelConfig;
+    initiator: AiChatAuthorInfo;
+    userGateway: UserGatewayRouting | undefined;
+    signal?: AbortSignal;
+  }): Promise<T | null> {
+    let model: ReturnType<typeof getModel> | undefined;
+    let result: AssistantMessage | undefined;
+    let billUser = false;
+    let userGateway: UserGatewayRouting | undefined;
+    const logCtx = opts.workpieceId !== undefined ? { workpieceId: opts.workpieceId } : {};
+    try {
+      let gatewayModels = await getGatewayModels(this.env);
+      if (opts.signal?.aborted || !this.ownerId || this.storage.deleting.get() ||
+          !this.storage.chatMeta.get(opts.chatId)) {
+        return null;
+      }
+      if (opts.source === "workspace-icon") {
+        if (opts.workspaceIconAttempt && this.#workspaceIconAttempt !== opts.workspaceIconAttempt) {
+          return null;
+        }
+        let status = this.storage.customIcon.get();
+        if (status !== "pending" && status !== "pending_pinned") return null;
+        this.storage.customIcon.put(status === "pending_pinned" ? "pinned" : "done");
+      }
+      if (opts.workpieceId !== undefined) {
+        let gadget = this.storage.gadgets.get(opts.workpieceId);
+        if (gadget?.type !== "gadget" || gadget.look?.custom ||
+            (opts.expectedTitle !== undefined && gadget.title !== opts.expectedTitle)) {
+          return null;
+        }
+      }
+      let platformIconModel = gatewayModels?.getFastQualityModelConfig();
+      let modelConfig = platformIconModel ?? opts.modelConfig;
+      userGateway = platformIconModel ? undefined : opts.userGateway;
+      billUser = !platformIconModel;
+      model = getModel(this.env, modelConfig, opts.initiator, {
+        userGateway,
+        metadata: { source: opts.source, gadgetId: this.ctx.id.toString(), chatId: opts.chatId },
+      });
+      const timeout = AbortSignal.timeout(CUSTOM_ICON_TIMEOUT_MS);
+      const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+      let written = await completeText(model, {
+        prompt: opts.prompt,
+        maxTokens: Math.min(opts.maxTokens, model.model.maxTokens),
+        signal,
+        ...(platformIconModel ? { headers: { "cf-aig-collect-log-payload": "false" } } : {}),
+        onResult: (msg) => { result = msg; },
+      });
+      if (result?.stopReason !== "stop") {
+        this.logger.warn(`${opts.source} did not finish cleanly`, {
+          event: `${opts.eventPrefix}.incomplete`, outcome: "stopped", ...logCtx,
+        });
+        return null;
+      }
+      let custom = opts.parse(written);
+      if (!custom) {
+        this.logger.warn(`${opts.source} rejected`, {
+          event: `${opts.eventPrefix}.rejected`, ...logCtx,
+        });
+        return null;
+      }
+      return custom;
+    } catch (err) {
+      if (opts.signal?.aborted) return null;
+      // Omit raw provider error bodies so a refusal echoing the subject cannot reach logs.
+      this.logger.warn(`failed to draw ${opts.source}`, {
+        event: `${opts.eventPrefix}.draw.failed`,
+        outcome: "error",
+        ...logCtx,
+        ...(err instanceof AgentTurnError && err.statusCode !== undefined
+          ? { statusCode: err.statusCode } : {}),
+      });
+      return null;
+    } finally {
+      if (billUser && model && this.ownerId && !this.storage.deleting.get()) {
+        this.#addRequestCost(
+            opts.chatId, result?.usage, model.lastResponse?.aiGatewayLogId,
+            model.aiGatewayLogRoute, false);
+      }
+      if (billUser && userGateway && this.ownerId) {
+        this.#scheduleBalanceRefresh();
+      }
+    }
+  }
+
+  // Draws the workspace's custom icon once from the opening prompt, then stores it in
+  // `storage.look` so the existing listing pipeline fans it out live.
+  async #drawWorkspaceIcon(
+    subject: string, modelConfig: AiModelConfig, initiator: AiChatAuthorInfo,
+    userGateway: UserGatewayRouting | undefined,
+    signal: AbortSignal,
+  ): Promise<void> {
+    // Keep a live un-aborted draw in the slot if a second turn starts while the first is still
+    // resolving gateway models (a normally completed turn does not abort its icon draw).
+    if (this.#workspaceIconAttempt && !this.#workspaceIconAttempt.signal.aborted) return;
+    let attempt = { signal };
+    this.#workspaceIconAttempt = attempt;
+    this.#workspaceIconGeneratingSent = true;
+    this.markListingDirty("look");
+    let publishedLook = false;
+    try {
+      let custom = await this.#completeCustomIcon({
+        source: "workspace-icon",
+        eventPrefix: "workspace.icon",
+        chatId: 0,
+        workspaceIconAttempt: attempt,
+        prompt: workspaceIconPrompt(subject),
+
+        maxTokens: 1200,
+        parse: parseWorkspaceCustomIcon,
+        modelConfig,
+        initiator,
+        userGateway,
+        signal,
+      });
+      if (!custom) return;
+      let status = this.storage.customIcon.get();
+      if (!this.ownerId || this.storage.deleting.get() ||
+          (status !== "done" && status !== "pinned") || !this.storage.chatMeta.get(0)) {
+        return;
+      }
+      // Clear generating BEFORE putting the completed look so the listing pipeline sends one
+      // ordered update transitioning directly from generating -> custom with no folder flash.
+      if (this.#workspaceIconAttempt === attempt) {
+        this.#workspaceIconAttempt = undefined;
+      }
+      publishedLook = true;
+      // If the user already pinned a shape while the draw ran, store `custom` for the picker
+      // without overriding their active selection.
+      this.storage.look.put({
+        ...this.storage.look.get(),
+        ...(status === "pinned" ? {} : { shape: "custom" }),
+        custom,
+      });
+    } finally {
+      if (this.#workspaceIconAttempt === attempt) {
+        this.#workspaceIconAttempt = undefined;
+        if (!publishedLook && this.ownerId && !this.storage.deleting.get()) {
+          this.markListingDirty("look");
+        }
+      }
+    }
+  }
+
+  #enqueueGadgetIconDraw(
+    gadgetId: WorkpieceId, subject: string, expectedTitle: string, chatId: number,
+    modelConfig: AiModelConfig, initiator: AiChatAuthorInfo,
+    userGateway: UserGatewayRouting | undefined,
+    signal: AbortSignal,
+  ): void {
+    let next = this.#gadgetIconQueue.then(() =>
+        this.#drawGadgetIcon(
+            gadgetId, subject, expectedTitle, chatId, modelConfig, initiator, userGateway, signal));
+    this.#gadgetIconQueue = next.catch(() => {});
+    this.ctx.waitUntil(next);
+  }
+
+  // Draws a scratch-built gadget's custom stroke icon once from the gadget's public title/preset
+  // hint, then stores it on `GadgetRecord.look` so live workpiece subscribers and the outputs
+  // listing fan it out.
+  async #drawGadgetIcon(
+    gadgetId: WorkpieceId, subject: string, expectedTitle: string, chatId: number,
+    modelConfig: AiModelConfig, initiator: AiChatAuthorInfo,
+    userGateway: UserGatewayRouting | undefined,
+    signal: AbortSignal,
+  ): Promise<void> {
+    try {
+      if (signal.aborted || !this.ownerId || this.storage.deleting.get()) return;
+      let initial = this.storage.gadgets.get(gadgetId);
+      if (initial?.type !== "gadget" || initial.look?.custom || initial.title !== expectedTitle) {
+        return;
+      }
+
+      let custom = await this.#completeCustomIcon({
+        source: "gadget-icon",
+        eventPrefix: "gadget.icon",
+        chatId,
+        workpieceId: gadgetId,
+        expectedTitle,
+        prompt: gadgetIconPrompt(subject),
+        maxTokens: 1000,
+        parse: parseGadgetCustomIcon,
+        modelConfig,
+        initiator,
+        userGateway,
+        signal,
+      });
+      if (!custom || !this.ownerId || this.storage.deleting.get()) return;
+      // Re-read synchronously right before putting so a reverted, deleted, or renamed gadget does
+      // not receive stale artwork, while concurrent colour/pin edits are preserved.
+      let current = this.storage.gadgets.get(gadgetId);
+      if (current?.type !== "gadget" || current.title !== expectedTitle) return;
+      // Clear generating before put() so live workpiece subscribers see a single transition into
+      // the generated custom icon.
+      this.#generatingGadgetIcons.delete(gadgetId);
+      current.look = {
+        ...current.look,
+        ...(current.iconPinned ? {} : { icon: "custom" }),
+        custom,
+      };
+      this.storage.gadgets.put(current);
+    } finally {
+      this.clearGadgetIconGenerating(gadgetId);
+    }
+  }
   // Generate a title for the whole gadget, called only after code starts being written.
   async generateGadgetTitle(chatId: number, modelConfig: AiModelConfig,
                             initiator: AiChatAuthorInfo) {
@@ -16200,13 +16690,39 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     await this.impl.userUpdateAttempt(ownerId);
   }
 
-  async setLook(look: WorkspaceLook): Promise<void> {
+  async setLook(look: WorkspaceLookChange): Promise<void> {
     let ownerId = this.impl.ownerId;
     if (!ownerId) throw new Error("Workspace has been deleted.");
-    // The validator lets through properties the type does not declare, so only its own are kept.
-    this.impl.storage.look.put({shape: lookName(look.shape), color: lookName(look.color)});
-    // Awaited for the owner as setTitle() awaits the title.
+    let current = this.impl.storage.look.get();
+    let nextShape = lookName(look.shape);
+    let nextColor = lookName(look.color);
+    if (nextShape === "custom" && !current?.custom) {
+      throw new Error("Workspace has no custom icon.");
+    }
+    // Pin customIcon before look.put() so the listing sync immediately sees generating=false.
+    if (nextShape !== undefined) {
+      let currentStatus = this.impl.storage.customIcon.get();
+      this.impl.storage.customIcon.put(
+          currentStatus === "pending" || currentStatus === "pending_pinned"
+              ? "pending_pinned"
+              : "pinned");
+    }
+    // The validator lets through properties the type does not declare, so only writable fields
+    // are read; omitted fields and the server-generated `custom` icon are preserved.
+    let shape = nextShape ?? current?.shape;
+    let color = nextColor ?? current?.color;
+    this.impl.storage.look.put({
+      ...(shape !== undefined ? {shape} : {}),
+      ...(color !== undefined ? {color} : {}),
+      ...(current?.custom !== undefined ? {custom: current.custom} : {}),
+    });
+    // Awaited for the owner as setTitle() awaits the title; for a builder caller, also wait
+    // best-effort for their own listing pass (a failure is retried by the alarm) so their feed
+    // reflects the change before setLook() resolves.
     await this.impl.userUpdateAttempt(ownerId);
+    if (this.clientUserId !== ownerId) {
+      await Promise.allSettled([this.impl.userUpdateAttempt(this.clientUserId)]);
+    }
   }
 
   async subscribeToWorkpieces(subscriber: RpcStub<WorkpiecesSubscriber>): Promise<RpcStub<{}>> {
@@ -16259,9 +16775,8 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         message: `Create gadget: ${title}`,
         timestamp: new Date(),
       });
-      // (createGadget validates the title and name.)
-      record = this.impl.createGadget(
-          title, bindingName, undefined, undefined, undefined, initialCommitId);
+      // (createUserGadget validates the title and name.)
+      record = this.impl.createUserGadget(title, bindingName, undefined, initialCommitId);
       this.impl.recordGadgetAnalytics({
         event_name: "workpiece_created",
         user_id: this.clientUserId,
@@ -16280,8 +16795,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         // the awaits above, and a pending record for a deleted chat would never be reaped.
         throw new Error(`No such chat: ${chatId}`);
       }
-      record = this.impl.createGadget(title, bindingName, chatId, undefined, undefined, undefined,
-                                     this.clientUserId);
+      record = this.impl.createUserGadget(title, bindingName, chatId, undefined, this.clientUserId);
       this.impl.addChatMessages(chatId, author, [{
         type: "changes",
         createdGadgets: [{gadgetId: record.id, title: record.title, bindingName}],
@@ -17506,6 +18020,24 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     // agent in memory, e.g. after a restart before resumption ran.)
     this.impl.storage.activeAgents.delete(chatId);
 
+    // Remove chat-0-derived custom artwork when its source chat is deleted, preserving any
+    // user-chosen preset shape and colour and letting the existing listing sync update caches.
+    if (chatId === 0) {
+      let status = this.impl.storage.customIcon.get();
+      if (status === "pending") {
+        this.impl.storage.customIcon.put("done");
+      } else if (status === "pending_pinned") {
+        this.impl.storage.customIcon.put("pinned");
+      }
+      let look = this.impl.storage.look.get();
+      if (look && (look.custom || look.shape === "custom")) {
+        this.impl.storage.look.put(stripCustomLook(look));
+      } else {
+        this.impl.clearWorkspaceIconGenerating();
+      }
+
+    }
+
     // Clean up all in-memory live state for this chat.
     this.impl.destroyLiveChat(chatId);
 
@@ -18023,7 +18555,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   // --- Denied methods (build-only) ---
 
   async setTitle(_title: string): Promise<void> { this.#deny(); }
-  async setLook(_look: WorkspaceLook): Promise<void> { this.#deny(); }
+  async setLook(_look: WorkspaceLookChange): Promise<void> { this.#deny(); }
   async deleteSelf(): Promise<void> { this.#deny(); }
   async getAdminGrant(): Promise<AdminAccessGrant | null> { this.#deny(); }
   async grantAdminAccess(_options?: { reportId?: string }): Promise<AdminAccessGrant> {
@@ -18122,6 +18654,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   async viewChat(_chatId: number): Promise<RpcStub<{}>> { this.#deny(); }
   async newChat(_initialMessage: string | SlashCommandRequest, _modelId: string | null,
                 _mode: ChatMode, _options?: ChatMessageOptions): Promise<number> {
+
     this.#deny();
   }
   async sendChatMessage(_chatId: number, _message: string | SlashCommandRequest,
@@ -18818,14 +19351,41 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
 
   async setTitle(title: string): Promise<void> {
     let record = this.impl.getGadgetRecord(this.id);
+    // Clear draft-title artwork when a provisional gadget is renamed before Keep so a discarded
+    // draft title's drawing cannot ship into a kept or shared gadget.
+    if (record.pending !== undefined && record.title !== title) {
+      // Clear generating and any draft-title custom artwork so a discarded draft title neither
+      // stays spinning nor ships into a kept or shared gadget.
+      this.impl.clearGadgetIconGenerating(this.id, false);
+      if (record.look && (record.look.custom || record.look.icon === "custom")) {
+        let nextLook: GadgetLook = {};
+        if (record.look.icon && record.look.icon !== "custom") nextLook.icon = record.look.icon;
+        if (record.look.color) nextLook.color = record.look.color;
+        record.look = Object.keys(nextLook).length > 0 ? nextLook : undefined;
+      }
+    }
     record.title = title;
     this.impl.storage.gadgets.put(record);
   }
 
-  async setLook(look: GadgetLook): Promise<void> {
+  async setLook(look: GadgetLookChange): Promise<void> {
     let record = this.impl.getGadgetRecord(this.id);
-    // Only its declared properties, as Overseer.setLook() keeps.
-    record.look = {icon: lookName(look.icon), color: lookName(look.color)};
+    let current = record.look;
+    let nextIcon = lookName(look.icon);
+    let nextColor = lookName(look.color);
+    if (nextIcon === "custom" && !current?.custom) {
+      throw new Error("Gadget has no custom icon.");
+    }
+    // The validator forwards undeclared properties, so only writable fields are read; omitted
+    // fields and the server-generated `custom` icon are preserved.
+    let icon = nextIcon ?? current?.icon;
+    let color = nextColor ?? current?.color;
+    record.look = {
+      ...(icon !== undefined ? {icon} : {}),
+      ...(color !== undefined ? {color} : {}),
+      ...(current?.custom !== undefined ? {custom: current.custom} : {}),
+    };
+    if (nextIcon !== undefined) record.iconPinned = true;
     this.impl.storage.gadgets.put(record);
   }
 
@@ -19196,7 +19756,7 @@ class UseGadgetClientInterface extends RpcTarget implements GadgetClient {
   // --- Denied methods (build-only) ---
 
   async setTitle(_title: string): Promise<void> { this.#deny(); }
-  async setLook(_look: GadgetLook): Promise<void> { this.#deny(); }
+  async setLook(_look: GadgetLookChange): Promise<void> { this.#deny(); }
   async remove(): Promise<void> { this.#deny(); }
   async listBindings(): Promise<GadgetBindingInfo[]> { this.#deny(); }
   async getBinding(_name: string): Promise<GatekeeperClient<any> | null> { this.#deny(); }

@@ -1,5 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { focusFor, paneFocus } from '@/aside/PaneFocus'
+import type { GadgetLook } from '@/prefs/preferenceFields'
 import { draftFocusOf } from './viewing'
 
 /**
@@ -8,7 +9,19 @@ import { draftFocusOf } from './viewing'
  * still to start there. Nothing where a message there could not say it (`focusFor`), and the
  * same object for as long as it says the same.
  */
-export const useViewing = (workspaceId: string | undefined, chatId?: number) => {
+export const useViewing = (
+  workspaceId: string | undefined,
+  chatId?: number,
+  liveLooks?: ReadonlyMap<number, GadgetLook | undefined>,
+) => {
   const offer = focusFor(useSyncExternalStore(paneFocus.subscribe, paneFocus.getSnapshot), workspaceId, chatId)
-  return useMemo(() => offer && draftFocusOf(offer), [offer])
+  const hasLive = offer !== undefined && liveLooks?.has(offer.focus.gadgetId) === true
+  const liveLook = hasLive ? liveLooks.get(offer.focus.gadgetId) : undefined
+  // Memoized on this gadget's own live look so unrelated workpiece updates keep `viewing` stable.
+  return useMemo(
+    () => offer && draftFocusOf(offer, liveLooks),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [offer, hasLive, liveLook],
+  )
 }
+

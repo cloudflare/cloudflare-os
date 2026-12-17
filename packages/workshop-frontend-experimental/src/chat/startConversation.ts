@@ -101,7 +101,10 @@ export const startConversation = async (
             }),
           ]).then(([attachments, made]) => {
             const { text: written, capsules } = withCapsules(text, made)
-            return allowed().then((chosen) => overseer.newChat(written, modelId, chosen, messageOptions({ capsules, attachments, formats, focus })))
+            return allowed().then((chosen) =>
+              overseer.newChat(written, modelId, chosen, { ...messageOptions({ capsules, attachments, formats, focus }), drawCustomIcon: true }),
+            )
+
           }),
       metadata,
     ])

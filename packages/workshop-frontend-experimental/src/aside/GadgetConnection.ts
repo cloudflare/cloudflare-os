@@ -1,4 +1,5 @@
 import { RpcTarget, newMessagePortRpcSession, type RpcStub } from 'capnweb'
+import { sameGadgetLook } from '@/components/gadgetLook'
 import {
   getAccessConfirmationErrorCode,
   getOpenWorkspaceErrorCode,
@@ -500,7 +501,7 @@ export class GadgetConnection {
       overseer.subscribeToWorkpieces(new HeadListener(this.workpieceId, changed, ({ title, commitId, upstream, pendingChatId, look }) => {
         const was = this.#snapshot
         const moved = upstream?.blueprintId !== was.upstream?.blueprintId || upstream?.commitId !== was.upstream?.commitId
-        const redrawn = look?.icon !== was.look?.icon || look?.color !== was.look?.color
+        const redrawn = !sameGadgetLook(look, was.look)
         if (run === this.#run && (title !== was.title || commitId !== was.commitId || moved || pendingChatId !== was.pendingChatId || redrawn)) this.#publish({ title, commitId, upstream, pendingChatId, look })
       }, () => {
         // Deleted, as by someone else there: no longer one of the workspace's gadgets, which is

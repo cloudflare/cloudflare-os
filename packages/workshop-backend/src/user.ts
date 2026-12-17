@@ -1,6 +1,7 @@
 import { RpcStub } from "capnweb";
 import type { BoundHookInfo, ChatReadState, ChatTimelineHead, OutputsSubscriber, OwnBlueprintsSubscriber, UnreadStateScope, UnreadStateSubscriber, UserPreferences, UserPreferencesSubscriber, UserPreferencesUpdate, UserUnreadState, UnreadThread, UserUnreadSummary, WorkpieceId, WorkspaceHooks, WorkspaceHooksSubscriber, WorkspaceSummary, WorkspaceSummarySubscriber, WorkspaceUnreadSummary, WorkspacesSubscriber } from "@gadgets/workshop-shared/api";
 import type { WorkspaceListing } from "./workspace-listing.js";
+import { stripCustomLook } from "./custom-icon.js";
 import { ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, FEEDBACK_REPORT_ERROR_CODES, MAX_PREFERENCES_SIZE, RECENT_THREADS_LIMIT, blueprintScreenshotUrl, createAdminAccessError, createFeedbackReportError, type AdminAccessGrant, type AdminUserView } from "@gadgets/workshop-shared/api";
 import { WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, AiModelConfig, RedactedAiModelConfig, ModelKind, modelKind, CollaboratorRole, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, BlueprintMetadata, BlueprintLibrarySummary, BlueprintSource, BlueprintUserSummary, BLUEPRINT_SCREENSHOT_R2_PREFIX, GatekeeperVendorInfo, OutputSummary, ListOutputsResult, AUTH_ERROR_CODES, createAuthError, ConnectFlowStart, validateCommitEmail, NotificationSubscriber, NotificationMute, UserNotification, type DeviceSessionHandoffStart, type WebPushSubscription } from '@gadgets/workshop-shared/api';
 import { ActionDescription, Gatekeeper, GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor, AccountDescription, VendorDescription, GatekeeperConnectCallback, ConnectHandoff, SupportedResource, ResourceConfiguratorFrame, AppUiContext, GatekeeperUiFrame, GatekeeperUserSelection, GatekeeperUserSelectionExchange, RedeemedGatekeeperUserSelection, getResourceTypeId, findResourceType } from "@gadgets/workshop-shared/gatekeeper";
@@ -50,6 +51,9 @@ const OUTPUTS_BACKFILL_PAGE = 16;
 
 const NOTIFICATION_RETRY_LIFETIME_MS = 10 * 60_000;
 const NOTIFICATION_ATTEMPT_TIMEOUT_MS = 15_000;
+// Safety TTL (5s past Overseer's 30s custom-icon timeout) so an isolate reset mid-draw on the
+// Overseer can never leave the in-memory generating indicator stuck in the user's listing.
+const WORKSPACE_ICON_GENERATING_TTL_MS = 35_000;
 
 // Carries only failed destinations back to the local outbox; successful devices leave the retry set.
 class NotificationDeliveryError extends Error {
@@ -419,6 +423,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         if (isFullyCreated(listing)) this.#workspaceOutputsChanged(listing.id);
       },
       update: (old, listing) => {
+        if (listing.role === "use" || listing.look?.custom || listing.look?.shape) {
+          this.#clearWorkspaceIconGenerating(listing.id);
+        }
         this.#workspaceListingChanged(old, listing);
         if (listing.role === "use") {
           this.#unreadWorkspaces.get(listing.id)?.abort();
@@ -436,6 +443,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         if (listing.role !== "use" && !this.#unreadWorkspaces.has(listing.id)) this.#unreadWorkspaces.set(listing.id, new AbortController());
       },
       remove: listing => {
+        this.#clearWorkspaceIconGenerating(listing.id);
         this.#workspaceListingChanged(listing, undefined);
         this.#unreadWorkspaces.get(listing.id)?.abort();
         this.#unreadWorkspaces.delete(listing.id);
@@ -816,6 +824,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   #readCursors = new Map<string, ChatReadCursor>();
   // Each listing lifetime has an identity so pre-removal work cannot commit after readmission.
   #unreadWorkspaces = new Map<string, AbortController>();
+  // Workspaces whose custom icon is currently being drawn (workspaceId -> expiry timer). Kept
+  // purely in memory and never persisted to SQLite; cleared on completion, failure, preset pin,
+  // role downgrade, removal, or TTL expiry (which notifies open subscribers directly).
+  #generatingWorkspaceIcons = new Map<string, ReturnType<typeof setTimeout>>();
   #chatWork = new Map<string, Promise<void>>();
   #notificationChats = new Map<string, {workspaceId: string; chatId: number; count: number}>();
 
@@ -1470,7 +1482,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       record.lastActive = now;
       if (listingRev === undefined || taken === undefined || listingRev >= taken) record.title = title;
       record.owner = ownerProfile;
-      record.role = role;
+      this.#applySharedRole(record, role);
       if (seedPending) record.chatSeedPending = true;
       else delete record.chatSeedPending;
       this.storage.gadgets.put(record);
@@ -1523,6 +1535,17 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     }
   }
 
+  #applySharedRole(record: GadgetRecord, role: CollaboratorRole): void {
+    record.role = role;
+    // Only "build" listings are paused for chat access (see syncWorkspaceListing()), and "use"
+    // collaborators cannot read chat 0's prompt-derived custom icon.
+    if (role === "use") {
+      delete record.chatAccessRequired;
+      this.#clearWorkspaceIconGenerating(record.id);
+      if (record.look) record.look = stripCustomLook(record.look);
+    }
+  }
+
   /**
    * Updates the presentation-only role cached for a shared workspace listing. Authorization still
    * comes from the Overseer's live sharing graph; this only keeps the listing's available actions
@@ -1531,9 +1554,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   async updateSharedWorkspaceRole(workspaceId: string, role: CollaboratorRole): Promise<void> {
     let record = this.storage.gadgets.get(workspaceId);
     if (!record?.owner) return;
-    record.role = role;
-    // Only "build" listings are paused for chat access (see syncWorkspaceListing()).
-    if (role === "use") delete record.chatAccessRequired;
+    this.#applySharedRole(record, role);
     this.storage.gadgets.put(record);
     if (role === "use") this.#forgetUnreadWorkspace(workspaceId);
   }
@@ -1970,10 +1991,46 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     return this.#listWorkspaces();
   }
 
+  #setWorkspaceIconGenerating(workspaceId: string): boolean {
+    let existing = this.#generatingWorkspaceIcons.get(workspaceId);
+    clearTimeout(existing);
+    let timer = setTimeout(() => {
+
+      if (this.#generatingWorkspaceIcons.get(workspaceId) !== timer) return;
+      this.#generatingWorkspaceIcons.delete(workspaceId);
+      let current = this.storage.gadgets.get(workspaceId);
+      if (current) this.#workspaceListingChanged(current, current);
+    }, WORKSPACE_ICON_GENERATING_TTL_MS);
+    this.#generatingWorkspaceIcons.set(workspaceId, timer);
+    return existing === undefined;
+  }
+
+  #clearWorkspaceIconGenerating(workspaceId: string): boolean {
+    let timer = this.#generatingWorkspaceIcons.get(workspaceId);
+    if (timer === undefined) return false;
+    clearTimeout(timer);
+    this.#generatingWorkspaceIcons.delete(workspaceId);
+    return true;
+  }
+
+  #isWorkspaceIconGenerating(record: GadgetRecord): boolean {
+    return this.#generatingWorkspaceIcons.has(record.id) &&
+        record.role !== "use" && !record.look?.custom && !record.look?.shape;
+  }
+
+  #workspaceListing(record: GadgetRecord): WorkspaceMetadataWithTimestamps | null {
+    let listed = workspaceListing(record);
+    if (!listed) return null;
+    if (this.#isWorkspaceIconGenerating(record)) {
+      return {...listed, look: {...listed.look, generating: true}};
+    }
+    return listed;
+  }
+
   #listWorkspaces(): WorkspaceMetadataWithTimestamps[] {
     let result: WorkspaceMetadataWithTimestamps[] = [];
     for (let workspace of this.storage.gadgets.list()) {
-      let listing = workspaceListing(workspace);
+      let listing = this.#workspaceListing(workspace);
       if (listing) result.push(listing);
     }
     return result;
@@ -1988,7 +2045,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   // provisional is not listed, so it is added once it is fully created.
   #workspaceListingChanged(old: GadgetRecord | undefined, listing: GadgetRecord | undefined): void {
     if (!this.#workspacesSubscribers.size) return;
-    let listed = listing ? workspaceListing(listing) : null;
+    let listed = listing ? this.#workspaceListing(listing) : null;
     if (!listed && !(old && isFullyCreated(old))) return;
     let workspaceId = (listing ?? old)!.id;
     this.#workspacesSubscribers.send(listener => listener.updated(workspaceId, listed));
@@ -2105,7 +2162,23 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     if (listing.title !== undefined && newer && record.title !== listing.title) {
       updated = {...updated, title: listing.title};
     }
-    if (listing.look && newer) updated = {...updated, look: listing.look};
+    let generatingChanged = false;
+    if (listing.look && newer) {
+      let allowed = !(record.owner && record.role === "use");
+      let incomingGenerating = allowed && listing.look.generating === true &&
+          !listing.look.custom && !listing.look.shape;
+      generatingChanged = incomingGenerating
+        ? this.#setWorkspaceIconGenerating(workspaceId)
+        : this.#clearWorkspaceIconGenerating(workspaceId);
+
+      let {generating: _ephemeral, ...withoutGenerating} =
+          allowed ? listing.look : stripCustomLook(listing.look);
+      let storedLook = Object.keys(withoutGenerating).length > 0 ? withoutGenerating : undefined;
+      if (JSON.stringify(record.look) !== JSON.stringify(storedLook)) {
+        let {look: _oldLook, ...rest} = updated;
+        updated = storedLook ? {...rest, look: storedLook} : rest;
+      }
+    }
     if (listing.activity && newer && !record.owner) {
       let {lastActive, totalCost} = listing.activity;
       updated = {...updated, lastActive, ...(totalCost ? {totalCost} : {})};
@@ -2117,6 +2190,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         ? {...rest, chatAccessRequired: listing.chatAccess, chatSeedPending: true} : rest;
     }
     if (updated !== record) this.storage.gadgets.put(updated);
+    else if (generatingChanged) this.#workspaceListingChanged(record, record);
   }
 
   // Replace the outputs recorded for one workspace, if the user lists it.

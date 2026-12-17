@@ -1,4 +1,6 @@
 import type { GadgetFocus, MessageFocus } from '@gadgets/workshop-shared/api'
+import type { FormatIconName } from '@/components/FormatIcon'
+import { sameGadgetLook } from '@/components/gadgetLook'
 import type { GadgetLook } from '@/prefs/preferenceFields'
 
 /** A gadget the pane beside the page shows, as a message's focus names it. */
@@ -13,6 +15,8 @@ export type ShownGadget = {
   title?: string
   /** The chat it is still to be kept in, where it is one a chat made that nobody has kept yet. */
   pendingChatId?: number
+  /** The gadget's format icon, for resolving live look updates after the pane unmounts. */
+  format?: FormatIconName
   /** How the pane draws its icon: as an app's, without one. */
   look?: GadgetLook
 }
@@ -34,6 +38,8 @@ export type FocusOffer = {
   focus: TitledFocus
   /** The chat the gadget is still to be kept in, which is the only one that can say it meanwhile. */
   pendingChatId?: number
+  /** The gadget's format icon, for resolving live look updates after the pane unmounts. */
+  format?: FormatIconName
   /** How the gadget's icon is drawn, for the offer to be drawn as the pane draws it. */
   look?: GadgetLook
 }
@@ -44,7 +50,7 @@ const sameSpot = (a: GadgetFocus | undefined, b: GadgetFocus | undefined) =>
   a?.anchor === b?.anchor && a?.label === b?.label && a?.context === b?.context
 
 const sameOffer = (a: FocusOffer | undefined, b: FocusOffer | undefined) =>
-  a === b || (a !== undefined && b !== undefined && a.id === b.id && a.workspaceId === b.workspaceId && a.pendingChatId === b.pendingChatId && a.look?.icon === b.look?.icon && a.look?.color === b.look?.color &&
+  a === b || (a !== undefined && b !== undefined && a.id === b.id && a.workspaceId === b.workspaceId && a.pendingChatId === b.pendingChatId && a.format === b.format && sameGadgetLook(a.look, b.look) &&
     a.focus.gadgetId === b.focus.gadgetId && a.focus.gadgetTitle === b.focus.gadgetTitle && sameSpot(a.focus.spot, b.focus.spot))
 
 /**
@@ -192,7 +198,9 @@ export class PaneFocus {
           workspaceId: shown.workspaceId,
           focus: { gadgetId: shown.gadgetId, gadgetTitle: title, ...(spot && { spot }) },
           ...(shown.pendingChatId !== undefined && { pendingChatId: shown.pendingChatId }),
+          ...(shown.format !== undefined && { format: shown.format }),
           ...(shown.look && { look: shown.look }),
+
         }
       : undefined
     if (sameOffer(this.#snapshot, next)) return

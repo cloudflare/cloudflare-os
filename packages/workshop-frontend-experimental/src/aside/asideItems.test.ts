@@ -17,9 +17,13 @@ const action = (id: number, gatekeeperId: number, location?: string): ActionItem
   location: location === undefined ? undefined : { anchor: location, label: `File ${location}` },
   turnId: '0',
 })
-const ready = (items: ChatItem[], pinned: Array<OutputItem | ActionItem> = []): ChatSnapshot => ({
+const ready = (
+  items: ChatItem[],
+  pinned: Array<OutputItem | ActionItem> = [],
+  workpieceLooks: ReadonlyMap<number, OutputItem['look']> = new Map(),
+): ChatSnapshot => ({
   status: 'ready', title: undefined, notificationsRequireParticipation: false, agent: undefined, usage: {}, items, pinned, activity: undefined, work: [], agentActive: false, waiting: [],
-  sendError: undefined, keep: undefined, actionError: undefined, hasEarlier: false, loadingEarlier: false, historyError: undefined, mode: 'review',
+  sendError: undefined, keep: undefined, actionError: undefined, workpieceLooks, workpieceTitles: new Map(), hasEarlier: false, loadingEarlier: false, historyError: undefined, mode: 'review',
 })
 
 describe('aside refs', () => {
@@ -211,7 +215,22 @@ describe('workspaceAsideItems', () => {
       ['9', 'App', tuesday],
     ])
   })
+
+  it('prefers live chat workpiece looks over library presets for kept gadgets still drawing', () => {
+    const library = [{ ...summary('w', 7, 'Budget', monday), look: { icon: 'wallet' } }]
+    const live = new Map([[7, { icon: 'wallet', generating: true as const }]])
+    expect(workspaceAsideItems('w', 3, library, [], live)[0]).toMatchObject({
+      kind: 'output',
+      output: { workpieceId: 7, look: { icon: 'wallet', generating: true } },
+    })
+    const custom = { paths: ['M4 4H20V20H4Z'] }
+    expect(workspaceAsideItems('w', 3, library, [], new Map([[7, { icon: 'custom', custom }]]))[0]).toMatchObject({
+      kind: 'output',
+      output: { workpieceId: 7, look: { icon: 'custom', custom } },
+    })
+  })
 })
+
 
 describe('asideItemFor', () => {
   it('is what the chat has, when it has it', () => {
@@ -223,6 +242,15 @@ describe('asideItemFor', () => {
     expect(asideItemFor('w', { kind: 'output', workpieceId: 7 }, undefined)).toMatchObject({
       key: '7', kind: 'output', output: { workspaceId: 'w', workpieceId: 7, chatId: undefined },
     })
+  })
+
+  it('respects a live workpiece whose look was cleared instead of falling back to the creation message', () => {
+    const made: OutputItem = { ...output(1, 7, 'Board'), look: { icon: 'kanban' } }
+    const cleared = chatAsideItems('w', 3, ready([made], [], new Map([[7, undefined]])))
+    expect(cleared[0]).toMatchObject({ kind: 'output', output: { workpieceId: 7, look: undefined } })
+
+    const unread = chatAsideItems('w', 3, ready([made], [], new Map()))
+    expect(unread[0]).toMatchObject({ kind: 'output', output: { workpieceId: 7, look: { icon: 'kanban' } } })
   })
 })
 

@@ -1562,7 +1562,7 @@ describe('ChatSession', () => {
 
       expect(await session.send('hello', 'model-1')).toBe(true)
 
-      expect(fake.sendChatMessage).toHaveBeenCalledExactlyOnceWith(4, 'hello', 'model-1', undefined)
+      expect(fake.sendChatMessage).toHaveBeenCalledExactlyOnceWith(4, 'hello', 'model-1', { drawCustomIcon: true })
       expect(fake.uploadBlob).not.toHaveBeenCalled()
       expect(ready(session).sendError).toBeUndefined()
     })
@@ -1586,6 +1586,7 @@ describe('ChatSession', () => {
           { oid: 'oid-5', mimeType: 'text/plain', name: 'notes.txt' },
           { oid: 'oid-1', mimeType: 'application/octet-stream', name: undefined },
         ],
+        drawCustomIcon: true,
       })
     })
 
@@ -1599,6 +1600,7 @@ describe('ChatSession', () => {
       expect(fake.uploadBlob).toHaveBeenCalledOnce()
       expect(fake.sendChatMessage).toHaveBeenCalledExactlyOnceWith(0, 'see these', 'model-1', {
         attachments: [uploaded, { oid: 'oid-5', mimeType: 'text/plain', name: 'notes.txt' }],
+        drawCustomIcon: true,
       })
     })
 
@@ -1646,7 +1648,7 @@ describe('ChatSession', () => {
       const capsules = [{ position: 6, length: 3, gatekeeperId: 4, description: { url: 'https://docs.google.com/d/1', title: 'Q3', snippet: '', suggestedBindingName: 'Q3', tsType: 'Doc' } }]
       const idle = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]))
       expect(await (await started(idle)).send('about [0]', 'model-1', [], capsules)).toBe(true)
-      expect(idle.sendChatMessage).toHaveBeenCalledExactlyOnceWith(0, 'about [0]', 'model-1', { capsules })
+      expect(idle.sendChatMessage).toHaveBeenCalledExactlyOnceWith(0, 'about [0]', 'model-1', { capsules, drawCustomIcon: true })
 
       const working = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1, agentAuthor)]))
       const session = await started(working)
@@ -1658,11 +1660,11 @@ describe('ChatSession', () => {
       const focus = { gadgetId: 7, spot: { anchor: 'cell/B7', label: 'Q3 › cell B7', context: 'Net revenue: 1,204,331' } }
       const idle = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]))
       expect(await (await started(idle)).send('why is this so low?', 'model-1', [], undefined, undefined, focus)).toBe(true)
-      expect(idle.sendChatMessage).toHaveBeenCalledExactlyOnceWith(0, 'why is this so low?', 'model-1', { focus })
+      expect(idle.sendChatMessage).toHaveBeenCalledExactlyOnceWith(0, 'why is this so low?', 'model-1', { focus, drawCustomIcon: true })
 
       const busy = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1, agentAuthor)]))
       expect(await (await started(busy)).send('and this one?', 'model-1', [], undefined, undefined, { gadgetId: 7 })).toBe(true)
-      expect(busy.sendChatMessage).toHaveBeenCalledExactlyOnceWith(0, 'and this one?', 'model-1', { focus: { gadgetId: 7 } })
+      expect(busy.sendChatMessage).toHaveBeenCalledExactlyOnceWith(0, 'and this one?', 'model-1', { focus: { gadgetId: 7 }, drawCustomIcon: true })
 
       // The workspace refuses a skill that carries one.
       const request = { id: { gatekeeperId: 7, commandId: 'c1/brief/SKILL.md' }, args: 'for Tuesday', commandPosition: 0 }

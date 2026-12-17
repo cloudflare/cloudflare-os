@@ -5727,19 +5727,61 @@ export function isOutputIcon(value: unknown): value is OutputIcon {
 export const MAX_LOOK_NAME_LENGTH = 64;
 
 /**
+ * Server-generated vector geometry for a workspace's custom icon, drawn in the same `32×30` box
+ * and colour palette as the preset shapes.
+ */
+export type WorkspaceCustomIcon = {
+  /** Closed SVG path `d` strings painted back-to-front in the icon's colour (1–3 layers). */
+  layers: string[];
+  /** Optional SVG path `d` string for foreground marks painted in the icon's ink colour. */
+  marks?: string;
+};
+
+/**
  * How a workspace's icon is drawn: the name of a shape and of a colour, which the client draws
  * (the Workshop's are listed in `@gadgets/workshop-shared/icons`). One left out, or one the client
- * does not have, is drawn as its first. Each is at most `MAX_LOOK_NAME_LENGTH` long.
+ * does not have, is drawn as its first. Each is at most `MAX_LOOK_NAME_LENGTH` long. When the
+ * server has drawn a custom icon for the workspace, its geometry is carried in `custom` and kept
+ * even while a preset shape is active so the picker can switch back to it.
  */
-export type WorkspaceLook = {shape?: string; color?: string};
+export type WorkspaceLook = {
+  shape?: string;
+  color?: string;
+  custom?: WorkspaceCustomIcon;
+  /** True while a custom workspace icon is being generated in the background (ephemeral). */
+  generating?: true;
+};
+
+/** The client-writable fields of `WorkspaceLook` accepted by `Overseer.setLook()`. */
+export type WorkspaceLookChange = Pick<WorkspaceLook, "shape" | "color">;
+
+/**
+ * Server-generated custom line-art glyph for a gadget icon, canonicalized into safe SVG path
+ * strings fitted to `viewBox="0 0 24 24"`. Rendered stroke-only (`fill="none"`, `1.5` stroke
+ * weight, rounded caps and joins) in the gadget's icon colour.
+ */
+export type GadgetCustomIcon = {
+  /** Path `d` strings rendered as `1.5`-unit strokes on a `24x24` grid. */
+  paths: string[];
+};
 
 /**
  * How a gadget's icon is drawn: the name of a picture and of a colour, which the client draws (the
  * Workshop's are listed in `@gadgets/workshop-shared/icons`). A picture left out, or one the client
  * does not have, is the gadget's format's own, or else the first; a colour, the first. Each is at
- * most `MAX_LOOK_NAME_LENGTH` long.
+ * most `MAX_LOOK_NAME_LENGTH` long. `custom` is server-generated and ignored on client writes.
  */
-export type GadgetLook = {icon?: string; color?: string};
+export type GadgetLook = {
+  icon?: string;
+  color?: string;
+  /** Server-generated custom glyph, selectable when `icon` is `"custom"`. */
+  custom?: GadgetCustomIcon;
+  /** True while a custom gadget icon is being generated in the background (ephemeral). */
+  generating?: true;
+};
+
+/** The client-writable fields of `GadgetLook` accepted by `GadgetClient.setLook()`. */
+export type GadgetLookChange = Pick<GadgetLook, "icon" | "color">;
 
 /**
  * What instantiating a blueprint produces: a Document, a Spreadsheet, a Workflow, etc. Declared
@@ -6340,9 +6382,11 @@ export interface Overseer extends RpcTarget {
 
   /**
    * Change how the workspace's icon is drawn, for everyone who sees it (see
-   * `WorkspaceMetadata.look`). `look` replaces the one it has, whole.
+   * `WorkspaceMetadata.look`). Updates only the supplied `shape` and/or `color` fields,
+   * preserving the other field and any server-generated `custom` icon. Passing `shape: "custom"`
+   * fails unless the workspace already has a stored custom icon.
    */
-  setLook(look: WorkspaceLook): Promise<void>;
+  setLook(look: WorkspaceLookChange): Promise<void>;
 
   /**
    * Instruct the workspace to delete itself, removing it from the User's workspace list and
@@ -8869,8 +8913,16 @@ export type AiToolCall = {
 // - Includes inline audit logs from the action.
 // - Actions can be approved or rejected inline.
 
-/** What a chat message carries besides its text. See `Overseer.sendChatMessage()`. */
+/** What a chat message carries besides its text. See `Overseer.newChat()` and `Overseer.sendChatMessage()`. */
 export type ChatMessageOptions = {
+  /**
+   * Ask the workspace to draw custom icons in the background: for chat 0's workspace icon (when
+   * starting chat 0 with a non-slash message and an AI model) and for scratch-built gadgets
+   * created during this turn. Ignored for human-only turns, retries, and callbacks; steering
+   * inherits the running execution's setting.
+   */
+  drawCustomIcon?: boolean;
+
   /** Resources embedded inline in the message. A slash-command request cannot include any. */
   capsules?: CapsuleSpecifier[];
 
@@ -10051,9 +10103,10 @@ export type GadgetExportFormat = {
 export interface GadgetClient extends WorkpieceClient {
   /**
    * Change how the gadget's icon is drawn, for everyone who sees it (see `GadgetSummary.look`).
-   * `look` replaces the one it has, whole.
+   * Omitted fields and any server-generated `custom` artwork are preserved; selecting `"custom"`
+   * without a generated icon throws.
    */
-  setLook(look: GadgetLook): Promise<void>;
+  setLook(look: GadgetLookChange): Promise<void>;
 
   /**
    * Lists the Gadget's supported file export formats. If `chatId` is specified,

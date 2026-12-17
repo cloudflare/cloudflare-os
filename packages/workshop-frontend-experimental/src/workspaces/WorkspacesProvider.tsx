@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
-import type { WorkspaceLook, WorkspaceMetadataWithTimestamps } from '@gadgets/workshop-shared/api'
+import type { WorkspaceLookChange, WorkspaceMetadataWithTimestamps } from '@gadgets/workshop-shared/api'
 import type { MuteDuration } from '@/blocks/muteDurations'
 import type { WorkspaceRemoval } from '@/blocks/WorkspaceMoreMenu'
 import { useApi } from '@/rpc/ApiContext'
@@ -66,8 +66,17 @@ export const WorkspacesProvider = ({ children }: { children: ReactNode }) => {
   // One at a time for each workspace: a shape and then a colour are chosen one after the other,
   // each opens the workspace anew, and one slower to open must not land after the next.
   const [lookSaves] = useState(() => new Map<string, Promise<unknown>>())
-  const setLook = (id: string, look: WorkspaceLook) =>
-    optimistic(id, { look }, () => inTurn(lookSaves, id, () => inWorkspace(id, (overseer) => overseer.setLook(look))))
+  const setLook = async (id: string, look: WorkspaceLookChange) => {
+    const opId = list.beginLookChange(id, look)
+    let accepted = false
+    try {
+      await inTurn(lookSaves, id, () => inWorkspace(id, (overseer) => overseer.setLook(look)))
+      accepted = true
+    } finally {
+      list.finishLookChange(id, opId, accepted)
+    }
+  }
+
   const setMuted = (id: string, duration: MuteDuration | false) => {
     // Counted from now, once: what is shown at once is what the server is given.
     const mute = duration === false ? undefined : muteFor(duration)

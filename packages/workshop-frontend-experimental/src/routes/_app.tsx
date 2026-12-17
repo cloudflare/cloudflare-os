@@ -753,10 +753,11 @@ const AppFrame = () => {
   // picking one shows it.
   const asideChoices = besideRef && !named
     ? {
-        items: items.map((item) => ({ key: item.key, title: item.title, icon: asideItemIcon(item, gadgetLook) })),
+        items: items.map((item) => ({ key: item.key, title: item.title, icon: asideItemIcon(item) })),
         onSelect: (key: string) => aside.show(key, besideRef),
       }
     : undefined
+
   const closeAside = besideOf && named ? aside.hide : undefined
 
   // What opening a workspace asks that no pane of its asks is the page, beside the sidebar, which

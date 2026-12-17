@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react'
 import type { MuteDuration } from '@/blocks/muteDurations'
-import type { WorkspaceLook } from '@/prefs/preferenceFields'
+import type { WorkspaceLookChange } from '@/prefs/preferenceFields'
 import type { WorkspaceRemoval } from '@/blocks/WorkspaceMoreMenu'
 import type { LiveWorkspaceFields } from './LiveWorkspace'
 import type { WorkspacesState } from './WorkspacesFeed'
@@ -12,7 +12,8 @@ export type WorkspacesContextValue = {
   /** Renames a workspace, shown at once and undone if the server refuses. */
   rename: (id: string, title: string) => Promise<void>
   /** Has a workspace's icon drawn another way, for everyone, shown at once and undone if the server refuses. */
-  setLook: (id: string, look: WorkspaceLook) => Promise<void>
+  setLook: (id: string, look: WorkspaceLookChange) => Promise<void>
+
   /**
    * Mutes a workspace's notifications for a while, counted from now, or until it is unmuted, or
    * unmutes it (`false`), shown at once and undone if the server refuses.

@@ -1,4 +1,4 @@
-import type { GadgetIcon, GadgetLook, IconColor } from '@/prefs/preferenceFields'
+import type { GadgetCustomIcon, GadgetIcon, GadgetLook, GadgetLookIcon, IconColor } from '@/prefs/preferenceFields'
 import type { FormatIconName } from './FormatIcon'
 import { knownName } from './workspaceLook'
 
@@ -85,15 +85,47 @@ const FORMAT_ICONS = {
   listChecks: 'checklist',
 } as const satisfies Record<FormatIconName, GadgetIcon>
 
-/** A gadget's look as it is drawn: a picture and a colour this build has. */
-export type DrawnGadgetLook = { icon: GadgetIcon; color: IconColor }
+/** A gadget's look as it is drawn: concrete icon selection, colour, and any custom artwork. */
+export type DrawnGadgetLook = {
+  icon: GadgetLookIcon
+  color: IconColor
+  custom?: GadgetCustomIcon
+  generating?: true
+}
+
+/** Display label for any gadget icon selection, including server-generated custom artwork. */
+export const gadgetIconName = (icon: GadgetLookIcon): string =>
+  (icon === 'custom' ? 'Custom' : (knownName(GADGET_ICON_NAMES, icon) ? GADGET_ICON_NAMES[icon] : GADGET_ICON_NAMES.app))
+
+/** Structural equality for `GadgetLook`, including custom SVG paths and generating state. */
+export const sameGadgetLook = (a: GadgetLook | undefined, b: GadgetLook | undefined): boolean => {
+  if (a === b) return true
+  if (!a || !b || a.icon !== b.icon || a.color !== b.color || Boolean(a.generating) !== Boolean(b.generating)) {
+    return false
+  }
+  const ap = a.custom?.paths
+  const bp = b.custom?.paths
+  if (ap === bp) return true
+  if (!ap || !bp || ap.length !== bp.length) return false
+  return ap.every((d, index) => d === bp[index])
+}
 
 /**
  * How a gadget's icon is drawn, whole: as `look` has it, and for what that leaves out or this
  * build does not have, as the format it was made as (a Document, …), or else as an app, in the
- * page's opposite.
+ * page's opposite. Available `custom` artwork is preserved regardless of the active preset so the
+ * picker can switch back.
  */
-export const gadgetLookOf = (look: GadgetLook | undefined, format?: FormatIconName): DrawnGadgetLook => ({
-  icon: knownName(GADGET_ICON_NAMES, look?.icon) ?? (format && Object.hasOwn(FORMAT_ICONS, format) ? FORMAT_ICONS[format] : 'app'),
-  color: knownName(GADGET_LINES, look?.color) ?? 'contrast',
-})
+export const gadgetLookOf = (look: GadgetLook | undefined, format?: FormatIconName): DrawnGadgetLook => {
+  const custom = look?.custom && look.custom.paths.length > 0 ? look.custom : undefined
+  const fallback: GadgetIcon = format && Object.hasOwn(FORMAT_ICONS, format) ? FORMAT_ICONS[format] : 'app'
+  const icon: GadgetLookIcon = look?.icon === 'custom'
+    ? (custom ? 'custom' : fallback)
+    : (knownName(GADGET_ICON_NAMES, look?.icon) ?? fallback)
+  return {
+    icon,
+    color: knownName(GADGET_LINES, look?.color) ?? 'contrast',
+    ...(custom ? { custom } : {}),
+    ...(look?.generating && !custom ? { generating: true as const } : {}),
+  }
+}

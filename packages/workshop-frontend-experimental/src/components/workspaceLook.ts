@@ -20,9 +20,9 @@ export const WORKSPACE_SHAPES = {
 } as const satisfies Record<WorkspaceIconShape, string>
 
 /**
- * The name of each colour a workspace's or a gadget's icon can be drawn in (`ICON_COLORS`, the order
- * they are offered in), and the class that fills with it. `contrast` is first: the page's opposite,
- * which the icon is in until another is chosen. The rest are `theme.css`'s.
+ * The name of each colour a workspace's icon can be drawn in (`ICON_COLORS`, the order they are
+ * offered in), and the class that fills with it. `contrast` is first: the page's opposite, which
+ * the icon is in until another is chosen. The rest are `theme.css`'s.
  */
 export const WORKSPACE_COLORS = {
   contrast: { name: 'Default', fill: 'fill-kumo-contrast' },

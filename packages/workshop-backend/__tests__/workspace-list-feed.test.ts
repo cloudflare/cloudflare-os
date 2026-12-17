@@ -121,6 +121,145 @@ it("mirrors a workspace's look, set by a client, to its owner and to a collabora
     .toMatchObject([workspaceId, {id: workspaceId, look}]));
 });
 
+it("applies partial setLook patches, protects server-owned custom icons, and pins user shapes", async () => {
+  const {owner, workspace, workspaceId} = await setup();
+  const ownerId = owner.id.toString(), ownerProfileId = (await owner.whoami()).id;
+  const custom = {
+    layers: ["M1 1H31V29H1Z", "M5 8H27V27H5Z"],
+    marks: "M12 16A4 4 0 1 0 20 16A4 4 0 1 0 12 16Z",
+  };
+
+  await runInDurableObject(env.TEST_OVERSEER.get(workspace.id), async (instance: OverseerDurableObject) => {
+    instance["impl"].ensureAmbientCapsules = async () => {};
+    using notifyClosed = new NativeRpcStub<() => void>(() => {});
+    using client = await instance.open(ownerId, ownerProfileId, notifyClosed);
+
+    // Selecting `"custom"` before the server has generated one fails; client cannot forge `custom`.
+    await expect(client.setLook({shape: "custom"})).rejects.toThrow(/no custom icon/i);
+    await client.setLook({color: "teal", custom} as Parameters<typeof client.setLook>[0]);
+    expect(instance["impl"].storage.look.get()).toEqual({color: "teal"});
+    // Choosing a colour alone does not pin the shape.
+    expect(instance["impl"].storage.customIcon.get()).not.toBe("pinned");
+
+    // Server publishes a custom icon while preserving the chosen colour.
+    instance["impl"].storage.look.put({...instance["impl"].storage.look.get(), shape: "custom", custom});
+    await client.setLook({color: "orange"});
+    expect(instance["impl"].storage.look.get()).toEqual({shape: "custom", color: "orange", custom});
+
+    // Switching to a preset keeps `custom` stored and pins the shape; user can switch back to custom.
+    await client.setLook({shape: "house"});
+    expect(instance["impl"].storage.look.get()).toEqual({shape: "house", color: "orange", custom});
+    expect(instance["impl"].storage.customIcon.get()).toBe("pinned");
+    await client.setLook({shape: "custom"});
+    expect(instance["impl"].storage.look.get()).toEqual({shape: "custom", color: "orange", custom});
+  });
+
+  expect((await owner.getWorkspace(workspaceId))?.look).toEqual({shape: "custom", color: "orange", custom});
+});
+
+it("withholds prompt-derived custom artwork from use-only collaborators while keeping it for builders", async () => {
+  const {owner, reader: builder, workspace, workspaceId} = await setup();
+  const {user: viewer, profile: viewerProfile} = await newUser("viewer");
+  const ownerProfile = await owner.whoami();
+  const custom = {
+    layers: ["M1 1H31V29H1Z", "M5 8H27V27H5Z"],
+    marks: "M12 16A4 4 0 1 0 20 16A4 4 0 1 0 12 16Z",
+  };
+
+  await withImpl(workspace, impl => {
+    impl.storage.gadgets.put({type: "gadget", id: 1, title: "App", created: new Date(0), bindingName: "G1", bindings: {}});
+    impl.storage.collaborators.put({profile: viewerProfile,
+      addedBy: [{type: "user", sharer: ownerProfile.id, role: "use", gadgetId: 1, created: new Date()}]});
+  });
+  await viewer.recordSharedWorkspaceOpen(workspaceId, "Plans", ownerProfile, "use", []);
+  using viewerFeed = await subscribed(viewer);
+  using builderFeed = await subscribed(builder);
+
+  // When custom is active, builders receive it while use-only collaborators receive only the colour.
+  await withImpl(workspace, impl => impl.storage.look.put({shape: "custom", color: "teal", custom}));
+  await vi.waitFor(() => expect(builderFeed.updates.updates.at(-1))
+    .toMatchObject([workspaceId, {look: {shape: "custom", color: "teal", custom}}]));
+  await vi.waitFor(() => expect(viewerFeed.updates.updates.at(-1))
+    .toMatchObject([workspaceId, {look: {color: "teal"}}]));
+  expect((await viewer.getWorkspace(workspaceId))?.look).toEqual({color: "teal"});
+
+  // When switched to a preset shape, use-only collaborators get the preset without custom artwork,
+  // while builders keep custom artwork so their picker can switch back.
+  await withImpl(workspace, impl => impl.storage.look.put({shape: "rocket", color: "teal", custom}));
+  await vi.waitFor(() => expect(viewerFeed.updates.updates.at(-1))
+    .toMatchObject([workspaceId, {look: {shape: "rocket", color: "teal"}}]));
+  expect((await viewer.getWorkspace(workspaceId))?.look).toEqual({shape: "rocket", color: "teal"});
+  await vi.waitFor(() => expect(builderFeed.updates.updates.at(-1))
+    .toMatchObject([workspaceId, {look: {shape: "rocket", color: "teal", custom}}]));
+});
+
+it("keeps workspace icon generating ephemeral on the ordered listing stream without persisting it to SQLite", async () => {
+  const {owner, workspaceId} = await setup();
+  using ownerFeed = await subscribed(owner);
+  const custom = { layers: ["M1 1H31V29H1Z", "M5 8H27V27H5Z"] };
+  const rev = Number.MAX_SAFE_INTEGER - 2;
+
+  // Start generating: feed receives generating: true while stored SQLite row has no generating flag.
+  await owner.syncWorkspaceListing(workspaceId, { listingRev: rev, look: { generating: true } });
+  await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1))
+    .toMatchObject([workspaceId, { look: { generating: true } }]));
+  expect((await owner.getWorkspace(workspaceId))?.look).toBeUndefined();
+
+  // Failure/cancel clears generating cleanly via empty look on the same ordered stream.
+  await owner.syncWorkspaceListing(workspaceId, { listingRev: rev + 1, look: {} });
+  await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1)?.[1]?.look).toBeUndefined());
+
+  // Start again, then complete in one ordered listing update directly replacing generating with custom.
+  await owner.syncWorkspaceListing(workspaceId, { listingRev: rev + 2, look: { generating: true } });
+  await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1))
+    .toMatchObject([workspaceId, { look: { generating: true } }]));
+  const countBeforeCustom = ownerFeed.updates.updates.length;
+  await owner.syncWorkspaceListing(workspaceId, { listingRev: rev + 3, look: { shape: "custom", custom } });
+  await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1))
+    .toMatchObject([workspaceId, { look: { shape: "custom", custom } }]));
+  // Exactly one update delivered the transition (no intermediate default-folder frame).
+  expect(ownerFeed.updates.updates.length).toBe(countBeforeCustom + 1);
+  expect(ownerFeed.updates.updates.at(-1)?.[1]?.look?.generating).toBeUndefined();
+  expect((await owner.getWorkspace(workspaceId))?.look).toEqual({ shape: "custom", custom });
+});
+
+it("notifies open subscribers when the workspace icon generating TTL expires, and preserves explicit clears after clock jumps", async () => {
+  const {owner, workspaceId} = await setup();
+  using ownerFeed = await subscribed(owner);
+  const rev = Number.MAX_SAFE_INTEGER - 10;
+
+  // 1. Timer expiry actively publishes a clearing update to already-open subscribers.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await owner.syncWorkspaceListing(workspaceId, { listingRev: rev, look: { generating: true } });
+    await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1))
+      .toMatchObject([workspaceId, { look: { generating: true } }]));
+
+    await runInDurableObject(owner, () => vi.advanceTimersByTimeAsync(35_000));
+    await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1)?.[1]?.look).toBeUndefined());
+    expect((await owner.listWorkspaces()).find(w => w.id === workspaceId)?.look).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+
+  // 2. If wall-clock Date jumps past the TTL before the timer fires, a late explicit clear still
+  // notifies open subscribers because the feed tracks what it last sent rather than Date.now().
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    await owner.syncWorkspaceListing(workspaceId, { listingRev: rev + 1, look: { generating: true } });
+    await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1))
+      .toMatchObject([workspaceId, { look: { generating: true } }]));
+
+    vi.setSystemTime(Date.now() + 60_000);
+    await owner.syncWorkspaceListing(workspaceId, { listingRev: rev + 2, look: {} });
+    await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1)?.[1]?.look).toBeUndefined());
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+
+
 it("ignores activity from a listing older than one already taken", async () => {
   const {owner, workspaceId} = await setup();
   const newer = new Date(Date.now() + 60_000), older = new Date(Date.now() + 30_000);

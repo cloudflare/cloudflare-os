@@ -47,9 +47,8 @@ import { cardShownKeys, isCardExpanded } from './cardShown'
 import { DisclosureStore, useOpenKeys } from './DisclosureStore'
 import { askedActions, keepChangeLines, keepReason, keptActions } from './keepChanges'
 import { bindingKey, useBindingTitles } from './useBindingTitles'
-import { useGadgetTitles, type GadgetTitle } from './useGadgetTitles'
+import type { KeepAsk, WorkpieceTitle } from './ChatSession'
 import type { ProposedChanges } from './proposedChanges'
-import type { KeepAsk } from './ChatSession'
 import { ChatStatusLine } from './ChatStatusLine'
 import { ComposerMenu } from './ComposerMenu'
 import { describeModelProblem, useDefaultModel } from './useDefaultModel'
@@ -120,15 +119,10 @@ const outputTitle = (items: readonly ChatItem[], gadgetId: number) => outputOf(i
 
 /** One chat, live: its title, the messages as they arrive, and the composer. */
 const NO_BINDINGS: { gadgetId: number; name: string }[] = []
-const NO_IDS: number[] = []
+const NO_TITLES: ReadonlyMap<number, WorkpieceTitle> = new Map()
 // What is asked about is opened to as a row is, kept as the conversation's own rows are: each
 // ask afresh, folded, once the changes asked about before are kept.
 const keepKey = ({ epoch }: KeepAsk) => `keep:${epoch ?? ''}`
-
-// Every gadget a chat's waiting changes are about, and what they reach.
-const keptGadgetIds = ({ created, edited, bindings, updates }: ProposedChanges) => [
-  ...created.map(({ gadgetId }) => gadgetId), ...edited, ...bindings.flatMap(({ gadgetId, target }) => [gadgetId, target]), ...updates.map(({ gadgetId }) => gadgetId),
-]
 
 // The gadgets the changes are to, each once: those made, then changed, updated, and given something.
 const keptApps = ({ created, edited, updates, bindings }: ProposedChanges): number[] =>
@@ -136,7 +130,7 @@ const keptApps = ({ created, edited, updates, bindings }: ProposedChanges): numb
 
 // A gadget the changes are to by the title the conversation shows it under, else the workspace
 // has it by, else the changes gave it.
-const keptTitle = (output: OutputItem | undefined, known: GadgetTitle | undefined, changes: ProposedChanges, gadgetId: number) =>
+const keptTitle = (output: OutputItem | undefined, known: WorkpieceTitle | undefined, changes: ProposedChanges, gadgetId: number) =>
   output?.title ?? known?.title ?? changes.created.find((made) => made.gadgetId === gadgetId)?.title
 
 // A gadget the changes are about, as an output to show, as its row in the conversation has it
@@ -148,12 +142,13 @@ const keptOutput = (items: readonly ChatItem[], changes: ProposedChanges, gadget
 export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, onOpenAgent, onOpenSettings, headerEnd, onOpenAttachment, onOpenOutput, onOpenConnection, onOpenFocus, outputHref, onSetUpConnection, onAlwaysApprove, onApproveCreation, onDeleted }: ChatPaneProps) => {
   const { chat, actions } = useChatSession(workspaceId, chatId)
   // What the viewer is looking at in the gadget beside the chat, which the next message can say.
-  const viewing = useViewing(workspaceId, chatId)
+  const viewing = useViewing(workspaceId, chatId, chat.status === 'ready' ? chat.workpieceLooks : undefined)
+
   // What the bindings it waits to keep reach, by the names people know them by.
   const keeping = chat.status === 'ready' ? chat.keep?.changes : undefined
   const keepBindings = useBindingTitles(workspaceId, chatId, keeping?.bindings ?? NO_BINDINGS)
-  // The gadgets they change that the conversation does not name, by the titles the workspace has.
-  const keepGadgets = useGadgetTitles(workspaceId, keeping ? keptGadgetIds(keeping) : NO_IDS)
+  // The gadgets they change that the conversation does not name, from the chat's workpiece feed.
+  const keepGadgets = chat.status === 'ready' ? chat.workpieceTitles : NO_TITLES
   // The apps they are to, named, each opened from them.
   const keepApps = chat.status === 'ready' && keeping
     ? keptApps(keeping).map((gadgetId) => {
@@ -525,7 +520,13 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   // cannot, such as a connection, which only the old app shows, or a gadget since deleted, says so.
   const library = useLibrary()
   const gadgetLook = useGadgetLooks()
-  const outputLook = useCallback((output: OutputItem) => gadgetLook({ workspaceId, workpieceId: output.workpieceId }) ?? output.look, [gadgetLook, workspaceId])
+  const liveLooks = chat.status === 'ready' ? chat.workpieceLooks : undefined
+  const outputLook = useCallback(
+    (output: OutputItem) => (liveLooks?.has(output.workpieceId)
+      ? liveLooks.get(output.workpieceId)
+      : (gadgetLook({ workspaceId, workpieceId: output.workpieceId }) ?? output.look)),
+    [liveLooks, gadgetLook, workspaceId],
+  )
   const openFocus = useHandler((focus: ItemFocus) => {
     const rows = chat.status === 'ready' ? [...chat.items, ...chat.pinned] : []
     if (canShowFocus(focus, workspaceId, library.status === 'ready' ? library.outputs : undefined, rows)) return onOpenFocus?.(focus)
@@ -537,7 +538,10 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const focusRows = chat.status === 'ready' ? chat.items : undefined
   const focusPinned = chat.status === 'ready' ? chat.pinned : undefined
   const focusOutputs = library.status === 'ready' ? library.outputs : undefined
-  const looksNow = useMemo(() => focusLooksOf([...(focusRows ?? []), ...(focusPinned ?? [])], workspaceId, focusOutputs), [focusRows, focusPinned, workspaceId, focusOutputs])
+  const looksNow = useMemo(
+    () => focusLooksOf([...(focusRows ?? []), ...(focusPinned ?? [])], workspaceId, focusOutputs, liveLooks),
+    [focusRows, focusPinned, workspaceId, focusOutputs, liveLooks],
+  )
   const [focusLooks, setFocusLooks] = useState(looksNow)
   if (JSON.stringify(focusLooks) !== JSON.stringify(looksNow)) setFocusLooks(looksNow)
 

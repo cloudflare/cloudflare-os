@@ -1,6 +1,18 @@
 import { RpcTarget, type RpcStub } from 'capnweb'
-import type { AuthenticatedApi, WorkspaceMetadataWithTimestamps, WorkspacesSubscriber } from '@gadgets/workshop-shared/api'
+import type {
+  AuthenticatedApi, WorkspaceLook, WorkspaceLookChange,
+  WorkspaceMetadataWithTimestamps, WorkspacesSubscriber,
+} from '@gadgets/workshop-shared/api'
 import { sameLiveFields, type LiveWorkspaceFields } from './LiveWorkspace'
+
+type PendingLookPatch = {
+  id: number
+  patch: WorkspaceLookChange
+  baseShape: string | undefined
+  baseColor: string | undefined
+  settledByFeedShape?: boolean
+  settledByFeedColor?: boolean
+}
 
 export type WorkspacesState =
   | { status: 'loading' }
@@ -65,9 +77,11 @@ const RETRY_DELAY = { first: 1000, most: 30_000 }
  */
 export class WorkspacesFeed {
   #state: WorkspacesState = { status: 'loading' }
-  // What the account said, with the changes made here since, by id.
+  // Authoritative rows from the account (plus synchronous `mark()` edits), by id.
   #rows: ReadonlyMap<string, WorkspaceMetadataWithTimestamps> | undefined
   #liveFields = new Map<string, LiveWorkspaceFields>()
+  #pendingLooks = new Map<string, PendingLookPatch[]>()
+  #lookOpId = 0
   // Tracks workspaces whose active `LiveWorkspace` subscription has delivered fresh metadata on
   // the current connection. Cleared independently of `#liveFields` on disconnect/restart so an
   // existing restricted-data warning stays visible while previews wait for a fresh policy snapshot.
@@ -112,7 +126,54 @@ export class WorkspacesFeed {
   }
 
   /**
+   * Overlays a partial look patch on top of authoritative feed state while its RPC is in flight.
+   * Keeping pending patches separate from `#rows` ensures a failed save never reverts a custom
+   * icon that arrived meanwhile, and earlier server echoes never overwrite a later local click.
+   */
+  beginLookChange(id: string, patch: WorkspaceLookChange): number {
+    const opId = ++this.#lookOpId
+    const authoritative = this.#rows?.get(id)?.look
+    const queue = this.#pendingLooks.get(id) ?? []
+    queue.push({ id: opId, patch, baseShape: authoritative?.shape, baseColor: authoritative?.color })
+    this.#pendingLooks.set(id, queue)
+    if (this.#rows) this.#publish(this.#rows)
+    return opId
+  }
+
+  /**
+   * Retires one in-flight look patch. When accepted without being superseded by a newer feed
+   * update, applies its fields onto the row (preserving `custom`) so the choice stays shown until
+   * the next authoritative feed update replaces it. When rejected, drops the overlay without
+   * disturbing any custom icon that arrived meanwhile.
+   */
+  finishLookChange(id: string, opId: number, accepted: boolean) {
+    const queue = this.#pendingLooks.get(id)
+    if (!queue) return
+    const index = queue.findIndex((entry) => entry.id === opId)
+    if (index === -1) return
+    const [settled] = queue.splice(index, 1)
+    if (queue.length === 0) this.#pendingLooks.delete(id)
+    let rows = this.#rows
+    if (accepted && settled && rows) {
+      const row = rows.get(id)
+      const applyShape = settled.patch.shape !== undefined && !settled.settledByFeedShape
+      const applyColor = settled.patch.color !== undefined && !settled.settledByFeedColor
+      if (row && (applyShape || applyColor)) {
+        const nextLook: WorkspaceLook = {
+          ...row.look,
+          ...(applyShape ? { shape: settled.patch.shape } : {}),
+          ...(applyColor ? { color: settled.patch.color } : {}),
+        }
+        if (applyShape) delete nextLook.generating
+        rows = new Map(rows).set(id, { ...row, look: nextLook })
+      }
+    }
+    if (rows) this.#publish(rows)
+  }
+
+  /**
    * What the open workspace says of itself that the list does not keep. What it says again
+
    * unchanged changes nothing. Stable, for the subscription that calls it.
    */
   live = (id: string, fields: LiveWorkspaceFields) => {
@@ -142,13 +203,51 @@ export class WorkspacesFeed {
       (workspaces) => {
         if (run !== this.#run) return
         this.#retryDelay = 0
-        this.#publish(new Map(workspaces.map((workspace) => [workspace.id, workspace])))
+        const rows = new Map(workspaces.map((workspace) => [workspace.id, workspace]))
+        for (const id of this.#pendingLooks.keys()) {
+          if (!rows.has(id)) this.#pendingLooks.delete(id)
+        }
+        this.#publish(rows)
       },
       (workspaceId, workspace) => {
         if (run !== this.#run || !this.#rows) return
         const rows = new Map(this.#rows)
-        if (workspace) rows.set(workspaceId, workspace)
-        else rows.delete(workspaceId)
+        if (workspace) {
+          const prevLook = this.#rows.get(workspaceId)?.look
+          const shapeChanged = workspace.look?.shape !== prevLook?.shape
+          const colorChanged = workspace.look?.color !== prevLook?.color
+          rows.set(workspaceId, workspace)
+          const pending = this.#pendingLooks.get(workspaceId)
+          if (pending) {
+            // Reconcile each field only when the incoming row actually changed that field;
+            // unrelated updates (pin, title, activity) carry the previous look and must not
+            // retire a pending edit.
+            if (shapeChanged) {
+              const firstShape = pending.find((op) => op.patch.shape !== undefined && !op.settledByFeedShape)
+              if (firstShape) {
+                if (workspace.look?.shape === firstShape.patch.shape) {
+                  firstShape.settledByFeedShape = true
+                } else if (workspace.look?.shape !== firstShape.baseShape) {
+                  // Feed delivered a conflicting edit (e.g. from another builder) without echoing ours.
+                  for (const op of pending) op.settledByFeedShape = true
+                }
+              }
+            }
+            if (colorChanged) {
+              const firstColor = pending.find((op) => op.patch.color !== undefined && !op.settledByFeedColor)
+              if (firstColor) {
+                if (workspace.look?.color === firstColor.patch.color) {
+                  firstColor.settledByFeedColor = true
+                } else if (workspace.look?.color !== firstColor.baseColor) {
+                  for (const op of pending) op.settledByFeedColor = true
+                }
+              }
+            }
+          }
+        } else {
+          rows.delete(workspaceId)
+          this.#pendingLooks.delete(workspaceId)
+        }
         this.#publish(rows)
       },
       () => {
@@ -183,16 +282,33 @@ export class WorkspacesFeed {
     this.#lease = undefined
   }
 
+  #overlayLook(id: string, base: WorkspaceLook | undefined): WorkspaceLook | undefined {
+    const pending = this.#pendingLooks.get(id)
+    if (!pending?.length) return base
+    const next: WorkspaceLook = { ...base }
+    for (const { patch, settledByFeedShape, settledByFeedColor } of pending) {
+      if (patch.shape !== undefined && !settledByFeedShape) {
+        next.shape = patch.shape
+        delete next.generating
+      }
+      if (patch.color !== undefined && !settledByFeedColor) next.color = patch.color
+    }
+    return next
+  }
+
   #publish(rows: ReadonlyMap<string, WorkspaceMetadataWithTimestamps>) {
     this.#rows = rows
     const workspaces = [...rows.values()]
       .map((workspace) => {
         const fields = this.#liveFields.get(workspace.id)
-        return fields ? { ...workspace, ...fields } : workspace
+        const look = this.#overlayLook(workspace.id, workspace.look)
+        if (!fields && look === workspace.look) return workspace
+        return { ...workspace, ...fields, ...(look !== workspace.look ? { look } : {}) }
       })
       .toSorted((a, b) => b.lastActive.getTime() - a.lastActive.getTime())
     this.#setState({ status: 'ready', workspaces, liveIds: new Set(this.#liveReady) })
   }
+
 
   #setState(state: WorkspacesState) {
     this.#state = state

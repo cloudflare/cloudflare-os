@@ -1,6 +1,7 @@
-import type { RpcStub } from 'capnweb'
+import { RpcTarget, type RpcStub } from 'capnweb'
 import type { ActionKind } from '@gadgets/workshop-shared/gatekeeper'
-import type { ActionLogEntry, AiChatMessage, AiChatMetadata, AiChatStreamEvent, AiToolCall, ChatCodeBase, ChatMode, Overseer, CapsuleSpecifier, MessageFocus, MessageFormatRef, SlashCommandChoice, SlashCommandRequest } from '@gadgets/workshop-shared/api'
+import type { ActionLogEntry, AiChatMessage, AiChatMetadata, AiChatStreamEvent, AiToolCall, ChatCodeBase, ChatMode, GadgetLook, OutputIcon, Overseer, CapsuleSpecifier, MessageFocus, MessageFormatRef, SlashCommandChoice, SlashCommandRequest, WorkpieceSummary, WorkpiecesSubscriber } from '@gadgets/workshop-shared/api'
+import { sameGadgetLook } from '@/components/gadgetLook'
 import {
   EMPTY_FEED,
   itemFocus,
@@ -103,6 +104,14 @@ export type ChatSnapshot =
       sendError: string | undefined
       /** Why the last thing asked of a row (approve, deny, retry, a hook's switch) failed, until the next. */
       actionError: string | undefined
+      /**
+       * Live gadget looks in this workspace (including provisional gadgets before acceptance).
+       * Presence of a key distinguishes a known gadget whose look was cleared (`undefined`) from
+       * a gadget not yet read from the live feed.
+       */
+      workpieceLooks: ReadonlyMap<number, GadgetLook | undefined>
+      /** Live workpiece titles and format icons in this workspace (reused by Keep cards). */
+      workpieceTitles: ReadonlyMap<number, WorkpieceTitle>
       /** Older history is fetched separately from the live tail. */
       hasEarlier: boolean
       loadingEarlier: boolean
@@ -158,6 +167,9 @@ export type ChatOverseer = Pick<Overseer, Calls> & {
     subscriber: Parameters<RpcStub<Overseer>['subscribeToActions']>[0],
     startAfter?: Date,
   ): ReturnType<Overseer['subscribeToActions']>
+  subscribeToWorkpieces?(
+    subscriber: Parameters<RpcStub<Overseer>['subscribeToWorkpieces']>[0],
+  ): ReturnType<Overseer['subscribeToWorkpieces']>
 } & Disposable & {
   /** Calls `callback` once the workspace can no longer be reached through this, such as when it restarted. */
   onRpcBroken(callback: (error: unknown) => void): void
@@ -171,6 +183,15 @@ const readFrom = (waiting: PendingSteer[], queue: PendingSteer[]) => {
   while (!waiting.slice(read).every((steer, index) => index < queue.length && sameSteer(steer, queue[index]))) read++
   return read
 }
+
+/**
+ * A workpiece's title, format icon (for gadgets built from a format), and whether it is a
+ * worktree, read from the chat's live workpiece subscription.
+ */
+export type WorkpieceTitle = { title: string; icon?: OutputIcon; worktree?: boolean }
+
+const sameWorkpieceTitle = (a: WorkpieceTitle | undefined, b: WorkpieceTitle | undefined) =>
+  a === b || (a !== undefined && b !== undefined && a.title === b.title && a.icon === b.icon && a.worktree === b.worktree)
 
 export type ChatSessionOptions = {
   /** The signed-in user's id, so their own actions read as theirs. */
@@ -306,6 +327,8 @@ export class ChatSession {
   // Formats seen while a createGadget call streamed. The durable call does not carry its format,
   // so this is what lets the card it becomes say what was made.
   #outputFormats = new Map<string, OutputFormat>()
+  #workpieceLooks: ReadonlyMap<number, GadgetLook | undefined> = new Map()
+  #workpieceTitles: ReadonlyMap<number, WorkpieceTitle> = new Map()
   // Files sent in the chat that were fetched for their tiles, oldest first, by id, with how large
   // each is (as its message says, until it is in).
   #attachments = new Map<string, { loading: Promise<Uint8Array>; size: number }>()
@@ -594,7 +617,13 @@ export class ChatSession {
     }
     try {
       const attachments = await uploadAttachments(overseer, files)
-      await overseer.sendChatMessage(this.chatId, message, modelId, messageOptions({ capsules, attachments, formats, focus: typeof message === 'string' ? focus : undefined }))
+      const baseOptions = messageOptions({ capsules, attachments, formats, focus: typeof message === 'string' ? focus : undefined })
+      await overseer.sendChatMessage(
+        this.chatId,
+        message,
+        modelId,
+        typeof message === 'string' ? { ...baseOptions, drawCustomIcon: true } : baseOptions,
+      )
     } catch (error) {
       if (run === this.#run) {
         this.#sendError = messageOf(error)
@@ -1187,6 +1216,8 @@ export class ChatSession {
     this.#discardProvisional()
     this.#compacting = false
     this.#outputFormats = new Map()
+    this.#workpieceLooks = new Map()
+    this.#workpieceTitles = new Map()
     this.#generation = undefined
     this.#sendError = undefined
     this.#actionError = undefined
@@ -1246,11 +1277,46 @@ export class ChatSession {
       keep: this.#agentActive ? undefined : this.#keep,
       mode: this.#modeAsked?.mode ?? this.#mode,
       actionError: this.#actionError,
+      workpieceLooks: this.#workpieceLooks,
+      workpieceTitles: this.#workpieceTitles,
       hasEarlier: this.#nextBeforeSequence !== undefined,
       loadingEarlier: this.#loadingEarlier,
       historyError: this.#historyError,
       actionCardEpoch: this.#actionCardEpoch,
     })
+  }
+
+  #applyWorkpieceUpdate(id: number, present: boolean, look: GadgetLook | undefined, title: WorkpieceTitle | undefined) {
+    let changed = false
+    const hadLook = this.#workpieceLooks.has(id)
+    if (present !== hadLook || (present && !sameGadgetLook(this.#workpieceLooks.get(id), look))) {
+      const next = new Map(this.#workpieceLooks)
+      if (present) next.set(id, look)
+      else next.delete(id)
+      this.#workpieceLooks = next
+      changed = true
+    }
+    if (!sameWorkpieceTitle(this.#workpieceTitles.get(id), title)) {
+      const next = new Map(this.#workpieceTitles)
+      if (title) next.set(id, title)
+      else next.delete(id)
+      this.#workpieceTitles = next
+      changed = true
+    }
+    if (changed && this.#loaded) this.#publishReady()
+  }
+
+  #applyWorkpieceBatch(looks: ReadonlyMap<number, GadgetLook | undefined>, titles: ReadonlyMap<number, WorkpieceTitle>) {
+    let changed = false
+    if (looks.size !== this.#workpieceLooks.size || [...looks].some(([id, look]) => !this.#workpieceLooks.has(id) || !sameGadgetLook(this.#workpieceLooks.get(id), look))) {
+      this.#workpieceLooks = new Map(looks)
+      changed = true
+    }
+    if (titles.size !== this.#workpieceTitles.size || [...titles].some(([id, title]) => !sameWorkpieceTitle(this.#workpieceTitles.get(id), title))) {
+      this.#workpieceTitles = new Map(titles)
+      changed = true
+    }
+    if (changed && this.#loaded) this.#publishReady()
   }
 
   /** Loads the chat for run `run`; `refreshing`, over what is shown, which stays until the history is in. */
@@ -1266,6 +1332,15 @@ export class ChatSession {
       ]
       this.#leases = leases
       for (const lease of leases) lease.catch((error) => this.#lost(run, error))
+      if (overseer.subscribeToWorkpieces) {
+        // Live workpiece looks and titles (including provisional gadgets); ignore errors so chat loading never fails on it.
+        const workpieceLease = overseer.subscribeToWorkpieces(new WorkpieceUpdates(
+          (looks, titles) => this.#live(run, () => this.#applyWorkpieceBatch(looks, titles)),
+          (id, present, look, title) => this.#live(run, () => this.#applyWorkpieceUpdate(id, present, look, title)),
+        ))
+        workpieceLease.catch(() => {})
+        this.#leases.push(workpieceLease)
+      }
       // Without this, a workspace that restarted would leave the conversation silently still.
       // It can be called at once, for a workspace that cannot be reached.
       overseer.onRpcBroken((error) => this.#lost(run, error))
@@ -1616,5 +1691,58 @@ export class ChatSession {
     }
     this.#work = undefined
     this.#publishReady()
+  }
+}
+
+const workpieceTitleOf = (summary: WorkpieceSummary): WorkpieceTitle | undefined =>
+  summary.title
+    ? {
+        title: summary.title,
+        icon: summary.type === 'gadget' ? summary.output?.icon : undefined,
+        worktree: summary.type === 'worktree' || undefined,
+      }
+    : undefined
+
+class WorkpieceUpdates extends RpcTarget implements WorkpiecesSubscriber {
+  #ready = false
+  #initialLooks = new Map<number, GadgetLook | undefined>()
+  #initialTitles = new Map<number, WorkpieceTitle>()
+
+  constructor(
+    private readonly onBatch: (looks: ReadonlyMap<number, GadgetLook | undefined>, titles: ReadonlyMap<number, WorkpieceTitle>) => void,
+    private readonly onUpdate: (id: number, present: boolean, look: GadgetLook | undefined, title: WorkpieceTitle | undefined) => void,
+  ) {
+    super()
+  }
+
+  entry(summary: WorkpieceSummary) {
+    const isGadget = summary.type === 'gadget'
+    const look = isGadget ? summary.look : undefined
+    const title = workpieceTitleOf(summary)
+    if (!this.#ready) {
+      if (isGadget) this.#initialLooks.set(summary.id, look)
+      else this.#initialLooks.delete(summary.id)
+      if (title) this.#initialTitles.set(summary.id, title)
+      else this.#initialTitles.delete(summary.id)
+      return
+    }
+    this.onUpdate(summary.id, isGadget, look, title)
+  }
+
+  removed(id: number) {
+    if (!this.#ready) {
+      this.#initialLooks.delete(id)
+      this.#initialTitles.delete(id)
+      return
+    }
+    this.onUpdate(id, false, undefined, undefined)
+  }
+
+  ready() {
+    if (this.#ready) return
+    this.#ready = true
+    this.onBatch(this.#initialLooks, this.#initialTitles)
+    this.#initialLooks = new Map()
+    this.#initialTitles = new Map()
   }
 }

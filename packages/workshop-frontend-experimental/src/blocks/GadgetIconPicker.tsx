@@ -1,15 +1,15 @@
 import { useState } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
-import { GADGET_ICONS, ICON_COLORS } from '@/prefs/preferenceFields'
+import { GADGET_ICONS, ICON_COLORS, type GadgetLookChange } from '@/prefs/preferenceFields'
 import { DropdownMenu } from '@gadgets/ui'
 import { GadgetIcon } from '@/components/GadgetIcon'
-import { GADGET_ICON_NAMES, GADGET_LINES, type DrawnGadgetLook } from '@/components/gadgetLook'
+import { GADGET_ICON_NAMES, GADGET_LINES, gadgetIconName, type DrawnGadgetLook } from '@/components/gadgetLook'
 import { WORKSPACE_COLORS } from '@/components/workspaceLook'
 
 export type GadgetIconPickerProps = {
   /** How the icon is drawn now, whole (`gadgetLookOf`). */
   look: DrawnGadgetLook
-  onLookChange: (look: DrawnGadgetLook) => void
+  onLookChange: (change: GadgetLookChange) => void
   /** Open from the start, for a page come to in order to change the icon. */
   startsOpen?: boolean
 }
@@ -29,9 +29,9 @@ const Chosen = ({ of, name }: { of: string; name: string }) => (
 
 /**
  * A gadget's icon, which opens what it can be drawn as when clicked, as a workspace's does
- * (`WorkspaceIconPicker`): the pictures, each in this gadget's colour, and under them the colours.
- * The icon stays where it is, beside the menu, and the menu stays open, so that each choice is
- * seen on it as it is made.
+ * (`WorkspaceIconPicker`): the generated custom icon (when present), the preset glyphs in this
+ * gadget's colour, and under them the colours. The icon stays where it is, beside the menu, and
+ * the menu stays open, so that each choice is seen on it as it is made.
  */
 export const GadgetIconPicker = ({ look, onLookChange, startsOpen = false }: GadgetIconPickerProps) => {
   const [open, setOpen] = useState(startsOpen)
@@ -50,10 +50,15 @@ export const GadgetIconPicker = ({ look, onLookChange, startsOpen = false }: Gad
       keepTrigger
       align="center"
       // Taller than a menu is, so that the colours under fifty pictures are seen without scrolling.
-      popupClassName="max-h-[min(var(--available-height),31rem)]"
+      popupClassName="max-h-[min(var(--available-height),34rem)]"
     >
-      <Chosen of="Icon" name={GADGET_ICON_NAMES[look.icon]} />
-      <DropdownMenu.SwatchGroup value={look.icon} onValueChange={(icon) => onLookChange({ ...look, icon })} aria-label="Icon" wide>
+      <Chosen of="Icon" name={look.generating ? 'Generating…' : gadgetIconName(look.icon)} />
+      <DropdownMenu.SwatchGroup value={look.icon} onValueChange={(icon) => onLookChange({ icon })} aria-label="Icon" wide>
+        {look.custom && (
+          <DropdownMenu.Swatch value="custom" label="Custom" caption="Custom">
+            <GadgetIcon icon="custom" color={look.color} custom={look.custom} className="size-6" />
+          </DropdownMenu.Swatch>
+        )}
         {GADGET_ICONS.map((id) => (
           <DropdownMenu.Swatch key={id} value={id} label={GADGET_ICON_NAMES[id]}>
             <GadgetIcon icon={id} color={look.color} className="size-6" />
@@ -62,7 +67,7 @@ export const GadgetIconPicker = ({ look, onLookChange, startsOpen = false }: Gad
       </DropdownMenu.SwatchGroup>
       <DropdownMenu.Separator />
       <Chosen of="Color" name={WORKSPACE_COLORS[look.color].name} />
-      <DropdownMenu.SwatchGroup value={look.color} onValueChange={(color) => onLookChange({ ...look, color })} aria-label="Color" wide>
+      <DropdownMenu.SwatchGroup value={look.color} onValueChange={(color) => onLookChange({ color })} aria-label="Color" wide>
         {ICON_COLORS.map((id) => (
           <DropdownMenu.Swatch key={id} value={id} label={WORKSPACE_COLORS[id].name}>
             {/* The colour the glyph's line is in, which is deeper than a workspace's fill of the same name. */}

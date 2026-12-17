@@ -5,7 +5,7 @@ import {
   ArrowLeft01Icon, DashboardCircleIcon, FileTextIcon, Logout05Icon, PlusSignIcon, Presentation01Icon,
   Search01Icon, TableIcon,
 } from '@/components/icons'
-import { GADGET_ICONS, ICON_COLORS, WORKSPACE_ICON_SHAPES, type GadgetLook, type WorkspaceLook } from '@/prefs/preferenceFields'
+import { GADGET_ICONS, ICON_COLORS, WORKSPACE_ICON_SHAPES, type GadgetCustomIcon, type GadgetLook, type GadgetLookChange, type WorkspaceCustomIcon, type WorkspaceLook, type WorkspaceLookChange } from '@/prefs/preferenceFields'
 import { Composer, type ComposerHandle } from '@/blocks/Composer'
 import type { DraftFormat } from '@/blocks/composerDraft'
 import type { ComposerCommand } from '@/blocks/composerCommand'
@@ -166,20 +166,204 @@ const ShimmerTextPreview = () => {
   )
 }
 
+// Real model-generated custom gadget icons parsed through `parseGadgetCustomIcon()` (Hugeicons 1.5 stroke on 24x24).
+const SAMPLE_CUSTOM_GADGET_ICONS: readonly { name: string; color: (typeof ICON_COLORS)[number]; icon: GadgetCustomIcon }[] = [
+  {
+    name: 'Chess Trainer',
+    color: 'contrast',
+    icon: {
+      paths: [
+        'M4.31 22H19.69',
+        'M6.51 22C6.51 19.25 8.16 17.61 10.35 15.96C12.55 14.31 10.9 12.67 8.71 12.67C5.96 12.67 3.21 11.57 3.21 9.37C3.21 8.27 7.06 4.43 9.8 2.78C11.45 1.79 13.65 1.68 15.84 2.78C19.14 4.43 20.79 8.27 20.79 12.67C20.79 15.96 20.24 18.71 19.69 22',
+        'M13.9 7.17A0.25 0.25 0 1 0 13.4 7.17A0.25 0.25 0 1 0 13.9 7.17Z',
+      ],
+    },
+  },
+  {
+    name: 'Sourdough Calc',
+    color: 'contrast',
+    icon: {
+      paths: [
+        'M2 18.39C2 12.28 5.89 6.17 12 6.17C18.11 6.17 22 12.28 22 18.39C22 20.28 20.56 21.72 18.67 21.72H5.33C3.44 21.72 2 20.28 2 18.39Z',
+        'M9.22 10.61L7.56 13.94',
+        'M13.67 10.06L12 13.94',
+        'M17.56 11.72L15.89 15.06',
+        'M12 2.28C12 2.28 9.78 3.61 9.78 4.5C9.78 5.06 10.78 5.06 12 5.06C13.22 5.06 14.22 5.06 14.22 4.5C14.22 3.61 12 2.28 12 2.28Z',
+      ],
+    },
+  },
+  {
+    name: 'Flight Radar',
+    color: 'blue',
+    icon: {
+      paths: [
+        'M22 12A10 10 0 0 1 12 22A10 10 0 0 1 2 12A10 10 0 0 1 12 2A10 10 0 0 1 22 12Z',
+        'M16.74 12A4.74 4.74 0 0 1 12 16.74A4.74 4.74 0 0 1 7.26 12A4.74 4.74 0 0 1 12 7.26A4.74 4.74 0 0 1 16.74 12Z',
+        'M12 12L19.05 4.95',
+        'M5.16 8.32H6.21',
+        'M15.68 17.79H16.74',
+        'M12 2V3.58',
+      ],
+    },
+  },
+  {
+    name: 'Espresso Timer',
+    color: 'orange',
+    icon: {
+      paths: [
+        'M3.58 8.84H16.21V13.05C16.21 16.54 13.38 19.37 9.89 19.37C6.41 19.37 3.58 16.54 3.58 13.05V8.84Z',
+        'M16.21 9.89H17.79C19.53 9.89 20.95 11.31 20.95 13.05C20.95 14.8 19.53 16.21 17.79 16.21H15.68',
+        'M3.05 22H16.74',
+        'M7.79 2V4.63',
+        'M12 2V4.63',
+      ],
+    },
+  },
+]
+
 const GadgetIconPickerPreview = () => {
-  const [look, setLook] = useState<GadgetLook>({ icon: 'calculator', color: 'orange' })
+  const [look, setLook] = useState<GadgetLook>({ icon: 'custom', color: 'contrast', custom: SAMPLE_CUSTOM_GADGET_ICONS[0]!.icon })
+  const apply = (change: GadgetLookChange) => setLook((prev) => ({ ...prev, ...change }))
   return (
     <div className="flex w-full justify-center py-4">
-      <GadgetIconPicker look={gadgetLookOf(look)} onLookChange={setLook} />
+      <GadgetIconPicker look={gadgetLookOf(look)} onLookChange={apply} />
     </div>
   )
 }
 
+// Sample LLM-generated custom workspace icons parsed through `parseWorkspaceCustomIcon()`.
+const SAMPLE_CUSTOM_ICONS: readonly { name: string; color: (typeof ICON_COLORS)[number]; icon: WorkspaceCustomIcon }[] = [
+  {
+    name: 'Chess trainer',
+    color: 'blue',
+    icon: {
+      layers: [
+        'M7.3 22.73C7.3 15 10.2 13.07 6.33 11.13C3.43 9.2 5.37 4.37 11.17 2.43L13.1 0.5L16 1.47C23.73 1.47 27.6 7.27 26.63 14.03C26.15 17.9 24.7 19.83 24.7 22.73Z',
+        'M6.82 20.8H25.18A4.35 4.35 0 0 1 29.53 25.15A4.35 4.35 0 0 1 25.18 29.5H6.82A4.35 4.35 0 0 1 2.47 25.15A4.35 4.35 0 0 1 6.82 20.8Z',
+      ],
+      marks: 'M12.13 7.27A1.45 1.45 0 1 0 15.03 7.27A1.45 1.45 0 1 0 12.13 7.27Z',
+    },
+  },
+  {
+    name: 'Sourdough log',
+    color: 'red',
+    icon: {
+      layers: [
+        'M9.22 1.44H22.78A8.72 8.72 0 0 1 31.5 10.16C31.5 13.06 30.05 15 27.63 15.97V21.78H4.38V15.97C1.95 15 0.5 13.06 0.5 10.16A8.72 8.72 0 0 1 9.22 1.44Z',
+        'M8.25 12.09H23.75A5.81 5.81 0 0 1 29.56 17.91V22.75A5.81 5.81 0 0 1 23.75 28.56H8.25A5.81 5.81 0 0 1 2.44 22.75V17.91A5.81 5.81 0 0 1 8.25 12.09Z',
+      ],
+      marks: 'M10.17 4.66A1.45 1.45 25 0 1 10.87 6.59L9.23 10.1A1.45 1.45 25 0 1 7.3 10.81A1.45 1.45 25 0 1 6.6 8.88L8.24 5.36A1.45 1.45 25 0 1 10.17 4.66ZM17.43 3.69A1.45 1.45 25 0 1 18.14 5.62L16.5 9.14A1.45 1.45 25 0 1 14.57 9.84A1.45 1.45 25 0 1 13.86 7.91L15.5 4.4A1.45 1.45 25 0 1 17.43 3.69ZM24.7 4.66A1.45 1.45 25 0 1 25.4 6.59L23.76 10.1A1.45 1.45 25 0 1 21.83 10.81A1.45 1.45 25 0 1 21.13 8.88L22.77 5.36A1.45 1.45 25 0 1 24.7 4.66Z',
+    },
+  },
+  {
+    name: 'Japan itinerary',
+    color: 'green',
+    icon: {
+      layers: [
+        'M7.28 6.77H8.25A1.94 1.94 0 0 1 10.19 8.7V27.11A1.94 1.94 0 0 1 8.25 29.05H7.28A1.94 1.94 0 0 1 5.34 27.11V8.7A1.94 1.94 0 0 1 7.28 6.77ZM23.75 6.77H24.72A1.94 1.94 0 0 1 26.66 8.7V27.11A1.94 1.94 0 0 1 24.72 29.05H23.75A1.94 1.94 0 0 1 21.81 27.11V8.7A1.94 1.94 0 0 1 23.75 6.77ZM15.03 3.86H16.97A1.45 1.45 0 0 1 18.42 5.31V13.06A1.45 1.45 0 0 1 16.97 14.52H15.03A1.45 1.45 0 0 1 13.58 13.06V5.31A1.45 1.45 0 0 1 15.03 3.86Z',
+        'M0.5 0.95Q16 4.83 31.5 0.95V4.83Q16 9.67 0.5 4.83ZM4.86 11.61H27.14A1.94 1.94 0 0 1 29.08 13.55A1.94 1.94 0 0 1 27.14 15.48H4.86A1.94 1.94 0 0 1 2.92 13.55A1.94 1.94 0 0 1 4.86 11.61Z',
+      ],
+    },
+  },
+  {
+    name: 'Family budget',
+    color: 'orange',
+    icon: {
+      layers: [
+        'M6 17.39H7A2.5 2.5 0 0 1 9.5 19.89V25.89A2.5 2.5 0 0 1 7 28.39H6A2.5 2.5 0 0 1 3.5 25.89V19.89A2.5 2.5 0 0 1 6 17.39ZM23 17.39H24A2.5 2.5 0 0 1 26.5 19.89V25.89A2.5 2.5 0 0 1 24 28.39H23A2.5 2.5 0 0 1 20.5 25.89V19.89A2.5 2.5 0 0 1 23 17.39ZM5.36 2.38Q5.5 1.39 6.46 1.67L11.54 3.12Q12.5 3.39 12.23 4.35L10.77 9.43Q10.5 10.39 9.55 10.08L5.45 8.71Q4.5 8.39 4.64 7.4ZM27.5 10.39H28.5A3 3 0 0 1 31.5 13.39V15.39A3 3 0 0 1 28.5 18.39H27.5A3 3 0 0 1 24.5 15.39V13.39A3 3 0 0 1 27.5 10.39Z',
+        'M0.5 14.39A14.5 11 0 1 0 29.5 14.39A14.5 11 0 1 0 0.5 14.39Z',
+      ],
+      marks: 'M12.5 5.89H18.5A1.5 1.5 0 0 1 20 7.39A1.5 1.5 0 0 1 18.5 8.89H12.5A1.5 1.5 0 0 1 11 7.39A1.5 1.5 0 0 1 12.5 5.89ZM22 12.39A1.5 1.5 0 1 0 25 12.39A1.5 1.5 0 1 0 22 12.39Z',
+    },
+  },
+  {
+    name: 'Guitar practice',
+    color: 'teal',
+    icon: {
+      layers: [
+        'M15.03 0.5H16.97A1.93 1.93 0 0 1 18.9 2.43V15A1.93 1.93 0 0 1 16.97 16.93H15.03A1.93 1.93 0 0 1 13.1 15V2.43A1.93 1.93 0 0 1 15.03 0.5ZM13.1 0.5H18.9A1.93 1.93 0 0 1 20.83 2.43V3.4A1.93 1.93 0 0 1 18.9 5.33H13.1A1.93 1.93 0 0 1 11.17 3.4V2.43A1.93 1.93 0 0 1 13.1 0.5Z',
+        'M9.72 13.07A6.28 6.28 0 1 0 22.28 13.07A6.28 6.28 0 1 0 9.72 13.07ZM6.33 21.77A9.67 7.73 0 1 0 25.67 21.77A9.67 7.73 0 1 0 6.33 21.77Z',
+      ],
+      marks: 'M13.1 17.9A2.9 2.9 0 1 0 18.9 17.9A2.9 2.9 0 1 0 13.1 17.9ZM12.86 23.7H19.14A1.21 1.21 0 0 1 20.35 24.91A1.21 1.21 0 0 1 19.14 26.12H12.86A1.21 1.21 0 0 1 11.65 24.91A1.21 1.21 0 0 1 12.86 23.7Z',
+    },
+  },
+  {
+    name: 'Houseplant care',
+    color: 'pink',
+    icon: {
+      layers: [
+        'M1.87 2.11A8.12 4.57 30 1 0 15.93 10.22A8.12 4.57 30 1 0 1.87 2.11ZM16.07 10.22A8.12 4.57 150 1 0 30.13 2.11A8.12 4.57 150 1 0 16.07 10.22ZM16 5.15A1.52 1.52 0 0 1 17.52 6.67V14.79A1.52 1.52 0 0 1 16 16.31A1.52 1.52 0 0 1 14.48 14.79V6.67A1.52 1.52 0 0 1 16 5.15Z',
+        'M6.36 12.25H25.64A3.55 3.55 0 0 1 29.19 15.8A3.55 3.55 0 0 1 25.64 19.35H6.36A3.55 3.55 0 0 1 2.81 15.8A3.55 3.55 0 0 1 6.36 12.25ZM5.85 16.31H26.15L24.12 25.44A5.07 5.07 0 0 1 19.04 29.5H12.96A5.07 5.07 0 0 1 7.88 25.44Z',
+      ],
+      marks: 'M16 19.35C18.03 21.89 19.04 22.91 19.04 24.43A3.04 3.04 0 0 1 12.96 24.43C12.96 22.91 13.97 21.89 16 19.35Z',
+    },
+  },
+  {
+    name: 'On-call desk',
+    color: 'contrast',
+    icon: {
+      layers: [
+        'M3.43 23.7H28.57A2.9 2.9 0 0 1 31.47 26.6A2.9 2.9 0 0 1 28.57 29.5H3.43A2.9 2.9 0 0 1 0.53 26.6A2.9 2.9 0 0 1 3.43 23.7ZM16 0.5A1.45 1.45 0 0 1 17.45 1.95V4.85A1.45 1.45 0 0 1 16 6.3A1.45 1.45 0 0 1 14.55 4.85V1.95A1.45 1.45 0 0 1 16 0.5ZM1.52 5.36A1.45 1.45 135 0 1 3.57 5.36L6.31 8.09A1.45 1.45 135 0 1 6.31 10.14A1.45 1.45 135 0 1 4.26 10.14L1.52 7.41A1.45 1.45 135 0 1 1.52 5.36ZM30.48 5.36A1.45 1.45 45 0 1 30.48 7.41L27.74 10.14A1.45 1.45 45 0 1 25.69 10.14A1.45 1.45 45 0 1 25.69 8.09L28.43 5.36A1.45 1.45 45 0 1 30.48 5.36Z',
+        'M5.37 26.6V17.9A10.63 10.63 0 0 1 26.63 17.9V26.6Z',
+      ],
+      marks: 'M16 11.13A1.45 1.45 0 0 1 17.45 12.58V16.93A1.45 1.45 0 0 1 16 18.38A1.45 1.45 0 0 1 14.55 16.93V12.58A1.45 1.45 0 0 1 16 11.13ZM14.31 21.77A1.69 1.69 0 1 0 17.69 21.77A1.69 1.69 0 1 0 14.31 21.77Z',
+    },
+  },
+]
+
 const WorkspaceIconPickerPreview = () => {
-  const [look, setLook] = useState<WorkspaceLook>()
+  const [look, setLook] = useState<WorkspaceLook>({ shape: 'custom', custom: SAMPLE_CUSTOM_ICONS[0]!.icon })
+  const apply = (change: WorkspaceLookChange) => setLook((prev) => ({ ...prev, ...change }))
   return (
     <div className="flex w-full justify-center py-4">
-      <WorkspaceIconPicker label="EN" look={look} onLookChange={setLook} />
+      <WorkspaceIconPicker label="CH" look={look} onLookChange={apply} />
+    </div>
+  )
+}
+
+const IconLoadingTransitionPreview = () => {
+  const [generating, setGenerating] = useState(true)
+  return (
+    <div className="flex w-full flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-6">
+        <div className="flex flex-col items-center gap-1.5">
+          <div className="flex items-end gap-3">
+            <WorkspaceIcon label="WS" large shape={generating ? undefined : 'custom'} custom={generating ? undefined : SAMPLE_CUSTOM_ICONS[0]!.icon} generating={generating || undefined} />
+            <WorkspaceIcon label="WS" shape={generating ? undefined : 'custom'} custom={generating ? undefined : SAMPLE_CUSTOM_ICONS[0]!.icon} generating={generating || undefined} />
+            <WorkspaceIcon label="WS" small shape={generating ? undefined : 'custom'} custom={generating ? undefined : SAMPLE_CUSTOM_ICONS[0]!.icon} generating={generating || undefined} />
+          </div>
+          <span className="text-xs text-kumo-subtle">Workspace {generating ? '(generating)' : '(revealed)'}</span>
+        </div>
+        <div className="flex flex-col items-center gap-1.5">
+          <div className="flex items-end gap-3">
+            <AppPinIcon look={generating ? { generating: true } : { icon: 'custom', custom: SAMPLE_CUSTOM_GADGET_ICONS[0]!.icon }} />
+            <AppPinIcon look={generating ? { generating: true } : { icon: 'custom', custom: SAMPLE_CUSTOM_GADGET_ICONS[0]!.icon }} small />
+            <GadgetIcon
+              icon={generating ? undefined : 'custom'}
+              custom={generating ? undefined : SAMPLE_CUSTOM_GADGET_ICONS[0]!.icon}
+              generating={generating || undefined}
+              className="size-4"
+            />
+          </div>
+          <span className="text-xs text-kumo-subtle">Gadget {generating ? '(generating)' : '(revealed)'}</span>
+        </div>
+        <div className="flex flex-col items-center gap-1.5">
+          <div className="flex items-end gap-3">
+            <span className="grid size-14 place-items-center rounded-[13px] bg-kumo-fill text-kumo-subtle">
+              <GadgetIcon
+                icon={generating ? undefined : 'custom'}
+                custom={generating ? undefined : SAMPLE_CUSTOM_GADGET_ICONS[2]!.icon}
+                generating={generating || undefined}
+                className="size-6"
+              />
+            </span>
+          </div>
+          <span className="text-xs text-kumo-subtle">Chat card tile</span>
+        </div>
+        <Button onClick={() => setGenerating((prev) => !prev)}>
+          {generating ? 'Reveal custom icons' : 'Replay loading'}
+        </Button>
+      </div>
     </div>
   )
 }
@@ -381,11 +565,50 @@ const WorkspaceIconsPage = () => (
         </div>
       </div>
     </Section>
-    <Section title="WorkspaceIconPicker (a workspace’s icon on its page: click it to choose its shape and its colour, which it takes on as each is chosen)">
+    <Section title="Icon loading transition (sleek loading animation while custom icons generate, revealing smoothly when ready)">
+      <IconLoadingTransitionPreview />
+    </Section>
+    <Section title="WorkspaceIcon (generated custom icons: across sizes and all 8 colours)">
+      <div className="flex w-full flex-col gap-4">
+        <div className="flex flex-wrap items-center gap-5">
+          {SAMPLE_CUSTOM_ICONS.map(({ name, color, icon }) => (
+            <span key={name} title={name} className="inline-flex items-center gap-2.5">
+              <WorkspaceIcon label="WS" shape="custom" color={color} custom={icon} large />
+              <WorkspaceIcon label="WS" shape="custom" color={color} custom={icon} />
+              <WorkspaceIcon label="WS" shape="custom" color={color} custom={icon} small />
+            </span>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-4">
+          {ICON_COLORS.map((color) => (
+            <WorkspaceIcon key={color} label="CH" shape="custom" color={color} custom={SAMPLE_CUSTOM_ICONS[0]!.icon} />
+          ))}
+        </div>
+      </div>
+    </Section>
+    <Section title="WorkspaceIconPicker (a workspace’s icon on its page: click it to choose its generated custom icon, a preset shape, or its colour)">
       <WorkspaceIconPickerPreview />
     </Section>
-    <Section title="GadgetIcon (every picture as a pinned tile, beside a workspace’s; in each colour in turn; small, as on the rail; bare, as in a line; as each format is pictured)">
+    <Section title="GadgetIcon (generated stroke icons beside solid workspaces; every picture as a pinned tile; in each colour; small on the rail; bare in a line; as each format is pictured)">
       <div className="flex w-full flex-col gap-4">
+        <div className="flex flex-wrap items-end gap-5">
+          {SAMPLE_CUSTOM_ICONS.slice(0, 3).map(({ name, color, icon }) => (
+            <div key={`ws-${name}`} className="flex flex-col items-center gap-1.5">
+              <WorkspaceIcon label={name.slice(0, 2).toUpperCase()} shape="custom" color={color} custom={icon} large />
+              <span className="text-xs text-kumo-subtle">{name}</span>
+            </div>
+          ))}
+          {SAMPLE_CUSTOM_GADGET_ICONS.map(({ name, color, icon }) => (
+            <div key={`gd-${name}`} className="flex flex-col items-center gap-1.5">
+              <div className="flex items-end gap-2">
+                <AppPinIcon look={{ icon: 'custom', color, custom: icon }} />
+                <AppPinIcon look={{ icon: 'custom', color, custom: icon }} small />
+                <GadgetIcon icon="custom" color={color} custom={icon} className="size-4" />
+              </div>
+              <span className="text-xs text-kumo-subtle">{name}</span>
+            </div>
+          ))}
+        </div>
         <div className="grid grid-cols-10 justify-items-center gap-4 self-start">
           <WorkspaceIcon label="Ws" large />
           {GADGET_ICONS.map((icon) => (
@@ -408,7 +631,7 @@ const WorkspaceIconsPage = () => (
         </div>
       </div>
     </Section>
-    <Section title="GadgetIconPicker (a gadget’s icon on its settings page: click it to choose its picture and its colour)">
+    <Section title="GadgetIconPicker (a gadget’s icon on its settings page: click it to choose its custom icon, a preset, or its colour)">
       <GadgetIconPickerPreview />
     </Section>
   </>
