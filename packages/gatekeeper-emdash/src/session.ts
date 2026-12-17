@@ -2409,6 +2409,18 @@ export class Actions {
           );
       }
       if (
+        e instanceof ProviderError &&
+        e.status === 403 &&
+        (e.code === "INSUFFICIENT_SCOPE" || e.code === "FORBIDDEN") &&
+        ((x.ref.kind === "Schema" && x.method === "reorderCollections") ||
+          x.ref.kind === "CollectionModel")
+      )
+        throw new ActionApplyError(
+          dispatched
+            ? "EmDash refused the schema change. Use an administrator connection with schema:write access."
+            : "EmDash refused the schema check. Use an administrator connection with schema:read access.",
+        );
+      if (
         dispatched &&
         e instanceof ProviderError &&
         ((x.ref.kind === "Schema" && x.method === "reorderCollections") ||
@@ -2434,10 +2446,6 @@ export class Actions {
         x.method === "update" &&
         e instanceof ProviderError
       ) {
-        if (e.status === 403 && (e.code === "INSUFFICIENT_SCOPE" || e.code === "FORBIDDEN"))
-          throw new ActionApplyError(
-            "EmDash refused the collection update. Use an administrator connection with schema:write access.",
-          );
         // The registry validates both pointers before writing any settings.
         if (e.status === 400 && e.code === "INVALID_TITLE_FIELD")
           throw new ActionApplyError(

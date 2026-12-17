@@ -4,6 +4,7 @@ import {
   collectionColumns,
   validColumns,
   validSlugOrder,
+  targetsCollectionModel,
   assignmentIssue,
   sameRedirect,
   sameSignupDomain,
@@ -1395,6 +1396,14 @@ export async function sendChange(
   if (r.kind === "Asset" && method === "replaceImage") requireReplacementGrant(grant);
   requireWriteAccess(r, method, a);
   checkContentKeys(r, method, a);
+  if (targetsCollectionModel(r, method) && change.targetId) {
+    const current = check.savedCollection ?? (await collectionForEdit(api, str(r.id), {}));
+    if (current.id !== change.targetId)
+      throw new ActionApplyError(
+        "The collection was replaced. Reopen the model and submit this edit again.",
+      );
+    check.savedCollection = current;
+  }
   const path = () => entryPath(r),
     id = () => seg(r.id);
   const argId = () => seg(a.id);
@@ -2329,25 +2338,25 @@ export async function checkEdit(
       "Custom fields may affect other translations. Open this credit through Bylines.",
     );
   await ensureParent(api, r);
-  if (r.kind === "CollectionModel" && method === "update") {
-    const settings = obj(a.settings);
+  if (targetsCollectionModel(r, method)) {
+    // A binding follows its slug. An individual edit targets the row that
+    // existed when it was queued. Existing-field edits pin the field below.
+    const settings = method === "update" ? obj(a.settings) : {};
+    const saved = check.effectiveCollection ?? (await collectionForEdit(api, str(r.id), settings));
+    if (preview) preview.targetId = str(saved.id);
+    else check.savedCollection = saved;
+    if (method !== "update") return false;
     const clears = collectionClears(settings);
     const assigning = settings.titleField != null || settings.dateField != null;
-    if (!clears.length && settings.admin === undefined && !assigning) return false;
-    const saved = check.effectiveCollection ?? (await collectionForEdit(api, str(r.id), settings));
     if (assigning) {
       const issue = assignmentIssue(settings, rows(saved.fields ?? []));
       if (issue) throw new ActionApplyError(issue);
     }
-    if (!preview) check.savedCollection = saved;
     const next = collectionColumns(settings);
     const previous = collectionColumns(saved) ?? null;
     if (settings.admin !== undefined) validateColumns(next ?? previous ?? undefined);
     if (next) {
-      if (preview) {
-        preview.previousColumns = previous;
-        preview.targetId = str(saved.id);
-      }
+      if (preview) preview.previousColumns = previous;
       // Rule 1. Reordering or extending the selection preserves all columns.
       if (previous?.some((slug) => !next.includes(slug))) return true;
     }

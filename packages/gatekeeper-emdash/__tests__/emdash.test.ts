@@ -2347,6 +2347,7 @@ describe("queued changes", () => {
       await expect(sendChange(api, grant, legacy)).rejects.toThrow("reopen");
       expect(send).toHaveBeenCalledTimes(1);
       expect(queue.submitAction).toHaveBeenCalledTimes(1);
+      get.mockResolvedValue({ item: { slug: "news", id: "replacement" } });
       await schema.child("CollectionModel", "news").write("update", args);
       const [edit, approval] = queue.submitAction.mock.calls[1];
       expect(JSON.stringify(approval)).toContain("Collection slug");
@@ -2360,6 +2361,51 @@ describe("queued changes", () => {
       ]);
     },
   );
+  it.each([
+    { method: "update", args: { settings: { supports: ["seo"], label: "New" } } },
+    { method: "addField", args: { field: { slug: "headline", label: "Headline", type: "text" } } },
+    { method: "reorderFields", args: { slugs: ["slugShared"] } },
+  ])(
+    "checks the saved collection at submission and before dispatch for $method",
+    async ({ method, args }) => {
+      const { session, get, queue, actions, send } = setup();
+      const schema = await session({ kind: "Schema" });
+      const posts = schema.child("CollectionModel", "posts");
+      get.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
+      await expect(posts.write(method, args)).rejects.toThrow("collection changed");
+      expect(queue.submitAction).not.toHaveBeenCalled();
+      await posts.write(method, args);
+      const [action] = queue.submitAction.mock.calls[0];
+      const replacement = { ...model, id: "replacement" };
+      get.mockImplementation(async (path) =>
+        path === "schema/collections" ? { items: [replacement] } : { item: replacement },
+      );
+      expect(await posts.read("read")).toMatchObject({ fields: model.fields, label: model.label });
+      expect(await schema.read("listCollections")).toEqual([
+        { slug: model.slug, label: model.label },
+      ]);
+      const { failed } = await actions.applyResult(action);
+      expect(failed).toMatchObject({
+        retryable: false,
+        message: expect.stringContaining("replaced"),
+      });
+      expect(failed?.outcomeUnknown).toBeFalsy();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+  it("states the sidebar reset behavior for partial and empty collection orders", async () => {
+    const { session, queue } = setup();
+    const schema = await session({ kind: "Schema" });
+    await schema.write("reorderCollections", { slugs: ["posts"] });
+    await schema.write("reorderCollections", { slugs: [] });
+    const [partial, empty] = queue.submitAction.mock.calls.map(([, approval]) =>
+      JSON.stringify(approval),
+    );
+    expect(partial).toContain("Omitted collections lose their saved positions");
+    expect(partial).toContain("alphabetical order");
+    expect(empty).toContain("Reset the entire collection sidebar");
+    expect(empty).toContain("every saved position");
+  });
   it("keeps malformed schema orders out of the queue, legacy previews and delivery", async () => {
     const { session, queue, send, api } = setup();
     const fields = [
@@ -2408,6 +2454,10 @@ describe("queued changes", () => {
       for (const [status, code, uncertain] of [
         [400, "VALIDATION_ERROR", false],
         [404, "COLLECTION_NOT_FOUND", false],
+        [403, "FORBIDDEN", false],
+        [403, "INSUFFICIENT_SCOPE", false],
+        [403, "UNEXPECTED", true],
+        [500, "FORBIDDEN", true],
         [500, "VALIDATION_ERROR", true],
       ] as const) {
         await resource.write(method, { slugs: ["title"] });
@@ -2416,7 +2466,9 @@ describe("queued changes", () => {
         expect(failed?.retryable).toBe(false);
         expect(!!failed?.outcomeUnknown).toBe(uncertain);
         if (!uncertain)
-          expect(failed?.message).toContain(catalog ? "listCollections()" : "listFields()");
+          expect(failed?.message).toContain(
+            status === 403 ? "schema:write" : catalog ? "listCollections()" : "listFields()",
+          );
       }
     },
   );

@@ -43,6 +43,7 @@ import {
   previewCatalog,
   previewCollectionSettings,
   assignsCollectionField,
+  targetsCollectionModel,
   systemDate,
   previewTermUpdates,
   setsTermParent,
@@ -797,7 +798,7 @@ export async function collectionForEdit(
   };
   const row = await read(path);
   const saved = row && record(row);
-  if (!saved || saved.slug !== slug)
+  if (!saved || saved.slug !== slug || !saved.id)
     throw new ActionApplyError("The collection changed. Read the schema again.");
   if (Array.isArray(saved.fields)) return saved;
   const requested = new Set<string>();
@@ -2339,10 +2340,15 @@ export async function lookup(
   const staleActions = new Set<string>();
   function checkCollectionTarget(row: Data) {
     for (const change of pending) {
+      const slug = row.slug ?? r.id;
       if (
-        change.method === "deleteCollection" &&
-        change.args.slug === (row.slug ?? r.id) &&
-        (!row.id || row.id !== change.args.collectionId)
+        (change.method === "deleteCollection" &&
+          change.args.slug === slug &&
+          (!row.id || row.id !== change.args.collectionId)) ||
+        (targetsCollectionModel(change.ref, change.method) &&
+          change.ref.id === slug &&
+          change.targetId &&
+          change.targetId !== row.id)
       )
         staleActions.add(change.key);
     }

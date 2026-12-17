@@ -536,7 +536,8 @@ export interface EmDashSchema {
   /** Deletes a collection with no active or trashed entries, its relations and the related reference fields in other collections. Requires review, draft access and access to EmDash's relation inventory. */
   deleteCollection(slug: string): Promise<void>;
 
-  /** Sets the display order of the named collections. */
+  /** Pass the full desired sidebar order. Omitted collections lose their saved positions
+   * and follow in alphabetical order. Pass [] to reset the entire sidebar to alphabetical order. */
   reorderCollections(slugs: string[]): Promise<void>;
 
   /** Lists tables that EmDash can register as collections. */
@@ -668,7 +669,7 @@ export interface EmDashCollectionModel {
   /** Deletes the selected field and its stored values. A replacement under the same slug requires a new decision. */
   deleteField(slug: string): Promise<void>;
 
-  /** Sets the order of fields in the editor. */
+  /** Sets positions for the named fields in the editor. Unlisted fields keep their positions. */
   reorderFields(slugs: string[]): Promise<void>;
 }
 

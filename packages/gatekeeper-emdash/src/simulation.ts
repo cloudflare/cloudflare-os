@@ -1106,6 +1106,14 @@ export function assignmentIssue(settings: Data, fields: Data[]) {
     return "Choose an existing datetime field or publishedAt, createdAt or updatedAt for dateField, or pass null to clear it.";
 }
 
+/** For these edits targetId identifies the collection. Field edits use the field ID. */
+export function targetsCollectionModel(ref: Ref, method: string) {
+  return (
+    ref.kind === "CollectionModel" &&
+    (method === "update" || method === "addField" || method === "reorderFields")
+  );
+}
+
 export function assignsCollectionField(change: Change) {
   if (change.ref.kind !== "CollectionModel" || change.method !== "update") return false;
   const settings = obj(change.args.settings);

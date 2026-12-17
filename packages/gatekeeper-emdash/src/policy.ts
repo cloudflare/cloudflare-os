@@ -336,6 +336,11 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (x.method === "deleteField")
     summary =
       "Delete this field and all its stored values. This can clear the title or date setting and disable public search for the collection.";
+  if (x.method === "reorderCollections")
+    summary =
+      Array.isArray(x.args.slugs) && !x.args.slugs.length
+        ? "Reset the entire collection sidebar to alphabetical order. This clears every saved position."
+        : "Replace the collection sidebar order. Omitted collections lose their saved positions and follow in alphabetical order.";
   if (x.method === "createCollection")
     summary =
       "Create this collection. EmDash may first finish a pending deletion at the same slug and permanently drop the previous content table and shared records, even if creation fails.";
