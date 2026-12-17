@@ -132,6 +132,7 @@ type Answer = {
   targetId?: string;
   revision?: string | null;
   result?: Data;
+  replacedPlugin?: boolean;
 };
 // A plugin binding only has plugin calls. Retain bounded terminal outcomes
 // independently of the pending journal. Other bindings keep their ID mappings.
@@ -428,7 +429,7 @@ export class Actions {
       maxTotalBytes: 64 * 1024 * 1024,
     });
   }
-  #savePluginResult(x: Change, result: Data) {
+  #savePluginResult(x: Change, result: Data, replacedPlugin = false) {
     const bounded = boundedPluginResult(result);
     this.storage.transactionSync(() => {
       const { kv } = this.storage;
@@ -437,7 +438,7 @@ export class Actions {
       const retained = history.filter((id) => id !== key);
       retained.push(key);
       while (retained.length > retainedPluginResults) kv.delete(retained.shift()!);
-      kv.put(key, { epoch: x.epoch, result: bounded });
+      kv.put(key, { epoch: x.epoch, result: bounded, replacedPlugin });
       kv.put("pluginResults", retained);
     });
   }
@@ -490,7 +491,9 @@ export class Actions {
 
   #answer(key: string, epoch: string) {
     const answer = this.storage.kv.get<Answer>("answer:" + key);
-    if (answer && answer.epoch !== epoch)
+    // epoch() has verified the binding identity. Only a locally generated
+    // replacement refusal can be polled across grants, never plugin output.
+    if (answer && answer.epoch !== epoch && !answer.replacedPlugin)
       throw new Error("Reopen this resource after reconnecting EmDash.");
     return answer;
   }
@@ -1730,7 +1733,10 @@ export class Actions {
       const api = this.api.forAction(x.epoch, () => {
         dispatched = true;
       });
-      const check: EditCheck = { threadPages: this.#threadPages(ref, x.epoch) };
+      const check: EditCheck = {
+        threadPages: this.#threadPages(ref, x.epoch),
+        assignmentGroup: x.assignmentGroup,
+      };
       if (ref.kind === "Byline" || ref.kind === "Bylines")
         await checkBylineFields(api, ref, x.method, args);
       const requiresReview = await checkEdit(api, ref, x.method, args, check);
@@ -2353,9 +2359,10 @@ export class Actions {
       // its new fingerprint, whereas a catalog outage can still be retried.
       const changed = x.method === "call" && !dispatched && e instanceof PluginDefinitionError;
       let failure = e;
-      if (!dispatched && e instanceof McpCredentialChangedError && e.change === "replaced") {
-        // A queued action cannot move to another grant. Retain the fixed
-        // refusal for plugin polling, with the original binding's fence.
+      const replaced =
+        !dispatched && e instanceof McpCredentialChangedError && e.change === "replaced";
+      if (replaced) {
+        // A queued action cannot move to another grant.
         failure = new ActionApplyError(e.message);
       } else if (changed) {
         failure = new ActionApplyError(
@@ -2376,11 +2383,15 @@ export class Actions {
       if (!dispatched && !(failure instanceof ActionApplyError)) throw failure;
       releaseFile = true;
       if (x.method === "call")
-        this.#savePluginResult(x, {
-          state: "failed",
-          message:
-            failure instanceof ActionApplyError ? failure.message : APPLY_OUTCOME_UNKNOWN_MESSAGE,
-        });
+        this.#savePluginResult(
+          x,
+          {
+            state: "failed",
+            message:
+              failure instanceof ActionApplyError ? failure.message : APPLY_OUTCOME_UNKNOWN_MESSAGE,
+          },
+          replaced,
+        );
       if (failure instanceof ActionApplyError) throw failure;
       if (x.method === "updateAnchors" && failure instanceof ActionOutcomeUnknownError)
         throw failure;

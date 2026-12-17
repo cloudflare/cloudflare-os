@@ -166,14 +166,14 @@ export interface EmDashCollectionEntry extends EmDashEntry {
   /** Releases this chat's lease. Reports a failed action if it has expired or belongs to another chat. */
   releaseLock(): Promise<void>;
 
-  /** Reads local terms and untranslated assignments. Observers need draft access. Wait for pending replacements or deletions affecting this selection before reading it again. */
+  /** Reads local terms and untranslated assignments. Observers need draft access. Wait for pending replacements, translations or deletions affecting this selection before reading it again. */
   terms(taxonomy: string): Promise<{
     terms: EmDashTermSummary[];
     unresolved: { translationGroup: string; availableLocales: string[] }[];
     expectedTermIds: string[];
   }>;
 
-  /** Replaces terms across the translation group. On a saved entry, pass expectedTermIds from terms() and retain the IDs to keep in termIds. */
+  /** Requires approval. Replaces terms across the translation group, including published and scheduled entries. On a saved entry, pass expectedTermIds from terms() and retain the IDs to keep in termIds. */
   setTerms(taxonomy: string, termIds: string[], expectedTermIds: string[]): Promise<void>;
 }
 

@@ -28,6 +28,7 @@ import { readBytesCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/
 import type { ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
 import {
   asset,
+  assignmentEntry,
   assertId,
   collectionPath,
   draftSnapshot,
@@ -1953,6 +1954,7 @@ export type EditCheck = {
   threadPages?: ThreadPages;
   oversizedPlanDigest?: string;
   preview?: ChangePreview;
+  assignmentGroup?: string;
   contentToolFields?: Data;
   selectedField?: Data;
   /** Apply-time row, never persisted or copied from the submission preview. */
@@ -2352,6 +2354,16 @@ export async function checkEdit(
     } else await entry(api, { ...r, kind: "Entry", id: r.entry });
     return false;
   }
+  if (r.kind === "Entry" && method === "setTerms") {
+    if (r.single) throw new ActionApplyError("Change term assignments through the collection.");
+    const item = await assignmentEntry(api, r);
+    const group = str(item.translationGroup);
+    if (preview) preview.assignmentGroup = group;
+    else if (check.assignmentGroup !== group)
+      throw new ActionApplyError("The entry's translation group changed. Read terms() again.");
+    // Rule 5. Translations omit scheduling details and can hide siblings.
+    return true;
+  }
   const { item, revision } = await entry(api, r);
   if (method === "postComment" && (item.status !== "published" || item.deletedAt != null))
     throw new ActionApplyError("Visitor comments require a published entry outside Trash.");
@@ -2376,8 +2388,7 @@ export async function checkEdit(
     );
     return false;
   }
-  if (!["update", "publish", "schedule", "restoreRevision", "setTerms"].includes(method))
-    return false;
+  if (!["update", "publish", "schedule", "restoreRevision"].includes(method)) return false;
   const changes = obj(a.changes ?? {});
   let live = !!item.scheduledAt || item.status === "scheduled";
   const savedSeo = obj(item.seo ?? {});
@@ -2387,7 +2398,7 @@ export async function checkEdit(
     "image",
     "canonical",
   ]).some((key) => !!savedSeo[key]);
-  let writesGroup = method === "setTerms";
+  let writesGroup = false;
   if (method === "update") {
     if (bylineConflict(item, changes))
       throw new ActionApplyError("The bylines changed. Read the entry again before saving.");

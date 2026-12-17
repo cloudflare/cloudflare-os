@@ -15,7 +15,7 @@ import {
   ensureParent,
   entry,
   entryPath,
-  visibleVariant,
+  assignmentEntry,
   flattenTerms,
   termInventory,
   modelPath,
@@ -1063,6 +1063,76 @@ function pendingAssignment(
       : Object.hasOwn(replacements, key);
   }
   return false;
+}
+
+// Term assignments store groups. A translation of any sibling can displace
+// the fallback ID used for optimistic concurrency, or resolve a missing group.
+async function checkAssignmentTranslations(
+  api: Source,
+  taxonomy: string,
+  changes: Change[],
+  data: Data,
+  terms: Data[],
+  unresolved: Data[],
+  wait: string,
+  add: (kind: string, ...ids: unknown[]) => void,
+) {
+  if (!changes.length || (!terms.length && !unresolved.length)) return;
+  const groups = new Map<string, string>();
+  const selected = new Map<string, Data>();
+  for (const term of terms) {
+    const group = taxonomyGroup(term);
+    groups.set(str(term.id), group);
+    selected.set(group, term);
+  }
+  const missing = new Set<string>();
+  for (const assignment of unresolved) {
+    const group = str(assignment.translationGroup);
+    missing.add(group);
+    for (const term of rows(assignment.translations)) groups.set(str(term.id), group);
+  }
+  let inventory: Map<string, Data> | undefined;
+  let site: Awaited<ReturnType<typeof siteLocales>> | undefined;
+  for (const change of changes) {
+    const input = obj(change.args.input);
+    const source = str(input.translationOf);
+    let group = groups.get(source);
+    if (!group && !temporary(source)) {
+      // The source may itself be an unselected sibling.
+      inventory ??= await termInventory(api, taxonomy);
+      add("term-list", taxonomy);
+      const row = inventory.get(source);
+      if (row) group = taxonomyGroup(row);
+    }
+    if (!group) continue;
+    groups.set(change.key, group);
+    if (missing.has(group)) throw new Error(wait);
+    const term = selected.get(group);
+    if (!term) continue;
+    const locale = data.entryLocale;
+    const target = input.locale ?? data.defaultLocale;
+    if (typeof target !== "string" || typeof locale !== "string") throw new Error(wait);
+    // A configured alias may rank below a new canonical variant. Only
+    // rule out an effect when we know the locale's canonical spelling.
+    const requested = locale.toLowerCase();
+    const next = target.toLowerCase();
+    if (data.implicitDefaultLocale) {
+      if (term.locale === locale || next !== requested) continue;
+    } else if (data.implicitDefaultLocale === false) {
+      site ??= await siteLocales(api);
+      const local = site.canonical.get(requested);
+      const translated = site.canonical.get(next);
+      if (
+        local &&
+        (term.locale === local ||
+          (translated && translated !== local && translated !== site.fallback))
+      ) {
+        add("content-locales");
+        continue;
+      }
+    }
+    throw new Error(wait);
+  }
 }
 
 async function siteLocales(api: Source) {
@@ -2828,16 +2898,14 @@ export async function lookup(
       );
     }
     case "Entry.terms": {
-      // The selection can be tiny even for entries over the body limit.
-      const item = await visibleVariant(api, str(r.collection), str(r.id));
-      if (!item) throw new Error("EmDash returned a different resource. Select it again.");
-      if (r.locale !== undefined && item.locale !== r.locale) throw new Error("The entry moved.");
+      const item = await assignmentEntry(api, r);
       const taxonomy = str(a.taxonomy);
       // Every locale shares one assignment list. Deleting a family through
       // a pending translation removes the saved assignments too.
       const family = new Set([taxonomy]);
       for (const change of pending) if (createsTaxonomy(change, taxonomy)) family.add(change.key);
       const deletions = new Set<unknown>();
+      const translations: Change[] = [];
       const wait =
         "Wait for the taxonomy change to be decided, then read terms() again for the current selection.";
       for (const change of pending) {
@@ -2845,6 +2913,8 @@ export async function lookup(
         if (change.ref.kind !== "Taxonomy" || !family.has(str(change.ref.id))) continue;
         if (change.method === "delete") throw new Error(wait);
         if (change.method === "deleteTerm") deletions.add(change.args.id);
+        if (change.method === "createTerm" && obj(change.args.input).translationOf)
+          translations.push(change);
       }
       const d = await api.get(current() + "/terms/" + seg(taxonomy));
       const terms = rows(d.terms);
@@ -2857,6 +2927,16 @@ export async function lookup(
           unresolved.some((x) => rows(x.translations).some((t) => deletions.has(t.id))))
       )
         throw new Error(wait);
+      await checkAssignmentTranslations(
+        api,
+        taxonomy,
+        translations,
+        d,
+        terms,
+        unresolved,
+        wait,
+        add,
+      );
       // The terms response does not attest to publication. Even a resolved
       // selection can have been read after the entry was unpublished.
       add("draft", r.collection, r.id);

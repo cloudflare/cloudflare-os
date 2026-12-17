@@ -9,7 +9,7 @@ import type { Change } from "./writes";
 // capabilities inherit only the groups that are reachable from the binding.
 const eligible: Partial<Record<Kind, string>> = {
   Collection: "createDraft createTranslation duplicate",
-  Entry: "update setTerms releaseLock",
+  Entry: "update releaseLock",
   // Rule 1 allows restore. EmDash clears the live revision and schedule and restores a draft.
   TrashedEntry: "restore",
   Discussion: "start updateAnchors",
@@ -40,10 +40,10 @@ const eligible: Partial<Record<Kind, string>> = {
 const reviewOnly: Partial<Record<Kind, string>> = {
   // Rule 5 covers publication, including a visitor comment that can go live immediately.
   // Rule 1 covers unpublished removals, discarded drafts and trash.
-  // Restoring a revision also replaces live references on the translation group.
+  // Rule 5. Term assignments and restored references can affect live or scheduled translations.
   // Rule 7. Even a claim without takeover can revoke a same-account lease.
   Entry:
-    "acquireLock restoreRevision postComment publish unpublish schedule unschedule discardDraft trash",
+    "acquireLock restoreRevision setTerms postComment publish unpublish schedule unschedule discardDraft trash",
   // Rule 1 covers permanent deletion, replacement and cleanup.
   TrashedEntry: "deletePermanently",
   // Rule 2 covers email to earlier participants, even on replies without mentions.
@@ -184,12 +184,6 @@ export function verdict(ref: Ref, method: string, args: Data, requiresReview: bo
     obj(args.input).customFields !== undefined
   )
     return false;
-  if (
-    method === "setTerms" &&
-    Array.isArray(args.expectedTermIds) &&
-    args.expectedTermIds.some((id) => !Array.isArray(args.termIds) || !args.termIds.includes(id))
-  )
-    return false;
   if (ref.kind === "Entry" && method === "update") {
     const change = obj(args.changes);
     // Rule 1. EmDash compares only locale-visible credits but replaces all of them.
@@ -310,6 +304,9 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
           " If the replacement media is unavailable the section will have no preview image.";
     }
   }
+  if (x.method === "setTerms")
+    summary =
+      "Replace the term selection for all translations of this entry. The change can affect published or scheduled content.";
   if (x.method === "rebuildSearch")
     summary =
       "Rebuild search for this collection. EmDash drops the live search index before recreating it. The collection can disappear from public search during the rebuild and stay missing if it fails.";

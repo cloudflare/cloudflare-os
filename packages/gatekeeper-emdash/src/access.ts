@@ -115,9 +115,9 @@ export async function ensureParent(api: Source, r: Ref) {
 const revisionEditors = (collection: string, target: string) =>
   collectionPath(collection) + "/" + seg(target) + "/revisions/editors";
 
-/** The translations route omits entry bodies and hides unpublished variants
- * from subscribers. A slug match or a different locale cannot prove access. */
-export async function visibleVariant(
+// The translations route omits entry bodies and hides unpublished variants
+// from subscribers. A slug match cannot prove access.
+async function visibleVariant(
   api: Source,
   collection: string,
   id: string,
@@ -125,6 +125,15 @@ export async function visibleVariant(
   const data = await api.get(collectionPath(collection) + "/" + seg(id) + "/translations");
   const variant = rows(data.translations).find((item) => item.id === id);
   return variant && { ...variant, translationGroup: data.translationGroup };
+}
+
+/** Assignment routes accept slugs and omit the resolved entry ID.
+ * Use the exact visible translation without loading the full entry. */
+export async function assignmentEntry(api: Source, ref: Ref) {
+  const item = await visibleVariant(api, str(ref.collection), str(ref.id));
+  if (!item) throw new Error("EmDash returned a different resource. Select it again.");
+  if (ref.locale !== undefined && item.locale !== ref.locale) throw new Error("The entry moved.");
+  return item;
 }
 
 // EmDash shows all menu links to draft readers. Other readers can see

@@ -14883,7 +14883,7 @@ describe("domain behavior and observer coverage", () => {
       expect(sessionTypes(source, ref.kind).includes("terms(")).toBe(allowed);
       expect(sessionTypes(source, ref.kind).includes("setTerms(")).toBe(allowed);
       expect(allowedKinds({ ...grant, ref }).some((k) => k.tag === "emdash-entry-setterms")).toBe(
-        allowed,
+        false,
       );
     }
     const { session, queue, get } = setup();
@@ -15069,6 +15069,74 @@ describe("domain behavior and observer coverage", () => {
       expect(await entry.read("terms", selection)).toMatchObject(expected);
     },
   );
+  it.each(["fallback", "sibling", "unresolved"])(
+    "withholds only assignments affected by a pending translation (%s)",
+    async (variant) => {
+      const { session, get, actions, queue } = hierarchicalTerms();
+      const term = { id: "english", locale: "en", translationGroup: "family" };
+      const sibling = { ...term, id: "german", locale: "de" };
+      const assigned =
+        variant === "unresolved"
+          ? {
+              terms: [],
+              unresolved: [
+                { translationGroup: "family", availableLocales: ["de"], translations: [sibling] },
+              ],
+            }
+          : { terms: [term], unresolved: [] };
+      get.mockImplementation(async (path) => {
+        if (path.endsWith("/translations")) {
+          const id = path.split("/")[2];
+          return {
+            translationGroup: id,
+            translations: [{ id, locale: "fr", status: "published" }],
+          };
+        }
+        if (path === "taxonomies/topics/terms") return { terms: [term, sibling] };
+        if (path === "manifest")
+          return { i18n: { defaultLocale: "en", locales: ["en", "de", "fr"] } };
+        if (path.startsWith("content/"))
+          return {
+            entryLocale: "fr",
+            defaultLocale: "en",
+            implicitDefaultLocale: false,
+            ...(path.includes("/fr2/") ? { terms: [{ id: "other" }], unresolved: [] } : assigned),
+          };
+        throw new Error("Unexpected " + path);
+      });
+      const taxonomy = await session({ kind: "Taxonomy", id: "topics" }, "editing");
+      await taxonomy.write("createTerm", {
+        input: {
+          label: "Nouvelles",
+          locale: "fr",
+          translationOf: variant === "fallback" ? term.id : sibling.id,
+        },
+      });
+      const ref = { ...collectionEntry, id: "fr1", locale: "fr" };
+      const entry = await session(ref, "editing");
+      const unrelated = await session({ ...ref, id: "fr2" }, "editing");
+      const other = await session(ref, "other");
+      const selection = { taxonomy: "topics" };
+      const saved = { expectedTermIds: [variant === "unresolved" ? sibling.id : term.id] };
+      await expect(entry.read("terms", selection)).rejects.toThrow("read terms() again");
+      expect(await unrelated.read("terms", selection)).toMatchObject({
+        expectedTermIds: ["other"],
+      });
+      expect(await other.read("terms", selection)).toMatchObject(saved);
+      expect(await entry.read("terms", { taxonomy: "tags" })).toMatchObject(saved);
+      await actions.reject(queue.submitAction.mock.calls[0][0]);
+      expect(await entry.read("terms", selection)).toMatchObject(saved);
+      if (variant === "fallback") {
+        await taxonomy.write("createTerm", {
+          input: { label: "Nachrichten", locale: "de", translationOf: term.id },
+        });
+        expect(await entry.read("terms", selection)).toMatchObject(saved);
+        expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toContain(
+          requirements(origin, [["content-locales"]])[0],
+        );
+      }
+    },
+  );
   it("withholds stale assignment baselines only in the editing branch and taxonomy", async () => {
     const { session, get, actions, queue } = setup();
     get.mockImplementation(async (path) => {
@@ -15134,9 +15202,27 @@ describe("domain behavior and observer coverage", () => {
     ).rejects.toThrow("read terms()");
     expect(queue.submitAction).not.toHaveBeenCalled();
   });
+  it("requires approval even to add terms and checks the exact entry and translation group again before dispatch", async () => {
+    const { session, queue, actions, get, send } = setup();
+    const entry = await session(collectionEntry);
+    const add = () =>
+      entry.write("setTerms", { taxonomy: "topics", termIds: ["new"], expectedTermIds: [] });
+    get.mockResolvedValueOnce({
+      translationGroup: "g1",
+      translations: [{ ...story, id: "other", slug: story.id }],
+    });
+    await expect(add()).rejects.toThrow("different resource");
+    get.mockResolvedValueOnce({ translationGroup: "g1", translations: [story] });
+    await add();
+    const [id, description] = queue.submitAction.mock.calls[0];
+    expect(description.autoApprovable).toBe(false);
+    get.mockResolvedValueOnce({ translationGroup: "g2", translations: [story] });
+    await expect(actions.apply(id)).rejects.toThrow("translation group changed");
+    expect(send).not.toHaveBeenCalled();
+  });
   it("marks a rejected term precondition as a definite conflict", async () => {
     const { session, get, queue, send, actions } = setup();
-    get.mockResolvedValue({ item: { ...story, translationGroup: null }, _rev: "1" });
+    get.mockResolvedValue({ translationGroup: story.id, translations: [story] });
     const entry = await session({ ...article, single: false });
     await entry.write("setTerms", {
       taxonomy: "topics",
@@ -15148,9 +15234,11 @@ describe("domain behavior and observer coverage", () => {
   });
   it("preserves the original term selection when replacing assignments", async () => {
     const { session, send, queue, actions, get } = setup();
-    get
-      .mockResolvedValueOnce({ item: { ...story, translationGroup: null }, _rev: "1" })
-      .mockResolvedValueOnce({ item: { ...story, translationGroup: null }, _rev: "1" });
+    get.mockImplementation(async (path) => {
+      if (path === "content/posts/en1/translations")
+        return { translationGroup: story.id, translations: [story] };
+      throw new Error("Do not load the large entry body");
+    });
     await (
       await session({ ...article, single: false })
     ).write("setTerms", {
@@ -17240,9 +17328,13 @@ describe("domain behavior and observer coverage", () => {
     async (change) => {
       const name = "plugin__example";
       const ref = { kind: "PluginTools" } as const;
-      const { session, actions, queue, api } = setup({ ...grant, ref, tools: { [name]: "hash" } });
+      const { session, actions, queue, api, epoch } = setup({
+        ...grant,
+        ref,
+        tools: { [name]: "hash" },
+      });
       const real = new EmDashApi(origin, {
-        epoch: async () => "first",
+        epoch,
         getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
         transferScopes: async () => [],
         hasPluginScope: async () => true,
@@ -17251,7 +17343,10 @@ describe("domain behavior and observer coverage", () => {
         noteCredentialsExpired: async () => change,
       });
       api.forAction = real.forAction.bind(real);
-      const calls = vi.fn(async () => new Response(null, { status: 401 }));
+      const calls = vi.fn(async () => {
+        if (change === "replaced") epoch.mockResolvedValue("second");
+        return new Response(null, { status: 401 });
+      });
       vi.stubGlobal("fetch", calls);
       try {
         const tools = await session(ref);
@@ -17264,7 +17359,8 @@ describe("domain behavior and observer coverage", () => {
         if (change === "replaced") {
           expect(failed?.message).toContain("Reopen the resource");
           expect(await poll.read("result")).toEqual({ state: "failed", message: failed?.message });
-          await expect(actions.apply(action)).rejects.toThrow("Reopen the resource");
+          epoch.mockRejectedValueOnce(new Error("EmDash identity changed"));
+          await expect(poll.read("result")).rejects.toThrow("identity changed");
         } else {
           expect(failed?.message).toContain("Retry");
           expect(await poll.read("result")).toEqual({ state: "pending" });
