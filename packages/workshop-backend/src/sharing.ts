@@ -208,7 +208,8 @@ export class SharingManager {
       private storage: SharingStorage,
       private ownerProfileId: string,
       private ownerInvitesOnly: () => boolean,
-      private gadgetExists: (gadgetId: WorkpieceId) => boolean) {}
+      private gadgetExists: (gadgetId: WorkpieceId) => boolean,
+      private gadgetPending?: (gadgetId: WorkpieceId) => boolean) {}
 
   // Throw if share links are disabled by `ownerInvitesOnly`. Redemption refusals surface
   // from open(), so they carry the `shareLinksDisabled` open-workspace code; link management throws
@@ -241,6 +242,9 @@ export class SharingManager {
   #grantFields(grant: CollaboratorGrant): GrantFields {
     if (grant === "workspace") return {role: "build"};
     if (!this.gadgetExists(grant.gadgetId)) {
+      if (this.gadgetPending?.(grant.gadgetId)) {
+        throw new Error("Keep this gadget's pending changes before sharing it.");
+      }
       throw new Error(`No such gadget: ${grant.gadgetId}`);
     }
     let {gadgetId, mode} = grant;

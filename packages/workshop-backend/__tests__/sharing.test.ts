@@ -41,12 +41,15 @@ const OWNER = "owner@example.com";
 function makeManager(opts: {
   ownerInvitesOnly?: () => boolean;
   gadgets?: Iterable<WorkpieceId>;
+  pendingGadgets?: Iterable<WorkpieceId>;
 } = {}) {
   let storage = makeStorage();
   let gadgets = new Set<WorkpieceId>(opts.gadgets ?? [1, 2, 3]);
+  let pendingGadgets = new Set<WorkpieceId>(opts.pendingGadgets ?? []);
   let mgr = new SharingManager(
-      storage, OWNER, opts.ownerInvitesOnly ?? (() => false), id => gadgets.has(id));
-  return { storage, gadgets, mgr };
+      storage, OWNER, opts.ownerInvitesOnly ?? (() => false), id => gadgets.has(id),
+      id => pendingGadgets.has(id));
+  return { storage, gadgets, pendingGadgets, mgr };
 }
 
 // A manager whose `ownerInvitesOnly` flag the test can flip at any point.
@@ -329,9 +332,11 @@ describe("addCollaborator", () => {
   });
 
   it("refuses a grant of a gadget that cannot be shared", () => {
-    let { storage, mgr } = makeManager();
+    let { storage, mgr } = makeManager({ pendingGadgets: [4] });
     expect(() => mgr.addCollaborator({ caller: owner, profile: profile("a"), grant: { gadgetId: 9 } }))
         .toThrow("No such gadget: 9");
+    expect(() => mgr.addCollaborator({ caller: owner, profile: profile("a"), grant: { gadgetId: 4 } }))
+        .toThrow("Keep this gadget's pending changes before sharing it.");
     expect(storage.collaborators.get("a")).toBeUndefined();
   });
 
@@ -876,9 +881,11 @@ describe("createShareLink", () => {
   });
 
   it("refuses a link to a gadget that cannot be shared", async () => {
-    let { mgr } = makeManager();
+    let { mgr } = makeManager({ pendingGadgets: [4] });
     await expect(mgr.createShareLink({ caller: owner, grant: { gadgetId: 9 } }))
         .rejects.toThrow("No such gadget: 9");
+    await expect(mgr.createShareLink({ caller: owner, grant: { gadgetId: 4 } }))
+        .rejects.toThrow("Keep this gadget's pending changes before sharing it.");
     expect(mgr.listShareLinkRecords()).toEqual([]);
   });
 
