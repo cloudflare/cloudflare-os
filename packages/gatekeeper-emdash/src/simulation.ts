@@ -380,8 +380,10 @@ export function matchesLayoutDeletion(change: Change, kind: Ref["kind"], row: Da
   return row.name === change.ref.id && (kind !== "Menu" || row.locale === change.ref.locale);
 }
 
-// EmDash stores sort_order in a PostgreSQL integer, even on sites where
-// the application can represent larger positions.
+export function changesAllMenuItems(method: string) {
+  return method === "replaceItems" || method === "delete";
+}
+
 function menuLinkFields(item: Data) {
   return [
     item.sortOrder,
@@ -411,8 +413,8 @@ export async function versionMenuItems(origin: string, menu: Data) {
   for (const item of order) {
     for (const child of children.get(item.id) ?? []) order.push(child);
   }
-  if (order.length !== items.length)
-    throw new Error("EmDash returned a cycle in the menu hierarchy.");
+  // A legacy cycle has no root. Leave those links and their dependants
+  // readable without issuing a deletion version for that component.
   for (const item of order.toReversed()) {
     const nested = children.get(item.id) ?? [];
     item.subtreeVersion = await digest([
@@ -467,6 +469,8 @@ export async function matchesMenuSubtree(items: Data[], change: Change) {
   });
 }
 
+// EmDash stores sort_order in a PostgreSQL integer, even on sites where
+// the application can represent larger positions.
 const maxMenuPosition = 2_147_483_647;
 
 export function validMenuPositions(order: Data[]) {

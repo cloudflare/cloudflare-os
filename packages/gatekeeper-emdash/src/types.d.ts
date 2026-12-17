@@ -1123,8 +1123,8 @@ export interface EmDashMenuDetails extends EmDashMenuInfo {
     id: string;
     parentId: string | null;
     sortOrder: number;
-    /** Identifies this link and all its descendants as seen in this read. */
-    subtreeVersion: string;
+    /** Identifies this link and its descendants. Absent on unverifiable legacy cycles. */
+    subtreeVersion?: string;
   })[];
 }
 
@@ -1156,8 +1156,8 @@ export interface EmDashLayoutMenu extends EmDashMenu {
    * unsaved empty menu may omit the version. Reread and reconcile changes before retrying. */
   replaceItems(items: EmDashMenuReplacementItem[], expectedItemsVersion?: string): Promise<void>;
 
-  /** Deletes the menu and its items. */
-  delete(): Promise<void>;
+  /** Deletes the menu and all links. Wait for pending edits, then pass itemsVersion from read(). */
+  delete(expectedItemsVersion: string): Promise<void>;
 }
 
 /** A reusable content section. */

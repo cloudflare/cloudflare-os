@@ -3931,6 +3931,67 @@ describe("queued changes", () => {
     expect(tool).not.toHaveBeenCalled();
     expect(await menu.read("read")).toMatchObject({ items: [] });
   });
+  it("pins deletion of a whole menu to the links read and shows a stale deletion again", async () => {
+    const { session, get, send, queue, actions } = setup();
+    const layout = await session({ kind: "Layout" });
+    const menu = layout.child("Menu", "main", "en");
+    const saved = { name: "main", id: "nav", locale: "en", items: [] };
+    const changed = { ...saved, items: [{ id: "new", type: "custom", customUrl: "/new" }] };
+    get.mockResolvedValue(saved);
+    const args = { expectedItemsVersion: (await menu.read<Data>("read")).itemsVersion };
+    await expect(menu.write("delete")).rejects.toThrow("itemsVersion");
+    get.mockResolvedValue(changed);
+    await expect(menu.write("delete", args)).rejects.toThrow("itemsVersion");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    get.mockResolvedValue(saved);
+    await menu.write("delete", args);
+    await expect(menu.read("read")).rejects.toThrow("deleted");
+    get.mockImplementation(async (path) => (path === "menus/main" ? changed : { items: [saved] }));
+    expect(await menu.read("read")).toMatchObject({ items: [{ id: "new" }] });
+    expect(await layout.read("listMenus", { locale: "en" })).toMatchObject([{ id: "nav" }]);
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(failed).toMatchObject({
+      retryable: false,
+      message: expect.stringContaining("menu items changed"),
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("keeps valid menu branches usable alongside a legacy cycle", async () => {
+    const { session, get } = setup();
+    const menu = await session({ kind: "Menu", id: "main", locale: "en" });
+    get.mockResolvedValue({
+      id: "nav",
+      locale: "en",
+      items: [
+        { id: "p", parentId: null },
+        { id: "q", parentId: "p" },
+        { id: "loop", parentId: "loop" },
+      ],
+    });
+    const { items } = await menu.read<{ items: Data[] }>("read");
+    expect(items).toHaveLength(3);
+    expect(items[2].subtreeVersion).toBeUndefined();
+    await expect(deleteMenuItem(menu, "loop")).rejects.toThrow("cycle");
+    await deleteMenuItem(menu, "p");
+    expect(await menu.read("read")).toMatchObject({ items: [{ id: "loop" }] });
+  });
+  it("normalizes custom URLs in pending menu updates before reviewing deletion", async () => {
+    const { session, get, send, queue, actions } = setup();
+    const menu = await session({ kind: "Menu", id: "main", locale: "en" });
+    const saved = { id: "nav", locale: "en", items: [{ id: "p", type: "custom", customUrl: "/" }] };
+    get.mockResolvedValue(saved);
+    await menu.write("updateItem", {
+      id: "p",
+      patch: { link: { type: "custom", url: " /updated " } },
+    });
+    expect(await menu.read("read")).toMatchObject({ items: [{ url: "/updated" }] });
+    await deleteMenuItem(menu, "p");
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(send.mock.calls[0][2]).toMatchObject({ customUrl: "/updated" });
+    get.mockResolvedValue({ ...saved, items: [{ ...saved.items[0], customUrl: "/updated" }] });
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    expect(send.mock.calls[1][0]).toBe("DELETE");
+  });
   it("pins a menu deletion to the link and descendants visible to its caller", async () => {
     const { session, queue, get } = setup();
     const menu = await session({ kind: "Menu", id: "main", locale: "en" });
@@ -4007,8 +4068,9 @@ describe("queued changes", () => {
     get.mockResolvedValue(saved);
     await menu.write("addItem", {
       parentId: "p",
-      item: { type: "custom", label: "Child", url: "/child" },
+      item: { type: "custom", label: "Child", url: " /child " },
     });
+    expect(await menu.read("read")).toMatchObject({ items: [{ id: "p" }, { url: "/child" }] });
     await deleteMenuItem(menu, "p");
     send.mockResolvedValueOnce({ item: { id: "saved-child" } });
     await actions.apply(queue.submitAction.mock.calls[0][0]);
@@ -4374,19 +4436,13 @@ describe("queued changes", () => {
     const { session, get, queue } = setup();
     const entry = await session(collectionEntry);
     const snapshot = { id: "old", entryId: story.id, collection: "posts", data: story.data };
-    let failure = new ProviderError(404, "NOT_FOUND");
     let snapshots = [snapshot];
     get.mockImplementation(async (path) => {
-      if (path === "content/posts/en1") throw failure;
-      if (path.endsWith("/trash")) throw new ResponseTooLargeError();
       if (path.endsWith("/revisions")) return { items: snapshots };
-      throw new Error("Unexpected path");
+      throw new ResponseTooLargeError();
     });
     expect(await entry.read("revisions", { limit: 1 })).toMatchObject([{ id: "old" }]);
-    expect(get.mock.calls.map(([path]) => path)).toEqual([
-      "content/posts/en1",
-      "content/posts/en1/revisions",
-    ]);
+    expect(get.mock.calls).toEqual([["content/posts/en1/revisions", { limit: 1 }]]);
     expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
       requirements(origin, [["history", "posts", story.id]]),
     );
@@ -4394,24 +4450,20 @@ describe("queued changes", () => {
       snapshots = [snapshot, { ...snapshot, ...mismatch }];
       await expect(entry.read("revisions")).rejects.toThrow("different entry");
     }
-    get.mockClear();
-    failure = new ProviderError(403, "FORBIDDEN");
+    get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
     await expect(entry.read("revisions")).rejects.toThrow();
-    expect(get).toHaveBeenCalledTimes(1);
-    get.mockResolvedValueOnce({ item: { ...story, id: "other" }, _rev: "1" });
-    await expect(entry.read("revisions")).rejects.toThrow();
-    expect(get).toHaveBeenCalledTimes(2);
+    expect(queue.authorizeObservation).toHaveBeenCalledTimes(1);
   });
   it("checks draft permission for history in Trash and after permanent deletion", async () => {
     const { session, api, get, queue } = setup();
     const entry = await session(collectionEntry);
-    get.mockResolvedValueOnce({ item: story, _rev: "1" }).mockImplementation(async (path) => {
+    get.mockImplementation(async (path) => {
       if (path.endsWith("/revisions"))
         return { items: [{ id: "old", entryId: story.id, collection: "posts", data: {} }] };
       throw new ProviderError(404, "NOT_FOUND");
     });
     await entry.read("revisions");
-    expect(get).toHaveBeenCalledWith("content/posts/en1");
+    expect(get).not.toHaveBeenCalledWith("content/posts/en1");
     const observed = queue.authorizeObservation.mock.calls[0][0].subresources!;
     expect(observed).toEqual(requirements(origin, [["history", "posts", story.id]]));
     get.mockImplementation(async (path) => {
@@ -9224,7 +9276,12 @@ describe("domain behavior and observer coverage", () => {
         widgets: [],
       };
       get.mockImplementation(async (path) => (path.endsWith("/hero") ? row : { items: [row] }));
-      await resource.write("delete");
+      const args =
+        kind === "Menu"
+          ? { expectedItemsVersion: (await resource.read<Data>("read")).itemsVersion }
+          : {};
+      queue.authorizeObservation.mockClear();
+      await resource.write("delete", args);
       expect(queue.authorizeObservation).not.toHaveBeenCalled();
       expect(await layout.read(method, { locale })).toEqual([]);
       await expect(resource.read("read")).rejects.toThrow("deleted");
@@ -9525,7 +9582,13 @@ describe("domain behavior and observer coverage", () => {
       expect(queue.submitAction).not.toHaveBeenCalled();
       const layout = await session({ kind: "Layout" });
       get.mockResolvedValue(item);
-      await layout.child(kind, "hero", ref.locale).write("delete");
+      const resource = layout.child(kind, "hero", ref.locale);
+      await resource.write(
+        "delete",
+        kind === "Menu"
+          ? { expectedItemsVersion: (await resource.read<Data>("read")).itemsVersion }
+          : {},
+      );
       await actions.apply(queue.submitAction.mock.calls[0][0]);
       const path = { Menu: "menus", Section: "sections", WidgetArea: "widget-areas" }[kind];
       expect(send.mock.calls[0].slice(0, 2)).toEqual(["DELETE", path + "/hero"]);

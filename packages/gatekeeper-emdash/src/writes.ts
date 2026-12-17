@@ -15,6 +15,7 @@ import {
   nextMenuPosition,
   termUrlMatches,
   matchesMenuSubtree,
+  changesAllMenuItems,
   type menuSubtree,
   setsTermParent,
   termInputIssue,
@@ -495,6 +496,8 @@ export function projectChange(ref: Ref, method: string, args: Data) {
     throw new ActionApplyError(
       "Wait for EmDash to save the collection before editing existing fields.",
     );
+  if (op === "Menu.delete") return {};
+  if (op === "Menu.addItem") return { item: menuInput(obj(args.item)), parentId: args.parentId };
   if (op === "Menu.deleteItem") return { id: args.id };
   if (op === "Menu.replaceItems") return { items: replacementItems(rows(args.items)) };
   if (op === "MediaLibrary.upload" || op === "MediaFolder.upload") {
@@ -582,6 +585,7 @@ export function projectChange(ref: Ref, method: string, args: Data) {
       link,
       destination === "url" ? "type url" : "type referenceId referenceCollection",
     );
+    if (destination === "url") target.url = str(target.url).trim();
     return { ...args, patch: { ...appearance, ...target } };
   }
   if (value.admin !== undefined) {
@@ -682,14 +686,20 @@ function replacementItems(items: Data[]) {
   }
   const positions = new Map(order.map((index, i) => [index, i]));
   return order.map((index) => {
-    const item = pick(
-      items[index],
-      "label type url referenceCollection referenceId titleAttr target cssClasses",
-    );
+    const item = menuInput(items[index]);
     const parent = parents[index];
     if (parent !== undefined) item.parentIndex = positions.get(parent);
     return item;
   });
+}
+
+function menuInput(input: Data) {
+  const item = pick(
+    input,
+    "label type url referenceCollection referenceId titleAttr target cssClasses",
+  );
+  if (item.url !== undefined) item.url = str(item.url).trim();
+  return item;
 }
 
 function menuItem(x: Data) {
@@ -1112,10 +1122,13 @@ export async function sendChange(
       );
   }
   if (r.kind === "Asset" && method !== "replaceImage") await asset(api, r);
-  if (layout && r.kind === "Menu" && !["rename", "delete"].includes(method)) {
-    if (method === "replaceItems" && (await menuFingerprint(layout.items)) !== change.menuBaseline)
+  if (layout && r.kind === "Menu" && method !== "rename") {
+    if (
+      changesAllMenuItems(method) &&
+      (await menuFingerprint(layout.items)) !== change.menuBaseline
+    )
       throw new ActionApplyError(
-        "The destination menu items changed. Read the menu and submit a new replacement for review.",
+        "The destination menu items changed. Read the menu and submit a new request for review.",
       );
     const members = rows(layout.items);
     if (method === "addItem") requireMenuSpace(members, a.parentId);
@@ -1966,7 +1979,7 @@ export async function checkEdit(
   if (preview && layoutChild(r)) {
     const layout = await layoutRow(api, r, method);
     preview.targetId = str(layout.id);
-    if (r.kind === "Menu" && method === "replaceItems")
+    if (r.kind === "Menu" && changesAllMenuItems(method))
       preview.menuBaseline = await menuFingerprint(layout.items);
   }
   if (r.kind === "Taxonomy" && method === "updateTerm") {

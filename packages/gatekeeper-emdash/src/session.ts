@@ -87,6 +87,7 @@ import {
   mediaMoves,
   menuSubtree,
   versionMenuItems,
+  changesAllMenuItems,
   collectionColumns,
   overlay,
   redirectConfig,
@@ -573,7 +574,7 @@ export class Actions {
         prior.epoch !== epoch ||
         prior.ref.kind !== "Menu" ||
         prior.method === "rename" ||
-        (method !== "replaceItems" && prior.method !== "replaceItems")
+        (!changesAllMenuItems(method) && !changesAllMenuItems(prior.method))
       )
         continue;
       const other = this.#ref(prior.ref, epoch);
@@ -1143,6 +1144,8 @@ export class Actions {
         const items = rows(menu.items);
         const selected = items.find((item) => item.id === input.id);
         if (!selected) throw new ActionApplyError("The menu item is missing. Read the menu again.");
+        if (!selected.subtreeVersion)
+          throw new ActionApplyError("Fix the cycle in this menu branch before deleting it.");
         if (
           typeof args.expectedSubtreeVersion !== "string" ||
           args.expectedSubtreeVersion !== selected.subtreeVersion
@@ -1245,7 +1248,7 @@ export class Actions {
       requiresReview = await checkEdit(this.api, r, method, input, check);
       if (
         r.kind === "Menu" &&
-        method === "replaceItems" &&
+        changesAllMenuItems(method) &&
         (!preview.menuBaseline ||
           args.expectedItemsVersion !==
             (await menuVersion(this.api, preview.targetId, preview.menuBaseline)))

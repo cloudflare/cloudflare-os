@@ -30,6 +30,7 @@ import {
   editedRedirectPaths,
   redirectConfig,
   menuNeeds,
+  changesAllMenuItems,
   matchesMedia,
   mediaMoves,
   previewCatalog,
@@ -1650,7 +1651,9 @@ export async function lookup(
       if (
         !change.targetId ||
         change.targetId !== row.id ||
-        (change.method === "replaceItems" && change.menuBaseline !== menuBaseline) ||
+        (r.kind === "Menu" &&
+          changesAllMenuItems(change.method) &&
+          change.menuBaseline !== menuBaseline) ||
         (change.method === "delete" && !matchesLayoutDeletion(change, r.kind, row))
       )
         staleActions.add(change.key);
@@ -2255,16 +2258,9 @@ export async function lookup(
         (!Number.isInteger(a.limit) || Number(a.limit) < 1 || Number(a.limit) > 50)
       )
         throw new Error("Request between 1 and 50 recent revisions.");
-      // The ordinary lookup excludes Trash. Never fall back on a permission
-      // error or an ID-or-slug lookup that returned a different live row.
-      try {
-        await entry(api, r);
-      } catch (error) {
-        // History resolves trashed IDs directly. Verify every returned snapshot
-        // below instead of downloading unrelated full entries from Trash.
-        if (!(error instanceof ProviderError && error.status === 404 && error.code === "NOT_FOUND"))
-          throw error;
-      }
+      // History has its own draft check and resolves trashed IDs. A live GET
+      // can exceed the response cap even when the requested snapshots fit.
+      // Check every returned snapshot since the provider also accepts slugs.
       add("history", r.collection, r.id);
       return page(
         await route(
@@ -2650,18 +2646,26 @@ export async function lookup(
         method === "listMenus"
           ? await all("menus", { locale })
           : await api.tool("menu_translations", { id: a.id });
-      return result(
-        rows(d.translations ?? d.items)
-          .filter(
-            (row) =>
-              supportsResourceKey(row.name) &&
-              supportsResourceKey(row.locale) &&
-              !pending.some((x) => matchesLayoutDeletion(x, "Menu", row)),
+      const menus: Data[] = [];
+      for (const row of rows(d.translations ?? d.items)) {
+        if (!supportsResourceKey(row.name) || !supportsResourceKey(row.locale)) continue;
+        const deletion = pending.find((change) => matchesLayoutDeletion(change, "Menu", row));
+        if (deletion) {
+          // Inventories omit the items. Suppress only a deletion that can
+          // still apply to the list the caller reviewed.
+          const savedMenu = await currentRow(
+            api.get("menus/" + seg(row.name), { locale: row.locale }),
+          );
+          if (
+            savedMenu &&
+            matchesLayoutDeletion(deletion, "Menu", savedMenu) &&
+            deletion.menuBaseline === (await menuFingerprint(savedMenu.items))
           )
-          // The inventory exposes translation groups under content:read.
-          // Only an actual menu read needs item and target permissions.
-          .map((m) => pick(m, menuKeys)),
-      );
+            continue;
+        }
+        menus.push(pick(row, menuKeys));
+      }
+      return result(menus);
     }
     case "Menu.read": {
       const d = await api.get("menus/" + id(), { locale });
