@@ -718,21 +718,43 @@ export class Actions {
         );
     }
   }
-  #checkPendingEntry(view: View, ref: Ref, epoch: string, revision?: unknown, method?: string) {
-    const pending = this.#pendingAndSubmitting(view);
-    // Workshop approves earlier actions in this branch and staging first.
-    // A terminal failure leaves the preview but still blocks that list
-    // until the editor rejects it.
-    if (method === "schedule") {
-      for (const { record: prior } of this.#journal.listOutstanding()) {
-        if (
-          prior.state === "failed" &&
-          prior.action.payload.method === "schedule" &&
-          (prior.view?.branch == null || prior.view.branch === view.branch)
-        )
-          pending.push(prior.action.payload);
+  // Workshop takes staging, then the current branch, irrespective of the
+  // target entry. Even terminal failures stay on its list until rejected.
+  #checkExpiredSchedules(view: View) {
+    const now = Date.now();
+    let blocker: Change | undefined;
+    for (const { record: prior } of this.#journal.listOutstanding()) {
+      const branch = prior.view?.branch;
+      if (branch != null && branch !== view.branch) continue;
+      const action = prior.action.payload;
+      if (!expiredSchedule(action, now)) continue;
+      if (branch == null) {
+        blocker = action;
+        break;
+      }
+      blocker ??= action;
+    }
+    if (!blocker) {
+      for (const [action, branch] of this.#submitting) {
+        if ((branch === null || branch === view.branch) && expiredSchedule(action, now)) {
+          blocker = action;
+          break;
+        }
       }
     }
+    if (blocker)
+      throw new ActionApplyError(
+        "Reject the expired schedule for " +
+          blocker.ref.collection +
+          "/" +
+          blocker.ref.id +
+          " (" +
+          blocker.args.at +
+          ") in Workshop before submitting another change. Check EmDash first if approval was attempted.",
+      );
+  }
+  #checkPendingEntry(view: View, ref: Ref, epoch: string, revision?: unknown, method?: string) {
+    const pending = this.#pendingAndSubmitting(view);
     const kind = ref.kind === "TrashedEntry" ? "TrashedEntry" : "Entry";
     const target = this.#ref(ref, epoch);
     for (const change of pending) {
@@ -743,10 +765,6 @@ export class Actions {
         prior.id !== (target.kind === "Thread" ? target.entry : target.id)
       )
         continue;
-      if (method === "schedule" && expiredSchedule(change, Date.now()))
-        throw new ActionApplyError(
-          "Reject the expired schedule in Workshop before submitting a new time.",
-        );
       if (method && change.method === "trash")
         throw new ActionApplyError(
           "Wait for the pending Trash decision before editing this entry or its discussion.",
@@ -1680,6 +1698,8 @@ export class Actions {
       }
       if ((await this.#writeEpoch(r.kind, method)) !== epoch)
         throw new ActionApplyError("EmDash reconnected. Review this change again.");
+      if (this.grant.ref.kind === "Site" || this.grant.ref.kind === "Collection")
+        this.#checkExpiredSchedules(view);
       if (r.kind === "Bylines") {
         const source = method === "create" ? obj(input.input).translationOf : undefined;
         if (source) {

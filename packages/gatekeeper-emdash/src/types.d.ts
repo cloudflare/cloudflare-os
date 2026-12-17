@@ -132,7 +132,7 @@ export interface EmDashCollectionEntry extends EmDashEntry {
   unpublish(revision: string): Promise<void>;
 
   /**
-   * Schedules publication for a future ISO 8601 time with Z or an offset. Reject an expired schedule in Workshop before submitting a new one. EmDash
+   * Schedules publication for a future ISO 8601 time with Z or an offset. Reject expired schedules in this branch or staging before submitting more changes on this binding. EmDash
    * checks the revision when setting the schedule. Later edits can go live
    * when the scheduled publication runs.
    */

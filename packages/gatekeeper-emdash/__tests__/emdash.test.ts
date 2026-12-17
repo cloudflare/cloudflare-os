@@ -228,6 +228,7 @@ function setup(binding: Grant = grant) {
     host.applyList({ branch }, [id]);
   const actions = {
     applyList: (ids: number[], branch: string | null = null) => host.applyList({ branch }, ids),
+    stageList: (ids: number[], branch: string) => host.bound.stageList({ branch }, ids),
     applyResult,
     apply: async (id: number, branch: string | null = null) => {
       const result = await applyResult(id, branch);
@@ -15035,6 +15036,49 @@ describe("domain behavior and observer coverage", () => {
     expect(await actions.applyList([replacement], "editing")).toEqual({ applied: [replacement] });
     expect(send).toHaveBeenCalledTimes(1);
   });
+  it.each(["pending", "failed", "staged", "staged-failed"])(
+    "identifies an expired %s schedule ahead of another entry on the approval list",
+    async (state) => {
+      const { session, get, send, actions, queue } = setup();
+      const at = "2030-01-01T12:00:00Z";
+      const deadline = Date.parse(at);
+      using now = vi.spyOn(Date, "now").mockReturnValue(deadline - 60000);
+      get.mockImplementation(async (path) => ({
+        item: { ...story, id: path.split("/")[2] },
+        _rev: "1",
+      }));
+      const first = await session(collectionEntry, "editing");
+      const destination = state.startsWith("staged") ? "second" : "editing";
+      const later = await session({ ...collectionEntry, id: "en2" }, destination);
+      const independent = await session({ ...collectionEntry, id: "en2" }, "other");
+      await first.write("schedule", { revision: "1", at });
+      const [expired] = queue.submitAction.mock.calls[0];
+      now.mockReturnValue(deadline);
+      const input = { revision: "1", at: "2030-01-02T12:00:00Z" };
+      await independent.write("schedule", input);
+      if (state.startsWith("staged")) await actions.stageList([expired], "editing");
+      if (state.endsWith("failed"))
+        expect((await actions.applyList([expired], destination)).failed?.retryable).toBe(false);
+      await expect(later.write("schedule", input)).rejects.toThrow("posts/en1 (" + at + ")");
+      await expect(later.write("publish", { revision: "1" })).rejects.toThrow(
+        "Reject the expired schedule",
+      );
+      expect(queue.submitAction).toHaveBeenCalledTimes(2);
+      expect(await later.read("read")).toMatchObject({ status: "draft" });
+      await actions.reject(expired);
+      await later.write("schedule", input);
+      const [replacement] = queue.submitAction.mock.calls[2];
+      expect(await actions.applyList([replacement], destination)).toEqual({
+        applied: [replacement],
+      });
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        "POST",
+        "content/posts/en2/schedule",
+        { _rev: "1", scheduledAt: input.at },
+        undefined,
+      );
+    },
+  );
   it("requires a future, unambiguous publication instant before queueing a schedule", async () => {
     const { session, queue } = setup();
     const entry = await session(collectionEntry);
