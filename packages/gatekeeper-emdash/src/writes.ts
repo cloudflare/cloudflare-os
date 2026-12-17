@@ -31,6 +31,8 @@ import {
   assertId,
   collectionPath,
   draftSnapshot,
+  discussionEntry,
+  deletesNote,
   ensureParent,
   entry,
   entryPath,
@@ -57,6 +59,8 @@ import {
   maxQueuedFileBytes,
   memberTerm,
   currentRow,
+  fieldTarget,
+  checkSavedAttachments,
   selectedTermRoute,
   termPreview,
   effectiveTermChanges,
@@ -947,15 +951,6 @@ export async function checkTermDeletion(api: Source, r: Ref, id: unknown, pendin
   if (issue) throw new ActionApplyError("The term is unavailable in this taxonomy.");
   const term = terms.get(str(id));
   if (term) return requireTermRoute(api, r, term);
-}
-
-async function fieldTarget(api: Source, collection: unknown, slug: unknown) {
-  const path = modelPath(collection) + "/fields/" + seg(slug);
-  const data = await currentRow(api.get(path));
-  const field = data && record(data);
-  if (!field || field.slug !== slug || !field.id)
-    throw new ActionApplyError("The field is missing. Read the collection fields again.");
-  return { path, id: str(field.id), field };
 }
 
 function fieldEditNeedsReview(field: Data, patch: Data) {
@@ -1998,112 +1993,6 @@ export function collectionClears(settings: Data) {
   ]);
 }
 
-/** Without a saved entry the provider may still generate or change block keys. */
-export function checkAttachments(method: string, a: Data, data?: Data) {
-  const fields = new Map<string, "any" | "portableText">();
-  function attach(target: Data) {
-    if (target.type === "entry") return;
-    const name = str(target.field);
-    if (target.type === "field") {
-      if (!fields.has(name)) fields.set(name, "any");
-    } else {
-      checkAttachment(data, target);
-      fields.set(name, "portableText");
-    }
-  }
-  if (method === "start") attach(obj(obj(a.options ?? {}).anchor ?? { type: "entry" }));
-  if (method === "updateAnchors") {
-    const changes = rows(a.changes);
-    if (new Set(changes.map((x) => x.threadId)).size !== changes.length)
-      throw new ActionApplyError("Choose each discussion thread just once per anchor update.");
-    for (const change of changes) if (change.state === "attached") attach(obj(change.anchor));
-  }
-  return fields;
-}
-
-// Reusable blocks also have keys. Only portableText fields support attached
-// passages. A content-only token must leave the schema check to EmDash.
-async function checkAnchorFields(api: Source, r: Ref, fields: ReturnType<typeof checkAttachments>) {
-  if (!fields.size) return;
-  try {
-    // An anchor batch may refer to 100 fields. Prefer one schema read for
-    // mixed batches, falling back to selected fields for oversized schemas.
-    let catalog: Data[] | undefined;
-    if (fields.size > 1) {
-      try {
-        const model = await entryModel(api, r, true);
-        if (!model) return;
-        if (model.slug !== r.collection)
-          throw new ActionApplyError("The discussion collection changed. Read the entry again.");
-        catalog = rows(model.fields);
-      } catch (e) {
-        if (!(e instanceof ResponseTooLargeError)) throw e;
-      }
-    }
-    for (const [slug, required] of fields) {
-      const field = catalog
-        ? catalog.find((f) => f.slug === slug)
-        : (await fieldTarget(api, r.collection, slug)).field;
-      if (!field)
-        throw new ActionApplyError("The field is missing. Read the collection fields again.");
-      if (required === "portableText" && field.type !== required)
-        throw new ActionApplyError("Choose a Portable Text field for a block or text anchor.");
-    }
-  } catch (error) {
-    if (
-      error instanceof ProviderError &&
-      error.status === 403 &&
-      (error.code === "INSUFFICIENT_SCOPE" || error.code === "FORBIDDEN")
-    )
-      return;
-    if (error instanceof ResponseTooLargeError)
-      throw new ActionApplyError(
-        "The selected field exceeds the 2 MiB response limit. Review its anchors in EmDash.",
-      );
-    throw error;
-  }
-}
-
-// Match the editor's Portable Text offsets. Inline objects and marks do
-// not contribute any characters, and a block anchor may name a non-text block.
-function checkAttachment(data: Data | undefined, target: Data) {
-  if (target.type !== "block" && target.type !== "text") return;
-  if (!data)
-    throw new ActionApplyError(
-      "Wait for EmDash to save the entry, then read it again before attaching a block or passage.",
-    );
-  const blocks = data[str(target.field)];
-  const matches = Array.isArray(blocks) ? blocks.filter((b) => b?._key === target.blockKey) : [];
-  if (matches.length !== 1)
-    throw new ActionApplyError(
-      "Cannot identify the anchored block. Reread the entry and choose a unique block key.",
-    );
-  if (target.type === "block") return;
-  const [block] = matches;
-  const text =
-    block._type === "block" && Array.isArray(block.children)
-      ? block.children
-          .map((part: Data) =>
-            part?._type === "span" && typeof part.text === "string" ? part.text : "",
-          )
-          .join("")
-      : "";
-  const { start, end, quote, prefix, suffix } = target;
-  if (
-    typeof start !== "number" ||
-    typeof end !== "number" ||
-    typeof quote !== "string" ||
-    /[\uD800-\uDFFF]/u.test(quote) ||
-    end > text.length ||
-    text.slice(start, end) !== quote ||
-    !text.endsWith(String(prefix), start) ||
-    !text.startsWith(String(suffix), end)
-  )
-    throw new ActionApplyError(
-      "The quoted passage or its context does not match this block. Reread the entry and check the offsets.",
-    );
-}
-
 /** Recheck the saved item, including changes to publication state after submission. */
 export async function checkEdit(
   api: Source,
@@ -2276,10 +2165,11 @@ export async function checkEdit(
   }
   if (r.kind !== "Entry" && r.kind !== "Discussion" && r.kind !== "Thread") return false;
   if (method === "unschedule" && !preview) return false;
-  const { item, revision } = await entry(
-    api,
-    r.kind === "Thread" ? { ...r, kind: "Entry", id: r.entry } : r,
-  );
+  if (r.kind === "Thread") {
+    await discussionEntry(api, r, deletesNote(r, method));
+    return false;
+  }
+  const { item, revision } = await entry(api, r);
   if (method === "postComment" && (item.status !== "published" || item.deletedAt != null))
     throw new ActionApplyError("Visitor comments require a published entry outside Trash.");
   if (method === "unschedule" && preview) {
@@ -2293,8 +2183,7 @@ export async function checkEdit(
   if (a.revision !== undefined && revision !== a.revision)
     throw new ActionApplyError("The entry changed. Read it again before saving.");
   if (r.kind === "Discussion") {
-    const fields = checkAttachments(method, a, obj(item.data ?? {}));
-    await checkAnchorFields(api, r, fields);
+    await checkSavedAttachments(api, r, method, a, item);
     return false;
   }
   if (!["update", "publish", "schedule", "restoreRevision", "setTerms"].includes(method))

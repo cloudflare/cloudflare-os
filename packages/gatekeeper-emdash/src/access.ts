@@ -218,6 +218,29 @@ export async function inTrash(api: Source, collection: string, id: string, hint?
   )(id);
 }
 
+/** Only removal routes accept an entry in Trash. */
+export function deletesNote(ref: Ref, method: string) {
+  return ref.kind === "Thread" && (method === "delete" || method === "deleteComment");
+}
+
+/** A missing live entry is insufficient proof of Trash membership. */
+export async function discussionEntry(api: Source, r: Ref, allowTrash: boolean) {
+  const target = r.kind === "Thread" ? { ...r, id: r.entry } : r;
+  try {
+    return await entry(api, target);
+  } catch (e) {
+    if (
+      allowTrash &&
+      e instanceof ProviderError &&
+      e.status === 404 &&
+      e.code === "NOT_FOUND" &&
+      (await inTrash(api, str(r.collection), str(target.id)))
+    )
+      return null;
+    throw e;
+  }
+}
+
 /** Flatten EmDash's localized term tree, including all descendants. */
 export function flattenTerms(items: Data[]): Data[] {
   return items.flatMap((item) => [item, ...flattenTerms(rows(item.children ?? []))]);

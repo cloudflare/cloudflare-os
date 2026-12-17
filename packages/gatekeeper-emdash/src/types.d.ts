@@ -504,13 +504,13 @@ export interface EmDashThread {
   /** Edits a reply the connected account may edit. */
   editComment(id: string, body: string): Promise<void>;
 
-  /** Removes one reply. */
+  /** Removes one reply, including on an entry in Trash. */
   deleteComment(id: string): Promise<void>;
 
   /** Resolves or reopens the thread. */
   setStatus(status: "open" | "resolved"): Promise<void>;
 
-  /** Removes the whole thread. */
+  /** Removes the whole thread, including on an entry in Trash. */
   delete(): Promise<void>;
 }
 

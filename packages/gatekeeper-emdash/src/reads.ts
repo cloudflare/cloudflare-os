@@ -7,6 +7,8 @@ import {
   assertId,
   collectionPath,
   draftSnapshot,
+  discussionEntry,
+  deletesNote,
   drafts,
   ensureParent,
   entry,
@@ -546,6 +548,139 @@ export async function currentRow(request: Promise<Data>) {
       return undefined;
     throw error;
   }
+}
+
+/** Read one field by its exact slug, even for oversized collection schemas. */
+export async function fieldTarget(api: Source, collection: unknown, slug: unknown) {
+  const path = modelPath(collection) + "/fields/" + seg(slug);
+  const data = await currentRow(api.get(path));
+  const field = data && record(data);
+  if (!field || field.slug !== slug || !field.id)
+    throw new ActionApplyError("The field is missing. Read the collection fields again.");
+  return { path, id: str(field.id), field };
+}
+
+/** Without a saved entry the provider may still generate or change block keys. */
+export function checkAttachments(method: string, a: Data, data?: Data) {
+  const fields = new Map<string, "any" | "portableText">();
+  function attach(target: Data) {
+    if (target.type === "entry") return;
+    const name = str(target.field);
+    if (target.type === "field") {
+      if (!fields.has(name)) fields.set(name, "any");
+    } else {
+      checkAttachment(data, target);
+      fields.set(name, "portableText");
+    }
+  }
+  if (method === "start") attach(obj(obj(a.options ?? {}).anchor ?? { type: "entry" }));
+  if (method === "updateAnchors") {
+    const changes = rows(a.changes);
+    if (new Set(changes.map((x) => x.threadId)).size !== changes.length)
+      throw new ActionApplyError("Choose each discussion thread just once per anchor update.");
+    for (const change of changes) if (change.state === "attached") attach(obj(change.anchor));
+  }
+  return fields;
+}
+
+// Reusable blocks also have keys. Only portableText fields support attached
+// passages. A content-only token must leave the schema check to EmDash.
+async function checkAnchorFields(api: Source, r: Ref, fields: ReturnType<typeof checkAttachments>) {
+  if (!fields.size) return;
+  try {
+    // An anchor batch may refer to 100 fields. Prefer one schema read for
+    // mixed batches, falling back to selected fields for oversized schemas.
+    let catalog: Data[] | undefined;
+    if (fields.size > 1) {
+      try {
+        const model = await entryModel(api, r, true);
+        if (!model) return;
+        if (model.slug !== r.collection)
+          throw new ActionApplyError("The discussion collection changed. Read the entry again.");
+        catalog = rows(model.fields);
+      } catch (e) {
+        if (!(e instanceof ResponseTooLargeError)) throw e;
+      }
+    }
+    for (const [slug, required] of fields) {
+      const field = catalog
+        ? catalog.find((f) => f.slug === slug)
+        : (await fieldTarget(api, r.collection, slug)).field;
+      if (!field)
+        throw new ActionApplyError("The field is missing. Read the collection fields again.");
+      if (required === "portableText" && field.type !== required)
+        throw new ActionApplyError("Choose a Portable Text field for a block or text anchor.");
+    }
+  } catch (error) {
+    if (
+      error instanceof ProviderError &&
+      error.status === 403 &&
+      (error.code === "INSUFFICIENT_SCOPE" || error.code === "FORBIDDEN")
+    )
+      return;
+    if (error instanceof ResponseTooLargeError)
+      throw new ActionApplyError(
+        "The selected field exceeds the 2 MiB response limit. Review its anchors in EmDash.",
+      );
+    throw error;
+  }
+}
+
+// Match the editor's Portable Text offsets. Inline objects and marks do
+// not contribute any characters, and a block anchor may name a non-text block.
+function checkAttachment(data: Data | undefined, target: Data) {
+  if (target.type !== "block" && target.type !== "text") return;
+  if (!data)
+    throw new ActionApplyError(
+      "Wait for EmDash to save the entry, then read it again before attaching a block or passage.",
+    );
+  const blocks = data[str(target.field)];
+  const matches = Array.isArray(blocks) ? blocks.filter((b) => b?._key === target.blockKey) : [];
+  if (matches.length !== 1)
+    throw new ActionApplyError(
+      "Cannot identify the anchored block. Reread the entry and choose a unique block key.",
+    );
+  if (target.type === "block") return;
+  const [block] = matches;
+  const text =
+    block._type === "block" && Array.isArray(block.children)
+      ? block.children
+          .map((part: Data) =>
+            part?._type === "span" && typeof part.text === "string" ? part.text : "",
+          )
+          .join("")
+      : "";
+  const { start, end, quote, prefix, suffix } = target;
+  if (
+    typeof start !== "number" ||
+    typeof end !== "number" ||
+    typeof quote !== "string" ||
+    /[\uD800-\uDFFF]/u.test(quote) ||
+    end > text.length ||
+    text.slice(start, end) !== quote ||
+    !text.endsWith(String(prefix), start) ||
+    !text.startsWith(String(suffix), end)
+  )
+    throw new ActionApplyError(
+      "The quoted passage or its context does not match this block. Reread the entry and check the offsets.",
+    );
+}
+
+/** Previews and writes must agree even if the schema changed without a revision bump. */
+export async function checkSavedAttachments(
+  api: Source,
+  r: Ref,
+  method: string,
+  args: Data,
+  item: Data,
+  checks?: Map<string, Promise<void>>,
+) {
+  const fields = checkAttachments(method, args, obj(item.data ?? {}));
+  if (!fields.size) return;
+  const key = JSON.stringify([...fields]);
+  const checked = checks?.get(key) ?? checkAnchorFields(api, r, fields);
+  checks?.set(key, checked);
+  await checked;
 }
 
 /** An editor check only needs the selected fields. Requesting every field
@@ -2315,8 +2450,8 @@ export async function lookup(
       return page(await all(current() + "/threads/mentionable", { q: a.query }), person);
     case "Discussion.list": {
       add("discussion", r.collection, r.id);
-      // EmDash can serve saved threads from Trash, but every thread write
-      // checks the live entry. Do that extra read only for matching previews.
+      // Saved threads remain readable in Trash. Check the entry only for
+      // matching pending writes, including deletions EmDash allows there.
       const edits: Change[] = [];
       let trashed = false;
       for (const change of pending) {
@@ -2334,13 +2469,37 @@ export async function lookup(
         }
       }
       if (edits.length) {
-        const live = await entry(api, r).catch(() => undefined);
+        const snapshot = await discussionEntry(
+          api,
+          r,
+          edits.some((x) => deletesNote(x.ref, x.method)),
+        ).catch(() => undefined);
+        const fields = new Map<string, Promise<void>>();
         for (const change of edits) {
-          if (
-            !live ||
-            (change.args.revision !== undefined && change.args.revision !== live.revision)
-          )
+          if (!snapshot) {
+            if (snapshot !== null || !deletesNote(change.ref, change.method))
+              staleActions.add(change.key);
+            continue;
+          }
+          if (change.args.revision !== undefined && change.args.revision !== snapshot.revision) {
             staleActions.add(change.key);
+            continue;
+          }
+          if (change.ref.kind === "Discussion") {
+            try {
+              await checkSavedAttachments(
+                api,
+                r,
+                change.method,
+                change.args,
+                snapshot.item,
+                fields,
+              );
+            } catch {
+              // A missing field or failed schema read hides only the preview.
+              staleActions.add(change.key);
+            }
+          }
         }
       }
       // A changed thread can enter as well as leave a status filter.

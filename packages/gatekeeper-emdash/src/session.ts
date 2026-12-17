@@ -29,6 +29,7 @@ import {
   pendingByline,
   previewBylineFields,
   checkBylineFields,
+  checkAttachments,
   checkSectionPreviews,
   sectionFingerprint,
   menuFingerprint,
@@ -46,7 +47,6 @@ import {
 import { requireReplacementBytes } from "./replacement";
 import { actionPolicies, definitionName, describeAction, verdict } from "./policy";
 import {
-  checkAttachments,
   checkEdit,
   contentTransport,
   termEditNeedsReview,

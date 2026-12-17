@@ -10063,6 +10063,119 @@ describe("domain behavior and observer coverage", () => {
     await notes.write("start", start);
     expect(queue.submitAction).toHaveBeenCalledTimes(4);
   });
+  it("rechecks attachments while previewing saved discussions without a revision change", async () => {
+    const { session, get } = setup();
+    const saved = {
+      id: "t",
+      collection: "posts",
+      entryId: story.id,
+      status: "open",
+      anchor: { type: "entry" },
+      comments: [],
+      mentions: [],
+    };
+    let missing = false;
+    let type = "portableText";
+    const lookupField = vi.fn(async () => {
+      if (missing) throw new ProviderError(404, "NOT_FOUND");
+      return { item: { ...bodyField.item, type } };
+    });
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/threads")) return { items: [saved, { ...saved, id: "orphan" }] };
+      if (path.endsWith("/fields/body")) return lookupField();
+      return withBlock("News");
+    });
+    const notes = (await session(collectionEntry)).child("Discussion");
+    const anchor = { type: "field", field: "body" };
+    const block = { type: "block", field: "body", blockKey: "b" };
+    const start = () => notes.write("start", { body: "Note", options: { anchor } });
+    const first = await start();
+    const second = await start();
+    await notes.write("updateAnchors", {
+      revision: "1",
+      changes: [{ threadId: "t", anchor: block, state: "attached" }],
+    });
+    await notes.write("updateAnchors", {
+      revision: "1",
+      changes: [{ threadId: "orphan", anchor: block, state: "orphaned" }],
+    });
+    const orphan = { id: "orphan", anchor: block, anchorState: "orphaned" };
+    lookupField.mockClear();
+    expect(await notes.read("list")).toMatchObject([
+      { id: "t", anchor: block },
+      orphan,
+      { id: first },
+      { id: second },
+    ]);
+    expect(lookupField).toHaveBeenCalledTimes(2);
+    type = "blocks";
+    expect(await notes.read("list")).toMatchObject([
+      { id: "t", anchor: saved.anchor },
+      orphan,
+      { id: first },
+      { id: second },
+    ]);
+    missing = true;
+    expect(await notes.read("list")).toMatchObject([{ id: "t", anchor: saved.anchor }, orphan]);
+    missing = false;
+    type = "portableText";
+    expect(await notes.read("list")).toMatchObject([
+      { id: "t", anchor: block },
+      orphan,
+      { id: first },
+      { id: second },
+    ]);
+  });
+  it.each(["delete", "deleteComment"])(
+    "allows %s on an exact entry in Trash and checks it again before dispatch",
+    async (method) => {
+      const { session, queue, get, actions, send } = setup();
+      const saved = {
+        id: "t",
+        collection: "posts",
+        entryId: story.id,
+        status: "open",
+        comments: [{ id: "c", body: "Note" }],
+        mentions: [],
+      };
+      let present = true;
+      get.mockImplementation(async (path, params) => {
+        if (path.endsWith("/threads")) return { items: [saved] };
+        if (path === "content/posts/trash")
+          return params?.cursor
+            ? { items: present ? [story] : [] }
+            : { items: [{ ...story, id: "other", slug: story.id }], nextCursor: "more" };
+        throw new ProviderError(404, "NOT_FOUND");
+      });
+      const notes = (await session(collectionEntry)).child("Discussion");
+      const thread = notes.child("Thread", "t");
+      const remove = () => thread.write(method, method === "deleteComment" ? { id: "c" } : {});
+      for (const edit of ["reply", "editComment", "setStatus"])
+        await expect(
+          thread.write(edit, { id: "c", body: "No", status: "resolved" }),
+        ).rejects.toThrow();
+      expect(queue.submitAction).not.toHaveBeenCalled();
+      await remove();
+      expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(false);
+      expect(await notes.read("list")).toEqual([]);
+      present = false;
+      expect(await notes.read("list")).toMatchObject([{ id: "t" }]);
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+      expect(failed?.retryable).toBe(false);
+      expect(failed?.outcomeUnknown).toBeFalsy();
+      expect(send).not.toHaveBeenCalled();
+      await expect(remove()).rejects.toThrow();
+      present = true;
+      await remove();
+      await actions.apply(queue.submitAction.mock.calls[1][0]);
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        "DELETE",
+        "content/posts/en1/threads/t" + (method === "delete" ? "" : "/comments/c"),
+        undefined,
+        undefined,
+      );
+    },
+  );
   it("shows only saved threads once Trash blocks unbound discussion writes", async () => {
     const { session, get } = setup();
     const notes = (await session(collectionEntry)).child("Discussion");
