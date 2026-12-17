@@ -789,8 +789,11 @@ describe("observations", () => {
       get.mockResolvedValueOnce(response);
       expect(await canRead(api, ids)).toEqual([false]);
     }
-    get.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
+    get
+      .mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"))
+      .mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
     expect(await canRead(api, ids)).toEqual([false]);
+    expect(get).toHaveBeenLastCalledWith("content/posts/permission-check/revisions/editors");
   });
   it("moves pending single and bulk decisions between private moderation inboxes", async () => {
     const { session, get, queue } = setup();
@@ -1038,6 +1041,35 @@ describe("queued changes", () => {
     expect(results.map((r) => r.status).toSorted()).toEqual(["fulfilled", "rejected"]);
     expect(queue.submitAction).toHaveBeenCalledTimes(1);
   });
+  it.each(["implicit", "configured", "unavailable"])(
+    "matches pending draft locale spellings using %s site settings",
+    async (mode) => {
+      const { session, get, queue } = setup();
+      const fallback = get.getMockImplementation()!;
+      get.mockImplementation(async (path, params) => {
+        if (path !== "manifest") return fallback(path, params);
+        if (mode === "unavailable") throw new ProviderError(403, "FORBIDDEN");
+        return {
+          contentLocale: { defaultLocale: "en", implicit: mode === "implicit" },
+          i18n: mode === "configured" ? { locales: ["en", "fr"] } : null,
+        };
+      });
+      const posts = await session({ kind: "Collection", id: "posts" });
+      const list = (locale: string) =>
+        posts.read("listEntries", { options: { status: "draft", locale } });
+      const locales = requirements(origin, [["content-locales"]])[0];
+      const observed = () => queue.authorizeObservation.mock.calls.at(-1)![0].subresources;
+      for (const locale of ["fr", "en"]) {
+        const id = await posts.write("createDraft", { input: { fields: story.data, locale } });
+        expect(await list(locale)).toMatchObject([{ id, locale }]);
+        expect(observed()).not.toContain(locales);
+        expect(await list(locale.toUpperCase())).toMatchObject(
+          mode === "configured" ? [{ id, locale }] : [],
+        );
+        expect(observed()?.includes(locales)).toBe(mode === "configured");
+      }
+    },
+  );
   it.each(["en", "fr"])(
     "uses the %s site default and canonical locales for pending drafts",
     async (defaultLocale) => {
@@ -12477,6 +12509,20 @@ describe("domain behavior and observer coverage", () => {
       { ...row, bio: "First" },
     ]);
   });
+  it("preserves byline spellings when the site has an implicit default", async () => {
+    const { session, tool, get } = setup();
+    const directory = await session({ kind: "Bylines" });
+    get.mockResolvedValue({ contentLocale: { defaultLocale: "en", implicit: true } });
+    tool.mockResolvedValue({ items: [] });
+    const list = (locale: string) => directory.read("list", { options: { locale } });
+    for (const locale of ["en", "fr"]) {
+      const id = await directory.write("create", {
+        input: { displayName: "Author", slug: "writer-" + locale, locale },
+      });
+      expect(await list(locale)).toMatchObject([{ id, locale }]);
+      expect(await list(locale.toUpperCase())).toEqual([]);
+    }
+  });
   it("uses the default locale, locale aliases and inherited user when filtering new bylines", async () => {
     const { session, tool, get, queue } = setup();
     const directory = await session({ kind: "Bylines" });
@@ -13236,49 +13282,44 @@ describe("domain behavior and observer coverage", () => {
       .mockRejectedValueOnce(new ProviderError(404, "HTTP_ERROR"))
       .mockResolvedValueOnce({ item: { ...story, id: "other" }, _rev: "1" });
     for (let i = 0; i < 3; i++) expect(await canRead(api, draft)).toEqual([false]);
-    get.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
-    expect(await canRead(api, requirements(origin, [["published", "posts", story.id]]))).toEqual([
-      false,
-    ]);
-    expect(get.mock.calls.map(([path]) => path)).toEqual([
-      ...Array(4).fill("content/posts/en1"),
-      "content/posts/trash",
-    ]);
+    for (const value of [
+      new ProviderError(403, "NOT_FOUND"),
+      new ProviderError(404, "HTTP_ERROR"),
+      { item: { ...story, id: "other", status: "published" }, _rev: "1" },
+    ]) {
+      if (value instanceof Error) get.mockRejectedValueOnce(value);
+      else get.mockResolvedValueOnce(value);
+      expect(await canRead(api, requirements(origin, [["published", "posts", story.id]]))).toEqual([
+        false,
+      ]);
+    }
+    expect(get.mock.calls.every(([path]) => path === "content/posts/en1")).toBe(true);
   });
-  it("checks exact Trash membership after a confirmed miss on a historical published observation", async () => {
-    const { api, get } = setup();
-    const ids = requirements(origin, [
-      ["published", "posts", story.id],
-      ["published", "posts", "other"],
-      ["published", "posts", "slug-match"],
-      ["published", "posts", "different-collection"],
-      ["reference-target", "posts", story.id],
-    ]);
-    let canSeeTrash = true;
-    get.mockImplementation(async (path, params) => {
-      if (path !== "content/posts/trash") throw new ProviderError(404, "NOT_FOUND");
-      if (!canSeeTrash) throw new ProviderError(403, "FORBIDDEN");
-      if (params?.cursor) return { items: [{ ...story, deletedAt: "2026-02-01" }] };
-      return {
-        items: [
-          { ...story, id: "other", slug: "slug-match" },
-          { ...story, id: "different-collection", type: "pages" },
-        ],
-        nextCursor: "next",
-      };
-    });
-    expect(await canRead(api, ids)).toEqual([true, true, false, false, true]);
-    expect(get.mock.calls.filter(([path]) => path === "content/posts/trash")).toHaveLength(2);
-    canSeeTrash = false;
-    expect(await canRead(api, ids)).toEqual(ids.map(() => false));
-    get.mockClear();
-    get
-      .mockRejectedValueOnce(new ProviderError(404, "HTTP_ERROR"))
-      .mockRejectedValueOnce(new ProviderError(403, "NOT_FOUND"))
-      .mockRejectedValueOnce(new ProviderError(404, "COLLECTION_NOT_FOUND"));
-    expect(await canRead(api, ids.slice(0, 3))).toEqual([false, false, false]);
-    expect(get.mock.calls.some(([path]) => path === "content/posts/trash")).toBe(false);
-  });
+  it.each(["NOT_FOUND", "COLLECTION_NOT_FOUND"])(
+    "checks historical publication access without scanning unrelated Trash pages (%s)",
+    async (code) => {
+      const { api, get, session } = setup();
+      const entry = await session({ kind: "Entry", collection: "posts", id: story.id });
+      const ids = requirements(origin, [
+        ["published", "posts", story.id],
+        ["reference-target", "posts", story.id],
+      ]);
+      let allowed = true;
+      get.mockImplementation(async (path) => {
+        if (path === "content/posts/permission-check/revisions/editors") {
+          if (!allowed) throw new ProviderError(403, "FORBIDDEN");
+          return { items: [] };
+        }
+        if (path === "content/posts/trash") throw new ResponseTooLargeError();
+        throw new ProviderError(404, code);
+      });
+      expect(await canRead(api, ids)).toEqual([true, true]);
+      await expect(entry.read("read")).rejects.toThrow("404");
+      allowed = false;
+      expect(await canRead(api, ids)).toEqual([false, false]);
+      expect(get.mock.calls.some(([path]) => path.endsWith("/trash"))).toBe(false);
+    },
+  );
   it("uses the entry's draft permission after a publication snapshot is pruned", async () => {
     const { api, get } = setup();
     const ids = requirements(origin, [

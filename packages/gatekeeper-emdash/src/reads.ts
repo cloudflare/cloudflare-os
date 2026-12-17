@@ -1090,16 +1090,19 @@ async function siteLocales(api: Source) {
     ))
       throw error;
   }
-  const resolve = (code: string) => canonical.get(code.toLowerCase()) ?? code;
+  // An implicit default supplies missing locales but never normalizes an
+  // explicit spelling. Only configured locales and aliases canonicalize.
+  const resolve = (code: string) => (implicit ? code : (canonical.get(code.toLowerCase()) ?? code));
   return { resolve, fallback, canonical, implicit };
 }
 
-function bylineLocaleResolver(api: Source, canonical: Map<string, string>) {
+function bylineLocaleResolver(api: Source, canonical: Map<string, string>, implicit = false) {
   // EmDash 1.7.1 publishes locale paths but omits Astro's alias map.
   // A saved canonical byline returned by the locale filter proves an alias.
   // Without that evidence, wait for approval instead of guessing a path.
   const deferred = new Set<string>();
   async function path(code: string) {
+    if (implicit) return code;
     const lower = code.toLowerCase();
     if (canonical.has(lower)) return canonical.get(lower);
     if (!canonical.size || deferred.has(lower)) return;
@@ -1130,8 +1133,8 @@ async function filterPendingLocales(api: Source, items: Data[], locale: unknown,
   const localized = new Set<Data>();
   if (!locale || !items.some((item) => temporary(item.id))) return { visible: items, localized };
   const requested = str(locale);
-  const { resolve, fallback, canonical } = await siteLocales(api);
-  const path = bylines ? bylineLocaleResolver(api, canonical) : resolve;
+  const { resolve, fallback, canonical, implicit } = await siteLocales(api);
+  const path = bylines ? bylineLocaleResolver(api, canonical, implicit) : resolve;
   const target = await path(requested);
   const visible = [];
   for (const item of items) {
@@ -1142,9 +1145,8 @@ async function filterPendingLocales(api: Source, items: Data[], locale: unknown,
     const code = item.locale ?? fallback;
     if (!code || !target) continue;
     const actual = await path(str(code));
-    if (!actual || target.toLowerCase() !== actual.toLowerCase()) continue;
-    if (actual !== item.locale || actual.toLowerCase() !== requested.toLowerCase())
-      localized.add(item);
+    if (!actual || target !== actual) continue;
+    if (actual !== item.locale || actual !== requested) localized.add(item);
     item.locale = actual;
     visible.push(item);
   }
@@ -1225,7 +1227,7 @@ async function foldBylineFamily(api: Source, id: string, pending: Change[]) {
     if (source ? !family.has(source) : change.key !== anchor) continue;
     if (!path) {
       locales = await siteLocales(api).catch(() => undefined);
-      path = bylineLocaleResolver(api, locales?.canonical ?? new Map());
+      path = bylineLocaleResolver(api, locales?.canonical ?? new Map(), locales?.implicit);
       for (const row of saved) {
         const key = str(row.id);
         if (family.has(key))
@@ -2107,7 +2109,7 @@ export async function termPreview(
     const resolve = (locale: unknown) => {
       if (typeof locale !== "string") return site?.fallback;
       if (deferred.has(locale)) return;
-      return matched.get(locale) ?? (!site || site.implicit ? locale : site.resolve(locale));
+      return matched.get(locale) ?? site?.resolve(locale) ?? locale;
     };
     return {
       ...previewTermUpdates(terms, operations, resolve, empty),
