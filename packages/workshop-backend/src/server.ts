@@ -3,7 +3,7 @@ import { validateRpc } from "capnweb-validate";
 import type { JWTPayload } from "jose";
 import { PublicApi, ROUTER_TAG_PROBE_PATH, VERSION_PATH, AuthenticatedApi, Overseer, WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, RedactedAiModelConfig, AiGatewayInfo, ModelKind, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, ObserverConfigCallback, BlueprintLibrarySummary, BlueprintPublicInfo, BlueprintUserSummary, BlueprintBindingAssignment, AgentSpawnerConfig, WorkpieceId, BLUEPRINT_SCREENSHOT_PATH_PREFIX, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ServerConfig, CloudflareUsageInfo, CloudflareAccountOption, LoginAttempt, GatekeeperAppInfo, AdminApi, GatekeeperVendorInfo, OutputFormatOffer, ListOutputsResult, UserDirectoryRecord, createOpenWorkspaceError, getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES, AUTH_ERROR_CODES, createAuthError, ConnectFlowStart, NotificationSubscriber, NotificationMute, WebPushSubscription, type UnreadStateSubscriber, AdminVia, type AdminAccessGrant, type FeedbackReportEntry, type FeedbackReportImage, type FeedbackReportInput, type OwnFeedbackReport, type OwnFeedbackReportPage, FEEDBACK_REPORT_ERROR_CODES, createFeedbackReportError } from '@gadgets/workshop-shared/api';
 import type { UiFeatureFlags } from "@gadgets/workshop-shared/feature-flags";
-import type { OutputsSubscriber, OwnBlueprintsSubscriber, UnreadStateScope, UserPreferencesUpdate, UserPreferencesSubscriber, WorkspaceHooksSubscriber, WorkspaceSummarySubscriber, WorkspacesSubscriber } from "@gadgets/workshop-shared/api";
+import { MAX_OUTPUT_THUMBNAIL_TARGETS, type OutputsSubscriber, type OutputThumbnailStatus, type OutputThumbnailTarget, type OwnBlueprintsSubscriber, type UnreadStateScope, type UserPreferencesUpdate, type UserPreferencesSubscriber, type WorkspaceHooksSubscriber, type WorkspaceSummarySubscriber, type WorkspacesSubscriber } from "@gadgets/workshop-shared/api";
 import { backendVersion, getServerConfig } from "./deployment-config.js";
 import { isDeploymentAdmin, isPasswordAuthEnabled, getAuthGatekeeperAllowlist } from "./auth/config.js";
 import { getAuthVendorBinding } from "./auth/auth-vendors.js";
@@ -27,6 +27,10 @@ import { FetchLoopback } from "./fetch-loopback";
 import { UserDirectoryDurableObject } from "./user-directory.js";
 import { AdminAuditDurableObject } from "./admin-audit.js";
 import { FeedbackReportsDurableObject } from "./feedback-reports.js";
+import {
+  readOutputThumbnail,
+  ThumbnailPoolDurableObject,
+} from "./thumbnails.js";
 import { feedbackReportsEnabled } from "./admin-access.js";
 import { RpcStub as NativeRpcStub } from "cloudflare:workers";
 import { recordAnalytics } from "./analytics";
@@ -78,6 +82,9 @@ export { AdminAuditDurableObject };
 
 // Re-export the deployment-wide feedback report store Durable Object.
 export { FeedbackReportsDurableObject };
+
+// Re-export the deployment-wide pack-first Chromium thumbnail pool Durable Object.
+export { ThumbnailPoolDurableObject };
 
 // Re-export entrypoint types from user.ts.
 export { UserDurableObject, GatekeeperConnectCallbackImpl, GatekeeperUserSelectionExchangeImpl };
@@ -438,6 +445,160 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
 
   subscribeToOutputs(subscriber: RpcStub<OutputsSubscriber>): Promise<RpcStub<{}>> {
     return this.#user.subscribeToOutputs(subscriber);
+  }
+
+  async resolveOutputThumbnails(targets: OutputThumbnailTarget[]): Promise<OutputThumbnailStatus[]> {
+    if (targets.length === 0) return [];
+    if (targets.length > MAX_OUTPUT_THUMBNAIL_TARGETS) {
+      throw new Error(`resolveOutputThumbnails accepts at most ${MAX_OUTPUT_THUMBNAIL_TARGETS} targets.`);
+    }
+    let bounded = targets;
+    let userId = this.#userId.toString();
+    let profileId = this.#userId.name!;
+
+    let uniqueWorkspaces = Array.from(new Set(bounded.map(t => t.workspaceId)));
+    let [ownership, flags] = await Promise.all([
+      retryOnDoReset(() => this.#user.getWorkspaceOwnership(uniqueWorkspaces)),
+      resolveUiFeatureFlags(this.env, profileId).catch(() => ({ "workshop-frontend-experimental": false })),
+    ]);
+    let touchDemandLease = Boolean(flags["workshop-frontend-experimental"] || this.env.DEV);
+
+    // Group targets by authorized workspace so each workspace pays at most one DO RPC.
+    let byWorkspace = new Map<string, WorkpieceId[]>();
+    for (let target of bounded) {
+      if (!ownership[target.workspaceId]) continue;
+      let ids = byWorkspace.get(target.workspaceId);
+      if (!ids) {
+        ids = [];
+        byWorkspace.set(target.workspaceId, ids);
+      }
+      if (!ids.includes(target.workpieceId)) ids.push(target.workpieceId);
+    }
+
+    let resolved = new Map<string, OutputThumbnailStatus>();
+    let failedWorkspaces = new Set<string>();
+    let entries = Array.from(byWorkspace.entries());
+    let settled = await Promise.allSettled(entries.map(async ([workspaceId, workpieceIds]) => {
+      let overseerId: DurableObjectId;
+      try {
+        overseerId = this.overseers.idFromString(workspaceId);
+      } catch {
+        return;
+      }
+      let overseer = this.overseers.get(overseerId);
+      // Bound per-workspace resolve wait so one stalled workspace cannot hold up shared
+      // revalidation for healthy workspaces in the same batch.
+      let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+      let statuses: OutputThumbnailStatus[];
+      try {
+        statuses = await Promise.race([
+          overseer.resolveThumbnailsForUser(
+            userId,
+            profileId,
+            workpieceIds,
+            { touchDemandLease: touchDemandLease && ownership[workspaceId] === "owned" },
+          ),
+          new Promise<never>((_, reject) => {
+            timeoutTimer = setTimeout(() => reject(new Error("Thumbnail resolve timed out")), 10_000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timeoutTimer);
+      }
+      for (let status of statuses) {
+        resolved.set(`${status.workspaceId}:${status.workpieceId}`, status);
+      }
+    }));
+    for (let i = 0; i < settled.length; i++) {
+      let result = settled[i];
+      if (result.status === "rejected") {
+        failedWorkspaces.add(entries[i][0]);
+        logger.warn("failed to resolve thumbnails for workspace", {
+          event: "thumbnails.resolve.workspace.failed",
+          error: result.reason,
+        });
+      }
+    }
+
+    return bounded.map(target => {
+      let status = resolved.get(`${target.workspaceId}:${target.workpieceId}`);
+      if (status) return status;
+      if (failedWorkspaces.has(target.workspaceId)) {
+        return {
+          workspaceId: target.workspaceId,
+          workpieceId: target.workpieceId,
+          pending: true,
+          retryAfterMs: 5_000,
+        };
+      }
+      return {
+        workspaceId: target.workspaceId,
+        workpieceId: target.workpieceId,
+      };
+    });
+  }
+
+  async getOutputThumbnail(
+    workspaceId: string,
+    workpieceId: WorkpieceId,
+    digest: string,
+    dark?: boolean,
+  ): Promise<Uint8Array | null> {
+    // Bound server-side byte read lifetime so stalled Overseer/R2 calls cannot accumulate.
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        (async (): Promise<Uint8Array | null> => {
+          let auth = await retryOnDoReset(() =>
+            this.#user.authorizeOutputThumbnailRead(workspaceId, workpieceId, digest));
+          if (!auth) return null;
+
+          let key: { captureId: string; hasDark?: true } | null;
+          if (auth.kind === "owned") {
+            key = auth.captureId ? { captureId: auth.captureId, ...(auth.hasDark ? { hasDark: true } : {}) } : null;
+          } else {
+            let overseerId: DurableObjectId;
+            try {
+              overseerId = this.overseers.idFromString(workspaceId);
+            } catch {
+              return null;
+            }
+            let overseer = this.overseers.get(overseerId);
+            key = await overseer.authorizeSharedThumbnailRead(
+              this.#userId.toString(),
+              this.#userId.name!,
+              workpieceId,
+              digest,
+            );
+          }
+          if (!key) return null;
+          let bytes = await readOutputThumbnail(
+            this.env,
+            workspaceId,
+            workpieceId,
+            key.captureId,
+            Boolean(dark && key.hasDark),
+          );
+          if (!bytes) return null;
+          if (auth.kind === "shared") {
+            let overseer = this.overseers.get(this.overseers.idFromString(workspaceId));
+            let stillAuthorized = await overseer.authorizeSharedThumbnailRead(
+              this.#userId.toString(),
+              this.#userId.name!,
+              workpieceId,
+              digest,
+            );
+            if (!stillAuthorized || stillAuthorized.captureId !== key.captureId) return null;
+          }
+          return bytes;
+        })(),
+        new Promise<never>((_, reject) => {
+          timeoutTimer = setTimeout(() => reject(new Error("Thumbnail read timed out")), 10_000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeoutTimer);
+    }
   }
 
   subscribeToWorkspaceSummaries(subscriber: RpcStub<WorkspaceSummarySubscriber>): Promise<RpcStub<{}>> {

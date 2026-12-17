@@ -1,6 +1,7 @@
 import { LibrariesIcon, DiscoverCircleIcon, PlusSignIcon } from '@/components/icons'
 import type { BlueprintOutput, OutputSummary } from '@gadgets/workshop-shared/api'
-import { LibraryCard } from '@/blocks/LibraryCard'
+import { LibraryCard, type LibraryCardProps } from '@/blocks/LibraryCard'
+import { useObjectUrl } from '@/hooks/useObjectUrl'
 import type { LibraryMoreActions } from '@/blocks/LibraryMoreMenu'
 import { LibraryRow } from '@/blocks/LibraryRow'
 import { appPinSource } from '@/blocks/pinDrag'
@@ -61,6 +62,20 @@ export type LibraryViewProps = {
   sidebarOf?: (output: OutputSummary) => SidebarPinning
   /** Why the last thing asked for from a more menu was not done. */
   problem?: string
+  /** Cached WebP preview bytes for an output card; omitted in gallery previews. */
+  thumbnailBytesOf?: (output: OutputSummary) => Uint8Array | undefined
+  /** Shared viewport observer ref callback per card; omitted in gallery previews. */
+  observeCard?: (output: OutputSummary) => (element: HTMLElement | null) => void
+}
+
+/**
+ * Keeps a single `LibraryCard` mounted across thumbnail arrival/eviction (preserving visibility
+ * refs, keyboard focus, and in-progress renames); `useObjectUrl` releases both URL and bytes when
+ * `bytes` becomes `undefined`.
+ */
+const VisualLibraryCard = ({ bytes, ...props }: Omit<LibraryCardProps, 'thumbnailUrl'> & { bytes?: Uint8Array }) => {
+  const thumbnailUrl = useObjectUrl(bytes, 'image/webp')
+  return <LibraryCard {...props} thumbnailUrl={thumbnailUrl} />
 }
 
 /**
@@ -71,7 +86,7 @@ export type LibraryViewProps = {
  */
 export const LibraryView = ({
   tab, onTabChange, library, list, formats, stars, onStarsChange, onOpenOutput, outputHref, onOpenWorkspace, workspaceHref, onNew, onExplore, looks, me,
-  actionsOf, waitingOf, sidebarOf, problem,
+  actionsOf, waitingOf, sidebarOf, problem, thumbnailBytesOf, observeCard,
 }: LibraryViewProps) => {
   const narrow = useNarrowScreen()
   const all = library.status === 'ready' ? library.outputs : []
@@ -241,7 +256,20 @@ export const LibraryView = ({
                           groups={groups.map(({ key, label, entries }) => ({
                             key,
                             label,
-                            cards: entries.map(({ value, time }) => ({ key: outputKey(value), content: <LibraryCard {...propsOf(value)} kind={(value.output ?? APP).noun} workspace={{ ...outputWorkspace(value, looks), href: workspaceHref?.(value), onSelect: () => onOpenWorkspace(value) }} owner={value.owner ?? (me && { ...me, you: true })} time={time} /> })),
+                            cards: entries.map(({ value, time }) => ({
+                              key: outputKey(value),
+                              content: (
+                                <VisualLibraryCard
+                                  {...propsOf(value)}
+                                  bytes={thumbnailBytesOf?.(value)}
+                                  cardRef={observeCard?.(value)}
+                                  kind={(value.output ?? APP).noun}
+                                  workspace={{ ...outputWorkspace(value, looks), href: workspaceHref?.(value), onSelect: () => onOpenWorkspace(value) }}
+                                  owner={value.owner ?? (me && { ...me, you: true })}
+                                  time={time}
+                                />
+                              ),
+                            })),
                             onReorder: key === 'starred' ? reorderStarred : undefined,
                           }))}
                         />

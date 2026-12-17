@@ -662,6 +662,13 @@ ${paletteCss.classes}
 .img-badge { position: absolute; top: 8px; right: 8px; padding: 3px 7px; border-radius: 6px; background: rgba(20,20,24,.72); color: #fff; font-size: 11px; font-variant-numeric: tabular-nums; opacity: 0; transition: opacity .15s; }
 .image-controls.resizing .img-badge { opacity: 1; }
 
+/* ── Thumbnail preview ──────────────────────────────────────────────────── */
+html.gadget-thumbnail .bar, html.gadget-thumbnail .outline, html.gadget-thumbnail .image-controls,
+html.gadget-thumbnail .pop, html.gadget-thumbnail .tip, html.gadget-thumbnail .sheet-overlay,
+html.gadget-thumbnail .pause-wrap { display: none !important; }
+html.gadget-thumbnail .canvas { top: 0; overflow: hidden; }
+html.gadget-thumbnail .editor { padding-top: 32px; }
+
 /* ── Export & print ─────────────────────────────────────────────────────── */
 html.document-export, html.document-export body { height: auto; overflow: visible; background: #fff; }
 html.document-export .canvas { position: static; overflow: visible; }
@@ -7318,6 +7325,8 @@ function watchConnection() {
 
 function mount() {
   document.documentElement.classList.toggle("mac", isMac);
+  document.documentElement.classList.toggle("gadget-thumbnail",
+      Boolean((globalThis as { gadgetThumbnailMode?: boolean }).gadgetThumbnailMode));
   document.head.append(...[CSS, BLOCK_CSS, TABLE_CSS, LIVE_CSS, FOCUS_CSS].map((text) => el("style", { text })));
   document.body.append(canvas, outline, imageControls, imageInput);
   try { document.execCommand("styleWithCSS", false, false); } catch {}

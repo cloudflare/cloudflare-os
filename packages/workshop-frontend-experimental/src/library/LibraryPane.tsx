@@ -15,6 +15,7 @@ import { keepStars, withStar } from './libraryStars'
 import { ALL_TAB, LibraryView } from './LibraryView'
 import { useSidebarPinning } from './pinnedApps'
 import { useLibraryActions } from './useLibraryActions'
+import { useLibraryThumbnails } from './useLibraryThumbnails'
 import { startableFormats, useOutputFormats } from './useOutputFormats'
 
 export type LibraryPaneProps = {
@@ -74,6 +75,7 @@ export const LibraryPane = ({ tab, onTabChange, onOpenOutput, outputHref, onOpen
     if (!connection?.blocked()) keepStars(preferences, next)
   }
   const sidebarOf = useSidebarPinning()
+  const thumbnails = useLibraryThumbnails({ outputs: all, enabled: list.mode === 'cards' })
 
   return (
     <>
@@ -97,6 +99,8 @@ export const LibraryPane = ({ tab, onTabChange, onOpenOutput, outputHref, onOpen
         waitingOf={(output) => gadgetAsks(summaries, output.workspaceId, output.workpieceId)}
         sidebarOf={sidebarOf}
         problem={problem}
+        thumbnailBytesOf={thumbnails.bytesOf}
+        observeCard={thumbnails.observeCard}
       />
       {dialogs}
     </>

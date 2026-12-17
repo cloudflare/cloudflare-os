@@ -84,4 +84,6 @@ export const migrations: DurableObjectMigration[] = [
   { tag: "v4", new_sqlite_classes: ["AdminAuditDurableObject"] },
   // The deployment-wide store of feedback reports (feedback-reports.ts).
   { tag: "v5", new_sqlite_classes: ["FeedbackReportsDurableObject"] },
+  // The deployment-wide pack-first Chromium thumbnail pool (thumbnails.ts).
+  { tag: "v6", new_sqlite_classes: ["ThumbnailPoolDurableObject"] },
 ];
