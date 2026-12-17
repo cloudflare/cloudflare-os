@@ -2340,12 +2340,9 @@ export async function lookup(
   function checkCollectionTarget(row: Data) {
     for (const change of pending) {
       if (
-        (change.method === "deleteCollection" &&
-          change.args.slug === (row.slug ?? r.id) &&
-          (!row.id || row.id !== change.args.collectionId)) ||
-        (change.createdCollectionId !== undefined &&
-          change.ref.id === (row.slug ?? r.id) &&
-          (!row.id || row.id !== change.createdCollectionId))
+        change.method === "deleteCollection" &&
+        change.args.slug === (row.slug ?? r.id) &&
+        (!row.id || row.id !== change.args.collectionId)
       )
         staleActions.add(change.key);
     }

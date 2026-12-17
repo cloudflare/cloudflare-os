@@ -525,11 +525,12 @@ export interface EmDashSchema {
   /** Lists the site's collections in display order. */
   listCollections(): Promise<EmDashCollectionSummary[]>;
 
-  /** Opens the saved model or, if the slug is missing, this chat's pending creation. */
+  /** Opens the saved model or, if the slug is missing, this chat's read-only creation preview. */
   getCollection(slug: string): Promise<EmDashCollectionModel>;
 
   /** Creates an empty collection after review. EmDash may first finish a pending deletion at the
-   * same slug and permanently drop the old content table, even if creating the new collection fails. */
+   * same slug and permanently drop the old content table, even if creating the new collection fails.
+   * The returned model is read-only. After approval, reopen it with getCollection(slug) to edit it. */
   createCollection(slug: string, options: EmDashNewCollection): Promise<EmDashCollectionModel>;
 
   /** Deletes a collection with no active or trashed entries, its relations and the related reference fields in other collections. Requires review, draft access and access to EmDash's relation inventory. */
@@ -541,7 +542,8 @@ export interface EmDashSchema {
   /** Lists tables that EmDash can register as collections. */
   listOrphans(): Promise<string[]>;
 
-  /** Registers an existing orphaned table and returns its model. */
+  /** Registers an existing orphaned table. After registration, reopen it with getCollection(slug)
+   * to edit it. The returned model only supports reads after registration. */
   registerOrphan(
     slug: string,
     options?: { label?: string; labelSingular?: string; description?: string },

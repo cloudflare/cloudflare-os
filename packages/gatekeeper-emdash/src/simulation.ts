@@ -228,10 +228,11 @@ export function localRead(r: Ref, method: string, change: Change, titleField?: s
       };
   }
   if (r.kind === "CollectionModel") {
+    if (change.ref.kind === "Schema" && change.method === "registerOrphan")
+      throw new Error("Wait for EmDash to register the table, then reopen the saved collection.");
     if (change.ref.kind !== "Schema" || change.method !== "createCollection")
       throw new Error("Choose a pending collection.");
-    // The creation response will resolve this handle to the saved slug.
-    // Keep the provisional ID for matching the field edits in this branch.
+    // The creation preview is read-only until the caller reopens the saved model.
     if (method === "listFields" || method === "getField")
       return { needs: [["catalog"]], value: [] };
     if (method === "read") {
@@ -1161,28 +1162,25 @@ export function previewCollectionSettings(saved: Data, changes: Change[], stale?
   return columns;
 }
 
+/** EmDash accepts an empty order but refuses any empty slug before writing. */
+export function validSlugOrder(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((slug) => typeof slug === "string" && slug.length > 0);
+}
+
 /** Fold the catalog in queue order. An invalid reorder changes no positions,
  * including on the individual model reads that use the same validation. */
 export function previewCatalog(saved: Data[], changes: Change[], stale: Set<string>) {
   const items = new Map(
     saved.map((item) => [item.slug, pick(item, "id slug label sortOrder admin")]),
   );
-  const created = new Map<string, Data>();
   let sort = false;
   for (const change of changes) {
     if (stale.has(change.key)) continue;
     const { slug, slugs } = change.args;
     if (change.ref.kind === "CollectionModel" && change.method === "update") {
-      const item = temporary(change.ref.id) ? created.get(change.ref.id) : items.get(change.ref.id);
+      const item = items.get(change.ref.id);
       const settings = obj(change.args.settings);
       if (item) {
-        if (
-          change.createdCollectionId !== undefined &&
-          (!item.id || item.id !== change.createdCollectionId)
-        ) {
-          stale.add(change.key);
-          continue;
-        }
         if (settings.admin !== undefined) {
           const columns = previewCollectionSettings(item, [change], stale);
           if (stale.has(change.key)) continue;
@@ -1197,12 +1195,11 @@ export function previewCatalog(saved: Data[], changes: Change[], stale: Set<stri
     if (change.method === "createCollection" && !items.has(slug)) {
       const row = { slug, ...pick(obj(change.args.options), "label sortOrder admin") };
       items.set(slug, row);
-      created.set(change.key, row);
       sort = true;
     }
     if (change.method === "reorderCollections") {
       if (
-        !Array.isArray(slugs) ||
+        !validSlugOrder(slugs) ||
         new Set(slugs).size !== slugs.length ||
         slugs.some((name) => !items.has(name))
       ) {
@@ -1210,7 +1207,7 @@ export function previewCatalog(saved: Data[], changes: Change[], stale: Set<stri
         continue;
       }
       const positions = new Map(slugs.map((name, i) => [name, i]));
-      for (const item of items.values()) item.sortOrder = positions.get(item.slug);
+      for (const item of items.values()) item.sortOrder = positions.get(str(item.slug));
       sort = true;
     }
   }
@@ -1263,11 +1260,12 @@ function previewFields(
         items.reduce((max, item, i) => Math.max(max, Number(item.sortOrder ?? i)), -1) + 1;
       items.push({ ...added, id: change.key, sortOrder });
     }
-    if (change.method === "reorderFields" && Array.isArray(a.slugs)) {
+    if (change.method === "reorderFields" && validSlugOrder(a.slugs)) {
       // Partial orders keep unlisted positions. Unknown slugs are ignored.
       const positions = new Map(a.slugs.map((slug, i) => [slug, i]));
       for (const item of items)
-        if (positions.has(item.slug)) item.sortOrder = positions.get(item.slug);
+        if (typeof item.slug === "string" && positions.has(item.slug))
+          item.sortOrder = positions.get(item.slug);
     }
     if (change.targetId) {
       const i = items.findIndex((y) => y.slug === a.slug && y.id === change.targetId);
@@ -1439,10 +1437,10 @@ export async function overlay(
       r.kind === "CollectionModel" &&
       method === "read" &&
       x.method === "reorderCollections" &&
-      Array.isArray(x.args.slugs)
+      validSlugOrder(x.args.slugs)
     ) {
       const model = obj(result.value);
-      const position = x.args.slugs.indexOf(model.slug);
+      const position = x.args.slugs.indexOf(str(model.slug));
       if (position < 0) delete model.sortOrder;
       else model.sortOrder = position;
     }

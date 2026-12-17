@@ -393,6 +393,7 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (entry) preview.inline("Entry", entry);
   if (folder) preview.inline("Media folder", folder);
   if (x.taxonomyName) preview.inline("Taxonomy", x.taxonomyName);
+  else if (x.ref.kind === "CollectionModel" && id) preview.inline("Collection slug", id);
   else if (id) preview.inline(words(x.ref.kind) + " ID", id);
   if (locale) preview.inline("Locale", locale);
   if (x.ref.kind === "Import" && x.method === "resumeAfterReview" && x.review) {

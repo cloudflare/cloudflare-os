@@ -3,6 +3,7 @@ import {
   collectionUpdate,
   collectionColumns,
   validColumns,
+  validSlugOrder,
   assignmentIssue,
   sameRedirect,
   sameSignupDomain,
@@ -133,8 +134,6 @@ export interface ChangePreview {
 }
 
 export interface Change extends ChangePreview {
-  /** Resolved only for edits queued on a provisional model. Null means the response lacked an ID. */
-  createdCollectionId?: string | null;
   createdAt: string;
   ref: Ref;
   method: string;
@@ -357,7 +356,22 @@ function checkTaxonomyDefinition(input: Data, create: boolean) {
     throw new ActionApplyError("Choose at most 100 valid collection slugs for this taxonomy.");
 }
 
+/** Both creation routes read back by slug after inserting. Even the returned
+ * ID can belong to a replacement, so a provisional model is preview-only. */
+export function schemaEditIssue(ref: Ref, method: string, args: Data) {
+  if (ref.kind === "CollectionModel" && temporary(ref.id))
+    return "Wait for EmDash to save the collection, then reopen it with getCollection(slug) before editing.";
+  if (
+    ((ref.kind === "Schema" && method === "reorderCollections") ||
+      (ref.kind === "CollectionModel" && method === "reorderFields")) &&
+    !validSlugOrder(args.slugs)
+  )
+    return "Use nonempty slugs for every item in the order.";
+}
+
 function requireWriteAccess(ref: Ref, method: string, args: Data) {
+  const schemaIssue = schemaEditIssue(ref, method, args);
+  if (schemaIssue) throw new ActionApplyError(schemaIssue);
   if (ref.kind === "Taxonomies" && method === "create")
     checkTaxonomyDefinition(obj(args.input), true);
   if (ref.kind === "Entry" && method === "postComment") {
@@ -2320,10 +2334,7 @@ export async function checkEdit(
     const clears = collectionClears(settings);
     const assigning = settings.titleField != null || settings.dateField != null;
     if (!clears.length && settings.admin === undefined && !assigning) return false;
-    const saved =
-      check.effectiveCollection ??
-      check.savedCollection ??
-      (await collectionForEdit(api, str(r.id), settings));
+    const saved = check.effectiveCollection ?? (await collectionForEdit(api, str(r.id), settings));
     if (assigning) {
       const issue = assignmentIssue(settings, rows(saved.fields ?? []));
       if (issue) throw new ActionApplyError(issue);

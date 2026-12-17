@@ -2202,60 +2202,13 @@ describe("queued changes", () => {
     expect(missing.failed?.outcomeUnknown).toBeFalsy();
     expect(send).not.toHaveBeenCalled();
   });
-  it("opens a new collection and its pending fields through the returned handle", async () => {
-    const { session, queue, get, actions } = setup();
-    const schema = await session({ kind: "Schema" }, "author");
-    const options = {
-      label: "News",
-      supports: ["drafts", "revisions"],
-      admin: { quickCreate: true },
-    };
-    const id = await schema.write("createCollection", { slug: "news", options });
-    const news = schema.child("CollectionModel", id);
-    expect(await news.read("read")).toMatchObject({
-      slug: "news",
-      ...options,
-      supportsRevisions: true,
-      fields: [],
-    });
-    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
-      requirements(origin, [["catalog"]]),
-    );
-    expect(await news.read("listFields")).toEqual([]);
-    await expect(news.read("getField", { slug: "headline" })).rejects.toThrow("No pending field");
-    const field = { slug: "headline", type: "text", label: "Headline" };
-    await news.write("addField", { field });
-    await news.write("update", { settings: { label: "Stories", supports: ["drafts"] } });
-    const fields = await news.read<Data[]>("listFields");
-    expect(fields).toMatchObject([{ ...field, sortOrder: 0 }]);
-    expect(await news.read("getField", { slug: field.slug })).toEqual(fields[0]);
-    expect(await news.read("read")).toMatchObject({
-      slug: "news",
-      label: "Stories",
-      supportsRevisions: false,
-      fields,
-    });
-    expect(get).not.toHaveBeenCalled();
-    expect(await schema.read("listCollections")).toContainEqual({ slug: "news", label: "Stories" });
-    const other = await session({ kind: "Schema" }, "other");
-    await expect(other.child("CollectionModel", id).read("read")).rejects.toThrow(
-      "no longer pending",
-    );
-    await actions.reject(queue.submitAction.mock.calls[1][0]);
-    expect(await news.read("listFields")).toEqual([]);
-  });
-  it("reopens a new model by slug for edits only in the branch that created it", async () => {
+  it("previews a new model through its handle and slug only in the editing chat", async () => {
     const { session, get, queue, actions } = setup();
-    const fallback = get.getMockImplementation()!;
-    get.mockImplementation(async (path, options) => {
-      if (path === "schema/collections/news") throw new ProviderError(404, "NOT_FOUND");
-      return fallback(path, options);
-    });
     const first = await session({ kind: "Schema" }, "author");
     const id = await first.write("createCollection", { slug: "news", options: { label: "News" } });
-    const later = await session({ kind: "Schema" }, "author");
-    const reopened = later.child("CollectionModel", "news");
-    expect(await reopened.read("read")).toMatchObject({
+    const created = first.child("CollectionModel", id);
+    const preview = await created.read("read");
+    expect(preview).toMatchObject({
       slug: "news",
       label: "News",
       supports: ["drafts", "revisions"],
@@ -2265,25 +2218,38 @@ describe("queued changes", () => {
       hidden: false,
       editLocking: true,
       commentsEnabled: false,
+      fields: [],
     });
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["catalog"]]),
+    );
+    expect(await created.read("listFields")).toEqual([]);
+    await expect(created.read("getField", { slug: "headline" })).rejects.toThrow(
+      "No pending field",
+    );
+    expect(get).not.toHaveBeenCalled();
+    const fallback = get.getMockImplementation()!;
+    get.mockImplementation(async (path, options) => {
+      if (path === "schema/collections/news") throw new ProviderError(404, "NOT_FOUND");
+      return fallback(path, options);
+    });
+    const later = await session({ kind: "Schema" }, "author");
+    const reopened = later.child("CollectionModel", "news");
+    expect(await reopened.read("read")).toEqual(preview);
     const other = await session({ kind: "Schema" }, "other");
     await expect(other.child("CollectionModel", "news").read("read")).rejects.toThrow("NOT_FOUND");
+    await expect(other.child("CollectionModel", id).read("read")).rejects.toThrow(
+      "no longer pending",
+    );
     get.mockRejectedValueOnce(new ProviderError(403, "INSUFFICIENT_SCOPE"));
     await expect(reopened.write("update", { settings: { label: "Hidden" } })).rejects.toThrow(
       "403",
     );
+    await expect(
+      reopened.write("addField", { field: { slug: "headline", type: "text", label: "Headline" } }),
+    ).rejects.toThrow("reopen");
     expect(queue.submitAction).toHaveBeenCalledTimes(1);
-    const field = { slug: "headline", type: "text", label: "Headline" };
-    await reopened.write("addField", { field });
-    await reopened.write("update", { settings: { label: "Stories" } });
-    const fields = await reopened.read<Data[]>("listFields");
-    expect(fields).toMatchObject([field]);
-    expect(await reopened.read("getField", { slug: field.slug })).toEqual(fields[0]);
-    expect(await first.child("CollectionModel", id).read("read")).toMatchObject({
-      label: "Stories",
-      fields,
-    });
-    expect(await later.read("listCollections")).toContainEqual({ slug: "news", label: "Stories" });
+    expect(await later.read("listCollections")).toContainEqual({ slug: "news", label: "News" });
     await actions.reject(queue.submitAction.mock.calls[0][0]);
     await expect(reopened.read("read")).rejects.toThrow("NOT_FOUND");
   });
@@ -2337,13 +2303,9 @@ describe("queued changes", () => {
     expect(await schema.child("CollectionModel", id).read("read")).toMatchObject({ sortOrder: 5 });
     expect(get).not.toHaveBeenCalled();
   });
-  it.each([true, false])("previews SEO on supports changes for a new model=%s", async (pending) => {
+  it("previews SEO on supports changes unless explicitly overridden", async () => {
     const { session } = setup();
-    const schema = await session({ kind: "Schema" });
-    const id = pending
-      ? await schema.write("createCollection", { slug: "news", options: { label: "News" } })
-      : "posts";
-    const posts = schema.child("CollectionModel", id);
+    const posts = await session({ kind: "CollectionModel", id: "posts" });
     for (const [settings, expected] of [
       [{ supports: ["drafts", "revisions", "seo"] }, true],
       [{ supports: ["drafts"] }, false],
@@ -2355,69 +2317,106 @@ describe("queued changes", () => {
       expect(await posts.read("read")).toMatchObject({ hasSeo: expected });
     }
   });
-  it.each([
-    { method: "addField", args: { field: { slug: "title", label: "Title", type: "text" } } },
-    { method: "update", args: { settings: { label: "Stories" } } },
-    { method: "reorderFields", args: { slugs: ["title"] } },
-  ])("keeps a provisional $method off a replacement collection", async ({ method, args }) => {
-    const { session, get, send, actions, queue } = setup();
-    const schema = await session({ kind: "Schema" }, "edit");
-    const created = { slug: "news", label: "News", id: "created", fields: [] };
-    await schema.write("createCollection", { slug: "news", options: { label: "News" } });
-    get.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
-    const news = schema.child("CollectionModel", "news");
-    await news.write(method, args);
-    const [create, edit] = queue.submitAction.mock.calls.map(([id]) => id);
-    send.mockResolvedValueOnce({ item: created });
-    await actions.apply(create, "edit");
-    const replacement = { ...created, id: "replacement", label: "New owner" };
-    get.mockImplementation(async (path) =>
-      path === "schema/collections" ? { items: [replacement] } : { item: replacement },
-    );
-    expect(await news.read("read")).toMatchObject({ label: replacement.label, fields: [] });
-    expect(await schema.read("listCollections")).toEqual([
-      { slug: "news", label: replacement.label },
-    ]);
-    const result = await actions.applyResult(edit, "edit");
-    expect(result.failed).toMatchObject({
-      retryable: false,
-      message: expect.stringContaining("replaced"),
-    });
-    expect(result.failed?.outcomeUnknown).toBeFalsy();
-    expect(send).toHaveBeenCalledTimes(1);
-    await news.write("update", { settings: { label: "Current" } });
-    await actions.apply(queue.submitAction.mock.calls[2][0], "edit");
-    expect(send).toHaveBeenCalledTimes(2);
-  });
-  it.each([true, false])(
-    "requires a confirmed creation ID for queued field edits, confirmed=%s",
-    async (confirmed) => {
-      const { session, get, send, actions, queue } = setup();
+  it.each(["createCollection", "registerOrphan"])(
+    "requires reopening after %s even when the result includes a row ID",
+    async (method) => {
+      const { session, send, get, queue, actions, api } = setup();
       const schema = await session({ kind: "Schema" });
-      const id = await schema.write("createCollection", {
-        slug: "news",
-        options: { label: "News" },
-      });
-      const field = { slug: "title", label: "Title", type: "text" };
-      await schema.child("CollectionModel", id).write("addField", { field });
-      const item = { slug: "news", label: "News", id: "created" };
-      send.mockResolvedValueOnce({ item: confirmed ? item : { slug: "news" } });
-      const [create, edit] = queue.submitAction.mock.calls.map(([action]) => action);
-      await actions.apply(create);
-      if (confirmed) {
-        get
-          .mockRejectedValueOnce(new ProviderError(503, "UNAVAILABLE"))
-          .mockResolvedValue({ item });
-        expect((await actions.applyResult(edit)).failed?.retryable).toBe(true);
-        await actions.apply(edit);
-        expect(send.mock.calls[1].slice(0, 3)).toEqual([
-          "POST",
-          "schema/collections/news/fields",
-          field,
-        ]);
-      } else {
-        await expect(actions.apply(edit)).rejects.toThrow("did not confirm");
-        expect(send).toHaveBeenCalledTimes(1);
+      const id = await schema.write(method, { slug: "news", options: { label: "News" } });
+      const original = schema.child("CollectionModel", id);
+      const args = { settings: { supports: ["seo"] } };
+      await expect(original.write("update", args)).rejects.toThrow("reopen");
+      get.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
+      await expect(schema.child("CollectionModel", "news").write("update", args)).rejects.toThrow(
+        "reopen",
+      );
+      if (method === "registerOrphan")
+        await expect(original.read("read")).rejects.toThrow("register the table");
+      send.mockResolvedValueOnce({ item: { slug: "news", id: "replacement" } });
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      await expect(original.write("update", args)).rejects.toThrow("reopen");
+      const legacy: Change = {
+        ref: { kind: "CollectionModel", id },
+        method: "update",
+        args,
+        key: "old",
+        createdAt: "",
+        epoch: "first",
+        auto: false,
+      };
+      await expect(sendChange(api, grant, legacy)).rejects.toThrow("reopen");
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(queue.submitAction).toHaveBeenCalledTimes(1);
+      await schema.child("CollectionModel", "news").write("update", args);
+      const [edit, approval] = queue.submitAction.mock.calls[1];
+      expect(JSON.stringify(approval)).toContain("Collection slug");
+      expect(JSON.stringify(approval)).toContain("news");
+      expect(JSON.stringify(approval)).not.toContain(id);
+      await actions.apply(edit);
+      expect(send.mock.calls[1].slice(0, 3)).toEqual([
+        "PUT",
+        "schema/collections/news",
+        args.settings,
+      ]);
+    },
+  );
+  it("keeps malformed schema orders out of the queue, legacy previews and delivery", async () => {
+    const { session, queue, send, api } = setup();
+    const fields = [
+      { id: "a", slug: "title", sortOrder: 0 },
+      { id: "b", slug: "body", sortOrder: 1 },
+    ];
+    const ref: Ref = { kind: "CollectionModel", id: "posts" };
+    const posts = await session(ref);
+    const schema = await session({ kind: "Schema" });
+    const args = { slugs: ["body", "", "title"] };
+    await expect(posts.write("reorderFields", args)).rejects.toThrow("nonempty slugs");
+    await expect(schema.write("reorderCollections", { slugs: ["posts", ""] })).rejects.toThrow(
+      "nonempty slugs",
+    );
+    const legacy: Change = {
+      ref,
+      method: "reorderFields",
+      args,
+      key: "legacy",
+      createdAt: "",
+      epoch: "first",
+      auto: true,
+    };
+    const saved = { needs: [], value: { fields, slug: "posts", sortOrder: 4 } };
+    const other: Change = {
+      ...legacy,
+      ref: { kind: "Schema" },
+      method: "reorderCollections",
+      args: { slugs: ["posts", ""] },
+    };
+    expect((await overlay(saved, ref, "read", {}, [legacy, other], true)).value).toEqual(
+      saved.value,
+    );
+    await expect(sendChange(api, grant, legacy)).rejects.toThrow("nonempty slugs");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+  it.each(["reorderFields", "reorderCollections"])(
+    "settles validation errors on %s and preserves ambiguous failures",
+    async (method) => {
+      const { session, queue, send, actions } = setup();
+      const catalog = method === "reorderCollections";
+      const resource = await session(
+        catalog ? { kind: "Schema" } : { kind: "CollectionModel", id: "posts" },
+      );
+      for (const [status, code, uncertain] of [
+        [400, "VALIDATION_ERROR", false],
+        [404, "COLLECTION_NOT_FOUND", false],
+        [500, "VALIDATION_ERROR", true],
+      ] as const) {
+        await resource.write(method, { slugs: ["title"] });
+        send.mockRejectedValueOnce(new ProviderError(status, code));
+        const { failed } = await actions.applyResult(queue.submitAction.mock.calls.at(-1)![0]);
+        expect(failed?.retryable).toBe(false);
+        expect(!!failed?.outcomeUnknown).toBe(uncertain);
+        if (!uncertain)
+          expect(failed?.message).toContain(catalog ? "listCollections()" : "listFields()");
       }
     },
   );

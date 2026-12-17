@@ -52,7 +52,6 @@ import {
   effectiveBylineChanges,
   effectiveMediaChanges,
   collectionDeletion,
-  collectionForEdit,
   entryModel,
   includeIncomingMedia,
   filterDraftLocales,
@@ -81,6 +80,7 @@ import {
   checkTranslationSource,
   removesBlockMetadata,
   collectionClears,
+  schemaEditIssue,
   sectionRemovals,
   sendChange,
   type Change,
@@ -110,7 +110,6 @@ import {
   menuSubtree,
   versionMenuItems,
   changesAllMenuItems,
-  collectionColumns,
   overlay,
   redirectConfig,
   revisionFor,
@@ -590,11 +589,14 @@ export class Actions {
     )
       return r;
     const creation = this.#pending(view, epoch).find(
-      (x) => x.ref.kind === "Schema" && x.method === "createCollection" && x.args.slug === r.id,
+      (x) =>
+        x.ref.kind === "Schema" &&
+        (x.method === "createCollection" || x.method === "registerOrphan") &&
+        x.args.slug === r.id,
     );
     if (!creation) return r;
     // A queued creation can conflict with a real model. Only redirect a
-    // missing slug, and keep dependent edits tied to that specific creation.
+    // missing slug to the read-only preview.
     try {
       await this.api.get(modelPath(r.id));
       return r;
@@ -917,10 +919,6 @@ export class Actions {
     return {
       ...x,
       ref,
-      createdCollectionId:
-        ref.kind === "CollectionModel" && temporary(x.ref.id) && !temporary(ref.id)
-          ? (this.#answer(x.ref.id, x.epoch)?.rowId ?? null)
-          : undefined,
       args,
       targetId: this.#targetId(x, x.epoch),
       menuDeletion: this.#menuDeletion(x),
@@ -935,7 +933,11 @@ export class Actions {
       .pending()
       .map((x) => x.action.payload)
       .filter(
-        (x) => x.epoch === epoch && !expiredSchedule(x, now) && !this.#answer(x.key, epoch)?.id,
+        (x) =>
+          x.epoch === epoch &&
+          !expiredSchedule(x, now) &&
+          !schemaEditIssue(x.ref, x.method, x.args) &&
+          !this.#answer(x.key, epoch)?.id,
       )
       .map((x) => this.#resolvedChange(x));
   }
@@ -1362,6 +1364,8 @@ export class Actions {
     if (ref.single && method === "setTerms")
       throw new ActionApplyError("Change term assignments through the collection.");
     const epoch = await this.#writeEpoch(ref.kind, method);
+    const issue = schemaEditIssue(ref, method, args);
+    if (issue) throw new ActionApplyError(issue);
     const r = await this.#viewRef(view, ref, epoch);
     if (r.kind === "BlockType") this.#checkPendingBlock(view, r, epoch);
     if (method === "postComment" && (temporary(r.id) || temporary(r.collection)))
@@ -1607,18 +1611,6 @@ export class Actions {
       }
       preview.sectionRemovals = sectionRemovals(section, obj(input.patch));
       requiresReview = preview.sectionRemovals.length > 0;
-    } else if (r.kind === "CollectionModel" && method === "update" && temporary(r.id)) {
-      // Until creation resolves, no saved row can prove this clear is a no-op.
-      const settings = obj(input.settings);
-      if (settings.titleField != null || settings.dateField != null)
-        throw new ActionApplyError(
-          "Wait for EmDash to save the collection before assigning its title or date field.",
-        );
-      if (collectionColumns(settings))
-        throw new ActionApplyError(
-          "Wait for EmDash to save the collection before replacing its list columns.",
-        );
-      requiresReview = collectionClears(settings).length > 0;
     } else if (taxonomyCreation && method === "update") {
       const patch = obj(input.patch);
       const create = taxonomyCreation;
@@ -1967,6 +1959,9 @@ export class Actions {
       if (x.method === "schedule") requireFutureSchedule(x.args.at);
       if (x.epoch !== (await this.#writeEpoch(x.ref.kind, x.method)))
         throw new Error("EmDash reconnected. Review this change again.");
+      // Check the original handle before resolving old queued actions to a slug.
+      const issue = schemaEditIssue(x.ref, x.method, x.args);
+      if (issue) throw new ActionApplyError(issue);
       requireSavedAsset(x.ref, x.method, x.args);
       const resume = x.method === "resumeAfterReview";
       const change = this.#resolvedChange(x, true);
@@ -1977,20 +1972,6 @@ export class Actions {
         dispatched = true;
       });
       check.threadPages = this.#threadPages(ref, x.epoch);
-      if (change.createdCollectionId !== undefined) {
-        // A slug can be reused after a separate approval of the creation.
-        // Keep ordinary saved-model edits slug-addressed.
-        const expected = change.createdCollectionId;
-        if (!expected)
-          throw new ActionApplyError(
-            "EmDash did not confirm the new collection's ID. Reopen the saved model and submit this edit again.",
-          );
-        check.savedCollection = await collectionForEdit(api, str(ref.id), obj(args.settings ?? {}));
-        if (check.savedCollection.id !== expected)
-          throw new ActionApplyError(
-            "The created collection was replaced. Review the saved model before editing it.",
-          );
-      }
       if (ref.kind === "Byline" || ref.kind === "Bylines")
         await checkBylineFields(api, ref, x.method, args);
       const requiresReview = await checkEdit(api, ref, x.method, args, check);
@@ -2006,10 +1987,6 @@ export class Actions {
       }
       const answer: Answer = { epoch: x.epoch };
       answer.id = resume && ref.kind === "Export" ? str(record(d).id) : keyFor(x.method, d, args);
-      if (x.method === "createCollection" || x.method === "registerOrphan") {
-        const id = record(d).id;
-        if (typeof id === "string" && id) answer.rowId = id;
-      }
       if (["createMenu", "createSection", "createWidgetArea"].includes(x.method)) {
         const id = record(d).id;
         if (typeof id === "string" && id) {
@@ -2433,15 +2410,24 @@ export class Actions {
       }
       if (
         dispatched &&
-        x.ref.kind === "Schema" &&
-        x.method === "reorderCollections" &&
         e instanceof ProviderError &&
-        ((e.status === 404 && e.code === "COLLECTION_NOT_FOUND") ||
-          (e.status === 400 && e.code === "DUPLICATE_SLUG"))
-      )
-        throw new ActionApplyError(
-          "EmDash rejected the collection order. Reread listCollections() and submit an order with each current slug at most once.",
-        );
+        ((x.ref.kind === "Schema" && x.method === "reorderCollections") ||
+          (x.ref.kind === "CollectionModel" && x.method === "reorderFields"))
+      ) {
+        // Both routes validate the entire array and look up the collection
+        // before changing any positions. Later failures may be partial.
+        const catalog = x.method === "reorderCollections";
+        if (
+          (e.status === 404 && e.code === "COLLECTION_NOT_FOUND") ||
+          (e.status === 400 &&
+            (e.code === "VALIDATION_ERROR" || (catalog && e.code === "DUPLICATE_SLUG")))
+        )
+          throw new ActionApplyError(
+            catalog
+              ? "EmDash rejected the collection order. Reread listCollections() and submit an order with each current slug at most once."
+              : "EmDash rejected the field order. Reopen the saved collection, reread listFields() and submit a corrected order.",
+          );
+      }
       if (
         dispatched &&
         x.ref.kind === "CollectionModel" &&
