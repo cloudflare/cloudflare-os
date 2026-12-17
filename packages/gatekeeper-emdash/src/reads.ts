@@ -2340,9 +2340,12 @@ export async function lookup(
   function checkCollectionTarget(row: Data) {
     for (const change of pending) {
       if (
-        change.method === "deleteCollection" &&
-        change.args.slug === (row.slug ?? r.id) &&
-        (!row.id || row.id !== change.args.collectionId)
+        (change.method === "deleteCollection" &&
+          change.args.slug === (row.slug ?? r.id) &&
+          (!row.id || row.id !== change.args.collectionId)) ||
+        (change.createdCollectionId !== undefined &&
+          change.ref.id === (row.slug ?? r.id) &&
+          (!row.id || row.id !== change.createdCollectionId))
       )
         staleActions.add(change.key);
     }
@@ -2601,6 +2604,7 @@ export async function lookup(
         const added = pending.some(
           (change) =>
             sameResource(r, change) &&
+            !staleActions.has(change.key) &&
             change.method === "addField" &&
             obj(change.args.field).slug === a.slug,
         );

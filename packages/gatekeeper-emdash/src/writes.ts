@@ -133,6 +133,8 @@ export interface ChangePreview {
 }
 
 export interface Change extends ChangePreview {
+  /** Resolved only for edits queued on a provisional model. Null means the response lacked an ID. */
+  createdCollectionId?: string | null;
   createdAt: string;
   ref: Ref;
   method: string;
@@ -2318,7 +2320,10 @@ export async function checkEdit(
     const clears = collectionClears(settings);
     const assigning = settings.titleField != null || settings.dateField != null;
     if (!clears.length && settings.admin === undefined && !assigning) return false;
-    const saved = check.effectiveCollection ?? (await collectionForEdit(api, str(r.id), settings));
+    const saved =
+      check.effectiveCollection ??
+      check.savedCollection ??
+      (await collectionForEdit(api, str(r.id), settings));
     if (assigning) {
       const issue = assignmentIssue(settings, rows(saved.fields ?? []));
       if (issue) throw new ActionApplyError(issue);

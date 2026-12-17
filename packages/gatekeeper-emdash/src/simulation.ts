@@ -1176,6 +1176,13 @@ export function previewCatalog(saved: Data[], changes: Change[], stale: Set<stri
       const item = temporary(change.ref.id) ? created.get(change.ref.id) : items.get(change.ref.id);
       const settings = obj(change.args.settings);
       if (item) {
+        if (
+          change.createdCollectionId !== undefined &&
+          (!item.id || item.id !== change.createdCollectionId)
+        ) {
+          stale.add(change.key);
+          continue;
+        }
         if (settings.admin !== undefined) {
           const columns = previewCollectionSettings(item, [change], stale);
           if (stale.has(change.key)) continue;
@@ -1306,10 +1313,6 @@ export async function overlay(
     base.value instanceof Uint8Array
   )
     return base;
-  // Earlier reorders can reset the positions of saved siblings only. This
-  // model did not exist yet and starts with its own requested sort order.
-  if (r.kind === "CollectionModel" && temporary(r.id))
-    changes = changes.slice(changes.findIndex((change) => change.key === r.id) + 1);
   // A supplemental page may still need its status filter even if all its edits are stale.
   const stale = base.staleActions;
   if (stale) changes = changes.filter((change) => !stale.has(change.key));
@@ -1531,8 +1534,10 @@ export async function overlay(
           ...patch
         } = collectionUpdate(value, obj(x.args.settings));
         Object.assign(value, patch);
-        if (Array.isArray(patch.supports))
+        if (Array.isArray(patch.supports)) {
           value.supportsRevisions = patch.supports.includes("revisions");
+          value.hasSeo = patch.hasSeo ?? patch.supports.includes("seo");
+        }
       } else if (r.kind === "Section" && x.method === "update")
         editSection(value, obj(x.args.patch));
       else if (x.method === "update" || x.method === "updateSettings")

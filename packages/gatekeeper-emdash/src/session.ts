@@ -52,6 +52,7 @@ import {
   effectiveBylineChanges,
   effectiveMediaChanges,
   collectionDeletion,
+  collectionForEdit,
   entryModel,
   includeIncomingMedia,
   filterDraftLocales,
@@ -912,9 +913,14 @@ export class Actions {
   }
   #resolvedChange(x: Change, required = false): Change {
     const args = this.#arguments(x.ref, x.method, x.args, x.epoch, required);
+    const ref = this.#ref(x.ref, x.epoch, required && x.method !== "resumeAfterReview");
     return {
       ...x,
-      ref: this.#ref(x.ref, x.epoch, required && x.method !== "resumeAfterReview"),
+      ref,
+      createdCollectionId:
+        ref.kind === "CollectionModel" && temporary(x.ref.id) && !temporary(ref.id)
+          ? (this.#answer(x.ref.id, x.epoch)?.rowId ?? null)
+          : undefined,
       args,
       targetId: this.#targetId(x, x.epoch),
       menuDeletion: this.#menuDeletion(x),
@@ -1008,6 +1014,7 @@ export class Actions {
     if (destination !== undefined && r.folder && r.folder !== destination)
       throw new Error("The asset is moving out of this folder.");
     let base: Result;
+    let edits = relevant;
     const redirect = r.kind === "Redirects" && method === "get";
     const provisional = redirect ? args.id : r.id;
     if (temporary(provisional)) {
@@ -1077,24 +1084,24 @@ export class Actions {
           r.kind === "Byline"
             ? await pendingByline(this.api, relevant, provisional)
             : localRead(r, method, create, titleField);
-      if (
-        r.kind === "CollectionModel" &&
-        method === "read" &&
-        relevant.some((x) => x.method === "reorderCollections")
-      ) {
-        // Validate the whole order, including saved siblings and earlier deletions.
-        const catalog = await lookup(
-          this.api,
-          this.grant,
-          { kind: "Schema" },
-          "listCollections",
-          {},
-          undefined,
-          undefined,
-          relevant,
-        );
-        base.needs = catalog.needs;
-        base.staleActions = catalog.staleActions;
+      // An earlier reorder cannot reset this new collection's sort order.
+      if (r.kind === "CollectionModel" && method === "read") {
+        edits = relevant.slice(relevant.indexOf(create));
+        if (edits.some((x) => x.method === "reorderCollections")) {
+          // Validate the whole order, including saved siblings and earlier deletions.
+          const catalog = await lookup(
+            this.api,
+            this.grant,
+            { kind: "Schema" },
+            "listCollections",
+            {},
+            undefined,
+            undefined,
+            relevant,
+          );
+          base.needs = catalog.needs;
+          base.staleActions = catalog.staleActions;
+        }
       }
     } else {
       const transitions =
@@ -1197,7 +1204,7 @@ export class Actions {
     const result =
       (r.kind === "Byline" || r.kind === "Taxonomy") && temporary(r.id)
         ? base
-        : await overlay(base, r, method, args, relevant, !cursor);
+        : await overlay(base, r, method, args, edits, !cursor);
     if (r.kind === "Menu" && method === "read")
       await versionMenuItems(this.api.origin, obj(result.value));
     // A new or edited provisional rule can enter a search on any page.
@@ -1970,6 +1977,20 @@ export class Actions {
         dispatched = true;
       });
       check.threadPages = this.#threadPages(ref, x.epoch);
+      if (change.createdCollectionId !== undefined) {
+        // A slug can be reused after a separate approval of the creation.
+        // Keep ordinary saved-model edits slug-addressed.
+        const expected = change.createdCollectionId;
+        if (!expected)
+          throw new ActionApplyError(
+            "EmDash did not confirm the new collection's ID. Reopen the saved model and submit this edit again.",
+          );
+        check.savedCollection = await collectionForEdit(api, str(ref.id), obj(args.settings ?? {}));
+        if (check.savedCollection.id !== expected)
+          throw new ActionApplyError(
+            "The created collection was replaced. Review the saved model before editing it.",
+          );
+      }
       if (ref.kind === "Byline" || ref.kind === "Bylines")
         await checkBylineFields(api, ref, x.method, args);
       const requiresReview = await checkEdit(api, ref, x.method, args, check);
@@ -1985,6 +2006,10 @@ export class Actions {
       }
       const answer: Answer = { epoch: x.epoch };
       answer.id = resume && ref.kind === "Export" ? str(record(d).id) : keyFor(x.method, d, args);
+      if (x.method === "createCollection" || x.method === "registerOrphan") {
+        const id = record(d).id;
+        if (typeof id === "string" && id) answer.rowId = id;
+      }
       if (["createMenu", "createSection", "createWidgetArea"].includes(x.method)) {
         const id = record(d).id;
         if (typeof id === "string" && id) {
@@ -2406,6 +2431,17 @@ export class Actions {
             "The collection deletion changed or is no longer available. Read the job state again before retrying.",
           );
       }
+      if (
+        dispatched &&
+        x.ref.kind === "Schema" &&
+        x.method === "reorderCollections" &&
+        e instanceof ProviderError &&
+        ((e.status === 404 && e.code === "COLLECTION_NOT_FOUND") ||
+          (e.status === 400 && e.code === "DUPLICATE_SLUG"))
+      )
+        throw new ActionApplyError(
+          "EmDash rejected the collection order. Reread listCollections() and submit an order with each current slug at most once.",
+        );
       if (
         dispatched &&
         x.ref.kind === "CollectionModel" &&
