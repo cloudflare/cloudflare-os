@@ -340,7 +340,8 @@ const ConfirmAccess = ({ what, surface, needs, onAnswer, cancellable = false }: 
     const failure = resource.needs.find((need) => need.failure)?.failure
     const missing = account ? missingAccess(account, requiredAccess(resource, vendor, account)) : []
     // Asked for once, for everything at the service the account is chosen for, which is what its line says of it.
-    const missingForAll = account ? missingAccess(account, requiredAccessFor(sharingAccount(resources, chosen, resource), vendor, account)) : []
+    // Not private rows', which no grant lets anyone else open.
+    const missingForAll = account ? missingAccess(account, requiredAccessFor(sharingAccount(resources, chosen, resource).filter((other) => !other.ownerOnly), vendor, account)) : []
     const automatic = vendor?.description.autoProvisionsAccount === true
     const fixing = `account ${account?.id}`
     const connecting = `connect ${serviceId}`
