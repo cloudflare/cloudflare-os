@@ -246,13 +246,14 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
         />
       )
     case 'rollup': {
-      const rollupOpen = open.has(item.key) !== stepsOpen
+      const rollupDefaultOpen = stepsOpen || tracedWhileShown === true
+      const rollupOpen = open.has(item.key) !== rollupDefaultOpen
       const trailingSummary = item.trailingTraceSpan
         ? {
             label: item.trailingTraceTitle ?? `Worked through ${item.trailingTrace.length} steps`,
             stepCount: item.trailingTraceTitle ? item.trailingTrace.length : undefined,
             animated: Boolean(item.trailingTraceTitle),
-            open: open.has(summaryKey) !== stepsOpen,
+            open: open.has(summaryKey) !== rollupDefaultOpen,
             onToggle: () => disclosure.toggle(summaryKey),
             seenKey: activityTitleKey(item.trailingTraceSpan),
             onSeen: !item.trailingTraceTitle && handlers.onActivityVisible

@@ -82,7 +82,8 @@ export function useActivityTitles({
     if (typeof rpc.nameChatActivity !== "function") return;
 
     const batch: ChatActivitySpan[] = [];
-    for (const [key, span] of visibleSpansRef.current) {
+    for (const span of visibleSpansRef.current.values()) {
+      const key = activityTitleKey(span);
       if (cached?.has(key)) continue;
       const askedId = `${activeChatId}:${key}`;
       if (askedKeysRef.current.has(askedId)) continue;
@@ -149,9 +150,12 @@ export function useActivityTitles({
 
   const markSpanVisible = useCallback(
     (span: ChatActivitySpan) => {
-      const key = activityTitleKey(span);
-      if (visibleSpansRef.current.has(key)) return;
-      visibleSpansRef.current.set(key, span);
+      // Key by anchor (kind + firstSequence) so a growing live phase replaces superseded end
+      // sequences instead of sending stale sub-spans once idle.
+      const anchor = `${span.kind}:${span.firstSequence}`;
+      const existing = visibleSpansRef.current.get(anchor);
+      if (existing && existing.lastSequence === span.lastSequence) return;
+      visibleSpansRef.current.set(anchor, span);
       scheduleFlush();
     },
     [scheduleFlush],

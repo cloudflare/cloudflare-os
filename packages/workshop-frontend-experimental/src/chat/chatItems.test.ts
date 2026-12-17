@@ -845,6 +845,60 @@ describe('toChatFeed', () => {
         text: 'All set and verified.',
         trace: [],
       })
+
+      // Rebuilding with the same messages and context reuses the rollup, nested entries, and final row.
+      const rebuilt = toChatFeed(messages, {
+        ...viewer,
+        agentActive: false,
+        activityTitles: new Map([['r:1:5', 'Updated and verified dashboard']]),
+      }, settled)
+      expect(rebuilt.items).toBe(settled.items)
+
+      // A queued steer at the end of an active turn does not cause the active turn to roll up.
+      const activeWithSteer = toChatFeed(messages, {
+        ...viewer,
+        agentActive: true,
+        steers: [{ text: 'Also check mobile', unread: true }],
+      })
+      expect(activeWithSteer.items.some((item) => item.kind === 'rollup')).toBe(false)
+    })
+
+    it('keeps rollups inside a single closeTurn() boundary and never folds interactive view bubbles', () => {
+      const callbackBoundary = history([
+        user('Start the deploy'),
+        agent({ toolCalls: [read('src/worker.ts')] }),
+        agent({ text: 'First turn answer.' }),
+        {
+          type: 'agentCallback',
+          author: { type: 'agent', id: 'agent', name: 'Agent' },
+          methodName: 'onDeploy',
+          argsSummary: 'done',
+        },
+        agent({ toolCalls: [edit('src/worker.ts')] }),
+        agent({ text: 'Callback phase 1.' }),
+        agent({ toolCalls: [edit('src/chart.tsx')] }),
+        agent({ text: 'Callback phase 2.' }),
+      ])
+      const acrossCallback = toChatFeed(callbackBoundary, { ...viewer, agentActive: false })
+      expect(acrossCallback.items.some((item) => item.kind === 'rollup')).toBe(false)
+      expect(acrossCallback.items.filter((item) => item.kind === 'assistant').map((item) => item.text)).toEqual([
+        'First turn answer.',
+        'Callback phase 1.',
+        'Callback phase 2.',
+      ])
+
+      const withView = history([
+        user('Compare plans'),
+        agent({ toolCalls: [read('src/plans.ts')] }),
+        agent({ text: 'Pick a plan:\n\n<inline-html>\n<title>Plans</title>\n<div>Plan A</div>\n</inline-html>' }),
+        agent({ toolCalls: [edit('src/worker.ts')] }),
+        agent({ text: 'Updated worker.' }),
+        agent({ toolCalls: [edit('src/chart.tsx')] }),
+        agent({ text: 'All done.' }),
+      ])
+      const viewFeed = toChatFeed(withView, { ...viewer, agentActive: false })
+      expect(viewFeed.items.some((item) => item.kind === 'rollup')).toBe(false)
+      expect(viewFeed.items.some((item) => item.kind === 'assistant' && item.parts.some((p) => p.type === 'view'))).toBe(true)
     })
   })
 

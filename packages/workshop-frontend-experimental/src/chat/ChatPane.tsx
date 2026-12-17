@@ -593,11 +593,37 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     }
   }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, actionServices, actionCardOf, onOpenFocus, openFocus, focusIcons, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, inReview, onApproveCreation, sendSuggestion, answering, connectionWarningFor])
 
+  // In Hidden thinking mode, keep regular replies and their on-demand brain buttons without
+  // rendering a collapsed work rollup row.
+  const displayItems = useMemo(() => {
+    if (!items || thinkingDisplay !== 'hidden') return items
+    const unrolled: ChatItem[] = []
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i]
+      if (item.kind !== 'rollup') {
+        unrolled.push(item)
+        continue
+      }
+      unrolled.push(...item.entries)
+      const next = items[i + 1]
+      if (next && next.kind === 'assistant' && next.key === item.finalKey && item.trailingTrace.length > 0) {
+        unrolled.push({
+          ...next,
+          trace: item.trailingTrace,
+          ...(item.trailingTraceSpan ? { traceSpan: item.trailingTraceSpan } : {}),
+          ...(item.trailingTraceTitle ? { traceTitle: item.trailingTraceTitle } : {}),
+        })
+        i++
+      }
+    }
+    return unrolled
+  }, [items, thinkingDisplay])
+
   const messages = useMemo(() => {
     // An artefact is shown at the end of its turn, after rows from later messages, so a row's
     // place in the conversation is the furthest sequence reached so far.
     let sequence = 0
-    return items?.map((item, index) => {
+    return displayItems?.map((item, index) => {
       sequence = Math.max(sequence, item.id)
       return {
         id: item.key,
@@ -611,14 +637,14 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
               suppressPreview={suppressPreview}
               automatic={automatic}
               // The list wraps every row, so messages in a run are told about each other.
-              joinsAbove={continuesRun(items[index - 1], item)}
-              joinsBelow={index + 1 < items.length && continuesRun(item, items[index + 1])}
-              tracedWhileShown={handedTraces.keys.has(item.key)}
+              joinsAbove={continuesRun(displayItems[index - 1], item)}
+              joinsBelow={index + 1 < displayItems.length && continuesRun(item, displayItems[index + 1])}
+              tracedWhileShown={handedTraces.keys.has(item.kind === 'rollup' ? item.finalKey : item.key)}
             />
           ),
         }
       }) ?? []
-    }, [items, disclosure, handlers, restricted, suppressPreview, automatic, handedTraces.keys])
+    }, [displayItems, disclosure, handlers, restricted, suppressPreview, automatic, handedTraces.keys])
 
   // Resolves to whether the message went; until it has, the draft stays.
   const sendMessage = useHandler(async (text: string, files: File[], command?: ComposerCommand, connections?: ComposerConnection[], focus?: DraftFocus) => {

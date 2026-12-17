@@ -5422,8 +5422,7 @@ function ChatInterface({
           </button>
           {open && (
             <div className="themed-surface-inset ml-8 mt-1 rounded-2xl border border-kumo-line/70 bg-kumo-elevated/45 p-3 text-[13px] leading-[19px] text-kumo-subtle">
-              <MarkdownMessage message={log.description.description} />
-              <ActionFields fields={entryFields(log)} className="mt-2" />
+              <ObservationDetails observation={{ ...msg, actionLog: log }} />
             </div>
           )}
         </div>

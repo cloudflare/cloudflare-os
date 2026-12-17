@@ -633,9 +633,9 @@ export class ChatSession {
 
   /** Records a settled multi-step trace span as visible and lazily requests its quick-model title once idle. */
   markActivityVisible = (span: ChatActivitySpan) => {
-    const key = activityTitleKey(span)
-    if (this.#activityTitles.has(key) || this.#askedSpans.has(key)) return
-    this.#visibleSpans.set(key, span)
+    // Key by anchor (kind + firstSequence) so a growing live phase replaces superseded end
+    // sequences rather than queuing stale sub-spans.
+    this.#visibleSpans.set(`${span.kind}:${span.firstSequence}`, span)
     this.#scheduleActivityTitles()
   }
 
@@ -664,7 +664,8 @@ export class ChatSession {
       return
     }
     let hasPending = false
-    for (const key of this.#visibleSpans.keys()) {
+    for (const span of this.#visibleSpans.values()) {
+      const key = activityTitleKey(span)
       if (!this.#activityTitles.has(key) && !this.#askedSpans.has(key)) {
         hasPending = true
         break
@@ -678,8 +679,9 @@ export class ChatSession {
       const currentOverseer = this.#overseer
       if (!currentOverseer || typeof currentOverseer.nameChatActivity !== 'function') return
       const batch: ChatActivitySpan[] = []
-      for (const [key, span] of this.#visibleSpans) {
+      for (const span of this.#visibleSpans.values()) {
         if (batch.length >= 16) break
+        const key = activityTitleKey(span)
         if (this.#activityTitles.has(key) || this.#askedSpans.has(key)) continue
         batch.push(span)
         this.#askedSpans.add(key)

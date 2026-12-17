@@ -392,6 +392,8 @@ describe("lazy quick-model activity naming", () => {
     );
 
     act(() => {
+      // Growing live phase replaces superseded end sequence under the same anchor.
+      markVisible?.({ kind: "phase", firstSequence: 1, lastSequence: 1 });
       markVisible?.({ kind: "phase", firstSequence: 1, lastSequence: 2 });
       markVisible?.({ kind: "rollup", firstSequence: 1, lastSequence: 5 });
       vi.advanceTimersByTime(100);
