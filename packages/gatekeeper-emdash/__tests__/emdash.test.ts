@@ -3620,6 +3620,33 @@ describe("queued changes", () => {
       expect(send).toHaveBeenCalledTimes(1);
     },
   );
+  it.each(["deletePermanently", "restore"])(
+    "settles a confirmed Trash read refusal before %s but retries transient failures",
+    async (method) => {
+      for (const code of ["FORBIDDEN", "INSUFFICIENT_SCOPE"]) {
+        const { session, queue, send, actions, get } = setup();
+        const posts = await session({ kind: "Collection", id: "posts" });
+        get.mockResolvedValue({ items: [{ ...story, deletedAt }] });
+        await posts.child("TrashedEntry", story.id).write(method, trashArgs(method));
+        const [id] = queue.submitAction.mock.calls[0];
+        for (const cause of [
+          new Error("timeout"),
+          new ProviderError(403, "HTTP_ERROR"),
+          new ProviderError(503, code),
+        ]) {
+          get.mockRejectedValueOnce(cause);
+          expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+        }
+        get.mockRejectedValueOnce(new ProviderError(403, code));
+        const { failed } = await actions.applyResult(id);
+        expect(failed?.message).toContain("Trash lookup");
+        expect(failed?.message).toContain("draft access");
+        expect(failed?.retryable).toBe(false);
+        expect(failed?.outcomeUnknown).toBeFalsy();
+        expect(send).not.toHaveBeenCalled();
+      }
+    },
+  );
   it("binds permanent deletion and its preview to one trip through Trash", async () => {
     const { session, get, queue, actions, send } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
@@ -12508,8 +12535,8 @@ describe("domain behavior and observer coverage", () => {
       expect(send).not.toHaveBeenCalled();
     },
   );
-  it.each(["NOT_FOUND", "COLLECTION_NOT_FOUND"])(
-    "rechecks historical draft access after %s without reopening a missing entry",
+  it.each(["NOT_FOUND", "COLLECTION_NOT_FOUND", "oversized"])(
+    "rechecks historical draft access after %s without disclosing a current entry",
     async (code) => {
       const { session, api, get, queue } = setup();
       const entry = await session(article);
@@ -12530,10 +12557,13 @@ describe("domain behavior and observer coverage", () => {
           if (!allowed) throw new ProviderError(403, "FORBIDDEN");
           return { items: [] };
         }
+        if (code === "oversized") throw new ResponseTooLargeError();
         throw new ProviderError(404, code);
       });
       expect(await canRead(api, ids)).toEqual([true, true]);
-      await expect(entry.read("read")).rejects.toThrow("404");
+      await expect(entry.read("read")).rejects.toThrow(
+        code === "oversized" ? ResponseTooLargeError : "404",
+      );
       allowed = false;
       expect(await canRead(api, ids)).toEqual([false, false]);
     },

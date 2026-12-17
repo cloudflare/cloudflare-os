@@ -2015,19 +2015,27 @@ export class Actions {
             "EmDash rejected the collection settings. Reread the schema and check the supplied values.",
           );
       }
-      // EmDash checks token scope and administrator permission before
-      // permanent deletion can remove any reference edges or entry data.
+      // The Trash preflight requires draft access. The mutation routes
+      // separately check scope and role before writing anything.
       if (
-        dispatched &&
         x.ref.kind === "TrashedEntry" &&
-        x.method === "deletePermanently" &&
         e instanceof ProviderError &&
         e.status === 403 &&
         (e.code === "FORBIDDEN" || e.code === "INSUFFICIENT_SCOPE")
-      )
-        throw new ActionApplyError(
-          "EmDash refused permanent deletion. Use an administrator account with content:write access and review the Trash entry again.",
-        );
+      ) {
+        if (!dispatched)
+          throw new ActionApplyError(
+            "EmDash refused the Trash lookup. Check the connection's content:read scope and draft access before reviewing the entry again.",
+          );
+        if (x.method === "deletePermanently")
+          throw new ActionApplyError(
+            "EmDash refused permanent deletion. Use an administrator account with content:write access and review the Trash entry again.",
+          );
+        if (x.method === "restore")
+          throw new ActionApplyError(
+            "EmDash refused the restore. Check content:write access and permission to edit this entry.",
+          );
+      }
       if (dispatched && x.method === "createCollection")
         throw new ActionOutcomeUnknownError(
           "EmDash may have finished a pending deletion at this slug even if creation failed. Check the collection and its deletion jobs before retrying.",

@@ -372,14 +372,13 @@ async function probe(
       try {
         data = await api.get(collectionPath(a) + "/" + seg(b));
       } catch (error) {
-        // Live GET omits Trash. Historical working copies and revisions
-        // have the same site-wide content:read_drafts permission as Trash.
-        if (
-          draft &&
+        // A current draft can be in Trash or outgrow the response cap.
+        // Reading the observation still requires content:read_drafts.
+        const missing =
           error instanceof ProviderError &&
           error.status === 404 &&
-          (error.code === "NOT_FOUND" || error.code === "COLLECTION_NOT_FOUND")
-        )
+          (error.code === "NOT_FOUND" || error.code === "COLLECTION_NOT_FOUND");
+        if (draft && (missing || error instanceof ResponseTooLargeError))
           return read(revisionEditors(a, "permission-check"));
         throw error;
       }
