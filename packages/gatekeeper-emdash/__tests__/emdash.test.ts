@@ -8365,6 +8365,49 @@ describe("domain behavior and observer coverage", () => {
     expect(failed).toMatchObject({ retryable: false, message: expect.stringContaining("cycle") });
     expect(send).not.toHaveBeenCalled();
   });
+  it.each([true, false])(
+    "checks concurrent moves in branch order when the first is accepted = %s",
+    async (accepted) => {
+      const { session, get, queue } = setup();
+      const ref = { kind: "Menu", id: "main", locale: "en" } as const;
+      const first = await session(ref, "edit");
+      const second = await session(ref, "edit");
+      const row = {
+        id: "nav",
+        name: "main",
+        locale: "en",
+        items: [
+          { id: "a", parentId: null },
+          { id: "b", parentId: null },
+        ],
+      };
+      get.mockResolvedValue(row);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      queue.submitAction.mockImplementationOnce(async () => {
+        entered.resolve();
+        await release.promise;
+        if (!accepted) throw new Error("Declined");
+      });
+      const moving = first.write("reorder", { items: [{ id: "a", parentId: "b", sortOrder: 0 }] });
+      await entered.promise;
+      const reverse = second.write("reorder", {
+        items: [{ id: "b", parentId: "a", sortOrder: 0 }],
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(get).toHaveBeenCalledTimes(1);
+      release.resolve();
+      if (accepted) {
+        await moving;
+        await expect(reverse).rejects.toThrow("cycle");
+        expect(queue.submitAction).toHaveBeenCalledTimes(1);
+      } else {
+        await expect(moving).rejects.toThrow("Declined");
+        await reverse;
+        expect(queue.submitAction).toHaveBeenCalledTimes(2);
+      }
+    },
+  );
   it("blocks invalid menu positions before submission and ignores old invalid batches", async () => {
     const { session, api, get, queue, send } = setup();
     const ref: Ref = { kind: "Menu", id: "main", locale: "en" };
@@ -9250,6 +9293,37 @@ describe("domain behavior and observer coverage", () => {
     expect(await filtered.next()).toMatchObject([{ id: "middle" }]);
     expect(await filtered.next()).toMatchObject([{ id: "new" }, { id: "last" }]);
   });
+  it("retains discussion access in Trash without disclosing a mismatched entry or thread", async () => {
+    const { api, session, queue, get } = setup();
+    const notes = (await session(collectionEntry)).child("Discussion");
+    const thread = {
+      id: "thread",
+      entryId: story.id,
+      collection: "posts",
+      comments: [],
+      mentions: [],
+    };
+    get.mockResolvedValueOnce({ item: { ...story, id: "other" }, _rev: "1" });
+    await expect(notes.read("list")).rejects.toThrow("different resource");
+    get
+      .mockResolvedValueOnce({ item: story, _rev: "1" })
+      .mockResolvedValueOnce({ items: [{ ...thread, entryId: "other" }] });
+    await expect(notes.read("list")).rejects.toThrow("outside");
+    expect(queue.authorizeObservation).not.toHaveBeenCalled();
+    get
+      .mockResolvedValueOnce({ item: story, _rev: "1" })
+      .mockResolvedValueOnce({ items: [thread] });
+    expect(await notes.read("list")).toMatchObject([{ id: "thread" }]);
+    const observed = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    expect(observed).toEqual(requirements(origin, [["discussion", "posts", story.id]]));
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/threads")) return { items: [thread] };
+      throw new ProviderError(404, "NOT_FOUND");
+    });
+    expect(await canRead(api, observed)).toEqual([true]);
+    get.mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, observed)).toEqual([false]);
+  });
   it("previews editorial threads and replies only in the current branch and entry", async () => {
     const { session, get, queue, actions } = setup();
     const saved = {
@@ -9303,10 +9377,7 @@ describe("domain behavior and observer coverage", () => {
       },
     ]);
     expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
-      requirements(origin, [
-        ["draft", "posts", story.id],
-        ["discussion", "posts", story.id],
-      ]),
+      requirements(origin, [["discussion", "posts", story.id]]),
     );
     expect(await pages.next()).toEqual([]);
     pages.close();

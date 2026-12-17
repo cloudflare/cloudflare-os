@@ -1807,8 +1807,10 @@ export async function lookup(
     throw new Error("Open the entry through a Collection binding to read term assignments.");
   if (r.kind === "Discussion" || (r.kind === "Entry" && ["terms", "lockStatus"].includes(method))) {
     const { item, revision } = await entry(api, r);
-    add(revision ? "draft" : "published", r.collection, r.id);
-    if (action === "Discussion.list") {
+    // Thread pages disclose discussion data. The entry check only pins
+    // the target and decides which pending edits can still be previewed.
+    if (action !== "Discussion.list") add(revision ? "draft" : "published", r.collection, r.id);
+    else {
       for (const change of pending) {
         const target = change.ref;
         if (
@@ -2324,7 +2326,6 @@ export async function lookup(
       protect();
       return page(await all(current() + "/threads/mentionable", { q: a.query }), person);
     case "Discussion.list": {
-      add("draft", r.collection, r.id);
       add("discussion", r.collection, r.id);
       // A changed thread can enter as well as leave a status filter.
       const changing = pending.some(

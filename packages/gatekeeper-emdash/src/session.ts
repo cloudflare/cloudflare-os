@@ -992,23 +992,27 @@ export class Actions {
     if (method === "postComment") return this.api.epoch("visitor");
     return this.api.epoch(optionalWritePermission(this.grant.ref.kind));
   }
-  // The journal serializes submission after classification. A following
-  // schema edit also needs the earlier edit visible during classification.
-  readonly #schemaSubmissions = new Map<View["branch"], Promise<void>>();
+  // The journal serializes submission after classification. Schema edits
+  // and menu moves need the preceding changes visible during validation too.
+  readonly #orderedSubmissions = new Map<View["branch"], Promise<void>>();
   async stage(view: View, ref: Ref, method: string, args: Data) {
-    if (ref.kind !== "CollectionModel" && ref.kind !== "Schema")
+    if (
+      ref.kind !== "CollectionModel" &&
+      ref.kind !== "Schema" &&
+      !(ref.kind === "Menu" && method === "reorder")
+    )
       return this.#stage(view, ref, method, args);
     const branch = view.branch;
-    const earlier = this.#schemaSubmissions.get(branch);
-    const main = branch === null ? undefined : this.#schemaSubmissions.get(null);
+    const earlier = this.#orderedSubmissions.get(branch);
+    const main = branch === null ? undefined : this.#orderedSubmissions.get(null);
     const done = Promise.withResolvers<void>();
-    this.#schemaSubmissions.set(branch, done.promise);
+    this.#orderedSubmissions.set(branch, done.promise);
     try {
       await Promise.all([main, earlier]);
       return await this.#stage(view, ref, method, args);
     } finally {
-      if (this.#schemaSubmissions.get(branch) === done.promise)
-        this.#schemaSubmissions.delete(branch);
+      if (this.#orderedSubmissions.get(branch) === done.promise)
+        this.#orderedSubmissions.delete(branch);
       done.resolve();
     }
   }
