@@ -784,9 +784,10 @@ export default function ShareModal({
   const preflightRecipients = useMemo(() => {
     if (!open || !canInvite || !hasCheckableResources) return []
     if (confirmationTarget?.kind === 'upgrade') return [confirmationTarget.profileId]
-    if (inviteAccess === 'use' && staged.length > 0) return staged.map(r => r.id)
+    // Everyone Invite would send, the one still being typed included.
+    if (inviteAccess === 'use' && pendingRecipients.length > 0) return pendingRecipients.map(r => r.id)
     return []
-  }, [open, canInvite, hasCheckableResources, confirmationTarget, inviteAccess, staged])
+  }, [open, canInvite, hasCheckableResources, confirmationTarget, inviteAccess, pendingRecipients])
   const preflightKey = preflightRecipients.join('\0')
 
   useEffect(() => {
@@ -797,11 +798,17 @@ export default function ShareModal({
     let cancelled = false
     const grant = gadgetId !== undefined ? { gadgetId } : 'workspace' as const
     setPreflight({ status: 'checking', key: preflightKey })
-    Promise.resolve().then(() => overseer.preflightShare(preflightRecipients, grant)).then(
-      (report) => { if (!cancelled) setPreflight({ status: 'done', key: preflightKey, report }) },
-      () => { if (!cancelled) setPreflight({ status: 'done', key: preflightKey, failed: true }) },
-    )
-    return () => { cancelled = true }
+    // Once typing pauses, not on every key; Invite waits for it meanwhile.
+    const timer = window.setTimeout(() => {
+      Promise.resolve().then(() => overseer.preflightShare(preflightRecipients, grant)).then(
+        (report) => { if (!cancelled) setPreflight({ status: 'done', key: preflightKey, report }) },
+        () => { if (!cancelled) setPreflight({ status: 'done', key: preflightKey, failed: true }) },
+      )
+    }, typedRecipient ? 300 : 0)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
     // `preflightKey` captures `preflightRecipients`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [overseer, gadgetId, preflightKey, preflightNonce])
@@ -855,7 +862,7 @@ export default function ShareModal({
     ? confirmationTarget?.kind === 'upgrade' ? confirmationTarget
       : staged.length > 0 && inviteAccess === 'use' ? { kind: 'invite' as const } : null
     : null
-  const inviteDisabled = !canSubmitInvite || adding || confirmation?.kind === 'invite' || (inviteAccess === 'use' && (!checkReady || preflightChecking))
+  const inviteDisabled = !canSubmitInvite || adding || confirmation?.kind === 'invite' || (inviteAccess === 'use' && (!checkReady || (preflightChecking && !hasWarnings)))
   const submitInvite = () => {
     if (inviteAccess === 'use' && hasWarnings) {
       if (typedRecipient) stageRecipient(typedRecipient)
