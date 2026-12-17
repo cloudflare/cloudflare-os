@@ -634,14 +634,22 @@ export class Actions {
     }
   }
   #checkPendingEntry(view: View, ref: Ref, epoch: string, revision?: unknown, method?: string) {
-    if (ref.kind !== "Entry" && ref.kind !== "Discussion" && ref.kind !== "TrashedEntry") return;
     const pending = this.#pendingAndSubmitting(view);
     const kind = ref.kind === "TrashedEntry" ? "TrashedEntry" : "Entry";
     const target = this.#ref(ref, epoch);
     for (const change of pending) {
       if (change.epoch !== epoch || change.ref.kind !== kind) continue;
       const prior = this.#ref(change.ref, epoch);
-      if (prior.collection !== target.collection || prior.id !== target.id) continue;
+      if (
+        prior.collection !== target.collection ||
+        prior.id !== (target.kind === "Thread" ? target.entry : target.id)
+      )
+        continue;
+      if (method && change.method === "trash")
+        throw new ActionApplyError(
+          "Wait for the pending Trash decision before editing this entry or its discussion.",
+        );
+      if (ref.kind === "Thread") continue;
       if (kind === "TrashedEntry")
         throw new ActionApplyError("Wait for the pending Trash decision for this entry.");
       if (
@@ -1462,12 +1470,7 @@ export class Actions {
       } else if (r.kind === "Section") {
         this.#checkSectionRename(view, change);
         this.#submitting.set(change, view.branch);
-      } else if (
-        r.kind === "TrashedEntry" ||
-        input.revision !== undefined ||
-        method === "restoreRevision" ||
-        method === "unschedule"
-      ) {
+      } else if (["Entry", "Discussion", "Thread", "TrashedEntry"].includes(r.kind)) {
         this.#checkPendingEntry(view, r, epoch, input.revision ?? preview.restoreBaseline, method);
         this.#submitting.set(change, view.branch);
       }
@@ -1961,7 +1964,9 @@ export class Actions {
           );
       }
       if (
-        x.ref.kind === "Discussion" &&
+        dispatched &&
+        (x.ref.kind === "Discussion" ||
+          (x.ref.kind === "Thread" && ["reply", "editComment", "setStatus"].includes(x.method))) &&
         e instanceof ProviderError &&
         e.status === 409 &&
         e.code === "CONFLICT"

@@ -9501,6 +9501,75 @@ describe("domain behavior and observer coverage", () => {
       { id: "t", anchor: { type: "entry" }, comments: [] },
     ]);
   });
+  it("keeps threads readable while refusing new discussion changes after Trash in this branch", async () => {
+    const { session, get, queue, actions } = setup();
+    const entry = await session(collectionEntry, "edit");
+    const notes = entry.child("Discussion");
+    const other = (await session(collectionEntry, "other")).child("Discussion");
+    const thread = {
+      id: "t",
+      entryId: story.id,
+      collection: "posts",
+      status: "resolved",
+      mentions: [],
+      comments: [],
+    };
+    get.mockImplementation(async (path) =>
+      path.endsWith("/threads") ? { items: [thread] } : { item: story, _rev: "1" },
+    );
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    queue.submitAction.mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    const trash = entry.write("trash");
+    await entered.promise;
+    const reply = (discussion: Session) =>
+      discussion.child("Thread", thread.id).write("reply", { body: "Reply" });
+    try {
+      await expect(reply(notes)).rejects.toThrow("pending Trash");
+    } finally {
+      release.resolve();
+      await trash;
+    }
+    await expect(reply(notes)).rejects.toThrow("pending Trash");
+    await expect(notes.write("start", { body: "Note" })).rejects.toThrow("pending Trash");
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+    expect(await notes.read("list", { status: "open" })).toEqual([]);
+    expect(await notes.read("list", { status: "resolved" })).toMatchObject([
+      { id: "t", comments: [] },
+    ]);
+    await reply(other);
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    await reply(notes);
+    expect(await notes.read("list", { status: "open" })).toMatchObject([
+      { id: "t", comments: [{ body: "Reply" }] },
+    ]);
+  });
+  it.each(["reply", "editComment", "setStatus", "delete", "deleteComment"])(
+    "classifies exact Trash conflicts for %s without guessing after a lost reply",
+    async (method) => {
+      for (const error of [
+        new ProviderError(409, "CONFLICT"),
+        new ProviderError(409, "UNKNOWN"),
+        new Error("lost response"),
+      ]) {
+        const { session, queue, send, actions } = setup();
+        const thread = (await session(collectionEntry)).child("Discussion").child("Thread", "t");
+        await thread.write(method, { body: "Text", id: "comment", status: "resolved" });
+        send.mockRejectedValueOnce(error);
+        const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+        const definite =
+          error instanceof ProviderError &&
+          error.code === "CONFLICT" &&
+          ["reply", "editComment", "setStatus"].includes(method);
+        expect(failed?.retryable).toBe(false);
+        expect(!!failed?.outcomeUnknown).toBe(!definite);
+        if (definite) expect(failed?.message).toContain("trash status");
+      }
+    },
+  );
   it("shows only saved threads once Trash blocks unbound discussion writes", async () => {
     const { session, get } = setup();
     const notes = (await session(collectionEntry)).child("Discussion");

@@ -2317,12 +2317,22 @@ export async function lookup(
       add("discussion", r.collection, r.id);
       // EmDash can serve saved threads from Trash, but every thread write
       // checks the live entry. Do that extra read only for matching previews.
-      const edits = pending.filter(
-        ({ ref }) =>
-          ref.collection === r.collection &&
-          ((ref.kind === "Discussion" && ref.id === r.id) ||
-            (ref.kind === "Thread" && ref.entry === r.id)),
-      );
+      const edits: Change[] = [];
+      let trashed = false;
+      for (const change of pending) {
+        const { ref } = change;
+        if (ref.collection !== r.collection) continue;
+        if (ref.kind === "Entry" && ref.id === r.id && change.method === "trash") trashed = true;
+        if (
+          (ref.kind === "Discussion" && ref.id === r.id) ||
+          (ref.kind === "Thread" && ref.entry === r.id)
+        ) {
+          // Older queued batches can contain writes after Trash. Earlier
+          // replies can still apply before the entry leaves the collection.
+          if (trashed) staleActions.add(change.key);
+          else edits.push(change);
+        }
+      }
       if (edits.length) {
         const live = await entry(api, r).catch(() => undefined);
         for (const change of edits) {
