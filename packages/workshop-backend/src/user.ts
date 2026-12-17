@@ -1,5 +1,5 @@
 import { RpcStub } from "capnweb";
-import type { BoundHookInfo, ChatReadState, ChatTimelineHead, FrequentVisit, OutputsSubscriber, OwnBlueprintsSubscriber, UnreadStateScope, UnreadStateSubscriber, UserPreferences, UserPreferencesSubscriber, UserPreferencesUpdate, UserUnreadState, UnreadThread, UserUnreadSummary, VisitTarget, WorkpieceId, WorkspaceHooks, WorkspaceHooksSubscriber, WorkspaceSummary, WorkspaceSummarySubscriber, WorkspaceUnreadSummary, WorkspacesSubscriber } from "@gadgets/workshop-shared/api";
+import type { BoundHookInfo, ChatReadState, ChatTimelineHead, CollaboratorAccess, FrequentVisit, OutputsSubscriber, OwnBlueprintsSubscriber, UnreadStateScope, UnreadStateSubscriber, UserPreferences, UserPreferencesSubscriber, UserPreferencesUpdate, UserUnreadState, UnreadThread, UserUnreadSummary, VisitTarget, WorkpieceId, WorkspaceHooks, WorkspaceHooksSubscriber, WorkspaceSummary, WorkspaceSummarySubscriber, WorkspaceUnreadSummary, WorkspacesSubscriber } from "@gadgets/workshop-shared/api";
 import type { WorkspaceListing } from "./workspace-listing.js";
 import { ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, FEEDBACK_REPORT_ERROR_CODES, MAX_PREFERENCES_SIZE, RECENT_THREADS_LIMIT, blueprintScreenshotUrl, createAdminAccessError, createFeedbackReportError, type AdminAccessGrant, type AdminUserView } from "@gadgets/workshop-shared/api";
 import { WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, AiModelConfig, RedactedAiModelConfig, ModelKind, modelKind, CollaboratorRole, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, BlueprintMetadata, BlueprintLibrarySummary, BlueprintSource, BlueprintUserSummary, BLUEPRINT_SCREENSHOT_R2_PREFIX, GatekeeperVendorInfo, OutputSummary, ListOutputsResult, AUTH_ERROR_CODES, createAuthError, ConnectFlowStart, validateCommitEmail, NotificationSubscriber, NotificationMute, UserNotification, type DeviceSessionHandoffStart, type WebPushSubscription } from '@gadgets/workshop-shared/api';
@@ -42,6 +42,7 @@ import { rankVisitScores, recordVisitScore } from "./frecency.js";
 import type { AdminViewTerms } from "./admin-access.js";
 import { openAdminUserView } from "./admin-user-view.js";
 import { UserSubscriptions } from "./user-subscriptions.js";
+import { inviteHeld, sameShare, sendShareEmail, shareEmailConfig, type ShareInvite } from "./share-email.js";
 
 const logger = createWorkshopLogger("workshop.user");
 
@@ -66,6 +67,22 @@ const NOTIFICATION_SERVICE_CALLS_PER_MINUTE = 20;
 // A user's notifications go to at most this many of their phones and as many browsers, the most
 // recently registered of each kind, as the service keeps that many of each.
 const NOTIFICATION_DEVICES_PER_KIND = 10;
+
+// How long a sent share email is remembered, so that neither its invite delivered again nor the
+// same share given again is sent again meanwhile.
+const SHARE_EMAIL_RETENTION_MS = 7 * 24 * 60 * 60_000;
+// How many share emails a user is sent in a day at most; more are dropped.
+const SHARE_EMAILS_PER_DAY = 32;
+// How many share emails a user's shares may send in a day, to anyone (see
+// takeShareEmailAllowance()); each attempt takes one.
+const SHARE_EMAILS_PER_SHARER_PER_DAY = 100;
+const SHARE_EMAIL_DAY_MS = 24 * 60 * 60_000;
+// How many times a share email is tried before it is dropped: 30 seconds after the first try, then
+// four times longer after each, the last about 40 minutes after the first. A deployment's sending
+// refused for good, by an unverified sender say, so ends.
+const SHARE_EMAIL_ATTEMPTS = 5;
+// How long a send waits on the sharer's User DO for an allowance before trying again later.
+const SHARE_EMAIL_ALLOWANCE_TIMEOUT_MS = 2_000;
 
 /** Server-enforced lifetime of a Workshop session issued to a native device. */
 export const DEVICE_SESSION_LIFETIME_MS = 30 * 24 * 60 * 60_000;
@@ -1290,6 +1307,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   /** Remove the listing and its accepted work before the source is destroyed; no callback read. */
   async workspaceRemoved(workspaceId: string): Promise<void> {
+    this.#dropUnsentShareEmails(invite => invite.workspaceId === workspaceId);
     await this.deleteWorkspace(workspaceId);
     await this.#armExpirySweep();
   }
@@ -1527,9 +1545,16 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   /**
    * Updates the presentation-only role cached for a shared workspace listing. Authorization still
    * comes from the Overseer's live sharing graph; this only keeps the listing's available actions
-   * accurate after a collaborator is downgraded.
+   * accurate after a collaborator is downgraded. `access`, what they hold now, drops the emails
+   * about shares not yet sent that it no longer holds (see inviteHeld()); without it, those of a
+   * member's.
    */
-  async updateSharedWorkspaceRole(workspaceId: string, role: CollaboratorRole): Promise<void> {
+  async updateSharedWorkspaceRole(workspaceId: string, role: CollaboratorRole,
+                                  access?: CollaboratorAccess): Promise<void> {
+    if (role === "use") {
+      this.#dropUnsentShareEmails(invite => invite.workspaceId === workspaceId &&
+          (access ? !inviteHeld(access, invite) : invite.shared.kind === "workspace"));
+    }
     let record = this.storage.gadgets.get(workspaceId);
     if (!record?.owner) return;
     record.role = role;
@@ -1541,16 +1566,167 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   /**
    * Forgets a workspace shared with this user: drops it from their workspace listing and its outputs
-   * from their Outputs index. Called both when the user dismisses it and when their access is
-   * revoked (Overseer.refreshAffectedCollaboratorListings()); it grants and revokes nothing.
+   * from their Outputs index, and emails about its shares not yet sent. Called both when the user
+   * dismisses it and when their access is revoked (Overseer.refreshAffectedCollaboratorListings());
+   * it grants and revokes nothing.
    */
   async forgetSharedWorkspace(workspaceId: string): Promise<void> {
+    this.#dropUnsentShareEmails(invite => invite.workspaceId === workspaceId);
     let record = this.storage.gadgets.get(workspaceId);
     if (record && record.owner) {
       this.storage.gadgets.delete(workspaceId);
       this.storage.outputs.byWorkspace.delete(workspaceId);
       this.#forgetUnreadWorkspace(workspaceId);
     }
+  }
+
+  /**
+   * Take emails about shares to this user from a workspace's Overseer (see
+   * PendingUserUpdate.invites) and send them in the background. An invite taken before is not
+   * taken again, even once dropped, so a delivery the Overseer retries sends no email twice, nor
+   * is one telling of a share they were emailed about within SHARE_EMAIL_RETENTION_MS, or one past
+   * SHARE_EMAILS_PER_DAY, so that sharing over and over neither floods them nor spends the
+   * deployment's sending. None are kept while the deployment sends no share emails; while the user
+   * has turned them off, each is kept only as dropped, so that turning them on again before the
+   * Overseer retries does not send it.
+   */
+  async recordShareInvites(invites: ShareInvite[]): Promise<void> {
+    if (!shareEmailConfig(this.env)) return;
+    let enabled = this.storage.shareEmailsEnabled.get();
+    let now = Date.now();
+    let kept = Array.from(this.storage.shareEmails.list());
+    for (let invite of invites) {
+      if (kept.some(record => record.invite.id === invite.id ||
+          (record.droppedAt === undefined && sameShare(record.invite, invite)))) continue;
+      if (kept.filter(record => record.queuedAt > now - SHARE_EMAIL_DAY_MS).length >= SHARE_EMAILS_PER_DAY) {
+        logger.warn("share email limited", {event: "share.email.limited", gadgetId: invite.workspaceId});
+        continue;
+      }
+      let record = {invite, queuedAt: now, attempts: 0, retryAt: now, ...enabled ? {} : {droppedAt: now}};
+      this.storage.shareEmails.put(record);
+      kept.push(record);
+    }
+    this.ctx.waitUntil(this.#sendShareEmails());
+    await this.#armExpirySweep();
+  }
+
+  // The pass of #sendDueShareEmails() in flight, which another call joins. One the pass's listing
+  // missed is left to the alarm, which the record's `retryAt` arms.
+  #shareEmailPass?: Promise<void>;
+
+  #sendShareEmails(): Promise<void> {
+    return this.#shareEmailPass ??= this.#sendDueShareEmails().finally(() => {
+      this.#shareEmailPass = undefined;
+    });
+  }
+
+  // Send each share email that is due, retrying one that fails (see SHARE_EMAIL_ATTEMPTS), and
+  // forget each sent or dropped one past SHARE_EMAIL_RETENTION_MS. One to a username that is no
+  // address, or due after the user turned share emails off, is dropped unsent; so is one whose
+  // share was emailed meanwhile under another invite (a revocation and re-grant while it was being
+  // sent), or one past its sharer's allowance.
+  async #sendDueShareEmails(): Promise<void> {
+    let recipient = this.storage.profile.get().id;
+    for (let {invite: {id}} of Array.from(this.storage.shareEmails.list())) {
+      // Read again, as each send awaits: one dropped meanwhile (see #dropUnsentShareEmails()) is
+      // not sent, and one dropped while being sent is not tried again.
+      let record = this.storage.shareEmails.get(id);
+      if (!record) continue;
+      let {invite, sentAt, droppedAt, attempts, retryAt} = record;
+      let now = Date.now();
+      let settled = sentAt ?? droppedAt;
+      if (settled !== undefined) {
+        if (settled + SHARE_EMAIL_RETENTION_MS <= now) this.storage.shareEmails.delete(invite.id);
+        continue;
+      }
+      if (retryAt > now) continue;
+      let config = this.storage.shareEmailsEnabled.get() ? shareEmailConfig(this.env) : undefined;
+      try {
+        if (!config || Array.from(this.storage.shareEmails.list()).some(other =>
+            other.sentAt !== undefined && sameShare(other.invite, invite))) {
+          this.#dropShareEmail(invite.id);
+          continue;
+        }
+        if (!await this.#takeSharerAllowance(invite)) {
+          this.#dropShareEmail(invite.id);
+          logger.warn("sharer's share emails limited", {event: "share.email.sharer.limited", gadgetId: invite.workspaceId});
+          continue;
+        }
+        if (this.storage.shareEmails.get(invite.id)?.droppedAt !== undefined) continue;
+        if (await sendShareEmail(config, invite, recipient)) {
+          this.storage.shareEmails.put({...record, sentAt: Date.now()});
+          logger.info("share email sent", {event: "share.email.sent", gadgetId: invite.workspaceId});
+        } else {
+          this.storage.shareEmails.delete(invite.id);
+        }
+      } catch (error) {
+        if (this.storage.shareEmails.get(invite.id)?.droppedAt !== undefined) continue;
+        if (attempts + 1 >= SHARE_EMAIL_ATTEMPTS) {
+          this.storage.shareEmails.delete(invite.id);
+          logger.warn("share email dropped", {event: "share.email.dropped", gadgetId: invite.workspaceId, error});
+        } else {
+          this.storage.shareEmails.put({...record, attempts: attempts + 1, retryAt: Date.now() + 30_000 * 4 ** attempts});
+          logger.warn("share email deferred", {event: "share.email.deferred", gadgetId: invite.workspaceId, error});
+        }
+      }
+    }
+    await this.#armExpirySweep();
+  }
+
+  /** Whether shares to this user are emailed, or null when the deployment sends no share emails. */
+  getShareEmailsEnabled(): boolean | null {
+    return shareEmailConfig(this.env) ? this.storage.shareEmailsEnabled.get() : null;
+  }
+
+  /** Turn share emails to this user on or off. Turning them off drops those not yet sent. */
+  setShareEmailsEnabled(enabled: boolean): void {
+    this.storage.shareEmailsEnabled.put(enabled);
+    if (!enabled) this.#dropUnsentShareEmails(() => true);
+  }
+
+  // Drop each share email not yet sent that `which` picks, keeping its record as a receipt (see
+  // ShareEmailRecord.droppedAt). One being sent meanwhile is not tried again (see
+  // #sendDueShareEmails()).
+  #dropUnsentShareEmails(which: (invite: ShareInvite) => boolean): void {
+    let now = Date.now();
+    for (let record of Array.from(this.storage.shareEmails.list())) {
+      if (record.sentAt === undefined && record.droppedAt === undefined && which(record.invite)) {
+        this.storage.shareEmails.put({...record, droppedAt: now});
+      }
+    }
+  }
+
+  // Drop the share email `id` unsent, keeping its record as a receipt.
+  #dropShareEmail(id: string): void {
+    let record = this.storage.shareEmails.get(id);
+    if (record) this.storage.shareEmails.put({...record, droppedAt: Date.now()});
+  }
+
+  // Take an allowance for one attempt to send `invite` from its sharer's User DO (see
+  // takeShareEmailAllowance()), throwing, for the attempt to be retried, if it doesn't answer in
+  // SHARE_EMAIL_ALLOWANCE_TIMEOUT_MS.
+  async #takeSharerAllowance(invite: ShareInvite): Promise<boolean> {
+    let timedOut = Promise.withResolvers<never>();
+    let timeout = setTimeout(() => timedOut.reject(new Error("Share email allowance timed out.")),
+        SHARE_EMAIL_ALLOWANCE_TIMEOUT_MS);
+    return Promise.race([
+      this.ctx.exports.UserDurableObject.getByName(invite.sharer.id).takeShareEmailAllowance(),
+      timedOut.promise,
+    ]).finally(() => clearTimeout(timeout));
+  }
+
+  /**
+   * Take one of the share emails this user's shares may send in a day
+   * (SHARE_EMAILS_PER_SHARER_PER_DAY), so that sharing with ever more people cannot spend the
+   * deployment's sending; false once they are spent. Asked by the recipient's User DO as it sends
+   * (see #sendDueShareEmails()), so it limits only the emails, never the shares.
+   */
+  takeShareEmailAllowance(): boolean {
+    let now = Date.now();
+    let taken = this.storage.shareEmailAllowance.get().filter(at => at > now - SHARE_EMAIL_DAY_MS);
+    if (taken.length >= SHARE_EMAILS_PER_SHARER_PER_DAY) return false;
+    this.storage.shareEmailAllowance.put([...taken, now]);
+    return true;
   }
 
   async setOwnDisplayName(name: string): Promise<void> {
@@ -3519,6 +3695,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     for (let selection of this.storage.pendingUserSelections.list()) {
       consider(selection.expiresAt.getTime());
     }
+    for (let {sentAt, droppedAt, retryAt} of this.storage.shareEmails.list()) {
+      let settled = sentAt ?? droppedAt;
+      consider(settled === undefined ? retryAt : settled + SHARE_EMAIL_RETENTION_MS);
+    }
     try {
       for (let pending of this.storage.pendingHandoffs.list()) consider(pending.expiresAt.getTime());
     } catch (err) {
@@ -3541,10 +3721,13 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   /**
    * Drop unconfirmed connect handoffs, abandoned connect flows and picker selections, and expired
    * device handoffs and sessions. Device handoff cleanup also deletes its unactivated session.
+   * Deliver notifications and share emails due.
    */
   async alarm(): Promise<void> {
     // A stalled workspace/push service must not prevent unrelated auth expiry cleanup.
-    let deliveries = Promise.allSettled([this.#deliverNotifications(), this.#flushBadge()]);
+    let deliveries = Promise.allSettled([
+      this.#deliverNotifications(), this.#flushBadge(), this.#sendShareEmails(),
+    ]);
     let now = Date.now();
     let expiredFlows = Array.from(this.storage.pendingConnectFlows.list())
         .filter(flow => flow.expiresAt.getTime() <= now);

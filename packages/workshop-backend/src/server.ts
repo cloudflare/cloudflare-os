@@ -185,6 +185,12 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
   setOwnCommitEmail(email: string | null): Promise<void> {
     return this.#user.setOwnCommitEmail(email);
   }
+  getShareEmailsEnabled(): Promise<boolean | null> {
+    return retryOnDoReset(() => this.#user.getShareEmailsEnabled());
+  }
+  setShareEmailsEnabled(enabled: boolean): Promise<void> {
+    return this.#user.setShareEmailsEnabled(enabled);
+  }
   async searchUsers(query: string, excludeIds: string[]): Promise<UserDirectoryRecord[]> {
     if (!(await this.#userSearchEnabled())) return [];
     return retryOnDoReset(() => this.ctx.exports.UserDirectoryDurableObject.getByName("")

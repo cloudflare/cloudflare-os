@@ -152,9 +152,10 @@ import { refreshCachedBalance } from "./ai-gateway-billing/cloudflare/connection
 import { mapLimit } from "@gadgets/gatekeeper-kit/observers";
 import { preflightMatcher } from "./share-preflight.js";
 import {
-  SharingManager, SharingCaller, accessIncludesGadget, accessIncludesLiveGadget,
+  SharingManager, SharingCaller, accessCovers, accessIncludesGadget, accessIncludesLiveGadget,
   type UnredeemedShareKey,
 } from "./sharing";
+import { inviteHeld, shareEmailConfig, type ShareInvite } from "./share-email";
 import {
   MAX_VERIFICATION_PASSES, ObserverLedger, sameObserverScope, type ObserverScope,
 } from "./observer-ledger";
@@ -1677,16 +1678,19 @@ class OverseerImpl implements AgentHooks {
     this.#updateAlarm();
   }
 
-  // Queue `parts` of the workspace listing and the hooks `hookIds` for user `userId`, and a new
-  // `role` when given (null: removal, which drops what they were owed), bumping the row's `seq`. A
-  // new role, or removal, may take away what their account acknowledged, so it forgets that.
+  // Queue `parts` of the workspace listing, the hooks `hookIds` and the share `invites` for user
+  // `userId`, and a new `role` when given (null: removal, which drops what they were owed), bumping
+  // the row's `seq`. A new role, or removal, may take away what their account acknowledged, so it
+  // forgets that.
   #queueUserUpdate(userId: string, profileId: string | undefined,
-      {parts = [], hookIds = [], hooksFull, role}: {parts?: readonly ListingPart[],
-        hookIds?: readonly number[], hooksFull?: true, role?: CollaboratorRole | null}): void {
+      {parts = [], hookIds = [], hooksFull, role, invites = []}: {parts?: readonly ListingPart[],
+        hookIds?: readonly number[], hooksFull?: true, role?: CollaboratorRole | null,
+        invites?: readonly ShareInvite[]}): void {
     let row = this.storage.pendingUserUpdates.get(userId);
     let update: PendingUserUpdate = {userId, seq: (row?.seq ?? 0) + 1};
     let owed = role === null ? [] : [...new Set([...row?.parts ?? [], ...parts])];
     let owedHooks = role === null ? [] : [...new Set([...row?.hookIds ?? [], ...hookIds])];
+    let owedInvites = role === null ? [] : [...row?.invites ?? [], ...invites];
     role = role === undefined ? row?.role : role;
     profileId ??= row?.profileId;
     if (profileId !== undefined) update.profileId = profileId;
@@ -1694,6 +1698,7 @@ class OverseerImpl implements AgentHooks {
     if (role !== undefined && role !== row?.role) this.#listingAcks.delete(userId);
     if (owed.length) update.parts = owed;
     if (owedHooks.length) update.hookIds = owedHooks;
+    if (owedInvites.length) update.invites = owedInvites;
     if (role !== null && (hooksFull || row?.hooksFull)) update.hooksFull = true;
     this.storage.pendingUserUpdates.put(update);
   }
@@ -1821,13 +1826,17 @@ class OverseerImpl implements AgentHooks {
             if (update.hooksFull) listing.hooksFull = true;
           }
         }
-        if (!deleting && update.role === undefined && !sent.size && !listing.hooks) {
+        // Share emails go only to whoever still holds what each tells of; one whose access was
+        // taken away meanwhile is dropped with their row.
+        let invites = access && update.invites?.filter(invite => inviteHeld(access, invite));
+        if (!invites?.length) invites = undefined;
+        if (!deleting && update.role === undefined && !sent.size && !listing.hooks && !invites) {
           // Owed nothing they have not acknowledged.
           this.storage.pendingUserUpdates.delete(userId);
           this.#userRetryAt.delete(userId);
           return [];
         }
-        return [{update, listing, sent, acks, readers}];
+        return [{update, listing, sent, acks, readers, invites}];
       });
       for (let send of sends) {
         let {userId} = send.update;
@@ -1895,19 +1904,31 @@ class OverseerImpl implements AgentHooks {
   // Send one user what a pass of deliverUserUpdates() read for them, deleting their row unless
   // queued again meanwhile. A failed send is retried from the alarm, and forgets what it carried
   // as acknowledged: it may still land, having timed out, so what it replaced is no longer known
-  // to be there.
+  // to be there. Their User DO takes share invites again harmlessly (see recordShareInvites()).
   async #sendUserUpdate(workspaceId: string, deleting: boolean,
-      {update: {userId, profileId, role, seq}, listing, sent, acks, readers}: {
+      {update: {userId, profileId, role, seq}, listing, sent, acks, readers, invites}: {
     update: PendingUserUpdate, listing: WorkspaceListing, sent: Map<ListingPart, string>,
     acks: Map<ListingPart, string>, readers: ChatStateReaders | undefined,
+    invites: ShareInvite[] | undefined,
   }): Promise<void> {
     let event = "shared.gadget.access.refresh.failed";
     let landed = false;
     try {
       let user = this.users.get(this.users.idFromString(userId));
+      // What they hold as each call that depends on it goes out, as a revocation during an earlier
+      // await may have narrowed it since the pass read it: emails are sent, and kept, only about
+      // what they hold.
+      let sharing = !deleting && profileId !== undefined && (role || invites)
+          ? await this.getSharingManager() : undefined;
+      let access = () => sharing?.getEffectiveAccess(profileId!);
       if (deleting) await boundedUserUpdate(user.workspaceRemoved(workspaceId));
       else if (role === null) await boundedUserUpdate(user.forgetSharedWorkspace(workspaceId));
-      else if (role) await boundedUserUpdate(user.updateSharedWorkspaceRole(workspaceId, role));
+      else if (role) await boundedUserUpdate(user.updateSharedWorkspaceRole(workspaceId, role, access()));
+      event = "share.invite.delivery.failed";
+      // Nor about a workspace whose deletion began meanwhile, which removes their listing instead.
+      let held = invites && !this.storage.deleting.get() && access();
+      let deliver = held ? invites!.filter(invite => inviteHeld(held, invite)) : [];
+      if (deliver.length) await boundedUserUpdate(user.recordShareInvites(deliver));
       event = "workspace.listing.push.failed";
       // Hook titles and descriptions are free text an agent may have written from a protected
       // read, so a collaborator is sent them only as chat state is (see mayReadChatState()), with
@@ -1965,7 +1986,8 @@ class OverseerImpl implements AgentHooks {
         }
       }
       landed = true;
-      // Unless queued again meanwhile: that row supersedes this one, and still holds the hooks.
+      // Unless queued again meanwhile: that row supersedes this one, and still holds the hooks (and
+      // the invites just delivered, which their User DO takes again harmlessly).
       if (this.storage.pendingUserUpdates.get(userId)?.seq !== seq) {
         this.#userRetryAt.delete(userId);
       } else if (hooksOwed) {
@@ -13934,6 +13956,30 @@ class OverseerImpl implements AgentHooks {
     this.#requestUserUpdates();
   }
 
+  // Queue an email to `profileId` about `grant`, which `sharer` just gave them (see
+  // Overseer.addCollaborator()), recording what it shows as it stands now, and request its
+  // delivery. Its delivery checks they still hold `grant` (see #sendUserUpdate()).
+  queueShareInvite(profileId: string, sharer: AiChatAuthorInfo, grant: CollaboratorGrant,
+                   sharing: SharingManager): void {
+    if (this.storage.deleting.get()) return;
+    let shared: ShareInvite["shared"];
+    if (grant === "workspace") {
+      let gadgets = [...this.storage.gadgets.list()]
+          .filter(record => record.type === "gadget" && !record.pending).length;
+      shared = {kind: "workspace", members: sharing.listCollaborators().length + 1, gadgets};
+    } else {
+      let gadget = this.storage.gadgets.get(grant.gadgetId);
+      if (gadget?.type !== "gadget") return;
+      shared = {kind: "gadget", gadgetId: gadget.id, title: gadget.title,
+        noun: gadget.output?.noun ?? "App", icon: gadget.output?.icon, viewOnly: grant.mode === "view"};
+    }
+    this.#queueUserUpdate(this.users.idFromName(profileId).toString(), profileId, {invites: [{
+      id: crypto.randomUUID(), workspaceId: this.ctx.id.toString(),
+      workspaceTitle: this.storage.title.get(), sharer: {id: sharer.id, name: sharer.name}, shared,
+    }]});
+    this.#requestUserUpdates();
+  }
+
   // The authorization gate every non-owner entry point (open(), and resumed agent turns in
   // #resumeAgent) must pass through: resolve the caller's effective access, then verify a "build"
   // collaborator as an observer of everything this workspace has read. Returns null for no access;
@@ -17678,12 +17724,21 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       return null;
     }
 
-    return (await this.impl.getSharingManager()).addCollaborator({
+    // Who the email names, read before the share.
+    let sharer = shareEmailConfig(this.impl.env) && await this.#getClientProfile();
+    let sharing = await this.impl.getSharingManager();
+    let before = sharing.getEffectiveAccess(profile.id);
+    let info = sharing.addCollaborator({
       caller: this.#sharingCaller(),
       profile,
       grant,
       note,
     });
+    // Emailed only about access they did not already have, queued in the share's synchronous step.
+    if (sharer && !(before && accessCovers(before, info.access))) {
+      this.impl.queueShareInvite(profile.id, sharer, grant, sharing);
+    }
+    return info;
   }
 
   async previewRemoveCollaborator(profileId: string, gadgetId?: WorkpieceId)
