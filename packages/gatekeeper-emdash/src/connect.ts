@@ -56,7 +56,9 @@ const tokenReads: Record<Root, string[]> = {
   // without full-text search. Neither progress nor search stats does both.
   Maintenance: ["admin/media-usage/activation"],
   Redirects: ["redirects", "redirects/404s"],
-  Transfers: ["admin/transfer/exports", "admin/transfer/imports"],
+  // Capabilities accepts any transfer scope. A particular operation card
+  // also needs the inventory for that direction.
+  Transfers: ["admin/transfer/capabilities"],
   Export: ["admin/transfer/exports"],
   Import: ["admin/transfer/imports"],
   PluginTools: [],

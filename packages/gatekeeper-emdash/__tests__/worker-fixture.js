@@ -679,11 +679,11 @@ export class Test extends DurableObject {
     const initial = await vendor.connectAccount(this.ctx.exports.Callback({}), {
       resourceTypeIds: ["users"],
     });
-    const tryUsers = async (token) => {
+    const tryToken = async (auth, token) => {
       const response = await worker.fetch(
-        new Request(initial.url, {
+        new Request(auth.url, {
           method: "POST",
-          headers: { Origin: new URL(initial.url).origin },
+          headers: { Origin: new URL(auth.url).origin },
           body: new URLSearchParams({ site: "https://site.example.org:8443", token }),
         }),
         this.env,
@@ -691,11 +691,19 @@ export class Test extends DurableObject {
       );
       return response.text();
     };
-    const deniedUsers = await tryUsers("ec_pat_viewer");
+    const deniedUsers = await tryToken(initial, "ec_pat_viewer");
     if (!deniedUsers.includes("read the selected card") || deniedUsers.includes("/connect/handoff"))
       throw Error("accepted a media token for Users on first connect");
-    if (!(await tryUsers("ec_pat_example")).includes("/connect/handoff"))
+    if (!(await tryToken(initial, "ec_pat_example")).includes("/connect/handoff"))
       throw Error("could not retry a rejected Users token");
+    // An analyze-only token can work with imports on the general card.
+    // Explicitly adding Export still requires the exports inventory.
+    await connect("ec_pat_analyzer", ["transfers", "import"]);
+    const exportCard = await vendor.connectAccount(this.ctx.exports.Callback({}), {
+      resourceTypeIds: ["transfers", "export"],
+    });
+    if (!(await tryToken(exportCard, "ec_pat_analyzer")).includes("read the selected card"))
+      throw Error("accepted an analyze-only token for Export");
     const { user: mediaOnly } = await connect("ec_pat_viewer", ["asset"]);
     const photoUrl = "https://site.example.org:8443/_emdash/admin/media/assets/one";
     const pinned = await mediaOnly.getGatekeeperClassFor(photoUrl);

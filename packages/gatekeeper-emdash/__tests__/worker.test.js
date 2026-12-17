@@ -292,12 +292,18 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       new URL(req.url).host !== "site.example.org:8443" ||
       ![
         "Bearer ec_pat_viewer",
+        "Bearer ec_pat_analyzer",
         "Bearer ec_pat_example",
         "Bearer ec_pat_staged",
         "Bearer ec_pat_another",
       ].includes(req.headers.get("Authorization"))
     )
       return new Response(null, { status: 401 });
+    if (req.headers.get("Authorization") === "Bearer ec_pat_analyzer" && path !== "mcp") {
+      if (path === "admin/transfer/capabilities" || path === "admin/transfer/imports")
+        return Response.json({ success: true, data: { items: [] } });
+      return new Response(null, { status: 403 });
+    }
     if (path === "content/posts/permission-check/revisions/editors") {
       if (req.headers.get("Authorization") === "Bearer ec_pat_viewer")
         return Response.json({ error: { code: "FORBIDDEN" } }, { status: 403 });

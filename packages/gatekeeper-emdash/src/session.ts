@@ -2021,36 +2021,33 @@ export class Actions {
             "EmDash could not apply this analysis step. Check status() and wait for any active step before resubmitting. Choices require a planned import before execution.",
           );
       }
-      // The missing-files lookup precedes transfer. After the PUT starts
-      // EmDash can also lose the operation while verifying stored bytes.
-      if (
-        x.ref.kind === "Import" &&
-        x.method === "uploadFile" &&
-        !dispatched &&
-        e instanceof ProviderError &&
-        e.status === 404 &&
-        e.code === "TRANSFER_OPERATION_NOT_FOUND"
-      ) {
-        releaseFile = true;
-        throw new ActionApplyError(
-          "This import no longer exists. Select an existing import and check missingFiles() before uploading.",
-        );
+      if (x.ref.kind === "Import" && x.method === "uploadFile" && e instanceof ProviderError) {
+        // The missing-files lookup precedes transfer. After the PUT starts
+        // EmDash can also lose the operation while verifying stored bytes.
+        if (!dispatched && e.status === 404 && e.code === "TRANSFER_OPERATION_NOT_FOUND") {
+          releaseFile = true;
+          throw new ActionApplyError(
+            "This import no longer exists. Select an existing import and check missingFiles() before uploading.",
+          );
+        }
+        if (
+          dispatched &&
+          (e.status === 400 || e.status === 422) &&
+          (e.code === "TRANSFER_FILE_NOT_DECLARED" || e.code === "TRANSFER_PATH_INVALID")
+        )
+          throw new ActionApplyError(
+            "EmDash refused this import file. Check the path against the import manifest.",
+          );
+        // The same mismatch can be detected on either side of the storage
+        // write. A concurrent upload can leave a verified row with different bytes.
+        if (
+          dispatched &&
+          (e.code === "TRANSFER_FILE_SIZE_MISMATCH" || e.code === "TRANSFER_FILE_DIGEST_MISMATCH")
+        )
+          throw new ActionOutcomeUnknownError(
+            "EmDash reported a size or SHA-256 mismatch after upload. The staged file may have changed. Verify its size and digest against the manifest before proceeding.",
+          );
       }
-      if (
-        x.ref.kind === "Import" &&
-        x.method === "uploadFile" &&
-        dispatched &&
-        e instanceof ProviderError &&
-        [
-          "TRANSFER_FILE_NOT_DECLARED",
-          "TRANSFER_FILE_SIZE_MISMATCH",
-          "TRANSFER_FILE_DIGEST_MISMATCH",
-          "TRANSFER_PATH_INVALID",
-        ].includes(e.code)
-      )
-        throw new ActionApplyError(
-          "EmDash refused this import file. Check the import status, path, size and SHA-256 digest.",
-        );
       if (
         dispatched &&
         x.ref.kind === "Asset" &&

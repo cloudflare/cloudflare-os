@@ -6961,12 +6961,32 @@ describe("MCP and REST adapters", () => {
       expect(store.get("allocation:totalBytes")).toBe(0);
     },
   );
+  it.each(["TRANSFER_FILE_SIZE_MISMATCH", "TRANSFER_FILE_DIGEST_MISMATCH"])(
+    "warns about changed staged bytes after a late %s",
+    async (code) => {
+      const { session, actions, queue, get, send, store } = setup();
+      get.mockResolvedValue({ items: [{ path: "data/b" }], nextCursor: "later" });
+      const imp = await session({ kind: "Import", id: "im1" });
+      await imp.write("uploadFile", { path: "data/a", bytes: new Uint8Array([1, 2, 3]) });
+      send.mockRejectedValueOnce(new ProviderError(422, code));
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+      expect(failed?.retryable).toBe(false);
+      expect(failed?.outcomeUnknown).toBe(true);
+      expect(failed?.message).toContain("The staged file may have changed");
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(store.get("allocation:totalBytes")).toBe(0);
+    },
+  );
   it("checks each missing file and matches its digest before sending any bytes", async () => {
-    const { session, actions, queue, get, send } = setup();
+    const { session, actions, queue, get, send, store } = setup();
     get.mockResolvedValue({ items: [{ path: "data/a", bytes: 3, sha256: "incorrect" }] });
     const imp = await session({ kind: "Import", id: "im1" });
     await imp.write("uploadFile", { path: "data/a", bytes: new Uint8Array([1, 2, 3]) });
-    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow("SHA-256");
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(failed?.retryable).toBe(false);
+    expect(failed?.outcomeUnknown).toBeFalsy();
+    expect(failed?.message).toContain("SHA-256");
+    expect(store.get("allocation:totalBytes")).toBe(0);
     expect(send).not.toHaveBeenCalled();
   });
 });
