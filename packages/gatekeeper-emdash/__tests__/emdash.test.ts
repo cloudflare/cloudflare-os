@@ -17491,6 +17491,44 @@ describe("domain behavior and observer coverage", () => {
       true,
     ]);
   });
+  it("replays signup policy in branch order without exposing the private inventory", async () => {
+    const { session, queue, get } = setup();
+    const ref = { kind: "Users" } as const;
+    const users = await session(ref, "edit");
+    const other = await session(ref, "other");
+    get.mockResolvedValue({
+      domains: [
+        { domain: "existing.org", enabled: true, defaultRole: 40 },
+        { domain: "remove.org", enabled: false, defaultRole: 30 },
+      ],
+    });
+    await expect(
+      users.write("addDomain", { domain: "https://invalid.org", defaultRole: "admin" }),
+    ).rejects.toThrow("without a protocol");
+    await users.write("addDomain", { domain: " NEW.org ", defaultRole: "subscriber" });
+    await users.write("updateDomain", { domain: "EXISTING.ORG", patch: { enabled: false } });
+    await users.write("deleteDomain", { domain: "Remove.org" });
+    expect(await users.read("listDomains")).toEqual([
+      { domain: "existing.org", enabled: false, defaultRole: "editor" },
+      { domain: "new.org", enabled: true, defaultRole: "subscriber" },
+    ]);
+    await users.write("updateDomain", { domain: "New.org", patch: { defaultRole: "author" } });
+    await users.write("addDomain", { domain: "REMOVE.org", defaultRole: "subscriber" });
+    expect(await users.read("listDomains")).toEqual([
+      { domain: "existing.org", enabled: false, defaultRole: "editor" },
+      { domain: "new.org", enabled: true, defaultRole: "author" },
+      { domain: "remove.org", enabled: true, defaultRole: "subscriber" },
+    ]);
+    expect(await other.read("listDomains")).toEqual([
+      { domain: "existing.org", enabled: true, defaultRole: "editor" },
+      { domain: "remove.org", enabled: false, defaultRole: "author" },
+    ]);
+    for (const [description] of queue.authorizeObservation.mock.calls)
+      expect(description).toMatchObject({
+        containsRestrictedData: true,
+        subresources: requirements(origin, [["restricted-Users"]]),
+      });
+  });
   it("keeps filtered user pages on saved profiles through pending role and name changes", async () => {
     const { session, get } = setup();
     const users = await session({ kind: "Users" });

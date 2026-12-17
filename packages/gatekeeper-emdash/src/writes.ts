@@ -620,6 +620,18 @@ export function projectChange(ref: Ref, method: string, args: Data) {
     throw new ActionApplyError(
       "Wait for EmDash to save the collection before editing existing fields.",
     );
+  if (op === "Users.addDomain") {
+    // EmDash normalizes and validates before creating the enabled rule.
+    const domain = str(args.domain).trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)+$/.test(domain))
+      throw new ActionApplyError("Enter a signup domain without a protocol or path.");
+    return { domain, defaultRole: args.defaultRole };
+  }
+  if (op === "Users.updateDomain" || op === "Users.deleteDomain") {
+    const domain = str(args.domain).toLowerCase();
+    seg(domain);
+    args = { ...args, domain };
+  }
   if (op === "Import.uploadFile") {
     importFilePath(args.path);
     return { path: args.path };

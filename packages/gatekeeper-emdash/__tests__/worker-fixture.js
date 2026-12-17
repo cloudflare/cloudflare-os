@@ -386,10 +386,10 @@ export class Test extends DurableObject {
         throw new Error("bad handoff " + handoff.status);
       return { user: this.ctx.exports.GatekeeperUserImpl({ props: { accountObjectId } }), url };
     };
-    const { user, url } = await connect("ec_pat_example");
+    const { user: pickerUser, url } = await connect("ec_pat_example");
     const collection = specs.find((spec) => spec.id === "collection");
     const choosePosts = async (resourceTypeId) => {
-      const frame = await user.startResourceConfigurator(resourceTypeId);
+      const frame = await pickerUser.startResourceConfigurator(resourceTypeId);
       using picker = frame.ui;
       const {
         items: [posts],
@@ -404,11 +404,11 @@ export class Test extends DurableObject {
       (await choosePosts(collection.urlPattern)) !== resourceUrl
     )
       throw Error("Wrong collection URL");
-    const card = await user.startResourceConfigurator("entry");
+    const card = await pickerUser.startResourceConfigurator("entry");
     using groupPicker = card.ui;
     const root = { parentId: "root", query: "", cursor: null };
     for (const type of ["import", "export"]) {
-      const transferCard = await user.startResourceConfigurator(type);
+      const transferCard = await pickerUser.startResourceConfigurator(type);
       using transferPicker = transferCard.ui;
       const queryPage = { ...root, query: "late-operation" };
       const page = await transferPicker.browse(queryPage);
@@ -420,7 +420,7 @@ export class Test extends DurableObject {
       )
         throw Error("lost transfer selection");
     }
-    const mediaCard = await user.startResourceConfigurator("media-library");
+    const mediaCard = await pickerUser.startResourceConfigurator("media-library");
     using libraryPicker = mediaCard.ui;
     const locations = (await libraryPicker.browse(root)).items;
     if (!locations.some((item) => item.id.endsWith("/admin/media") && item.kind === "leaf"))
@@ -446,7 +446,7 @@ export class Test extends DurableObject {
       if (!filtered.items[0]?.id.endsWith("/media/" + path + "/first") || !filtered.nextCursor)
         throw Error("single-type media picker lost a result");
     }
-    const bylineCard = await user.startResourceConfigurator("bylines");
+    const bylineCard = await pickerUser.startResourceConfigurator("bylines");
     using bylinePicker = bylineCard.ui;
     if (mode === "REST") {
       const unavailable = await bylinePicker.browse(root).then(
@@ -474,12 +474,12 @@ export class Test extends DurableObject {
       )
         throw Error("could not select an author credit on the second page");
     }
-    const menuCard = await user.startResourceConfigurator("menu");
+    const menuCard = await pickerUser.startResourceConfigurator("menu");
     using menuPicker = menuCard.ui;
     const menus = await menuPicker.browse(root);
     if (menus.items.length !== 1 || !menus.items[0].id.endsWith("/menus/one/en"))
       throw Error("unsupported menu name hid a valid menu");
-    const widgetCard = await user.startResourceConfigurator("widget-area");
+    const widgetCard = await pickerUser.startResourceConfigurator("widget-area");
     using widgetPicker = widgetCard.ui;
     const overflow = await widgetPicker.browse(root);
     const widgetRoot = new URL(resourceUrl).origin + "/_emdash/admin/widget-areas/";
@@ -495,7 +495,7 @@ export class Test extends DurableObject {
     }
     if ((await widgetPicker.selected(widgetRoot + "one")) !== widgetRoot + "one")
       throw Error("could not select a known widget area by link");
-    const sectionCard = await user.startResourceConfigurator("section");
+    const sectionCard = await pickerUser.startResourceConfigurator("section");
     using sectionPicker = sectionCard.ui;
     const filter = { ...root, query: "Footer" };
     const firstPage = await sectionPicker.browse(filter);
@@ -525,7 +525,7 @@ export class Test extends DurableObject {
     };
     await checkInventory(groupPicker, undefined, "", 201);
     await checkInventory(groupPicker, [collection.urlPattern], "News", 199);
-    const schemaCard = await user.startResourceConfigurator("collection-model");
+    const schemaCard = await pickerUser.startResourceConfigurator("collection-model");
     using schemaPicker = schemaCard.ui;
     const blockRoot = new URL(resourceUrl).origin + "/_emdash/admin/schema/block-types/";
     for (const query of ["", "one"]) {
@@ -573,6 +573,7 @@ export class Test extends DurableObject {
       (await groupPicker.selected(resourceUrl)) !== resourceUrl
     )
       throw Error("collection and entry missing from the same card");
+    const { user } = await connect("ec_pat_example", ["collection", "users"]);
     const { class: cls } = await user.getGatekeeperClassFor(resourceUrl);
     await checkBranches(this.ctx.facets.get("branches", () => ({ class: cls })));
     const facet = this.ctx.facets.get("posts", () => ({ class: cls }));
@@ -635,9 +636,26 @@ export class Test extends DurableObject {
       visible.allowedObserverIds.includes("viewer")
     )
       throw Error("trash verification did not use each observer's account");
-    if (mode === "MCP") await this.checkResources(user, specs);
+    if (mode === "MCP") await this.checkResources(pickerUser, specs);
     const reconnectAs = async (token, current) => {
       const reconnect = await user.reconnect();
+      const rejected = await worker.fetch(
+        new Request(reconnect.url, {
+          method: "POST",
+          headers: { Origin: url.origin },
+          body: new URLSearchParams({ token: "ec_pat_viewer", replace: "yes" }),
+        }),
+        this.env,
+        this.ctx,
+      );
+      const rejection = await rejected.text();
+      if (
+        !rejection.includes("read the selected card") ||
+        rejection.includes("fake-reconnect") ||
+        (await e.read()).fields.title !== current ||
+        !(await user.describe()).grantedResourceTypeIds.includes("users")
+      )
+        throw Error("an unreadable personal token displaced the live account on reconnect");
       const staged = await worker.fetch(
         new Request(reconnect.url, {
           method: "POST",

@@ -884,6 +884,34 @@ function simulateList(
   changes: Change[],
   first: boolean,
 ) {
+  if (r.kind === "Users" && method === "listDomains") {
+    // EmDash returns the complete policy. Its create route trims the domain,
+    // and every lookup compares lowercase names. Duplicate adds do not replace a rule.
+    const rules = new Map(items.map((item) => [str(item.domain).toLowerCase(), item]));
+    for (const change of changes) {
+      if (
+        !sameResource(r, change) ||
+        !["addDomain", "updateDomain", "deleteDomain"].includes(change.method)
+      )
+        continue;
+      const domain = str(change.args.domain).toLowerCase();
+      if (change.method === "addDomain") {
+        const key = domain.trim();
+        if (!rules.has(key))
+          rules.set(key, { domain: key, defaultRole: change.args.defaultRole, enabled: true });
+      } else if (change.method === "deleteDomain") rules.delete(domain);
+      else {
+        const rule = rules.get(domain);
+        const patch = obj(change.args.patch);
+        if (!rule) continue;
+        if (patch.enabled !== undefined) rule.enabled = patch.enabled;
+        if (patch.defaultRole !== undefined) rule.defaultRole = patch.defaultRole;
+      }
+    }
+    items.length = 0;
+    for (const rule of rules.values()) items.push(rule);
+    return;
+  }
   if (r.kind === "Users" && method === "list") {
     // EmDash applies both filters before pagination. Keep the saved rows
     // and cursor together until a pending role or profile edit is applied.

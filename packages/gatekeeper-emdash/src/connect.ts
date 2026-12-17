@@ -173,7 +173,9 @@ export class EmDashAccount extends McpAccountBase<Env> {
     await this.#prepare(nonce, this.#types());
   }
   async #prepare(nonce: string, ids: string[], additions: string[] = []) {
-    this.ctx.storage.kv.delete("selectedCards");
+    // Replacing a token retains the advertised cards, including cards
+    // selected before Workshop supported explicit first-connect selections.
+    this.ctx.storage.kv.put("selectedCards", true);
     this.ctx.storage.kv.put("requestedExpansion", additions);
     const live = this.requireServer().serverId;
     const staged = this.stagedServerId();

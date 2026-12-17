@@ -793,7 +793,8 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
     reconnected: true,
     oauth: true,
     types: 26,
-    observations: mode === "REST" ? 8 : 10,
+    // Each reconnect also reads through the old binding after a refused replacement.
+    observations: mode === "REST" ? 9 : 12,
     actions: 1,
     read: "A",
     denied: true,
