@@ -14916,6 +14916,42 @@ describe("domain behavior and observer coverage", () => {
     await photo.write("update", { changes: cleared });
     expect(queue.submitAction.mock.calls.at(-1)![1].autoApprovable).toBe(true);
   });
+  it("omits undefined asset fields while preserving explicit crop resets", async () => {
+    const { session, queue, get, actions, send } = setup();
+    const photo = await session({ kind: "Asset", id: "photo" });
+    const saved = { id: "photo", filename: "photo.jpg" };
+    get.mockResolvedValue({ item: saved });
+    const crop = { focalX: 0, focalY: 1, alt: "Portrait" };
+    await photo.write("update", { changes: crop });
+    await photo.write("update", {
+      changes: {
+        caption: "Credit",
+        alt: undefined,
+        focalX: undefined,
+        focalY: undefined,
+        width: undefined,
+      },
+    });
+    expect(await photo.read("read")).toMatchObject({ ...crop, caption: "Credit" });
+    const reset = { focalX: null, focalY: null };
+    await photo.write("update", { changes: reset });
+    await photo.write("update", { changes: { alt: "", caption: undefined } });
+    expect(queue.submitAction.mock.calls.map(([, d]) => d.autoApprovable)).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ]);
+    expect(await photo.read("read")).toMatchObject({ ...reset, caption: "Credit", alt: "" });
+    const ids = queue.submitAction.mock.calls.map(([id]) => id);
+    await actions.applyList(ids);
+    expect(send.mock.calls.map((call) => call[2])).toStrictEqual([
+      crop,
+      { caption: "Credit" },
+      reset,
+      { alt: "" },
+    ]);
+  });
   it("requires review to remove a saved focal point, including zero coordinates", async () => {
     const { session, queue, get, actions, send } = setup();
     const asset = await session({ kind: "Asset", id: "a" }, "editor");
@@ -17508,7 +17544,32 @@ describe("domain behavior and observer coverage", () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(await photo.read("read")).toMatchObject({ folderId: "next", caption: "Later" });
   });
-  it("checks moves in order, shares destination reads and skips off-page assets", async () => {
+  it("defers moves of a different asset behind a missing destination outside the page", async () => {
+    const { session, queue, actions, get, send } = setup();
+    const library = await session({ kind: "MediaLibrary" });
+    const second = library.child("Asset", "two");
+    const saved = { id: "two", filename: "two.jpg", folderId: "source" };
+    get.mockImplementation(async (path, params) => {
+      if (path === "media/folders/gone") throw new ProviderError(404, "NOT_FOUND");
+      if (path === "media/folders/next") return { item: { id: "next" } };
+      if (path === "media/two") return { item: saved };
+      if (path === "media") return { items: params?.folderId === "next" ? [] : [saved] };
+      throw Error(path);
+    });
+    await library.write("move", { id: "one", folderId: "gone" });
+    await library.write("move", { id: "two", folderId: "next" });
+    expect(await library.read("list")).toMatchObject([saved]);
+    expect(await second.read("read")).toMatchObject(saved);
+    expect(await library.child("MediaFolder", "next").read("list")).toEqual([]);
+    expect(get.mock.calls.map(([path]) => path)).not.toContain("media/folders/next");
+    send.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
+    const ids = queue.submitAction.mock.calls.map(([id]) => id);
+    const result = await actions.applyList(ids);
+    expect(result.failed?.message).toContain("Select the asset and folder again");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await second.read("read")).toMatchObject({ folderId: "next" });
+  });
+  it("checks moves in order including off-page assets and shares destination reads", async () => {
     const { session, get } = setup();
     const library = await session({ kind: "MediaLibrary" });
     const items = ["one", "two"].map((id) => ({ id, filename: id + ".png" }));
@@ -17516,6 +17577,7 @@ describe("domain behavior and observer coverage", () => {
       if (path === "media") return { items };
       if (path === "media/folders/dest") return { item: { id: "dest" } };
       if (path === "media/folders/old") return { item: { id: "old" } };
+      if (path === "media/folders/unrelated") return { item: { id: "unrelated" } };
       throw Error(path);
     });
     await library.write("move", { id: "other", folderId: "unrelated" });
@@ -17523,9 +17585,10 @@ describe("domain behavior and observer coverage", () => {
     for (const { id } of items) await library.write("move", { id, folderId: "dest" });
     expect(await library.read("list")).toMatchObject([{ folderId: "dest" }, { folderId: "dest" }]);
     expect(get.mock.calls.map(([path]) => path)).toEqual([
-      "media",
+      "media/folders/unrelated",
       "media/folders/old",
       "media/folders/dest",
+      "media",
     ]);
   });
   it("moves an existing asset into a provisional folder and returns it to its original page", async () => {

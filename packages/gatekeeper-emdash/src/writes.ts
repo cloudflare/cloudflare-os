@@ -714,6 +714,10 @@ export function projectChange(ref: Ref, method: string, args: Data) {
   if (!shape || args[shape[0]] === undefined) return args;
   const [param, keys] = shape;
   const value = only(args[param], keys);
+  // Like JSON.stringify on the REST request, omit undefined but preserve
+  // explicit nulls, including the pair that clears the focal point.
+  if (op === "Asset.update")
+    for (const key of Object.keys(value)) if (value[key] === undefined) delete value[key];
   if (op === "Section.update") {
     delete value.expectedContentFingerprint;
     delete value.expectedSectionId;

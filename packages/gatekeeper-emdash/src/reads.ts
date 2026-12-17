@@ -160,51 +160,30 @@ function media(x: Data, api: Source) {
     url: publicMediaUrl(api, x),
   };
 }
-/** Replay each asset in approval order. A missing destination stops the
- * batch before any later moves or edits to that asset can take effect. */
-export async function effectiveMediaChanges(
-  api: Source,
-  pending: Change[],
-  visible: unknown[],
-  incoming?: string | null,
-) {
-  const targets = new Set(visible);
-  if (incoming !== undefined)
-    for (const x of pending)
-      if (x.ref.kind === "MediaLibrary" && x.method === "move" && x.args.folderId === incoming)
-        targets.add(x.args.id);
-
+/** A refused move stops the batch for the whole binding, even if the
+ * asset that blocked it is outside the current page or folder. */
+export async function effectiveMediaChanges(api: Source, pending: Change[]) {
   const folders = new Map<string, boolean>();
-  async function available(id: string) {
-    if (!folders.has(id)) {
-      if (temporary(id)) return false;
+  for (const [index, change] of pending.entries()) {
+    if (change.ref.kind === "MediaFolder" && change.method === "delete")
+      folders.set(str(change.ref.id), false);
+    if (change.ref.kind !== "MediaLibrary") continue;
+    if (change.method === "createFolder") folders.set(change.key, true);
+    if (change.method !== "move" || change.args.folderId === null) continue;
+    const id = str(change.args.folderId);
+    if (!folders.has(id) && !temporary(id)) {
       try {
         await ensureParent(api, { kind: "Asset", folder: id });
         folders.set(id, true);
       } catch (error) {
         if (!(error instanceof ProviderError && error.status === 404 && error.code === "NOT_FOUND"))
           throw error;
-        folders.set(id, false);
+        return pending.slice(0, index);
       }
     }
-    return folders.get(id);
+    if (!folders.get(id)) return pending.slice(0, index);
   }
-
-  const blocked = new Set<unknown>();
-  const ignored = new Set<Change>();
-  for (const x of pending) {
-    if (x.ref.kind === "MediaFolder" && x.method === "delete") folders.set(str(x.ref.id), false);
-    if (x.ref.kind === "Asset" && blocked.has(x.ref.id)) ignored.add(x);
-    if (x.ref.kind !== "MediaLibrary") continue;
-    if (x.method === "createFolder") folders.set(x.key, true);
-    if (x.method !== "move" || !targets.has(x.args.id)) continue;
-    const { id, folderId } = x.args;
-    if (blocked.has(id) || (folderId !== null && !(await available(str(folderId))))) {
-      blocked.add(id);
-      ignored.add(x);
-    }
-  }
-  return ignored.size ? pending.filter((change) => !ignored.has(change)) : pending;
+  return pending;
 }
 
 /** A filtered folder page omits assets moving in from another container.
