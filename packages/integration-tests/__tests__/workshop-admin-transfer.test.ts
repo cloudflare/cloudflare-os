@@ -265,6 +265,8 @@ it("gives a held workspace to whoever the latest approval names", async () => {
       .toMatchObject({ completed: false });
   expect((await superAdmin.requestOwnershipTransfer(id, second!.name, true, REASON)).transfer)
       .toMatchObject({ newOwner: second!.name, completed: false });
+  // Replacing a held transfer ends every session, so that the first is not left mid-verification.
+  await settleRestart();
   expect(await codeOf(opens(first!, firstAccount.id)))
       .toBe(OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied);
 
