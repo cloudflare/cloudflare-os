@@ -6,7 +6,8 @@ import {
 } from '@/components/icons'
 import type { CollaboratorInfo, PreflightShareResult } from '@gadgets/workshop-shared/api'
 import { resolveSiteName } from '@gadgets/workshop-shared/api'
-import { summarizeSharePreflight } from '@gadgets/workshop-shared/share-preflight-ui'
+import { failedPreflightReport, preflightSectionCopy, summarizeSharePreflight, type PreflightEntry } from '@gadgets/workshop-shared/share-preflight-ui'
+import { formatNames } from '@gadgets/workshop-shared/connect-preflight'
 import { AccessMenu, Avatar, Banner, Button, Dialog, ListGroup, MemberListItem, ShareNote } from '@gadgets/ui'
 import { CopyLinkButton } from '@/blocks/CopyLinkButton'
 import { InviteField } from '@/blocks/InviteField'
@@ -17,6 +18,7 @@ import { SnapshotPreview } from '@/blocks/SnapshotPreview'
 import { formatAsideRef } from '@/aside/asideItems'
 import { describeModelProblem, useDefaultModel } from '@/chat/useDefaultModel'
 import { ShareWarning } from './ShareWarning'
+import type { SharingSession } from './SharingSession'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useServerConfig } from '@/rpc/serverConfig'
@@ -95,6 +97,9 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     report?: PreflightShareResult
   }>({ status: 'idle' })
   const preflightSeq = useRef(0)
+  // What a share that went ahead could not check, said once it has landed.
+  // How many resources a share that went ahead could not check, said beside what came of it.
+  const [unverified, setUnverified] = useState<{ after: 'invite' | 'change'; count: number }>()
   // Cancel any in-flight preflight grant if the dialog closes while checking.
   useEffect(() => () => { preflightSeq.current++ }, [])
   // Whose access to the gadget is being changed, and what came of the last change.
@@ -163,13 +168,14 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
       if (!confirmed && hasCheckableResources) {
         setChanged(undefined)
         setConfirmation({ kind: 'upgrade', userId: profile.id })
-        void runPreflight(profile.id, () => changeAccess(person, 'use', true))
+        void runPreflight(profile.id, { after: 'change', go: () => changeAccess(person, 'use', true) })
         return
       }
     }
     preflightSeq.current++
     setConfirmation(undefined)
     setPreflight({ status: 'idle' })
+    setUnverified(undefined)
     setChanging(profile.id)
     setChanged(undefined)
     session.changeAccess(profile.id, access).then(
@@ -203,23 +209,29 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   )
   const preflightChecking = preflight.status === 'checking' && preflight.userId === confirmation?.userId
   const checkReady = Boolean(ready?.requirementsSettled && (ready.requirements?.length === 0 || ready.vendors !== undefined || ready.vendorsFailed))
-  const warning = preflightSummary.warnings.length === 1 ? 'Can’t open it without access to this'
-    : preflightSummary.warnings.length > 1 ? 'Can’t open it without access to these' : undefined
+  const { blockingCount } = preflightSummary
+  const warning = blockingCount === 1 ? 'Can’t open it without access to this'
+    : blockingCount > 1 ? 'Can’t open it without access to these' : undefined
   const confirmingInvite = confirmation?.kind === 'invite' && (preflightChecking || warning !== undefined || preflightSummary.allAllowed)
 
-  const runPreflight = async (userId: string, onClear?: () => void) => {
+  // Checks what `userId` could open, and goes ahead (`proceed`) unless something would lock them out.
+  const runPreflight = async (userId: string, proceed?: { after: 'invite' | 'change'; go: () => void }) => {
     const seq = ++preflightSeq.current
+    setUnverified(undefined)
     setPreflight({ status: 'checking', userId })
     let report: PreflightShareResult | undefined
     try {
       report = await session.preflightShare([userId], grantOf(target, 'use'))
     } catch {
-      report = undefined
+      report = failedPreflightReport(preflightEntries, [userId])
     }
     if (seq !== preflightSeq.current) return
     setPreflight({ status: 'done', userId, report })
-    if (onClear && summarizeSharePreflight(preflightEntries, report).warnings.length === 0) {
-      onClear()
+    // Only a decisive lock-out stops a share. Anything unverified goes ahead, and is said after.
+    const summary = summarizeSharePreflight(preflightEntries, report)
+    if (proceed && summary.blockingCount === 0) {
+      proceed.go()
+      if (summary.warnings.length > 0) setUnverified({ after: proceed.after, count: summary.warnings.length })
     }
   }
 
@@ -228,12 +240,13 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     if (inviteAccess === 'use' && !refusal(userId) && hasCheckableResources) {
       invite.setValue(userId)
       setConfirmation({ kind: 'invite', userId })
-      void runPreflight(userId, () => {
+      void runPreflight(userId, { after: 'invite', go: () => {
         setConfirmation(undefined)
         invite.invite(userId)
-      })
+      } })
       return
     }
+    setUnverified(undefined)
     invite.invite(userId)
   }
 
@@ -242,6 +255,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     preflightSeq.current++
     setConfirmation(undefined)
     setPreflight({ status: 'idle' })
+    setUnverified(undefined)
     setInviteAccess(access)
     invite.invite(confirmation.userId, gadget ? access : undefined)
   }
@@ -281,12 +295,25 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   const resourcesShown = subpage === 'resources' && resources !== undefined && resources.length > 0
   const snapshotShown = subpage === 'snapshot' && snapshotOffered && gadget !== undefined
 
+  // Who the resources page checks: everyone who opens it live, and whoever is being added.
+  const checkedPeople = [
+    ...collaborators
+      .filter(({ access }) => covers(access, target) && !(gadget && holdsOnlyView(access, gadget.gadgetId)))
+      .map(({ profile }) => profile),
+    ...(confirmation && !collaborators.some(({ profile }) => profile.id.toLowerCase() === confirmation.userId.toLowerCase())
+      ? [{ id: confirmation.userId, name: confirmation.userId }]
+      : []),
+  ]
+
   return (
     <>
       {resourcesShown && (
         <ProtectedResources
-          gadget={gadget !== undefined}
+          session={session}
+          target={target}
           resources={resources}
+          entries={preflightEntries}
+          people={checkedPeople}
           backRef={resourcesBackRef}
           onBack={() => setSubpage(undefined)}
           onRemove={!gadget && standing?.canShare ? (resource) => { if (!connection?.blocked()) setRemovingResource(resource) } : undefined}
@@ -398,7 +425,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                         <ShareWarning
                           resources={preflightSummary.warnings}
                           checking={preflightChecking}
-                          onRecheck={preflightSummary.canRecheck ? () => void runPreflight(confirmation.userId) : undefined}
+                          onRecheck={preflightSummary.canRecheck ? () => void runPreflight(confirmation.userId, { after: 'invite', go: () => confirmInvite('use') }) : undefined}
                           onReview={() => setSubpage('resources')}
                         >
                           {gadget && viewsAllowed && (
@@ -416,6 +443,11 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                   {invite.feedback && (invite.feedback.tone === 'error'
                     ? <div id={feedbackId}><Banner title={invite.feedback.message} /></div>
                     : <ShareNote id={feedbackId} tone={invite.feedback.tone}>{invite.feedback.message}</ShareNote>)}
+                  {unverified?.after === 'invite' && invite.feedback?.tone === 'success' && (
+                    <ShareNote tone="info" detail={<button type="button" onClick={() => setSubpage('resources')} className="cursor-pointer underline-offset-2 hover:underline">Review</button>}>
+                    Couldn’t verify their access to {unverified.count} protected {unverified.count === 1 ? 'resource' : 'resources'}
+                  </ShareNote>
+                  )}
                 </div>
               ) : (
                 <ShareNote tone="info">
@@ -436,6 +468,11 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
               )}
               {problem && <Banner title="Couldn’t change your link" description={problem} />}
               {changed && (changed.tone === 'error' ? <Banner title={changed.message} /> : <ShareNote tone={changed.tone}>{changed.message}</ShareNote>)}
+              {unverified?.after === 'change' && changed?.tone === 'success' && (
+                <ShareNote tone="info" detail={<button type="button" onClick={() => setSubpage('resources')} className="cursor-pointer underline-offset-2 hover:underline">Review</button>}>
+                  Couldn’t verify their access to {unverified.count} protected {unverified.count === 1 ? 'resource' : 'resources'}
+                </ShareNote>
+              )}
               {/* Someone who can only use it is not told who else can. */}
               {ready.metadata.role !== 'use' && (
                 <ListGroup label="Who has access">
@@ -487,7 +524,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                             <ShareWarning
                               resources={preflightSummary.warnings}
                               checking={preflightChecking}
-                              onRecheck={preflightSummary.canRecheck ? () => void runPreflight(id) : undefined}
+                              onRecheck={preflightSummary.canRecheck ? () => void runPreflight(id, { after: 'change', go: () => changeAccess(person, 'use', true) }) : undefined}
                               onReview={() => setSubpage('resources')}
                             >
                               <Button variant="primary" onClick={() => setConfirmation(undefined)}>Keep view only</Button>
@@ -662,18 +699,64 @@ const Snapshot = ({ workspaceId, gadget, workspaceTitle, owner, expanded, onExpa
 
 /**
  * What a workspace reads that someone it is shared with must be able to see with their own
- * account, sorted with statically private (`ownerOnly`) resources first, followed by everything
- * else (each preserving the gadget's `resourceTree` paths).
+ * account, checked against everyone who needs it (`people`): statically private (`ownerOnly`)
+ * first, then what some of them can't open and what couldn't be verified for some, each row
+ * naming whom, then everything else (each preserving the gadget's `resourceTree` paths).
  */
-const ProtectedResources = ({ gadget, resources, backRef, onBack, onRemove }: {
-  gadget: boolean
+const ProtectedResources = ({ session, target, resources, entries, people, backRef, onBack, onRemove }: {
+  session: SharingSession
+  target: ShareTarget
   resources: ProtectedResource[]
+  entries: readonly PreflightEntry<ProtectedResource>[]
+  people: readonly { id: string; name: string }[]
   backRef?: Ref<HTMLButtonElement>
   onBack: () => void
   onRemove?: (resource: ProtectedResource) => void
 }) => {
-  const privateResources = resources.filter((resource) => resource.ownerOnly)
-  const other = resources.filter((resource) => !resource.ownerOnly)
+  const gadget = target.kind === 'gadget'
+  const ids = people.map(({ id }) => id)
+  // By who and what is checked, not by the arrays and target remade each render.
+  const idsKey = ids.join('\n')
+  const grant = grantOf(target)
+  const grantKey = JSON.stringify(grant)
+  const [check, setCheck] = useState<{ key: string; report: PreflightShareResult }>()
+  useEffect(() => {
+    if (!idsKey) return
+    let current = true
+    const settle = (report: PreflightShareResult) => { if (current) setCheck({ key: idsKey, report }) }
+    // A check that fails verified nothing, which is what its rows then say.
+    session.preflightShare(ids, grant).then(settle, () => settle(failedPreflightReport(entries, ids)))
+    return () => { current = false }
+    // `idsKey` and `grantKey` stand for `ids` and `grant`; `entries` only shapes a failure.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, idsKey, grantKey])
+  const checking = idsKey !== '' && check?.key !== idsKey
+  const report = check?.key === idsKey ? check.report : undefined
+
+  const names = new Map(people.map(({ id, name }) => [id.trim().toLowerCase(), name]))
+  const nameOf = (recipient: string) => names.get(recipient) ?? recipient
+  const checked = new Map(summarizeSharePreflight(entries, report).warnings.map((item) => [item.key, item]))
+  const statusOf = (resource: ProtectedResource) => resource.ownerOnly ? 'private' : checked.get(resource.key)?.status
+  // A row says whom it locks out or couldn't verify, and all of them over it.
+  const withWhom = (resource: ProtectedResource): ProtectedResource => {
+    const recipients = checked.get(resource.key)?.recipients
+    if (!recipients) return resource
+    const denied = recipients.denied.map(nameOf)
+    const unknown = recipients.unknown.map(nameOf)
+    return {
+      ...resource,
+      detail: denied.length > 0 ? `${formatNames(denied)} can’t open it` : `Couldn’t verify ${formatNames(unknown)}`,
+      detailInFull: [
+        denied.length > 0 && `Can’t open: ${denied.join(', ')}`,
+        unknown.length > 0 && `Couldn’t verify: ${unknown.join(', ')}`,
+      ].filter(Boolean).join('. '),
+    }
+  }
+  const copy = preflightSectionCopy(gadget)
+  const sections = (['private', 'denied', 'unknown'] as const)
+    .map((status) => ({ ...copy[status], resources: resources.filter((resource) => statusOf(resource) === status).map(withWhom) }))
+    .filter((section) => section.resources.length > 0)
+  const other = resources.filter((resource) => statusOf(resource) === undefined)
   const handleRemove = onRemove
     ? (key: string) => {
         const resource = resources.find((candidate) => candidate.key === key)
@@ -692,22 +775,18 @@ const ProtectedResources = ({ gadget, resources, backRef, onBack, onRemove }: {
         <p className="text-base text-pretty text-kumo-subtle">
           People you add must verify access to these resources before they can use this {gadget ? 'gadget' : 'workspace'}.
         </p>
-        {privateResources.length > 0 && (
+        {checking && <p role="status" className="text-sm text-kumo-subtle">Checking who can open these…</p>}
+        {sections.map((section) => (
           <ProtectedResourceList
-            heading={{
-              title: 'Private',
-              count: privateResources.length,
-              description: gadget
-                ? 'These resources prevent other people from using this gadget live.'
-                : 'These resources prevent other people from opening this workspace.',
-            }}
-            entries={resourceTree(privateResources)}
+            key={section.title}
+            heading={{ title: section.title, count: section.resources.length, description: section.description }}
+            entries={resourceTree(section.resources)}
             onRemove={handleRemove}
           />
-        )}
+        ))}
         {other.length > 0 && (
           <ProtectedResourceList
-            heading={privateResources.length > 0
+            heading={sections.length > 0
               ? { title: 'Other protected resources', count: other.length }
               : undefined}
             entries={resourceTree(other)}

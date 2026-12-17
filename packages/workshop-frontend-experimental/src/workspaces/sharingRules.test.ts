@@ -302,12 +302,45 @@ describe('summarizeSharePreflight', () => {
 
     expect(summary.warnings).toEqual([
       { key: '2', title: 'Gmail', status: 'private' },
-      { key: '1', title: 'Q4 Forecast', status: 'denied', shareUrl: 'https://docs.google.com/spreadsheets/d/1' },
-      { key: '3', title: '#eng', status: 'unknown' },
+      {
+        key: '1', title: 'Q4 Forecast', status: 'denied', shareUrl: 'https://docs.google.com/spreadsheets/d/1',
+        recipients: { denied: ['bob@example.com'], unknown: [] },
+      },
+      { key: '3', title: '#eng', status: 'unknown', recipients: { denied: [], unknown: ['bob@example.com'] } },
     ])
     expect(summary.allAllowed).toBe(false)
     expect(summary.canRecheck).toBe(true)
     expect(summary.checkedCount).toBe(3)
+    // Private and denied stop a share; unknown only adds a note.
+    expect(summary.blockingCount).toBe(2)
+  })
+
+  it('names who each resource locks out and who it could not verify, a denial outranking an unknown', () => {
+    const summary = summarizeSharePreflight([entries[0]!], {
+      connections: [{
+        gatekeeperId: 1,
+        recipients: [
+          { recipient: 'bob@example.com', result: { status: 'denied' } },
+          { recipient: 'carol@example.com', result: { status: 'unknown' } },
+          { recipient: 'dan@example.com', result: { status: 'allowed' } },
+        ],
+      }],
+    })
+
+    expect(summary.warnings).toEqual([{
+      key: '1', title: 'Q4 Forecast', status: 'denied',
+      recipients: { denied: ['bob@example.com'], unknown: ['carol@example.com'] },
+    }])
+    expect(summary.blockingCount).toBe(1)
+  })
+
+  it('counts nothing as blocking when every warning is only unverified', () => {
+    const summary = summarizeSharePreflight([entries[2]!], {
+      connections: [{ gatekeeperId: 3, recipients: [{ recipient: 'bob@example.com', result: { status: 'unknown' } }] }],
+    })
+
+    expect(summary.warnings.map(({ status }) => status)).toEqual(['unknown'])
+    expect(summary.blockingCount).toBe(0)
   })
 
   it('marks allAllowed when every non-ambient connection returns allowed, ignoring ambient unknown', () => {

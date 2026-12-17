@@ -6,6 +6,7 @@ import {
   type PreflightWarningItem,
 } from '@gadgets/workshop-shared/share-preflight-ui'
 import { ServiceLogo } from '@/components/ServiceLogo'
+import { Share08Icon } from '@/components/icons'
 import type { ProtectedResource } from './sharingRules'
 
 export type ShareWarningResource = PreflightWarningItem<ProtectedResource>
@@ -54,8 +55,9 @@ export const ShareWarning = ({ resources, checking = false, onRecheck, onReview,
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={() => markOpened(item)}
-                      className="inline-flex h-7 shrink-0 items-center rounded-full bg-kumo-tint px-2.5 text-xs font-medium text-kumo-default transition-colors hover:bg-kumo-contrast/10"
+                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-kumo-tint px-2.5 text-xs font-medium text-kumo-default transition-colors hover:bg-kumo-contrast/10"
                     >
+                      <Share08Icon aria-hidden="true" className="size-3.5 shrink-0" />
                       Share
                     </a>
                   )}

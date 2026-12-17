@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { WarningCircle } from '@phosphor-icons/react'
+import { ShareNetwork, WarningCircle } from '@phosphor-icons/react'
 import {
   groupShareWarnings,
   shareWarningSubtitle,
@@ -26,13 +26,14 @@ export const ShareWarning = ({ resources, checking = false, onRecheck, onReview,
   }
 
   const groups = groupShareWarnings(resources)
+  const blocking = resources.filter((item) => item.status !== 'unknown').length
 
   return (
     <section aria-label="Access check" role="alert" className="mt-2.5 flex flex-col gap-2.5 rounded-xl border border-kumo-line bg-kumo-tint/50 p-3 text-[12px]">
       <div className="flex items-center gap-1.5 px-0.5 text-[13px] font-medium text-kumo-default">
         <WarningCircle size={15} weight="fill" className="shrink-0 text-kumo-warning" />
         <span className="break-words">
-          {resources.length === 1 ? 'Can’t open it without access to this' : 'Can’t open it without access to these'}
+          {blocking === 1 ? 'Can’t open it without access to this' : 'Can’t open it without access to these'}
         </span>
       </div>
       <div className="flex flex-col rounded-lg border border-kumo-line bg-kumo-base">
@@ -68,8 +69,9 @@ export const ShareWarning = ({ resources, checking = false, onRecheck, onReview,
                         target="_blank"
                         rel="noopener noreferrer"
                         onClick={() => markOpened(item)}
-                        className="inline-flex h-6 shrink-0 items-center rounded-full bg-kumo-tint px-2.5 text-[11px] font-medium text-kumo-default transition-colors hover:bg-kumo-contrast/10"
+                        className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-kumo-tint px-2.5 text-[11px] font-medium text-kumo-default transition-colors hover:bg-kumo-contrast/10"
                       >
+                        <ShareNetwork size={12} aria-hidden="true" className="shrink-0" />
                         Share
                       </a>
                     )}
