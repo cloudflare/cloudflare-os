@@ -874,9 +874,22 @@ export class Actions {
               saved: obj(obj(create.args.input).fields ?? {}),
             })
           : undefined;
-      if (r.kind === "Taxonomy" && method === "translations") {
-        const name = str(obj(create.args.input).name);
-        return this.read(view, { kind: "Taxonomy", id: name }, method, args);
+      if (
+        r.kind === "Taxonomy" &&
+        ["translations", "listTerms", "getTerm", "termTranslations"].includes(method)
+      ) {
+        const input = obj(create.args.input);
+        const locales = taxonomyChecks(this.api);
+        await pendingTaxonomy(this.api, input, relevant, create.key, undefined, locales);
+        const result = await this.read(
+          view,
+          { kind: "Taxonomy", id: str(input.name) },
+          method,
+          args,
+          cursor,
+        );
+        if (locales.usedManifest) result.needs.push(["content-locales"]);
+        return result;
       }
       if (r.kind === "Taxonomy" && method === "read") {
         const input = obj(create.args.input);
@@ -901,10 +914,17 @@ export class Actions {
             throw new Error(
               "Wait for EmDash to choose the default taxonomy locale before reading this definition.",
             );
-          base = {
-            needs: [["taxonomies"]],
-            value: (await pendingTaxonomy(this.api, input, relevant, create.key)).value,
-          };
+          const locales = taxonomyChecks(this.api);
+          const { value } = await pendingTaxonomy(
+            this.api,
+            input,
+            relevant,
+            create.key,
+            undefined,
+            locales,
+          );
+          base = { needs: [["taxonomies"]], value };
+          if (locales.usedManifest) base.needs.push(["content-locales"]);
         }
       } else
         base =
@@ -2177,10 +2197,17 @@ export class Actions {
       ) {
         // Reconnection retires this action's credential generation, even
         // if the rejection came from a read before the mutation.
-        if (e.status === 401 && e.code === "INVALID_TOKEN")
+        if (e.status === 401 && e.code === "INVALID_TOKEN") {
+          // This exact refusal precedes the route, so even a dispatched
+          // request is safe to retry after rotation within the same grant.
+          if (e.credentialSuperseded)
+            throw new Error("The EmDash credential is being renewed. Retry this taxonomy change.", {
+              cause: e,
+            });
           throw new ActionApplyError(
             "EmDash rejected the credential before editing the taxonomy. Reconnect and submit the change again.",
           );
+        }
         if (!dispatched) throw e;
         if (e.status === 400 && e.code === "VALIDATION_ERROR")
           throw new ActionApplyError(

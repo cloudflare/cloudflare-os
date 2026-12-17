@@ -148,6 +148,7 @@ export class ProviderError extends Error {
     readonly status: number,
     code: unknown,
     details?: Data,
+    readonly credentialSuperseded = false,
   ) {
     const known = typeof code === "string" && diagnosticCodes.has(code) ? code : "REQUEST_FAILED";
     super("EmDash request failed (" + status + ", " + known + ").");
@@ -428,16 +429,22 @@ export class EmDashApi implements Source {
       redirect: "manual",
       signal: AbortSignal.timeout(45000),
     });
-    if (response.status === 401 && !visitor)
-      await this.account.noteCredentialsExpired(server, auth.generation, auth.credentialRevision);
     if (!response.ok) {
+      const superseded =
+        response.status === 401 &&
+        !visitor &&
+        (await this.account.noteCredentialsExpired(
+          server,
+          auth.generation,
+          auth.credentialRevision,
+        )) === "superseded";
       let error: Data = {};
       try {
         error = obj(obj(JSON.parse(await readTextCapped(response, 32768))).error);
       } catch {
         /* non-JSON HTTP failure */
       }
-      throw new ProviderError(response.status, error.code);
+      throw new ProviderError(response.status, error.code, undefined, superseded);
     }
     return response;
   }

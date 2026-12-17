@@ -470,18 +470,20 @@ describe("connect initiation nonce", () => {
     const { context, account, old, refreshing, answerRefresh } = await startOldRefresh();
     const credentialsExpired = vi.fn(async () => undefined);
     context.storage.kv.put("callback", { credentialsExpired });
-    await account.noteCredentialsExpired(old.endpoint, 0, 0);
+    expect(await account.noteCredentialsExpired(old.endpoint, 0, 0)).toBe("superseded");
     expect(credentialsExpired).not.toHaveBeenCalled();
     answerRefresh!(Response.json({ access_token: "fresh", token_type: "Bearer" }));
     const fresh = await refreshing;
     expect(fresh.generation).toBe(0);
     expect(fresh.credentialRevision).toBe(1);
     const resumed = new ExpiringAccount(context as never, {});
-    await resumed.noteCredentialsExpired(old.endpoint, 0, 0);
+    expect(await resumed.noteCredentialsExpired(old.endpoint, 0, 0)).toBe("superseded");
     expect(credentialsExpired).not.toHaveBeenCalled();
     const current = await resumed.getConnection(old.endpoint);
     expect(current).toEqual(fresh);
-    await resumed.noteCredentialsExpired(old.endpoint, current.generation, current.credentialRevision);
+    expect(await resumed.noteCredentialsExpired(
+      old.endpoint, current.generation, current.credentialRevision,
+    )).toBeUndefined();
     expect(credentialsExpired).toHaveBeenCalledTimes(1);
   });
 

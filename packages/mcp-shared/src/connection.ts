@@ -69,9 +69,10 @@ export type ConnectionAccount = {
     previousSessionId: string | null,
     sessionId: string | null,
   ): Promise<boolean>;
+  /** A superseded token or an in-flight refresh leaves the same grant available for retry. */
   noteCredentialsExpired(
     endpoint: string, generation: number, credentialRevision?: number,
-  ): Promise<void>;
+  ): Promise<"superseded" | void>;
 };
 
 /** The name this deployment gives when introducing itself to an MCP server. */

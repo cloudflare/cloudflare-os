@@ -15369,7 +15369,7 @@ describe("domain behavior and observer coverage", () => {
       const family = root.child("Taxonomy", String(listed[0].name));
       expect(await family.read("read")).toEqual(listed[0]);
       expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
-        requirements(origin, [["taxonomies"]]),
+        requirements(origin, [["taxonomies"], ["content-locales"]]),
       );
       expect(await family.read("read", { locale: "fr" })).toEqual(listed[1]);
       expect(await family.read("translations")).toEqual(listed);
@@ -15390,6 +15390,71 @@ describe("domain behavior and observer coverage", () => {
       await expect(family.read("read")).rejects.toThrow("503");
     },
   );
+  it("authorizes manifest-dependent locale matches and keeps exact taxonomy reads available", async () => {
+    const { session, queue } = setup();
+    const root = await session({ kind: "Taxonomies" });
+    const key = await root.write("create", {
+      input: { name: "topics", locale: "fr", label: "Sujets" },
+    });
+    const family = root.child("Taxonomy", "topics");
+    const locales = requirements(origin, [["content-locales"]])[0];
+    const observed = () => queue.authorizeObservation.mock.calls.at(-1)![0].subresources;
+    expect(await root.read("list", { locale: "fr" })).toMatchObject([{ id: key }]);
+    expect(observed()).not.toContain(locales);
+    expect(await root.read("list", { locale: "FR" })).toMatchObject([{ id: key }]);
+    expect(observed()).toContain(locales);
+    expect(await family.read("read", { locale: "FR" })).toMatchObject({ id: key });
+    expect(observed()).toContain(locales);
+    queue.authorizeObservation.mockImplementation(async (description) => {
+      if (description.subresources?.includes(locales)) throw new Error("Cannot share");
+    });
+    await expect(root.read("list", { locale: "FR" })).rejects.toThrow("Cannot share");
+    await expect(family.read("read", { locale: "FR" })).rejects.toThrow("Cannot share");
+    expect(await family.read("read", { locale: "fr" })).toMatchObject({ id: key });
+  });
+  it("previews terms in a verified new family through both handles in its own branch", async () => {
+    const { session, queue, get } = setup();
+    const root = await session({ kind: "Taxonomies" }, "editing");
+    const other = (await session({ kind: "Taxonomies" }, "other")).child("Taxonomy", "topics");
+    const key = await root.write("create", {
+      input: { name: "topics", locale: "en", label: "Topics", hierarchical: true },
+    });
+    const handle = root.child("Taxonomy", key);
+    const family = root.child("Taxonomy", "topics");
+    expect(await family.read("listTerms")).toEqual([]);
+    const term = { locale: "en", slug: "news", label: "News" };
+    const id = await handle.write("createTerm", { input: term });
+    const child = await handle.write("createTerm", {
+      input: { locale: "en", slug: "local", label: "Local", parentId: id },
+    });
+    for (const target of [handle, family]) {
+      expect(await target.read("listTerms", { options: { locale: "en" } })).toMatchObject([
+        { id, ...term },
+        { id: child, parentId: id },
+      ]);
+      expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+        requirements(origin, [["term-list", "topics", "en"]]),
+      );
+      expect(await target.read("listTerms", { options: { parentId: id } })).toMatchObject([
+        { id: child },
+      ]);
+      expect(await target.read("getTerm", { slug: "news", locale: "en" })).toMatchObject({
+        id,
+        ...term,
+      });
+      expect(await target.read("termTranslations", { id })).toMatchObject([{ id, ...term }]);
+      await expect(target.read("getTerm", { slug: "news", locale: "fr" })).rejects.toThrow(
+        "No term",
+      );
+    }
+    expect(get.mock.calls.some(([path]) => path.includes("/terms"))).toBe(false);
+    get.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
+    await expect(other.read("listTerms")).rejects.toThrow("NOT_FOUND");
+    get.mockRejectedValueOnce(new ProviderError(503, "HTTP_ERROR"));
+    await expect(family.read("listTerms")).rejects.toThrow("503");
+    await handle.write("delete");
+    await expect(family.read("listTerms")).rejects.toThrow("deletion");
+  });
   it("uses pending translations when previewing the named family and checking parent edits", async () => {
     const { session, get, queue } = setup();
     const root = await session({ kind: "Taxonomies" }, "editing");
@@ -16161,6 +16226,62 @@ describe("domain behavior and observer coverage", () => {
       true,
     );
   });
+  it.each(["GET", "POST"])(
+    "keeps a taxonomy action retryable when a rotated credential is refused during %s",
+    async (method) => {
+      const { session, api, queue, actions } = setup();
+      let revision = 1;
+      const noteCredentialsExpired = vi.fn(async () => "superseded" as const);
+      const real = new EmDashApi(origin, {
+        epoch: async () => "first",
+        getConnection: async () => ({
+          authorization: "test",
+          sessionId: null,
+          generation: 1,
+          credentialRevision: revision,
+        }),
+        transferScopes: async () => [],
+        hasPluginScope: async () => true,
+        assertConnectionCurrent: vi.fn(),
+        setMcpSessionId: vi.fn(),
+        noteCredentialsExpired,
+      });
+      api.forAction = real.forAction.bind(real);
+      const root = await session({ kind: "Taxonomies" });
+      const input = { name: "topics", locale: "en", label: "Topics" };
+      await root.write("create", { input });
+      const [id] = queue.submitAction.mock.calls[0];
+      const sent: string[] = [];
+      vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+        sent.push(String(init.method));
+        if (revision === 1 && init.method === method) {
+          revision++;
+          return Response.json({ error: { code: "INVALID_TOKEN" } }, { status: 401 });
+        }
+        return Response.json({
+          success: true,
+          data:
+            init.method === "GET" ? { taxonomies: [] } : { taxonomy: { ...input, id: "saved" } },
+        });
+      });
+      try {
+        const { failed } = await actions.applyResult(id);
+        expect(failed?.retryable).toBe(true);
+        expect(failed?.outcomeUnknown).toBeFalsy();
+        expect(failed?.message).not.toContain("Reconnect");
+        expect(sent).toEqual(method === "GET" ? ["GET"] : ["GET", "POST"]);
+        expect(noteCredentialsExpired).toHaveBeenCalledExactlyOnceWith(
+          origin + "/_emdash/api/mcp",
+          1,
+          1,
+        );
+        await actions.apply(id);
+        expect(sent.slice(-2)).toEqual(["GET", "POST"]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
   it("reports the rejected REST credential revision without replaying the write", async () => {
     const notify = vi.fn();
     const api = new EmDashApi(origin, {

@@ -1207,9 +1207,12 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
    */
   async noteCredentialsExpired(
     endpoint: string, generation: number, credentialRevision = 0,
-  ): Promise<void> {
-    if (this.#refreshing?.generation === generation) return;
-    if (this.server()?.auth === "oauth" && credentialRevision !== this.#credentialRevision()) return;
+  ): Promise<"superseded" | void> {
+    if (!this.isCurrentGrant(endpoint, generation)) return;
+    if (this.#refreshing?.generation === generation) return "superseded";
+    if (this.server()?.auth === "oauth" && credentialRevision !== this.#credentialRevision()) {
+      return "superseded";
+    }
     await this.#notifyExpiry(endpoint, generation);
   }
 
