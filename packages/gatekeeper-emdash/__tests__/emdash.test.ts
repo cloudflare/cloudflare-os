@@ -1,5 +1,6 @@
 import { ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import { McpResponseLimitError } from "@gadgets/mcp-shared/client";
+import { DEFAULT_REQUEST_TIMEOUT_MS } from "@gadgets/mcp-shared/fetch";
 import { describe, it, expect, vi } from "vitest";
 import { Actions, Session } from "../src/session";
 import {
@@ -17389,6 +17390,29 @@ describe("domain behavior and observer coverage", () => {
     ).rejects.toThrow("different resource");
     expect(get).toHaveBeenCalledTimes(1);
   });
+  it.each([
+    [409, "EMAIL_IN_USE", "Choose another address"],
+    [400, "LAST_ADMIN", "Promote another administrator"],
+    [400, "SELF_ROLE_CHANGE", "Ask another administrator"],
+    [400, "VALIDATION_ERROR", "Check the name"],
+    [404, "NOT_FOUND", "Select another user"],
+    [403, "FORBIDDEN", "administrator access"],
+    [500, "EMAIL_IN_USE", null],
+    [409, "CONFLICT", null],
+  ] as const)("classifies user update response %s %s", async (status, code, refusal) => {
+    const { session, actions, queue, send } = setup();
+    const users = await session({ kind: "Users" });
+    await users.write("update", {
+      id: "p",
+      patch: { email: "editor@example.org", role: "editor" },
+    });
+    send.mockRejectedValueOnce(new ProviderError(status, code));
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(failed?.retryable).toBe(false);
+    expect(!!failed?.outcomeUnknown).toBe(!refusal);
+    if (refusal) expect(failed?.message).toContain(refusal);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
   it("requires review for a blank display name", async () => {
     const { session, queue } = setup();
     const users = await session({ kind: "Users" });
@@ -17989,6 +18013,71 @@ describe("domain behavior and observer coverage", () => {
       expect(tool).toHaveBeenCalledTimes(1);
     },
   );
+  it("shares the MCP deadline across plugin checks and preserves uncertainty after dispatch", async () => {
+    const real = new EmDashApi(origin, {
+      epoch: async () => "first",
+      getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+      transferScopes: async () => [],
+      hasPluginScope: async () => true,
+      assertConnectionCurrent: vi.fn(),
+      setMcpSessionId: vi.fn(),
+      noteCredentialsExpired: vi.fn(),
+    });
+    const name = "example__send";
+    const tool = { name, inputSchema: { type: "object" } };
+    let clock = Date.now();
+    using now = vi.spyOn(Date, "now");
+    now.mockImplementation(() => clock);
+    let timeout = new AbortController();
+    using budget = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+      timeout = new AbortController();
+      return timeout.signal;
+    });
+    const methods: string[] = [];
+    let stall = "";
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      const { id, method } = JSON.parse(String(init.body));
+      methods.push(method);
+      if (!init.signal) throw new Error("Missing timeout");
+      if (stall === method) {
+        timeout.abort(new DOMException("Timed out", "TimeoutError"));
+        init.signal.throwIfAborted();
+      }
+      clock += 1000;
+      return Response.json({ jsonrpc: "2.0", id, result: { tools: [tool] } });
+    });
+    try {
+      await real.tools();
+      await real.pluginPage("", 0);
+      const [selected] = await real.plugins([name], "pin");
+      expect(budget.mock.calls).toEqual(
+        Array.from({ length: 3 }, () => [DEFAULT_REQUEST_TIMEOUT_MS]),
+      );
+      const ref = { kind: "PluginTools" } as const;
+      const { session, api, actions, queue } = setup({
+        ...grant,
+        ref,
+        tools: { [name]: selected.hash },
+      });
+      api.forAction = real.forAction.bind(real);
+      const plugins = await session(ref);
+      await plugins.write("call", { name, input: {} });
+      const id = queue.submitAction.mock.calls[0][0];
+      stall = "tools/list";
+      expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+      stall = "tools/call";
+      const { failed } = await actions.applyResult(id);
+      expect(failed?.retryable).toBe(false);
+      expect(failed?.outcomeUnknown).toBe(true);
+      expect(methods.slice(3)).toEqual(["tools/list", "tools/list", "tools/call"]);
+      expect(budget.mock.calls.slice(-2)).toEqual([
+        [DEFAULT_REQUEST_TIMEOUT_MS],
+        [DEFAULT_REQUEST_TIMEOUT_MS - 1000],
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it.each(["changed", "removed", "ambiguous", "oversized"])(
     "retries a catalog outage but settles a queued call for a %s plugin",
     async (reason) => {

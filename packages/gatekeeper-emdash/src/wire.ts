@@ -16,7 +16,12 @@ import {
 } from "@gadgets/mcp-shared/connection";
 import { ActionApplyError } from "@gadgets/gatekeeper-kit/actions";
 import { readTextCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
-import { guardedFetch, MAX_RESPONSE_BYTES, isAllowedUrl } from "@gadgets/mcp-shared/fetch";
+import {
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  guardedFetch,
+  MAX_RESPONSE_BYTES,
+  isAllowedUrl,
+} from "@gadgets/mcp-shared/fetch";
 
 /** EmDash applies its 8 MiB manifest limit to stored import plans as well. */
 export const maxManifestBytes = 8 * 1024 * 1024;
@@ -121,6 +126,9 @@ const mcpStatuses = new Map<string, number>([
 const diagnosticCodes = new Set([
   ...mcpStatuses.keys(),
   "INVALID_TOKEN",
+  "EMAIL_IN_USE",
+  "SELF_ROLE_CHANGE",
+  "LAST_ADMIN",
   "VALIDATION_ERROR",
   "INVALID_TYPE",
   "INVALID_STATE",
@@ -527,10 +535,16 @@ export class EmDashApi implements Source {
     if (Array.isArray(payload.data)) return { items: payload.data };
     return obj(payload.data ?? {});
   }
+  // Initialization, catalog pages, session recovery and the final call
+  // share one deadline, including a plugin's definition check before a write.
+  #withClient<T>(operation: (client: McpClient) => Promise<T>, retryOnExpiry = true) {
+    return withClient({}, this.account, endpoint(this.origin), operation, {
+      deadline: Date.now() + DEFAULT_REQUEST_TIMEOUT_MS,
+      retryOnExpiry,
+    });
+  }
   plugins(names: string[], view: PluginView) {
-    return withClient({}, this.account, endpoint(this.origin), (client) =>
-      catalogTools(client, names, view),
-    ).catch(mcpFailure);
+    return this.#withClient((client) => catalogTools(client, names, view)).catch(mcpFailure);
   }
   #catalog?: { epoch: string; expires: number; value: Promise<ToolIndex> };
   async tools(requireDecisionFor?: string) {
@@ -552,7 +566,7 @@ export class EmDashApi implements Source {
   }
   async #loadTools() {
     // Built-in routing needs names only. Installed plugins have a separate picker.
-    return withClient({}, this.account, endpoint(this.origin), (client) =>
+    return this.#withClient((client) =>
       client.listMatchingToolIndex(512, (tool) => !tool.name.includes("__")),
     ).catch((error: unknown) => {
       // A REST-only site has no MCP route. withClient wraps initialization
@@ -567,7 +581,7 @@ export class EmDashApi implements Source {
     });
   }
   async pluginPage(search: string, offset: number) {
-    return withClient({}, this.account, endpoint(this.origin), async (client) => {
+    return this.#withClient(async (client) => {
       // Skip matches before projection so neither earlier pages nor unrelated
       // schemas consume the result budget. The extra match indicates another page.
       let skipped = 0;
@@ -586,27 +600,19 @@ export class EmDashApi implements Source {
   }
   async tool(name: string, args: Data, write = false, hash?: string) {
     let attempted = false;
-    const result = await withClient(
-      {},
-      this.account,
-      endpoint(this.origin),
-      async (client) => {
-        if (hash) {
-          // getConnection may just have refreshed the grant. This is a
-          // definite rejection because tools/call has not yet been attempted.
-          if (!(await this.account.hasPluginScope()))
-            throw new ProviderError(403, "INSUFFICIENT_SCOPE");
-          const [current] = await catalogTools(client, [name], "pin");
-          if (current.hash !== hash)
-            throw new PluginDefinitionError(
-              "The selected plugin changed. Reselect the plugin tool.",
-            );
-        }
-        attempted = write;
-        return client.callTool(name, args);
-      },
-      { retryOnExpiry: !write },
-    ).catch((error) => {
+    const result = await this.#withClient(async (client) => {
+      if (hash) {
+        // getConnection may just have refreshed the grant. This is a
+        // definite rejection because tools/call has not yet been attempted.
+        if (!(await this.account.hasPluginScope()))
+          throw new ProviderError(403, "INSUFFICIENT_SCOPE");
+        const [current] = await catalogTools(client, [name], "pin");
+        if (current.hash !== hash)
+          throw new PluginDefinitionError("The selected plugin changed. Reselect the plugin tool.");
+      }
+      attempted = write;
+      return client.callTool(name, args);
+    }, !write).catch((error) => {
       // withClient checks the live generation inside tools/call. A typed
       // refusal guarantees this call never ran. Preserve earlier dispatches.
       if (attempted && !(error instanceof McpCallNotDispatchedError)) this.onDispatch?.();

@@ -6,6 +6,7 @@ import {
 import { createLogger } from "@gadgets/observability/logger";
 import { McpAccountBase, type ConnectedServer } from "@gadgets/mcp-shared/account";
 import type { McpLogFields } from "@gadgets/mcp-shared/log";
+import { DEFAULT_REQUEST_TIMEOUT_MS } from "@gadgets/mcp-shared/fetch";
 import { handleMcpHttpRequest } from "@gadgets/mcp-shared/http";
 import {
   connectHandoffPageHtml,
@@ -94,6 +95,11 @@ export class EmDashAccount extends McpAccountBase<Env> {
   }
   protected log() {
     return logger;
+  }
+  protected override fetchOptions() {
+    // The initial handshake and the byline permission probe create MCP
+    // clients directly. Each client converts this to an absolute deadline.
+    return { ...super.fetchOptions(), timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS };
   }
   /** EmDash issues an independent refresh grant for each authorization code. */
   protected override readonly independentOAuthGrants = true;

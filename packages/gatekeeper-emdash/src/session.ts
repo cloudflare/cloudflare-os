@@ -2082,6 +2082,31 @@ export class Actions {
         if (e.status === 413 && e.code === "PAYLOAD_TOO_LARGE")
           throw new ActionApplyError("Choose a smaller image within the site's upload limit.");
       }
+      if (
+        dispatched &&
+        x.ref.kind === "Users" &&
+        x.method === "update" &&
+        e instanceof ProviderError
+      ) {
+        // These checks precede the account update. Errors during the
+        // subsequent profile read can still mean the change landed.
+        if (e.status === 409 && e.code === "EMAIL_IN_USE")
+          throw new ActionApplyError(
+            "This email address is already in use. Choose another address.",
+          );
+        if (e.status === 400 && e.code === "SELF_ROLE_CHANGE")
+          throw new ActionApplyError("Ask another administrator to change your role.");
+        if (e.status === 400 && e.code === "LAST_ADMIN")
+          throw new ActionApplyError("Promote another administrator before changing this role.");
+        if (e.status === 404 && e.code === "NOT_FOUND")
+          throw new ActionApplyError("This user no longer exists. Select another user.");
+        if (e.status === 400 && e.code === "VALIDATION_ERROR")
+          throw new ActionApplyError(
+            "Check the name, email address and role before submitting the update.",
+          );
+        if (e.status === 403 && (e.code === "FORBIDDEN" || e.code === "INSUFFICIENT_SCOPE"))
+          throw new ActionApplyError("EmDash refused the user update. Check administrator access.");
+      }
       if (dispatched && x.ref.kind === "Redirects" && e instanceof ProviderError) {
         if (x.method === "create" || x.method === "update") {
           if (e.status === 409 && e.code === "CONFLICT")
