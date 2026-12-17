@@ -62,9 +62,10 @@ const MAX_BINDING_GREP_CHARS = 1024 * 1024;
  * in full, a file whose blob and mode match on both sides is dropped as unchanged, and any other
  * changed file is listed as a note (`errors` in structuredDiff()) without being read.
  *
- * `maxTextChars` counts the UTF-16 length of both sides of every file read. It is checked before
- * each file, so one file pair can still take the total past it, up to the per-file whole-text
- * limit (MAX_WHOLE_TEXT_BYTES) on each side. Mutable only so tests can lower it.
+ * `maxTextChars` counts the UTF-16 length of both sides of every file read, a symlink's target
+ * included. It is checked before each file, so one file pair can still take the total past it, up
+ * to the per-file whole-text limit (MAX_WHOLE_TEXT_BYTES) on each side. Mutable only so tests can
+ * lower it.
  */
 export const DIFF_BUDGET = {
   maxFiles: 500,
@@ -585,7 +586,9 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
       } else {
         newSide = await readSide(base, path, readText);
       }
-      charsRead += (oldSide.text?.length ?? 0) + (newSide.text?.length ?? 0);
+      // A symlink's target is held in its note, and a tree can name a large blob as one.
+      charsRead += (oldSide.text ?? oldSide.note ?? "").length
+          + (newSide.text ?? newSide.note ?? "").length;
 
       let submodule: DiffSubmodule | undefined;
       if (oldSide.gitlink !== newSide.gitlink) {

@@ -1173,6 +1173,40 @@ describe("commit and diff", () => {
     }
   });
 
+  it("structuredDiff() charges a symlink's target against DIFF_BUDGET", async () => {
+    let harness = makeLocalHarness(async () => {});
+    let cache = harness.cache;
+    let base = await cache.writeFilesAsCommit(new Map([["c.txt", "one\n"]]), {
+      parents: [],
+      author: { name: "Alice", email: "alice@example.com" },
+      message: "base",
+      timestamp: new Date(1700000000_000),
+    });
+    let targetBlob = await cache.putFromGatekeeper(
+        7, "blob", new TextEncoder().encode("t".repeat(20)));
+    let linkTree = await cache.putFromGatekeeper(7, "tree", treePayload([
+      { mode: "120000", name: "a-link", oid: targetBlob },
+      { mode: "120000", name: "b-link", oid: targetBlob },
+    ]));
+    let linkTarget = await cache.putFromGatekeeper(
+        7, "commit", commitPayload(linkTree, [], "links"));
+    let session = harness.session(base);
+
+    let saved = { ...DIFF_BUDGET };
+    try {
+      // a-link's 20-character target alone reaches the limit, so nothing after it is read.
+      DIFF_BUDGET.maxTextChars = 10;
+      let result = await session.structuredDiff(linkTarget);
+      expect(result.errors).toEqual([
+        { file: "a-link", error: `a-link is a symlink to ${"t".repeat(20)}` },
+        { file: "b-link", error: expect.stringMatching(/^not diffed: /) },
+        { file: "c.txt", error: expect.stringMatching(/^not diffed: /) },
+      ]);
+    } finally {
+      Object.assign(DIFF_BUDGET, saved);
+    }
+  });
+
   it("structuredDiff() reports symlinks as errors and gitlinks as submodules",
       () => withImpl(async impl => {
     addChat(impl, 1);
