@@ -9855,6 +9855,83 @@ describe("domain behavior and observer coverage", () => {
     }
     expect(send).toHaveBeenCalledTimes(1);
   });
+  it("previews general discussion on a new draft but waits for its saved blocks", async () => {
+    const { session, queue } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const id = await posts.write("createDraft", { input: { fields: { title: "Draft" } } });
+    const entry = posts.child("Entry", id);
+    const { revision } = await entry.read<Data>("read");
+    const notes = entry.child("Discussion");
+    const threadId = await notes.write("start", { body: "General" });
+    const block = { type: "block", field: "body", blockKey: "b" };
+    const text = {
+      ...block,
+      type: "text",
+      quote: "Test",
+      prefix: "",
+      suffix: "",
+      start: 0,
+      end: 4,
+    };
+    for (const anchor of [block, text]) {
+      await expect(
+        notes.write("start", { body: "Here", options: { revision, anchor } }),
+      ).rejects.toThrow("save the entry");
+      await expect(
+        notes.write("updateAnchors", {
+          revision,
+          changes: [{ threadId, anchor, state: "attached" }],
+        }),
+      ).rejects.toThrow("save the entry");
+    }
+    expect(queue.submitAction).toHaveBeenCalledTimes(2);
+    expect(await notes.read("list")).toMatchObject([{ id: threadId, anchor: { type: "entry" } }]);
+  });
+  it.each(["start", "reply", "editComment"])(
+    "counts distinct mentions before queuing %s",
+    async (method) => {
+      const { session, queue } = setup();
+      const notes = (await session(collectionEntry)).child("Discussion");
+      const target = method === "start" ? notes : notes.child("Thread", "t");
+      const body = Array.from({ length: 50 }, (_, i) => "<@" + i + ">").join(" ");
+      await expect(target.write(method, { body: body + " <@50>", id: "c" })).rejects.toThrow(
+        "50 different people",
+      );
+      await target.write(method, { body: body + " <@0>", id: "c" });
+      expect(queue.submitAction).toHaveBeenCalledTimes(1);
+    },
+  );
+  it.each(["start", "reply", "editComment", "updateAnchors"])(
+    "settles known editorial refusals for %s and keeps ambiguous responses unknown",
+    async (method) => {
+      for (const [status, code, issue] of [
+        [400, "VALIDATION_ERROR", method === "updateAnchors" ? "anchors" : "mentions"],
+        [403, "FORBIDDEN", "editorial permissions"],
+        [500, "VALIDATION_ERROR", undefined],
+        [400, "HTTP_ERROR", undefined],
+        [404, "NOT_FOUND", undefined],
+      ] as const) {
+        const { session, queue, send, actions } = setup();
+        const notes = (await session(collectionEntry)).child("Discussion");
+        const target =
+          method === "reply" || method === "editComment" ? notes.child("Thread", "t") : notes;
+        const args =
+          method === "updateAnchors"
+            ? {
+                revision: "1",
+                changes: [{ threadId: "t", state: "attached", anchor: { type: "entry" } }],
+              }
+            : { body: "Review <@user>", id: "c" };
+        await target.write(method, args);
+        send.mockRejectedValueOnce(new ProviderError(status, code));
+        const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+        expect(failed?.retryable).toBe(false);
+        expect(!!failed?.outcomeUnknown).toBe(!issue);
+        if (issue) expect(failed?.message).toContain(issue);
+        if (method === "start" && issue === "mentions") expect(failed?.message).toContain("anchor");
+      }
+    },
+  );
   it("waits for an entry save before binding a discussion edit to its revision", async () => {
     const { session, queue, actions, get } = setup();
     const original = get.getMockImplementation()!;

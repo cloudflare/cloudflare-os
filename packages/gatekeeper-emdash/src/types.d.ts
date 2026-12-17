@@ -436,7 +436,7 @@ export type EmDashAnchor =
     };
 
 /**
- * Editorial threads belonging to one entry. Mention a person with <@USER_ID>.
+ * Editorial threads belonging to one entry. Mention up to 50 different people with <@USER_ID>.
  * Comments and edits must contain 1 to 10,000 characters after trimming.
  */
 export interface EmDashDiscussion {
@@ -462,10 +462,10 @@ export interface EmDashCollectionDiscussion extends EmDashDiscussion {
   /** Opens a thread belonging to this entry. */
   getThread(id: string): Promise<EmDashThread>;
 
-  /** Starts a thread. Block and text anchors require the revision from read(). */
+  /** Starts a thread. Block and text anchors require the revision from read() after the entry is saved. */
   start(body: string, options?: EmDashDiscussionStartOptions): Promise<EmDashThread>;
 
-  /** Reattaches or marks 1 to 100 quoted passages orphaned against the given entry revision. */
+  /** Reattaches or marks 1 to 100 passages orphaned. Attach blocks and text only after the entry is saved. */
   updateAnchors(
     revision: string,
     changes: { threadId: string; anchor: EmDashAnchor; state: "attached" | "orphaned" }[],

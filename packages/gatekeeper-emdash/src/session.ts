@@ -46,6 +46,7 @@ import {
 import { requireReplacementBytes } from "./replacement";
 import { actionPolicies, definitionName, describeAction, verdict } from "./policy";
 import {
+  checkAttachments,
   checkEdit,
   contentTransport,
   termEditNeedsReview,
@@ -1310,6 +1311,8 @@ export class Actions {
         throw new ActionApplyError(
           "Read the destination menu again and pass its current itemsVersion as expectedItemsVersion.",
         );
+    } else if (r.kind === "Discussion") {
+      checkAttachments(method, input);
     } else if (method === "update" && r.kind === "Entry") {
       // Until the prerequisite resolves we cannot compare retained block keys.
       const changes = obj(input.changes);
@@ -1971,27 +1974,45 @@ export class Actions {
             "EmDash rejected the stale revision. Read the entry again and reconcile your changes before resubmitting.",
           );
       }
-      if (
-        !dispatched &&
-        (x.ref.kind === "Discussion" || x.ref.kind === "Thread") &&
-        e instanceof ProviderError &&
-        e.status === 404 &&
-        (e.code === "NOT_FOUND" || e.code === "COLLECTION_NOT_FOUND")
-      )
-        throw new ActionApplyError(
-          "EmDash could not find the discussion entry. Check whether it was trashed or removed.",
-        );
-      if (
-        dispatched &&
-        (x.ref.kind === "Discussion" ||
-          (x.ref.kind === "Thread" && ["reply", "editComment", "setStatus"].includes(x.method))) &&
-        e instanceof ProviderError &&
-        e.status === 409 &&
-        e.code === "CONFLICT"
-      )
-        throw new ActionApplyError(
-          "EmDash refused the discussion change. Read the entry again and check its revision and trash status.",
-        );
+      if ((x.ref.kind === "Discussion" || x.ref.kind === "Thread") && e instanceof ProviderError) {
+        if (
+          !dispatched &&
+          e.status === 404 &&
+          (e.code === "NOT_FOUND" || e.code === "COLLECTION_NOT_FOUND")
+        )
+          throw new ActionApplyError(
+            "EmDash could not find the discussion entry. Check whether it was trashed or removed.",
+          );
+        if (dispatched && e.status === 403 && e.code === "FORBIDDEN")
+          throw new ActionApplyError(
+            "EmDash refused the discussion change. Check your editorial permissions and the comment author.",
+          );
+        // These handlers check mentions and anchors before writing. A later
+        // failure reading the thread back cannot establish a refusal.
+        if (dispatched && e.status === 400 && e.code === "VALIDATION_ERROR") {
+          if (x.method === "start")
+            throw new ActionApplyError(
+              "Check the mentions with findPeople() and verify the anchor against the saved entry.",
+            );
+          if (x.method === "reply" || x.method === "editComment")
+            throw new ActionApplyError(
+              "Check the mentions with findPeople() before resubmitting the comment.",
+            );
+          if (x.method === "updateAnchors")
+            throw new ActionApplyError(
+              "Check the anchors and their fields against the saved entry before resubmitting.",
+            );
+        }
+        if (
+          dispatched &&
+          e.status === 409 &&
+          e.code === "CONFLICT" &&
+          (x.ref.kind === "Discussion" || ["reply", "editComment", "setStatus"].includes(x.method))
+        )
+          throw new ActionApplyError(
+            "EmDash refused the discussion change. Read the entry again and check its revision and trash status.",
+          );
+      }
       if (
         x.ref.kind === "Entry" &&
         (x.method === "setTerms" || x.method === "update") &&

@@ -582,6 +582,8 @@ export function projectChange(ref: Ref, method: string, args: Data) {
       throw new ActionApplyError(
         "Editorial comments must contain 1 to 10,000 characters after trimming.",
       );
+    if (new Set(body.match(/<@[^<>\s]{1,64}>/g)).size > 50)
+      throw new ActionApplyError("Mention at most 50 different people per editorial comment.");
     if (op === "Discussion.start") {
       const { revision, anchor: target } = obj(args.options ?? {});
       return {
@@ -1996,10 +1998,27 @@ export function collectionClears(settings: Data) {
   ]);
 }
 
+/** Without a saved entry the provider may still generate or change block keys. */
+export function checkAttachments(method: string, a: Data, data?: Data) {
+  if (method === "start")
+    checkAttachment(data, obj(obj(a.options ?? {}).anchor ?? { type: "entry" }));
+  if (method === "updateAnchors") {
+    const changes = rows(a.changes);
+    if (new Set(changes.map((x) => x.threadId)).size !== changes.length)
+      throw new ActionApplyError("Choose each discussion thread just once per anchor update.");
+    for (const change of changes)
+      if (change.state === "attached") checkAttachment(data, obj(change.anchor));
+  }
+}
+
 // Match the editor's Portable Text offsets. Inline objects and marks do
 // not contribute any characters, and a block anchor may name a non-text block.
-function checkAttachment(data: Data, target: Data) {
+function checkAttachment(data: Data | undefined, target: Data) {
   if (target.type !== "block" && target.type !== "text") return;
+  if (!data)
+    throw new ActionApplyError(
+      "Wait for EmDash to save the entry, then read it again before attaching a block or passage.",
+    );
   const blocks = data[str(target.field)];
   const matches = Array.isArray(blocks) ? blocks.filter((b) => b?._key === target.blockKey) : [];
   if (matches.length !== 1)
@@ -2221,16 +2240,7 @@ export async function checkEdit(
   if (a.revision !== undefined && revision !== a.revision)
     throw new ActionApplyError("The entry changed. Read it again before saving.");
   if (r.kind === "Discussion") {
-    const data = obj(item.data ?? {});
-    if (method === "start")
-      checkAttachment(data, obj(obj(a.options ?? {}).anchor ?? { type: "entry" }));
-    if (method === "updateAnchors") {
-      const changes = rows(a.changes);
-      if (new Set(changes.map((x) => x.threadId)).size !== changes.length)
-        throw new ActionApplyError("Choose each discussion thread just once per anchor update.");
-      for (const change of changes)
-        if (change.state === "attached") checkAttachment(data, obj(change.anchor));
-    }
+    checkAttachments(method, a, obj(item.data ?? {}));
     return false;
   }
   if (!["update", "publish", "schedule", "restoreRevision", "setTerms"].includes(method))
