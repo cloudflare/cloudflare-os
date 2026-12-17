@@ -1,7 +1,7 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from 'react'
+import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement, type Ref } from 'react'
 import { animate, motion, useMotionValue } from 'motion/react'
 import { cn } from '@cloudflare/kumo/utils'
-import { LinkButton, motionTransition } from '@gadgets/ui'
+import { LinkButton, motionTransition, Tooltip } from '@gadgets/ui'
 import { nearestSlot } from '@/components/cardGridLayout'
 import { CardGridMotion } from '@/components/cardGridMotion'
 import type { FormatIconName } from '@/components/FormatIcon'
@@ -43,8 +43,12 @@ export type PinnedWorkspacesProps = {
   /** The one whose menu is open, which keeps its hover while the pointer is in the menu. */
   menuOpenKey?: string
   onSelect: (tile: PinnedTile) => void
+  /** Each tile is its icon alone, named in a tooltip at once, as on the rail, and as many to a line as fit. */
+  compact?: boolean
   /** Lets the tiles be put in another order with Alt and an arrow key, giving their keys in the new one. */
   onReorder?: (keys: string[]) => void
+  /** Something is held to be dragged, whether or not the area opens for it: a compact tile it passes over does not name itself. */
+  dragging?: boolean
   /** Something being dragged to be pinned, or one of the tiles (`PinDragProvider`). */
   drag?: PinDrag
   /** The area what is pinned is dropped on. */
@@ -74,57 +78,94 @@ export const tileIconIn = (area: HTMLElement | null, key: string) =>
 const INCOMING = 'pin:incoming'
 const GROW = { type: 'spring', duration: 0.4, bounce: 0.15 } as const
 const UNDERLAY = 'pointer-events-none absolute top-0 left-0 -z-10 h-0 rounded-2xl bg-kumo-fill'
-const CELL = 'flex w-[calc(100%/min(var(--count),var(--most)))] min-w-0 flex-col rounded-2xl select-none *:flex-1 [-webkit-touch-callout:none]'
+const WIDTH = 'w-[calc(100%/min(var(--count),var(--most)))]'
+const CELL = 'flex select-none *:flex-1 [-webkit-touch-callout:none]'
+const WIDE_CELL = cn(WIDTH, 'min-w-0 flex-col rounded-2xl')
+// As big as a button of the rail (`AppRailItem`).
+const COMPACT_CELL = 'size-10 rounded-xl'
 
 const TILE = 'flex min-w-0 flex-col items-center gap-2 rounded-2xl px-1.5 pt-3.5 pb-3'
+const COMPACT_TILE = 'grid place-items-center rounded-xl'
 const TILE_TITLE = 'line-clamp-2 w-full text-center text-xs/tight font-medium wrap-break-word hyphens-auto text-kumo-default'
 
-type TileState = { selected: boolean; menuOpen: boolean; landing: boolean; onSelect: () => void }
+type TileState = {
+  selected: boolean
+  menuOpen: boolean
+  landing: boolean
+  compact: boolean
+  /** Something is held to be dragged, which the tiles it passes over do not name themselves under. */
+  quiet: boolean
+  onSelect: () => void
+}
 
-const Tile = ({ id, workspaceLabel, workspaceLook, title, unread, attention, chatsPaused, href, selected, menuOpen, landing, onSelect }: PinnedWorkspace & TileState) => (
-  <LinkButton
-    href={href}
-    data-workspace-id={id}
-    data-pin-key={workspacePinKey(id)}
-    data-menu-open={menuOpen || undefined}
-    onClick={onSelect}
-    aria-current={selected || undefined}
-    aria-label={workspaceName({ title, attention, unread, chatsPaused })}
-    className={cn(
-      // Its hover and selection are the surfaces the tiles share (`useWorkspaceUnderlay`).
-      TILE, FOCUS_RING,
-    )}
-  >
-    {/* Out of sight while the icon dragged here flies into its place. */}
-    <span data-pin-icon className={cn('relative flex', landing && 'invisible')}>
-      <WorkspaceIcon label={workspaceLabel} {...workspaceLook} large />
-      {chatsPaused && <ChatsPausedMark unnamed className="absolute -top-1 -right-1 rounded-full bg-kumo-canvas" />}
-      {(attention || unread) && <span aria-hidden="true" className={cn('absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-kumo-canvas', attention ? 'bg-kumo-warning' : 'bg-kumo-brand')} />}
-    </span>
-    <span className={TILE_TITLE}>{title}</span>
-  </LinkButton>
-)
+/**
+ * A compact tile's title, which it does not show, in a tooltip at once, as the rail's is. One that
+ * shows its title is wrapped all the same, and never told about, so that the tile stays the one it
+ * was, with its focus, when the tiles are made compact or not.
+ */
+const Named = ({ title, compact, quiet, children }: Pick<TileState, 'compact' | 'quiet'> & { title: string; children: ReactElement }) => {
+  const [open, setOpen] = useState(false)
+  return (
+    <Tooltip delay={0} open={compact && open && !quiet} onOpenChange={setOpen} content={<span className="block font-medium">{title}</span>}>
+      {children}
+    </Tooltip>
+  )
+}
 
-const AppTile = ({ id, title, icon, href, selected, menuOpen, landing, onSelect }: PinnedApp & TileState) => (
-  <LinkButton
-    href={href}
-    data-app-id={id}
-    data-pin-key={id}
-    data-menu-open={menuOpen || undefined}
-    onClick={onSelect}
-    aria-current={selected || undefined}
-    aria-label={title}
-    className={cn(TILE, FOCUS_RING)}
-  >
-    <span data-pin-icon className={cn('relative flex', landing && 'invisible')}>
-      <AppPinIcon icon={icon} />
-    </span>
-    <span className={TILE_TITLE}>{title}</span>
-  </LinkButton>
-)
+const Tile = ({ id, workspaceLabel, workspaceLook, title, unread, attention, chatsPaused, href, ...state }: PinnedWorkspace & TileState) => {
+  const { selected, menuOpen, landing, compact, quiet, onSelect } = state
+  return (
+    <Named title={title} compact={compact} quiet={quiet}>
+      <LinkButton
+        href={href}
+        data-workspace-id={id}
+        data-pin-key={workspacePinKey(id)}
+        data-menu-open={menuOpen || undefined}
+        onClick={onSelect}
+        aria-current={selected || undefined}
+        aria-label={workspaceName({ title, attention, unread, chatsPaused })}
+        className={cn(
+          // Its hover and selection are the surfaces the tiles share (`useWorkspaceUnderlay`).
+          compact ? COMPACT_TILE : TILE, FOCUS_RING,
+        )}
+      >
+        {/* Out of sight while the icon dragged here flies into its place. */}
+        <span data-pin-icon className={cn('relative flex', landing && 'invisible')}>
+          <WorkspaceIcon label={workspaceLabel} {...workspaceLook} large={!compact} />
+          {chatsPaused && <ChatsPausedMark unnamed className="absolute -top-1 -right-1 rounded-full bg-kumo-canvas" />}
+          {(attention || unread) && <span aria-hidden="true" className={cn('absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-kumo-canvas', attention ? 'bg-kumo-warning' : 'bg-kumo-brand')} />}
+        </span>
+        {!compact && <span className={TILE_TITLE}>{title}</span>}
+      </LinkButton>
+    </Named>
+  )
+}
+
+const AppTile = ({ id, title, icon, href, ...state }: PinnedApp & TileState) => {
+  const { selected, menuOpen, landing, compact, quiet, onSelect } = state
+  return (
+    <Named title={title} compact={compact} quiet={quiet}>
+      <LinkButton
+        href={href}
+        data-app-id={id}
+        data-pin-key={id}
+        data-menu-open={menuOpen || undefined}
+        onClick={onSelect}
+        aria-current={selected || undefined}
+        aria-label={title}
+        className={cn(compact ? COMPACT_TILE : TILE, FOCUS_RING)}
+      >
+        <span data-pin-icon className={cn('relative flex', landing && 'invisible')}>
+          <AppPinIcon icon={icon} medium={compact} />
+        </span>
+        {!compact && <span className={TILE_TITLE}>{title}</span>}
+      </LinkButton>
+    </Named>
+  )
+}
 
 const TileCell = ({ tile, ...state }: { tile: PinnedTile } & TileState) => (
-  <div data-card={tileKey(tile)} className={CELL}>
+  <div data-card={tileKey(tile)} className={cn(CELL, state.compact ? COMPACT_CELL : WIDE_CELL)}>
     {tile.kind === 'workspace' ? <Tile {...tile.workspace} {...state} /> : <AppTile {...tile.app} {...state} />}
   </div>
 )
@@ -135,11 +176,12 @@ const TileCell = ({ tile, ...state }: { tile: PinnedTile } & TileState) => (
  * is dragged to be pinned (`drag`), the area is tinted and opens out of nothing if it was empty,
  * saying "Pin workspace" or "Pin gadget"; over it, the others make way for the place it would take
  * (`CardGridMotion`, as the Library's cards do), and a tile being dragged leaves its own place.
- * Its height springs to what it holds.
+ * Its height springs to what it holds. `compact`, each is its icon alone, as big as a button of the
+ * rail and named as one is there, so that many more fit in a line.
  */
-export const PinnedWorkspaces = ({ tiles, selectedKey, menuOpenKey, onSelect, onReorder, drag, dropRef }: PinnedWorkspacesProps) => {
+export const PinnedWorkspaces = ({ tiles, selectedKey, menuOpenKey, onSelect, compact = false, onReorder, drag, dragging = false, dropRef }: PinnedWorkspacesProps) => {
   // One hover, gliding from tile to tile along a line as it does from row to row in the list.
-  const { listRef: gridRef, underlayRef, hoverUnderlayRef } = useWorkspaceUnderlay(`[data-card]:not([data-card="${INCOMING}"])`, 'x')
+  const { listRef: gridRef, underlayRef, hoverUnderlayRef } = useWorkspaceUnderlay(`[data-card]:not([data-card="${INCOMING}"])`, 'x', compact)
   const innerRef = useRef<HTMLDivElement>(null)
   const motionRef = useRef<CardGridMotion>(undefined)
   const [announcement, setAnnouncement] = useState('')
@@ -203,13 +245,13 @@ export const PinnedWorkspaces = ({ tiles, selectedKey, menuOpenKey, onSelect, on
           data-pin-drop
           className={cn('@container relative rounded-2xl transition-colors duration-200', held && 'bg-kumo-contrast/4')}
         >
-          {/* Up to three to a line, four where the area is wide enough, as wide as they can be, a last line of fewer in its middle. */}
+          {/* Up to three to a line, four where the area is wide enough, as wide as they can be, a last line of fewer in its middle. Compact, as many as fit. */}
           <div ref={gridRef} style={{ '--count': Math.max(cells.length, 1) } as CSSProperties} className="relative isolate flex flex-wrap justify-center gap-y-0.5 [--most:3] [overflow-anchor:none] @min-[20rem]:[--most:4]">
-            <div ref={underlayRef} aria-hidden="true" className={UNDERLAY} />
-            <div ref={hoverUnderlayRef} aria-hidden="true" className={UNDERLAY} />
+            <div ref={underlayRef} aria-hidden="true" className={cn(UNDERLAY, compact && 'rounded-xl')} />
+            <div ref={hoverUnderlayRef} aria-hidden="true" className={cn(UNDERLAY, compact && 'rounded-xl')} />
             {cells.map((cell) => cell === INCOMING
               ? (
-                  <div key={INCOMING} data-card={INCOMING} aria-hidden="true" className={cn('grid w-[calc(100%/min(var(--count),var(--most)))] place-items-center px-1', placeholder && 'min-h-[82.75px]')}>
+                  <div key={INCOMING} data-card={INCOMING} aria-hidden="true" className={cn('grid place-items-center', compact && !placeholder ? 'size-10' : cn(WIDTH, 'px-1'), placeholder && (compact ? 'min-h-10' : 'min-h-[82.75px]'))}>
                     {placeholder && (
                       <span
                         className={cn(
@@ -230,6 +272,8 @@ export const PinnedWorkspaces = ({ tiles, selectedKey, menuOpenKey, onSelect, on
                     selected={tileKey(cell) === selectedKey}
                     menuOpen={tileKey(cell) === menuOpenKey}
                     landing={tileKey(cell) === landing}
+                    compact={compact}
+                    quiet={dragging}
                     onSelect={() => onSelect(cell)}
                   />
                 ))}

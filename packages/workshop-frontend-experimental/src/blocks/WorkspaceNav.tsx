@@ -10,7 +10,7 @@ import { AppMenuItems, ChatMenuItems, WorkspaceMenuItems, type MenuApp, type Men
 import { WorkspaceListItem, type WorkspaceListItemProps } from './WorkspaceListItem'
 import { WorkspaceRailItem } from './WorkspaceRailItem'
 import { AppRailItem } from './AppRailItem'
-import { useScrollFadeFallback } from '@gadgets/ui'
+import { DropdownMenu, useScrollFadeFallback } from '@gadgets/ui'
 import { heldOrder, sameOrder } from './heldOrder'
 import { useRowSlide } from './useRowSlide'
 import { railWorkspacesOf, type RailWorkspace } from './railWorkspaces'
@@ -57,6 +57,8 @@ export type WorkspaceNavProps = {
   empty?: { onNewWorkspace: () => void; href?: string; current?: boolean }
   /** Each workspace is its icon alone, on the collapsed sidebar's rail. */
   rail?: boolean
+  /** The pinned tiles are their icons alone (`PinnedWorkspaces`' `compact`). Not on the rail, which has none. */
+  compactPins?: boolean
   /** What scrolls fades out at either end while there is more that way (`.sidebar-fade`). */
   fades?: boolean
 }
@@ -68,6 +70,38 @@ type MenuTarget = { kind: 'chat'; chat: SidebarChat } | { kind: 'workspace'; wor
  * `useWorkspaceUnderlay`), the rows being its children that match `rows`. They slide to a new
  * place, the highlight with them, and new ones fade in (`useRowSlide`).
  */
+/**
+ * Whether the tiles' area is taller than half the nav, when it scrolls with the list. The nav is
+ * measured without the room it has around it only while it scrolls, so that being tall does not
+ * depend on having been.
+ */
+const pinsAreTall = (area: HTMLElement, nav: HTMLElement) => {
+  const { paddingTop, paddingBottom } = getComputedStyle(nav)
+  return area.offsetHeight > (nav.clientHeight - Number.parseFloat(paddingTop) - Number.parseFloat(paddingBottom)) / 2
+}
+
+// The keys that scroll, or move the focus along the list, which scrolls to it.
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ', 'Tab'])
+
+/**
+ * Hears of the user scrolling `scroller` themselves, by a wheel, a finger or a key that scrolls.
+ * No other key: a shortcut of a letter pressed meanwhile scrolls nothing. It has no scrollbar to press.
+ */
+const onOwnScroll = (scroller: HTMLElement, heard: () => void) => {
+  const onKey = (event: KeyboardEvent) => {
+    // With whatever is held down with it: Ctrl and Home scroll to the top as Home does.
+    if (SCROLL_KEYS.has(event.key)) heard()
+  }
+  scroller.addEventListener('wheel', heard, { passive: true })
+  scroller.addEventListener('touchmove', heard, { passive: true })
+  scroller.addEventListener('keydown', onKey)
+  return () => {
+    scroller.removeEventListener('wheel', heard)
+    scroller.removeEventListener('touchmove', heard)
+    scroller.removeEventListener('keydown', onKey)
+  }
+}
+
 const RowGroup = ({ rows, rail, children }: { rows: string; rail: boolean; children: ReactNode }) => {
   const { listRef, underlayRef, hoverUnderlayRef } = useWorkspaceUnderlay(rows)
   useRowSlide(listRef, rows, [underlayRef, hoverUnderlayRef])
@@ -117,6 +151,7 @@ const WorkspaceNavList = ({
   notice,
   empty,
   rail = false,
+  compactPins = false,
   fades = false,
 }: WorkspaceNavProps) => {
   const navRef = useRef<HTMLElement>(null)
@@ -179,9 +214,9 @@ const WorkspaceNavList = ({
     const from = element.closest('[data-pin-key], [data-chat-key], [data-workspace-id]')?.querySelector('[data-pin-icon]')
     const key = element.closest('[data-pin-drop] [data-pin-key]')?.getAttribute('data-pin-key')
     const tile = key ? pinned.find((pin) => tileKey(pin) === key) : undefined
-    if (tile?.kind === 'app') return actions?.onPinApp && { key: tileKey(tile), ghost: <AppPinIcon icon={tile.app.icon} />, pinned: true, from, app: tile.app }
+    if (tile?.kind === 'app') return actions?.onPinApp && { key: tileKey(tile), ghost: <AppPinIcon icon={tile.app.icon} medium={compactPins} />, pinned: true, from, app: tile.app }
     if (!actions?.onPinWorkspace) return undefined
-    if (tile) return { key: tileKey(tile), ghost: <WorkspaceIcon label={tile.workspace.workspaceLabel} {...tile.workspace.workspaceLook} large />, pinned: true, from }
+    if (tile) return { key: tileKey(tile), ghost: <WorkspaceIcon label={tile.workspace.workspaceLabel} {...tile.workspace.workspaceLook} large={!compactPins} />, pinned: true, from }
     const chatId = element.closest('[data-chat-key]')?.getAttribute('data-chat-key')
     const chat = chatId ? byId.get(chatId) : undefined
     const workspaceId = chat?.workspaceId ?? element.closest('[data-workspace-id]')?.getAttribute('data-workspace-id')
@@ -229,13 +264,118 @@ const WorkspaceNavList = ({
     const area = dropRef.current
     const nav = navRef.current
     if (rail || !area || !nav) return
-    const measure = () => setPinsTall(area.offsetHeight > nav.clientHeight / 2)
+    const measure = () => setPinsTall(pinsAreTall(area, nav))
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(area)
     observer.observe(nav)
     return () => observer.disconnect()
   }, [rail])
+  // Making the tiles compact, or not, can change which of the two scrolls, and what starts to
+  // scroll starts at its top: the list is put back where it was in what is seen of it, so that the
+  // row at its top is still there, and one that has the focus stays in sight.
+  const keepPlace = useRef<number>(undefined)
+  // Scrolls a row, or a tile where the tiles scroll, that is past either end of what is seen back into it.
+  const intoSight = (element: Element) => {
+    const scroller = pinsTall ? navRef.current : scrollRef.current
+    if (!scroller?.contains(element)) return
+    const seen = scroller.getBoundingClientRect()
+    const box = element.getBoundingClientRect()
+    if (box.top < seen.top) scroller.scrollTop -= seen.top - box.top
+    else if (box.bottom > seen.bottom) scroller.scrollTop += box.bottom - seen.bottom
+  }
+  // How far the list's first row is under the top of what scrolls, wherever it is scrolled to.
+  const listTop = (scroller: HTMLElement | null) => {
+    const row = scrollRef.current?.querySelector('[data-chat-key], [data-workspace-id]')
+    return row && scroller ? row.getBoundingClientRect().top - scroller.getBoundingClientRect().top : undefined
+  }
+  // Holds the list's first row as far under the top of what scrolls as `to`, until the tiles' area
+  // has reached its new height (`PinnedWorkspaces`): scrolling with the list, it takes the list
+  // with it all the way there, and what scrolls may be too short at first to be scrolled as far.
+  const hold = (to: number | undefined) => {
+    const scroller = pinsTall ? navRef.current : scrollRef.current
+    const pins = dropRef.current?.parentElement
+    const growing = pins?.parentElement
+    if (to === undefined || !scroller || !pins || !growing) return undefined
+    const settle = () => {
+      const at = listTop(scroller)
+      if (at === undefined) return true
+      scroller.scrollTop += at - to
+      if (pinsTall && growing.offsetHeight !== pins.offsetHeight) return false
+      // What the keyboard gave the focus comes before the list's place: a tile that is now scrolled
+      // away, too. Not what was only clicked, which may have been scrolled away from since.
+      const active = document.activeElement
+      if (active?.matches(':focus-visible')) intoSight(active)
+      return true
+    }
+    if (settle()) return undefined
+    const observer = new ResizeObserver(() => {
+      if (settle()) stop()
+    })
+    // The list is theirs once they scroll it themselves: it is not put back from where they took it.
+    const unlisten = onOwnScroll(scroller, () => stop())
+    const stop = () => {
+      observer.disconnect()
+      unlisten()
+    }
+    observer.observe(growing)
+    return stop
+  }
+  const density = useRef(compactPins)
+  useLayoutEffect(() => {
+    const area = dropRef.current
+    const nav = navRef.current
+    // Only as the tiles are made compact or not: what else makes them tall leaves the list at its top.
+    if (density.current === compactPins || rail || !area || !nav) return
+    // Now, rather than once the area is seen to have another size, which is after it is drawn:
+    // the list is still scrolled as it was, and the tiles' area has yet to start for its new height.
+    const scroller = pinsTall ? nav : scrollRef.current
+    const top = listTop(scroller)
+    // Only a list that was scrolled, and in sight: one at its top stays there, under the tiles, and
+    // while there is nothing but tiles to see, a row that is not seen has no place to be kept.
+    const to = scroller && scroller.scrollTop > 0 && top !== undefined && top < scroller.clientHeight ? top : undefined
+    const tall = pinsAreTall(area, nav)
+    // Still scrolling with the list, they are taller or shorter over it all the same, and not
+    // every browser keeps what is under them where it was.
+    if (tall === pinsTall) return hold(to)
+    keepPlace.current = to
+    setPinsTall(tall)
+  }, [compactPins])
+  useLayoutEffect(() => {
+    const to = keepPlace.current
+    keepPlace.current = undefined
+    // With no place to keep, what scrolls now starts at its top, not where it was last left when it scrolled.
+    const scroller = pinsTall ? navRef.current : scrollRef.current
+    if (to === undefined && scroller) scroller.scrollTop = 0
+    return hold(to)
+  }, [pinsTall])
+  // The tiles' area takes a moment to reach the height its new density gives it, and the room left
+  // the list changes with it: a row or a tile the keyboard gave the focus is kept in sight until it
+  // has, which is after the focus was given back to it, if that was at once. Only then: the list
+  // growing by a chat, say, leaves what was scrolled away from where it is.
+  const sight = useRef(intoSight)
+  sight.current = intoSight
+  useLayoutEffect(() => {
+    if (density.current === compactPins) return
+    density.current = compactPins
+    const nav = navRef.current
+    const pins = dropRef.current?.parentElement
+    const growing = pins?.parentElement
+    if (rail || !nav || !pins || !growing) return
+    const observer = new ResizeObserver(() => {
+      const active = document.activeElement
+      if (active && nav.contains(active) && active.matches(':focus-visible')) sight.current(active)
+      if (growing.offsetHeight === pins.offsetHeight) stop()
+    })
+    // Scrolled away from by hand meanwhile, it is left where they took the list from.
+    const unlisten = onOwnScroll(nav, () => stop())
+    const stop = () => {
+      observer.disconnect()
+      unlisten()
+    }
+    observer.observe(growing)
+    return stop
+  }, [compactPins, rail])
   // Faded where they scroll, the tiles with the list or the list alone (below).
   useScrollFadeFallback(navRef, pinsTall)
   useScrollFadeFallback(scrollRef, !pinsTall)
@@ -243,6 +383,10 @@ const WorkspaceNavList = ({
   // The row the menu is open on, as its chat's key or its workspace's id, or the app's.
   const menuOn = menuOpen ? (menu?.kind === 'chat' ? menu.chat.id : menu?.kind === 'app' ? menu.app.id : menu?.workspace.id) : undefined
   const menuOnTile = menu?.kind === 'workspace' && menuOn ? workspacePinKey(menuOn) : menuOn
+  // A compact tile shows no title, and a finger cannot point at it for one: its menu says it.
+  const menuKey = menu?.kind === 'workspace' ? workspacePinKey(menu.workspace.id) : menu?.kind === 'app' ? menu.app.id : undefined
+  const menuTile = compactPins && !rail ? pinned.find((tile) => tileKey(tile) === menuKey) : undefined
+  const menuTitle = menuTile?.kind === 'workspace' ? menuTile.workspace.title : menuTile?.app.title
 
   const workspaceItem = ({ id, pinned: _pinned, muted: _muted, ...workspace }: SidebarWorkspace) => (
     <WorkspaceListItem key={id} id={id} {...workspace} selected={id === selectedWorkspaceId} menuOpen={id === menuOn} onSelect={() => onSelectWorkspace(id)} />
@@ -319,7 +463,13 @@ const WorkspaceNavList = ({
         if (!active || !event.currentTarget.contains(active) || !active.matches(':focus-visible')) setFocused(false)
       }}
       // Only focus moved with the keyboard holds the order: a click or a menu closing focuses too.
-      onFocus={(event) => setFocused(event.target.matches(':focus-visible'))}
+      onFocus={(event) => {
+        const byKeyboard = event.target.matches(':focus-visible')
+        setFocused(byKeyboard)
+        // Given back by what had it meanwhile, as search does once it closes, it may be to what a
+        // setting changed there has since moved out of sight, and it is not scrolled to as it is given.
+        if (byKeyboard) intoSight(event.target)
+      }}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false)
       }}
@@ -342,9 +492,11 @@ const WorkspaceNavList = ({
           selectedKey={selectedAppId ?? (selectedWorkspaceId === undefined ? undefined : workspacePinKey(selectedWorkspaceId))}
           menuOpenKey={menuOnTile}
           onSelect={(tile) => (tile.kind === 'workspace' ? onSelectWorkspace(tile.workspace.id) : onSelectApp?.(tile.app.id))}
+          compact={compactPins}
           onReorder={onReorderPinned}
           // The area does not open for what it has already.
           drag={drag?.alreadyPinned ? undefined : drag}
+          dragging={drag !== undefined && !drag.result}
           dropRef={dropRef}
         />
       )}
@@ -376,6 +528,7 @@ const WorkspaceNavList = ({
         setMenuOpen(open)
       }}
     >
+      {menuTitle !== undefined && <DropdownMenu.Label><span className="block wrap-anywhere">{menuTitle}</span></DropdownMenu.Label>}
       {menu?.kind === 'chat' && actions && <ChatMenuItems chat={menu.chat} actions={actions} />}
       {menu?.kind === 'workspace' && <WorkspaceMenuItems workspace={menu.workspace} actions={actions} />}
       {menu?.kind === 'app' && <AppMenuItems app={menu.app} actions={actions} />}

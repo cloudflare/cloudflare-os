@@ -437,6 +437,7 @@ const SidebarPage = () => {
   const [pinned, setPinned] = useState(['workspace:greeting', appPinKey(previewLibraryApps[0]), 'workspace:dashboard'])
   // The chats pinned, the latest first, as the account keeps them.
   const [pinnedChats, setPinnedChats] = useState(['dashboard:4'])
+  const [compactPins, setCompactPins] = useState(false)
   const [said, setSaid] = useState('Right-click a row, or press and hold it on a touch screen, for its menu.')
   // Whether something was said in the unlisted chat since it was opened.
   const [unlistedSaid, setUnlistedSaid] = useState(false)
@@ -487,6 +488,8 @@ const SidebarPage = () => {
             <Button onClick={() => setHidden([])} disabled={hidden.length === 0}>Put back hidden chats</Button>
             {/* Tiles taller than half the list, which then scroll with it. */}
             <Button onClick={() => setPinned([...previewWorkspaces.map(({ id }) => workspacePinKey(id)), ...previewLibraryApps.map(appPinKey)])}>Pin everything</Button>
+            {/* The tiles as icons alone, each named when pointed at, as Settings' Compact pins has them. */}
+            <Button onClick={() => setCompactPins((on) => !on)}>{compactPins ? 'Show the tiles’ names' : 'Compact the tiles'}</Button>
             <Button
               onClick={() => {
                 setSelectedChat(unlistedChat.id)
@@ -523,6 +526,7 @@ const SidebarPage = () => {
                     user={{ name: 'Ada Lovelace' }}
                     pinned={pins}
                     onReorderPinned={setPinned}
+                    compactPins={compactPins}
                     onSelectApp={(id) => setSaid(`Open ${pins.flatMap((pin) => (pin.kind === 'app' && pin.app.id === id ? [pin.app.title] : []))[0]}.`)}
                     workspaces={[]}
                     selectedWorkspaceId={sidebarPage || (selectedChat && !collapsed) ? undefined : selectedWorkspace}

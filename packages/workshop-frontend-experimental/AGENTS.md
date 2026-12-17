@@ -1740,7 +1740,19 @@ The sidebar is flat: the pinned workspaces and apps, as tiles in an area of thei
 (`PinnedWorkspaces`: each its icon over its title, up to three to a line, four where it is 20rem wide (a container query), 2px between lines, with
 the list's hover and selection gliding and joining along a line, `useWorkspaceUnderlay`'s `x`;
 as many as are pinned, and once they are taller than half the list they scroll with it rather
-than staying over it, so that none is out of reach),
+than staying over it, so that none is out of reach; with Preferences' Compact pins on
+(`prefs/compactPins.ts`, kept on this device and read by `useCompactPins`; `compact`), each is its
+icon alone in a cell as big as a button of the rail, as many to a line as fit, named in a tooltip
+at once as an app's is on the rail, its icon as big as a workspace's is by default (`AppPinIcon`'s
+`medium`), which is also how big a tile picked up from there is drawn; a finger cannot point at
+one for its name, so a compact tile's menu starts with it; and switching it leaves the tiles and
+the list the ones they were, with their focus, the highlights alone starting over for the new
+corners (`useWorkspaceUnderlay`'s `look`), and where it changes whether the tiles scroll with the
+list, or they stay tall and scroll with it at another height, a list that was scrolled, with a row of it in sight, is held where it was in what is seen of it until the user scrolls it themselves, by a wheel, a finger or a key that scrolls (one at its top stays there), the row at its top still there and
+one with the focus kept in sight (`WorkspaceNav`'s `keepPlace`), as is a row or a tile the
+focus is given back to by the keyboard, which search does once it closes (`intoSight`), and for
+as long after as the tiles' area takes to reach its new height, and no longer: the list growing by
+a chat leaves what was scrolled away from where it is),
 then the viewer's recent chats
 across workspaces (`SidebarChatItem`: the workspace's icon, and beside it the workspace's name over
 the chat's title; no time, no latest message). A row marks its activity at the icon's corner: dots
@@ -1774,7 +1786,7 @@ marked `data-pin-icon`; give the next one the same. A row or card that is dragge
 group (`data-reorderable`, as the starred are) is left to that. A tile is dragged within the tiles
 to move it, or out of them to unpin it. A copy of the icon lifts off and floats to the pointer,
 jiggling as an app being moved on a phone does (`.jiggle`), then flies into its tile when let go
-of over the tiles (`usePinZone`), back to where it came from on Escape or elsewhere, or fades
+of over the tiles (`usePinZone`), ending as big as the tile draws it, which is smaller where they are compact, back to where it came from on Escape or elsewhere, or fades
 once unpinned. Meanwhile the area is tinted, its height springs to what it holds (from nothing
 while none is pinned, when it says Pin workspace or Pin gadget), and the tiles make way for the place
 it would take (`CardGridMotion`, which also moves them with Alt and an arrow key, and drags

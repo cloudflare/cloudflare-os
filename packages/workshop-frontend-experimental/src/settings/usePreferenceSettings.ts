@@ -1,11 +1,13 @@
 import { useReducer } from 'react'
 import {
-  AiMagicIcon, Brain03Icon, CodeIcon, ComputerIcon, Moon02Icon, PaintBoardIcon, PanelLeftIcon, Sun03Icon,
+  AiMagicIcon, Brain03Icon, CodeIcon, ComputerIcon, Moon02Icon, PaintBoardIcon, PanelLeftIcon, PinIcon, Sun03Icon,
 } from '@/components/icons'
+import { useCompactPins } from '@/hooks/useCompactPins'
 import { useDevMode } from '@/hooks/useDevMode'
 import { useThinkingDisplay } from '@/hooks/useThinkingDisplay'
 import { type MotionLevel, useMotionLevel } from '@gadgets/ui'
 import { readTheme, writeTheme, type Theme } from '@/prefs/appearance'
+import { writeCompactPins } from '@/prefs/compactPins'
 import { writeDevMode } from '@/prefs/devMode'
 import { readLayoutPrefs, writeLayoutPrefs } from '@/prefs/layoutPrefs'
 import { writeMotionLevel } from '@/prefs/motion'
@@ -19,6 +21,7 @@ export const usePreferenceSettings = () => {
   const [, changed] = useReducer((count: number) => count + 1, 0)
   const motion = useMotionLevel()
   const devMode = useDevMode()
+  const compact = useCompactPins()
   const [thinkingDisplay, writeThinkingDisplay] = useThinkingDisplay()
   const theme = readTheme()
   const opensNewOutputs = readLayoutPrefs().opensNewOutputs !== false
@@ -50,6 +53,16 @@ export const usePreferenceSettings = () => {
     options: MOTION_OPTIONS,
     placeholder: 'Full',
     set: writeMotionLevel,
+  }
+  const compactPins: ToggleSetting = {
+    kind: 'toggle',
+    section: 'preferences',
+    title: 'Compact pins',
+    description: 'Show what’s pinned to the sidebar as icons only, with each name shown when you point at it. Saved in this browser.',
+    keywords: ['pinned', 'sidebar', 'icons', 'tiles', 'names', 'small', 'dense'],
+    icon: PinIcon,
+    checked: compact,
+    set: writeCompactPins,
   }
   const autoOpenOutputs: ToggleSetting = {
     kind: 'toggle',
@@ -88,5 +101,5 @@ export const usePreferenceSettings = () => {
     checked: devMode,
     set: writeDevMode,
   }
-  return { theme: themeSetting, motion: motionSetting, autoOpenOutputs, thinking, developerMode }
+  return { theme: themeSetting, motion: motionSetting, compactPins, autoOpenOutputs, thinking, developerMode }
 }

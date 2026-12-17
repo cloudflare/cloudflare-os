@@ -89,6 +89,8 @@ export type SidebarProps = {
   onUseClassicDesign?: () => void
   /** Opens search, as ⌘K (Ctrl K) does anywhere. */
   onSearch?: () => void
+  /** What is pinned is drawn as icons alone, each named when pointed at (`WorkspaceNav`'s `compactPins`). */
+  compactPins?: boolean
   /** Drawn as a rail one button wide: the same buttons in a column, and each workspace's icon. */
   collapsed?: boolean
   /**
@@ -201,6 +203,7 @@ export const Sidebar = ({
   onSignOut,
   onUseClassicDesign,
   onSearch,
+  compactPins = false,
   collapsed = false,
   layout = 'rows',
 }: SidebarProps) => {
@@ -308,6 +311,7 @@ export const Sidebar = ({
       notice={notice}
       empty={empty}
       rail={collapsed}
+      compactPins={compactPins}
       fades={rows}
     />
   )

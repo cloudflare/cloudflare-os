@@ -40,6 +40,7 @@ import { FeatureFlagsProvider } from '@/rpc/FeatureFlagsProvider'
 import { RpcGate } from '@/rpc/RpcGate'
 import { hasNextUiCookie, switchToClassicUi, useClassicUiFallback } from '@/rpc/useClassicUiFallback'
 import { unsentWork } from '@/hooks/unsentWork'
+import { useCompactPins } from '@/hooks/useCompactPins'
 import { SwitchDesignDialog } from '@/blocks/SwitchDesignDialog'
 import { useServerConfig } from '@/rpc/serverConfig'
 import { sharedConnection } from '@/rpc/sharedConnection'
@@ -439,6 +440,7 @@ const AppFrame = () => {
   // The pinned workspaces; with nothing pinned and no recent chats to list either, the latest
   // workspaces, as the sidebar had before there were chats in it.
   const { pinnedApps: pinnedAppRefs, pinOrder } = usePreferencesSnapshot()
+  const compactPins = useCompactPins()
   const pinnedWorkspaces = joined.filter(({ pinned }) => pinned).map(sidebarWorkspaceOf)
   // The apps pinned, as the library has them, or as they were pinned until it has read them; one
   // it no longer has is not shown. Only what was made as a format has an icon: an app has none.
@@ -603,6 +605,7 @@ const AppFrame = () => {
     <Sidebar
       user={{ name: user.name, avatarUrl }}
       pinned={pins.map(({ pin }) => pin)}
+      compactPins={compactPins}
       onReorderPinned={(order) => keepPinOrder(preferences, order)}
       selectedAppId={selectedAppId}
       onSelectApp={openPinnedApp}
