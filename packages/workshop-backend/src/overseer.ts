@@ -1449,9 +1449,9 @@ class OverseerImpl implements AgentHooks {
   #reportedStorageBytes: number | undefined;
   readonly storageBytesSubscribers = new Set<(storageBytes: number | undefined) => void>();
   readonly #gadgetIconGeneratingSubscribers = new Set<(gadgetId: WorkpieceId) => void>();
-  // Token identifying the in-flight chat-0 custom icon draw so an earlier stopped attempt cannot
-  // clear a later retry's loading state when its lookup winds down.
-  #workspaceIconAttempt: object | undefined;
+  // Active chat-0 custom icon draw attempt so an earlier stopped draw cannot clear a retry's
+  // loading state, and a later turn cannot displace an un-aborted draw still resolving models.
+  #workspaceIconAttempt: { signal: AbortSignal } | undefined;
   #workspaceIconGeneratingSent = false;
   readonly #generatingGadgetIcons = new Set<WorkpieceId>();
 
@@ -12906,6 +12906,7 @@ class OverseerImpl implements AgentHooks {
     chatId: number;
     workpieceId?: WorkpieceId;
     expectedTitle?: string;
+    workspaceIconAttempt?: { signal: AbortSignal };
     prompt: string;
     maxTokens: number;
     parse: (written: string) => T | null;
@@ -12926,6 +12927,9 @@ class OverseerImpl implements AgentHooks {
         return null;
       }
       if (opts.source === "workspace-icon") {
+        if (opts.workspaceIconAttempt && this.#workspaceIconAttempt !== opts.workspaceIconAttempt) {
+          return null;
+        }
         let status = this.storage.customIcon.get();
         if (status !== "pending" && status !== "pending_pinned") return null;
         this.storage.customIcon.put(status === "pending_pinned" ? "pinned" : "done");
@@ -12998,7 +13002,10 @@ class OverseerImpl implements AgentHooks {
     userGateway: UserGatewayRouting | undefined,
     signal: AbortSignal,
   ): Promise<void> {
-    let attempt = {};
+    // Keep a live un-aborted draw in the slot if a second turn starts while the first is still
+    // resolving gateway models (a normally completed turn does not abort its icon draw).
+    if (this.#workspaceIconAttempt && !this.#workspaceIconAttempt.signal.aborted) return;
+    let attempt = { signal };
     this.#workspaceIconAttempt = attempt;
     this.#workspaceIconGeneratingSent = true;
     this.markListingDirty("look");
@@ -13008,7 +13015,9 @@ class OverseerImpl implements AgentHooks {
         source: "workspace-icon",
         eventPrefix: "workspace.icon",
         chatId: 0,
+        workspaceIconAttempt: attempt,
         prompt: workspaceIconPrompt(subject),
+
         maxTokens: 1200,
         parse: parseWorkspaceCustomIcon,
         modelConfig,

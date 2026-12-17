@@ -487,6 +487,7 @@ describe("custom icon BYOK isolation and cancellation", () => {
     const releaseSecondIconRequest = Promise.withResolvers<void>();
     let configReads = 0;
 
+    let chatCalls = 0;
     const originalFetch = globalThis.fetch;
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       const req = new Request(input, init);
@@ -499,6 +500,19 @@ describe("custom icon BYOK isolation and cancellation", () => {
       }
       const source = metadataSource(req.headers);
       if (source === "chat") {
+        chatCalls++;
+        if (chatCalls === 1) {
+          // Keep Turn 1 active until cancelAgent(0) aborts its signal.
+          return await new Promise<Response>((_resolve, reject) => {
+            if (req.signal.aborted) {
+              reject(new DOMException("Aborted", "AbortError"));
+              return;
+            }
+            req.signal.addEventListener("abort", () => {
+              reject(new DOMException("Aborted", "AbortError"));
+            }, { once: true });
+          });
+        }
         return workersAiSse("Reply.", `chat-${configReads}`);
       }
       if (source === "workspace-icon") {
@@ -581,5 +595,109 @@ describe("custom icon BYOK isolation and cancellation", () => {
       expect(impl.storage.look.get()?.custom?.layers).toHaveLength(2);
     });
   });
+
+  it("keeps the loading indicator on the first draw when a second turn starts while the first lookup is still live", async () => {
+    const firstLookupStarted = Promise.withResolvers<void>();
+    const releaseFirstLookup = Promise.withResolvers<void>();
+    const iconRequestStarted = Promise.withResolvers<void>();
+    const releaseIconRequest = Promise.withResolvers<void>();
+    let iconCalls = 0;
+
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      const url = req.url;
+      if (url.endsWith("/accounts/user-account-id/ai-gateway-billing/credit_balance")) {
+        return Response.json({ success: true, result: { balance: 24.5 } });
+      }
+      if (url.includes("/ai-gateway/gateways/") && url.includes("/logs/")) {
+        return Response.json({ success: true, result: { cost: 1.25 } });
+      }
+      const source = metadataSource(req.headers);
+      if (source === "chat") {
+        return workersAiSse("Reply.", `chat-${iconCalls}`);
+      }
+      if (source === "workspace-icon") {
+        iconCalls++;
+        iconRequestStarted.resolve();
+        await releaseIconRequest.promise;
+        return anthropicSse(WORKSPACE_SVG, "workspace-icon-live-first");
+      }
+      return originalFetch(input, init);
+    });
+
+    const stub = env.TEST_OVERSEER.getByName(`workspace-icon-live-overlap-${crypto.randomUUID()}`);
+    await runInDurableObject(stub, async (instance: OverseerDurableObject, state) => {
+      const impl: OverseerImpl = instance["impl"];
+      const waitUntilTasks: Promise<unknown>[] = [];
+      const origWaitUntil = state.waitUntil.bind(state);
+      vi.spyOn(state, "waitUntil").mockImplementation((promise: Promise<unknown>) => {
+        waitUntilTasks.push(Promise.resolve(promise).catch(() => {}));
+        origWaitUntil(promise);
+      });
+      const serialized = serializeAdminConfig(DEFAULT_ADMIN_CONFIG);
+      let reads = 0;
+      impl.env = {
+        ...impl.env,
+        ENABLE_CLOUDFLARE_LIMITS: "true",
+        CF_AI_GATEWAY: "platform-gateway",
+        CF_AI_GATEWAY_ACCOUNT_ID: "platform-account-id",
+        CF_AI_GATEWAY_API_TOKEN: "platform-token",
+        CF_AI_GATEWAY_USE_BINDING: "false",
+        CF_AI_GATEWAY_PROVIDERS: "anthropic,cloudflare",
+        BLUEPRINTS: makeAdminConfigKv(async () => {
+          reads++;
+          if (reads === 1) {
+            firstLookupStarted.resolve();
+            await releaseFirstLookup.promise;
+          }
+          return serialized;
+        }),
+      };
+      impl.ownerId = OWNER_USER_ID;
+      impl.users = makeFakeUsers(() => {});
+      impl.storage.customIcon.put("pending");
+      impl.storage.chatMeta.put({
+        id: 0, title: "New Chat", mode: "auto", started: new Date(0), lastActive: new Date(0),
+        activeAgent: CHAT_MODEL,
+      });
+      impl.storage.chats.put({
+        chatId: 0, sequence: impl.nextChatSequence(0), timestamp: new Date(0),
+        author: OWNER, type: "message", message: "Track my espresso shots",
+      });
+
+      // Turn 1 completes normally while its icon draw is still awaiting getGatewayModels().
+      impl.startAgent(0, { profile: CHAT_MODEL, config: CHAT_MODEL_CONFIG }, OWNER, OWNER_USER_ID, false, true);
+      await firstLookupStarted.promise;
+      await impl.waitForAgentIdle(0);
+      expect(impl.workspaceIconGenerating()).toBe(true);
+
+      // A second opted-in turn starts before Turn 1's lookup resolves; Turn 1 must keep the slot.
+      impl.storage.chats.put({
+        chatId: 0, sequence: impl.nextChatSequence(0), timestamp: new Date(1),
+        author: OWNER, type: "message", message: "Also track grind size",
+      });
+      impl.startAgent(0, { profile: CHAT_MODEL, config: CHAT_MODEL_CONFIG }, OWNER, OWNER_USER_ID, false, true);
+      await impl.waitForAgentIdle(0);
+      expect(impl.workspaceIconGenerating()).toBe(true);
+
+      // Releasing Turn 1's lookup starts inference; generating stays true until inference finishes.
+      releaseFirstLookup.resolve();
+      await iconRequestStarted.promise;
+      expect(impl.workspaceIconGenerating()).toBe(true);
+
+      releaseIconRequest.resolve();
+      let drained = 0;
+      while (drained < waitUntilTasks.length) {
+        const batch = waitUntilTasks.slice(drained);
+        drained = waitUntilTasks.length;
+        await Promise.all(batch);
+      }
+      expect(iconCalls).toBe(1);
+      expect(impl.workspaceIconGenerating()).toBe(false);
+      expect(impl.storage.look.get()?.shape).toBe("custom");
+    });
+  });
 });
+
 

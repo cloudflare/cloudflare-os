@@ -6,9 +6,34 @@ import type { FormatIconName } from '@/components/FormatIcon'
 import type { GadgetLook } from '@/prefs/preferenceFields'
 import type { ChatItem, ItemFocus } from './chatItems'
 
+// Prefer the chat's live workpiece look when available so closing the pane on a narrow screen
+// still reflects background icon completion/failure, while keeping any format-derived preset icon.
+const resolveOfferLook = (
+  offerLook: GadgetLook | undefined,
+  liveLooks: ReadonlyMap<number, GadgetLook | undefined> | undefined,
+  gadgetId: number,
+): GadgetLook | undefined => {
+  if (!liveLooks?.has(gadgetId)) return offerLook
+  const live = liveLooks.get(gadgetId)
+  if (live) {
+    return !live.icon && offerLook?.icon && offerLook.icon !== 'custom'
+      ? { ...live, icon: offerLook.icon }
+      : live
+  }
+  if (!offerLook) return undefined
+  const icon = offerLook.icon && offerLook.icon !== 'custom' ? offerLook.icon : undefined
+  return icon || offerLook.color ? { ...(icon ? { icon } : {}), ...(offerLook.color ? { color: offerLook.color } : {}) } : undefined
+}
+
 /** What the pane offers, as a draft has it. */
-export const draftFocusOf = ({ id, look, focus: { gadgetId, gadgetTitle, spot } }: FocusOffer): DraftFocus =>
-  ({ offer: id, gadgetId, title: gadgetTitle, ...(spot && { spot }), ...(look && { look }) })
+export const draftFocusOf = (
+  { id, look, focus: { gadgetId, gadgetTitle, spot } }: FocusOffer,
+  liveLooks?: ReadonlyMap<number, GadgetLook | undefined>,
+): DraftFocus => {
+  const resolved = resolveOfferLook(look, liveLooks, gadgetId)
+  return { offer: id, gadgetId, title: gadgetTitle, ...(spot && { spot }), ...(resolved && { look: resolved }) }
+}
+
 
 /** What a draft says the viewer is looking at, as its message carries it: the workspace stamps the gadget's title itself. */
 export const messageFocusOf = ({ gadgetId, spot }: DraftFocus): MessageFocus => (spot ? { gadgetId, spot } : { gadgetId })
