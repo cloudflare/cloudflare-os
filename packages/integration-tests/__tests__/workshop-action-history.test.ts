@@ -242,7 +242,7 @@ it("hands a client the UI code its connection's gatekeeper supplies, built from 
   using gatekeeper = await ws.newGatekeeper(account.id, "https://gadgets-test.example/things/drawn");
   if (!gatekeeper) throw new Error("Failed to create the test connection");
 
-  expect(await gatekeeper.describe()).toMatchObject({ hasGadgetUi: true });
+  expect(await gatekeeper.describe()).toMatchObject({ hasGadgetUi: true, hasActionCard: true });
   // Built as a gadget's UI is: the import rewritten, and only what client.js reaches included.
   expect(await gatekeeper.getUiBundle()).toEqual({ modules: [
     { path: "client.js", code: `import { text } from "${uiModuleKey("ui/text.js")}";\n` +
@@ -256,6 +256,44 @@ it("hands a client the UI code its connection's gatekeeper supplies, built from 
   // No chat made it, so it applies at once, and is listed whether or not it has yet.
   const { entries: [write] } = await ws.listActions({ filter: "action" });
   expect(write.description).toMatchObject({ location: { anchor: "part", label: "Item part" } });
+});
+
+it("renders gatekeeper approval cards on demand via renderActionCard and refuses restricted or decided actions", async () => {
+  const [owner] = nextUsernames("cardrpc");
+  using publicApi = connect(harness.url);
+  using api = await signUp(publicApi, owner);
+  await api.provisionAmbientAccount(TEST_VENDOR_ID);
+  const account = await waitFor("the test account", async () =>
+    (await listConnectedAccounts(api)).find(a => a.vendorId === TEST_VENDOR_ID) ?? null);
+  using ws = await api.newWorkspace();
+  using gatekeeper = await ws.newGatekeeper(account.id, "https://gadgets-test.example/things/carded");
+  if (!gatekeeper) throw new Error("Failed to create the test connection");
+
+  // Stage writes on a Fork chat so they stay pending for on-demand rendering.
+  const fork = await ws.newChat("Fork", null, "fork");
+  using branched = await gatekeeper.connectToGadget(fork) as RpcStub<TestSession>;
+  await branched.writeValue(11);
+  await branched.writeValue(22);
+
+  const { entries } = await ws.listActions({ filter: "pending" });
+  expect(entries).toHaveLength(2);
+  const first = entries.find(e => e.type === "action" && e.description.title.includes("11"))!;
+  const second = entries.find(e => e.type === "action" && e.description.title.includes("22"))!;
+
+  // Card markup is never stored on ActionDescription in SQL.
+  expect("cardHtml" in first.description).toBe(false);
+  expect(await ws.renderActionCard(first.id)).toBe(`<div class="c"><p>Set the test value to 11: 11</p></div>`);
+
+  // Once rejected, renderActionCard returns null.
+  await ws.rejectAction(first.id);
+  expect(await ws.renderActionCard(first.id)).toBeNull();
+
+  // Once the workspace observes restricted data, renderActionCard refuses server-side even for
+  // actions that are still pending.
+  expect(await ws.renderActionCard(second.id)).toBe(`<div class="c"><p>Set the test value to 22: 22</p></div>`);
+  using reader = await gatekeeper.openSession() as RpcStub<TestSession>;
+  await reader.readValue(true);
+  expect(await ws.renderActionCard(second.id)).toBeNull();
 });
 
 it("puts a connection's UI on the branch of a forked chat it is opened for", async () => {

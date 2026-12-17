@@ -6,7 +6,7 @@ import { useChatSessions } from './ChatSessionsContext'
 /** What can be asked of a chat. Each is stable for the life of the session. */
 export type ChatActions = Pick<
   ChatSession,
-  'send' | 'listCommands' | 'dismissSendError' | 'stopAgent' | 'loadEarlier' | 'retry' | 'approveAction' | 'rejectAction' | 'denyConnection' | 'alwaysApprove' | 'approveWebFetches' | 'denyWebFetch' | 'setHookEnabled' | 'rename' | 'markUnreadFrom' | 'keepChanges' | 'discardChanges' | 'attachmentContent' | 'messageFiles' | 'compactionSummary' | 'markRead' | 'view' | 'rawMessage' | 'setMode' | 'keepAlways' | 'denyActions' | 'rejectActions'
+  'send' | 'listCommands' | 'dismissSendError' | 'stopAgent' | 'loadEarlier' | 'retry' | 'approveAction' | 'rejectAction' | 'denyConnection' | 'alwaysApprove' | 'approveWebFetches' | 'denyWebFetch' | 'setHookEnabled' | 'rename' | 'markUnreadFrom' | 'keepChanges' | 'discardChanges' | 'attachmentContent' | 'messageFiles' | 'compactionSummary' | 'renderActionCard' | 'markRead' | 'view' | 'rawMessage' | 'setMode' | 'keepAlways' | 'denyActions' | 'rejectActions'
 >
 
 const LOADING: ChatSnapshot = { status: 'loading' }
@@ -38,9 +38,12 @@ const OUTLINE = ['title', 'items', 'pinned', 'mode', 'agentActive', 'workpieceLo
  * What of a chat outlasts a word of its reply: its rows, what it is called, how its changes are
  * kept and whether its agent is at work. Not what is being written, which is new many times a second.
  */
+type ReadySnapshot = Extract<ChatSnapshot, { status: 'ready' }>
+
 export type ChatOutline =
   | Exclude<ChatSnapshot, { status: 'ready' }>
-  | Pick<Extract<ChatSnapshot, { status: 'ready' }>, 'status' | (typeof OUTLINE)[number]>
+  | (Pick<ReadySnapshot, 'status' | 'title' | 'items' | 'pinned' | 'mode' | 'agentActive'>
+    & Partial<Pick<ReadySnapshot, 'workpieceLooks'>>)
 
 /** `now`'s outline, which is `was` itself where nothing of it has changed, so that it can be compared. */
 export const chatOutline = (was: ChatOutline, now: ChatSnapshot): ChatOutline => {

@@ -1,5 +1,6 @@
 import type { GadgetCustomIcon, GadgetIcon, GadgetLook, GadgetLookIcon, IconColor } from '@/prefs/preferenceFields'
 import type { FormatIconName } from './FormatIcon'
+import { knownName } from './workspaceLook'
 
 /** The name of each picture a gadget's icon can be drawn as (`GADGET_ICONS`, the order they are offered in). */
 export const GADGET_ICON_NAMES = {
@@ -84,8 +85,8 @@ const FORMAT_ICONS = {
   listChecks: 'checklist',
 } as const satisfies Record<FormatIconName, GadgetIcon>
 
-/** Fully resolved gadget look: concrete icon selection, colour, and any available custom artwork. */
-export type ResolvedGadgetLook = {
+/** A gadget's look as it is drawn: concrete icon selection, colour, and any custom artwork. */
+export type DrawnGadgetLook = {
   icon: GadgetLookIcon
   color: IconColor
   custom?: GadgetCustomIcon
@@ -94,7 +95,7 @@ export type ResolvedGadgetLook = {
 
 /** Display label for any gadget icon selection, including server-generated custom artwork. */
 export const gadgetIconName = (icon: GadgetLookIcon): string =>
-  (icon === 'custom' ? 'Custom' : (Object.hasOwn(GADGET_ICON_NAMES, icon) ? GADGET_ICON_NAMES[icon] : GADGET_ICON_NAMES.app))
+  (icon === 'custom' ? 'Custom' : (knownName(GADGET_ICON_NAMES, icon) ? GADGET_ICON_NAMES[icon] : GADGET_ICON_NAMES.app))
 
 /** Structural equality for `GadgetLook`, including custom SVG paths and generating state. */
 export const sameGadgetLook = (a: GadgetLook | undefined, b: GadgetLook | undefined): boolean => {
@@ -109,25 +110,21 @@ export const sameGadgetLook = (a: GadgetLook | undefined, b: GadgetLook | undefi
   return ap.every((d, index) => d === bp[index])
 }
 
-// A name this build has, or none: a newer server may say a picture or a colour it does not.
-const known = <Name extends string>(names: Record<Name, unknown>, name: string | undefined): Name | undefined =>
-  name !== undefined && Object.hasOwn(names, name) ? (name as Name) : undefined
-
 /**
  * How a gadget's icon is drawn, whole: as `look` has it, and for what that leaves out or this
  * build does not have, as the format it was made as (a Document, …), or else as an app, in the
  * page's opposite. Available `custom` artwork is preserved regardless of the active preset so the
  * picker can switch back.
  */
-export const gadgetLookOf = (look: GadgetLook | undefined, format?: FormatIconName): ResolvedGadgetLook => {
+export const gadgetLookOf = (look: GadgetLook | undefined, format?: FormatIconName): DrawnGadgetLook => {
   const custom = look?.custom && look.custom.paths.length > 0 ? look.custom : undefined
   const fallback: GadgetIcon = format && Object.hasOwn(FORMAT_ICONS, format) ? FORMAT_ICONS[format] : 'app'
   const icon: GadgetLookIcon = look?.icon === 'custom'
     ? (custom ? 'custom' : fallback)
-    : (known(GADGET_ICON_NAMES, look?.icon) ?? fallback)
+    : (knownName(GADGET_ICON_NAMES, look?.icon) ?? fallback)
   return {
     icon,
-    color: known(GADGET_LINES, look?.color) ?? 'contrast',
+    color: knownName(GADGET_LINES, look?.color) ?? 'contrast',
     ...(custom ? { custom } : {}),
     ...(look?.generating && !custom ? { generating: true as const } : {}),
   }

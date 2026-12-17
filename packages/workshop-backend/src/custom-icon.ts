@@ -2,7 +2,7 @@
 // converters from constrained SVG into canonical inline path geometry.
 
 import type {
-  GadgetCustomIcon, GadgetLookIcon, WorkspaceCustomIcon, WorkspaceLook,
+  GadgetCustomIcon, WorkspaceCustomIcon, WorkspaceLook,
 } from "@gadgets/workshop-shared/api";
 
 /**
@@ -159,7 +159,7 @@ ${clipped}`;
  * Builds the icon subject from a gadget's public presentation fields only (`title` and optional
  * preset `icon`), never from chat messages or internal binding names.
  */
-export function gadgetIconSubject(title: string, presetIcon?: GadgetLookIcon): string {
+export function gadgetIconSubject(title: string, presetIcon?: string): string {
   const cleanTitle = truncateSafe(title.trim(), MAX_GADGET_TITLE_CHARS);
   if (presetIcon && presetIcon !== "app" && presetIcon !== "custom") {
     return `${cleanTitle}\nCategory: ${presetIcon}`;

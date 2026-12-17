@@ -3,12 +3,12 @@ import { cn } from '@cloudflare/kumo/utils'
 import { GADGET_ICONS, ICON_COLORS, type GadgetLookChange } from '@/prefs/preferenceFields'
 import { DropdownMenu } from '@gadgets/ui'
 import { GadgetIcon } from '@/components/GadgetIcon'
-import { GADGET_ICON_NAMES, GADGET_LINES, gadgetIconName, type ResolvedGadgetLook } from '@/components/gadgetLook'
+import { GADGET_ICON_NAMES, GADGET_LINES, gadgetIconName, type DrawnGadgetLook } from '@/components/gadgetLook'
 import { WORKSPACE_COLORS } from '@/components/workspaceLook'
 
 export type GadgetIconPickerProps = {
   /** How the icon is drawn now, whole (`gadgetLookOf`). */
-  look: ResolvedGadgetLook
+  look: DrawnGadgetLook
   onLookChange: (change: GadgetLookChange) => void
   /** Open from the start, for a page come to in order to change the icon. */
   startsOpen?: boolean
@@ -16,6 +16,11 @@ export type GadgetIconPickerProps = {
 
 /** The tile a gadget's icon is on at the top of its settings, where it is changed. */
 export const GADGET_TILE = 'grid size-11 place-items-center rounded-2xl bg-kumo-tint text-kumo-default'
+
+// Opened from elsewhere (Change icon), as the page may be scrolled past its header: the icon is
+// brought into view as it is put on the page, so that the menu opens beside it and not out of sight.
+// Called once, as the picker is put on the page again for each time it is asked for.
+const bringIntoView = (tile: HTMLSpanElement | null) => tile?.scrollIntoView?.({ block: 'nearest' })
 
 // What is chosen, said beside what it is a choice of, as the pictures have no words of their own.
 const Chosen = ({ of, name }: { of: string; name: string }) => (
@@ -35,7 +40,7 @@ export const GadgetIconPicker = ({ look, onLookChange, startsOpen = false }: Gad
       open={open}
       onOpenChange={setOpen}
       // On a tile of its own size, rather than the Button's size for an icon.
-      icon={<span className={GADGET_TILE}><GadgetIcon {...look} className="size-5.5" /></span>}
+      icon={<span ref={startsOpen ? bringIntoView : undefined} className={GADGET_TILE}><GadgetIcon {...look} className="size-5.5" /></span>}
       aria-label="Gadget icon"
       triggerVariant="ghost"
       // As a title that can be renamed is: a rounded surface when pointed at, round as the tile

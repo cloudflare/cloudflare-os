@@ -1,10 +1,11 @@
-import { useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createFileRoute, Outlet, useLocation, useMatch, useNavigate, useParams, useRouter } from '@tanstack/react-router'
 import { asideItemFor, carriedOpen, formatAsideRef, itemPage as itemPageTo, itemPageId, keptVersion, outputPage, pageOf, parseAsideRef, parseItemPageId, type AsideItem, type AsideOutput } from '@/aside/asideItems'
 import { asideItemIcon } from '@/aside/asideItemIcon'
 import { AsidePane } from '@/aside/AsidePane'
 import { rememberShown } from '@/aside/lastShown'
 import { carryAside, useAsideNavigation, useSpotAddress, type BesideRef } from '@/aside/useAsideNavigation'
+import { ChatLibraryContext, chatLibraryKey } from '@/aside/ChatLibraryContext'
 import { useChatLibrary } from '@/aside/useChatLibrary'
 import { waitingCountsOf, waitingWords } from '@/workspaces/waitingWords'
 import { ConnectionIsland, type ConnectionIslandState } from '@/blocks/ConnectionIsland'
@@ -216,6 +217,10 @@ const AppFrame = () => {
   const named = besideOf && parseAsideRef(besideOf.open)
   const library = useChatLibrary(shownFrom)
   const { items, known } = library
+  const sharedLibrary = useMemo(
+    () => (shownFrom?.chatId !== undefined ? { key: chatLibraryKey(shownFrom.workspaceId, shownFrom.chatId), library } : null),
+    [shownFrom?.workspaceId, shownFrom?.chatId, library],
+  )
 
   // Full screen belongs to the page it was asked for on, so it is left behind with it, and with
   // what it filled the window with: an item's page, or what is shown beside a chat or a workspace.
@@ -815,7 +820,9 @@ const AppFrame = () => {
         status={status}
         aside={pageItem ? undefined : asideElement}
       >
-        {asked(pageItem ? asideElement : <Outlet />, true)}
+        <ChatLibraryContext value={sharedLibrary}>
+          {asked(pageItem ? asideElement : <Outlet />, true)}
+        </ChatLibraryContext>
       </NarrowShell>
       {search}
       </>
@@ -838,7 +845,9 @@ const AppFrame = () => {
       onExpandAside={expandAside}
       asideChoices={asideChoices}
     >
-      {asked(<Outlet />, pageItem === undefined)}
+      <ChatLibraryContext value={sharedLibrary}>
+        {asked(<Outlet />, pageItem === undefined)}
+      </ChatLibraryContext>
     </AppShell>
     {search}
     </>

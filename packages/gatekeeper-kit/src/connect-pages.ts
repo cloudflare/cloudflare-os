@@ -1,25 +1,11 @@
 /** Hardened HTML and browser request guards for gatekeeper connect flows. */
 
 import type { ConnectHandoff } from "@gadgets/workshop-shared/gatekeeper";
+import { escapeHtml } from "./html-escape";
 import { requirePositiveInt } from "./positive-int";
 import { ResponseTooLargeError, readTextCapped } from "./response-body";
 
-const HTML_ESCAPES: Readonly<Record<string, string>> = {
-  "&": "&amp;",
-  "<": "&lt;",
-  ">": "&gt;",
-  '"': "&quot;",
-  "'": "&#39;",
-};
-
-/**
- * Escapes a value for HTML text or a quoted attribute.
- * @param value Untrusted text.
- * @returns Escaped HTML text.
- */
-export function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, char => HTML_ESCAPES[char]!);
-}
+export { escapeHtml };
 
 /** A connect page's response; the two exported builders differ in what they let a form do. */
 function pageResponse(body: string, status: number, referrerPolicy: string, formPolicy = ""): Response {

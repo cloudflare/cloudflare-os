@@ -1574,9 +1574,8 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // The workspace title. (Each chat, gatekeeper, and gadget has its own title, elsewhere.)
       title: "Untitled Workspace",
 
-      // How to draw the workspace's icon (WorkspaceMetadata.look): as the model that names the
-      // workspace guessed with the name, as the background icon generator drew it, or as someone
-      // set it. Absent until one of those runs.
+      // How to draw the workspace's icon (WorkspaceMetadata.look): as the background icon
+      // generator drew it or as someone set it. Absent until either.
       look: <WorkspaceLook | undefined>undefined,
 
       // Lifecycle of this workspace's background LLM-generated icon:

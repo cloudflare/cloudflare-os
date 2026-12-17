@@ -14,6 +14,7 @@ import {
   Wallet03Icon, type Icon, type IconProps,
 } from './icons'
 import { GADGET_LINES } from './gadgetLook'
+import { knownName } from './workspaceLook'
 
 // The two pictures drawn here, as the set's own are lost at the size of the rail's tile, in the
 // set's manner (its grid of 24, its line of 1.5 with round ends): a dumbbell seen from the side,
@@ -111,7 +112,8 @@ export const GadgetIcon = ({ icon = 'app', color = 'contrast', custom, generatin
   }
   const reveal = transition.reveal && isCustom
 
-  const colorClass = Object.hasOwn(GADGET_LINES, color) ? GADGET_LINES[color] : undefined
+  const line = knownName(GADGET_LINES, color)
+  const colorClass = line && GADGET_LINES[line]
   const strokeWidth = weight === 'bold' ? 2.25 : 1.5
 
   if (isGenerating) {
@@ -168,6 +170,6 @@ export const GadgetIcon = ({ icon = 'app', color = 'contrast', custom, generatin
     )
   }
   // A picture or a colour this build does not have, as a newer server may guess one, is drawn as the first.
-  const Glyph = (icon !== 'custom' && Object.hasOwn(GLYPHS, icon) ? GLYPHS[icon] : undefined) ?? AppWindowIcon
+  const Glyph = GLYPHS[knownName(GLYPHS, icon) ?? 'app']
   return <Glyph aria-hidden="true" size={size} weight={weight} className={cn(className, colorClass)} {...props} />
 }

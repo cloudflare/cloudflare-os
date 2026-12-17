@@ -1,8 +1,8 @@
 import {DurableObject, RpcStub, RpcTarget, restore} from "cloudflare:workers";
 import {skipRpcValidation, validateRpc} from "capnweb-validate";
 import type {
-  ActionDescription, ActionKind, ApprovalQueue, Cursor, Gatekeeper, GatekeeperUserVerifier,
-  GitCache, ResourceDescription,
+  AccessDescription, ActionDescription, ActionField, ActionKind, ApprovalQueue, Cursor, Gatekeeper,
+  GatekeeperUserVerifier, GitCache, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
   base64UrlDecodedByteLength, decodeBase64UrlToBytes, enumerateGmailAttachments,
@@ -56,6 +56,7 @@ import {
   overlayThreadMessages, pendingLabelChanges, pendingOutbound, PendingSentMessage,
   pendingThreadMessages, threadMayMatch,
 } from "./gmail-overlay";
+import { cardExcerpt, html, type SafeHtml } from "@gadgets/gatekeeper-kit/action-card";
 import {
   ActionDescriptionBuilder, buildDescription, plainInline, RenderedDescription, sanitizeTitle,
 } from "@gadgets/gatekeeper-kit/action-description";
@@ -1385,13 +1386,16 @@ type DescribedSender = {mailbox: string; delegated: boolean};
 // message it answers, and every recipient receives them.
 // Mail from any address but the connected mailbox says whose it is, naming the mailbox as a field,
 // since prose is the gatekeeper's own words.
+const DELEGATED_SENDER_PROSE =
+  "Sent as another person's address that the connected mailbox may send mail for " +
+  "(Gmail's \"Treat as an alias\" is off).";
+
 function describeMessage(
     sender: DescribedSender, intro: string, message: DescribedMessage): ActionDescriptionBuilder {
   const builder = buildDescription(intro).inline("From", message.from);
   const address = senderAddress(message.from);
   if (sender.delegated) {
-    builder.prose("Sent as another person's address that the connected mailbox may send mail for " +
-      "(Gmail's \"Treat as an alias\" is off).")
+    builder.prose(DELEGATED_SENDER_PROSE)
       .inline("Connected mailbox", sender.mailbox);
   } else if (address !== undefined && address.toLowerCase() !== sender.mailbox.toLowerCase()) {
     builder.prose("Sent from one of the connected mailbox's Send mail as addresses.")
@@ -1447,7 +1451,9 @@ function describeAttachment(
 }
 
 async function describeOutboundAttachments(
-    builder: ActionDescriptionBuilder, attachments: GmailOutboundAttachment[]): Promise<void> {
+    builder: ActionDescriptionBuilder,
+    attachments: GmailOutboundAttachment[],
+): Promise<void> {
   for (const [index, attachment] of attachments.entries()) {
     describeAttachment(builder, `Attachment ${index + 1}`, {
       filename: attachment.filename,
@@ -1459,6 +1465,113 @@ async function describeOutboundAttachments(
       ...(attachment.origin ? {origin: attachment.origin} : {}),
     });
   }
+}
+
+function formatAttachmentBytes(size: number): string {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+// Native email envelope preview rendered on demand from the submitted `ActionDescription.fields`
+// snapshot, preserving delegated/alias `From`, inline-forward bodies, uploaded vs provider
+// attachment metadata, and truncated-field honesty with zero provider API calls.
+function renderGmailCardFromDescription(description: ActionDescription): SafeHtml | null {
+  const fields = description.fields ?? [];
+  // Bail out to the verbatim literal request if any envelope header was truncated or cannot be
+  // decoded cleanly (including `json`-rerouted headers carrying invisible characters or emoji).
+  let incompleteHeader = false;
+  const headerText = (label: string): string | undefined => {
+    const f = fields.find(item => item.label === label);
+    if (!f) return undefined;
+    if (f.truncated !== undefined) {
+      incompleteHeader = true;
+      return undefined;
+    }
+    if (f.kind === "inline" || f.kind === "text") return f.value;
+    if (f.kind === "json") {
+      try {
+        const parsed: unknown = JSON.parse(f.value);
+        if (typeof parsed === "string") return parsed;
+      } catch {
+        // Fall through to mark incomplete.
+      }
+      incompleteHeader = true;
+    }
+    return undefined;
+  };
+  const headerList = (label: string): string[] => {
+    const f = fields.find(item => item.label === label);
+    if (!f) return [];
+    if (f.truncated !== undefined) {
+      incompleteHeader = true;
+      return [];
+    }
+    if (f.kind === "list") return f.items;
+    if (f.kind === "inline") return [f.value];
+    if (f.kind === "json") {
+      try {
+        const parsed: unknown = JSON.parse(f.value);
+        if (Array.isArray(parsed) && parsed.every((entry): entry is string => typeof entry === "string")) {
+          return parsed;
+        }
+      } catch {
+        // Fall through to mark incomplete.
+      }
+      incompleteHeader = true;
+    }
+    return [];
+  };
+  const from = headerText("From");
+  const connectedMailbox = headerText("Connected mailbox");
+  const to = headerList("To");
+  const cc = headerList("Cc");
+  const bcc = headerList("Bcc");
+  const replyTo = headerList("Reply-To");
+  const subject = headerText("Subject");
+  if (incompleteHeader) return null;
+
+  const plainField = fields.find(item => item.label === "Plain text");
+  let plainText = "";
+  if (plainField && plainField.truncated?.shownBytes !== 0) {
+    if (plainField.kind === "text" || plainField.kind === "inline") {
+      plainText = plainField.value;
+    } else if (plainField.kind === "json" && plainField.truncated === undefined) {
+      try {
+        const parsed: unknown = JSON.parse(plainField.value);
+        if (typeof parsed === "string") plainText = parsed;
+      } catch {
+        plainText = "";
+      }
+    }
+  }
+  const htmlField = fields.find(item => item.label === "HTML");
+  const htmlBodyNote = htmlField === undefined
+    ? undefined
+    : htmlField.truncated !== undefined
+      ? "HTML body included; not fully shown below."
+      : "HTML body included; see Exact request below.";
+  const attachments = fields
+    .filter((f): f is Extract<ActionField, { kind: "file" }> => f.kind === "file")
+    .map(f => ({
+      filename: f.name || "(unnamed)",
+      size: f.size,
+      uploaded: f.origin === "agent",
+    }));
+
+  if (from === undefined && subject === undefined && to.length === 0 && plainText === "" && attachments.length === 0) {
+    return null;
+  }
+  // Always show `From` when present so reviewers with multiple Gmail connections (e.g. personal
+  // and work) see which mailbox sends the message without opening Exact request.
+  const showFrom = from !== undefined;
+  const showMailbox = connectedMailbox !== undefined;
+  // `describeMessage()` records delegated Send-mail-as (`treatAsAlias: false`) with the shared prose constant.
+  const isDelegated = description.description.includes(DELEGATED_SENDER_PROSE);
+  const excerpt = cardExcerpt(plainText, 420);
+  const hasHeaders = showFrom || showMailbox || to.length > 0 || cc.length > 0 || bcc.length > 0 || replyTo.length > 0;
+
+  return html`<style>.m{display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px 14px;border-radius:14px;background:var(--color-kumo-tint,#f5f5f5);color:var(--text-color-kumo-default,#111)}.hdr{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;margin:0;font-size:12.5px;line-height:18px}.hdr dt{color:var(--text-color-kumo-subtle,#666)}.hdr dd{margin:0;display:flex;flex-wrap:wrap;gap:4px;min-width:0;overflow-wrap:anywhere}.pill{display:inline-flex;align-items:center;max-width:100%;min-height:20px;padding:0 7px;border-radius:999px;font-size:12px;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.08));overflow-wrap:anywhere}.sep{height:1px;background:var(--color-kumo-line,rgba(0,0,0,.08))}.subj{margin:0;font-size:15px;line-height:20px;font-weight:600;overflow-wrap:anywhere}.body{margin:0;font-size:13.5px;line-height:20px;white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.note{margin:0;font-size:12px;line-height:16px;color:var(--color-kumo-warning,#d97706)}.att{display:flex;flex-wrap:wrap;gap:6px}.chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:3px 8px;border-radius:8px;font-size:12px;background:var(--color-kumo-base,#fff);box-shadow:inset 0 0 0 1px var(--color-kumo-line,rgba(0,0,0,.1));overflow-wrap:anywhere}.sz{color:var(--text-color-kumo-subtle,#666)}</style><div class="m">${hasHeaders ? html`<dl class="hdr">${showFrom ? html`<dt>From</dt><dd><span class="pill">${from}</span></dd>` : false}${showMailbox ? html`<dt>Mailbox</dt><dd><span class="pill">${connectedMailbox}</span></dd>` : false}${to.length ? html`<dt>To</dt><dd>${to.map(addr => html`<span class="pill">${addr}</span>`)}</dd>` : false}${cc.length ? html`<dt>Cc</dt><dd>${cc.map(addr => html`<span class="pill">${addr}</span>`)}</dd>` : false}${bcc.length ? html`<dt>Bcc</dt><dd>${bcc.map(addr => html`<span class="pill">${addr}</span>`)}</dd>` : false}${replyTo.length ? html`<dt>Reply-To</dt><dd>${replyTo.map(addr => html`<span class="pill">${addr}</span>`)}</dd>` : false}</dl><div class="sep"></div>` : false}${isDelegated ? html`<p class="note">Sending as another person&#39;s address${connectedMailbox ? ` via ${connectedMailbox}` : ""}.</p>` : false}<p class="subj">${subject || "(no subject)"}</p>${excerpt ? html`<p class="body">${excerpt}</p>` : false}${htmlBodyNote ? html`<p class="note">${htmlBodyNote}</p>` : false}${attachments.length ? html`<div class="att">${attachments.map(att => html`<span class="chip">${att.filename} <span class="sz">${formatAttachmentBytes(att.size)}${att.uploaded ? " (uploaded)" : ""}</span></span>`)}</div>` : false}</div>`;
 }
 
 // Every field the message carries, exactly as it will be sent. `threadId` is the Gmail thread the
@@ -4399,7 +4512,7 @@ async function describeDraftAction(
     sender: DescribedSender, intro: string, state: GmailDraftState,
     message?: GmailOutboundMessage): Promise<ActionDescriptionBuilder> {
   const threading = message ?? state;
-  const builder = describeMessage(sender, intro, {
+  const described: DescribedMessage = {
     from: message?.from ?? state.from,
     replyTo: message?.replyTo ?? state.replyTo,
     to: message?.to ?? state.to,
@@ -4413,7 +4526,8 @@ async function describeDraftAction(
     ...(state.threadId !== undefined ? {threadId: state.threadId} : {}),
     text: message?.body ?? state.text,
     ...((message?.html ?? state.html) !== undefined ? {html: message?.html ?? state.html} : {}),
-  });
+  };
+  const builder = describeMessage(sender, intro, described);
   if (message) {
     await describeOutboundAttachments(builder, message.attachments);
   } else {
@@ -5395,6 +5509,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
         suggestedBindingName: "GMAIL_LABEL",
         tsType: "GmailScopedSession",
         hookTsType: "GmailMessageHook",
+        hasActionCard: true,
       };
     }
     if (this.ctx.props.searchQuery !== undefined) {
@@ -5405,6 +5520,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
         snippet: "Gmail messages matching the connected search",
         suggestedBindingName: "GMAIL_SEARCH",
         tsType: "GmailScopedSession",
+        hasActionCard: true,
       };
     }
     return {
@@ -5414,7 +5530,20 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
       suggestedBindingName: "GMAIL_INBOX",
       tsType: "GmailSession",
       hookTsType: "GmailMessageHook",
+      hasActionCard: true,
     };
+  }
+
+  async renderActionCard(actionId: number, description: ActionDescription): Promise<string | null> {
+    if (this.ctx.props.groupAddress !== undefined) return null;
+    // Direct read-only point lookup: avoids `GmailStore` constructor scans and pruning side effects.
+    const action = this.ctx.storage.kv.get<StoredGmailAction>(`pending:action:${actionId}`);
+    if (!action) return null;
+    if (action.type !== "send" && action.type !== "draftCreate" &&
+        action.type !== "draftUpdate" && action.type !== "draftSend") {
+      return null;
+    }
+    return renderGmailCardFromDescription(description)?.toHtml() ?? null;
   }
 
   async getTypeScriptTypes(): Promise<string> { return TYPES_CODE; }
@@ -6154,5 +6283,19 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
       if (parseGmailSubresource(id).kind !== reported) throw new Error("Not a subresource this Gmail binding reports.");
     }
     return verifyGoogleSubresourceAccess(observers, subresources);
+  }
+
+  async describeAccess(subresources: string[]): Promise<AccessDescription> {
+    if (!this.ctx.props.groupAddress) return {}; // Mailbox admission is ownerOnly, not a provider ACL.
+    // Use the pinned group, not a new directory lookup or a list of its members.
+    let state = new GmailGroupState(this.ctx.storage);
+    let group = state.pinnedGroup;
+    if (!group || state.gone) return {};
+    let subresourceId = gmailGroupSubresourceId(group);
+    if (!subresources.includes(subresourceId)) return {};
+    return { subresources: [{
+      subresourceId,
+      access: { kind: "principals", principals: [{ kind: "group", email: group.address }] },
+    }] };
   }
 }

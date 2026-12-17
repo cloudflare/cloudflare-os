@@ -1,10 +1,7 @@
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
 import type { ChatTimelineHead, GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
-import { Overseer, WorkspaceMetadata, WorkspaceLookChange, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult,   GadgetLook, GadgetLookChange, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget,
-  BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload,
-  BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef,
-  ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
+import { Overseer, WorkspaceMetadata, WorkspaceLook, WorkspaceLookChange, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetLook, GadgetLookChange, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_LOOK_NAME_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
 import {
   ACCESS_CONFIRMATION_ERROR_CODES, ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_ACCOUNT_CACHE_SECONDS,
   ADMIN_GRANT_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, FEEDBACK_REPORT_ERROR_CODES,
@@ -18,6 +15,7 @@ import {
   type AdminWorkspaceAccess, type AdminWorkspaceDescription, type AdminWorkspaceDiagnostics,
   type AdminWorkspaceMethod, type AdminWorkspaceView, type AdminWriteAction, type AdminWriteArgs,
   type AdminWriteRecord, type ObserverBindingPathStep,
+  type PreflightConnectionReport, type PreflightResult, type PreflightShareResult,
   type AgentSpawnerEnvEntry, type AgentSpawnerInfo,
   type ChatAccessRequirement, type ChatAttachmentInfo, type ChatListOptions, type WaitingAsk, type WorkspaceSummary,
   type AdminGrantRecord, type FeedbackReportContext,
@@ -26,7 +24,7 @@ import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeC
   MAX_CODE_CHANGE_SIZE, transformCodeChange, validateCodeChangeContent, validateCodeChangeSchema,
   isGitlinkRef, requireTextFiles, submoduleMessage, type BytesRef, type FileContent,
   type CodeContent, type CodeChange } from "@gadgets/workshop-shared/code-change";
-import { type AgentCatalog, type ApplyActionsResult, type BranchId, type BranchView, Gatekeeper, GatekeeperUserVerifier, HookInitiator, ResourceDescription, ApprovalQueue, ActionDescription, ObservationAuthorizer, ObservationDescription, VendorDescription, SupportedResource, resolveRequestedResource, matchesResourceUrlPattern, HookController, HookDescription, ActionKind, GitCache, GitPullHints, type GitPullTransfer, type GitShallowInfo, getResourceTypeId, MAX_BUFFERED_BLOB_SIZE } from "@gadgets/workshop-shared/gatekeeper";
+import { type AgentCatalog, type ApplyActionsResult, type BranchId, type BranchView, findResourceType, Gatekeeper, GatekeeperUserVerifier, HookInitiator, ResourceDescription, ApprovalQueue, ActionDescription, ObservationAuthorizer, ObservationDescription, VendorDescription, SupportedResource, resolveRequestedResource, matchesResourceUrlPattern, HookController, HookDescription, ActionKind, GitCache, GitPullHints, type GitPullTransfer, type GitShallowInfo, getResourceTypeId, MAX_BUFFERED_BLOB_SIZE } from "@gadgets/workshop-shared/gatekeeper";
 import {
   DurableObject, WorkerEntrypoint, RpcStub as NativeRpcStub,
   RpcTarget as NativeRpcTarget, restore,
@@ -159,6 +157,8 @@ import type { ProductAnalyticsConnectionType, ProductAnalyticsGadgetInput } from
 import { checkUsageAndBalance } from "./ai-gateway-billing/limits/usage-checker";
 import { normalizeAgentCatalog } from "./agent-catalog";
 import { refreshCachedBalance } from "./ai-gateway-billing/cloudflare/connection-service";
+import { mapLimit } from "@gadgets/gatekeeper-kit/observers";
+import { preflightMatcher } from "./share-preflight.js";
 import {
   SharingManager, SharingCaller, accessIncludesGadget, accessIncludesLiveGadget,
   type UnredeemedShareKey,
@@ -229,15 +229,22 @@ function sameChatFanoutStart(left: ChatFanoutStart, right: ChatFanoutStart): boo
     left.headState === right.headState;
 }
 
-// `request`, rejected with `message` if it has not settled within two seconds.
-async function boundedUserUpdate<T>(request: Promise<T>,
-                                    message = "User DO handoff timed out."): Promise<T> {
+// `request`, rejected with `message` if it has not settled within `timeoutMs`.
+// Uses explicit `clearTimeout` rather than `AbortSignal.timeout`, which leaves timers alive
+// after success and delays Durable Object eviction.
+async function withTimeout<T>(request: Promise<T>, timeoutMs: number, message: string): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([request, new Promise<never>((_, reject) => {
-      timeout = setTimeout(() => reject(new Error(message)), 2_000);
+      timeout = setTimeout(() => reject(new Error(message)), timeoutMs);
     })]);
   } finally { clearTimeout(timeout); }
+}
+
+// `request`, rejected with `message` if it has not settled within two seconds.
+function boundedUserUpdate<T>(request: Promise<T>,
+                              message = "User DO handoff timed out."): Promise<T> {
+  return withTimeout(request, 2_000, message);
 }
 
 /**
@@ -1145,6 +1152,16 @@ type ChatStateReaders = {
   sharing: SharingManager, throughActionId: number, gatekeepers(): GatekeeperRecord[],
 };
 
+
+// A name a look gives (WorkspaceLook, GadgetLook), as kept: the client draws it, so only its length
+// is the server's to check.
+function lookName(name: string | undefined): string | undefined {
+  if (name !== undefined && name.length > MAX_LOOK_NAME_LENGTH) {
+    throw new Error(`An icon's name may be at most ${MAX_LOOK_NAME_LENGTH} characters.`);
+  }
+  return name;
+}
+
 class OverseerImpl implements AgentHooks {
   public storage: OverseerStorage;
   readonly logger: ReturnType<typeof createWorkshopLogger>;
@@ -1431,28 +1448,27 @@ class OverseerImpl implements AgentHooks {
   // fastest: as large files are stored, and as agent turns start.
   #reportedStorageBytes: number | undefined;
   readonly storageBytesSubscribers = new Set<(storageBytes: number | undefined) => void>();
-  readonly workspaceIconGeneratingSubscribers = new Set<(generating: true | undefined) => void>();
   readonly #gadgetIconGeneratingSubscribers = new Set<(gadgetId: WorkpieceId) => void>();
   #generatingWorkspaceIcon = false;
-  #lastWorkspaceIconGenerating: true | undefined = undefined;
+  #workspaceIconGeneratingSent = false;
   readonly #generatingGadgetIcons = new Set<WorkpieceId>();
 
-  /** Ephemeral in-memory indicator for subscribeToMetadata(); never persisted in SQLite. */
-  workspaceIconGenerating(): true | undefined {
+  /** True while chat 0's custom icon is being drawn and no custom/pinned shape has superseded it. */
+  workspaceIconGenerating(): boolean {
     if (!this.#generatingWorkspaceIcon || this.storage.deleting.get() ||
         !this.storage.chatMeta.get(0) || this.storage.look.get()?.custom) {
-      return undefined;
+      return false;
     }
     let status = this.storage.customIcon.get();
-    if (status === "pinned" || status === "pending_pinned") return undefined;
-    return true;
+    return status !== "pinned" && status !== "pending_pinned";
   }
 
-  notifyWorkspaceIconGenerating(): void {
-    let next = this.workspaceIconGenerating();
-    if (next === this.#lastWorkspaceIconGenerating) return;
-    this.#lastWorkspaceIconGenerating = next;
-    for (let subscriber of this.workspaceIconGeneratingSubscribers) subscriber(next);
+  #projectedWorkspaceLook(): WorkspaceLook | undefined {
+    let look = this.storage.look.get();
+    if (this.workspaceIconGenerating()) {
+      return { ...look, generating: true };
+    }
+    return look;
   }
 
   #isGadgetIconGenerating(record: WorkpieceRecord): boolean {
@@ -1981,7 +1997,8 @@ class OverseerImpl implements AgentHooks {
       // holds back only the gated parts, which stay owed for retry while the rest goes out.
       let hooksOwed: Pick<PendingUserUpdate, "hookIds" | "hooksFull"> | undefined;
       let lookDeferred = false;
-      let hasCustomLook = Boolean(listing.look?.custom || listing.look?.shape === "custom");
+      let hasCustomLook = Boolean(
+          listing.look?.custom || listing.look?.shape === "custom" || listing.look?.generating);
       if ((listing.hooks || hasCustomLook) && profileId !== undefined && readers && userId !== this.ownerId) {
         let admitted = false;
         try {
@@ -2030,7 +2047,7 @@ class OverseerImpl implements AgentHooks {
             delete listing[part];
             sent.delete(part);
           }
-          if (listing.look?.custom || listing.look?.shape === "custom") {
+          if (listing.look?.custom || listing.look?.shape === "custom" || listing.look?.generating) {
             listing.look = stripCustomLook(listing.look);
             sent.set("look", canonicalJson(listing.look));
           }
@@ -2038,9 +2055,10 @@ class OverseerImpl implements AgentHooks {
           delete listing.hooksFull;
         }
       }
-      // Recheck storage.look after the awaits above so an in-flight observer check cannot publish
-      // prompt-derived custom artwork after deleteChat(0) has cleared it.
-      if ((listing.look?.custom || listing.look?.shape === "custom") && !this.storage.look.get()?.custom) {
+      // Recheck after the awaits above so an in-flight observer check cannot publish stale
+      // prompt-derived artwork or a generating flag after deleteChat(0) or draw completion.
+      if (((listing.look?.custom || listing.look?.shape === "custom") && !this.storage.look.get()?.custom) ||
+          (listing.look?.generating && !this.workspaceIconGenerating())) {
         listing.look = stripCustomLook(listing.look);
         sent.set("look", canonicalJson(listing.look));
       }
@@ -3102,6 +3120,21 @@ class OverseerImpl implements AgentHooks {
   createGadget(title: string, bindingName: string, chatId?: number,
                blueprint?: {output?: BlueprintOutput}, look?: GadgetLook,
                initialCommitId?: string, actorUserId?: string): GadgetRecord {
+    return this.#createGadgetRecord(
+        title, bindingName, chatId, blueprint, look, initialCommitId, actorUserId, true);
+  }
+
+  /** Creates a gadget from public `Overseer.createGadget()` (never schedules an agent icon draw). */
+  createUserGadget(title: string, bindingName: string, chatId?: number,
+                   initialCommitId?: string, actorUserId?: string): GadgetRecord {
+    return this.#createGadgetRecord(
+        title, bindingName, chatId, undefined, undefined, initialCommitId, actorUserId, false);
+  }
+
+  #createGadgetRecord(title: string, bindingName: string, chatId: number | undefined,
+                      blueprint: {output?: BlueprintOutput} | undefined, look: GadgetLook | undefined,
+                      initialCommitId: string | undefined, actorUserId: string | undefined,
+                      forAgent: boolean): GadgetRecord {
     title = title.trim();
     if (!title) {
       throw new Error("A gadget requires a non-empty title.");
@@ -3143,9 +3176,9 @@ class OverseerImpl implements AgentHooks {
       }
       record.commitId = initialCommitId;
     }
-    // Mark scratch gadgets created inside an opted-in agent turn as generating before put() so
-    // live workpiece subscribers show the loading state from frame 0 with no preset flash.
-    if (!blueprint && chatId !== undefined && !record.look?.custom &&
+    // Mark scratch gadgets created by the agent tool inside an opted-in turn as generating before
+    // put() so live workpiece subscribers show the loading state from frame 0 with no preset flash.
+    if (forAgent && !blueprint && chatId !== undefined && !record.look?.custom &&
         this.storage.activeAgents.get(chatId)?.drawCustomIcon === true &&
         gadgetIconSubject(record.title, record.look?.icon) !== undefined) {
       this.#generatingGadgetIcons.add(record.id);
@@ -9792,7 +9825,11 @@ class OverseerImpl implements AgentHooks {
     if (parts.has("outputs")) listing.outputs = this.outputsSnapshot();
     if (parts.has("attention")) listing.attention = this.#attention();
     if (parts.has("title")) listing.title = this.storage.title.get();
-    if (parts.has("look")) listing.look = this.storage.look.get();
+    if (parts.has("look")) {
+      let look = this.#projectedWorkspaceLook();
+      if (look !== undefined) listing.look = look;
+      else if (this.#workspaceIconGeneratingSent) listing.look = {};
+    }
     let lastActive = this.storage.lastActiveListed.get();
     if (parts.has("activity") && lastActive) {
       listing.activity = {lastActive, totalCost: this.storage.totalCost.get()};
@@ -10023,6 +10060,53 @@ class OverseerImpl implements AgentHooks {
     if (!this.gatekeeperUsable(id)) {
       throw createGatekeeperError(GATEKEEPER_ERROR_CODES.pendingRestart);
     }
+  }
+
+  /**
+   * Renders a gatekeeper-authored static HTML approval preview for pending action `actionId` on
+   * demand, without storing card markup in SQLite. Returns `null` when the workspace is restricted,
+   * the action is not pending (or is a resource creation), its connection has been removed, or the
+   * gatekeeper provides no card for that action. Throws on temporary unavailability (connection
+   * blocked pending restart or renderer RPC error) so clients can retry without caching `none`.
+   */
+  async renderActionCard(actionId: number): Promise<string | null> {
+    if (this.storage.containsRestrictedData.get()) return null;
+    let record = this.storage.actions.get(actionId);
+    if (!record || record.type !== "action" || record.state !== "pending") return null;
+    if (typeof record.action !== "number") return null;
+    if (!this.storage.gatekeepers.get(record.gatekeeperId)) return null;
+    this.assertGatekeeperUsable(record.gatekeeperId);
+    let description: ActionDescription = {
+      ...record.description,
+      autoApprovable: record.description.autoApprovable === true,
+    };
+    let facet = await this.getGatekeeperFacet(record.gatekeeperId);
+    this.assertGatekeeperUsable(record.gatekeeperId);
+    let rendered: string | null;
+    try {
+      rendered = await (facet as Fetcher<Gatekeeper<unknown> &
+        Required<Pick<Gatekeeper<unknown>, "renderActionCard">>>).renderActionCard(
+          record.action, description);
+    } catch (error) {
+      if (isMissingMethod(error, "renderActionCard")) return null;
+      this.logger.warn("renderActionCard failed", {
+        event: "action.card.render_failed",
+        gatekeeperId: record.gatekeeperId,
+        actionId,
+        error,
+      });
+      throw error;
+    }
+    // Recheck restriction, pending state, and connection usability after awaiting the gatekeeper
+    // so a card never slips past a concurrent sensitive read, approval/denial, or scope-widening restart.
+    if (this.storage.containsRestrictedData.get()) return null;
+    let latest = this.storage.actions.get(actionId);
+    if (!latest || latest.type !== "action" || latest.state !== "pending") return null;
+    if (!this.storage.gatekeepers.get(record.gatekeeperId)) return null;
+    this.assertGatekeeperUsable(record.gatekeeperId);
+    if (typeof rendered !== "string") return null;
+    let trimmed = rendered.trim();
+    return trimmed === "" ? null : trimmed;
   }
 
   // Every gatekeeper session -- GatekeeperClientImpl.openSession and binding loopbacks via
@@ -12904,7 +12988,9 @@ class OverseerImpl implements AgentHooks {
     signal: AbortSignal,
   ): Promise<void> {
     this.#generatingWorkspaceIcon = true;
-    this.notifyWorkspaceIconGenerating();
+    this.#workspaceIconGeneratingSent = true;
+    this.markListingDirty("look");
+    let publishedLook = false;
     try {
       let custom = await this.#completeCustomIcon({
         source: "workspace-icon",
@@ -12924,6 +13010,10 @@ class OverseerImpl implements AgentHooks {
           (status !== "done" && status !== "pinned") || !this.storage.chatMeta.get(0)) {
         return;
       }
+      // Clear generating BEFORE putting the completed look so the listing pipeline sends one
+      // ordered update transitioning directly from generating -> custom with no folder flash.
+      this.#generatingWorkspaceIcon = false;
+      publishedLook = true;
       // If the user already pinned a shape while the draw ran, store `custom` for the picker
       // without overriding their active selection.
       this.storage.look.put({
@@ -12933,7 +13023,9 @@ class OverseerImpl implements AgentHooks {
       });
     } finally {
       this.#generatingWorkspaceIcon = false;
-      this.notifyWorkspaceIconGenerating();
+      if (!publishedLook && this.ownerId && !this.storage.deleting.get()) {
+        this.markListingDirty("look");
+      }
     }
   }
 
@@ -14788,6 +14880,76 @@ class OverseerImpl implements AgentHooks {
     return this.observerLedger.observerScope(
         reach?.gadgetIds ?? "build", this.#inScopeGatekeepers(grant, reach));
   }
+
+  // Fetch each audience once, regardless of the number of recipients. A slow or unsupported
+  // connection gives no advice; it must not suppress the other connections' warnings.
+  async preflightShare(recipientEmails: string[], grant: CollaboratorGrant, callerUserId: string)
+      : Promise<PreflightShareResult> {
+    // Bound the result matrix without silently skipping recipients.
+    if (recipientEmails.length > 100) throw new Error("Preflight accepts at most 100 recipients per call.");
+    if (recipientEmails.some(e => e.length > 254)) throw new Error("Preflight recipients may be at most 254 characters.");
+    if (grant !== "workspace" && grant.mode === "view") return { connections: [] };
+    let emails = [...new Set(recipientEmails.map(e => e.trim().toLowerCase()).filter(Boolean))];
+    let scope = this.#observerScope(grant);
+    if (!emails.length || !scope.gatekeepers.length) return { connections: [] };
+
+    let deadline = Date.now() + 5_000;
+    let bounded = <T>(request: Promise<T>) =>
+      withTimeout(request, Math.max(1, deadline - Date.now()), "Share preflight timed out.");
+    // Discover only the vendors in scope in one bounded User DO call.
+    let vendorIds = [...new Set(scope.gatekeepers.flatMap(({ creationSpec }) =>
+        creationSpec.type === "gatekeeper" ? [creationSpec.vendorId] : []))];
+    let resources = new Map<string, SupportedResource[]>();
+    if (vendorIds.length > 0) {
+      try {
+        let vendors = await boundedUserUpdate(
+            this.#ownerUserStub().listGatekeeperVendors({ vendorIds }));
+        for (let vendor of vendors) resources.set(vendor.id, vendor.supportedResources);
+      } catch (error) {
+        this.logger.warn("Could not discover resources for sharing", {
+          event: "sharing.preflight.vendor_failed",
+          error: error instanceof Error ? error.name : typeof error,
+        });
+      }
+    }
+    // Password accounts can have non-email usernames. Keep them for static warnings, but
+    // return unknown for live checks rather than rejecting the whole batch.
+    let candidates = new Set(emails.filter(e => /^[^@\s,;:]+@[^@.\s,;:]+\.[^@\s,;:]+$/.test(e)));
+    // Each connection can fan out into several provider requests. Limit concurrent probes;
+    // queued connections still share the same deadline.
+    let connections = await mapLimit(scope.gatekeepers, 4, async (gk): Promise<PreflightConnectionReport> => {
+      let report = (evaluate: (email: string) => PreflightResult) => ({
+        gatekeeperId: gk.id,
+        recipients: emails.map(recipient => ({ recipient, result: evaluate(recipient) })),
+      });
+      let spec = gk.creationSpec;
+      let resource = spec.type === "gatekeeper"
+          ? findResourceType(resources.get(spec.vendorId) ?? [], spec.resourceTypeId, spec.typeUrlPattern)
+          : undefined;
+      if (resource?.ownerOnly) return report(() => ({ status: "denied" }));
+      // A build collaborator may invite people but cannot inspect someone else's provider grants.
+      if (!resource?.hasAccessDescription || !candidates.size ||
+          callerUserId !== gk.creatorUserId || Date.now() >= deadline) {
+        return report(() => ({ status: "unknown" }));
+      }
+      let ids = scope.requirements.get(gk.id) ?? [];
+      try {
+        let facet = await bounded(this.getGatekeeperFacet(gk.id)) as unknown as
+            Fetcher<Gatekeeper<any> & Required<Pick<Gatekeeper<any>, "describeAccess">>>;
+        if (!this.gatekeeperUsable(gk.id) || Date.now() >= deadline) return report(() => ({ status: "unknown" }));
+        let evaluate = preflightMatcher(await bounded(facet.describeAccess(ids)), ids);
+        return report(email => candidates.has(email) ? evaluate(email) : { status: "unknown" });
+      } catch (error) {
+        this.logger.warn("Could not describe access for sharing", {
+          event: "sharing.preflight.failed", gatekeeperId: gk.id,
+          error: error instanceof Error ? error.name : typeof error,
+        });
+        return report(() => ({ status: "unknown" }));
+      }
+    });
+    return { connections };
+  }
+
   // Render the observer verification failures as one line per binding, naming the connection and the
   // account that was refused: `<resourceTitle> (<account label>) — <reason>`. Cold path only (we're
   // about to deny the open), so the extra User DO round trip per failure is fine. Discloses nothing
@@ -16384,7 +16546,6 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       role: "build",
       defaultGadgetId: this.impl.defaultGadgetId,
       storageBytes: this.impl.reportedStorageBytes(),
-      ...(this.impl.workspaceIconGenerating() ? { iconGenerating: true as const } : {}),
     };
     if (!this.isOwner) {
       result.owner = await retryOnDoReset(() => this.#owner.whoami(), this.impl.logger);
@@ -16412,7 +16573,6 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       role: "build",
       defaultGadgetId: this.impl.defaultGadgetId,
       storageBytes: this.impl.reportedStorageBytes(),
-      ...(this.impl.workspaceIconGenerating() ? { iconGenerating: true as const } : {}),
     };
     if (owner) metadata.owner = owner;
 
@@ -16461,11 +16621,6 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       metadata.storageBytes = value;
       callback(metadata).catch(unsubscribe);
     };
-    let iconGeneratingSubscriber = (value: true | undefined) => {
-      if (value) metadata.iconGenerating = true;
-      else delete metadata.iconGenerating;
-      callback(metadata).catch(unsubscribe);
-    };
 
     let unsubscribe = () => {
       this.impl.storage.title.unsubscribe(titleSubscriber);
@@ -16474,7 +16629,6 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       this.impl.storage.ownerInvitesOnly.unsubscribe(ownerInvitesOnlySubscriber);
       this.impl.storage.actions.unsubscribe(actionsSubscriber);
       this.impl.storageBytesSubscribers.delete(storageSubscriber);
-      this.impl.workspaceIconGeneratingSubscribers.delete(iconGeneratingSubscriber);
       callback[Symbol.dispose]();
     };
 
@@ -16484,7 +16638,6 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     this.impl.storage.ownerInvitesOnly.subscribe(ownerInvitesOnlySubscriber);
     this.impl.storage.actions.subscribe(actionsSubscriber);
     this.impl.storageBytesSubscribers.add(storageSubscriber);
-    this.impl.workspaceIconGeneratingSubscribers.add(iconGeneratingSubscriber);
 
     callback(metadata).catch(unsubscribe);
 
@@ -16514,26 +16667,28 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let ownerId = this.impl.ownerId;
     if (!ownerId) throw new Error("Workspace has been deleted.");
     let current = this.impl.storage.look.get();
-    if (look.shape === "custom" && !current?.custom) {
+    let nextShape = lookName(look.shape);
+    let nextColor = lookName(look.color);
+    if (nextShape === "custom" && !current?.custom) {
       throw new Error("Workspace has no custom icon.");
     }
-    // The validator lets through properties the type does not declare, so only writable fields
-    // are read; omitted fields and the server-generated `custom` icon are preserved.
-    let shape = look.shape ?? current?.shape;
-    let color = look.color ?? current?.color;
-    this.impl.storage.look.put({
-      ...(shape !== undefined ? {shape} : {}),
-      ...(color !== undefined ? {color} : {}),
-      ...(current?.custom !== undefined ? {custom: current.custom} : {}),
-    });
-    if (look.shape !== undefined) {
+    // Pin customIcon before look.put() so the listing sync immediately sees generating=false.
+    if (nextShape !== undefined) {
       let currentStatus = this.impl.storage.customIcon.get();
       this.impl.storage.customIcon.put(
           currentStatus === "pending" || currentStatus === "pending_pinned"
               ? "pending_pinned"
               : "pinned");
-      this.impl.notifyWorkspaceIconGenerating();
     }
+    // The validator lets through properties the type does not declare, so only writable fields
+    // are read; omitted fields and the server-generated `custom` icon are preserved.
+    let shape = nextShape ?? current?.shape;
+    let color = nextColor ?? current?.color;
+    this.impl.storage.look.put({
+      ...(shape !== undefined ? {shape} : {}),
+      ...(color !== undefined ? {color} : {}),
+      ...(current?.custom !== undefined ? {custom: current.custom} : {}),
+    });
     // Awaited for the owner as setTitle() awaits the title; for a builder caller, also wait
     // best-effort for their own listing pass (a failure is retried by the alarm) so their feed
     // reflects the change before setLook() resolves.
@@ -16593,9 +16748,8 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         message: `Create gadget: ${title}`,
         timestamp: new Date(),
       });
-      // (createGadget validates the title and name.)
-      record = this.impl.createGadget(
-          title, bindingName, undefined, undefined, undefined, initialCommitId);
+      // (createUserGadget validates the title and name.)
+      record = this.impl.createUserGadget(title, bindingName, undefined, initialCommitId);
       this.impl.recordGadgetAnalytics({
         event_name: "workpiece_created",
         user_id: this.clientUserId,
@@ -16614,8 +16768,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         // the awaits above, and a pending record for a deleted chat would never be reaped.
         throw new Error(`No such chat: ${chatId}`);
       }
-      record = this.impl.createGadget(title, bindingName, chatId, undefined, undefined, undefined,
-                                     this.clientUserId);
+      record = this.impl.createUserGadget(title, bindingName, chatId, undefined, this.clientUserId);
       this.impl.addChatMessages(chatId, author, [{
         type: "changes",
         createdGadgets: [{gadgetId: record.id, title: record.title, bindingName}],
@@ -17077,6 +17230,10 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   async listActions(options?: {beforeId?: number, filter?: ActionHistoryFilter})
       : Promise<ActionHistoryPage> {
     return actionHistoryPage(this.impl.storage, options);
+  }
+
+  async renderActionCard(id: number): Promise<string | null> {
+    return this.impl.renderActionCard(id);
   }
 
   async approveAction(id: number, creation?: CreationApproval): Promise<void> {
@@ -17848,8 +18005,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       let look = this.impl.storage.look.get();
       if (look && (look.custom || look.shape === "custom")) {
         this.impl.storage.look.put(stripCustomLook(look));
+      } else if (this.impl.workspaceIconGenerating()) {
+        this.impl.markListingDirty("look");
       }
-      this.impl.notifyWorkspaceIconGenerating();
     }
 
     // Clean up all in-memory live state for this chat.
@@ -18037,6 +18195,12 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 
   async listCollaborators(): Promise<CollaboratorInfo[]> {
     return (await this.impl.getSharingManager()).listCollaborators();
+  }
+
+  async preflightShare(recipientEmails: string[], grant: CollaboratorGrant)
+      : Promise<PreflightShareResult> {
+    (await this.impl.getSharingManager()).sharedGrantFields(this.#sharingCaller(), grant);
+    return this.impl.preflightShare(recipientEmails, grant, this.#clientUser.id.toString());
   }
 
   async addCollaborator(username: string, grant: CollaboratorGrant, note?: string)
@@ -18411,6 +18575,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
       : Promise<ActionHistoryPage> {
     return {entries: []};
   }
+  async renderActionCard(_id: number): Promise<string | null> { this.#deny(); }
   async approveAction(_id: number): Promise<void> { this.#deny(); }
   async rejectAction(_id: number): Promise<void> { this.#deny(); }
   async acceptStagedActions(): Promise<{outcome: "applied" | "failed"}> { this.#deny(); }
@@ -18513,6 +18678,8 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   async listObserverRequirements(
       _grant: CollaboratorGrant): Promise<ObserverBindingNeed[]> { this.#deny(); }
   async listCollaborators(): Promise<CollaboratorInfo[]> { this.#deny(); }
+  async preflightShare(_recipientEmails: string[], _grant: CollaboratorGrant)
+      : Promise<PreflightShareResult> { this.#deny(); }
   async addCollaborator(_username: string, _grant: CollaboratorGrant, _note?: string)
       : Promise<CollaboratorInfo | null> { this.#deny(); }
   async removeCollaborator(_profileId: string, _keepUsers: string[], _gadgetId?: WorkpieceId,
@@ -19176,19 +19343,21 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
   async setLook(look: GadgetLookChange): Promise<void> {
     let record = this.impl.getGadgetRecord(this.id);
     let current = record.look;
-    if (look.icon === "custom" && !current?.custom) {
+    let nextIcon = lookName(look.icon);
+    let nextColor = lookName(look.color);
+    if (nextIcon === "custom" && !current?.custom) {
       throw new Error("Gadget has no custom icon.");
     }
     // The validator forwards undeclared properties, so only writable fields are read; omitted
     // fields and the server-generated `custom` icon are preserved.
-    let icon = look.icon ?? current?.icon;
-    let color = look.color ?? current?.color;
+    let icon = nextIcon ?? current?.icon;
+    let color = nextColor ?? current?.color;
     record.look = {
       ...(icon !== undefined ? {icon} : {}),
       ...(color !== undefined ? {color} : {}),
       ...(current?.custom !== undefined ? {custom: current.custom} : {}),
     };
-    if (look.icon !== undefined) record.iconPinned = true;
+    if (nextIcon !== undefined) record.iconPinned = true;
     this.impl.storage.gadgets.put(record);
   }
 

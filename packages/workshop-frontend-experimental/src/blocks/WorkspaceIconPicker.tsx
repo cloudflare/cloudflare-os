@@ -2,7 +2,7 @@ import { cn } from '@cloudflare/kumo/utils'
 import { ICON_COLORS, WORKSPACE_ICON_SHAPES, type WorkspaceLook, type WorkspaceLookChange, type WorkspaceLookShape } from '@/prefs/preferenceFields'
 import { DropdownMenu } from '@gadgets/ui'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
-import { WORKSPACE_COLORS, WORKSPACE_SHAPES } from '@/components/workspaceLook'
+import { WORKSPACE_COLORS, WORKSPACE_SHAPES, knownName } from '@/components/workspaceLook'
 
 export type WorkspaceIconPickerProps = {
   /** Two letters shown on preset icon shapes. */
@@ -18,8 +18,9 @@ export type WorkspaceIconPickerProps = {
  * it is, beside the menu, and the menu stays open, so that each choice is seen on it as it is made.
  */
 export const WorkspaceIconPicker = ({ label, look, onLookChange }: WorkspaceIconPickerProps) => {
-  const shape: WorkspaceLookShape = look?.shape ?? WORKSPACE_ICON_SHAPES[0]
-  const color = look?.color ?? ICON_COLORS[0]
+  const shape: WorkspaceLookShape =
+    look?.shape === 'custom' && look.custom ? 'custom' : (knownName(WORKSPACE_SHAPES, look?.shape) ?? WORKSPACE_ICON_SHAPES[0])
+  const color = knownName(WORKSPACE_COLORS, look?.color) ?? ICON_COLORS[0]
 
   return (
     <DropdownMenu

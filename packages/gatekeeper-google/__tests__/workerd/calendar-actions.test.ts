@@ -332,4 +332,65 @@ describe("Google Calendar on a calendar the account can only read", () => {
       expect(call).toEqual({ error: expect.stringMatching(/can only read this calendar/) });
     }
   });
+
+  it("renders native calendar cards on demand via renderActionCard without storing HTML on ActionDescription", async () => {
+    let calendar = new CalendarModel();
+    calendar.add("secret-meeting", {
+      summary: "Confidential M&A Review",
+      attendees: [{ email: "ceo@example.com" }],
+    });
+    calendar.install();
+
+    let created = await hooks().createEvent("card-create", {
+      ...draft,
+      title: "Design <sync>",
+      location: "Google Meet",
+      visibility: "public",
+      reminders: [],
+      start: { kind: "dateTime", dateTime: new Date("2026-11-01T05:30:15Z"), timeZone: "America/New_York" },
+      end: { kind: "dateTime", dateTime: new Date("2026-11-01T06:30:45Z"), timeZone: "America/New_York" },
+      attendees: [
+        { email: "ada@example.com", displayName: "Ada" },
+        { email: "lin@example.com", optional: true },
+      ],
+    });
+    expect("cardHtml" in (created.action ?? {})).toBe(false);
+    let createdCard = await hooks().renderActionCard("card-create", created.actionId!, created.action!);
+    expect(createdCard).toContain("Design &lt;sync&gt;");
+    expect(createdCard).toContain("Google Meet");
+    expect(createdCard).toContain("Visibility: public");
+    expect(createdCard).toContain("2026");
+    expect(createdCard).toContain(":15");
+    expect(createdCard).toContain(":45");
+    expect(createdCard).toContain("GMT-4");
+    expect(createdCard).toContain("GMT-5");
+    expect(createdCard).toContain("No reminders");
+    expect(createdCard).toContain("Ada (ada@example.com)");
+    expect(createdCard).toContain("lin@example.com (optional)");
+
+    // Patch card must never copy observed unpatched fields from `current`, and a non-empty
+    // attendee patch explicitly labels that Google PATCH replaces the full guest list.
+    let updated = await hooks().updateEvent("card-update", "secret-meeting", {
+      location: "Room 4B",
+      attendees: [{ email: "grace@example.com", optional: true }],
+    });
+    let updatedCard = await hooks().renderActionCard("card-update", updated.actionId!, updated.action!);
+    expect(updatedCard).toContain("Location: Room 4B");
+    expect(updatedCard).toContain("Replace guest list with");
+    expect(updatedCard).toContain("grace@example.com (optional)");
+    expect(updatedCard).not.toContain("Confidential");
+    expect(updatedCard).not.toContain("ceo@example.com");
+
+    // Explicit clears are described, and rejecting clears the pending card.
+    let cleared = await hooks().updateEvent("card-clear", "secret-meeting", {
+      description: "",
+      colorId: null,
+    });
+    let clearedCard = await hooks().renderActionCard("card-clear", cleared.actionId!, cleared.action!);
+    expect(clearedCard).toContain("Description cleared");
+    expect(clearedCard).toContain("Color reset to calendar default");
+
+    await hooks().rejectAction("card-clear", cleared.actionId!);
+    expect(await hooks().renderActionCard("card-clear", cleared.actionId!, cleared.action!)).toBeNull();
+  });
 });

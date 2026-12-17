@@ -193,6 +193,16 @@ it("keeps a user-pinned preset active when the background gadget icon lands late
   });
   await started.promise;
 
+  // Public Overseer.createGadget during an opted-in turn does not schedule an agent icon draw
+  // and must never get stuck reporting generating: true.
+  using manualGadget = await ws.createGadget("Manual Tool", chatId, "MANUAL_TOOL");
+  const manualId = await manualGadget.getId();
+  const manualSummary = await waitFor("manual gadget summary", async () => {
+    const g = workpieces.summaries.get(manualId);
+    return g?.type === "gadget" ? g : null;
+  });
+  expect(manualSummary.look?.generating).toBeUndefined();
+
   // While the custom gadget icon is drawing, the live workpiece summary carries generating: true
   // (never flashing a preset icon before loading), and pinning a preset clears it immediately.
   const pending = await waitFor("pending gadget with generating flag", async () => {

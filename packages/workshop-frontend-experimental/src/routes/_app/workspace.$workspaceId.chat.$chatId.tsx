@@ -3,6 +3,7 @@ import { createFileRoute, notFound, useLocation, useNavigate, useRouter } from '
 import { HeaderBubble } from '@gadgets/ui'
 import { formatAsideRef, isApp, itemPage, parseAsideRef, spotFor, validateAsideParam } from '@/aside/asideItems'
 import { asideItemIcon } from '@/aside/asideItemIcon'
+import { useSharedChatLibrary } from '@/aside/ChatLibraryContext'
 import { useGadgetLooks } from '@/library/useGadgetLooks'
 import { useChatLibrary } from '@/aside/useChatLibrary'
 import { carryAside, useAsideNavigation } from '@/aside/useAsideNavigation'
@@ -132,7 +133,9 @@ function WorkspaceChat() {
  * slides over to and back from (`LIBRARY_PICKER`).
  */
 const ChatLibraryPicker = ({ workspaceId, chatId }: { workspaceId: string; chatId: number }) => {
-  const { items, reading } = useChatLibrary({ workspaceId, chatId })
+  const shared = useSharedChatLibrary(workspaceId, chatId)
+  const fallback = useChatLibrary(shared ? undefined : { workspaceId, chatId })
+  const { items, reading } = shared ?? fallback
   const shown = Route.useSearch({ select: (search) => search.open })
   const aside = useAsideNavigation()
   const gadgetLook = useGadgetLooks()

@@ -34,3 +34,10 @@ export const WORKSPACE_COLORS = {
   purple: { name: 'Purple', fill: 'fill-(--color-workspace-purple)' },
   pink: { name: 'Pink', fill: 'fill-(--color-workspace-pink)' },
 } as const satisfies Record<IconColor, { name: string; fill: string }>
+
+/**
+ * `name` where `names` has it, or else none: a look is names the server keeps as they are, so one
+ * may be a shape, a picture or a colour this build does not have (as from a newer one).
+ */
+export const knownName = <Name extends string>(names: Record<Name, unknown>, name: string | undefined): Name | undefined =>
+  name !== undefined && Object.hasOwn(names, name) ? (name as Name) : undefined

@@ -51,6 +51,9 @@ const OUTPUTS_BACKFILL_PAGE = 16;
 
 const NOTIFICATION_RETRY_LIFETIME_MS = 10 * 60_000;
 const NOTIFICATION_ATTEMPT_TIMEOUT_MS = 15_000;
+// Safety TTL (5s past Overseer's 30s custom-icon timeout) so an isolate reset mid-draw on the
+// Overseer can never leave the in-memory generating indicator stuck in the user's listing.
+const WORKSPACE_ICON_GENERATING_TTL_MS = 35_000;
 
 // Carries only failed destinations back to the local outbox; successful devices leave the retry set.
 class NotificationDeliveryError extends Error {
@@ -321,6 +324,10 @@ async function checkGatekeeperVendorFilter(
     vendorId: string,
     filter: GatekeeperVendorFilter): Promise<boolean> {
   try {
+    if (filter.vendorIds !== undefined && !filter.vendorIds.includes(vendorId)) {
+      return false;
+    }
+
     if (filter.resourceUrl) {
       let resources = await vendor.getSupportedResources();
       let matched = false;
@@ -433,6 +440,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         if (listing.role !== "use" && !this.#unreadWorkspaces.has(listing.id)) this.#unreadWorkspaces.set(listing.id, new AbortController());
       },
       remove: listing => {
+        this.#generatingWorkspaceIcons.delete(listing.id);
         this.#workspaceListingChanged(listing, undefined);
         this.#unreadWorkspaces.get(listing.id)?.abort();
         this.#unreadWorkspaces.delete(listing.id);
@@ -813,6 +821,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   #readCursors = new Map<string, ChatReadCursor>();
   // Each listing lifetime has an identity so pre-removal work cannot commit after readmission.
   #unreadWorkspaces = new Map<string, AbortController>();
+  // Workspaces whose custom icon is currently being drawn (workspaceId -> expiresAt). Kept purely
+  // in memory and never persisted to SQLite; cleared on completion, failure, preset pin, or TTL.
+  #generatingWorkspaceIcons = new Map<string, number>();
   #chatWork = new Map<string, Promise<void>>();
   #notificationChats = new Map<string, {workspaceId: string; chatId: number; count: number}>();
 
@@ -1526,6 +1537,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     // collaborators cannot read chat 0's prompt-derived custom icon.
     if (role === "use") {
       delete record.chatAccessRequired;
+      this.#generatingWorkspaceIcons.delete(record.id);
       if (record.look) record.look = stripCustomLook(record.look);
     }
   }
@@ -1953,8 +1965,11 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     // Resolve the quick model (used for lightweight tasks like title generation): the user's
     // choice where it may be used (see #chosenQuickModel), else in AI Gateway mode the
     // deployment's own.
-    result.quickModel = this.#chosenQuickModel(models)?.config ??
-        models?.gateway.getQuickModelConfig();
+    let fallbackQuick = models?.gateway.getQuickModelConfig();
+    if (fallbackQuick && models?.isDisabled(fallbackQuick.model)) {
+      fallbackQuick = undefined;
+    }
+    result.quickModel = this.#chosenQuickModel(models)?.config ?? fallbackQuick;
     return result;
   }
 
@@ -1972,10 +1987,29 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     return this.#listWorkspaces();
   }
 
+  #isWorkspaceIconGenerating(record: GadgetRecord): boolean {
+    let expires = this.#generatingWorkspaceIcons.get(record.id);
+    if (expires === undefined) return false;
+    if (Date.now() >= expires || record.role === "use" || record.look?.custom || record.look?.shape) {
+      this.#generatingWorkspaceIcons.delete(record.id);
+      return false;
+    }
+    return true;
+  }
+
+  #workspaceListing(record: GadgetRecord): WorkspaceMetadataWithTimestamps | null {
+    let listed = workspaceListing(record);
+    if (!listed) return null;
+    if (this.#isWorkspaceIconGenerating(record)) {
+      return {...listed, look: {...listed.look, generating: true}};
+    }
+    return listed;
+  }
+
   #listWorkspaces(): WorkspaceMetadataWithTimestamps[] {
     let result: WorkspaceMetadataWithTimestamps[] = [];
     for (let workspace of this.storage.gadgets.list()) {
-      let listing = workspaceListing(workspace);
+      let listing = this.#workspaceListing(workspace);
       if (listing) result.push(listing);
     }
     return result;
@@ -1990,7 +2024,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   // provisional is not listed, so it is added once it is fully created.
   #workspaceListingChanged(old: GadgetRecord | undefined, listing: GadgetRecord | undefined): void {
     if (!this.#workspacesSubscribers.size) return;
-    let listed = listing ? workspaceListing(listing) : null;
+    let listed = listing ? this.#workspaceListing(listing) : null;
     if (!listed && !(old && isFullyCreated(old))) return;
     let workspaceId = (listing ?? old)!.id;
     this.#workspacesSubscribers.send(listener => listener.updated(workspaceId, listed));
@@ -2107,9 +2141,25 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     if (listing.title !== undefined && newer && record.title !== listing.title) {
       updated = {...updated, title: listing.title};
     }
+    let generatingChanged = false;
     if (listing.look && newer) {
-      let look = record.owner && record.role === "use" ? stripCustomLook(listing.look) : listing.look;
-      updated = {...updated, look};
+      let allowed = !(record.owner && record.role === "use");
+      let incomingGenerating = allowed && listing.look.generating === true &&
+          !listing.look.custom && !listing.look.shape;
+      let wasGenerating = this.#isWorkspaceIconGenerating(record);
+      if (incomingGenerating) {
+        this.#generatingWorkspaceIcons.set(workspaceId, Date.now() + WORKSPACE_ICON_GENERATING_TTL_MS);
+      } else {
+        this.#generatingWorkspaceIcons.delete(workspaceId);
+      }
+      generatingChanged = wasGenerating !== incomingGenerating;
+      let {generating: _ephemeral, ...withoutGenerating} =
+          allowed ? listing.look : stripCustomLook(listing.look);
+      let storedLook = Object.keys(withoutGenerating).length > 0 ? withoutGenerating : undefined;
+      if (JSON.stringify(record.look) !== JSON.stringify(storedLook)) {
+        let {look: _oldLook, ...rest} = updated;
+        updated = storedLook ? {...rest, look: storedLook} : rest;
+      }
     }
     if (listing.activity && newer && !record.owner) {
       let {lastActive, totalCost} = listing.activity;
@@ -2122,6 +2172,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         ? {...rest, chatAccessRequired: listing.chatAccess, chatSeedPending: true} : rest;
     }
     if (updated !== record) this.storage.gadgets.put(updated);
+    else if (generatingChanged) this.#workspaceListingChanged(record, record);
   }
 
   // Replace the outputs recorded for one workspace, if the user lists it.
@@ -2586,10 +2637,12 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
     let promises: Promise<GatekeeperVendorInfo | null>[] = [];
 
-    for (let [id, vendor] of this.vendors) {
-      if (disabledGatekeeperSet.has(id)) {
-        continue;  // Whole gatekeeper disabled by admin.
-      }
+    let ids = filter.vendorIds !== undefined
+        ? new Set(filter.vendorIds)
+        : this.vendors.keys();
+    for (let id of ids) {
+      let vendor = this.vendors.get(id);
+      if (!vendor || disabledGatekeeperSet.has(id)) continue;
       promises.push((async () => {
         if (filter && !(await checkGatekeeperVendorFilter(vendor, id, filter))) {
           return null;

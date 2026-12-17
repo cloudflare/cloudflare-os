@@ -1,6 +1,6 @@
 import { RpcTarget, type RpcStub } from 'capnweb'
 import type {
-  AuthenticatedApi, IconColor, WorkspaceLook, WorkspaceLookChange, WorkspaceLookShape,
+  AuthenticatedApi, WorkspaceLook, WorkspaceLookChange,
   WorkspaceMetadataWithTimestamps, WorkspacesSubscriber,
 } from '@gadgets/workshop-shared/api'
 import { sameLiveFields, type LiveWorkspaceFields } from './LiveWorkspace'
@@ -8,15 +8,20 @@ import { sameLiveFields, type LiveWorkspaceFields } from './LiveWorkspace'
 type PendingLookPatch = {
   id: number
   patch: WorkspaceLookChange
-  baseShape: WorkspaceLookShape | undefined
-  baseColor: IconColor | undefined
+  baseShape: string | undefined
+  baseColor: string | undefined
   settledByFeedShape?: boolean
   settledByFeedColor?: boolean
 }
 
 export type WorkspacesState =
   | { status: 'loading' }
-  | { status: 'ready'; workspaces: WorkspaceMetadataWithTimestamps[] }
+  | {
+      status: 'ready'
+      workspaces: WorkspaceMetadataWithTimestamps[]
+      /** Workspaces whose live metadata (`containsRestrictedData`, cost, storage) has arrived on this connection. */
+      liveIds?: ReadonlySet<string>
+    }
   | { status: 'failed'; message: string }
 
 /**
@@ -77,6 +82,10 @@ export class WorkspacesFeed {
   #liveFields = new Map<string, LiveWorkspaceFields>()
   #pendingLooks = new Map<string, PendingLookPatch[]>()
   #lookOpId = 0
+  // Tracks workspaces whose active `LiveWorkspace` subscription has delivered fresh metadata on
+  // the current connection. Cleared independently of `#liveFields` on disconnect/restart so an
+  // existing restricted-data warning stays visible while previews wait for a fresh policy snapshot.
+  #liveReady = new Set<string>()
   #listeners = new Set<() => void>()
   #backend: ListBackend | undefined
   #lease: Promise<Disposable> | undefined
@@ -96,6 +105,10 @@ export class WorkspacesFeed {
 
   start(backend: ListBackend) {
     this.#backend = backend
+    // Invalidate live readiness across reconnects so previews wait for fresh metadata, while
+    // retaining `#liveFields` so a known `containsRestrictedData: true` warning never drops if
+    // the account listing arrives ahead of the replacement `LiveWorkspace` snapshot.
+    this.#liveReady.clear()
     this.#retryDelay = 0
     this.#subscribe()
   }
@@ -151,6 +164,7 @@ export class WorkspacesFeed {
           ...(applyShape ? { shape: settled.patch.shape } : {}),
           ...(applyColor ? { color: settled.patch.color } : {}),
         }
+        if (applyShape) delete nextLook.generating
         rows = new Map(rows).set(id, { ...row, look: nextLook })
       }
     }
@@ -164,9 +178,19 @@ export class WorkspacesFeed {
    */
   live = (id: string, fields: LiveWorkspaceFields) => {
     const known = this.#liveFields.get(id)
-    if (known && sameLiveFields(known, fields)) return
+    const wasReady = this.#liveReady.has(id)
+    this.#liveReady.add(id)
+    if (known && sameLiveFields(known, fields) && wasReady) return
     this.#liveFields.set(id, fields)
     if (this.#rows) this.#publish(this.#rows)
+  }
+
+  /**
+   * Marks live metadata stale when leaving a workspace or losing its subscription so previews
+   * wait for a fresh snapshot, while preserving any previously known restriction warning.
+   */
+  clearLive = (id: string) => {
+    if (this.#liveReady.delete(id) && this.#rows) this.#publish(this.#rows)
   }
 
   #subscribe() {
@@ -263,7 +287,10 @@ export class WorkspacesFeed {
     if (!pending?.length) return base
     const next: WorkspaceLook = { ...base }
     for (const { patch, settledByFeedShape, settledByFeedColor } of pending) {
-      if (patch.shape !== undefined && !settledByFeedShape) next.shape = patch.shape
+      if (patch.shape !== undefined && !settledByFeedShape) {
+        next.shape = patch.shape
+        delete next.generating
+      }
       if (patch.color !== undefined && !settledByFeedColor) next.color = patch.color
     }
     return next
@@ -274,17 +301,12 @@ export class WorkspacesFeed {
     const workspaces = [...rows.values()]
       .map((workspace) => {
         const fields = this.#liveFields.get(workspace.id)
-        let look = this.#overlayLook(workspace.id, workspace.look)
-        // Show the loading icon while the server is drawing chat 0's custom icon and neither a
-        // preset shape nor generated custom artwork is present yet.
-        if (fields?.iconGenerating && !look?.shape && !look?.custom) {
-          look = { ...look, generating: true }
-        }
+        const look = this.#overlayLook(workspace.id, workspace.look)
         if (!fields && look === workspace.look) return workspace
         return { ...workspace, ...fields, ...(look !== workspace.look ? { look } : {}) }
       })
       .toSorted((a, b) => b.lastActive.getTime() - a.lastActive.getTime())
-    this.#setState({ status: 'ready', workspaces })
+    this.#setState({ status: 'ready', workspaces, liveIds: new Set(this.#liveReady) })
   }
 
 

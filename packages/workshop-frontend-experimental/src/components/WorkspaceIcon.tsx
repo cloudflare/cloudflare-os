@@ -1,7 +1,7 @@
 import { useId, useState, type CSSProperties } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
 import type { WorkspaceIconShape, WorkspaceLook } from '@/prefs/preferenceFields'
-import { WORKSPACE_COLORS } from './workspaceLook'
+import { WORKSPACE_COLORS, knownName } from './workspaceLook'
 import './CustomIconMotion.css'
 
 export type WorkspaceIconProps = WorkspaceLook & {
@@ -165,12 +165,12 @@ export const WorkspaceIcon = ({ label, small, large, shape = 'folder', color = '
   const clipId = useId()
 
   // A shape or a colour this build does not have, as a newer server may guess one, is drawn as the first.
-  const stock = !isCustom && shape !== 'custom' && Object.hasOwn(SHAPES, shape) ? SHAPES[shape] : SHAPES.folder
+  const stock = SHAPES[knownName(SHAPES, shape) ?? 'folder']
   const { layers, marks } = isCustom ? custom : stock
   const shades = isCustom ? undefined : stock.shades
   const at = stock.label ?? LABEL
   const smallLetters = stock.smallLetters ?? 12
-  const { fill } = Object.hasOwn(WORKSPACE_COLORS, color) ? WORKSPACE_COLORS[color] : WORKSPACE_COLORS.contrast
+  const { fill } = WORKSPACE_COLORS[knownName(WORKSPACE_COLORS, color) ?? 'contrast']
   const width = small ? 22 : large ? 36 : 32
   const height = small ? 20.625 : large ? 33.75 : 30
 
@@ -203,7 +203,6 @@ export const WorkspaceIcon = ({ label, small, large, shape = 'folder', color = '
       </svg>
     )
   }
-
   const size = small ? smallLetters : 9.5
   return (
     <svg

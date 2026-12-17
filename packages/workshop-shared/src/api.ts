@@ -541,6 +541,9 @@ export interface UserPreferencesSubscriber extends RpcTarget {
  * that support certain features. This type specifies the filter.
  */
 export type GatekeeperVendorFilter = {
+  /** Filter for specific vendors by ID. */
+  vendorIds?: string[],
+
   /** Filter for vendors that can connect to the given resource. */
   resourceUrl?: string,
 };
@@ -4490,8 +4493,8 @@ export interface AdminWorkspaceView extends RpcTarget {
   /**
    * One page of the workspace's action log, as Overseer.listActions() pages it. Admin access is
    * never in it (see AdminAccessRecord). Unless the call runs under a grant, every action,
-   * observation and hook entry has an empty `description.description` and no
-   * `description.fields` or `description.location`: titles, states, resources and times remain.
+   * observation and hook entry has an empty `description.description` and no `description.fields`
+   * or `description.location`: titles, states, resources and times remain.
    */
   listActions(options?: { beforeId?: number; filter?: ActionHistoryFilter })
       : Promise<ActionHistoryPage>;
@@ -5562,12 +5565,6 @@ export type WorkspaceMetadata = {
    */
   look?: WorkspaceLook;
 
-  /**
-   * True while the workspace's Overseer is generating a custom icon in the background. Ephemeral
-   * live metadata only (never persisted; absent once the icon lands, fails, or a user picks a shape).
-   */
-  iconGenerating?: true;
-
   /** Whether the user has pinned this workspace to the top of their list. */
   pinned?: boolean;
 
@@ -5726,30 +5723,12 @@ export function isOutputIcon(value: unknown): value is OutputIcon {
   return typeof value === "string" && (OUTPUT_ICONS as readonly string[]).includes(value);
 }
 
-/**
- * The colours a workspace's or a gadget's icon may be drawn in, in the order they are offered in.
- * The first, the page's opposite, is the one an icon is in until another is chosen. Like
- * `OUTPUT_ICONS`, a closed set of keys: the colours themselves live in the frontend.
- */
-export const ICON_COLORS = ["contrast", "red", "orange", "green", "teal", "blue", "purple",
-    "pink"] as const;
-
-/** One of `ICON_COLORS`. */
-export type IconColor = typeof ICON_COLORS[number];
+/** The longest name a look may give a picture or a colour (`WorkspaceLook`, `GadgetLook`). */
+export const MAX_LOOK_NAME_LENGTH = 64;
 
 /**
- * The shapes a workspace's icon may be drawn as, in the order they are offered in. The folder is
- * first: it is the one until another is chosen.
- */
-export const WORKSPACE_ICON_SHAPES = ["folder", "briefcase", "notepad", "stack", "window", "house",
-    "building", "rocket", "cloud", "cone", "bulb", "robot"] as const;
-
-/** One of `WORKSPACE_ICON_SHAPES`. */
-export type WorkspaceIconShape = typeof WORKSPACE_ICON_SHAPES[number];
-
-/**
- * Server-generated vector geometry for a workspace's custom icon, drawn through `IconLayers` in
- * the same `32×30` box and colour palette as the preset shapes.
+ * Server-generated vector geometry for a workspace's custom icon, drawn in the same `32×30` box
+ * and colour palette as the preset shapes.
  */
 export type WorkspaceCustomIcon = {
   /** Closed SVG path `d` strings painted back-to-front in the icon's colour (1–3 layers). */
@@ -5758,17 +5737,16 @@ export type WorkspaceCustomIcon = {
   marks?: string;
 };
 
-/** One of `WORKSPACE_ICON_SHAPES`, or `"custom"` to draw the workspace's generated icon. */
-export type WorkspaceLookShape = WorkspaceIconShape | "custom";
-
 /**
- * How a workspace's icon is drawn: as what, and in which colour. What is left out is the first of
- * each. When the server has drawn a custom icon for the workspace, its geometry is carried in
- * `custom` and kept even while a preset shape is active so the picker can switch back to it.
+ * How a workspace's icon is drawn: the name of a shape and of a colour, which the client draws
+ * (the Workshop's are listed in `@gadgets/workshop-shared/icons`). One left out, or one the client
+ * does not have, is drawn as its first. Each is at most `MAX_LOOK_NAME_LENGTH` long. When the
+ * server has drawn a custom icon for the workspace, its geometry is carried in `custom` and kept
+ * even while a preset shape is active so the picker can switch back to it.
  */
 export type WorkspaceLook = {
-  shape?: WorkspaceLookShape;
-  color?: IconColor;
+  shape?: string;
+  color?: string;
   custom?: WorkspaceCustomIcon;
   /** True while a custom workspace icon is being generated in the background (ephemeral). */
   generating?: true;
@@ -5776,22 +5754,6 @@ export type WorkspaceLook = {
 
 /** The client-writable fields of `WorkspaceLook` accepted by `Overseer.setLook()`. */
 export type WorkspaceLookChange = Pick<WorkspaceLook, "shape" | "color">;
-
-/**
- * The pictures a gadget's icon may be drawn as, each named for what it shows, in the order they
- * are offered in. The app window is first: a gadget with none chosen is drawn as its format's own
- * picture (a document, a board, …), or else as the app window.
- */
-export const GADGET_ICONS = [
-  "app", "document", "spreadsheet", "slides", "notebook", "checklist", "kanban", "gantt", "calendar", "timer",
-  "gauge", "chart", "pulse", "target", "database", "flow", "form", "code", "bug", "search",
-  "calculator", "wallet", "receipt", "bag", "package", "people", "chat", "mail", "bell", "lock",
-  "book", "cap", "flask", "pencil", "palette", "image", "video", "music", "mic", "sparkle",
-  "gamepad", "trophy", "star", "heart", "food", "dumbbell", "plant", "plane", "map", "globe",
-] as const;
-
-/** One of `GADGET_ICONS`. */
-export type GadgetIcon = typeof GADGET_ICONS[number];
 
 /**
  * Server-generated custom line-art glyph for a gadget icon, canonicalized into safe SVG path
@@ -5803,17 +5765,15 @@ export type GadgetCustomIcon = {
   paths: string[];
 };
 
-/** Either one of `GADGET_ICONS`, or `"custom"` to render `GadgetLook.custom`. */
-export type GadgetLookIcon = GadgetIcon | "custom";
-
 /**
- * How a gadget's icon is drawn: as what, and in which colour. A picture left out is its format's
- * own, or else the first; a colour left out is the first (`contrast`). `custom` is
- * server-generated and ignored on client writes.
+ * How a gadget's icon is drawn: the name of a picture and of a colour, which the client draws (the
+ * Workshop's are listed in `@gadgets/workshop-shared/icons`). A picture left out, or one the client
+ * does not have, is the gadget's format's own, or else the first; a colour, the first. Each is at
+ * most `MAX_LOOK_NAME_LENGTH` long. `custom` is server-generated and ignored on client writes.
  */
 export type GadgetLook = {
-  icon?: GadgetLookIcon;
-  color?: IconColor;
+  icon?: string;
+  color?: string;
   /** Server-generated custom glyph, selectable when `icon` is `"custom"`. */
   custom?: GadgetCustomIcon;
   /** True while a custom gadget icon is being generated in the background (ephemeral). */
@@ -6737,6 +6697,17 @@ export interface Overseer extends RpcTarget {
       : Promise<ActionHistoryPage>;
 
   /**
+   * Renders a gatekeeper-authored static HTML approval card for pending action `id`, or `null`
+   * when the action is not pending, is a resource creation, belongs to a restricted workspace,
+   * has no gatekeeper card, or its connection has been removed. Throws when the connection is
+   * temporarily blocked pending restart or when rendering fails, so callers can retry later.
+   *
+   * Rendered on demand through `Gatekeeper.renderActionCard()` rather than stored in the action
+   * log. Requires workspace build access.
+   */
+  renderActionCard(id: number): Promise<string | null>;
+
+  /**
    * Approve an action that is currently in the "pending" state. The action will be performed on
    * approval. Refused for any other action on a connection whose resource is unsaved.
    *
@@ -7346,6 +7317,14 @@ export interface Overseer extends RpcTarget {
    * and all collaborators.
    */
   listCollaborators(): Promise<CollaboratorInfo[]>;
+
+  /**
+   * Can the recipients read what this grant requires? At most 100 recipients, each up to 254 characters.
+   * Live checks run only for the connection creator and match each supplied address as a provider
+   * identity (not other accounts the recipient may have connected). Observer verification remains
+   * authoritative.
+   */
+  preflightShare(recipientEmails: string[], grant: CollaboratorGrant): Promise<PreflightShareResult>;
 
   /**
    * Share this workspace, or one of its gadgets (see CollaboratorGrant), with another user: invite
@@ -8759,7 +8738,7 @@ export type AiToolCall = {
     blueprintId?: string;
 
     /** What the agent has the gadget's icon drawn as, if it says (see `GadgetSummary.look`). */
-    icon?: GadgetIcon;
+    icon?: string;
   };
 
   /**
@@ -10410,6 +10389,30 @@ export type PermissionEdge = {
    */
   keyId: string;
 });
+
+/** Advisory read access for one prospective recipient on one connection. */
+export type PreflightResult =
+  | { status: "allowed" }
+  | { status: "unknown" }
+  | {
+      status: "denied";
+      /**
+       * Best-effort links to review access, deduplicated by URL, not an inventory of denied
+       * resources. Objects leave room for titles from a later metadata lookup.
+       */
+      resources?: { url: string }[];
+    };
+
+/** One in-scope connection's results, in input order after trimming, lowercasing and deduplication. */
+export type PreflightConnectionReport = {
+  gatekeeperId: WorkpieceId;
+  recipients: { recipient: string; result: PreflightResult }[];
+};
+
+/** The advisory results of Overseer.preflightShare(). */
+export type PreflightShareResult = {
+  connections: PreflightConnectionReport[];
+};
 
 /** Information about a single collaborator, returned by list/add operations. */
 export type CollaboratorInfo = {

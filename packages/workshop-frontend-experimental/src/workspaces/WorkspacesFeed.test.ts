@@ -72,6 +72,28 @@ describe('WorkspacesFeed', () => {
     listener.mockClear()
     list.live('a', { containsRestrictedData: true, totalCost: 2 })
     expect(listener).not.toHaveBeenCalled()
+
+    const ready = list.getSnapshot()
+    expect(ready.status === 'ready' && ready.liveIds?.has('a')).toBe(true)
+    list.clearLive('a')
+    const cleared = list.getSnapshot()
+    expect(cleared.status === 'ready' && cleared.liveIds?.has('a')).toBe(false)
+    // Clearing readiness on disconnect/restart keeps the last known restriction flag intact.
+    expect(shown(list)).toMatchObject([{ id: 'a', containsRestrictedData: true }])
+    // A fresh snapshot with identical fields restores readiness.
+    list.live('a', { containsRestrictedData: true, totalCost: 2 })
+    const restored = list.getSnapshot()
+    expect(restored.status === 'ready' && restored.liveIds?.has('a')).toBe(true)
+
+    // Across a full reconnect (`start`), readiness resets while the known restriction flag stays
+    // overlaid even if the account listing arrives before fresh live workspace metadata.
+    const nextSubscribe = vi.fn<ListBackend['subscribe']>(async () => ({ [Symbol.dispose]: () => {} }))
+    list.start({ subscribe: nextSubscribe })
+    const nextServer = nextSubscribe.mock.lastCall![0] as unknown as WorkspacesSubscriber & Disposable
+    await nextServer.snapshot([workspace('a', 3)])
+    const reconnected = list.getSnapshot()
+    expect(reconnected.status === 'ready' && reconnected.liveIds?.has('a')).toBe(false)
+    expect(shown(list)).toMatchObject([{ id: 'a', containsRestrictedData: true }])
   })
 
   it('says why it could not be read until it is, trying again with growing waits', async () => {
@@ -205,22 +227,25 @@ describe('WorkspacesFeed', () => {
     expect(shown(list)[0]?.look).toEqual({ shape: 'folder', color: 'red' })
   })
 
-  it('projects ephemeral iconGenerating onto workspace look until a shape or custom icon lands', async () => {
+  it('transitions directly from generating to custom via the workspace feed and clears generating on preset pick', async () => {
     const { list, server } = started()
     const custom = { layers: ['M1 1H31V29H1Z', 'M4 8H28V27H4Z'] }
     await server().snapshot([workspace('a', 1)])
 
-    list.live('a', { iconGenerating: true })
+    // Server signals generating on the workspace listing itself (no separate live metadata needed).
+    await server().updated('a', workspace('a', 2, { look: { generating: true } }))
     expect(shown(list)[0]?.look).toEqual({ generating: true })
 
-    // Choosing a preset immediately clears the loading overlay.
+    // Choosing a preset immediately clears generating while pending; rollback restores generating.
     const shapeOp = list.beginLookChange('a', { shape: 'rocket' })
     expect(shown(list)[0]?.look).toEqual({ shape: 'rocket' })
     list.finishLookChange('a', shapeOp, false)
     expect(shown(list)[0]?.look).toEqual({ generating: true })
 
-    // Once custom artwork lands, generating is no longer projected.
-    await server().updated('a', workspace('a', 2, { look: { shape: 'custom', custom } }))
+    // Leaving the workspace (`clearLive`) does not break clearing when the feed later delivers
+    // either the completed custom icon (in one atomic update) or failure.
+    list.clearLive('a')
+    await server().updated('a', workspace('a', 3, { look: { shape: 'custom', custom } }))
     expect(shown(list)[0]?.look).toEqual({ shape: 'custom', custom })
   })
 })

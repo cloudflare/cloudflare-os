@@ -10,6 +10,7 @@ import { RestrictedApprovalNotice } from '../../components/RestrictedApprovalNot
 import { AlwaysApproveButton, ResolveButton } from '../../components/ResolveButton'
 import { safeExternalUrl } from '../../utils/safeExternalUrl'
 import { formatRelativeTime } from '../../utils/formatRelativeTime'
+import { ActionCardPreview } from './ActionCardPreview'
 import { needsReview } from './pendingChangeGroups'
 
 const titleClass = 'm-0 truncate text-[13px] leading-[18px] tracking-[-0.25px] text-kumo-default'
@@ -33,6 +34,7 @@ export function ReviewRequest({
   processing,
   showResource = true,
   onToggle,
+  loadActionCard,
   decide,
 }: {
   record: ActionLogEntry
@@ -46,6 +48,8 @@ export function ReviewRequest({
   /** Off where the surface already names the resource, as a grouped tray does. */
   showResource?: boolean
   onToggle: () => void
+  /** On-demand gatekeeper HTML card renderer (`Overseer.renderActionCard`), skipped when restricted. */
+  loadActionCard?: (actionId: number) => Promise<string | null>
   decide: {
     /** Absent where the request is not approved on its own, but with its chat's changes. */
     onApprove?: () => void
@@ -142,21 +146,47 @@ export function ReviewRequest({
 
       {restricted && <RestrictedApprovalNotice id={noticeId} className="mt-2 max-w-2xl" />}
 
-      {record.description.description && (
-        <p id={requestId} className={`mt-1.5 max-w-2xl whitespace-pre-wrap text-[13px] leading-[18px] tracking-[-0.25px] text-kumo-subtle ${restricted || expanded ? '' : 'line-clamp-2'}`}>
-          {record.description.description}
-        </p>
-      )}
-
-      {fields.length > 0 && (restricted || expanded ? (
-        <div id={fieldsId}>
-          <ActionFields fields={fields} uncapped={restricted} className="mt-2 max-w-2xl" />
-        </div>
+      {!restricted && expanded && record.type === 'action' && record.state === 'pending' && record.creation === undefined && loadActionCard ? (
+        <ActionCardPreview
+          actionId={record.id}
+          title={record.description.title}
+          active={true}
+          loadActionCard={loadActionCard}
+          className="mt-2 max-w-2xl"
+          exactRequest={(
+            <>
+              {record.description.description && (
+                <p id={requestId} className="mt-0 max-w-2xl whitespace-pre-wrap text-[13px] leading-[18px] tracking-[-0.25px] text-kumo-subtle">
+                  {record.description.description}
+                </p>
+              )}
+              {fields.length > 0 && (
+                <div id={fieldsId}>
+                  <ActionFields fields={fields} uncapped={false} className="mt-2 max-w-2xl" />
+                </div>
+              )}
+            </>
+          )}
+        />
       ) : (
-        <p className="m-0 mt-1 text-[11.5px] leading-4 tracking-[-0.1px] text-kumo-inactive">
-          {fieldCountLabel(fields.length)}
-        </p>
-      ))}
+        <>
+          {record.description.description && (
+            <p id={requestId} className={`mt-1.5 max-w-2xl whitespace-pre-wrap text-[13px] leading-[18px] tracking-[-0.25px] text-kumo-subtle ${restricted || expanded ? '' : 'line-clamp-2'}`}>
+              {record.description.description}
+            </p>
+          )}
+
+          {fields.length > 0 && (restricted || expanded ? (
+            <div id={fieldsId}>
+              <ActionFields fields={fields} uncapped={restricted} className="mt-2 max-w-2xl" />
+            </div>
+          ) : (
+            <p className="m-0 mt-1 text-[11.5px] leading-4 tracking-[-0.1px] text-kumo-inactive">
+              {fieldCountLabel(fields.length)}
+            </p>
+          ))}
+        </>
+      )}
 
       {incomplete && <IncompleteDescriptionNotice id={incompleteId} className="mt-2 max-w-2xl" />}
     </article>

@@ -8,6 +8,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { RpcStub, RpcTarget } from "capnweb";
 import { expect, it, vi } from "vitest";
 import type { AiChatAuthorInfo, WorkspaceMetadataWithTimestamps, WorkspacesSubscriber } from "@gadgets/workshop-shared/api";
+import { MAX_LOOK_NAME_LENGTH } from "@gadgets/workshop-shared/api";
 import { UserDurableObject } from "../src/user.js";
 import { OverseerDurableObject } from "../src/overseer.js";
 import { makeUserStorage } from "../src/storage-schema/user-storage.js";
@@ -111,6 +112,8 @@ it("mirrors a workspace's look, set by a client, to its owner and to a collabora
     using client = await instance.open(ownerId, ownerProfileId, notifyClosed);
     // Only what a look is made of is kept, whatever else a client sends with it.
     await client.setLook({...look, extra: new Map()} as typeof look);
+    // A name is the client's to draw, so the server keeps any, only so long.
+    await expect(client.setLook({shape: "x".repeat(MAX_LOOK_NAME_LENGTH + 1)})).rejects.toThrow("at most");
   });
   // The owner's list has it by the time setLook() returns, as it has a new title.
   expect((await owner.getWorkspace(workspaceId))?.look).toEqual(look);
@@ -188,6 +191,36 @@ it("withholds prompt-derived custom artwork from use-only collaborators while ke
   expect((await viewer.getWorkspace(workspaceId))?.look).toEqual({shape: "rocket", color: "teal"});
   await vi.waitFor(() => expect(builderFeed.updates.updates.at(-1))
     .toMatchObject([workspaceId, {look: {shape: "rocket", color: "teal", custom}}]));
+});
+
+it("keeps workspace icon generating ephemeral on the ordered listing stream without persisting it to SQLite", async () => {
+  const {owner, workspaceId} = await setup();
+  using ownerFeed = await subscribed(owner);
+  const custom = { layers: ["M1 1H31V29H1Z", "M5 8H27V27H5Z"] };
+  const rev = Number.MAX_SAFE_INTEGER - 2;
+
+  // Start generating: feed receives generating: true while stored SQLite row has no generating flag.
+  await owner.syncWorkspaceListing(workspaceId, { listingRev: rev, look: { generating: true } });
+  await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1))
+    .toMatchObject([workspaceId, { look: { generating: true } }]));
+  expect((await owner.getWorkspace(workspaceId))?.look).toBeUndefined();
+
+  // Failure/cancel clears generating cleanly via empty look on the same ordered stream.
+  await owner.syncWorkspaceListing(workspaceId, { listingRev: rev + 1, look: {} });
+  await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1)?.[1]?.look).toBeUndefined());
+
+  // Start again, then complete in one ordered listing update directly replacing generating with custom.
+  await owner.syncWorkspaceListing(workspaceId, { listingRev: rev + 2, look: { generating: true } });
+  await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1))
+    .toMatchObject([workspaceId, { look: { generating: true } }]));
+  const countBeforeCustom = ownerFeed.updates.updates.length;
+  await owner.syncWorkspaceListing(workspaceId, { listingRev: rev + 3, look: { shape: "custom", custom } });
+  await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1))
+    .toMatchObject([workspaceId, { look: { shape: "custom", custom } }]));
+  // Exactly one update delivered the transition (no intermediate default-folder frame).
+  expect(ownerFeed.updates.updates.length).toBe(countBeforeCustom + 1);
+  expect(ownerFeed.updates.updates.at(-1)?.[1]?.look?.generating).toBeUndefined();
+  expect((await owner.getWorkspace(workspaceId))?.look).toEqual({ shape: "custom", custom });
 });
 
 
