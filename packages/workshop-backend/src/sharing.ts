@@ -210,6 +210,10 @@ export class SharingManager {
       private ownerInvitesOnly: () => boolean,
       private gadgetExists: (gadgetId: WorkpieceId) => boolean) {}
 
+  // How many times the workspace has changed hands under this manager (see transferOwnership()),
+  // by which a call that awaits tells that it did meanwhile.
+  #transfers = 0;
+
   // Throw if share links are disabled by `ownerInvitesOnly`. Redemption refusals surface
   // from open(), so they carry the `shareLinksDisabled` open-workspace code; link management throws
   // the same message uncoded.
@@ -308,6 +312,7 @@ export class SharingManager {
    * caller runs it in the transaction that stores the new owner.
    */
   transferOwnership(from: AiChatAuthorInfo, to: string, keep: boolean): void {
+    this.#transfers++;
     let dropOwn = this.ownerInvitesOnly() ||
         this.computeEffectiveAccess().get(to)?.role !== "build";
     this.storage.collaborators.delete(to);
@@ -327,12 +332,16 @@ export class SharingManager {
       }
       this.storage.collaborators.put(record);
     }
-    let moved: ShareLinkRecord[] = [];
+    // The new owner's dormant links go first, so that none of them stands in the way of a default
+    // link the previous owner's becomes.
     for (let link of Array.from(this.#listLinks())) {
       if (link.createdBy === to && dropOwn && !link.revoked) {
         this.storage.shareKeys.put({...link, revoked: true});
         this.storage.shareKeys.byAlias.delete(link.id);
       }
+    }
+    let moved: ShareLinkRecord[] = [];
+    for (let link of Array.from(this.#listLinks())) {
       if (link.createdBy !== from.id) continue;
       // A creator holds one default link per target: a second stays, as an unnamed link.
       let {default: wasDefault, ...rest} = {...link, createdBy: to};
@@ -724,6 +733,7 @@ export class SharingManager {
       throw new Error("Share link not found.");
     }
     this.#requireLinkManager(opts.caller, link, "copy");
+    let transfers = this.#transfers;
 
     // The caller may have lost "build" since creating the link, which left it conferring nothing
     // (see computeEffectiveAccess): a fresh key must not hand it out.
@@ -732,6 +742,12 @@ export class SharingManager {
 
     let { key, hash } = await this.#mintKey();
     this.#requireShareLinksAllowed();
+    // The workspace may have changed hands while the key was minted, which drops every copy made
+    // until then and may leave the caller, whose rights were read before it, without the right
+    // to make one: a copy that lands after it would outlive both.
+    if (this.#transfers !== transfers || this.#requireLink(opts.linkId).revoked) {
+      throw new Error("Share link not found.");
+    }
     this.storage.shareKeys.put({ id: hash, alias: link.id });
     return { key };
   }
