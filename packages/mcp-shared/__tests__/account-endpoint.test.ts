@@ -736,10 +736,13 @@ describe("connect initiation nonce", () => {
     expect(noTtlReconnect.mock.calls[0][1]).toBeInstanceOf(Date);
   });
 
-  it.each(["failure", "alarm", "handoff"])("cleans up only unclaimed first grants on %s", async step => {
+  it.each(["failure", "alarm", "callback", "handoff"])("cleans up only unclaimed first grants on %s", async step => {
     const context = fakeContext();
     const { revoked } = stubOAuthServer();
-    const complete = vi.fn(async () => HANDOFF);
+    const complete = vi.fn(async () => {
+      if (step === "callback") throw new Error("account description failed");
+      return HANDOFF;
+    });
     class FirstConnection extends OAuthFlowAccount {
       protected override readonly independentOAuthGrants = true;
       protected override async probe(target: ConnectedServer, token: string | null): Promise<never> {
@@ -756,14 +759,18 @@ describe("connect initiation nonce", () => {
     const state = new URL(start.url).searchParams.get("state")!;
     const result = account.acceptAuthCode("code", state.slice(state.indexOf(":") + 1));
     if (step === "failure") await expect(result).rejects.toThrow("probe failed");
-    else await result;
+    else if (step === "callback") {
+      await expect(result).rejects.toThrow("account description failed");
+      expect(revoked).toHaveLength(2);
+      expect(context.storage.kv.get("server")).toBeUndefined();
+    } else await result;
     await account.alarm();
     if (step === "handoff") {
       expect(complete).toHaveBeenCalledOnce();
       expect(revoked).toEqual([]);
       expect(context.storage.kv.get("tokens")).toMatchObject({ access_token: "access-token" });
     } else {
-      expect(complete).not.toHaveBeenCalled();
+      expect(complete).toHaveBeenCalledTimes(step === "callback" ? 1 : 0);
       expect(context.storage.kv.get("tokens")).toBeUndefined();
       expect(revoked).toEqual([
         "token=access-token&token_type_hint=access_token&client_id=client-id",

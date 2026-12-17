@@ -785,8 +785,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
       if (reconnect) await this.discardParkedReconnect(server, pending.generation);
       else if (this.independentOAuthGrants && this.isCurrentConnection(server, pending.generation)
           && !this.ctx.storage.kv.get<boolean>("connected")) {
-        // No owner received the account. Once complete starts the handoff, the
-        // Workshop may hold the account even if its response is lost.
+        // No ticket was returned. Workshop owns expiry cleanup once it returns one.
         await this.revoke();
       }
       throw err;
@@ -951,11 +950,11 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     // replayed connect URL could mint a second account against the same callback.
     this.ctx.storage.kv.delete("nonce");
 
-    // Recorded before the callback rather than after it. The alarm below deletes any account that
-    // never got this far, and handing the account over is the point of no return: if the callback
-    // throws after the Workshop has taken it, deleting this side an hour later would strand a
-    // connection the user can see and cannot use.
-    this.ctx.storage.kv.put("connected", true);
+    // A first independent grant is unclaimed until Workshop returns a handoff ticket.
+    // Keep the abandonment alarm effective if this object stops during the callback.
+    // Reconnects already have an owner. Other vendors retain their existing behavior.
+    const firstGrant = this.independentOAuthGrants && !reconnect;
+    if (!firstGrant) this.ctx.storage.kv.put("connected", true);
 
     // Report expiry only for non-refreshable grants, where #getAuthorization() stops using the
     // token at tokens.expiresAt. Refreshable grants rotate short-lived access tokens silently and
@@ -989,8 +988,20 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
       }
       handoff = await callback.reconnectComplete(stageId, expiresAt);
     } else {
-      this.setSessionId(sessionId);
-      handoff = await callback.complete(this.mintAccount(), expiresAt);
+      try {
+        this.setSessionId(sessionId);
+        handoff = await callback.complete(this.mintAccount(), expiresAt);
+      } catch (err) {
+        // Covers both a code exchange and an immediately authorized connection.
+        if (firstGrant && this.isCurrentConnection(server, generation)) await this.revoke();
+        throw err;
+      }
+      if (firstGrant) {
+        if (!this.isCurrentConnection(server, generation)) {
+          throw new Error("This connection expired before handoff. Please connect again.");
+        }
+        this.ctx.storage.kv.put("connected", true);
+      }
     }
     if (!reconnect || !this.independentOAuthGrants) await this.ctx.storage.deleteAlarm();
     return handoff;

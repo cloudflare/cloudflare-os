@@ -1676,8 +1676,9 @@ export interface EmDashImport {
   /**
    * Requires transfer:analyze. Uploads the exact path returned by missingFiles(). If EmDash
    * reports a mismatch after upload, check status(). While still uploading, verify the original
-   * bytes against the package manifest and index, then resubmit them for the same path even
-   * if missingFiles() omits it. EmDash verifies an intact file or repairs a damaged one.
+   * bytes against the package manifest and index. Ask the user to reject the failed Workshop
+   * action before resubmitting those bytes for the same path, even if missingFiles() omits it.
+   * EmDash verifies an intact file or repairs a damaged one.
    * Workshop queues at most 16 MiB per file, including streams. Check capabilities().limits.maxBlobBytes
    * before creating an import because the destination may allow less.
    */

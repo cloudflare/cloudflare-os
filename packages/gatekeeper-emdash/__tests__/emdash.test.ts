@@ -7060,6 +7060,7 @@ describe("MCP and REST adapters", () => {
       expect(failed?.retryable).toBe(false);
       expect(failed?.outcomeUnknown).toBe(true);
       expect(failed?.message).toContain("The staged file may have changed");
+      expect(failed?.message).toContain("reject the failed Workshop action, then resubmit");
       expect(failed?.message).toContain(
         "resubmit them for the same path even if missingFiles() omits it",
       );

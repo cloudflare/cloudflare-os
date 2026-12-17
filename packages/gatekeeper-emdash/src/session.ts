@@ -2056,7 +2056,7 @@ export class Actions {
           (e.code === "TRANSFER_FILE_SIZE_MISMATCH" || e.code === "TRANSFER_FILE_DIGEST_MISMATCH")
         )
           throw new ActionOutcomeUnknownError(
-            "EmDash reported a size or SHA-256 mismatch after upload. The staged file may have changed. If status() still shows uploading, verify the original bytes against the package manifest and index, then resubmit them for the same path even if missingFiles() omits it.",
+            "EmDash reported a size or SHA-256 mismatch after upload. The staged file may have changed. If status() still shows uploading, verify the original bytes against the manifest and index. Ask the user to reject the failed Workshop action, then resubmit them for the same path even if missingFiles() omits it.",
           );
       }
       if (
