@@ -160,54 +160,78 @@ function media(x: Data, api: Source) {
     url: publicMediaUrl(api, x),
   };
 }
+/** A pending upload may have resolved by submission. Pending folders can
+ * be referenced before their IDs are known. */
+export function mediaMoveIssue({ id, folderId }: Data) {
+  for (const key of folderId === null ? [id] : [id, folderId]) {
+    if (typeof key !== "string" || !key.trim() || !(temporary(key) || supportsResourceKey(key)))
+      return "Choose a valid asset ID and a folder ID or null.";
+  }
+  if (typeof folderId === "string" && folderId.length > 64)
+    return "Choose a media folder ID of at most 64 characters.";
+}
+
 /** A refused move stops the batch for the whole binding, even if the
  * asset that blocked it is outside the current page or folder. */
-export async function effectiveMediaChanges(api: Source, pending: Change[]) {
+export async function effectiveMediaChanges(
+  api: Source,
+  pending: Change[],
+  sources: Map<string, Data>,
+) {
   const folders = new Map<string, boolean>();
+  const deleted = new Set<string>();
   for (const [index, change] of pending.entries()) {
-    if (change.ref.kind === "MediaFolder" && change.method === "delete")
-      folders.set(str(change.ref.id), false);
+    if (change.ref.kind === "Asset" && change.method === "delete") deleted.add(str(change.ref.id));
+    if (change.ref.kind === "MediaFolder") {
+      const id = str(change.ref.id);
+      if (folders.get(id) === false) return pending.slice(0, index);
+      if (change.method === "delete") folders.set(id, false);
+    }
     if (change.ref.kind !== "MediaLibrary") continue;
     if (change.method === "createFolder") folders.set(change.key, true);
-    if (change.method !== "move" || change.args.folderId === null) continue;
-    const id = str(change.args.folderId);
-    if (!folders.has(id) && !temporary(id)) {
-      try {
-        await ensureParent(api, { kind: "Asset", folder: id });
-        folders.set(id, true);
-      } catch (error) {
-        if (!(error instanceof ProviderError && error.status === 404 && error.code === "NOT_FOUND"))
-          throw error;
-        return pending.slice(0, index);
+    if (change.method !== "move") continue;
+    // A previous Worker may have queued invalid IDs. Never send them to
+    // the read endpoints or let them make the saved inventory unavailable.
+    if (mediaMoveIssue(change.args)) return pending.slice(0, index);
+    const id = str(change.args.id);
+    if (temporary(id) || deleted.has(id)) return pending.slice(0, index);
+    try {
+      if (change.args.folderId !== null) {
+        const folder = str(change.args.folderId);
+        if (!folders.has(folder) && !temporary(folder)) {
+          await ensureParent(api, { kind: "Asset", folder });
+          folders.set(folder, true);
+        }
+        if (!folders.get(folder)) return pending.slice(0, index);
       }
+      if (!sources.has(id)) {
+        const row = await asset(api, { kind: "Asset", id });
+        sources.set(id, pick(row, assetKeys + " status storageKey mimeType width height url"));
+      }
+    } catch (error) {
+      if (error instanceof ProviderError && error.status === 404 && error.code === "NOT_FOUND")
+        return pending.slice(0, index);
+      throw error;
     }
-    if (!folders.get(id)) return pending.slice(0, index);
   }
   return pending;
 }
 
-/** A filtered folder page omits assets moving in from another container.
- * Fetch only the incoming rows. Existing members stay on their provider page. */
-export async function includeIncomingMedia(
+/** A filtered folder page omits incoming assets. Reuse the source checked
+ * in this read. Existing members stay on their provider page. */
+export function includeIncomingMedia(
   api: Source,
   base: Result,
   target: string | null,
   args: Data,
   pending: Change[],
+  sources: Map<string, Data>,
 ) {
   const options = obj(args.options ?? {});
   const items = rows(base.value);
   for (const [id, folder] of mediaMoves(pending)) {
-    if (folder !== target || temporary(id) || items.some((item) => item.id === id)) continue;
-    let saved: Data;
-    try {
-      saved = await asset(api, { kind: "Asset", id });
-    } catch (error) {
-      // A deleted source no longer contributes a row or an observation.
-      if (error instanceof ProviderError && error.status === 404 && error.code === "NOT_FOUND")
-        continue;
-      throw error;
-    }
+    const saved = sources.get(id);
+    if (!saved || folder !== target || items.some((item) => item.id === id)) continue;
     if ((saved.folderId ?? null) === target || !matchesMedia(saved, options)) continue;
     if (saved.status && saved.status !== "ready") continue;
     items.unshift(media(saved, api));
@@ -3167,7 +3191,8 @@ export async function lookup(
         if (change.method === "createFolder" && name) names.set(change.key, name);
         if (change.ref.kind !== "MediaFolder") continue;
         if (change.method === "delete") names.set(str(change.ref.id), null);
-        if (change.method === "rename" && name) names.set(str(change.ref.id), name);
+        if (change.method === "rename" && name && names.get(str(change.ref.id)) !== null)
+          names.set(str(change.ref.id), name);
       }
       const term = folderNameKey(String(a.query ?? ""));
       const matches = (name: string) => folderNameKey(name).includes(term);

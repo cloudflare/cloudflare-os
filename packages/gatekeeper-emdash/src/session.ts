@@ -917,13 +917,14 @@ export class Actions {
     const changes = this.#pending(view, epoch);
     const discussion = r.kind === "Discussion" && method === "list";
     const library = this.grant.ref.kind === "MediaLibrary" || this.grant.ref.kind === "Site";
+    const moveSources = new Map<string, Data>();
     const mediaResource =
       r.kind === "Asset" || r.kind === "MediaLibrary" || r.kind === "MediaFolder";
     const relevant =
       r.kind === "Byline" || r.kind === "Bylines"
         ? await effectiveBylineChanges(this.api, changes)
         : library && mediaResource
-          ? await effectiveMediaChanges(this.api, changes)
+          ? await effectiveMediaChanges(this.api, changes, moveSources)
           : changes;
     const privateResult = (value: unknown) => ({ value, needs: [privateNeed(r)] });
     if (r.kind === "PluginCall") {
@@ -1107,7 +1108,7 @@ export class Actions {
       const incoming =
         r.kind === "MediaFolder" ? r.id : obj(args.options ?? {}).unfiledOnly ? null : undefined;
       if (incoming !== undefined)
-        await includeIncomingMedia(this.api, base, incoming, args, relevant);
+        includeIncomingMedia(this.api, base, incoming, args, relevant, moveSources);
     }
     if (destination !== undefined) {
       if (method === "read") obj(base.value).folderId = destination;
@@ -1271,7 +1272,9 @@ export class Actions {
       ref.kind !== "CollectionModel" &&
       ref.kind !== "Schema" &&
       ref.kind !== "Taxonomy" &&
-      !(ref.kind === "Asset" && method === "update") &&
+      ref.kind !== "Asset" &&
+      ref.kind !== "MediaFolder" &&
+      !(ref.kind === "MediaLibrary" && (method === "move" || method === "upload")) &&
       !(ref.kind === "Users" && method.endsWith("Domain")) &&
       !(ref.kind === "Taxonomies" && method === "create") &&
       !(ref.kind === "Menu" && method === "reorder") &&
@@ -1353,6 +1356,26 @@ export class Actions {
     const variant = this.#taxonomyVariant(ref, method, projected, epoch);
     const input: Data = variant?.args ?? this.#arguments(r, method, projected, epoch);
     requireSavedAsset(r, method, input);
+    if (r.kind === "MediaLibrary" || r.kind === "MediaFolder" || r.kind === "Asset") {
+      const folder =
+        r.kind === "MediaFolder"
+          ? r.id
+          : method === "move"
+            ? input.folderId
+            : obj(input.options ?? {}).folderId;
+      const assetId = r.kind === "Asset" ? r.id : method === "move" ? input.id : undefined;
+      for (const prior of this.#pending(view, epoch)) {
+        if (prior.method !== "delete") continue;
+        if (folder && prior.ref.kind === "MediaFolder" && prior.ref.id === folder)
+          throw new ActionApplyError(
+            "Wait for the folder deletion decision before changing this folder.",
+          );
+        if (assetId && prior.ref.kind === "Asset" && prior.ref.id === assetId)
+          throw new ActionApplyError(
+            "Wait for the asset deletion decision, then read the asset again.",
+          );
+      }
+    }
     let taxonomyCreation: Change | undefined;
     if (r.kind === "Taxonomy") {
       if (temporary(r.id)) {

@@ -61,6 +61,7 @@ import {
   signupDomains,
   matchesCollectionDeletion,
   mediaFolderName,
+  mediaMoveIssue,
   maxQueuedFileBytes,
   memberTerm,
   currentRow,
@@ -462,6 +463,10 @@ function requireWriteAccess(ref: Ref, method: string, args: Data) {
       throw new ActionApplyError("Pass the taxonomy locale returned by read().");
     if (method === "update") checkTaxonomyDefinition(obj(args.patch), false);
   }
+  if (ref.kind === "MediaLibrary" && method === "move") {
+    const issue = mediaMoveIssue(args);
+    if (issue) throw new ActionApplyError(issue);
+  }
   if (method === "upload" && (ref.kind === "MediaFolder" || ref.kind === "MediaLibrary")) {
     const folder = ref.kind === "MediaFolder" ? ref.id : obj(args.options ?? {}).folderId;
     // Multipart reserves this value for uploads to the unfiled library.
@@ -647,14 +652,7 @@ export function projectChange(ref: Ref, method: string, args: Data) {
     const file = obj(args.file);
     return { ...args, file: { ...file, contentType: uploadType(file) } };
   }
-  if (op === "MediaLibrary.move") {
-    // Pending uploads are resolved and checked by requireSavedAsset.
-    for (const id of args.folderId === null ? [args.id] : [args.id, args.folderId]) {
-      if (typeof id !== "string" || !id.trim() || !(temporary(id) || supportsResourceKey(id)))
-        throw new ActionApplyError("Choose a valid asset ID and a folder ID or null.");
-    }
-    return { id: args.id, folderId: args.folderId };
-  }
+  if (op === "MediaLibrary.move") return { id: args.id, folderId: args.folderId };
   if (op === "MediaLibrary.createFolder" || op === "MediaFolder.rename")
     return { name: requireFolderName(args.name) };
   if (ref.kind === "Moderation") {

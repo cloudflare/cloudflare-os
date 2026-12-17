@@ -24,7 +24,7 @@ import {
 } from "../src/wire";
 import pluginPicker from "../src/configurator/plugins-configurator-ui";
 import picker from "../src/configurator/resource-configurator-ui";
-import { lookup } from "../src/reads";
+import { effectiveMediaChanges, lookup } from "../src/reads";
 import { overlay } from "../src/simulation";
 import { animated, pixel, pixelHash, rotatedJpeg } from "./image-fixtures";
 import { canRead, checkObserverBatches, requirements } from "../src/access";
@@ -17189,6 +17189,26 @@ describe("domain behavior and observer coverage", () => {
     expect(await list("audio/, video/")).toEqual([]);
     expect(await list("image/png, application/pdf")).toMatchObject([{ id: "moved" }]);
   });
+  it("bounds folder IDs on new moves and stops before probing invalid legacy IDs", async () => {
+    const { session, api, get, queue } = setup();
+    const library = await session({ kind: "MediaLibrary" });
+    const args = { id: "a", folderId: "f".repeat(65) };
+    await expect(library.write("move", args)).rejects.toThrow("64 characters");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    const move: Change = {
+      ref: { kind: "MediaLibrary" },
+      method: "move",
+      key: "k",
+      epoch: "first",
+      createdAt: "",
+      auto: true,
+      args,
+    };
+    expect(await effectiveMediaChanges(api, [move], new Map())).toEqual([]);
+    expect(get).not.toHaveBeenCalled();
+    await library.write("move", { ...args, folderId: "f".repeat(64) });
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+  });
   it("rejects invalid media moves before replay can break library reads", async () => {
     const { session, queue, get } = setup();
     const library = await session({ kind: "MediaLibrary" });
@@ -17287,6 +17307,49 @@ describe("domain behavior and observer coverage", () => {
     expect(await canRead(api, observed)).toEqual([true]);
     get.mockRejectedValueOnce(new ProviderError(403, "FORBIDDEN"));
     expect(await canRead(api, observed)).toEqual([false]);
+  });
+  it("does not resurrect a deleted media folder through a later rename", async () => {
+    const { session, api, get, queue, actions } = setup();
+    const library = await session({ kind: "MediaLibrary" }, "editing");
+    const folder = library.child("MediaFolder", "news");
+    get.mockResolvedValue({ items: [{ id: "news", name: "News" }] });
+    const deletion = folder.write("delete");
+    await expect(folder.write("rename", { name: "Later" })).rejects.toThrow("folder deletion");
+    await deletion;
+    await expect(library.write("move", { id: "a", folderId: "news" })).rejects.toThrow(
+      "folder deletion",
+    );
+    expect(await library.read("listFolders")).toEqual([]);
+    const prior: Change = {
+      key: "k",
+      createdAt: "",
+      epoch: "first",
+      auto: false,
+      ref: { kind: "MediaFolder", id: "news" },
+      method: "delete",
+      args: {},
+    };
+    const legacy = [prior, { ...prior, key: "r", method: "rename", args: { name: "Later" } }];
+    expect(
+      (
+        await lookup(
+          api,
+          grant,
+          { kind: "MediaLibrary" },
+          "listFolders",
+          {},
+          undefined,
+          undefined,
+          legacy,
+        )
+      ).value,
+    ).toEqual([]);
+    const other = await session({ kind: "MediaLibrary" }, "other");
+    await other.child("MediaFolder", "news").write("rename", { name: "Other" });
+    expect(await other.read("listFolders")).toEqual([{ id: "news", name: "Other" }]);
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    await folder.write("rename", { name: "Later" });
+    expect(await library.read("listFolders")).toEqual([{ id: "news", name: "Later" }]);
   });
   it("validates trimmed folder names before queuing, including renames of pending folders", async () => {
     const { session, queue } = setup();
@@ -17544,6 +17607,26 @@ describe("domain behavior and observer coverage", () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(await photo.read("read")).toMatchObject({ folderId: "next", caption: "Later" });
   });
+  it.each([null, "target"])(
+    "defers a later move after the source of a move to %s disappears",
+    async (folderId) => {
+      const { session, get } = setup();
+      const library = await session({ kind: "MediaLibrary" });
+      const saved = { id: "two", filename: "two.jpg", folderId: "source" };
+      get.mockImplementation(async (path) => {
+        if (path === "media/folders/target") return { item: { id: "target" } };
+        if (path === "media/one") throw new ProviderError(404, "NOT_FOUND");
+        if (path === "media/two") return { item: saved };
+        if (path === "media") return { items: [saved] };
+        throw Error(path);
+      });
+      await library.write("move", { id: "one", folderId });
+      await library.write("move", { id: "two", folderId: "next" });
+      expect(await library.read("list")).toMatchObject([saved]);
+      expect(await library.child("Asset", "two").read("read")).toMatchObject(saved);
+      expect(get.mock.calls.map(([path]) => path)).not.toContain("media/folders/next");
+    },
+  );
   it("defers moves of a different asset behind a missing destination outside the page", async () => {
     const { session, queue, actions, get, send } = setup();
     const library = await session({ kind: "MediaLibrary" });
@@ -17578,6 +17661,7 @@ describe("domain behavior and observer coverage", () => {
       if (path === "media/folders/dest") return { item: { id: "dest" } };
       if (path === "media/folders/old") return { item: { id: "old" } };
       if (path === "media/folders/unrelated") return { item: { id: "unrelated" } };
+      if (path.startsWith("media/")) return { item: { id: path.split("/")[1] } };
       throw Error(path);
     });
     await library.write("move", { id: "other", folderId: "unrelated" });
@@ -17586,8 +17670,11 @@ describe("domain behavior and observer coverage", () => {
     expect(await library.read("list")).toMatchObject([{ folderId: "dest" }, { folderId: "dest" }]);
     expect(get.mock.calls.map(([path]) => path)).toEqual([
       "media/folders/unrelated",
+      "media/other",
       "media/folders/old",
+      "media/one",
       "media/folders/dest",
+      "media/two",
       "media",
     ]);
   });
