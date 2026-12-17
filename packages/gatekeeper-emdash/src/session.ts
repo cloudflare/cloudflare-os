@@ -606,6 +606,22 @@ export class Actions {
       if (branch === null || branch === view.branch) pending.push(change);
     return pending;
   }
+  #checkPendingDomain(view: View, epoch: string, domain: unknown) {
+    // The domain is the only address. A failed create must never let a
+    // follow-up edit land on a rule another administrator created.
+    if (
+      this.#pendingAndSubmitting(view).some(
+        (prior) =>
+          prior.epoch === epoch &&
+          prior.ref.kind === "Users" &&
+          prior.method === "addDomain" &&
+          str(prior.args.domain).trim().toLowerCase() === domain,
+      )
+    )
+      throw new ActionApplyError(
+        "Wait for the pending domain addition to succeed, then check listDomains() before changing this rule.",
+      );
+  }
   #checkPendingImage(view: View, ref: Ref, epoch: string) {
     for (const prior of this.#pendingAndSubmitting(view)) {
       if (
@@ -1423,6 +1439,25 @@ export class Actions {
         preview.menuBaseline = await menuFingerprint(menu.items);
       }
     }
+    if (r.kind === "Users" && (method === "updateDomain" || method === "deleteDomain")) {
+      this.#checkPendingDomain(view, epoch, input.domain);
+      const inventory = await this.read(view, r, "listDomains", {});
+      await authorize(view.queue, {
+        title: "Review EmDash signup policy",
+        description: "Show the current signup rule before changing or removing it.",
+        subresources: requirements(this.grant.origin, inventory.needs),
+        containsRestrictedData: true,
+      });
+      const rule = rows(inventory.value).find((row) => row.domain === input.domain);
+      const createdAt = inventory.domainCreatedAt?.get(str(input.domain));
+      if (!rule || !createdAt || typeof rule.enabled !== "boolean")
+        throw new ActionApplyError("Select a saved signup rule from listDomains().");
+      preview.previousDomain = {
+        createdAt,
+        enabled: rule.enabled,
+        defaultRole: str(rule.defaultRole),
+      };
+    }
     if (r.kind === "Redirects" && (method === "update" || method === "delete")) {
       // Use this branch's view so a second decision can depend on the first,
       // including a rule that still has a provisional ID.
@@ -1748,20 +1783,7 @@ export class Actions {
         }
         this.#submitting.set(change, view.branch);
       } else if (r.kind === "Users" && method.endsWith("Domain")) {
-        // The domain is the only address. A failed create must never let a
-        // follow-up edit land on a rule another administrator created.
-        if (
-          this.#pendingAndSubmitting(view).some(
-            (prior) =>
-              prior.epoch === epoch &&
-              prior.ref.kind === "Users" &&
-              prior.method === "addDomain" &&
-              str(prior.args.domain).trim().toLowerCase() === input.domain,
-          )
-        )
-          throw new ActionApplyError(
-            "Wait for the pending domain addition to succeed, then check listDomains() before changing this rule.",
-          );
+        this.#checkPendingDomain(view, epoch, input.domain);
         this.#submitting.set(change, view.branch);
       } else if (r.kind === "Asset") {
         if (method === "replaceImage") this.#checkPendingImage(view, r, epoch);
@@ -2354,11 +2376,14 @@ export class Actions {
           "EmDash rejected the credential before making the change. Reconnect and submit the change again.",
         );
       }
-      if (dispatched && x.ref.kind === "Users") {
+      if (
+        x.ref.kind === "Users" &&
+        (dispatched || (e instanceof ProviderError && e.status === 403))
+      ) {
         const refusal = e instanceof ProviderError && userRefusal(x.method, e);
         if (refusal) throw new ActionApplyError(refusal);
         // Disabling and revoking OAuth grants are separate writes.
-        if (x.method === "setEnabled" && x.args.enabled === false)
+        if (dispatched && x.method === "setEnabled" && x.args.enabled === false)
           throw new ActionOutcomeUnknownError(
             "The account may be disabled while some OAuth grants remain active. Check both the user and their integrations in EmDash before continuing.",
           );

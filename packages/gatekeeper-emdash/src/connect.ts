@@ -401,8 +401,11 @@ export class EmDashAccount extends McpAccountBase<Env> {
   protected override async probe(server: ConnectedServer, accessToken: string | null) {
     const expansion = this.ctx.storage.kv.get("expansion:" + server.serverId);
     const paths = new Set<string>();
-    if (server.auth === "token" && (expansion || this.ctx.storage.kv.get("selectedCards"))) {
-      for (const id of this.#types(server.serverId)) {
+    const types = server.auth === "token" ? this.#types(server.serverId) : [];
+    const discover =
+      server.auth === "token" && !expansion && this.ctx.storage.kv.get("selectedCards") === false;
+    if (server.auth === "token") {
+      for (const id of types) {
         const spec = resources.find(({ resource }) => resource.id === id);
         if (!spec || (expansion && !tokenReads[spec.kind].length))
           throw new Error("Cannot verify this permission with a personal token.");
@@ -412,7 +415,11 @@ export class EmDashAccount extends McpAccountBase<Env> {
     const result = await this.#probeAccess(server, accessToken, paths);
     const token = accessToken ?? this.staticToken(server);
     if (!token) throw new Error("EmDash requires authentication.");
+    // Onboarding does not select a card. Retain only the types with a
+    // successful authenticated read, so rotating a token needs the same access.
+    const denied = new Set<string>();
     for (const path of paths) {
+      let readable: boolean;
       if (path === "byline_list") {
         const client = new McpClient(
           server.endpoint,
@@ -420,10 +427,27 @@ export class EmDashAccount extends McpAccountBase<Env> {
           result.sessionId,
           this.fetchOptions(),
         );
-        if ((await probeMcp(client.callTool(path, bylineProbe()))).isError)
-          throw new Error("Cannot verify EmDash byline access.");
-      } else if (!(await this.#tokenRead(server, token, path, "permission")))
-        throw new Error("Cannot verify EmDash access to the selected resources.");
+        readable = await probeMcp(client.callTool(path, bylineProbe())).then(
+          (response) => !response.isError,
+          () => false,
+        );
+      } else readable = await this.#tokenRead(server, token, path, "permission");
+      if (!readable) {
+        if (!discover) throw new Error("Cannot verify EmDash access to the selected resources.");
+        denied.add(path);
+      }
+    }
+    if (discover) {
+      const granted = resources
+        .filter(
+          ({ kind, resource }) =>
+            types.includes(resource.id) &&
+            tokenReads[kind].length &&
+            tokenReads[kind].every((path) => !denied.has(path)),
+        )
+        .map(({ resource }) => resource.id);
+      if (!granted.length) throw new Error("Cannot verify access to any EmDash resources.");
+      this.ctx.storage.kv.put("types:" + server.serverId, granted);
     }
     const profile = await fetch(new URL("/_emdash/api/auth/me", server.endpoint), {
       headers: { Authorization: "Bearer " + token },

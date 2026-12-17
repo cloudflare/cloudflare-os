@@ -297,17 +297,39 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       ![
         "Bearer ec_pat_viewer",
         "Bearer ec_pat_analyzer",
+        "Bearer ec_pat_media",
+        "Bearer ec_pat_rotated",
         "Bearer ec_pat_example",
         "Bearer ec_pat_staged",
         "Bearer ec_pat_another",
       ].includes(req.headers.get("Authorization"))
     )
       return new Response(null, { status: 401 });
+    if (
+      ["Bearer ec_pat_media", "Bearer ec_pat_rotated"].includes(req.headers.get("Authorization"))
+    ) {
+      if (path === "media" || path === "media/folders")
+        return Response.json({ success: true, data: { items: [] } });
+      if (path !== "mcp" || (await req.clone().json()).method === "tools/call")
+        return new Response(null, { status: 403 });
+    }
     if (req.headers.get("Authorization") === "Bearer ec_pat_analyzer" && path !== "mcp") {
       if (path === "admin/transfer/capabilities" || path === "admin/transfer/imports")
         return Response.json({ success: true, data: { items: [] } });
       return new Response(null, { status: 403 });
     }
+    if (
+      [
+        "media/folders",
+        "schema/block-types",
+        "sections",
+        "admin/transfer/imports",
+        "admin/transfer/capabilities",
+        "redirects/404s",
+      ].includes(path) &&
+      new URL(req.url).searchParams.get("limit") === "1"
+    )
+      return Response.json({ success: true, data: { items: [] } });
     if (path === "content/posts/permission-check/revisions/editors") {
       if (req.headers.get("Authorization") === "Bearer ec_pat_viewer")
         return Response.json({ error: { code: "FORBIDDEN" } }, { status: 403 });

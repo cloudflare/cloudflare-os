@@ -386,7 +386,10 @@ export class Test extends DurableObject {
         throw new Error("bad handoff " + handoff.status);
       return { user: this.ctx.exports.GatekeeperUserImpl({ props: { accountObjectId } }), url };
     };
-    const { user: pickerUser, url } = await connect("ec_pat_example");
+    const { user: pickerUser, url } = await connect(
+      "ec_pat_example",
+      mode === "MCP" ? specs.map((spec) => spec.id) : undefined,
+    );
     const collection = specs.find((spec) => spec.id === "collection");
     const choosePosts = async (resourceTypeId) => {
       const frame = await pickerUser.startResourceConfigurator(resourceTypeId);
@@ -446,15 +449,12 @@ export class Test extends DurableObject {
       if (!filtered.items[0]?.id.endsWith("/media/" + path + "/first") || !filtered.nextCursor)
         throw Error("single-type media picker lost a result");
     }
-    const bylineCard = await pickerUser.startResourceConfigurator("bylines");
-    using bylinePicker = bylineCard.ui;
     if (mode === "REST") {
-      const unavailable = await bylinePicker.browse(root).then(
-        () => false,
-        (error) => error.message.includes("MCP byline tools"),
-      );
-      if (!unavailable) throw Error("missing guidance when EmDash lacks byline tools");
+      if ((await pickerUser.describe()).grantedResourceTypeIds.includes("bylines"))
+        throw Error("advertised bylines on a site without MCP byline tools");
     } else {
+      const bylineCard = await pickerUser.startResourceConfigurator("bylines");
+      using bylinePicker = bylineCard.ui;
       const credits = await bylinePicker.browse(root);
       if (!credits.items[0]?.id.endsWith("/admin/bylines") || !credits.nextCursor)
         throw Error("lost byline directory or continuation");
@@ -722,6 +722,25 @@ export class Test extends DurableObject {
     });
     if (!(await tryToken(exportCard, "ec_pat_analyzer")).includes("read the selected card"))
       throw Error("accepted an analyze-only token for Export");
+    const { user: onboarded } = await connect("ec_pat_media");
+    const mediaTypes = "asset,media-folder,media-library";
+    if ((await onboarded.describe()).grantedResourceTypeIds.toSorted().join() !== mediaTypes)
+      throw Error("onboarding did not discover only readable media cards");
+    const rotation = await onboarded.reconnect();
+    const rotated = await worker.fetch(
+      new Request(rotation.url, {
+        method: "POST",
+        headers: { Origin: url.origin },
+        body: new URLSearchParams({ token: "ec_pat_rotated", replace: "yes" }),
+      }),
+      this.env,
+      this.ctx,
+    );
+    if (!(await rotated.text()).includes("fake-reconnect"))
+      throw Error("same-scope rotation failed");
+    await onboarded.commitReconnect(await this.env.TEST.getByName("reconnect").stage());
+    if ((await onboarded.describe()).grantedResourceTypeIds.toSorted().join() !== mediaTypes)
+      throw Error("rotation changed personal token access");
     const { user: mediaOnly } = await connect("ec_pat_viewer", ["asset"]);
     const photoUrl = "https://site.example.org:8443/_emdash/admin/media/assets/one";
     const pinned = await mediaOnly.getGatekeeperClassFor(photoUrl);

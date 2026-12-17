@@ -121,6 +121,18 @@ export function redirectConfig(rule: Data) {
   };
 }
 
+/** The domain name can be reused after deletion. Compare its original creation time too. */
+export function sameSignupDomain(rule: Data, createdAt: string | undefined, change: Change) {
+  const previous = change.previousDomain;
+  return (
+    !!previous &&
+    !!createdAt &&
+    previous.createdAt === createdAt &&
+    previous.enabled === rule.enabled &&
+    previous.defaultRole === rule.defaultRole
+  );
+}
+
 export function sameRedirect(rule: Data, change: Change) {
   return JSON.stringify(redirectConfig(rule)) === JSON.stringify(change.previousRedirect);
 }
@@ -883,6 +895,7 @@ function simulateList(
   args: Data,
   changes: Change[],
   first: boolean,
+  domainCreatedAt?: Map<string, string>,
 ) {
   if (r.kind === "Users" && method === "listDomains") {
     // EmDash returns the complete policy. Its create route trims the domain,
@@ -900,12 +913,20 @@ function simulateList(
         const key = domain.trim();
         if (rules.has(key)) conflicted.add(key);
         else rules.set(key, { domain: key, defaultRole: change.args.defaultRole, enabled: true });
-      } else if (conflicted.has(domain)) continue; // Older queues can still contain follow-ups.
-      else if (change.method === "deleteDomain") rules.delete(domain);
-      else {
-        const rule = rules.get(domain);
+        continue;
+      }
+      const rule = rules.get(domain);
+      if (
+        conflicted.has(domain) ||
+        !rule ||
+        !sameSignupDomain(rule, domainCreatedAt?.get(domain), change)
+      )
+        continue;
+      if (change.method === "deleteDomain") {
+        rules.delete(domain);
+        domainCreatedAt?.delete(domain);
+      } else {
         const patch = obj(change.args.patch);
-        if (!rule) continue;
         if (patch.enabled !== undefined) rule.enabled = patch.enabled;
         if (patch.defaultRole !== undefined) rule.defaultRole = patch.defaultRole;
       }
@@ -1319,7 +1340,7 @@ export async function overlay(
     result.value = visible;
   }
   if (Array.isArray(result.value)) {
-    simulateList(result.value, r, method, args, changes, first);
+    simulateList(result.value, r, method, args, changes, first, result.domainCreatedAt);
     if (r.kind === "Redirects" && method === "list") {
       const options = obj(args.options ?? {});
       const saved = new Map(rows(base.value).map((rule) => [rule.id, rule]));

@@ -5616,8 +5616,30 @@ describe("MCP and REST adapters", () => {
     );
     expect(await canRead(api, restricted)).toEqual([false]);
   });
+  it("settles a signup policy change when administrator access is lost before dispatch", async () => {
+    const { session, actions, queue, send, get } = setup();
+    get
+      .mockResolvedValueOnce({
+        domains: [
+          { domain: "example.org", createdAt: "2026-01-01", enabled: true, defaultRole: 40 },
+        ],
+      })
+      .mockRejectedValueOnce(new ProviderError(403, "INSUFFICIENT_SCOPE"));
+    const users = await session({ kind: "Users" });
+    await users.write("deleteDomain", { domain: "example.org" });
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(failed?.retryable).toBe(false);
+    expect(failed?.outcomeUnknown).toBeFalsy();
+    expect(failed?.message).toContain("administrator access");
+    expect(send).not.toHaveBeenCalled();
+  });
   it("patches allowed signup domains after approval", async () => {
-    const { session, actions, queue, send } = setup();
+    const { session, actions, queue, send, get } = setup();
+    get.mockResolvedValue({
+      domains: [
+        { domain: "news.example.com", createdAt: "2026-02-01", enabled: true, defaultRole: 40 },
+      ],
+    });
     await (
       await session({ kind: "Users" })
     ).write("updateDomain", {
@@ -17471,7 +17493,10 @@ describe("domain behavior and observer coverage", () => {
     ],
     ["deleteDomain", { domain: "example.org" }, 404, "NOT_FOUND", "listDomains"],
   ] as const)("reports a definite %s refusal", async (method, args, status, code, message) => {
-    const { session, actions, queue, send } = setup();
+    const { session, actions, queue, send, get } = setup();
+    get.mockResolvedValue({
+      domains: [{ domain: "example.org", createdAt: "2026-02-01", enabled: true, defaultRole: 40 }],
+    });
     const users = await session({ kind: "Users" });
     await users.write(method, args);
     send.mockRejectedValueOnce(new ProviderError(status, code));
@@ -17499,7 +17524,7 @@ describe("domain behavior and observer coverage", () => {
     const disable = users.write("updateDomain", { domain: "new.ORG", patch: { enabled: false } });
     await Promise.all([create, expect(disable).rejects.toThrow("pending domain addition")]);
     const saved = { domain: "new.org", enabled: true, defaultRole: 40 };
-    get.mockResolvedValue({ domains: [saved] });
+    get.mockResolvedValue({ domains: [{ ...saved, createdAt: "2026-03-01" }] });
     await expect(users.write("deleteDomain", { domain: "New.org" })).rejects.toThrow(
       "pending domain addition",
     );
@@ -17511,6 +17536,43 @@ describe("domain behavior and observer coverage", () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(await users.read("listDomains")).toEqual([{ ...saved, defaultRole: "editor" }]);
   });
+  it.each([
+    ["updateDomain", { createdAt: "2026-05-01" }],
+    ["deleteDomain", { createdAt: "2026-05-01" }],
+    ["updateDomain", { defaultRole: 50 }],
+    ["deleteDomain", { enabled: false }],
+    ["deleteDomain", null],
+  ] as const)(
+    "requires fresh approval for %s if the saved policy changed by %j",
+    async (method, changes) => {
+      const { session, queue, actions, get, send } = setup();
+      const users = await session({ kind: "Users" });
+      const saved = { domain: "news.org", defaultRole: 40, enabled: true, createdAt: "2026-01-01" };
+      get.mockResolvedValueOnce({ domains: [saved] });
+      await users.write(method, {
+        domain: saved.domain,
+        ...(method === "updateDomain" && { patch: { enabled: false } }),
+      });
+      const [id, approval] = queue.submitAction.mock.calls[0];
+      expect(JSON.stringify(approval)).toContain("2026-01-01");
+      expect(queue.authorizeObservation.mock.calls[0][0]).toMatchObject({
+        containsRestrictedData: true,
+        subresources: requirements(origin, [["restricted-Users"]]),
+      });
+      const current = changes && { ...saved, ...changes };
+      get.mockResolvedValue({ domains: current ? [current] : [] });
+      const preview = await users.read<Data[]>("listDomains");
+      expect(preview).toHaveLength(current ? 1 : 0);
+      if (current) expect(preview[0].enabled).toBe(current.enabled);
+      get.mockRejectedValueOnce(new ProviderError(503, "UNAVAILABLE"));
+      expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+      const { failed } = await actions.applyResult(id);
+      expect(failed?.retryable).toBe(false);
+      expect(failed?.outcomeUnknown).toBeFalsy();
+      expect(failed?.message).toContain("fresh decision");
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
   it("replays signup policy in branch order without exposing the private inventory", async () => {
     const { session, queue, get } = setup();
     const ref = { kind: "Users" } as const;
@@ -17518,8 +17580,8 @@ describe("domain behavior and observer coverage", () => {
     const other = await session(ref, "other");
     get.mockResolvedValue({
       domains: [
-        { domain: "existing.org", enabled: true, defaultRole: 40 },
-        { domain: "remove.org", enabled: false, defaultRole: 30 },
+        { domain: "existing.org", enabled: true, defaultRole: 40, createdAt: "2026-01-01" },
+        { domain: "remove.org", enabled: false, defaultRole: 30, createdAt: "2026-02-01" },
       ],
     });
     await expect(

@@ -5,6 +5,7 @@ import {
   validColumns,
   assignmentIssue,
   sameRedirect,
+  sameSignupDomain,
   fieldMigrationNeeded,
   fieldUpdate,
   bindsReference,
@@ -57,6 +58,7 @@ import {
   collectionDeletion,
   collectionForEdit,
   collectRows,
+  signupDomains,
   matchesCollectionDeletion,
   mediaFolderName,
   maxQueuedFileBytes,
@@ -119,6 +121,7 @@ export interface ChangePreview {
   previousTaxonomyCollections?: string[];
   previousBylineSlug?: string;
   previousRedirect?: Data;
+  previousDomain?: { createdAt: string; enabled: boolean; defaultRole: string };
   previousColumns?: string[] | null;
   previousImage?: Data;
   previousImageDigest?: string;
@@ -1880,12 +1883,23 @@ export async function sendChange(
     case "Users.addDomain":
       return post("admin/allowed-domains", { domain: a.domain, defaultRole: role(a.defaultRole) });
     case "Users.updateDomain":
-      return api.send("PATCH", "admin/allowed-domains/" + seg(a.domain), {
-        ...patch,
-        defaultRole: role(patch.defaultRole),
-      });
-    case "Users.deleteDomain":
-      return del("admin/allowed-domains/" + seg(a.domain));
+    case "Users.deleteDomain": {
+      // These routes only accept a name. Recheck the reviewed row as late as possible.
+      const domain = str(a.domain);
+      const { rules, created } = await signupDomains(api);
+      const current = rules.find((rule) => rule.domain === domain);
+      if (!current || !sameSignupDomain(current, created.get(domain), change))
+        throw new ActionApplyError(
+          "The signup rule changed or was removed. Check listDomains() and submit a fresh decision.",
+        );
+      const domainPath = "admin/allowed-domains/" + seg(domain);
+      return method === "deleteDomain"
+        ? del(domainPath)
+        : api.send("PATCH", domainPath, {
+            ...patch,
+            defaultRole: role(patch.defaultRole),
+          });
+    }
     case "Maintenance.configureSearch": {
       const config = obj(a.config);
       return post("search/enable", {

@@ -85,6 +85,7 @@ type InboxCursor = {
   remaining: string[];
 };
 export type Result = {
+  domainCreatedAt?: Map<string, string>;
   value: unknown;
   needs: Need[];
   cursor?:
@@ -1023,6 +1024,25 @@ export async function collectRows(load: (cursor?: string) => Promise<Data>, key 
     seen.add(cursor);
   } while (cursor);
   return { items };
+}
+
+/** Keep row identity for approval and preview without adding it to the public list. */
+export async function signupDomains(api: Source) {
+  const { items } = await collectRows(
+    (cursor) => api.get("admin/allowed-domains", cursor ? { cursor } : undefined),
+    "domains",
+  );
+  const created = new Map<string, string>();
+  const rules = items.map((row) => {
+    const domain = str(row.domain).toLowerCase();
+    if (created.has(domain)) throw new Error("EmDash returned duplicate signup domains.");
+    created.set(domain, str(row.createdAt));
+    const defaultRole = roles[Number(row.defaultRole) / 10];
+    if (!defaultRole || typeof row.enabled !== "boolean")
+      throw new Error("Invalid EmDash signup rule.");
+    return { domain, enabled: row.enabled, defaultRole };
+  });
+  return { rules, created };
 }
 
 function pendingAssignment(
@@ -3848,13 +3868,8 @@ export async function lookup(
       return result(user(obj(x.user ?? x.item ?? x)));
     }
     case "Users.listDomains": {
-      const x = await all("admin/allowed-domains", undefined, "domains");
-      return result(
-        x.items.map((y) => ({
-          ...pick(y, "domain enabled"),
-          defaultRole: roles[Number(y.defaultRole) / 10],
-        })),
-      );
+      const { rules, created } = await signupDomains(api);
+      return { ...result(rules), domainCreatedAt: created };
     }
     case "Maintenance.usage": {
       add("asset", a.id);
