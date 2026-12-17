@@ -37,6 +37,13 @@ test("checks streamed replacement bytes inside workerd before approval", async (
             },
             dimensions: { width: 1, height: 1 },
           });
+        if (format === "png") {
+          // Exercise repeated decoder traps and then a good decode in the same Worker.
+          const damaged = bytes.slice();
+          damaged[41] ^= 0xff;
+          for (let attempt = 0; attempt < 8; attempt++)
+            await expect(replace(damaged)).rejects.toThrow("decodable");
+        }
         await expect(replace(bytes.slice(0, -1))).rejects.toThrow("image");
         await expect(replace(format === "png" ? pixel.jpeg : pixel.png)).rejects.toThrow("image");
         assert.equal(queue.submitAction.mock.calls.length, 0);

@@ -25,7 +25,7 @@ import pluginPicker from "../src/configurator/plugins-configurator-ui";
 import picker from "../src/configurator/resource-configurator-ui";
 import { lookup } from "../src/reads";
 import { overlay } from "../src/simulation";
-import { pixel } from "./image-fixtures";
+import { animated, pixel } from "./image-fixtures";
 import { canRead, checkObserverBatches, requirements } from "../src/access";
 import { allowedKinds, verdict } from "../src/policy";
 import { checkEdit, sendChange, type Change } from "../src/writes";
@@ -10121,7 +10121,7 @@ describe("domain behavior and observer coverage", () => {
     );
     expect(queue.submitAction).toHaveBeenCalledTimes(2);
   });
-  it("waits for the saved asset before replacing or deleting a deduplicated upload", async () => {
+  it("waits for the saved asset before any mutation of a deduplicated upload", async () => {
     const { session, queue, get, send, actions } = setup();
     const library = await session({ kind: "MediaLibrary" });
     const file = {
@@ -10135,6 +10135,10 @@ describe("domain behavior and observer coverage", () => {
     const args = { file, dimensions: { width: 1, height: 1 } };
     await expect(asset.write("replaceImage", args)).rejects.toThrow("Wait for the upload");
     await expect(asset.write("delete")).rejects.toThrow("Wait for the upload");
+    const update = { changes: { alt: "Edit" } };
+    const move = { id, folderId: null };
+    await expect(asset.write("update", update)).rejects.toThrow("Wait for the upload");
+    await expect(library.write("move", move)).rejects.toThrow("Wait for the upload");
     expect(queue.submitAction).toHaveBeenCalledTimes(1);
     const saved = { id: "existing", status: "ready", mimeType: file.contentType };
     send.mockResolvedValueOnce({ item: saved });
@@ -10142,7 +10146,13 @@ describe("domain behavior and observer coverage", () => {
     get.mockResolvedValue({ item: saved });
     await asset.write("replaceImage", args);
     expect(get).toHaveBeenCalledWith("media/existing");
-    expect(JSON.stringify(queue.submitAction.mock.calls[1][1])).toContain("existing");
+    await asset.write("update", update);
+    await library.write("move", move);
+    expect(queue.submitAction).toHaveBeenCalledTimes(4);
+    for (const [, review] of queue.submitAction.mock.calls.slice(1)) {
+      expect(JSON.stringify(review)).toContain("existing");
+      expect(JSON.stringify(review)).not.toContain(id);
+    }
     expect(send).toHaveBeenCalledTimes(1);
   });
   it.each(["png", "jpeg", "webp"] as const)(
@@ -10206,6 +10216,29 @@ describe("domain behavior and observer coverage", () => {
       expect(failed?.outcomeUnknown).toBeFalsy();
       expect(store.get("allocation:totalBytes")).toBe(0);
       expect(send).toHaveBeenCalledTimes(step === "dispatch" ? 1 : 0);
+    },
+  );
+  it.each(["png", "webp"] as const)(
+    "rejects animated %s before accepting even the first frame",
+    async (format) => {
+      const { session, queue, get, store } = setup();
+      const asset = await session({ kind: "Asset", id: "a" });
+      const contentType = "image/" + format;
+      get.mockResolvedValue({ item: { id: "a", mimeType: contentType, status: "ready" } });
+      const replace = (bytes: Uint8Array) =>
+        asset.write("replaceImage", {
+          file: { filename: "photo." + format, contentType, bytes, size: bytes.length },
+          dimensions: { width: 1, height: 1 },
+        });
+      await expect(replace(animated[format])).rejects.toThrow("still image");
+      if (format === "webp") {
+        const corrupt = animated.webp.slice();
+        corrupt[20] = 0; // ANIM and ANMF are still present despite a missing flag.
+        corrupt[corrupt.length - 5] ^= 0xff;
+        await expect(replace(corrupt)).rejects.toThrow("still image");
+      }
+      expect(queue.submitAction).not.toHaveBeenCalled();
+      expect(store.get("allocation:totalBytes")).toBe(0);
     },
   );
   it("rejects corrupt PNG data and oversized pixel buffers before approval", async () => {

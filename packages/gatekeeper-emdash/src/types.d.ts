@@ -759,7 +759,7 @@ export interface EmDashMediaLibrary {
   /** Opens one existing asset. */
   getAsset(id: string): Promise<EmDashAsset>;
 
-  /** Uploads a file and opens its asset. */
+  /** Uploads a file. Wait for the saved ID before making changes. EmDash can reuse an existing asset. */
   upload(
     file: EmDashFile,
     options?: EmDashUploadOptions & { folderId?: string },
@@ -774,7 +774,7 @@ export interface EmDashMediaLibrary {
   /** Creates a folder. The trimmed name must have 1 to 200 characters. */
   createFolder(name: string): Promise<EmDashMediaFolder>;
 
-  /** Moves an asset to a folder, or back to the main library with null. */
+  /** Moves a saved asset to a folder, or back to the main library with null. */
   move(id: string, folderId: string | null): Promise<void>;
 }
 
@@ -811,10 +811,10 @@ export interface EmDashFolderAsset {
 
 /** A single media item. */
 export interface EmDashAsset extends EmDashFolderAsset {
-  /** Edits the caption, alt text, dimensions or focal point. */
+  /** Edits a saved asset's caption, alt text, dimensions or focal point. */
   update(changes: EmDashMediaChanges): Promise<void>;
 
-  /** Wait for the upload to resolve. Replace a saved JPEG, PNG or WebP with the same MIME type.
+  /** Wait for the upload to resolve. Replace a saved JPEG, PNG or WebP with a still image of the same MIME type.
    * Supply the file's exact pixel dimensions, up to 4,194,304 pixels total. */
   replaceImage(file: EmDashFile, dimensions: { width: number; height: number }): Promise<void>;
 

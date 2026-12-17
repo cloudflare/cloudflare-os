@@ -287,15 +287,15 @@ const referencePaths: Record<string, string[]> = {
 };
 
 // Multipart and MCP uploads can deduplicate to an existing published asset.
-// A decision about a provisional upload cannot authorize replacing that ID.
-function requireSavedAsset(ref: Ref, method: string) {
+// Resolve handles before submission. Never silently retarget a queued
+// mutation to the result of an upload when applying older journal entries.
+function requireSavedAsset(ref: Ref, method: string, args: Data) {
   if (
-    ref.kind === "Asset" &&
-    temporary(ref.id) &&
-    (method === "replaceImage" || method === "delete")
+    (ref.kind === "Asset" && pendingReference(ref.id)) ||
+    (ref.kind === "MediaLibrary" && method === "move" && pendingReference(args.id))
   )
     throw new ActionApplyError(
-      "Wait for the upload to finish and review the saved asset before replacing or deleting it.",
+      "Wait for the upload to finish and review the saved asset before changing it.",
     );
 }
 
@@ -867,7 +867,6 @@ export class Actions {
       throw new ActionApplyError("Change term assignments through the collection.");
     const epoch = await this.#writeEpoch(ref.kind, method);
     const r = this.#ref(ref, epoch);
-    requireSavedAsset(r, method);
     if (r.kind === "BlockType") this.#checkPendingBlock(view, r, epoch);
     if (method === "restoreRevision" && temporary(r.id))
       throw new ActionApplyError("Wait for the entry to be saved before restoring a revision.");
@@ -916,6 +915,7 @@ export class Actions {
       method === "call" ? a : projectChange(r, method, a),
       epoch,
     );
+    requireSavedAsset(r, method, input);
     if (r.kind === "Byline" || r.kind === "Bylines")
       await checkBylineFields(this.api, r, method, input);
     if (typeof input.revision === "string" && input.revision.startsWith("preview:"))
@@ -1201,7 +1201,7 @@ export class Actions {
     try {
       if (x.epoch !== (await this.#writeEpoch(x.ref.kind, x.method)))
         throw new Error("EmDash reconnected. Review this change again.");
-      requireSavedAsset(x.ref, x.method);
+      requireSavedAsset(x.ref, x.method, x.args);
       const resume = x.method === "resumeAfterReview";
       const ref = this.#ref(x.ref, x.epoch, !resume);
       if (resume && (!x.review || !this.#sameReview(ref, x.review)))
