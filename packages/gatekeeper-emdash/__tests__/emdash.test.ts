@@ -2832,6 +2832,60 @@ describe("queued changes", () => {
       });
     },
   );
+  it("settles an assignment when even its individual field is too large to verify", async () => {
+    const { session, queue, actions, send, get } = setup();
+    const schema = await session({ kind: "CollectionModel", id: "posts" });
+    let expanded = false;
+    get.mockImplementation(async (path) => {
+      if (path === "schema/collections/posts") return { item: { slug: "posts", id: model.id } };
+      if (expanded) throw new ResponseTooLargeError();
+      return { item: { id: "h", slug: "headline", type: "text" } };
+    });
+    await schema.write("update", { settings: { titleField: "headline" } });
+    expanded = true;
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(failed).toMatchObject({ retryable: false, message: expect.stringContaining("2 MiB") });
+    expect(failed?.outcomeUnknown).toBeFalsy();
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("checks only assigned custom fields at submission, in a pending branch and again before writing", async () => {
+    const { session, actions, send, get, queue } = setup();
+    const schema = await session({ kind: "CollectionModel", id: "posts" });
+    const path = "schema/collections/posts";
+    get.mockImplementation(async (resource, params) => {
+      if (params?.includeFields) throw new ResponseTooLargeError();
+      if (resource === path)
+        return { item: { id: model.id, slug: model.slug, label: model.label } };
+      if (resource === path + "/fields/headline")
+        return { item: { id: "title", slug: "headline", type: "text" } };
+      if (resource === path + "/fields/event")
+        return { item: { id: "date", slug: "event", type: "datetime" } };
+      throw new ProviderError(404, "NOT_FOUND");
+    });
+    await schema.write("update", { settings: { dateField: "createdAt" } });
+    expect(get.mock.calls).toEqual([[path]]);
+    await schema.write("update", { settings: { titleField: "headline", dateField: "event" } });
+    expect(get.mock.calls.slice(1)).toEqual([
+      [path],
+      [path + "/fields/headline"],
+      [path + "/fields/event"],
+    ]);
+    get.mockClear();
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(get.mock.calls).toEqual([[path]]);
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    expect(get.mock.calls.slice(1)).toEqual([
+      [path],
+      [path + "/fields/headline"],
+      [path + "/fields/event"],
+    ]);
+    expect(send).toHaveBeenCalledTimes(2);
+    await expect(schema.write("update", { settings: { titleField: "missing" } })).rejects.toThrow(
+      "titleField",
+    );
+    expect(get).toHaveBeenLastCalledWith(path + "/fields/missing");
+    await expect(schema.read("read")).rejects.toThrow(ResponseTooLargeError);
+  });
   it("keeps catalog summaries and other previews available when an expanded model is too large", async () => {
     const { session, get, queue } = setup();
     const schema = await session({ kind: "Schema" });
@@ -2869,6 +2923,10 @@ describe("queued changes", () => {
     expect(await read()).toMatchObject([{ label: "Visible" }, { label: "Stale" }]);
   });
   it.each([
+    [403, "INSUFFICIENT_SCOPE", "schema:write"],
+    [403, "FORBIDDEN", "administrator"],
+    [403, "OTHER", null],
+    [500, "FORBIDDEN", null],
     [400, "INVALID_TITLE_FIELD", "string, text or slug"],
     [400, "INVALID_DATE_FIELD", "datetime"],
     [404, "COLLECTION_NOT_FOUND", "collection"],
@@ -8336,6 +8394,34 @@ describe("domain behavior and observer coverage", () => {
     await start();
     await actions.apply(queue.submitAction.mock.calls[2][0]);
     expect(send.mock.calls[1][2]).toMatchObject({ body: "Note", _rev: undefined });
+  });
+  it("skips a saved thread only when the cursor already delivered its provisional ID", async () => {
+    const { session, actions, queue, get, send } = setup();
+    const notes = (await session(collectionEntry, "editing")).child("Discussion");
+    const row = { entryId: story.id, collection: "posts", mentions: [], comments: [] };
+    const thread = (id: string, status = "open") => ({ ...row, id, status });
+    get.mockImplementation(async (path, params) => {
+      if (!path.endsWith("/threads")) return { item: story, _rev: "1" };
+      if (!params?.cursor)
+        return { items: [thread("first", String(params?.status))], nextCursor: "middle" };
+      if (params.cursor === "middle")
+        return { items: [thread("middle", String(params?.status))], nextCursor: "last" };
+      return {
+        items: [thread("new", String(params?.status)), thread("last", String(params?.status))],
+      };
+    });
+    const id = await notes.write("start", { body: "Pending" });
+    const visible = notes.pages("list", { status: "open" });
+    const filtered = notes.pages("list", { status: "resolved" });
+    expect(await visible.next()).toMatchObject([{ id: "first" }, { id }]);
+    expect(await filtered.next()).toMatchObject([{ id: "first" }]);
+    expect(await visible.next()).toMatchObject([{ id: "middle" }]);
+    send.mockResolvedValueOnce({ item: thread("new") });
+    await actions.apply(queue.submitAction.mock.calls[0][0], "editing");
+    expect(await visible.next()).toMatchObject([{ id: "last" }]);
+    expect(await visible.next()).toBeNull();
+    expect(await filtered.next()).toMatchObject([{ id: "middle" }]);
+    expect(await filtered.next()).toMatchObject([{ id: "new" }, { id: "last" }]);
   });
   it("previews editorial threads and replies only in the current branch and entry", async () => {
     const { session, get, queue, actions } = setup();

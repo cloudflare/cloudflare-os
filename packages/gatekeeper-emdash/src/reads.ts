@@ -35,6 +35,7 @@ import {
   previewCatalog,
   previewCollectionSettings,
   assignsCollectionField,
+  systemDate,
   previewTermUpdates,
   setsTermParent,
   termInputIssue,
@@ -541,6 +542,63 @@ export async function currentRow(request: Promise<Data>) {
       return undefined;
     throw error;
   }
+}
+
+/** An editor check only needs the selected fields. Requesting every field
+ * also returns expanded block schemas that can exceed the response limit. */
+export async function collectionForEdit(
+  api: Source,
+  slug: string,
+  settings: Data,
+  pending: Change[] = [],
+) {
+  const path = modelPath(slug);
+  const read = async (target: string) => {
+    try {
+      return await currentRow(api.get(target));
+    } catch (error) {
+      if (error instanceof ResponseTooLargeError)
+        throw new ActionApplyError(
+          "The collection or selected field exceeds the 2 MiB response limit. Review the schema in EmDash.",
+        );
+      throw error;
+    }
+  };
+  const row = await read(path);
+  const saved = row && record(row);
+  if (!saved || saved.slug !== slug)
+    throw new ActionApplyError("The collection changed. Read the schema again.");
+  if (Array.isArray(saved.fields)) return saved;
+  const requested = new Set<string>();
+  function select(patch: Data) {
+    for (const key of ["titleField", "dateField"]) {
+      const value = patch[key];
+      if (key === "dateField" && systemDate(value)) continue;
+      if (typeof value === "string" && /^[a-z][a-z0-9_]{0,62}$/.test(value)) requested.add(value);
+    }
+  }
+  select(settings);
+  if (
+    pending.some(
+      (change) =>
+        change.method === "deleteCollection" ||
+        (change.method === "deleteField" && change.ref.id === slug),
+    )
+  )
+    select(saved);
+  for (const change of pending) {
+    if (change.ref.id === slug && assignsCollectionField(change)) select(obj(change.args.settings));
+  }
+  const fields: Data[] = [];
+  for (const name of requested) {
+    const data = await read(path + "/fields/" + seg(name));
+    if (!data) continue;
+    const field = record(data);
+    if (field.slug !== name)
+      throw new ActionApplyError("The selected collection field changed. Reread the schema.");
+    fields.push(field);
+  }
+  return { ...saved, fields };
 }
 
 /** EmDash resolves locale aliases on the slug route. A row in the complete
@@ -1678,12 +1736,13 @@ export async function lookup(
       let detail = known?.slug === row.slug ? known : row;
       if (!Array.isArray(detail.fields)) {
         try {
-          detail = record(await api.get(modelPath(row.slug), { includeFields: true }));
+          detail = await collectionForEdit(api, row.slug, {}, pending);
         } catch (error) {
           // This read only refines a pending summary. The saved catalog is
-          // still usable if the expanded schema is too large or unavailable.
+          // still usable if a field is too large or unavailable.
           if (!(
             error instanceof ResponseTooLargeError ||
+            error instanceof ActionApplyError ||
             (error instanceof ProviderError && [403, 404].includes(error.status))
           ))
             throw error;
@@ -1762,7 +1821,10 @@ export async function lookup(
     case "CollectionModel.read": {
       // A direct Entry grant follows the entry ID, even if the collection slug is reused.
       if (r.single) await entry(api, r);
-      const x = record(await api.get(modelPath(collectionSlug()), { includeFields: true }));
+      const x =
+        r.kind === "CollectionModel" && a.collectionEdit
+          ? await collectionForEdit(api, collectionSlug(), obj(a.collectionEdit), pending)
+          : record(await api.get(modelPath(collectionSlug()), { includeFields: true }));
       if (r.single) await entry(api, r);
       if (r.collectionId) assertId(x, r.collectionId);
       checkCollectionTarget(x);

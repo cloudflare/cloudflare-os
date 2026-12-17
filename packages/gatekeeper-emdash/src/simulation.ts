@@ -891,6 +891,9 @@ export function collectionColumns(settings: Data): string[] | undefined {
   return columns;
 }
 
+export const systemDate = (value: unknown) =>
+  value === "publishedAt" || value === "createdAt" || value === "updatedAt";
+
 /** EmDash validates both assignments before saving any part of a collection update. */
 export function assignmentIssue(settings: Data, fields: Data[]) {
   const accepts = (slug: unknown, types: string[]) =>
@@ -903,13 +906,7 @@ export function assignmentIssue(settings: Data, fields: Data[]) {
   if (settings.titleField != null && !accepts(settings.titleField, ["string", "text", "slug"]))
     return "Choose an existing string, text or slug field for titleField, or pass null to clear it.";
   const date = settings.dateField;
-  if (
-    date != null &&
-    date !== "publishedAt" &&
-    date !== "createdAt" &&
-    date !== "updatedAt" &&
-    !accepts(date, ["datetime"])
-  )
+  if (date != null && !systemDate(date) && !accepts(date, ["datetime"]))
     return "Choose an existing datetime field or publishedAt, createdAt or updatedAt for dateField, or pass null to clear it.";
 }
 

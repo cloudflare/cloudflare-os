@@ -46,6 +46,7 @@ import {
   verifiedImportPlan,
   blockDetails,
   collectionDeletion,
+  collectionForEdit,
   collectRows,
   matchesCollectionDeletion,
   mediaFolderName,
@@ -1206,7 +1207,7 @@ export async function sendChange(
     case "CollectionModel.update": {
       const settings = obj(a.settings);
       if (settings.admin === undefined) return put(modelPath(r.id), settings);
-      const saved = check.savedCollection ?? (await savedCollection(api, r));
+      const saved = check.savedCollection ?? (await collectionForEdit(api, str(r.id), settings));
       if (
         collectionColumns(settings) &&
         (saved.id !== change.targetId ||
@@ -1759,15 +1760,6 @@ export function collectionClears(settings: Data) {
   ]);
 }
 
-async function savedCollection(api: Source, r: Ref, fields = false) {
-  const path = modelPath(r.id);
-  const row = await currentRow(fields ? api.get(path, { includeFields: true }) : api.get(path));
-  const saved = row && record(row);
-  if (!saved || saved.slug !== r.id)
-    throw new ActionApplyError("The collection changed. Read the schema again.");
-  return saved;
-}
-
 /** Recheck the saved item, including changes to publication state after submission. */
 export async function checkEdit(
   api: Source,
@@ -1832,7 +1824,7 @@ export async function checkEdit(
     const clears = collectionClears(settings);
     const assigning = settings.titleField != null || settings.dateField != null;
     if (!clears.length && settings.admin === undefined && !assigning) return false;
-    const saved = check.effectiveCollection ?? (await savedCollection(api, r, assigning));
+    const saved = check.effectiveCollection ?? (await collectionForEdit(api, str(r.id), settings));
     if (assigning) {
       const issue = assignmentIssue(settings, rows(saved.fields ?? []));
       if (issue) throw new ActionApplyError(issue);

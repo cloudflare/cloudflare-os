@@ -853,13 +853,22 @@ export class Actions {
       (r.kind === "MediaLibrary" && method === "listFolders") ||
       (r.kind === "Layout" && method === "listSections");
     const media = (r.kind === "MediaLibrary" || r.kind === "MediaFolder") && method === "list";
-    if (result.cursor && (previous || result.supplementalIds || trackAll || media)) {
+    const discussion = r.kind === "Discussion" && method === "list";
+    if (result.cursor && (previous || result.supplementalIds || trackAll || media || discussion)) {
       // A later edit can move any delivered folder, section or redirect
       // beyond the saved cursor, even if no edit was queued yet.
       // Entry lists only need out-of-order additions after filtering.
       for (const item of rows(result.value)) {
         const id = str(item.id);
-        if (trackAll || (!cursor && media) || result.supplementalIds?.has(id)) previewIds.push(id);
+        // A provisional thread appears on page one. Once saved, EmDash
+        // can return it again on a later page ordered by creation time.
+        if (
+          trackAll ||
+          (!cursor && media) ||
+          (discussion && temporary(id)) ||
+          result.supplementalIds?.has(id)
+        )
+          previewIds.push(id);
       }
       const continuation =
         typeof result.cursor === "string" ? { main: result.cursor } : result.cursor;
@@ -1116,7 +1125,7 @@ export class Actions {
         ) {
           // Reuse read's ordered simulation, including rejected column edits,
           // added fields, and reference fields removed with another collection.
-          const detail = await this.read(view, r, "read", {});
+          const detail = await this.read(view, r, "read", { collectionEdit: settings });
           check.effectiveCollection = { ...obj(detail.value), id: detail.modelId };
         }
       }
@@ -1719,6 +1728,10 @@ export class Actions {
         x.method === "update" &&
         e instanceof ProviderError
       ) {
+        if (e.status === 403 && (e.code === "INSUFFICIENT_SCOPE" || e.code === "FORBIDDEN"))
+          throw new ActionApplyError(
+            "EmDash refused the collection update. Use an administrator connection with schema:write access.",
+          );
         // The registry validates both pointers before writing any settings.
         if (e.status === 400 && e.code === "INVALID_TITLE_FIELD")
           throw new ActionApplyError(
