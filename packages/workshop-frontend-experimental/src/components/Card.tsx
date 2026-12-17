@@ -20,5 +20,5 @@ export const CARD = `arrives origin-top-left rounded-[21px] ${CARD_SURFACE}`
  * it looks pinched and one up to which it stays readable.
  */
 export const Card = ({ children, className, onClick }: { children: ReactNode; className?: string; onClick?: MouseEventHandler<HTMLDivElement> }) => (
-  <div onClick={onClick} className={cn(CARD, 'flex w-fit max-w-[min(100%,36rem)] min-w-[min(100%,20rem)] flex-col gap-3 p-4 text-base/5', className)}>{children}</div>
+  <div data-card="" onClick={onClick} className={cn(CARD, 'flex w-fit max-w-[min(100%,36rem)] min-w-[min(100%,20rem)] flex-col gap-3 p-4 text-base/5', className)}>{children}</div>
 )

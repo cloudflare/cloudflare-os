@@ -23,6 +23,7 @@ import { useWorkspaceConnections } from '@/connections/useWorkspaceConnections'
 import { actionServiceOf } from '@/connections/workspaceConnections'
 import type { AddableService } from '@/connections/connectionChoices'
 import type { CreationAction } from '@/connections/ApproveCreation'
+import { InteractionDock, type InteractionDockItem } from '@/blocks/InteractionDock'
 import { KeepChangesCard } from '@/blocks/KeepChangesCard'
 import { LiveRows } from '@/blocks/LiveRows'
 import { LiveTurn } from '@/blocks/LiveTurn'
@@ -118,6 +119,12 @@ const outputOf = (items: readonly ChatItem[], gadgetId: number) =>
 
 // A gadget by the title the chat shows its output under, where it shows one.
 const outputTitle = (items: readonly ChatItem[], gadgetId: number) => outputOf(items, gadgetId)?.title
+
+// Pinned turn cards that ask the user to decide (Approve, Deny, Set up) float above the composer.
+const needsInteraction = (item: ChatItem): boolean =>
+  (item.kind === 'action' && item.state === 'pending' && !item.kept && !item.goesAhead && (!item.waitsForKeep || Boolean(item.failure))) ||
+  (item.kind === 'connection' && item.state === 'pending') ||
+  (item.kind === 'webFetch' && item.state === 'pending')
 
 /** One chat, live: its title, the messages as they arrive, and the composer. */
 const NO_BINDINGS: { gadgetId: number; name: string }[] = []
@@ -908,10 +915,125 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     [hasEarlier, loadingEarlier, historyError, actions.loadEarlier],
   )
 
+  const [approvingAll, setApprovingAll] = useState(false)
+  const feedPinned = chat.status === 'ready' ? chat.pinned.filter((item) => !needsInteraction(item)) : []
+  const dockPinned = chat.status === 'ready' ? chat.pinned.filter(needsInteraction) : []
+  const keepStuck = queued.some(({ failure }) => failure?.retryable === false)
+  const approvableActionIds = dockPinned
+    .filter((item): item is ActionItem => item.kind === 'action' && !item.creation && item.failure?.retryable !== false)
+    .map(({ actionId }) => actionId)
+  const approvableFetchIds = dockPinned
+    .filter((item): item is Extract<ChatItem, { kind: 'webFetch' }> => item.kind === 'webFetch')
+    .map(({ requestId }) => requestId)
+  const canKeepInBulk = chat.status === 'ready' && Boolean(chat.keep) && !chat.keep!.sending && !keepStuck
+  const approvableCount = approvableActionIds.length + approvableFetchIds.length + (canKeepInBulk ? 1 : 0)
+  const handleApproveAll = useHandler(async () => {
+    if (approvingAll || connection?.blocked()) return
+    setApprovingAll(true)
+    try {
+      if (approvableFetchIds.length > 0) await actions.approveWebFetches(approvableFetchIds)
+      for (const actionId of approvableActionIds) await actions.approveAction(actionId)
+      if (canKeepInBulk) await actions.keepChanges()
+      if (!window.matchMedia('(pointer: coarse)').matches) composer.current?.focus()
+    } finally {
+      setApprovingAll(false)
+    }
+  })
+
+  // What swiping a waiting card to either side answers: what its own buttons do, its yes to the
+  // right and its no to the left. None in a workspace that has read sensitive data, where each
+  // request is read in full, under its warning, before it is answered.
+  const swipeAnswers = (item: (typeof dockPinned)[number]): Pick<InteractionDockItem, 'approve' | 'deny'> => {
+    if (restricted) return {}
+    switch (item.kind) {
+      case 'action':
+        return {
+          // One that failed for good cannot be tried again, only denied.
+          approve: item.failure?.retryable === false ? undefined : { label: 'Approve', onAct: () => handlers.onApprove(item) },
+          deny: { label: 'Deny', onAct: () => handlers.onDeny(item.actionId) },
+        }
+      case 'connection':
+        return {
+          approve: { label: 'Set up', onAct: () => handlers.onSetUpConnection(item) },
+          deny: { label: 'Deny', onAct: () => handlers.onDenyConnection(item.requestId) },
+        }
+      case 'webFetch':
+        return {
+          approve: { label: 'Approve', onAct: () => handlers.onApproveWebFetch([item.requestId]) },
+          deny: { label: 'Deny', onAct: () => handlers.onDenyWebFetch(item.requestId) },
+        }
+      default:
+        return {}
+    }
+  }
+
+  const dockItems: InteractionDockItem[] = []
+  if (chat.status === 'ready') {
+    for (const item of dockPinned) {
+      dockItems.push({
+        key: item.key,
+        ...swipeAnswers(item),
+        content: (
+          <ChatItemView
+            item={item}
+            disclosure={disclosure}
+            handlers={handlers}
+            restricted={restricted}
+            suppressPreview={suppressPreview}
+            automatic={automatic}
+          />
+        ),
+      })
+    }
+    if (chat.keep) {
+      const keepChanges = keepChangeLines(
+        { ...chat.keep, actions: Math.max(0, chat.keep.actions - queued.length) },
+        (gadgetId) => outputTitle([...chat.items, ...chat.pinned], gadgetId) ?? keepGadgets.get(gadgetId)?.title,
+        (gadgetId, name) => keepBindings.get(bindingKey(gadgetId, name)),
+        false,
+      )
+      dockItems.push({
+        key: `keep:${keepKey(chat.keep)}`,
+        // Kept by a swipe as by its button. Discarding is left to the button: it throws the
+        // chat's changes away, which is not for a slip of the hand.
+        approve: canKeepInBulk && !restricted ? { label: 'Keep', onAct: answering(actions.keepChanges) } : undefined,
+        content: (
+          <KeepChangesCard
+            changes={keepChanges}
+            reason={keepReason(chat.keep)}
+            automatic={automatic}
+            restricted={restricted}
+            onKeepAlways={chat.mode === 'review' && !restricted ? answering(actions.keepAlways) : undefined}
+            // One file of a folder is said by its own name, which its folder's link would not open.
+            // One that failed is answered on its own card, which says what to check first.
+            requests={queued.map((action) => ({ id: action.failure ? undefined : action.actionId, title: action.title, resource: action.location ? { title: action.location.label } : action.resource, item: action.location?.anchor, required: action.needsApproval, incomplete: action.incomplete, service: action.gatekeeperId === undefined ? undefined : actionServices.get(action.gatekeeperId), onOpen: previewOf(action) }))}
+            onDenyRequests={answering(() => actions.denyActions(askedActions(queued, automatic).map(({ actionId }) => actionId)))}
+            onDenyRequest={answering((ids: number[]) => actions.rejectActions(ids))}
+            onKeep={answering(actions.keepChanges)}
+            sending={chat.keep.sending}
+            // One that failed for good is denied on its own card first: keeping would stop at it again.
+            stuck={keepStuck ? 'Deny the action that failed first' : undefined}
+            onDiscard={answering(() => void actions.discardChanges())}
+            apps={keepApps}
+            onOpen={onOpenOutput && keeping ? (gadgetId) => onOpenOutput(keptOutput([...chat.items, ...chat.pinned], keeping, gadgetId, keepApps.find((app) => app.gadgetId === gadgetId)?.title)) : undefined}
+            open={keepOpen.has(keepKey(chat.keep))}
+            onToggle={() => chat.keep && disclosure.toggle(keepKey(chat.keep))}
+          />
+        ),
+      })
+    }
+  }
+
   return (
     <ChatLayout
       header={header}
       headerEnd={headerEnd}
+      dock={(
+        <InteractionDock
+          items={dockItems}
+          approveAll={!restricted && approvableCount >= 2 ? { onApprove: handleApproveAll, busy: approvingAll } : undefined}
+        />
+      )}
       composer={<><WorkspaceStorageNotice storageBytes={workspace?.storageBytes} className="mb-2" />{composerElement}</>}
     >
       {chat.status === 'ready' && (
@@ -942,42 +1064,18 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
             toggledSteps={toggledWork}
             onToggleStep={disclosure.toggle}
             startOpen={stepsOpen}
-            collapseWhenIdle={writingReply || chat.pinned.length > 0 || Boolean(chat.keep) || Boolean(chat.actionError) || Boolean(notice)}
+            collapseWhenIdle={writingReply || feedPinned.length > 0 || Boolean(chat.actionError) || Boolean(notice)}
             panelId={livePanelId}
           />
-          {/* Under the conversation, so what an answer produced is never left behind by what is said
-              after it. These come and go, each in a row that opens and closes around it. */}
+          {/* Non-blocking turn artefacts (`OutputCard`, `HookCard`) stay at the end of the turn;
+              interactive cards (`KeepChangesCard`, pending approvals/connections/web fetches) float
+              directly above the composer in `InteractionDock`. */}
           <LiveRows>
-            {chat.pinned.map((item) => (
+            {feedPinned.map((item) => (
               <LiveRows.Row key={item.key} id={item.key}>
                 <ChatItemView item={item} disclosure={disclosure} handlers={handlers} restricted={restricted} suppressPreview={suppressPreview} automatic={automatic} />
               </LiveRows.Row>
             ))}
-            {chat.keep && (
-              <LiveRows.Row key="keep">
-                <KeepChangesCard
-                  changes={keepChangeLines({ ...chat.keep, actions: Math.max(0, chat.keep.actions - queued.length) }, (gadgetId) => outputTitle([...chat.items, ...chat.pinned], gadgetId) ?? keepGadgets.get(gadgetId)?.title, (gadgetId, name) => keepBindings.get(bindingKey(gadgetId, name)), false)}
-                  reason={keepReason(chat.keep)}
-                  automatic={automatic}
-                  restricted={restricted}
-                  onKeepAlways={chat.mode === 'review' && !restricted ? answering(actions.keepAlways) : undefined}
-                  // One file of a folder is said by its own name, which its folder's link would not open.
-                  // One that failed is answered on its own card, which says what to check first.
-                  requests={queued.map((action) => ({ id: action.failure ? undefined : action.actionId, title: action.title, resource: action.location ? { title: action.location.label } : action.resource, item: action.location?.anchor, required: action.needsApproval, incomplete: action.incomplete, service: action.gatekeeperId === undefined ? undefined : actionServices.get(action.gatekeeperId), onOpen: previewOf(action) }))}
-                  onDenyRequests={answering(() => actions.denyActions(askedActions(queued, automatic).map(({ actionId }) => actionId)))}
-                  onDenyRequest={answering((ids: number[]) => actions.rejectActions(ids))}
-                  onKeep={answering(actions.keepChanges)}
-                  sending={chat.keep.sending}
-                  // One that failed for good is denied on its own card first: keeping would stop at it again.
-                  stuck={queued.some(({ failure }) => failure?.retryable === false) ? 'Deny the action that failed first' : undefined}
-                  onDiscard={answering(() => void actions.discardChanges())}
-                  apps={keepApps}
-                  onOpen={onOpenOutput && keeping ? (gadgetId) => onOpenOutput(keptOutput([...chat.items, ...chat.pinned], keeping, gadgetId, keepApps.find((app) => app.gadgetId === gadgetId)?.title)) : undefined}
-                  open={keepOpen.has(keepKey(chat.keep))}
-                  onToggle={() => chat.keep && disclosure.toggle(keepKey(chat.keep))}
-                />
-              </LiveRows.Row>
-            )}
             {chat.actionError && <LiveRows.Row key="action-error"><MessageBubble role="error">{chat.actionError}</MessageBubble></LiveRows.Row>}
             {notice && <LiveRows.Row key="notice"><p role="status" className="px-2 text-sm text-kumo-subtle">{notice}</p></LiveRows.Row>}
           </LiveRows>
