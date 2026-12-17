@@ -2304,10 +2304,49 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         lastActive: workspace.lastActive,
         ...(workspace.owner ? {owner: workspace.owner} : {}),
         ...(workspace.role ? {role: workspace.role} : {}),
+        // Owned outputs carry replicated preview metadata; shared outputs resolve live against Overseer.
+        ...(!workspace.owner && output.thumbnail ? {thumbnail: output.thumbnail} : {}),
+        ...(!workspace.owner && output.thumbnailStale ? {thumbnailStale: output.thumbnailStale} : {}),
       });
     }
     result.sort((a, b) => b.lastActive.getTime() - a.lastActive.getTime());
     return result;
+  }
+
+  /** Classifies each requested workspace ID as owned or shared in this user's listing. */
+  async getWorkspaceOwnership(workspaceIds: string[]): Promise<Record<string, "owned" | "shared">> {
+    let result: Record<string, "owned" | "shared"> = {};
+    for (let workspaceId of workspaceIds) {
+      let record = this.storage.gadgets.get(workspaceId);
+      if (!record || !isFullyCreated(record)) continue;
+      result[workspaceId] = record.owner ? "shared" : "owned";
+    }
+    return result;
+  }
+
+  /**
+   * Single-trip read authorization for `AuthenticatedApi.getOutputThumbnail()`:
+   * - Owned workspace with matching digest -> `{ kind: "owned", captureId, hasDark }` (0 Overseer wakes).
+   * - Shared workspace -> `{ kind: "shared" }` (caller authorizes live against Overseer).
+   * - Unknown / deleted / digest mismatch -> `null`.
+   */
+  async authorizeOutputThumbnailRead(
+    workspaceId: string,
+    workpieceId: WorkpieceId,
+    digest: string,
+  ): Promise<{ kind: "owned" | "shared"; captureId?: string; hasDark?: true } | null> {
+    let workspace = this.storage.gadgets.get(workspaceId);
+    if (!workspace || !isFullyCreated(workspace)) return null;
+    if (workspace.owner) return { kind: "shared" };
+    let output = this.storage.outputs.get(`${workspaceId}:${workpieceId}`);
+    if (!output?.thumbnail || !output.thumbnailCaptureId || output.thumbnail.digest !== digest) {
+      return null;
+    }
+    return {
+      kind: "owned",
+      captureId: output.thumbnailCaptureId,
+      ...(output.thumbnail.hasDark ? {hasDark: true} : {}),
+    };
   }
 
   // --- Blueprint methods (called by Overseer during propagation) ---

@@ -1374,6 +1374,27 @@ export interface AuthenticatedApi extends RpcTarget {
   subscribeToOutputs(subscriber: RpcStub<OutputsSubscriber>): Promise<RpcStub<{}>>;
 
   /**
+   * Resolves current visual preview metadata for up to `MAX_OUTPUT_THUMBNAIL_TARGETS` visible
+   * Library outputs (throwing if more targets are passed) and enqueues lazy captures for missing
+   * or stale entries.
+   *
+   * Owned outputs that already carry a fresh `thumbnail` in `OutputSummary` do not need to be
+   * passed here. Shared outputs never replicate thumbnails into the caller's output index, so
+   * visible shared cards resolve through this method against each workspace's live sharing graph
+   * and quiescence rules. Calling this method also refreshes a bounded demand lease for the
+   * caller's workspaces when the deployment enables the experimental UI.
+   */
+  resolveOutputThumbnails(targets: OutputThumbnailTarget[]): Promise<OutputThumbnailStatus[]>;
+
+  /**
+   * Fetches the WebP preview bytes for one output thumbnail after verifying the caller's current
+   * access to `workspaceId` and `workpieceId`. Returns `null` when the caller is not authorized,
+   * the digest is no longer current, or the preview has not been stored.
+   */
+  getOutputThumbnail(workspaceId: string, workpieceId: WorkpieceId, digest: string,
+      dark?: boolean): Promise<Uint8Array | null>;
+
+  /**
    * Subscribe to a summary of each of the user's workspaces that they build in: the actions waiting
    * on them there, by gadget (see `WorkspaceSummary`), for the sidebar's and the Library's counts,
    * without opening any workspace. Chats working or waiting on someone come through
@@ -5819,7 +5840,61 @@ export type OutputSummary = {
    * predates this field.
    */
   role?: CollaboratorRole;
+
+  /**
+   * Content-addressed preview metadata for owned outputs. Absent for shared outputs, which resolve
+   * thumbnails live through `AuthenticatedApi.resolveOutputThumbnails()`.
+   */
+  thumbnail?: OutputThumbnail;
+
+  /**
+   * Set on owned outputs when code or state changed after `thumbnail` was captured, signalling
+   * the Library to request a fresh preview when the card is visible.
+   */
+  thumbnailStale?: true;
 }
+
+/** Content-addressed metadata for a captured visual preview of a workspace output. */
+export type OutputThumbnail = {
+  /** Logical SHA-256 hex digest of the stored WebP preview (or combined light+dark pair). */
+  digest: string;
+
+  /** True when a distinct `prefers-color-scheme: dark` variant is stored alongside light. */
+  hasDark?: true;
+};
+
+/** Maximum number of targets accepted by `AuthenticatedApi.resolveOutputThumbnails()`. */
+export const MAX_OUTPUT_THUMBNAIL_TARGETS = 24;
+
+/** One visible Library card for which the client wants preview status or a lazy capture. */
+export type OutputThumbnailTarget = {
+  /** Workspace ID containing the output. */
+  workspaceId: string;
+
+  /** Permanent gadget workpiece ID within the workspace. */
+  workpieceId: WorkpieceId;
+};
+
+/** Visual preview status returned by `AuthenticatedApi.resolveOutputThumbnails()`. */
+export type OutputThumbnailStatus = {
+  /** Workspace ID echoed from the request. */
+  workspaceId: string;
+
+  /** Workpiece ID echoed from the request. */
+  workpieceId: WorkpieceId;
+
+  /** Authorized preview metadata ready to fetch (never stale for shared viewers). */
+  thumbnail?: OutputThumbnail;
+
+  /** True when capture is queued, deferred for cooldown, or in flight. */
+  pending?: true;
+
+  /** Server-estimated milliseconds until polling again is useful while `pending` is true. */
+  retryAfterMs?: number;
+
+  /** True when thumbnail capture is disabled or unavailable for this target so clients stop polling. */
+  disabled?: true;
+};
 
 /** Callback used by `AuthenticatedApi.subscribeToOutputs()`. */
 export interface OutputsSubscriber extends RpcTarget {

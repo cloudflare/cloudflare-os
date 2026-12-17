@@ -2948,6 +2948,8 @@ button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent
   transition: margin-top .34s var(--ease), opacity .2s var(--ease);
 }
 .presenting .bar { margin-top: calc(-1 * var(--bar-h)); opacity: 0; pointer-events: none; }
+html.gadget-thumbnail .bar, html.gadget-thumbnail .panel, html.gadget-thumbnail .zoom-ctl,
+html.gadget-thumbnail .pop, html.gadget-thumbnail .tip { display: none !important; }
 .bar-left { grid-column: 1; min-width: 0; }
 .tools { grid-column: 2; display: flex; align-items: center; gap: 1px; min-width: 0; }
 .bar-right { grid-column: 3; justify-self: end; display: flex; align-items: center; gap: 2px; }
@@ -6756,6 +6758,8 @@ export default {
     focusReporter = createFocusReporter(host, currentFocus);
     document.documentElement.classList.toggle("mac", isMac);
     document.documentElement.classList.toggle("slides-export", isSlidesExport);
+    document.documentElement.classList.toggle("gadget-thumbnail",
+        Boolean((globalThis as { gadgetThumbnailMode?: boolean }).gadgetThumbnailMode));
     document.head.appendChild(el("style", { text: APP_CSS }));
     document.addEventListener("mousedown", closePopOnOutsidePress, true);
     document.addEventListener("selectionchange", onSelectionChange);

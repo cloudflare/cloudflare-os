@@ -1,4 +1,4 @@
-import { launch, type Page } from "@cloudflare/puppeteer";
+import { launch, type Browser, type Page } from "@cloudflare/puppeteer";
 import { RpcSession, RpcStub, RpcTarget, type RpcTransport } from "capnweb";
 import { validateRpc } from "capnweb-validate";
 import { createLogger } from "@gadgets/observability/logger";
@@ -10,10 +10,14 @@ import HTML_SANITIZER_RUNTIME from "./generated/html-sanitizer-runtime.txt";
 import {
   createStaticHtmlSnapshot,
   getValidatedScreenshotClip,
+  isThumbnailUnavailable,
+  isWebpUniformBlank,
   receiveFromBrowser,
   sendToBrowser,
   setDocumentTitle,
+  settleThumbnailFrame,
   waitForClientModule,
+  waitForThumbnailClientModule,
   waitForDomSettled,
 } from "./generated/browser-export-page.js";
 import { createExportDeadline, limitExportStream, MAX_EXPORT_BYTES } from "./export-limits";
@@ -27,6 +31,10 @@ const logger = createLogger<BrowserExportLogFields>({ component: "workshop.brows
 
 /** Compatibility fallback for clients that schedule DOM work outside top-level await. */
 const DOM_SETTLE_MS = 250;
+/** Cap on best-effort DOM settle wait during thumbnail capture so animated apps still render. */
+const THUMBNAIL_MAX_SETTLE_MS = 2_000;
+/** Overall per-gadget wall-clock budget for thumbnail capture. */
+const THUMBNAIL_CAPTURE_TIMEOUT_MS = 15_000;
 /** Budget for releasing the browser session once an export has settled. */
 const BROWSER_CLOSE_TIMEOUT_MS = 10_000;
 /** Maximum number of pending Worker-to-browser RPC messages. */
@@ -182,11 +190,17 @@ function scriptUrl(source: string): string {
 
 const CAPNWEB_URL = scriptUrl(CAPNWEB_MODULE);
 
-function makeExportHtml(bundle: UiBundle, formatId: string, renderMode?: "snapshot"): string {
+function makeExportHtml(
+  bundle: UiBundle,
+  formatId?: string,
+  renderMode?: "snapshot",
+  thumbnailMode?: boolean,
+): string {
   let { entryUrl, callsMain, importMap } = prepareUiPage(bundle, CAPNWEB_URL);
   let runtimeUrl = scriptUrl(
-      `globalThis.gadgetExportFormatId = ${JSON.stringify(formatId)};\n` +
+      (formatId !== undefined ? `globalThis.gadgetExportFormatId = ${JSON.stringify(formatId)};\n` : "") +
       (renderMode ? `globalThis.gadgetRenderMode = ${JSON.stringify(renderMode)};\n` : "") +
+      (thumbnailMode ? `globalThis.gadgetThumbnailMode = true;\n` : "") +
       `globalThis.__workshopExportClientUrl = ${JSON.stringify(entryUrl)};\n` +
       `globalThis.__workshopExportCallsMain = ${callsMain};\n` +
       BROWSER_EXPORT_RUNTIME);
@@ -201,6 +215,58 @@ function makeExportHtml(bundle: UiBundle, formatId: string, renderMode?: "snapsh
   <script type="module" src="${runtimeUrl}"></script>
 </body>
 </html>`;
+}
+
+/** Raised only when the gadget's own client.js module throws during bootstrap. */
+class GadgetClientModuleError extends Error {}
+class GadgetThumbnailOptOutError extends Error {}
+
+async function openIsolatedGadgetPage(
+  page: Page,
+  bundle: UiBundle,
+  gadget: RpcStub<any>,
+  options: { formatId?: string; renderMode?: "snapshot"; thumbnailMode?: boolean; mediaType?: "screen" | "print" },
+  onSessionCloser: (closer: RpcStub<any>) => void,
+): Promise<Pick<Page, "evaluate">> {
+  await page.emulateMediaType(options.mediaType ?? "screen");
+  await page.setRequestInterception(true);
+  page.on("request", (request) => {
+    let url = request.url();
+    if (request.isNavigationRequest()) {
+      if (url === EXPORT_DOCUMENT_URL && request.frame() === page.mainFrame()) {
+        void request.respond({
+          status: 200,
+          contentType: "text/html",
+          headers: {"Content-Security-Policy": EXPORT_DOCUMENT_CSP},
+          body: makeExportHtml(bundle, options.formatId, options.renderMode, options.thumbnailMode),
+        });
+      } else {
+        void request.abort();
+      }
+    } else if (url.startsWith("data:") || url.startsWith("blob:")) {
+      void request.continue();
+    } else {
+      void request.abort();
+    }
+  });
+  await page.goto(EXPORT_DOCUMENT_URL, { waitUntil: "load" });
+  let transport = new BrowserRpcTransport(page);
+  page.on("close", () => transport.abort(new Error("Browser page closed.")));
+  let rpcSession = new RpcSession(transport, new ExportFrameRoot(gadget));
+  onSessionCloser(rpcSession.getRemoteMain());
+  if (options.thumbnailMode) {
+    const status = await page.evaluate(waitForThumbnailClientModule);
+    if (status === "opted_out") {
+      throw new GadgetThumbnailOptOutError("Gadget opted out of thumbnail capture.");
+    }
+    if (status === "module_error") {
+      throw new GadgetClientModuleError("Gadget client module failed to initialize.");
+    }
+  } else {
+    await page.evaluate(waitForClientModule);
+  }
+  const frame = page.mainFrame() as FrameWithIsolatedRealm;
+  return frame.isolatedRealm();
 }
 
 /**
@@ -258,37 +324,17 @@ export async function renderGadgetInBrowser(
   try {
     let source = await deadline.race((async () => {
       let page = await browser.newPage();
-      await page.emulateMediaType(
-        format.contentType === "application/pdf" ? "print" : "screen",
+      const isolatedRealm = await openIsolatedGadgetPage(
+        page,
+        bundle,
+        gadget,
+        {
+          formatId: format.id,
+          renderMode,
+          mediaType: format.contentType === "application/pdf" ? "print" : "screen",
+        },
+        closer => { sessionCloser = closer; },
       );
-      await page.setRequestInterception(true);
-      page.on("request", (request) => {
-        let url = request.url();
-        if (request.isNavigationRequest()) {
-          if (url === EXPORT_DOCUMENT_URL && request.frame() === page.mainFrame()) {
-            void request.respond({
-              status: 200,
-              contentType: "text/html",
-              headers: {"Content-Security-Policy": EXPORT_DOCUMENT_CSP},
-              body: makeExportHtml(bundle, format.id, renderMode),
-            });
-          } else {
-            void request.abort();
-          }
-        } else if (url.startsWith("data:") || url.startsWith("blob:")) {
-          void request.continue();
-        } else {
-          void request.abort();
-        }
-      });
-      await page.goto(EXPORT_DOCUMENT_URL, { waitUntil: "load" });
-      let transport = new BrowserRpcTransport(page);
-      page.on("close", () => transport.abort(new Error("Browser page closed.")));
-      let rpcSession = new RpcSession(transport, new ExportFrameRoot(gadget));
-      sessionCloser = rpcSession.getRemoteMain();
-      await page.evaluate(waitForClientModule);
-      const frame = page.mainFrame() as FrameWithIsolatedRealm;
-      const isolatedRealm = frame.isolatedRealm();
       await isolatedRealm.evaluate(waitForDomSettled, DOM_SETTLE_MS);
       await isolatedRealm.evaluate(setDocumentTitle, documentTitle);
       switch (format.contentType) {
@@ -354,4 +400,287 @@ function streamBytes(bytes: Uint8Array): ReadableStream<Uint8Array> {
       controller.close();
     },
   });
+}
+
+/** Options for capturing a light/dark WebP preview of a Gadget snapshot. */
+export interface CaptureGadgetThumbnailOptions {
+  browserBinding: BrowserRun;
+  /** Alternate browser engine when launching an ephemeral session (e.g. `"kitesurf"`). */
+  browser?: "kitesurf";
+  bundle: UiBundle;
+  documentTitle: string;
+  /** Snapshot facet stub; ownership transfers here and is always disposed on settlement. */
+  gadget: RpcStub<any>;
+  /** CSS viewport width (defaults to 1280). */
+  width?: number;
+  /** CSS viewport height (defaults to 800). */
+  height?: number;
+  /** Device scale factor (defaults to 1 for normalized cross-engine captures). */
+  deviceScaleFactor?: number;
+}
+
+/** Result of capturing a Gadget thumbnail in an ephemeral headless browser. */
+export type GadgetThumbnailCaptureResult =
+  | {
+      kind: "captured";
+      light: Uint8Array;
+      dark?: Uint8Array;
+      digest: string;
+      width: number;
+      height: number;
+      connectMs: number;
+      renderMs: number;
+    }
+  | { kind: "non_capturable" }
+  | { kind: "opted_out" }
+  | { kind: "blank_frame" }
+  | { kind: "retryable_error" };
+
+async function sha256Hex(first: Uint8Array, second?: Uint8Array): Promise<string> {
+  let input: BufferSource;
+  if (!second) {
+    input = first as BufferSource;
+  } else {
+    let combined = new Uint8Array(first.byteLength + second.byteLength);
+    combined.set(first, 0);
+    combined.set(second, first.byteLength);
+    input = combined;
+  }
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", input)).toHex();
+}
+
+
+/** Parses width and height from a WebP container header (VP8, VP8L, or VP8X). */
+export function parseWebpDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.byteLength < 30) return null;
+  if (bytes[0] !== 0x52 || bytes[1] !== 0x49 || bytes[2] !== 0x46 || bytes[3] !== 0x46) return null; // RIFF
+  if (bytes[8] !== 0x57 || bytes[9] !== 0x45 || bytes[10] !== 0x42 || bytes[11] !== 0x50) return null; // WEBP
+  let chunk = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
+  if (chunk === "VP8X") {
+    let width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+    let height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+    return { width, height };
+  }
+  if (chunk === "VP8 " && bytes.byteLength >= 30 &&
+      bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
+    let width = (bytes[26] | (bytes[27] << 8)) & 0x3fff;
+    let height = (bytes[28] | (bytes[29] << 8)) & 0x3fff;
+    return { width, height };
+  }
+  if (chunk === "VP8L" && bytes.byteLength >= 25 && bytes[20] === 0x2f) {
+    let b0 = bytes[21], b1 = bytes[22], b2 = bytes[23], b3 = bytes[24];
+    let width = 1 + (b0 | ((b1 & 0x3f) << 8));
+    let height = 1 + (((b1 & 0xc0) >> 6) | (b2 << 2) | ((b3 & 0x0f) << 10));
+    return { width, height };
+  }
+  return null;
+}
+
+/**
+ * Captures a light/dark WebP preview of a Gadget snapshot in an ephemeral headless browser
+ * (Kitesurf in production/preview). Takes ownership of `gadget` and always disposes it before
+ * returning, releasing the browser through the existing bounded `closeBrowser()` path.
+ */
+export async function captureGadgetThumbnailInBrowser(
+  options: CaptureGadgetThumbnailOptions,
+): Promise<GadgetThumbnailCaptureResult> {
+  const {
+    browserBinding,
+    browser: engine,
+    bundle,
+    documentTitle,
+    gadget,
+    width = 1280,
+    height = 800,
+    deviceScaleFactor = 1,
+  } = options;
+  const connectStartedAt = Date.now();
+  const deadline = createExportDeadline("Thumbnail capture timed out.", THUMBNAIL_CAPTURE_TIMEOUT_MS);
+
+  let connectPromise = launch(browserBinding, engine ? { browser: engine } : undefined);
+  let browser: Browser;
+  try {
+    browser = await deadline.race(connectPromise);
+  } catch (error) {
+    deadline.clear();
+    gadget[Symbol.dispose]();
+    void connectPromise.then(b => closeBrowser(b), () => {});
+    throw error;
+  }
+  const connectMs = Date.now() - connectStartedAt;
+  const renderStartedAt = Date.now();
+
+  let page: Page | undefined;
+  let sessionCloser: RpcStub<any> | undefined;
+  let moduleError = false;
+  let validatedLightResult: GadgetThumbnailCaptureResult | undefined;
+  let outcome: GadgetThumbnailCaptureResult | undefined;
+  let thrownError: unknown;
+  let hasThrown = false;
+  try {
+    outcome = await deadline.race((async (): Promise<GadgetThumbnailCaptureResult> => {
+      page = await browser.newPage();
+      page.on("pageerror", () => { moduleError = true; });
+      await page.setViewport({ width, height, deviceScaleFactor });
+      await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "light" }]);
+
+      let isolatedRealm: Pick<Page, "evaluate">;
+      try {
+        isolatedRealm = await openIsolatedGadgetPage(
+          page,
+          bundle,
+          gadget,
+          { renderMode: "snapshot", thumbnailMode: true, mediaType: "screen" },
+          closer => { sessionCloser = closer; },
+        );
+      } catch (error) {
+        if (error instanceof GadgetThumbnailOptOutError) return { kind: "opted_out" };
+        // Only treat confirmed client-module failures as non-capturable; ephemeral Kitesurf or CDP
+        // setup disconnects propagate so the capture retries cleanly instead of being suppressed.
+        if (error instanceof GadgetClientModuleError) return { kind: "non_capturable" };
+        throw error;
+      }
+
+      if (moduleError) {
+        if (await page.evaluate(isThumbnailUnavailable)) return { kind: "opted_out" };
+        return { kind: "non_capturable" };
+      }
+      const lightBudgetEnd = Date.now() + THUMBNAIL_MAX_SETTLE_MS;
+      await isolatedRealm.evaluate(settleThumbnailFrame, documentTitle, DOM_SETTLE_MS, THUMBNAIL_MAX_SETTLE_MS);
+      if (await page.evaluate(isThumbnailUnavailable)) return { kind: "opted_out" };
+      if (moduleError) return { kind: "non_capturable" };
+
+      let lastLightShotAt = Date.now();
+      let light = await page.screenshot({ type: "webp", quality: 80 });
+      if (await page.evaluate(isThumbnailUnavailable)) return { kind: "opted_out" };
+      let lightBlank = await isolatedRealm.evaluate(isWebpUniformBlank, Buffer.from(light).toString("base64"));
+      while (lightBlank && lastLightShotAt < lightBudgetEnd) {
+        const waitMs = Math.min(300, Math.max(0, lightBudgetEnd - Date.now()));
+        if (waitMs > 0) await new Promise<void>(resolve => setTimeout(resolve, waitMs));
+        const settleBudget = lightBudgetEnd - Date.now();
+        if (settleBudget > DOM_SETTLE_MS) {
+          await isolatedRealm.evaluate(settleThumbnailFrame, "", DOM_SETTLE_MS, settleBudget);
+        }
+        if (await page.evaluate(isThumbnailUnavailable)) return { kind: "opted_out" };
+        if (moduleError) return { kind: "non_capturable" };
+        lastLightShotAt = Date.now();
+        light = await page.screenshot({ type: "webp", quality: 80 });
+        if (await page.evaluate(isThumbnailUnavailable)) return { kind: "opted_out" };
+        lightBlank = await isolatedRealm.evaluate(isWebpUniformBlank, Buffer.from(light).toString("base64"));
+      }
+      const lightDims = parseWebpDimensions(light);
+      if (!lightDims) {
+        throw new Error("Captured light thumbnail WebP header was invalid.");
+      }
+      if (lightBlank) return { kind: "blank_frame" };
+
+      const lightHash = await sha256Hex(light);
+      validatedLightResult = {
+        kind: "captured",
+        light,
+        digest: lightHash,
+        width: lightDims.width,
+        height: lightDims.height,
+        connectMs,
+        renderMs: Date.now() - renderStartedAt,
+      };
+      let darkCandidate: Uint8Array = light;
+      let darkHash = lightHash;
+      let hasDark = false;
+      let darkOptedOut = false;
+      try {
+        await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
+        const darkBudgetEnd = Date.now() + 800;
+        await isolatedRealm.evaluate(settleThumbnailFrame, "", DOM_SETTLE_MS, 800);
+        if (await page.evaluate(isThumbnailUnavailable)) {
+          darkOptedOut = true;
+        } else if (!moduleError) {
+          let lastDarkShotAt = Date.now();
+          darkCandidate = await page.screenshot({ type: "webp", quality: 80 });
+          if (await page.evaluate(isThumbnailUnavailable)) {
+            darkOptedOut = true;
+          } else if (!moduleError) {
+            darkHash = await sha256Hex(darkCandidate);
+            hasDark = darkHash !== lightHash;
+            let darkBlank = hasDark
+              ? await isolatedRealm.evaluate(isWebpUniformBlank, Buffer.from(darkCandidate).toString("base64"))
+              : false;
+            while ((darkBlank || !hasDark) && lastDarkShotAt < darkBudgetEnd) {
+              const waitMs = Math.min(300, Math.max(0, darkBudgetEnd - Date.now()));
+              if (waitMs > 0) await new Promise<void>(resolve => setTimeout(resolve, waitMs));
+              const settleBudget = darkBudgetEnd - Date.now();
+              if (settleBudget > DOM_SETTLE_MS) {
+                await isolatedRealm.evaluate(settleThumbnailFrame, "", DOM_SETTLE_MS, settleBudget);
+              }
+              if (await page.evaluate(isThumbnailUnavailable)) {
+                darkOptedOut = true;
+                break;
+              }
+              if (moduleError) {
+                hasDark = false;
+                break;
+              }
+              lastDarkShotAt = Date.now();
+              darkCandidate = await page.screenshot({ type: "webp", quality: 80 });
+              if (await page.evaluate(isThumbnailUnavailable)) {
+                darkOptedOut = true;
+                break;
+              }
+              if (moduleError) {
+                hasDark = false;
+                break;
+              }
+              darkHash = await sha256Hex(darkCandidate);
+              hasDark = darkHash !== lightHash;
+              darkBlank = hasDark
+                ? await isolatedRealm.evaluate(isWebpUniformBlank, Buffer.from(darkCandidate).toString("base64"))
+                : false;
+            }
+            if (!darkOptedOut && hasDark) {
+              const darkDims = parseWebpDimensions(darkCandidate);
+              if (!darkDims || lightDims.width !== darkDims.width || lightDims.height !== darkDims.height || darkBlank) {
+                hasDark = false;
+              }
+            }
+          }
+        }
+      } catch {
+        hasDark = false;
+      }
+      if (darkOptedOut) {
+        validatedLightResult = undefined;
+        return { kind: "opted_out" };
+      }
+      const digest = hasDark ? await sha256Hex(light, darkCandidate) : lightHash;
+
+      return {
+        kind: "captured",
+        light,
+        ...(hasDark ? { dark: darkCandidate } : {}),
+        digest,
+        width: lightDims.width,
+        height: lightDims.height,
+        connectMs,
+        renderMs: Date.now() - renderStartedAt,
+      };
+    })());
+  } catch (error) {
+    if (validatedLightResult) {
+      outcome = validatedLightResult;
+    } else {
+      thrownError = error;
+      hasThrown = true;
+    }
+  } finally {
+    deadline.clear();
+    if (sessionCloser) {
+      sessionCloser[Symbol.dispose]();
+    } else {
+      gadget[Symbol.dispose]();
+    }
+    await closeBrowser(browser);
+  }
+
+  if (hasThrown) throw thrownError;
+  return outcome!;
 }

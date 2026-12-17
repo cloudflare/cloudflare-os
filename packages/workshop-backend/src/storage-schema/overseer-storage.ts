@@ -1660,6 +1660,16 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // once, since pendingUserUpdates delivers it, for workspaces from before the listing was
       // sent. New, so no version bump: every workspace starts unseeded.
       ownerListingSeeded: false,
+
+      // Epoch ms until which an authorized owner/viewer's experimental Library Card demand lease
+      // authorizes debounced eager thumbnail captures for this workspace.
+      thumbnailDemandUntil: 0,
+
+      // Epoch ms until which per-workspace Kitesurf captures back off after a 429 quota response.
+      thumbnailQuotaBlockedUntil: 0,
+
+      // Consecutive 429 quota responses for jittered exponential backoff (reset on success).
+      thumbnailQuotaHits: 0,
     },
 
     collections: {
@@ -2056,9 +2066,89 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
           }
         }
       }),
+
+      // Per-gadget visual preview state (generation fencing, physical R2 captureId, logical SHA-256
+      // digest, state cooldown and generation-scoped permanent failure suppression).
+      gadgetThumbnails: collection<GadgetThumbnailRecord>()({
+        primaryKey: "workpieceId",
+      }),
+
+      // Physical R2 thumbnail keys currently being uploaded by an active capture claim. Written
+      // before R2 put and swept only past `expiresAt` so alarm sweeps never race an active upload.
+      pendingThumbnailUploads: collection<PendingThumbnailUploadRecord>()({
+        primaryKey: "key",
+      }),
+
+      // Physical R2 thumbnail keys superseded by a newer capture or orphaned by gadget/workspace
+      // deletion, swept by Overseer.alarm() before storage.deleteAll() can complete.
+      pendingThumbnailDeletes: collection<PendingThumbnailDeleteRecord>()({
+        primaryKey: "key",
+      }),
+
+      // Per-workspace Kitesurf capture queue (never popped before commit so DO resets recover).
+      // Indexed on unclaimed dueAt and claimedAt so alarm scheduling and drain stay O(1) bounded.
+      pendingThumbnailCaptures: collection<PendingThumbnailCaptureRecord>()({
+        primaryKey: "workpieceId",
+        nonUniqueIndexes: {
+          byDueAt(record: PendingThumbnailCaptureRecord) {
+            return record.claimId ? null : record.dueAt;
+          },
+          byClaimedAt(record: PendingThumbnailCaptureRecord) {
+            return record.claimId ? (record.claimedAt ?? 0) : null;
+          },
+        },
+      }),
     }
   });
 }
+
+/** Per-gadget visual preview metadata stored in `OverseerStorage.gadgetThumbnails`. */
+export type GadgetThumbnailRecord = {
+  workpieceId: WorkpieceId;
+  /** Monotonic generation incremented durably before any potential code or state mutation. */
+  generation: number;
+  /** Latest generation bumped by a code change (bypasses the 5-minute state capture cooldown). */
+  codeDirtyGeneration?: number;
+  /** Generation captured in `digest`/`captureId`; fresh when `capturedGeneration === generation`. */
+  capturedGeneration?: number;
+  /** Logical SHA-256 hex digest of the stored WebP preview (or light+dark pair). */
+  digest?: string;
+  /** Unique physical R2 capture ID separating distinct uploads with identical pixel digests. */
+  captureId?: string;
+  /** True when a distinct `prefers-color-scheme: dark` WebP object is stored alongside light. */
+  hasDark?: true;
+  /** Epoch ms of the last successful capture. */
+  capturedAt?: number;
+  /** Generation for which capture permanently failed or returned non-capturable. */
+  failedGeneration?: number;
+  /** First epoch ms a dirty edit arrived while waiting to schedule debounced eager capture. */
+  firstDirtyAt?: number;
+};
+
+/** One physical R2 thumbnail key reserved by an in-flight capture upload. */
+export type PendingThumbnailUploadRecord = {
+  key: string;
+  claimId: string;
+  expiresAt: number;
+};
+
+/** One physical R2 thumbnail key queued for durable alarm-backed deletion. */
+export type PendingThumbnailDeleteRecord = {
+  key: string;
+  createdAt: number;
+};
+
+/** One queued per-workspace Kitesurf capture claim in `OverseerStorage.pendingThumbnailCaptures`. */
+export type PendingThumbnailCaptureRecord = {
+  workpieceId: WorkpieceId;
+  generation: number;
+  requestedAt: number;
+  dueAt: number;
+  attempts: number;
+  blankAttempts?: number;
+  claimId?: string;
+  claimedAt?: number;
+};
 
 /** What a user's User DO is still owed of a workspace (see `pendingUserUpdates`). */
 export type PendingUserUpdate = {

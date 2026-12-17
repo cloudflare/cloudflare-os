@@ -7,7 +7,7 @@
 import { createTypedStorage, collection } from "@gadgets/typed-storage";
 import type {
   AdminAccessGrant, AiChatAuthorInfo, AiModelConfig, BlueprintMetadata, BlueprintOutput, BlueprintUnpublishedChanges, BoundHookInfo,
-  WorkspaceMetadata, WorkpieceId, UserNotification, ChatTimelineHead, WorkspaceSummary, UserPreferences,
+  OutputThumbnail, WorkspaceMetadata, WorkpieceId, UserNotification, ChatTimelineHead, WorkspaceSummary, UserPreferences,
 } from "@gadgets/workshop-shared/api";
 import { chatKey } from "./overseer-storage.js";
 import type { AccountDescription, GatekeeperUser } from "@gadgets/workshop-shared/gatekeeper";
@@ -237,6 +237,15 @@ export type WorkspaceOutputEntry = {
 
   /** The format the gadget was built as, if it was instantiated from a blueprint declaring one. */
   output?: BlueprintOutput;
+
+  /** Content-addressed thumbnail metadata pushed for owned outputs only. */
+  thumbnail?: OutputThumbnail;
+
+  /** True on owned outputs when code or state changed since `thumbnail` was captured. */
+  thumbnailStale?: true;
+
+  /** Physical R2 capture ID backing `thumbnail` on owned outputs; never projected to `OutputSummary`. */
+  thumbnailCaptureId?: string;
 };
 
 type OutputRecord = WorkspaceOutputEntry & {

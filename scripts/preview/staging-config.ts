@@ -114,6 +114,8 @@ interface PreviewContext {
   gatekeepers: string[];
   /** The target account's Flagship app the backend reads UI flags from, if one is configured. */
   flagshipAppId?: string;
+  /** Optional synthetic benchmark workspace allowlist for Kitesurf preview A/B runs. */
+  kitesurfThumbnailWorkspaces?: string;
 }
 
 /** The repository root. */
@@ -415,7 +417,7 @@ function applyGatekeeper(
 
 function applyBackend(
   config: StagingConfig,
-  { baseUrl, gatekeepers, flagshipAppId }: PreviewContext,
+  { baseUrl, gatekeepers, flagshipAppId, kitesurfThumbnailWorkspaces }: PreviewContext,
 ): void {
   // Injected rather than read from wrangler.jsonc, mirroring what manifest-lib.ts hardcodes for
   // every deployed backend (webFetch's toMarkdown conversion depends on it).
@@ -450,6 +452,9 @@ function applyBackend(
     vars: {
       ...config.vars, ADMIN_WORKSPACE_WRITES: "on", ADMIN_WORKSPACE_ACCESS_MAX: "content",
       FEEDBACK_REPORTS: "on",
+      ...(kitesurfThumbnailWorkspaces
+        ? { KITESURF_THUMBNAIL_WORKSPACES: kitesurfThumbnailWorkspaces }
+        : {}),
     },
     ...(config.unsafe ? { unsafe: config.unsafe } : {}),
     // preview.ts patches each entry's preview_id once the gatekeeper previews exist.
@@ -492,6 +497,7 @@ export function buildPreviewConfigs({
   accountId,
   workersDevHost,
   flagshipAppId,
+  kitesurfThumbnailWorkspaces,
 }: {
   previewName: string;
   packages: readonly PackageConfig[];
@@ -499,13 +505,15 @@ export function buildPreviewConfigs({
   workersDevHost: string;
   /** The target account's Flagship app for the backend's UI flags; omitted, no binding. */
   flagshipAppId?: string;
+  /** Optional synthetic benchmark workspace allowlist for Kitesurf preview A/B runs (unset by default). */
+  kitesurfThumbnailWorkspaces?: string;
 }): Map<string, StagingConfig> {
   if (!accountId || !workersDevHost) {
     throw new Error("buildPreviewConfigs needs both accountId and workersDevHost");
   }
   const baseUrl = routerPreviewUrl(previewName, workersDevHost);
   const gatekeepers = packages.map((pkg) => pkg.name).filter(isGatekeeperPackage).toSorted();
-  const context: PreviewContext = { baseUrl, gatekeepers, flagshipAppId };
+  const context: PreviewContext = { baseUrl, gatekeepers, flagshipAppId, kitesurfThumbnailWorkspaces };
   const configs = new Map<string, StagingConfig>();
 
   for (const pkg of packages) {
@@ -875,6 +883,7 @@ export function generatePreviewConfigs(options: {
     accountId,
     workersDevHost,
     flagshipAppId,
+    kitesurfThumbnailWorkspaces: process.env.PREVIEW_KITESURF_THUMBNAIL_WORKSPACES?.trim() || undefined,
   });
 
   for (const pkg of packages) {
