@@ -2192,7 +2192,11 @@ export class Actions {
         if (e.status === 401 && e.code === "INVALID_TOKEN") {
           // This exact refusal precedes the route, so even a dispatched
           // request is safe to retry after rotation within the same grant.
-          if (e.credentialSuperseded)
+          if (e.credentialChange === "replaced")
+            throw new ActionApplyError(
+              "The EmDash connection was replaced. Reopen the resource and submit the taxonomy change again.",
+            );
+          if (e.credentialChange === "superseded")
             throw new Error("The EmDash credential is being renewed. Retry this taxonomy change.", {
               cause: e,
             });

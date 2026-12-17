@@ -3540,34 +3540,43 @@ describe("queued changes", () => {
     await expect(entry.write("publish", { revision })).rejects.toThrow("read the entry again");
     expect(queue.submitAction).toHaveBeenCalledTimes(1);
   });
-  it("preserves the safe MCP rotation instruction without replaying the requested tool", async () => {
-    const api = new EmDashApi(origin, {
-      epoch: async () => "first",
-      getConnection: async () => ({
-        authorization: "test",
-        sessionId: "current",
-        generation: 1,
-        credentialRevision: 4,
-      }),
-      transferScopes: async () => [],
-      hasPluginScope: async () => true,
-      assertConnectionCurrent: vi.fn(),
-      setMcpSessionId: vi.fn(),
-      noteCredentialsExpired: async () => "superseded" as const,
-    });
-    const send = vi.fn(async () => new Response(null, { status: 401 }));
-    const dispatched = vi.fn();
-    vi.stubGlobal("fetch", send);
-    try {
-      await expect(
-        api.forAction("first", dispatched).tool("content_create", {}, true),
-      ).rejects.toThrow("Retry with the current connection");
-      expect(send).toHaveBeenCalledTimes(1);
-      expect(dispatched).not.toHaveBeenCalled();
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
+  it.each(["superseded", "replaced"] as const)(
+    "reports a %s MCP credential without replaying the requested tool",
+    async (change) => {
+      let epoch = "first";
+      const api = new EmDashApi(origin, {
+        epoch: async () => epoch,
+        getConnection: async () => ({
+          authorization: "test",
+          sessionId: "current",
+          generation: 1,
+          credentialRevision: 4,
+        }),
+        transferScopes: async () => [],
+        hasPluginScope: async () => true,
+        assertConnectionCurrent: vi.fn(),
+        setMcpSessionId: vi.fn(),
+        noteCredentialsExpired: async () => change,
+      });
+      const send = vi.fn(async () => {
+        if (change === "replaced") epoch = "second";
+        return new Response(null, { status: 401 });
+      });
+      const dispatched = vi.fn();
+      vi.stubGlobal("fetch", send);
+      try {
+        await expect(
+          api.forAction("first", dispatched).tool("content_create", {}, true),
+        ).rejects.toThrow(
+          change === "replaced" ? "Reopen the resource" : "Retry with the current connection",
+        );
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(dispatched).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
   it("keeps a queued draft retryable when MCP refuses it before dispatch", async () => {
     const { api, session, queue, actions, send } = setup();
     const account = {
@@ -5266,6 +5275,8 @@ describe("queued changes", () => {
   it("keeps existing terms and links readable while a translation is pending", async () => {
     const { session, get, queue } = setup();
     get.mockImplementation(async (path) => {
+      if (path.endsWith("/translations"))
+        return { translationGroup: "g1", translations: [story, { id: "fr1", status: "draft" }] };
       if (path.includes("/terms/")) return { terms: [{ id: "old" }], unresolved: [] };
       return {
         item: { ...story, id: path.split("/")[2], references: { related: { children: [] } } },
@@ -6570,7 +6581,10 @@ describe("MCP and REST adapters", () => {
       "Collection binding",
     );
     expect(get).not.toHaveBeenCalled();
-    get.mockResolvedValueOnce({ item: { ...story, id: "other" }, _rev: "3" });
+    get.mockResolvedValueOnce({
+      translationGroup: "g1",
+      translations: [{ ...story, id: "other", slug: story.id }],
+    });
     await expect(
       lookup(api, grant, { ...article, single: false }, "terms", { taxonomy: "topic" }),
     ).rejects.toThrow("different resource");
@@ -14684,12 +14698,12 @@ describe("domain behavior and observer coverage", () => {
     async (status) => {
       const { session, get, queue, api } = setup();
       const entry = await session({ ...article, single: false });
-      get
-        .mockResolvedValueOnce({
-          item: { ...story, status },
-          ...(status === "draft" ? { _rev: "1" } : {}),
-        })
-        .mockResolvedValueOnce({ terms: [], unresolved: [] });
+      get.mockImplementation(async (path) => {
+        if (path === "content/posts/en1/translations")
+          return { translationGroup: "g1", translations: [{ id: story.id, status, locale: "en" }] };
+        if (path === "content/posts/en1/terms/topics") return { terms: [], unresolved: [] };
+        throw new Error("Do not load the large entry body");
+      });
       await entry.read("terms", { taxonomy: "topics" });
       const current = queue.authorizeObservation.mock.calls.at(-1)![0].subresources!;
       expect(current).toEqual(requirements(origin, [[status, "posts", story.id]]));
@@ -14716,22 +14730,30 @@ describe("domain behavior and observer coverage", () => {
     },
   );
   it("returns the term IDs required for unresolved assignments, including the first available translation", async () => {
-    const { session, get } = setup();
-    get.mockResolvedValueOnce({ item: story, _rev: "1" }).mockResolvedValueOnce({
-      terms: [{ id: "local" }],
-      unresolved: [
-        {
-          translationGroup: "translation",
-          availableLocales: ["fr", "de"],
-          translations: [{ id: "fr1" }, { id: "de1" }],
-        },
-      ],
-    });
+    const { session, get, queue } = setup();
+    get
+      .mockResolvedValueOnce({
+        translationGroup: "g1",
+        translations: [{ ...story, status: "published" }],
+      })
+      .mockResolvedValueOnce({
+        terms: [{ id: "local" }],
+        unresolved: [
+          {
+            translationGroup: "translation",
+            availableLocales: ["fr", "de"],
+            translations: [{ id: "fr1" }, { id: "de1" }],
+          },
+        ],
+      });
     const entry = await session({ ...article, single: false });
     expect(await entry.read("terms", { taxonomy: "topics" })).toMatchObject({
       expectedTermIds: ["local", "fr1"],
       unresolved: [{ translationGroup: "translation", availableLocales: ["fr", "de"] }],
     });
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+      requirements(origin, [["draft", "posts", story.id]]),
+    );
   });
   it("never treats an unchanged revision as proof that fields are confined to one entry", async () => {
     const { session, get, queue } = setup();
@@ -14958,13 +14980,51 @@ describe("domain behavior and observer coverage", () => {
     );
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
+  it.each([false, true])(
+    "withholds assignments only for a pending family deletion in this branch (provisional handle %s)",
+    async (provisional) => {
+      const { session, get, queue, actions } = setup();
+      const row = {
+        name: "topics",
+        label: "Topics",
+        locale: "en",
+        id: "en1",
+        translationGroup: "family",
+      };
+      get.mockImplementation(async (path, params) => {
+        if (path.endsWith("/translations"))
+          return { translationGroup: "g1", translations: [story] };
+        if (path.includes("/terms/")) return { terms: [{ id: "saved" }], unresolved: [] };
+        if (path === "taxonomies") return taxonomyInventory([row], params);
+        if (path === "manifest") return { i18n: { defaultLocale: "en", locales: ["en", "fr"] } };
+        return { taxonomy: row };
+      });
+      const root = await session({ kind: "Taxonomies" }, "editing");
+      const key = provisional
+        ? await root.write("create", {
+            input: { name: row.name, label: "Sujets", locale: "fr", translationOf: row.id },
+          })
+        : row.name;
+      await root.child("Taxonomy", key).write("delete");
+      const entry = await session(collectionEntry, "editing");
+      const other = await session(collectionEntry, "other");
+      const selection = { taxonomy: row.name };
+      await expect(entry.read("terms", selection)).rejects.toThrow("read terms() again");
+      const saved = { expectedTermIds: ["saved"] };
+      expect(await entry.read("terms", { taxonomy: "tags" })).toMatchObject(saved);
+      expect(await other.read("terms", selection)).toMatchObject(saved);
+      await actions.reject(queue.submitAction.mock.calls.at(-1)![0]);
+      expect(await entry.read("terms", selection)).toMatchObject(saved);
+    },
+  );
   it("withholds stale assignment baselines only in the editing branch and taxonomy", async () => {
     const { session, get, actions, queue } = setup();
-    get.mockImplementation(async (path) =>
-      path.includes("/terms/")
-        ? { terms: [{ id: "old" }], unresolved: [] }
-        : { item: { ...story, translationGroup: null }, _rev: "1" },
-    );
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/translations"))
+        return { translationGroup: story.id, translations: [story] };
+      if (path.includes("/terms/")) return { terms: [{ id: "old" }], unresolved: [] };
+      return { item: { ...story, translationGroup: null }, _rev: "1" };
+    });
     const entry = await session(collectionEntry, "editing");
     const other = await session(collectionEntry, "other");
     const taxonomy = "topics";
@@ -14981,7 +15041,16 @@ describe("domain behavior and observer coverage", () => {
     const { session, get, actions, queue } = setup();
     const french = { ...story, id: "fr1", locale: "fr" };
     get.mockImplementation(async (path) => {
-      if (path.endsWith("/translations")) return { translations: [story, french] };
+      if (path.endsWith("/en2/translations"))
+        return {
+          translationGroup: "g2",
+          translations: [{ id: "en2", locale: "en", status: "draft" }],
+        };
+      if (path.endsWith("/translations"))
+        return {
+          translationGroup: "g1",
+          translations: [{ id: story.id, locale: "en", status: "draft" }, french],
+        };
       if (path.includes("/terms/")) return { terms: [{ id: "old" }], unresolved: [] };
       if (path.endsWith("/fr1")) return { item: french, _rev: "1" };
       if (path.endsWith("/en2"))
@@ -16750,62 +16819,69 @@ describe("domain behavior and observer coverage", () => {
       true,
     );
   });
-  it.each(["GET", "POST"])(
-    "keeps a taxonomy action retryable when a rotated credential is refused during %s",
-    async (method) => {
-      const { session, api, queue, actions } = setup();
-      let revision = 1;
-      const noteCredentialsExpired = vi.fn(async () => "superseded" as const);
-      const real = new EmDashApi(origin, {
-        epoch: async () => "first",
-        getConnection: async () => ({
-          authorization: "test",
-          sessionId: null,
-          generation: 1,
-          credentialRevision: revision,
-        }),
-        transferScopes: async () => [],
-        hasPluginScope: async () => true,
-        assertConnectionCurrent: vi.fn(),
-        setMcpSessionId: vi.fn(),
-        noteCredentialsExpired,
+  it.each([
+    ["GET", "superseded"],
+    ["POST", "superseded"],
+    ["GET", "replaced"],
+    ["POST", "replaced"],
+  ] as const)("classifies taxonomy %s when the credential has been %s", async (method, change) => {
+    const { session, api, queue, actions } = setup();
+    let revision = 1;
+    const noteCredentialsExpired = vi.fn(async () => change);
+    const real = new EmDashApi(origin, {
+      epoch: async () => "first",
+      getConnection: async () => ({
+        authorization: "test",
+        sessionId: null,
+        generation: 1,
+        credentialRevision: revision,
+      }),
+      transferScopes: async () => [],
+      hasPluginScope: async () => true,
+      assertConnectionCurrent: vi.fn(),
+      setMcpSessionId: vi.fn(),
+      noteCredentialsExpired,
+    });
+    api.forAction = real.forAction.bind(real);
+    const root = await session({ kind: "Taxonomies" });
+    const input = { name: "topics", locale: "en", label: "Topics" };
+    await root.write("create", { input });
+    const [id] = queue.submitAction.mock.calls[0];
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      sent.push(String(init.method));
+      if (revision === 1 && init.method === method) {
+        revision++;
+        return Response.json({ error: { code: "INVALID_TOKEN" } }, { status: 401 });
+      }
+      return Response.json({
+        success: true,
+        data: init.method === "GET" ? { taxonomies: [] } : { taxonomy: { ...input, id: "saved" } },
       });
-      api.forAction = real.forAction.bind(real);
-      const root = await session({ kind: "Taxonomies" });
-      const input = { name: "topics", locale: "en", label: "Topics" };
-      await root.write("create", { input });
-      const [id] = queue.submitAction.mock.calls[0];
-      const sent: string[] = [];
-      vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
-        sent.push(String(init.method));
-        if (revision === 1 && init.method === method) {
-          revision++;
-          return Response.json({ error: { code: "INVALID_TOKEN" } }, { status: 401 });
-        }
-        return Response.json({
-          success: true,
-          data:
-            init.method === "GET" ? { taxonomies: [] } : { taxonomy: { ...input, id: "saved" } },
-        });
-      });
-      try {
-        const { failed } = await actions.applyResult(id);
-        expect(failed?.retryable).toBe(true);
-        expect(failed?.outcomeUnknown).toBeFalsy();
-        expect(failed?.message).not.toContain("Reconnect");
+    });
+    try {
+      const { failed } = await actions.applyResult(id);
+      expect(failed?.retryable).toBe(change === "superseded");
+      expect(failed?.outcomeUnknown).toBeFalsy();
+      expect(failed?.message).not.toContain("Reconnect");
+      expect(sent).toEqual(method === "GET" ? ["GET"] : ["GET", "POST"]);
+      expect(noteCredentialsExpired).toHaveBeenCalledExactlyOnceWith(
+        origin + "/_emdash/api/mcp",
+        1,
+        1,
+      );
+      if (change === "replaced") {
+        expect(failed?.message).toContain("Reopen the resource");
+        await expect(actions.apply(id)).rejects.toThrow("Reopen the resource");
         expect(sent).toEqual(method === "GET" ? ["GET"] : ["GET", "POST"]);
-        expect(noteCredentialsExpired).toHaveBeenCalledExactlyOnceWith(
-          origin + "/_emdash/api/mcp",
-          1,
-          1,
-        );
+      } else {
         await actions.apply(id);
         expect(sent.slice(-2)).toEqual(["GET", "POST"]);
-      } finally {
-        vi.unstubAllGlobals();
       }
-    },
-  );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it("reports the rejected REST credential revision without replaying the write", async () => {
     const notify = vi.fn();
     const api = new EmDashApi(origin, {

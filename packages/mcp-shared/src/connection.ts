@@ -25,10 +25,15 @@ export type ConnectionEnv = InsecureEnv & {
   MCP_CLIENT_NAME?: string;
 };
 
-/** A token rotated within the same grant. Let the caller decide when to retry. */
-export class McpCredentialSupersededError extends McpCallNotDispatchedError {
-  constructor() {
-    super("The MCP access token changed during this request. Retry with the current connection.");
+/** A refused credential that no longer represents the current grant or access token. */
+export type CredentialChange = "superseded" | "replaced";
+
+/** Only a rotation within the same grant permits retrying on the same resource. */
+export class McpCredentialChangedError extends McpCallNotDispatchedError {
+  constructor(readonly change: CredentialChange) {
+    super(change === "replaced"
+      ? "The MCP connection was replaced. Reopen the resource with the current connection."
+      : "The MCP access token changed during this request. Retry with the current connection.");
   }
 }
 
@@ -76,10 +81,10 @@ export type ConnectionAccount = {
     previousSessionId: string | null,
     sessionId: string | null,
   ): Promise<boolean>;
-  /** A superseded token or an in-flight refresh leaves the same grant available for retry. */
+  /** Report a current rejection, or identify a rotated token or replaced grant. */
   noteCredentialsExpired(
     endpoint: string, generation: number, credentialRevision?: number,
-  ): Promise<"superseded" | void>;
+  ): Promise<CredentialChange | void>;
 };
 
 /** The name this deployment gives when introducing itself to an MCP server. */
@@ -146,19 +151,18 @@ export async function withClient<T>(
       "The MCP server rejected this connection's credentials. Please reconnect the account.",
       { cause: err });
     let cause: unknown = rejected;
-    let superseded = false;
+    let change: CredentialChange | void = undefined;
     try {
-      const state = await account.noteCredentialsExpired(
+      change = await account.noteCredentialsExpired(
         endpoint, generation, connection.credentialRevision,
       );
-      superseded = state === "superseded";
     } catch (notificationError) {
       cause = new AggregateError(
         [rejected, notificationError],
         "The credentials were rejected and their expiry notification failed.",
       );
     }
-    if (superseded) throw new McpCredentialSupersededError();
+    if (change) throw new McpCredentialChangedError(change);
     throw new McpCallNotDispatchedError(rejected.message, cause);
   };
 

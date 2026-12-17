@@ -30,7 +30,7 @@ import {
 } from "@modelcontextprotocol/client";
 
 import { McpAuthRequiredError, McpClient, type McpServerInfo } from "./client.js";
-import { clientName, type ConnectionEnv, type McpConnection } from "./connection.js";
+import { clientName, type ConnectionEnv, type CredentialChange, type McpConnection } from "./connection.js";
 import {
   ACCESS_TOKEN_SAFETY_MS,
   CONNECT_TIMEOUT_MS,
@@ -1207,13 +1207,14 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
    */
   async noteCredentialsExpired(
     endpoint: string, generation: number, credentialRevision = 0,
-  ): Promise<"superseded" | void> {
-    if (!this.isCurrentGrant(endpoint, generation)) return;
+  ): Promise<CredentialChange | void> {
+    if (!this.isCurrentGrant(endpoint, generation)) return "replaced";
     if (this.#refreshing?.generation === generation) return "superseded";
     if (this.server()?.auth === "oauth" && credentialRevision !== this.#credentialRevision()) {
       return "superseded";
     }
     await this.#notifyExpiry(endpoint, generation);
+    if (!this.isCurrentGrant(endpoint, generation)) return "replaced";
   }
 
   /** Tell Workshop about a current rejection at most once per expiry. */

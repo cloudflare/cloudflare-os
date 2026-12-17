@@ -115,11 +115,16 @@ export async function ensureParent(api: Source, r: Ref) {
 const revisionEditors = (collection: string, target: string) =>
   collectionPath(collection) + "/" + seg(target) + "/revisions/editors";
 
-// The translations route omits entry bodies and hides unpublished variants
-// from subscribers. A slug match or a different locale cannot prove access.
-async function visibleVariant(api: Source, collection: string, id: string) {
+/** The translations route omits entry bodies and hides unpublished variants
+ * from subscribers. A slug match or a different locale cannot prove access. */
+export async function visibleVariant(
+  api: Source,
+  collection: string,
+  id: string,
+): Promise<Data | undefined> {
   const data = await api.get(collectionPath(collection) + "/" + seg(id) + "/translations");
-  return rows(data.translations).find((item) => item.id === id);
+  const variant = rows(data.translations).find((item) => item.id === id);
+  return variant && { ...variant, translationGroup: data.translationGroup };
 }
 
 // EmDash shows all menu links to draft readers. Other readers can see

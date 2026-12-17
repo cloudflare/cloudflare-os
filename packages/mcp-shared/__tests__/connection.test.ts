@@ -30,10 +30,13 @@ it("keeps a direct credential rejection classified as not dispatched", async () 
   expect(expired).toHaveBeenCalledExactlyOnceWith("https://mcp.example.com", 1, 7);
 });
 
-it.each([null, "session"])("offers a retry without replay after rotation (session %s)", async (sessionId) => {
+it.each([
+  [null, "superseded"], ["session", "superseded"],
+  [null, "replaced"], ["session", "replaced"],
+] as const)("does not replay a refusal (session %s, credential %s)", async (sessionId, change) => {
   const request = vi.fn(async () => new Response(null, { status: 401 }));
   vi.stubGlobal("fetch", request);
-  const expired = vi.fn(async () => "superseded" as const);
+  const expired = vi.fn(async () => change);
   const account: ConnectionAccount = {
     async getConnection() {
       return { authorization: "token", sessionId, generation: 1, credentialRevision: 7 };
@@ -47,8 +50,9 @@ it.each([null, "session"])("offers a retry without replay after rotation (sessio
 
   expect(error).toBeInstanceOf(McpCallNotDispatchedError);
   expect(callMayHaveTakenEffect(error)).toBe(false);
-  expect(error.message).toMatch(/retry/i);
+  expect(error.message).toMatch(change === "replaced" ? /reopen/i : /retry/i);
   expect(error.message).not.toMatch(/reconnect/i);
+  if (change === "replaced") expect(error.message).not.toMatch(/retry/i);
   expect(expired).toHaveBeenCalledExactlyOnceWith("https://mcp.example.com", 1, 7);
   expect(request).toHaveBeenCalledTimes(1);
 });

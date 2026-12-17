@@ -15,6 +15,7 @@ import {
   ensureParent,
   entry,
   entryPath,
+  visibleVariant,
   flattenTerms,
   termInventory,
   modelPath,
@@ -2372,21 +2373,9 @@ export async function lookup(
   // EmDash accepts a slug here and returns no resolved entry ID.
   if (action === "Entry.terms" && r.single)
     throw new Error("Open the entry through a Collection binding to read term assignments.");
-  if (
-    action === "Discussion.findPeople" ||
-    (r.kind === "Entry" && ["terms", "lockStatus"].includes(method))
-  ) {
-    const { item, revision } = await entry(api, r);
+  if (action === "Discussion.findPeople" || action === "Entry.lockStatus") {
+    const { revision } = await entry(api, r);
     add(revision ? "draft" : "published", r.collection, r.id);
-    // Every locale shares one assignment list. The term IDs returned for it
-    // can differ by locale, so a pending replacement invalidates all of them.
-    if (
-      action === "Entry.terms" &&
-      pending.some((change) => pendingAssignment(change, r, item, "taxonomies", str(a.taxonomy)))
-    )
-      throw new Error(
-        "Wait for the term replacement to be decided, then read terms() again for the current selection.",
-      );
   }
   switch (action) {
     case "Site.listCollections":
@@ -2839,11 +2828,35 @@ export async function lookup(
       );
     }
     case "Entry.terms": {
-      // The entry requirement above covers assignments. EmDash shows
-      // unresolved translations only to readers with the same draft access.
-      const d = await api.get(current() + "/terms/" + seg(a.taxonomy));
+      // The selection can be tiny even for entries over the body limit.
+      const item = await visibleVariant(api, str(r.collection), str(r.id));
+      if (!item) throw new Error("EmDash returned a different resource. Select it again.");
+      if (r.locale !== undefined && item.locale !== r.locale) throw new Error("The entry moved.");
+      const taxonomy = str(a.taxonomy);
+      // Every locale shares one assignment list. Deleting a family through
+      // a pending translation removes the saved assignments too.
+      const deleting = pending.some(
+        ({ ref, method: operation }) =>
+          ref.kind === "Taxonomy" &&
+          operation === "delete" &&
+          (ref.id === taxonomy ||
+            (temporary(ref.id) &&
+              pending.some((x) => x.key === ref.id && createsTaxonomy(x, taxonomy)))),
+      );
+      if (deleting || pending.some((x) => pendingAssignment(x, r, item, "taxonomies", taxonomy)))
+        throw new Error(
+          "Wait for the taxonomy change to be decided, then read terms() again for the current selection.",
+        );
+      const d = await api.get(current() + "/terms/" + seg(taxonomy));
       const terms = rows(d.terms);
       const unresolved = rows(d.unresolved);
+      // EmDash decides whether to include unpublished sibling assignments
+      // on this request, independently of the earlier visibility lookup.
+      add(
+        item.status === "published" && !unresolved.length ? "published" : "draft",
+        r.collection,
+        r.id,
+      );
       // The provider compares assignments by the first variant when the
       // entry locale has no term. Group IDs cannot be used as term IDs.
       const expectedTermIds = [

@@ -9,7 +9,8 @@ import {
   type McpTool,
 } from "@gadgets/mcp-shared/client";
 import {
-  McpCredentialSupersededError,
+  McpCredentialChangedError,
+  type CredentialChange,
   withClient,
   type ConnectionAccount,
 } from "@gadgets/mcp-shared/connection";
@@ -152,7 +153,7 @@ export class ProviderError extends Error {
     readonly status: number,
     code: unknown,
     details?: Data,
-    readonly credentialSuperseded = false,
+    readonly credentialChange?: CredentialChange,
   ) {
     const known = typeof code === "string" && diagnosticCodes.has(code) ? code : "REQUEST_FAILED";
     super("EmDash request failed (" + status + ", " + known + ").");
@@ -175,7 +176,7 @@ function mcpFailure(error: unknown): never {
       "tools/list",
       "The site's MCP tool catalog exceeds 2 MiB. Ask the site administrator to reduce the enabled tools or their schemas. Search runs after the catalog loads.",
     );
-  if (error instanceof McpCredentialSupersededError) throw error;
+  if (error instanceof McpCredentialChangedError) throw error;
   if (error instanceof McpCallNotDispatchedError)
     throw new McpCallNotDispatchedError("The EmDash MCP request could not be sent.");
   throw new Error("The EmDash MCP request failed.");
@@ -376,10 +377,9 @@ export class EmDashApi implements Source {
           await check();
           return live.setMcpSessionId(...args);
         },
-        async noteCredentialsExpired(...args) {
-          await check();
-          return live.noteCredentialsExpired(...args);
-        },
+        // The account checks the rejected request's own endpoint and generation.
+        // Checking the current epoch first would hide an intervening reconnect.
+        noteCredentialsExpired: (...args) => live.noteCredentialsExpired(...args),
       },
       this.identity,
       onDispatch,
@@ -435,21 +435,21 @@ export class EmDashApi implements Source {
       signal: AbortSignal.timeout(45000),
     });
     if (!response.ok) {
-      const superseded =
-        response.status === 401 &&
-        !visitor &&
-        (await this.account.noteCredentialsExpired(
-          server,
-          auth.generation,
-          auth.credentialRevision,
-        )) === "superseded";
+      const change =
+        response.status === 401 && !visitor
+          ? await this.account.noteCredentialsExpired(
+              server,
+              auth.generation,
+              auth.credentialRevision,
+            )
+          : undefined;
       let error: Data = {};
       try {
         error = obj(obj(JSON.parse(await readTextCapped(response, 32768))).error);
       } catch {
         /* non-JSON HTTP failure */
       }
-      throw new ProviderError(response.status, error.code, undefined, superseded);
+      throw new ProviderError(response.status, error.code, undefined, change || undefined);
     }
     return response;
   }

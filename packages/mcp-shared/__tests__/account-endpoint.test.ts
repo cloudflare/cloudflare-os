@@ -332,7 +332,12 @@ describe("connect initiation nonce", () => {
       server: { ...old, serverId: "new-user" },
     }, Date.now());
     await account.commitReconnect(stageId);
+    const credentialsExpired = vi.fn(async () => undefined);
+    context.storage.kv.put("callback", { credentialsExpired });
+    expect(await account.noteCredentialsExpired(old.endpoint, 0, 0)).toBe("replaced");
     await finishRefresh();
+    expect(await account.noteCredentialsExpired(old.endpoint, 0, 0)).toBe("replaced");
+    expect(credentialsExpired).not.toHaveBeenCalled();
     expect(await account.getConnection(old.endpoint)).toMatchObject({
       authorization: "new-user", sessionId: "new-session",
     });
