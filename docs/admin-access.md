@@ -941,7 +941,9 @@ asks for the new owner, what becomes of the previous one
 and the reason, and says what a transfer does. The tab lists the transfers waiting for approval
 with Approve, offered to a super admin, beside Deny, or Withdraw on the
 admin's own. A workspace whose transfer waits for approval says so and cannot be put in another;
-one held for a new owner to open says that, and a new transfer of it replaces the held one. The
+one held for a new owner to open says that, and a new transfer of it, once approved, replaces
+the held one. A workspace with a content access request waiting says that too, and is held out of
+a transfer for as long, as the server would refuse it. The
 Audit tab decides a pending transfer from its record too, and marks each step of one **Ownership
 transfer**. Whether admin writes are on is not sent to the page, so a transfer asked for while they
 are off is refused there.

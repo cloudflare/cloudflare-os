@@ -214,6 +214,57 @@ describe('AdminWorkspacesPanel', () => {
     expect(buttons('Transfer Standup notes')).toHaveLength(1)
   })
 
+  it('holds a workspace with a content access request waiting out of a transfer, and says why', async () => {
+    const { transfer: _none, ...content } = transferRequest({ id: 'request-content' })
+    await render(fakeAdmin([LAUNCH, STANDUP], [content]))
+
+    expect(container.textContent).toContain('Content request pending')
+    expect(container.textContent).not.toContain('Transfers waiting for approval')
+    expect(buttons('Transfer Launch tracker')).toEqual([])
+    expect(buttons('Transfer Standup notes')).toHaveLength(1)
+  })
+
+  it('says so when the waiting requests cannot be listed, and lists them on a retry', async () => {
+    const admin = fakeAdmin([LAUNCH], [transferRequest()])
+    admin.listContentAccessRequests.mockRejectedValueOnce(new Error('unreachable'))
+    await render(admin)
+    expect(container.textContent).toContain('Couldn’t load which transfers are waiting')
+    expect(container.textContent).toContain('Launch tracker')
+
+    await click(button('Retry'))
+    expect(container.textContent).not.toContain('Couldn’t load which transfers are waiting')
+    expect(container.textContent).toContain('Transfers waiting for approval')
+  })
+
+  it('names the workspaces it will transfer, and keeps the draft of a reason that is too long', async () => {
+    const admin = await render()
+    await click(checkbox('Select Launch tracker'))
+    await click(checkbox('Select Standup notes'))
+    await click(button('Transfer 2 selected'))
+    const chosen = document.body.querySelector('[aria-label="Workspaces to transfer"]')
+    expect(chosen?.textContent).toContain('Launch tracker')
+    expect(chosen?.textContent).toContain(STANDUP.id)
+
+    await type(field('New owner'), 'alice@example.test')
+    await type(field<HTMLTextAreaElement>('Reason'), 'x'.repeat(501))
+    await click(button('Transfer'))
+    expect(document.body.textContent).toContain('Keep the reason to 500 characters or fewer.')
+    expect(admin.requestOwnershipTransfer).not.toHaveBeenCalled()
+    expect(field('New owner').value).toBe('alice@example.test')
+  })
+
+  it('moves focus to the tab’s heading when a decision takes the last waiting transfer away', async () => {
+    const admin = fakeAdmin([LAUNCH], [transferRequest()])
+    await render(admin)
+    admin.listContentAccessRequests.mockResolvedValue([])
+    const approve = button('Approve')
+    approve.focus()
+    await click(approve)
+
+    expect(container.textContent).not.toContain('Transfers waiting for approval')
+    expect(document.activeElement?.textContent).toBe('Workspaces')
+  })
+
   it('still shows a transfer as held after a later request for the workspace was denied', async () => {
     await render(fakeAdmin([STANDUP], [
       transferRequest({
@@ -264,9 +315,10 @@ describe('AdminWorkspacesPanel', () => {
     await click(button('Transfer Launch tracker'))
     await ask('alice@example.test')
 
-    expect(addToast).toHaveBeenLastCalledWith({
-      title: 'Couldn’t transfer Launch tracker', description: 'This workspace changed owner.', variant: 'error',
-    })
+    // Not "not transferred": an answer that never came leaves that unknown.
+    expect(addToast.mock.calls).toEqual([[{
+      title: 'Transfer not confirmed: Launch tracker', description: 'This workspace changed owner.', variant: 'error',
+    }]])
   })
 
   it('stops asking once a refusal is not about the workspace asked for', async () => {
@@ -288,7 +340,8 @@ describe('AdminWorkspacesPanel', () => {
     expect(admin.approveOwnershipTransfer).toHaveBeenCalledWith('request-1')
     expect(addToast).toHaveBeenLastCalledWith(expect.objectContaining({
       title: 'Approved: Launch tracker',
-      description: 'It becomes alice@example.test’s when they open it, within 24 hours.',
+      description: 'It becomes alice@example.test’s once they open it and confirm their accounts, within ' +
+        '24 hours. It is not in their list until then, so send them its link.',
     }))
   })
 

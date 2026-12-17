@@ -1,6 +1,10 @@
 import { useState } from 'react'
 import { Button, Dialog, Input, Radio, Textarea } from '@cloudflare/kumo'
-import { ADMIN_TRANSFER_LIFETIME_SECONDS, type AdminWorkspaceRecord } from '@gadgets/workshop-shared/api'
+import {
+  ADMIN_TRANSFER_LIFETIME_SECONDS,
+  MAX_ADMIN_ACCESS_REASON_LENGTH,
+  type AdminWorkspaceRecord,
+} from '@gadgets/workshop-shared/api'
 
 /** What the dialog asks for: who takes the workspaces over, what becomes of their owners, and why. */
 export type TransferRequest = { newOwner: string; keepPreviousOwner: boolean; reason: string }
@@ -32,7 +36,11 @@ export const TransferOwnershipDialog = ({ workspaces, superAdmin, onCancel, onRe
 
   const newOwner = to.trim()
   const toError = newOwner === '' ? 'Enter the new owner.' : refused
-  const reasonError = reason.trim() === '' ? 'Enter a reason. Admins read it in the audit log.' : undefined
+  const reasonError = reason.trim() === ''
+    ? 'Enter a reason. Admins read it in the audit log.'
+    : reason.trim().length > MAX_ADMIN_ACCESS_REASON_LENGTH
+      ? `Keep the reason to ${MAX_ADMIN_ACCESS_REASON_LENGTH} characters or fewer.`
+      : undefined
 
   const owners = [...new Map(workspaces.map(({ owner }) => [owner.id, owner])).values()]
   const from = owners.length === 1 ? owners[0].name : 'their owners'
@@ -77,6 +85,18 @@ export const TransferOwnershipDialog = ({ workspaces, superAdmin, onCancel, onRe
             </Dialog.Description>
           </div>
 
+          <ul className="max-h-40 space-y-2 overflow-y-auto rounded-lg border border-kumo-line p-3" aria-label="Workspaces to transfer">
+            {workspaces.map((workspace) => (
+              <li key={workspace.id}>
+                <span className="block text-sm text-kumo-default break-words">
+                  {workspace.title || 'Untitled'}
+                  {owners.length > 1 && <span className="text-kumo-subtle"> · from {workspace.owner.name}</span>}
+                </span>
+                <span className="block font-mono text-xs text-kumo-subtle break-all">{workspace.id}</span>
+              </li>
+            ))}
+          </ul>
+
           <Input
             label="New owner"
             placeholder="name@company.com"
@@ -111,6 +131,12 @@ export const TransferOwnershipDialog = ({ workspaces, superAdmin, onCancel, onRe
                   ? `Everyone keeps their access, ${from} included.`
                   : `Everyone but ${from} keeps their access.`}
               </li>
+              {previousOwner === 'remove' && (
+                <li>
+                  Share links {from} made stop working, and so does every copy of anyone else&rsquo;s
+                  link. Invitations not yet used have to be sent again.
+                </li>
+              )}
               <li>
                 Connections people added keep running on the accounts that created them until
                 replaced. Built-in ones are removed and set up again from the new owner&rsquo;s
@@ -118,8 +144,9 @@ export const TransferOwnershipDialog = ({ workspaces, superAdmin, onCancel, onRe
               </li>
               <li>
                 A workspace whose connections ask the new owner to choose an account changes hands
-                when they open it. If they don&rsquo;t within {ADMIN_TRANSFER_LIFETIME_SECONDS / 3600} hours,
-                it stays where it is.
+                once they open it and confirm their accounts. It is not in their list until then,
+                so send them its link. If they don&rsquo;t within{' '}
+                {ADMIN_TRANSFER_LIFETIME_SECONDS / 3600} hours, it stays where it is.
               </li>
               <li>Everyone&rsquo;s open sessions reconnect, and members see who the new owner is.</li>
             </ul>

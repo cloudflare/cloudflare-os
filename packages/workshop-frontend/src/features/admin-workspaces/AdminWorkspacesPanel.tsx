@@ -29,19 +29,20 @@ const queryFor = ({ owner, query }: Filter, cursor?: string): AdminWorkspaceQuer
   limit: PAGE_SIZE,
 })
 
-// What is under way for a workspace, of its transfers: one `waiting` for a super admin, or for
-// the workspace's answer to an approval, during which the server takes no other request for it;
-// and one `held` for a new owner who has not opened the workspace yet, which only a later
+// What is under way for a workspace, of the admins' requests for it: one `waiting` for a super
+// admin, or for the workspace's answer to an approval, during which the server takes no other
+// request for it, whether it asks to transfer the workspace or to read its content; and a
+// transfer `held` for a new owner who has not opened the workspace yet, which only a later
 // approval replaces. So the two are told apart: a request denied after a transfer was held leaves
 // that transfer held. A transfer held for an owner the workspace has since left is over.
-type TransfersUnderWay = { waiting?: AdminContentRequest; held?: AdminContentRequest }
+type RequestsUnderWay = { waiting?: AdminContentRequest; held?: AdminContentRequest }
 
-const transfersOf = (workspace: AdminWorkspaceRecord, transfers: AdminContentRequest[]): TransfersUnderWay => {
-  const latestFirst = transfers
+const requestsOf = (workspace: AdminWorkspaceRecord, requests: AdminContentRequest[]): RequestsUnderWay => {
+  const latestFirst = requests
     .filter((made) => made.workspaceId === workspace.id)
     .toSorted((a, b) => b.requestedAt.getTime() - a.requestedAt.getTime())
-  const waiting = latestFirst.find((made) =>
-    made.state === 'pending' || (made.state === 'approved' && made.transfer?.completed === undefined))
+  const waiting = latestFirst.find((made) => made.state === 'pending' ||
+    (made.state === 'approved' && made.grantId === undefined && made.transfer?.completed === undefined))
   // The latest approval the workspace answered is the one it acted on.
   const answered = latestFirst.find((made) => made.state === 'approved' && made.transfer?.completed !== undefined)
   const held = answered?.transfer?.completed === false && answered.workspaceOwner === workspace.owner.id
@@ -49,31 +50,28 @@ const transfersOf = (workspace: AdminWorkspaceRecord, transfers: AdminContentReq
   return { ...(waiting && { waiting }), ...(held && { held }) }
 }
 
-// What came of the transfers asked for at once, as a toast: an error when any failed.
+// What came of the transfers the server took, as one toast. A transfer that came back failed is
+// said apart, with the server's reason (see requestTransfers()): it is not counted here.
 const outcomeToast = (made: AdminContentRequest[], newOwner: string) => {
   const count = (matches: (request: AdminContentRequest) => boolean) => made.filter(matches).length
-  const owned = count((request) => request.state === 'approved' && request.transfer?.completed === true)
-  const held = count((request) => request.state === 'approved' && request.transfer?.completed === false)
+  const owned = count((request) => request.transfer?.completed === true)
+  const held = count((request) => request.transfer?.completed === false)
   const waiting = count((request) => request.state === 'pending')
-  const failed = made.length - owned - held - waiting
   const one = made.length === 1
   const what = one ? made[0].workspaceTitle || 'Untitled' : `${made.length} workspaces`
   return {
-    title: failed > 0
-      ? `Couldn’t transfer ${one ? what : `${failed} of ${what}`}`
-      : owned === made.length ? `Transferred ${what}`
+    title: owned === made.length ? `Transferred ${what}`
       : waiting === made.length ? `Requested the transfer of ${what}`
       : held === made.length ? `Approved the transfer of ${what}`
       : `Asked to transfer ${what}`,
     description: one
-      ? transferOutcome(made[0]) ?? made[0].error ?? 'A super admin can approve it here or in the Audit tab.'
+      ? transferOutcome(made[0]) ?? 'A super admin can approve it here or in the Audit tab.'
       : [
         [owned, `owned by ${newOwner} now`],
-        [held, 'theirs once they open it'],
+        [held, 'theirs once they open it and confirm their accounts'],
         [waiting, 'waiting for a super admin'],
-        [failed, 'not transferred'],
       ].filter(([n]) => n !== 0).map(([n, text]) => `${n} ${text}`).join(', ') + '.',
-    variant: failed > 0 ? 'error' as const : 'success' as const,
+    variant: 'success' as const,
   }
 }
 
@@ -99,13 +97,20 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
   const [nextCursor, setNextCursor] = useState<string>()
   const [failed, setFailed] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
-  // Every transfer request the deployment still keeps, pending or resolved within the last day.
-  const [transfers, setTransfers] = useState<AdminContentRequest[]>([])
+  // Every request the deployment still keeps, pending or resolved within the last day: those to
+  // transfer a workspace and those to read one's content, since either holds up another.
+  const [requests, setRequests] = useState<AdminContentRequest[]>([])
+  // The requests could not be listed, so none waiting is shown and no row says one waits.
+  const [requestsFailed, setRequestsFailed] = useState(false)
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set())
   // The workspaces the open dialog asks about: those selected, or the one whose row asked.
   const [asking, setAsking] = useState<AdminWorkspaceRecord[] | null>(null)
   const [hint, setHint] = useState(false)
-  const pendingHeading = useId()
+  const pendingHeadingId = useId()
+  const heading = useRef<HTMLHeadingElement>(null)
+  const pendingHeading = useRef<HTMLHeadingElement>(null)
+  // Set by a decision, whose card goes with the focus it held once the requests are listed again.
+  const refocus = useRef(false)
   // The listing in force, which a page asked for under an earlier one must not be added to.
   const listing = useRef(0)
 
@@ -125,13 +130,20 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
         setFailed(true)
       },
     )
-    // A listing that fails, as from a backend older than transfers, leaves the rows without their
-    // badges: the workspaces still show.
+    // The workspaces show without the requests: a failure to list those is said where the ones
+    // waiting would be.
     admin.listContentAccessRequests().then(
-      (requests) => {
-        if (!stale) setTransfers(requests.filter((request) => request.transfer !== undefined))
+      (listed) => {
+        if (stale) return
+        setRequests(listed)
+        setRequestsFailed(false)
       },
-      (err: unknown) => logRpcFailure('Failed to list the ownership transfers:', err),
+      (err: unknown) => {
+        if (stale) return
+        logRpcFailure('Failed to list the requests waiting on workspaces:', err)
+        setRequests([])
+        setRequestsFailed(true)
+      },
     )
     return () => {
       stale = true
@@ -140,8 +152,21 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
     }
   }, [admin, filter, loads])
 
+  // A decision's card goes once the requests are listed again, and the focus its button held with
+  // it: the next card's place takes it, or the tab's heading when no transfer waits any more.
+  useEffect(() => {
+    if (!refocus.current) return
+    refocus.current = false
+    if (document.activeElement === null || document.activeElement === document.body) {
+      (pendingHeading.current ?? heading.current)?.focus()
+    }
+  }, [requests])
+
+  // Lists again from the first page. The rows stay while it loads, but not the cursor, which pages
+  // the listing being replaced.
   const reload = () => {
     setSelectedIds(new Set())
+    setNextCursor(undefined)
     setLoads((n) => n + 1)
   }
 
@@ -165,10 +190,10 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
   }
 
   const shown = workspaces ?? []
-  // A workspace whose transfer waits can't be put in another; one held for a new owner can.
-  const selectable = shown.filter((workspace) => transfersOf(workspace, transfers).waiting === undefined)
+  // A workspace with a request waiting can't be put in a transfer; one held for a new owner can.
+  const selectable = shown.filter((workspace) => requestsOf(workspace, requests).waiting === undefined)
   const selected = selectable.filter((workspace) => selectedIds.has(workspace.id))
-  const pending = transfers.filter((request) => request.state === 'pending')
+  const pending = requests.filter((request) => request.transfer !== undefined && request.state === 'pending')
 
   const toggle = (id: string) => {
     setHint(false)
@@ -216,7 +241,18 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
       }
     }
     setAsking(null)
-    if (made.length > 0) toasts.add(outcomeToast(made, newOwner))
+    // Failed covers a workspace's refusal and an answer that never came, after which it may have
+    // changed hands all the same: each is said with the server's own account of it.
+    const taken = made.filter((request) => request.state !== 'failed')
+    for (const request of made) {
+      if (request.state !== 'failed') continue
+      toasts.add({
+        title: `Transfer not confirmed: ${request.workspaceTitle || 'Untitled'}`,
+        description: request.error,
+        variant: 'error',
+      })
+    }
+    if (taken.length > 0) toasts.add(outcomeToast(taken, newOwner))
     reload()
     return undefined
   }
@@ -224,7 +260,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-lg font-semibold text-kumo-strong">Workspaces</h2>
+        <h2 ref={heading} tabIndex={-1} className="text-lg font-semibold text-kumo-strong">Workspaces</h2>
         <p className="text-sm text-kumo-subtle mt-0.5">
           Every workspace on the deployment, by owner. Listing them shows their titles and owners,
           never their content. Transferring one gives it a new owner, once a super admin asks for
@@ -232,9 +268,19 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
         </p>
       </div>
 
+      {requestsFailed && (
+        <section className={CARD}>
+          <p role="alert" className="text-sm text-kumo-danger">
+            Couldn’t load which transfers are waiting, so none can be approved or denied here and no
+            workspace is marked.
+          </p>
+          <Button variant="secondary" size="sm" className="mt-3" onClick={reload}>Retry</Button>
+        </section>
+      )}
+
       {pending.length > 0 && (
-        <section className={CARD} aria-labelledby={pendingHeading}>
-          <h3 id={pendingHeading} className="text-lg font-semibold text-kumo-strong">
+        <section className={CARD} aria-labelledby={pendingHeadingId}>
+          <h3 ref={pendingHeading} id={pendingHeadingId} tabIndex={-1} className="text-lg font-semibold text-kumo-strong">
             Transfers waiting for approval
           </h3>
           <ul className="mt-4 space-y-3">
@@ -256,7 +302,10 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
                   userId={userId}
                   approvable
                   superAdmin={superAdmin}
-                  onDecided={reload}
+                  onDecided={() => {
+                    refocus.current = true
+                    reload()
+                  }}
                 />
               </li>
             ))}
@@ -359,7 +408,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
                   </Table.Row>
                 )}
                 {shown.map((workspace) => {
-                  const { waiting: waitingRequest, held } = transfersOf(workspace, transfers)
+                  const { waiting: waitingRequest, held } = requestsOf(workspace, requests)
                   const waiting = waitingRequest !== undefined
                   const title = workspace.title || 'Untitled'
                   return (
@@ -373,7 +422,11 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
                       <Table.Cell>
                         <span className="flex flex-wrap items-center gap-1.5">
                           <span className="text-sm text-kumo-default break-words">{title}</span>
-                          {waiting && <Badge variant="info">Transfer pending</Badge>}
+                          {waiting && (
+                            <Badge variant="info">
+                              {waitingRequest.transfer ? 'Transfer pending' : 'Content request pending'}
+                            </Badge>
+                          )}
                           {held && (
                             <Badge variant="orange">Waiting for {held.transfer?.newOwner} to open it</Badge>
                           )}
