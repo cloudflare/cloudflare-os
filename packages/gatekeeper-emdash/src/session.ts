@@ -60,6 +60,7 @@ import {
   termEditNeedsReview,
   projectChange,
   requireWidgetOrder,
+  requireTrashVersion,
   requireReplacementGrant,
   requireMenuSpace,
   requireMenuOrder,
@@ -1431,8 +1432,16 @@ export class Actions {
       auto: verdict(r, method, input, requiresReview),
       createdAt: new Date().toISOString(),
     };
-    if (r.kind === "TrashedEntry")
+    if (r.kind === "TrashedEntry") {
       change.trashPage = this.storage.kv.get<TrashPage>(trashPageKey(r.collection, r.id));
+      if (method === "deletePermanently") {
+        if (temporary(r.id) || temporary(r.collection))
+          throw new ActionApplyError(
+            "Wait for the entry to appear in listTrash() before deleting it permanently.",
+          );
+        await requireTrashVersion(this.api, r, input.expectedDeletedAt, change.trashPage);
+      }
+    }
     if (method === "acquireLock" || method === "releaseLock") {
       // One editor per binding, connection and chat. A later turn can release
       // its own lease without sending Workshop branch IDs to the site.
@@ -1531,6 +1540,24 @@ export class Actions {
       } else if (r.kind === "Menu") {
         this.#checkPendingMenu(view, change);
         if (method !== "rename") this.#submitting.set(change, view.branch);
+      } else if (r.kind === "WidgetArea") {
+        const area = this.#ref(r, epoch);
+        for (const prior of this.#pendingAndSubmitting(view)) {
+          if (
+            prior.epoch !== epoch ||
+            prior.ref.kind !== "WidgetArea" ||
+            (prior.method !== "delete" && method !== "delete")
+          )
+            continue;
+          if (
+            this.#ref(prior.ref, epoch).id === area.id &&
+            this.#targetId(prior, epoch) === this.#targetId(change, epoch)
+          )
+            throw new ActionApplyError(
+              "Wait for the pending widget area decision and read the saved area again.",
+            );
+        }
+        this.#submitting.set(change, view.branch);
       } else if (r.kind === "Section") {
         this.#checkSectionRename(view, change);
         this.#submitting.set(change, view.branch);

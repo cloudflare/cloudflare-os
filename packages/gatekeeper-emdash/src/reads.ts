@@ -803,6 +803,12 @@ export function menuFingerprint(items: unknown) {
   );
 }
 
+/** Bind area deletion to this exact ordered inventory, including widget configuration. */
+export function widgetsVersion(api: Source, area: Data) {
+  if (!Array.isArray(area.widgets) || !area.id) return undefined;
+  return sha256Hex(canonicalJson([api.origin, area.id, area.name, area.widgets], "widget area"));
+}
+
 export function menuVersion(api: Source, menuId: unknown, baseline: string) {
   // Even two empty menus, or a replacement under the same name, are distinct.
   return digest([api.origin, str(menuId), baseline]);
@@ -1800,7 +1806,7 @@ export async function lookup(
         staleActions.add(change.key);
     }
   }
-  function checkLayoutTarget(row: Data, menuBaseline?: string) {
+  function checkLayoutTarget(row: Data, baseline?: string) {
     for (const change of pending) {
       if (!sameResource(r, change)) continue;
       if (
@@ -1808,7 +1814,10 @@ export async function lookup(
         change.targetId !== row.id ||
         (r.kind === "Menu" &&
           changesAllMenuItems(change.method) &&
-          change.menuBaseline !== menuBaseline) ||
+          change.menuBaseline !== baseline) ||
+        (r.kind === "WidgetArea" &&
+          change.method === "delete" &&
+          (!baseline || change.args.expectedWidgetsVersion !== baseline)) ||
         (change.method === "delete" && !matchesLayoutDeletion(change, r.kind, row))
       )
         staleActions.add(change.key);
@@ -2956,11 +2965,28 @@ export async function lookup(
             throw error;
           });
       const kind = sections ? "Section" : "WidgetArea";
-      const visible = rows(data.items).filter(
-        (row) =>
-          supportsResourceKey(sections ? row.slug : row.name) &&
-          !pending.some((x) => matchesLayoutDeletion(x, kind, row)),
-      );
+      const visible: Data[] = [];
+      for (const row of rows(data.items)) {
+        if (!supportsResourceKey(sections ? row.slug : row.name)) continue;
+        const deletion = pending.find((x) => matchesLayoutDeletion(x, kind, row));
+        if (deletion) {
+          if (sections) continue;
+          // The inventory can omit the widgets. Verify the same detail
+          // that a pending deletion must still match at dispatch.
+          try {
+            const saved = record(await api.get("widget-areas/" + seg(row.name)));
+            if (
+              matchesLayoutDeletion(deletion, kind, saved) &&
+              deletion.args.expectedWidgetsVersion &&
+              deletion.args.expectedWidgetsVersion === (await widgetsVersion(api, saved))
+            )
+              continue;
+          } catch {
+            // A failed detail check must not hide a saved area.
+          }
+        }
+        visible.push(row);
+      }
       return page(
         { ...data, items: visible },
         // Each inventory has one site-wide permission, including section
@@ -2973,9 +2999,12 @@ export async function lookup(
       const section = r.kind === "Section";
       const x = record(await api.get((section ? "sections/" : "widget-areas/") + id()));
       if (r.pin) assertId(x, r.pin);
-      checkLayoutTarget(x);
+      const version = section ? undefined : await widgetsVersion(api, x);
+      checkLayoutTarget(x, version);
       add(section ? "sections" : "widget-areas");
-      return result(section ? sectionInfo(x) : pick(x, "name label widgets"));
+      return result(
+        section ? sectionInfo(x) : { ...pick(x, "name label widgets"), widgetsVersion: version },
+      );
     }
     case "PluginTools.list":
     case "PluginTools.getTool": {

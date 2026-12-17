@@ -319,8 +319,10 @@ export class Test extends DurableObject {
         }
         if (!fallback) throw Error("missing widget area fallback");
         using area = await session.getWidgetArea("one");
-        if ((await area.read()).name !== "one") throw Error("wrong widget area");
-        await area.delete();
+        const areaDetails = await area.read();
+        if (areaDetails.name !== "one" || !areaDetails.widgetsVersion)
+          throw Error("wrong widget area");
+        await area.delete(areaDetails.widgetsVersion);
         await facet.rejectAction(queue.actions[2].id);
       }
       if (kind === "PluginTools") {

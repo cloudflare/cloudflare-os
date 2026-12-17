@@ -318,6 +318,12 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (x.method === "retryCollectionDeletion")
     summary =
       "Resume deleting this collection. Maintenance can permanently drop its content table.";
+  if (x.method === "deletePermanently")
+    summary =
+      "Permanently delete this Trash entry and its entire revision history. A simultaneous restore and deletion can still race the final check.";
+  if (x.ref.kind === "WidgetArea" && x.method === "delete")
+    summary =
+      "Delete this widget area and every widget in it. A simultaneous widget change after the final check can also be deleted.";
   if (x.method === "createMenu")
     summary =
       "Create a menu for this locale. It may immediately replace fallback navigation, even if empty.";
@@ -418,6 +424,8 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
     const values = Object.entries(x.args).filter(([, value]) => value !== undefined);
     for (const [key, value] of values) {
       if (x.method === "replaceImage" && key === "expectedVersion") continue;
+      if (x.ref.kind === "WidgetArea" && x.method === "delete" && key === "expectedWidgetsVersion")
+        continue;
       const label = words(key);
       const heading = label[0].toUpperCase() + label.slice(1);
       if (typeof value === "string") preview.verbatim(heading, value);

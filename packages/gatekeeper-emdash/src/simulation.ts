@@ -1216,17 +1216,19 @@ export async function overlay(
   if (r.kind === "Byline" && unavailableBylines(changes).has(str(r.id)))
     throw new Error("This byline or its translation source was deleted.");
   if (r.kind === "Collection" && method === "listTrash") {
-    const leaving = new Set(
-      changes
-        .filter(
-          ({ ref, method: operation }) =>
+    result.value = rows(result.value).filter(
+      (item) =>
+        !changes.some(
+          ({ ref, method: operation, args: input }) =>
             ref.kind === "TrashedEntry" &&
             ref.collection === r.id &&
-            (operation === "restore" || operation === "deletePermanently"),
-        )
-        .map(({ ref }) => ref.id),
+            ref.id === item.id &&
+            (operation === "restore" ||
+              (operation === "deletePermanently" &&
+                item.deletedAt &&
+                input.expectedDeletedAt === item.deletedAt)),
+        ),
     );
-    result.value = rows(result.value).filter((item) => !leaving.has(str(item.id)));
     return result;
   }
   if (r.kind === "Collection" && method === "listEntries" && Array.isArray(result.value)) {
@@ -1440,6 +1442,7 @@ export async function overlay(
           "Wait for EmDash to assign the replacement menu item IDs before reading the menu.",
         );
       if (r.kind === "Menu" || r.kind === "WidgetArea") {
+        if (r.kind === "WidgetArea") delete value.widgetsVersion;
         const key = r.kind === "Menu" ? "items" : "widgets";
         const list = rows(value[key] ?? []);
         if (r.kind === "Menu" && x.method !== "rename") {

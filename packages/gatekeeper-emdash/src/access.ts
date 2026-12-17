@@ -200,22 +200,28 @@ export type TrashPage = { cursor?: string; locale?: string };
 
 /** A cursor locates a page, never proves membership. Check that page first.
  * If the entry has been restored and trashed again, it can precede the cursor. */
-export async function inTrash(api: Source, collection: string, id: string, hint?: TrashPage) {
+export async function trashEntry(api: Source, collection: string, id: string, hint?: TrashPage) {
   const path = collectionPath(collection) + "/trash";
   if (hint) {
     try {
       const page = await sizedPage(api, path, hint, 40);
       if (page.nextCursor && page.nextCursor === hint.cursor)
         throw new Error("EmDash repeated a trash page.");
-      if (rows(page.items).some((row) => row.id === id)) return true;
+      const item = rows(page.items).find((row) => row.id === id);
+      if (item) return item;
     } catch (error) {
       if (!(error instanceof ProviderError && error.code === "INVALID_CURSOR")) throw error;
     }
   }
-  return pagedAccess(
+  let found: Data | undefined;
+  await pagedAccess(
     (cursor) => sizedPage(api, path, { cursor }, 100),
-    (row) => [str(row.id)],
+    (row) => {
+      if (row.id === id) found = row;
+      return [str(row.id)];
+    },
   )(id);
+  return found;
 }
 
 /** Only removal routes accept an entry in Trash. */

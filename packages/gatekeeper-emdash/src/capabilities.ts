@@ -282,8 +282,8 @@ class TrashedEntry extends RpcTarget implements T.EmDashTrashedEntry {
     return new Entry(this.#s.child("Entry", idCreated));
   }
 
-  async deletePermanently(): Promise<void> {
-    await this.#s.write("deletePermanently");
+  async deletePermanently(expectedDeletedAt: string): Promise<void> {
+    await this.#s.write("deletePermanently", { expectedDeletedAt });
   }
 }
 
@@ -1043,6 +1043,7 @@ class WidgetArea extends RpcTarget implements T.EmDashWidgetArea {
     name: string;
     label: string;
     widgets: (T.EmDashWidget & { id: string })[];
+    widgetsVersion?: string;
   }> {
     return this.#s.read("read");
   }
@@ -1063,6 +1064,7 @@ class LayoutWidgetArea extends RpcTarget implements T.EmDashLayoutWidgetArea {
     name: string;
     label: string;
     widgets: (T.EmDashWidget & { id: string })[];
+    widgetsVersion?: string;
   }> {
     return this.#s.read("read");
   }
@@ -1083,8 +1085,8 @@ class LayoutWidgetArea extends RpcTarget implements T.EmDashLayoutWidgetArea {
     await this.#s.write("reorder", { ids });
   }
 
-  async delete(): Promise<void> {
-    await this.#s.write("delete");
+  async delete(expectedWidgetsVersion: string): Promise<void> {
+    await this.#s.write("delete", { expectedWidgetsVersion });
   }
 }
 

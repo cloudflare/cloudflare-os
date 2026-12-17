@@ -39,6 +39,10 @@ const origin = "https://news.example.com";
 const base = origin + "/_emdash/admin";
 const article: Ref = { kind: "Entry", collection: "posts", id: "en1", locale: "en", single: true };
 const collectionEntry: Ref = { ...article, single: false };
+const deletedAt = "2026-06-01T08:00:00Z";
+function trashArgs(method: string) {
+  return method === "deletePermanently" ? { expectedDeletedAt: deletedAt } : {};
+}
 const model = {
   id: "c1",
   slug: "posts",
@@ -3574,10 +3578,10 @@ describe("queued changes", () => {
       get.mockImplementation(async (_path, params) =>
         params?.cursor
           ? { items: [{ id: "remaining" }] }
-          : { items: [{ id: story.id }], nextCursor: "more" },
+          : { items: [{ id: story.id, deletedAt }], nextCursor: "more" },
       );
       const entry = editing.child("TrashedEntry", story.id);
-      await entry.write(method);
+      await entry.write(method, trashArgs(method));
       const trash = editing.pages("listTrash");
       expect(await trash.next()).toEqual([]);
       expect(queue.authorizeObservation.mock.calls.at(-1)?.[0].subresources).toEqual(
@@ -3593,6 +3597,35 @@ describe("queued changes", () => {
       expect(await editing.read("listTrash")).toMatchObject([{ id: story.id }]);
     },
   );
+  it("binds permanent deletion and its preview to one trip through Trash", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    const entry = posts.child("TrashedEntry", story.id);
+    const row = { ...story, deletedAt };
+    get.mockResolvedValue({ items: [row] });
+    const [selected] = await posts.read<Data[]>("listTrash");
+    const remove = () =>
+      entry.write("deletePermanently", { expectedDeletedAt: selected.deletedAt });
+    await expect(entry.write("deletePermanently")).rejects.toThrow("deletedAt");
+    row.deletedAt = "2026-06-02T08:00:00Z";
+    await expect(remove()).rejects.toThrow("deletedAt");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    row.deletedAt = deletedAt;
+    await remove();
+    const [id, approval] = queue.submitAction.mock.calls[0];
+    expect(approval.autoApprovable).toBe(false);
+    expect(JSON.stringify(approval)).toContain(deletedAt);
+    expect(await posts.read("listTrash")).toEqual([]);
+    row.deletedAt = "2026-06-03T08:00:00Z";
+    expect(await posts.read("listTrash")).toMatchObject([
+      { id: story.id, deletedAt: row.deletedAt },
+    ]);
+    const { failed } = await actions.applyResult(id);
+    expect(failed?.message).toContain("Review listTrash()");
+    expect(failed?.retryable).toBe(false);
+    expect(failed?.outcomeUnknown).toBeFalsy();
+    expect(send).not.toHaveBeenCalled();
+  });
   it("verifies past author names without opening a deleted collection", async () => {
     const { get, session, queue, api } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
@@ -3681,7 +3714,7 @@ describe("queued changes", () => {
         expect(path).toBe("content/posts/trash");
         expect(params?.locale).toBe("fr");
         const n = Number(params?.cursor ?? 0);
-        return { items: [{ id: "row-" + n }], nextCursor: String(n + 1) };
+        return { items: [{ id: "row-" + n, deletedAt }], nextCursor: String(n + 1) };
       });
       const pages = posts.pages("listTrash", { options: { locale: "fr" } });
       for (let i = 0; i <= 105; i++) expect(await pages.next()).toMatchObject([{ id: "row-" + i }]);
@@ -3693,7 +3726,7 @@ describe("queued changes", () => {
       expect(await canRead(api, observed)).toEqual([true]);
       expect(get).toHaveBeenCalledTimes(1);
       const reopened = await session({ kind: "Collection", id: "posts" });
-      await reopened.child("TrashedEntry", "row-105").write(method);
+      await reopened.child("TrashedEntry", "row-105").write(method, trashArgs(method));
       get.mockClear();
       await actions.apply(queue.submitAction.mock.calls[0][0]);
       expect(get.mock.calls).toEqual([
@@ -3727,13 +3760,14 @@ describe("queued changes", () => {
   it.each(["restore", "deletePermanently"])("shrinks trash pages before %s", async (method) => {
     const { session, actions, get, send, queue } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
-    await posts.child("TrashedEntry", "gone").write(method);
     get.mockImplementation(async (path, params) => {
       expect(path).toBe("content/posts/trash");
       if (!params?.cursor) return { items: [], nextCursor: "later" };
       if (Number(params.limit) > 50) throw new ResponseTooLargeError();
-      return { items: [{ id: "gone" }] };
+      return { items: [{ id: "gone", deletedAt }] };
     });
+    await posts.child("TrashedEntry", "gone").write(method, trashArgs(method));
+    get.mockClear();
     await actions.apply(queue.submitAction.mock.calls[0][0]);
     expect(get.mock.calls.map(([, p]) => [p?.cursor, p?.limit])).toEqual([
       [undefined, 100],
@@ -10569,7 +10603,9 @@ describe("domain behavior and observer coverage", () => {
       const args =
         kind === "Menu"
           ? { expectedItemsVersion: (await resource.read<Data>("read")).itemsVersion }
-          : {};
+          : kind === "WidgetArea"
+            ? { expectedWidgetsVersion: (await resource.read<Data>("read")).widgetsVersion }
+            : {};
       queue.authorizeObservation.mockClear();
       await resource.write("delete", args);
       expect(queue.authorizeObservation).not.toHaveBeenCalled();
@@ -10663,6 +10699,54 @@ describe("domain behavior and observer coverage", () => {
       "exactly once",
     );
     expect(send).not.toHaveBeenCalled();
+  });
+  it.each(["add", "remove", "reorder", "edit"])(
+    "invalidates widget area deletion after a widget %s",
+    async (method) => {
+      const { session, get, actions, queue, send } = setup();
+      const layout = await session({ kind: "Layout" });
+      const area = layout.child("WidgetArea", "footer");
+      const row = { id: "area", name: "footer", label: "Footer" };
+      const widgets = [
+        { id: "a", content: "First" },
+        { id: "b", content: "Second" },
+      ];
+      get.mockImplementation(async (path) =>
+        path === "widget-areas" ? { items: [row] } : { ...row, widgets },
+      );
+      const current = await area.read<Data>("read");
+      const remove = () => area.write("delete", { expectedWidgetsVersion: current.widgetsVersion });
+      await expect(area.write("delete")).rejects.toThrow("widgetsVersion");
+      await remove();
+      const [id, approval] = queue.submitAction.mock.calls[0];
+      expect(approval.autoApprovable).toBe(false);
+      expect(JSON.stringify(approval)).toContain("every widget");
+      expect(await layout.read("listWidgetAreas")).toEqual([]);
+      await expect(area.read("read")).rejects.toThrow("deleted");
+      if (method === "add") widgets.push({ id: "c", content: "Third" });
+      if (method === "remove") widgets.pop();
+      if (method === "reorder") widgets.reverse();
+      if (method === "edit") widgets[0].content = "Updated";
+      expect(await layout.read("listWidgetAreas")).toMatchObject([{ name: "footer" }]);
+      expect((await area.read<Data>("read")).widgetsVersion).not.toBe(current.widgetsVersion);
+      const { failed } = await actions.applyResult(id);
+      expect(failed?.message).toContain("widgets changed");
+      expect(failed?.retryable).toBe(false);
+      expect(failed?.outcomeUnknown).toBeFalsy();
+      await expect(remove()).rejects.toThrow("widgets changed");
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+  it("waits for pending widget changes before deleting the area", async () => {
+    const { session, get } = setup();
+    const area = (await session({ kind: "Layout" })).child("WidgetArea", "footer");
+    get.mockResolvedValue({ id: "area", name: "footer", widgets: [] });
+    const { widgetsVersion } = await area.read<Data>("read");
+    await area.write("addWidget", { widget: { type: "content" } });
+    expect((await area.read<Data>("read")).widgetsVersion).toBeUndefined();
+    await expect(area.write("delete", { expectedWidgetsVersion: widgetsVersion })).rejects.toThrow(
+      "pending widget area decision",
+    );
   });
   it("orders provisional widgets against the editing branch and dispatches their saved IDs", async () => {
     const { session, get, send, queue, actions } = setup();
@@ -10877,7 +10961,9 @@ describe("domain behavior and observer coverage", () => {
         "delete",
         kind === "Menu"
           ? { expectedItemsVersion: (await resource.read<Data>("read")).itemsVersion }
-          : {},
+          : kind === "WidgetArea"
+            ? { expectedWidgetsVersion: (await resource.read<Data>("read")).widgetsVersion }
+            : {},
       );
       await actions.apply(queue.submitAction.mock.calls[0][0]);
       const path = { Menu: "menus", Section: "sections", WidgetArea: "widget-areas" }[kind];

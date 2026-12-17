@@ -396,8 +396,8 @@ export interface EmDashTrashedEntry {
   /** Restores the entry as an unscheduled draft. */
   restore(): Promise<EmDashEntry>;
 
-  /** Permanently removes the trashed entry and its revisions. */
-  deletePermanently(): Promise<void>;
+  /** Permanently removes the entry and its revisions. Pass deletedAt from listTrash(). */
+  deletePermanently(expectedDeletedAt: string): Promise<void>;
 }
 
 /** One revision returned by the entry's history. */
@@ -1235,8 +1235,13 @@ export interface EmDashWidget {
 
 /** Read-only access to one named widget area and its ordered widgets. */
 export interface EmDashWidgetArea {
-  /** Reads this area and its widgets. */
-  read(): Promise<{ name: string; label: string; widgets: (EmDashWidget & { id: string })[] }>;
+  /** Reads this area and its widgets. A pending area or widget edit has no saved widgetsVersion. */
+  read(): Promise<{
+    name: string;
+    label: string;
+    widgets: (EmDashWidget & { id: string })[];
+    widgetsVersion?: string;
+  }>;
 }
 
 /** A widget area opened through Layout. Writes target the current name. */
@@ -1253,8 +1258,8 @@ export interface EmDashLayoutWidgetArea extends EmDashWidgetArea {
   /** Sets the complete order. Include every widget ID from read() exactly once. */
   reorder(ids: string[]): Promise<void>;
 
-  /** Deletes the area and its widgets. */
-  delete(): Promise<void>;
+  /** Deletes the area and every widget in it. Pass widgetsVersion from the saved area's read(). */
+  delete(expectedWidgetsVersion: string): Promise<void>;
 }
 
 /** Visitor comment visible on an entry. */

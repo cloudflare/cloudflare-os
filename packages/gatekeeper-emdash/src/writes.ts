@@ -39,7 +39,7 @@ import {
   entryPath,
   modelPath,
   sizedPage,
-  inTrash,
+  trashEntry,
   termInventory,
   taxonomyGroup,
   type TrashPage,
@@ -48,6 +48,7 @@ import {
   record,
   sectionFingerprint,
   menuFingerprint,
+  widgetsVersion,
   replacementVersion,
   readTransferStatus,
   verifiedImportPlan,
@@ -1035,6 +1036,27 @@ function layoutChild(r: Ref) {
   return r.kind === "Menu" || r.kind === "Section" || r.kind === "WidgetArea";
 }
 
+/** The same ID can represent a later trip through Trash. */
+export async function requireTrashVersion(
+  api: Source,
+  ref: Ref,
+  expected: unknown,
+  hint?: TrashPage,
+) {
+  const item = await trashEntry(api, str(ref.collection), str(ref.id), hint);
+  if (typeof expected !== "string" || !expected || item?.deletedAt !== expected)
+    throw new ActionApplyError(
+      "The Trash entry changed or is missing. Review listTrash() again and pass the selected deletedAt.",
+    );
+}
+
+async function requireWidgetsVersion(api: Source, layout: Data, expected: unknown) {
+  if (typeof expected !== "string" || !expected || (await widgetsVersion(api, layout)) !== expected)
+    throw new ActionApplyError(
+      "The widgets changed or their version is missing. Read the area and submit its current widgetsVersion for fresh approval.",
+    );
+}
+
 async function layoutRow(api: Source, r: Ref, method: string) {
   const name = seg(r.id);
   if (r.kind === "Menu") {
@@ -1218,6 +1240,8 @@ export async function sendChange(
     }
     if (!change.targetId || layout?.id !== change.targetId)
       throw new ActionApplyError("The layout resource changed. Select it again before editing it.");
+    if (r.kind === "WidgetArea" && method === "delete")
+      await requireWidgetsVersion(api, layout, a.expectedWidgetsVersion);
     if (
       r.kind === "Section" &&
       method === "update" &&
@@ -1267,8 +1291,10 @@ export async function sendChange(
     else checkMembers(rows(layout.widgets), [a.id]);
   }
   if (r.kind === "TrashedEntry") {
-    if (!(await inTrash(api, str(r.collection), str(r.id), change.trashPage)))
-      throw new Error("The selected entry is no longer in trash.");
+    if (method === "deletePermanently")
+      await requireTrashVersion(api, r, a.expectedDeletedAt, change.trashPage);
+    else if (!(await trashEntry(api, str(r.collection), str(r.id), change.trashPage)))
+      throw new ActionApplyError("The selected entry is no longer in trash.");
   }
   switch (op) {
     case "Collection.createDraft":
@@ -2108,6 +2134,8 @@ export async function checkEdit(
   if (preview && layoutChild(r)) {
     const layout = await layoutRow(api, r, method);
     preview.targetId = str(layout.id);
+    if (r.kind === "WidgetArea" && method === "delete")
+      await requireWidgetsVersion(api, layout, a.expectedWidgetsVersion);
     if (r.kind === "Menu" && changesAllMenuItems(method))
       preview.menuBaseline = await menuFingerprint(layout.items);
   }
