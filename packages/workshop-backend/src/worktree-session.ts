@@ -43,7 +43,7 @@ import {
   UnreadableContentError, assertNotGitlink, assertOverlayRoomAt, commitIdentityForAuthor,
   type WorkspaceGitCache,
 } from "./git-cache";
-import { blobOnlyGitFileNamed } from "./git-codec";
+import { blobOid, blobOnlyGitFileNamed } from "./git-codec";
 import { formatUnifiedDiff, type WorktreeTurnAccess } from "./agent";
 import { formatGrep, scanWorkpieceForGrep } from "./grep";
 import { blobByteStream } from "./git-chunked-blob";
@@ -58,7 +58,9 @@ const MAX_BINDING_GREP_CHARS = 1024 * 1024;
  * as it goes, so without a total a diff between distant commits (a branch rebased onto a much
  * newer base, say: thousands of changed paths) holds far more than the Overseer's 128 MB and
  * resets it, mid-turn, again on every resume. Once either limit is reached, the remaining paths
- * are still listed, as notes (`errors` in structuredDiff()), without being read.
+ * are resolved only to their tree entries, never their blobs: a gitlink change is still reported
+ * in full, a file whose blob and mode match on both sides is dropped as unchanged, and any other
+ * changed file is listed as a note (`errors` in structuredDiff()) without being read.
  *
  * `maxTextChars` counts the UTF-16 length of both sides of every file read. It is checked before
  * each file, so one file pair can still take the total past it, up to the per-file whole-text
@@ -535,10 +537,16 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
     // first and the text read catches exactly UnreadableContentError, so an operational
     // failure (a pull outage, a corrupt object) still fails the diff rather than silently
     // rendering an incomplete one. A gitlink side carries its commit, never read.
-    let readSide = async (commit: string, path: string): Promise<DiffSide> => {
+    // Past DIFF_BUDGET (`readText` false), a file or symlink side is resolved only to its entry:
+    // its blob's oid and mode, carrying the budget's note.
+    let readSide = async (commit: string, path: string, readText: boolean): Promise<DiffSide> => {
       let entry = await this.host.gitCache.pathEntryAtCommit(commit, path);
       if (entry === undefined || entry.kind === "dir") return {};
       if (entry.kind === "submodule") return { gitlink: entry.oid };
+      if (!readText) {
+        return { unreadOid: entry.oid, kind: entry.kind === "symlink" ? undefined : entry.kind,
+                 note: diffBudgetNote() };
+      }
       try {
         let text = await this.host.gitCache.readTextBlob(entry.oid, entry.referencedBy, path);
         // A symlink's blob is its target, so the note names it (the shape readFile throws).
@@ -550,18 +558,15 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
       }
     };
 
-    // Bounded by DIFF_BUDGET: past it, a path is listed with a note and nothing of it is read
-    // (or pulled), so the diff's memory and its pulls stop growing with the number of paths.
+    // Bounded by DIFF_BUDGET: past it, no blob is read (or pulled), so the diff's memory and its
+    // pulls stop growing with the number of paths.
     let filesRead = 0;
     let charsRead = 0;
     let changes: ({ file: ChangedFile } | { submodule: DiffSubmodule })[] = [];
     for (let path of [...paths].toSorted()) {
-      if (filesRead >= DIFF_BUDGET.maxFiles || charsRead >= DIFF_BUDGET.maxTextChars) {
-        changes.push({ file: { path, note: diffBudgetNote() } });
-        continue;
-      }
-      filesRead++;
-      let oldSide = await readSide(target, path);
+      let readText = filesRead < DIFF_BUDGET.maxFiles && charsRead < DIFF_BUDGET.maxTextChars;
+      if (readText) filesRead++;
+      let oldSide = await readSide(target, path, readText);
       let newSide: DiffSide;
       const value = overlay.get(path);
       if (isGitlinkRef(value)) {
@@ -570,12 +575,15 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
         // An overlay file keeps its base entry's mode (the one a commit would write, see
         // WorkspaceGitCache.writeChangedFilesAsCommit); a new one is a regular file.
         let baseEntry = await this.host.gitCache.pathEntryAtCommit(base, path);
-        newSide = typeof value === "string" ? { text: value,
-          kind: baseEntry?.kind === "executable" ? "executable" : "file" } : {note: "binary content changed"};
+        let kind: DiffFileKind = baseEntry?.kind === "executable" ? "executable" : "file";
+        newSide = readText
+            ? typeof value === "string" ? { text: value, kind } : { note: "binary content changed" }
+            : { unreadOid: typeof value === "string" ? blobOid(value) : value.oid, kind,
+                note: diffBudgetNote() };
       } else if (removed.has(path)) {
         newSide = {};  // removed: no current text
       } else {
-        newSide = await readSide(base, path);
+        newSide = await readSide(base, path, readText);
       }
       charsRead += (oldSide.text?.length ?? 0) + (newSide.text?.length ?? 0);
 
@@ -589,7 +597,9 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
       let oldFile = oldSide.gitlink === undefined ? oldSide : {};
       let newFile = newSide.gitlink === undefined ? newSide : {};
       let file: ChangedFile | undefined;
-      if (oldFile.note !== undefined || newFile.note !== undefined) {
+      let sameUnreadBlob = oldFile.unreadOid !== undefined
+          && oldFile.unreadOid === newFile.unreadOid && oldFile.kind === newFile.kind;
+      if ((oldFile.note !== undefined || newFile.note !== undefined) && !sameUnreadBlob) {
         file = { path, note: oldFile.note ?? newFile.note };
       } else if (oldFile.text !== newFile.text || oldFile.kind !== newFile.kind) {
         file = { path, oldText: oldFile.text, newText: newFile.text,
@@ -641,7 +651,11 @@ function checkByteRange(range: {offset: number; length: number} | undefined, siz
  * One side of a path being diffed: its text and kind (absent where it doesn't exist), a
  * gitlink's commit, or a note.
  */
-type DiffSide = { text?: string, kind?: DiffFileKind, gitlink?: string, note?: string };
+type DiffSide = {
+  text?: string, kind?: DiffFileKind, gitlink?: string, note?: string,
+  /** A file or symlink side left unread past DIFF_BUDGET: its blob's oid, for comparison. */
+  unreadOid?: string,
+};
 
 /** One path found to differ by WorktreeSessionImpl's diff operations. */
 type ChangedFile = {

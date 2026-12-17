@@ -206,8 +206,9 @@ export interface Worktree {
    * instead of a diff.
    *
    * A diff reads at most 500 files and about 8 Mi characters of text (both sides counted). Past
-   * that, each remaining changed path still appears, as a note saying it was not diffed: diff a
-   * narrower range, such as a merge base against a head, or read those files directly.
+   * that, each remaining changed file still appears, as a note saying it was not diffed: diff a
+   * narrower range, such as a merge base against a head, or read those files directly. Submodule
+   * pointer changes are always shown in full.
    *
    * This format is intended to be viewed by a human or agent. Do not try to parse it; if you
    * intend to operate on the result programmatically, use `structuredDiff()` instead.
@@ -295,8 +296,8 @@ export type StructuredDiffResult = {
 
   /**
    * Paths that differ but could not be diffed as text: symlinks and binary
-   * content (on either side), and every path left unread once the diff reached its limit (see
-   * `diff()`).
+   * content (on either side), and every changed file left unread once the diff reached its limit
+   * (see `diff()`).
    */
   errors: DiffFileError[];
 };

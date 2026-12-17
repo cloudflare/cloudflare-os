@@ -1096,10 +1096,15 @@ describe("commit and diff", () => {
       () => withImpl(async impl => {
     addChat(impl, 1);
     let c1 = await commitFiles(impl, {
-      "a.txt": "aaaa\n", "b.txt": "bbbb\n", "c.txt": "cccc\n", "d.txt": "dddd\n",
+      "a.txt": "aaaa\n", "b.txt": "bbbb\n", "c.txt": "cccc\n", "d.txt": "dddd\n", "e.txt": "eeee\n",
     });
-    let { session } = await createWorktreeSession(impl, 1, c1);
+    let { session, turn, id } = await createWorktreeSession(impl, 1, c1);
     for (let name of ["a", "b", "c", "d"]) await session.writeFile(`${name}.txt`, "xxxx\n");
+    // Past the budget, a path whose blob is the same on both sides is unchanged, and a gitlink
+    // change costs no blob read, so both are still reported exactly.
+    await session.writeFile("e.txt", "eeee\n");
+    expect(turn.access.getOverlayFiles(id).get("e.txt")).toBe("eeee\n");
+    await session.setSubmodule("vendor", "2".repeat(40));
 
     let saved = { ...DIFF_BUDGET };
     try {
@@ -1108,6 +1113,7 @@ describe("commit and diff", () => {
       let byCount = await session.structuredDiff();
       expect(byCount.files.map(file => file.path)).toEqual(["a.txt", "b.txt"]);
       expect(byCount.errors.map(error => error.file)).toEqual(["c.txt", "d.txt"]);
+      expect(byCount.submodules).toEqual([{ path: "vendor", newCommitId: "2".repeat(40) }]);
       for (let error of byCount.errors) expect(error.error).toMatch(/^not diffed: /);
       expect(await session.diff()).toContain("(cannot diff c.txt: not diffed: ");
 
@@ -1118,6 +1124,7 @@ describe("commit and diff", () => {
       let byText = await session.structuredDiff();
       expect(byText.files.map(file => file.path)).toEqual(["a.txt"]);
       expect(byText.errors.map(error => error.file)).toEqual(["b.txt", "c.txt", "d.txt"]);
+      expect(byText.submodules).toHaveLength(1);
     } finally {
       Object.assign(DIFF_BUDGET, saved);
     }
@@ -1126,9 +1133,10 @@ describe("commit and diff", () => {
     let all = await session.structuredDiff();
     expect(all.files).toHaveLength(4);
     expect(all.errors).toEqual([]);
+    expect(all.submodules).toHaveLength(1);
   }));
 
-  it("diff() past DIFF_BUDGET pulls nothing for the paths it only lists", async () => {
+  it("structuredDiff() past DIFF_BUDGET pulls nothing for the paths it only lists", async () => {
     // A path past the budget is never read, so its blob is never pulled: a blob that could not
     // be obtained at all, which fails a diff that reads it (see above), only gets a note.
     let pulls: GitOid[][] = [];
