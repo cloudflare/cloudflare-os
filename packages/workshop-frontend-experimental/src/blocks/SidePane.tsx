@@ -103,6 +103,11 @@ export type SidePaneProps = Placement & {
    */
   onInvite?: () => void
   /**
+   * Why the gadget shown cannot be shared or made into a blueprint yet (e.g. it is still a chat
+   * draft waiting to be kept). Disables the Share menu's items and explains why under each one.
+   */
+  shareDisabledReason?: string
+  /**
    * Where the one shown stands as a template, for whoever may make one, which the Share menu's item
    * says: none yet (Create template), one with changes to release (Release update), or one up to
    * date (Copy template link, which `onOpen` does). `copy` is how the last copying of the link went,
@@ -196,7 +201,7 @@ const AWAY_AFTER = 1000
  * pull. Filling the window, the corners square off as the header goes.
  */
 export const SidePane = (props: SidePaneProps) => {
-  const { active, people = [], link, onReload, snapshot, onDownload, exports, onOpenSettings, onViewCode, viewingCode = false, onInvite, template, onFullScreenChange, narrow = false, children } = props
+  const { active, people = [], link, onReload, snapshot, onDownload, exports, onOpenSettings, onViewCode, viewingCode = false, onInvite, shareDisabledReason, template, onFullScreenChange, narrow = false, children } = props
   const fullScreen = !narrow && props.fullScreen === true
   const reduceMotion = useReducedMotion() ?? false
 
@@ -348,11 +353,13 @@ export const SidePane = (props: SidePaneProps) => {
                   {onViewCode && (viewingCode
                     ? <DropdownMenu.Item icon={ViewIcon} onSelect={onViewCode}>Show the gadget</DropdownMenu.Item>
                     : <DropdownMenu.Item icon={CodeIcon} onSelect={onViewCode}>Show the code</DropdownMenu.Item>)}
-                  {shareInMore && (
+                  {shareInMore && (shareDisabledReason ? (
+                    <DropdownMenu.Item icon={Share08Icon} disabled description={shareDisabledReason}>Share</DropdownMenu.Item>
+                  ) : (
                     <DropdownMenu.Submenu label="Share" icon={Share08Icon}>
                       <ShareItems onInvite={onInvite} template={template} />
                     </DropdownMenu.Submenu>
-                  )}
+                  ))}
                   {openPage && <DropdownMenu.Item icon={LinkSquare02Icon} onSelect={openPage.onOpen}>{openPage.label}</DropdownMenu.Item>}
                   {snapshot
                     ? <DropdownMenu.Item icon={RedoIcon} onSelect={snapshot.onRefresh}>Refresh snapshot</DropdownMenu.Item>
@@ -372,14 +379,18 @@ export const SidePane = (props: SidePaneProps) => {
             {/* Keyed, so that the one button swaps for the other. In more instead where there is no room. */}
             {active && shares && !crammed && (
               <HeaderBubble key="share" origin="end">
-                <DropdownMenu
-                  icon={template?.copy === 'copied' ? Tick02Icon : template?.copy === 'failed' ? Cancel01Icon : Share08Icon}
-                  aria-label={template?.copy === 'copied' ? 'Blueprint link copied' : template?.copy === 'failed' ? 'Couldn’t copy the blueprint link' : 'Share'}
-                  align="end"
-                  inPlace
-                >
-                  <ShareItems onInvite={onInvite} template={template} />
-                </DropdownMenu>
+                {shareDisabledReason ? (
+                  <Button icon={Share08Icon} disabled aria-label={shareDisabledReason} title={shareDisabledReason} />
+                ) : (
+                  <DropdownMenu
+                    icon={template?.copy === 'copied' ? Tick02Icon : template?.copy === 'failed' ? Cancel01Icon : Share08Icon}
+                    aria-label={template?.copy === 'copied' ? 'Blueprint link copied' : template?.copy === 'failed' ? 'Couldn’t copy the blueprint link' : 'Share'}
+                    align="end"
+                    inPlace
+                  >
+                    <ShareItems onInvite={onInvite} template={template} />
+                  </DropdownMenu>
+                )}
               </HeaderBubble>
             )}
             {active && link && !shares && (
