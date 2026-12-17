@@ -26,6 +26,7 @@ afterEach(() => {
 })
 
 const row = (id: string, sequence: number) => ({ id, sequence, content: <p style={{ height: 40 }}>{id}</p> })
+const userRow = (id: string, sequence: number) => ({ id, sequence, content: <div data-role="user" style={{ height: 40 }}>{id}</div> })
 const card = <div style={{ height: 80 }}>Create issue</div>
 const anchor = (id: string) => container.querySelector<HTMLElement>(`[data-message-anchor="${id}"]`)!
 
@@ -139,4 +140,22 @@ it('leaves the view where it was let go of when what grows there was not opened'
   press('Other')
   await new Promise((resolve) => setTimeout(resolve, 500))
   expect(fromEnd()).toBeGreaterThan(120)
+})
+
+it('scrolls a newly sent user message to the top and does not auto-follow streaming growth', async () => {
+  act(() => root.render(<MessageList messages={long}><div style={{ height: 40 }}>idle</div></MessageList>))
+  const sent = [...long, userRow('user:sent', 30)]
+  act(() => root.render(<MessageList messages={sent}><div style={{ height: 40 }}>working</div></MessageList>))
+  await vi.waitFor(() => {
+    const top = anchor('user:sent').getBoundingClientRect().top - scroller().getBoundingClientRect().top
+    expect(Math.abs(top - 12)).toBeLessThanOrEqual(2)
+  })
+  // Let the smooth scroll finish before checking that subsequent streaming growth does not move it.
+  await new Promise((resolve) => setTimeout(resolve, 250))
+  const pinnedScrollTop = scroller().scrollTop
+  // Response streams taller than the viewport: viewport stays still (no scroll follow).
+  act(() => root.render(<MessageList messages={sent}><div style={{ height: 900 }}>long reply</div></MessageList>))
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  expect(Math.abs(scroller().scrollTop - pinnedScrollTop)).toBeLessThanOrEqual(1)
+  expect(fromEnd()).toBeGreaterThan(200)
 })

@@ -561,15 +561,15 @@ const SidebarPage = () => {
   )
 }
 
-// Messages drawn as bubbles, in runs.
+// Messages: user bubbles in runs, inline assistant prose, and errors.
 const BubblesPage = () => (
   <>
-    <Section title="MessageBubble, MessageActions (a run of messages tucks together; point at a message, or tab to it, for its actions)">
+    <Section title="MessageBubble, MessageActions (user bubbles tuck together in runs; assistant replies render inline with footer actions)">
       <div className="flex w-full flex-col gap-2">
         <MessageBubble role="user">Create a dashboard showcasing my jira stats</MessageBubble>
         <MessageBubble role="user">Make it dark</MessageBubble>
         <MessageBubble role="user">And add a chart of open tickets per week, with the team split out</MessageBubble>
-        <MessageBubble role="assistant">I’ll build a personal Jira dashboard.</MessageBubble>
+        <MessageBubble role="assistant" copyText="I’ll build a personal Jira dashboard.">I’ll build a personal Jira dashboard.</MessageBubble>
         <MessageBubble role="error">Something went wrong</MessageBubble>
       </div>
     </Section>

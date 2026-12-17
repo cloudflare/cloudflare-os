@@ -138,7 +138,8 @@ plays one (a script's `restart` step).
 Motion has three levels (`@gadgets/ui`'s `motion`): `full` (springs with some bounce), `calm` (the
 same springs without the overshoot) and `off` (nothing moves). The person's choice in Settings wins
 (`prefs/motion.ts`' `chosenMotionLevel`, given to `provideMotionLevel` in `main.tsx`); until they
-choose, the system's reduce-motion setting gives `off`, else `full`. Never ask the
+choose, the system's reduce-motion setting gives `off`, else `full`, or `calm` on a touch device
+(a coarse pointer with nothing to hover with, not a narrow screen). Never ask the
 browser for `prefers-reduced-motion` or use `motion/react`'s `useReducedMotion`, which hear only of
 the system: use `useReducedMotion()` (true when `off`), `isMotionOff()` outside React, and CSS under
 `:root[data-motion='off']`. Springs go through `useMotionTransition(t)` or `motionTransition(t)` (a

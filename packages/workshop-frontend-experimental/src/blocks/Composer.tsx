@@ -181,10 +181,10 @@ const DICTATING: Record<DictationStatus, string> = {
 }
 const DICTATING_SAID_AFTER = 700
 
-// The draft's text, and the copies of it that measure it: 16px at least on a phone, which zooms
-// in on a field with smaller text when it is focused. Its lines are as tall as a pill and the
-// room round it, so that a line with one is no taller than a line without.
-const DRAFT_TEXT = 'composer-draft text-base/6 max-md:text-[16px]/6 wrap-anywhere whitespace-pre-wrap'
+// The draft's text, and the copies of it that measure it: 15px on desktop (matching chat messages)
+// and 16px on a phone, which zooms in on a field with smaller text when it is focused. Its lines
+// are 26px, tall enough for 24px inline pills with clear room between wrapped lines.
+const DRAFT_TEXT = 'composer-draft text-[15px]/6.5 max-md:text-[16px]/6.5 wrap-anywhere whitespace-pre-wrap'
 // As tall as its lines, up to the most it grows to before it scrolls inside the field.
 const DRAFT_FIELD = `${DRAFT_TEXT} composer-field overflow-y-auto`
 
@@ -675,7 +675,7 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
       <form
         ref={formRef}
         data-file-drag={isFileDragActive || undefined}
-        className="relative overflow-clip rounded-[21px] bg-kumo-elevated ring-1 ring-kumo-line transition-shadow duration-100 hover:ring-kumo-focus/8 has-focus-visible:ring-kumo-focus/8 data-file-drag:ring-kumo-focus/8 motion-reduce:transition-none"
+        className="relative overflow-clip rounded-[23px] bg-kumo-elevated ring-1 ring-kumo-line transition-shadow duration-100 hover:ring-kumo-focus/8 has-focus-visible:ring-kumo-focus/8 data-file-drag:ring-kumo-focus/8 motion-reduce:transition-none"
         {...dropHandlers}
         onPointerEnter={onCommandsWanted}
         aria-busy={sending || undefined}
@@ -863,7 +863,7 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
           <div
             ref={measureRef}
             aria-hidden="true"
-            className={`${DRAFT_TEXT} pointer-events-none invisible absolute top-[11px] right-[var(--composer-end)] left-[var(--composer-start)]`}
+            className={`${DRAFT_TEXT} pointer-events-none invisible absolute top-[10px] right-[var(--composer-end)] left-[var(--composer-start)]`}
           >
             <ComposerDraftCopy draft={draft} />
           </div>

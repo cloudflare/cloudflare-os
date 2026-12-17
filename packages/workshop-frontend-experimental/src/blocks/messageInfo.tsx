@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { Calendar04Icon, ChipIcon, StopWatchIcon, UserIcon, type Icon } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
 import { formatDuration } from '@/components/usageFormat'
-import type { ToolStepEntry } from './ToolStep'
+import { hasStepDetail, ToolStepDetail, type ToolStepEntry } from './ToolStep'
 import { WorkLog } from './WorkLog'
 
 export type MessageInfo = {
@@ -67,9 +67,20 @@ export const messageInfo = ({ sender, sentAt, reply, workedFor }: MessageInfo): 
  * the thinking indicator has them while it works, as the history that led up to it. Nothing for a reply
  * that took no steps.
  */
-export const thinkingOf = ({ steps, toggledSteps, onToggleStep, startOpen }: MessageTrace): ReactNode =>
-  steps.length > 0 && (
+export const thinkingOf = ({ steps, toggledSteps, onToggleStep, startOpen }: MessageTrace): ReactNode => {
+  if (steps.length === 0) return false
+  if (steps.length === 1) {
+    const only = steps[0]!
+    if (!hasStepDetail(only)) return false
+    return (
+      <section aria-label="What led to this message">
+        <ToolStepDetail entry={only} />
+      </section>
+    )
+  }
+  return (
     <section aria-label="What led to this message">
       <WorkLog steps={steps} toggledSteps={toggledSteps} onToggleStep={onToggleStep} startOpen={startOpen} />
     </section>
   )
+}

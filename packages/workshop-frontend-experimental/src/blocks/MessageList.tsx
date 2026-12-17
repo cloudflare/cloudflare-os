@@ -25,8 +25,8 @@ export type MessageListProps = {
 
 export type MessageListHandle = {
   /**
-   * Goes to the end of the conversation and follows it from there, wherever the reader was: for
-   * when they have just said something themselves.
+   * Marks the next sent message to be scrolled to the top of the viewport (with open room beneath
+   * it for the assistant's reply to unfold without auto-scrolling).
    */
   scrollToLatest: () => void
 }
@@ -50,17 +50,26 @@ const markArriving = (row: Element, under?: Element | null) => {
   // animates in (a message draws up to the one it joins), and the row has to open to the height it
   // will end at, or it would jump to it when the animation was over.
   const { height } = row.getBoundingClientRect()
-  // What in it was on screen already, elsewhere (a reply's steps, which were showing as it came), is not
+  // What in it was on screen already, elsewhere (a reply's steps and/or live-streamed prose), is not
   // made room for again: the row opens from there.
-  const already = row.querySelector('[data-shown-already]')?.getBoundingClientRect().height ?? 0
+  const already = [...row.querySelectorAll('[data-shown-already]')].reduce(
+    (sum, element) => sum + element.getBoundingClientRect().height,
+    0,
+  )
   row.setAttribute('data-arriving', '')
-  if (!isMotionOff()) {
+  if (!isMotionOff() && Math.abs(height - already) >= 1) {
     // A row of no height would still be given the list's `gap-2`, so it starts by taking that back.
-    row.animate([{ height: `${already}px`, marginTop: '-0.5rem' }, { height: `${height}px`, marginTop: '0px' }], arrival())
-    // A card under the conversation was above those steps and is below them now: it moves down
-    // past them on the same clock, rather than by their height in one step.
+    // When part of it was already on screen in the live output, the gap above it was already there.
+    row.animate(
+      [{ height: `${already}px`, marginTop: already > 0 ? '0px' : '-0.5rem' }, { height: `${height}px`, marginTop: '0px' }],
+      arrival(),
+    )
+    // A card under the conversation that was above the handed-over steps moves down past them on
+    // the same clock; one that was already below `[data-live-turn]` stays in place.
+    const liveTurn = under?.querySelector('[data-live-turn]')
     if (already > 0) {
       for (const live of under?.querySelectorAll('[data-live-row]:not([hidden])') ?? []) {
+        if (liveTurn && (liveTurn.compareDocumentPosition(live) & Node.DOCUMENT_POSITION_FOLLOWING)) continue
         live.animate([{ transform: `translateY(-${already}px)` }, { transform: 'none' }], arrival())
       }
     }
@@ -71,8 +80,14 @@ const markArriving = (row: Element, under?: Element | null) => {
 
 /** A chat-specific, page-windowed list. Fetching and durable message state belong to the caller. */
 export const MessageList = ({ messages, children, history, streaming, ref }: MessageListProps) => {
-  const { scrollRef, contentRef, atBottom, scrollToBottom, reconcile, followNow, rejoin, keepPlace } = useMessageScroll()
-  useImperativeHandle(ref, () => ({ scrollToLatest: scrollToBottom }), [scrollToBottom])
+  const { scrollRef, contentRef, atBottom, scrollToBottom, pinTurnTop, reconcile, revealLiveDisclosure, keepPlace } = useMessageScroll()
+  const pendingPin = useRef(false)
+  const pinnedOnStart = useRef<string | number | undefined>(undefined)
+  useImperativeHandle(ref, () => ({
+    scrollToLatest: () => {
+      pendingPin.current = true
+    },
+  }), [])
   const scroll = useMemo(() => ({ keepPlace }), [keepPlace])
   const startRef = useRef<HTMLDivElement>(null)
   useScrollFadeFallback(scrollRef)
@@ -96,6 +111,7 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
     shown.current = { ids: new Set(messages.map(({ id }) => id)), last: messages.at(-1)?.sequence ?? -Infinity }
     // What is there when the list is first shown is the conversation as it was found.
     if (!before) return
+    let pinId: string | undefined
     for (const { id, sequence } of messages) {
       // Earlier history paged in, or a row that took its place among older ones, has not just arrived.
       if (before.ids.has(id) || sequence < before.last) continue
@@ -107,9 +123,29 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
         continue
       }
       const row = contentRef.current?.querySelector(`[data-message-anchor="${CSS.escape(String(id))}"]`)
-      if (row) markArriving(row, liveRef.current)
+      if (row) {
+        markArriving(row, liveRef.current)
+        if (pendingPin.current || row.querySelector('[data-role="user"]')) pinId = String(id)
+      }
     }
-  }, [messages, contentRef])
+    if (pinId !== undefined) {
+      pendingPin.current = false
+      pinnedOnStart.current = pinId
+      pinTurnTop(pinId)
+    }
+  }, [messages, contentRef, pinTurnTop])
+  // When a live turn begins right after an already-loaded user prompt (such as opening a scenario
+  // or refreshing mid-turn), scroll that prompt to the top of the viewport so the reply streams
+  // cleanly beneath it without auto-following.
+  useLayoutEffect(() => {
+    if (!streaming) return
+    const last = messages.at(-1)
+    if (!last || pinnedOnStart.current === String(last.id)) return
+    const row = contentRef.current?.querySelector(`[data-message-anchor="${CSS.escape(String(last.id))}"]`)
+    if (!row?.querySelector('[data-role="user"]')) return
+    pinnedOnStart.current = String(last.id)
+    pinTurnTop(String(last.id))
+  }, [streaming, messages, contentRef, pinTurnTop])
   // Likewise what joins the live output after it was first shown, such as a card an answer produced.
   useEffect(() => {
     const observer = new MutationObserver((changes) => {
@@ -120,24 +156,9 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
     observer.observe(liveRef.current!, { childList: true })
     return () => observer.disconnect()
   }, [])
-  // What is under way at the end of the conversation changes its height frame by frame, as the thinking
-  // indicator's rows come in and open, and cards arrive (all of it eased, none of it jumping): the view is
-  // held to the end in step with it, in the same frame, rather than by the library's eased catching-up,
-  // which would trail it and have the end of the conversation sway.
-  useEffect(() => {
-    let height: number | undefined
-    const observer = new ResizeObserver(([entry]) => {
-      const next = entry!.contentRect.height
-      followNow(next - (height ?? next))
-      height = next
-    })
-    observer.observe(liveRef.current!)
-    return () => observer.disconnect()
-  }, [followNow])
-  // Opening something in the live output from within a little of the end is being at the end: the view
-  // takes the end up again, so what opened keeps its room above the composer.
+  // Opening a disclosure near the bottom of the live output brings its opened content into view once.
   const onLivePress = (event: ReactMouseEvent) => {
-    if (event.target instanceof Element && event.target.closest('[aria-expanded]')) rejoin()
+    if (event.target instanceof Element && event.target.closest('[aria-expanded]')) revealLiveDisclosure()
   }
   const { hasMore, loading, error, onLoadEarlier } = history ?? {}
   useEffect(() => {
