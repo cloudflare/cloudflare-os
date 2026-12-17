@@ -7473,6 +7473,70 @@ describe("domain behavior and observer coverage", () => {
       expect(list.find((row) => row.id === "legacy")).toMatchObject({ locale: "fr-FR" });
     }
   });
+  it("compares term locale mappings independently of the admin manifest", async () => {
+    const { session, get, queue } = hierarchicalTerms();
+    const family = await session({ kind: "Taxonomy", id: "topics" });
+    const saved = { id: "saved", label: "Saved", locale: "fr", slug: "ancien" };
+    let admin = true;
+    get.mockImplementation(async (path, params) => {
+      if (path === "manifest") {
+        if (!admin) throw new ProviderError(403, "FORBIDDEN");
+        return { i18n: { defaultLocale: "en", locales: ["en", "fr"] } };
+      }
+      return { terms: params?.locale === "en" ? [] : [saved] };
+    });
+    const key = await family.write("createTerm", {
+      input: { locale: "fr-CA", slug: "nom", label: "Nom" },
+    });
+    const locales = requirements(origin, [["content-locales"]])[0];
+    const observed = () => queue.authorizeObservation.mock.calls.at(-1)![0].subresources;
+    expect(await family.read("listTerms")).toMatchObject([saved, { id: key, locale: "fr" }]);
+    expect(observed()).toContain(locales);
+    expect(await family.read("getTerm", { slug: "nom", locale: "fr" })).toMatchObject({
+      id: key,
+      locale: "fr",
+    });
+    expect(observed()).toContain(locales);
+    expect(await family.read("listTerms", { options: { search: "Saved" } })).toEqual([saved]);
+    expect(observed()).not.toContain(locales);
+    admin = false;
+    expect(await family.read("listTerms")).toEqual([saved]);
+    expect(observed()).not.toContain(locales);
+  });
+  it("falls back to saved slug and filtered term reads when a pending edit's inventory is too large", async () => {
+    const { session, get, queue } = hierarchicalTerms();
+    const family = await session({ kind: "Taxonomy", id: "topics" });
+    const saved = { id: "saved", label: "Saved", locale: "en", slug: "news" };
+    const path = "taxonomies/topics/terms";
+    let overflow = true;
+    get.mockImplementation(async (requested, params) => {
+      if (requested === path && !params?.locale) {
+        if (overflow) throw new ResponseTooLargeError();
+        throw new ProviderError(503, "HTTP_ERROR");
+      }
+      return termRoutes([saved])(requested, params);
+    });
+    await family.write("createTerm", { input: { locale: "en", slug: "more", label: "More" } });
+    expect(await family.read("getTerm", { locale: "en", slug: "news" })).toEqual(saved);
+    expect(get).toHaveBeenLastCalledWith(path + "/news", { locale: "en" });
+    expect(await family.read("listTerms", { options: { locale: "en", search: "Sav" } })).toEqual([
+      saved,
+    ]);
+    expect(get).toHaveBeenLastCalledWith(path, { locale: "en" });
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["term-list", "topics", "en"]]),
+    );
+    await expect(family.read("listTerms")).rejects.toThrow(ResponseTooLargeError);
+    await expect(family.read("termTranslations", { id: saved.id })).rejects.toThrow(
+      ResponseTooLargeError,
+    );
+    await expect(family.write("deleteTerm", { id: saved.id })).rejects.toThrow(
+      ResponseTooLargeError,
+    );
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+    overflow = false;
+    await expect(family.read("getTerm", { locale: "en", slug: "news" })).rejects.toThrow("503");
+  });
   it("rejects unaddressable slugs before staging term creation or rename", async () => {
     const { session, queue, get } = setup();
     const taxonomy = await session({ kind: "Taxonomy", id: "topics" });

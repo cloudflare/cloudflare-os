@@ -2022,110 +2022,104 @@ export async function termPreview(
   )
     ? await siteLocales(api)
     : undefined;
-  const matched = new Map<string, string>();
-  const deferred = new Set<string>();
-  const empty = new Set<string>();
-  if (locales && !locales.implicit && changes.length) {
-    const codes = new Set<string>();
-    const known = locales.canonical;
-    const legacy = [...terms.values()].some(
-      (row) => row.locale && !known.has(str(row.locale).toLowerCase()),
-    );
-    for (const x of changes) {
-      if (x.method === "createTerm") {
-        const input = obj(x.args.input);
-        const code = input.locale ?? locales.fallback;
-        if (code) codes.add(str(code));
+  const probes = new Map<string, Data[]>();
+  // A canonical spelling inferred from the manifest is itself privileged.
+  // Rebuild the locale map independently for each view, sharing only the
+  // provider's raw term rows, which both readers are allowed to see.
+  async function render(operations: Change[], site?: Awaited<ReturnType<typeof siteLocales>>) {
+    const matched = new Map<string, string>();
+    const deferred = new Set<string>();
+    const empty = new Set<string>();
+    if (!site?.implicit && operations.length) {
+      const codes = new Set<string>();
+      const known = site?.canonical ?? new Map<string, string>();
+      const legacy = [...terms.values()].some(
+        (row) => row.locale && !known.has(str(row.locale).toLowerCase()),
+      );
+      for (const x of operations) {
+        if (x.method === "createTerm") {
+          const input = obj(x.args.input);
+          const code = input.locale ?? site?.fallback;
+          if (code) codes.add(str(code));
+        }
+        if (x.method === "updateTerm" && obj(x.args.patch).slug !== undefined) {
+          const row = terms.get(str(x.args.id));
+          if (row?.locale) codes.add(str(row.locale));
+        }
       }
-      if (x.method === "updateTerm" && obj(x.args.patch).slug !== undefined) {
-        const row = terms.get(str(x.args.id));
-        if (row?.locale) codes.add(str(row.locale));
+      if (requested && codes.size) codes.add(str(requested));
+      const taxonomy = operations[0].ref.id;
+
+      async function probe(code: string) {
+        const cached = probes.get(code);
+        if (cached) return cached;
+        const data = await api.get("taxonomies/" + seg(taxonomy) + "/terms", { locale: code });
+        const result = flattenTerms(rows(data.terms));
+        probes.set(code, result);
+        return result;
       }
-    }
-    if (requested && codes.size) codes.add(str(requested));
-    const taxonomy = changes[0].ref.id;
-    const probes = new Map<string, Data[]>();
-    async function probe(code: string) {
-      const cached = probes.get(code);
-      if (cached) return cached;
-      const data = await api.get("taxonomies/" + seg(taxonomy) + "/terms", { locale: code });
-      const result = flattenTerms(rows(data.terms));
-      probes.set(code, result);
-      return result;
-    }
-    for (const code of codes) {
-      const lower = code.toLowerCase();
-      if (
-        !validTermLocale(code) ||
-        matched.has(code) ||
-        (known.has(lower) && !legacy) ||
-        temporary(taxonomy)
-      )
-        continue;
-      if (!known.size && terms.size && [...terms.values()].every((row) => row.locale === code))
-        continue;
-      const filtered = await probe(code);
-      if (!filtered.length) {
-        if (!known.size) empty.add(code);
-        else if (!known.has(lower)) deferred.add(code);
-        continue;
-      }
-      const spellings = new Set(filtered.map((row) => str(row.locale)));
-      // A filter can return old code-stamped rows. Only the configured
-      // paths give the locale that EmDash will assign to a new translation.
-      let canonical = known.get(lower);
-      if (!canonical && known.size) {
-        const ids = new Set(filtered.map((row) => row.id));
-        for (const candidate of new Set(known.values())) {
-          if (!validTermLocale(candidate)) continue;
-          if ((await probe(candidate)).some((row) => ids.has(row.id))) {
-            canonical = candidate;
-            break;
+      for (const code of codes) {
+        const lower = code.toLowerCase();
+        if (
+          !validTermLocale(code) ||
+          matched.has(code) ||
+          (known.has(lower) && !legacy) ||
+          temporary(taxonomy)
+        )
+          continue;
+        if (!known.size && terms.size && [...terms.values()].every((row) => row.locale === code))
+          continue;
+        const filtered = await probe(code);
+        if (!filtered.length) {
+          if (!known.size) empty.add(code);
+          else if (!known.has(lower)) deferred.add(code);
+          continue;
+        }
+        const spellings = new Set(filtered.map((row) => str(row.locale)));
+        // A filter can return old code-stamped rows. Only the configured
+        // paths give the locale that EmDash will assign to a new translation.
+        let canonical = known.get(lower);
+        if (!canonical && known.size) {
+          const ids = new Set(filtered.map((row) => row.id));
+          for (const candidate of new Set(known.values())) {
+            if (!validTermLocale(candidate)) continue;
+            if ((await probe(candidate)).some((row) => ids.has(row.id))) {
+              canonical = candidate;
+              break;
+            }
           }
         }
-      }
-      // A case variant that returns exactly one spelling proves how this
-      // filter resolves even when the grant cannot read the manifest.
-      if (!canonical && !known.size && spellings.size === 1) {
-        const [stored] = spellings;
-        if (stored.toLowerCase() === lower) canonical = stored;
-      }
-      if (!canonical) {
-        deferred.add(code);
-        continue;
-      }
-      matched.set(code, canonical);
-      for (const spelling of spellings) matched.set(spelling, canonical);
-    }
-  }
-  const plain = (locale: unknown) =>
-    typeof locale === "string" ? (matched.get(locale) ?? locale) : undefined;
-  let used = false;
-  const resolve = (locale: unknown) => {
-    const code = plain(locale);
-    if (!locales) return code;
-    const resolved = code
-      ? deferred.has(code)
-        ? undefined
-        : locales.implicit
-          ? code
-          : locales.resolve(code)
-      : locales.fallback;
-    if (resolved !== code && (locales.implicit || locales.canonical.size)) used = true;
-    return resolved;
-  };
-  const view = previewTermUpdates(terms, changes, resolve, empty);
-  const filter = requested ? resolve(requested) : undefined;
-  // Compare the final, filtered result with the same branch without admin
-  // metadata. This also catches moves, removals and ordering changes.
-  const compare = () =>
-    used || withoutManifest
-      ? {
-          ...previewTermUpdates(terms, withoutManifest ?? changes, plain, empty),
-          filter: plain(requested),
+        // A case variant that returns exactly one spelling proves how this
+        // filter resolves even when the grant cannot read the manifest.
+        if (!canonical && !known.size && spellings.size === 1) {
+          const [stored] = spellings;
+          if (stored.toLowerCase() === lower) canonical = stored;
         }
+        if (!canonical) {
+          deferred.add(code);
+          continue;
+        }
+        matched.set(code, canonical);
+        for (const spelling of spellings) matched.set(spelling, canonical);
+      }
+    }
+
+    const resolve = (locale: unknown) => {
+      if (typeof locale !== "string") return site?.fallback;
+      if (deferred.has(locale)) return;
+      return matched.get(locale) ?? (!site || site.implicit ? locale : site.resolve(locale));
+    };
+    return {
+      ...previewTermUpdates(terms, operations, resolve, empty),
+      filter: requested ? resolve(requested) : undefined,
+    };
+  }
+  const view = await render(changes, locales);
+  const compare = async () =>
+    withoutManifest || locales?.implicit || locales?.canonical.size
+      ? render(withoutManifest ?? changes)
       : undefined;
-  return { ...view, filter, compare };
+  return { ...view, compare };
 }
 
 export async function lookup(
@@ -3181,31 +3175,50 @@ export async function lookup(
       };
       const path = "taxonomies/" + id() + "/terms";
       add("term-list", r.id, options.locale ?? locale);
-      const { changes, unsaved, withoutManifest } = await effectiveTermChanges(api, r, pending);
-      const candidates = withoutManifest ? [...changes, ...withoutManifest] : changes;
-      // A saved row must still be addressable by slug and locale.
-      // Moves and translations can affect siblings across locales.
-      const needsInventory = candidates.some(
-        ({ method: operation, args }) =>
-          operation === "deleteTerm" ||
-          operation === "reorderTerms" ||
-          (operation === "createTerm"
-            ? !!(obj(args.input).translationOf || obj(args.input).parentId || obj(args.input).slug)
-            : operation === "updateTerm"),
-      );
-      const inventory = unsaved
-        ? new Map<string, Data>()
-        : needsInventory
-          ? await termInventory(api, str(r.id))
-          : undefined;
       const termLocale = method === "getTerm" ? locale : options.locale;
-      const preview = candidates.length
-        ? await termPreview(api, inventory ?? new Map(), changes, termLocale, withoutManifest)
-        : undefined;
+      async function prepareTerms() {
+        const { changes, unsaved, withoutManifest } = await effectiveTermChanges(api, r, pending);
+        const candidates = withoutManifest ? [...changes, ...withoutManifest] : changes;
+        // A saved row must still be addressable by slug and locale.
+        // Moves and translations can affect siblings across locales.
+        const needsInventory = candidates.some(
+          ({ method: operation, args }) =>
+            operation === "deleteTerm" ||
+            operation === "reorderTerms" ||
+            (operation === "createTerm"
+              ? !!(
+                  obj(args.input).translationOf ||
+                  obj(args.input).parentId ||
+                  obj(args.input).slug
+                )
+              : operation === "updateTerm"),
+        );
+        const inventory = unsaved
+          ? new Map<string, Data>()
+          : needsInventory
+            ? await termInventory(api, str(r.id))
+            : undefined;
+        const preview = candidates.length
+          ? await termPreview(api, inventory ?? new Map(), changes, termLocale, withoutManifest)
+          : undefined;
+
+        return { inventory, preview, unsaved, other: await preview?.compare() };
+      }
+      const { inventory, preview, unsaved, other } = await prepareTerms().catch(
+        (error: unknown) => {
+          // The all-locale inventory is only supplemental for an exact slug
+          // or a filtered list. Never simulate against an incomplete tree.
+          if (
+            !(error instanceof ResponseTooLargeError) ||
+            !(method === "getTerm" || (method === "listTerms" && termLocale))
+          )
+            throw error;
+          return { inventory: undefined, preview: undefined, unsaved: false, other: undefined };
+        },
+      );
       type TermView = ReturnType<typeof previewTermUpdates> & { filter?: string };
       function visibleTerms(render: (view: TermView | undefined) => Data[]) {
         const visible = render(preview);
-        const other = preview?.compare();
         if (other) {
           const comparable = (items: Data[]) =>
             JSON.stringify(items.map((row) => pick(row, termKeys)));
