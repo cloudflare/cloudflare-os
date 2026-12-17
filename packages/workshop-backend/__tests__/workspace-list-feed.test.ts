@@ -223,6 +223,42 @@ it("keeps workspace icon generating ephemeral on the ordered listing stream with
   expect((await owner.getWorkspace(workspaceId))?.look).toEqual({ shape: "custom", custom });
 });
 
+it("notifies open subscribers when the workspace icon generating TTL expires, and preserves explicit clears after clock jumps", async () => {
+  const {owner, workspaceId} = await setup();
+  using ownerFeed = await subscribed(owner);
+  const rev = Number.MAX_SAFE_INTEGER - 10;
+
+  // 1. Timer expiry actively publishes a clearing update to already-open subscribers.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await owner.syncWorkspaceListing(workspaceId, { listingRev: rev, look: { generating: true } });
+    await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1))
+      .toMatchObject([workspaceId, { look: { generating: true } }]));
+
+    await runInDurableObject(owner, () => vi.advanceTimersByTimeAsync(35_000));
+    await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1)?.[1]?.look).toBeUndefined());
+    expect((await owner.listWorkspaces()).find(w => w.id === workspaceId)?.look).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+
+  // 2. If wall-clock Date jumps past the TTL before the timer fires, a late explicit clear still
+  // notifies open subscribers because the feed tracks what it last sent rather than Date.now().
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    await owner.syncWorkspaceListing(workspaceId, { listingRev: rev + 1, look: { generating: true } });
+    await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1))
+      .toMatchObject([workspaceId, { look: { generating: true } }]));
+
+    vi.setSystemTime(Date.now() + 60_000);
+    await owner.syncWorkspaceListing(workspaceId, { listingRev: rev + 2, look: {} });
+    await vi.waitFor(() => expect(ownerFeed.updates.updates.at(-1)?.[1]?.look).toBeUndefined());
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+
 
 it("ignores activity from a listing older than one already taken", async () => {
   const {owner, workspaceId} = await setup();

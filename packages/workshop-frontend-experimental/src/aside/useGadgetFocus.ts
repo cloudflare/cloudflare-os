@@ -95,6 +95,7 @@ export const useGadgetFocus = ({ connection, gadget, spot, frame, narrow }: {
   const icon = gadget?.look?.icon
   const color = gadget?.look?.color
   const custom = gadget?.look?.custom
+  const generating = gadget?.look?.generating
   const customKey = custom?.paths.join('\n')
   useEffect(() => {
     paneFocus.show(workspaceId === undefined || gadgetId === undefined ? undefined : {
@@ -102,12 +103,13 @@ export const useGadgetFocus = ({ connection, gadget, spot, frame, narrow }: {
       gadgetId,
       title,
       pendingChatId,
-      look: { icon, color, ...(custom ? { custom } : {}) },
+      look: { icon, color, ...(custom ? { custom } : {}), ...(generating ? { generating } : {}) },
     })
     paneFocus.addressed(anchor)
   // `customKey` captures changes in custom paths even if a new wrapper object arrives.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workspaceId, gadgetId, title, pendingChatId, icon, color, customKey, anchor])
+  }, [workspaceId, gadgetId, title, pendingChatId, icon, color, customKey, generating, anchor])
+
 
   const isNarrow = useRef(narrow)
   useLayoutEffect(() => {

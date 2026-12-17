@@ -479,4 +479,107 @@ describe("custom icon BYOK isolation and cancellation", () => {
 
     expect(calls.filter(c => c.source === "gadget-icon")).toHaveLength(0);
   });
+
+  it("does not let a stopped workspace icon draw clear its replacement's loading indicator", async () => {
+    const firstLookupStarted = Promise.withResolvers<void>();
+    const releaseFirstLookup = Promise.withResolvers<void>();
+    const secondIconRequestStarted = Promise.withResolvers<void>();
+    const releaseSecondIconRequest = Promise.withResolvers<void>();
+    let configReads = 0;
+
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      const url = req.url;
+      if (url.endsWith("/accounts/user-account-id/ai-gateway-billing/credit_balance")) {
+        return Response.json({ success: true, result: { balance: 24.5 } });
+      }
+      if (url.includes("/ai-gateway/gateways/") && url.includes("/logs/")) {
+        return Response.json({ success: true, result: { cost: 1.25 } });
+      }
+      const source = metadataSource(req.headers);
+      if (source === "chat") {
+        return workersAiSse("Reply.", `chat-${configReads}`);
+      }
+      if (source === "workspace-icon") {
+        secondIconRequestStarted.resolve();
+        await releaseSecondIconRequest.promise;
+        return anthropicSse(WORKSPACE_SVG, "workspace-icon-retry");
+      }
+
+      return originalFetch(input, init);
+    });
+
+    const stub = env.TEST_OVERSEER.getByName(`workspace-icon-overlap-${crypto.randomUUID()}`);
+    await runInDurableObject(stub, async (instance: OverseerDurableObject, state) => {
+      const impl: OverseerImpl = instance["impl"];
+      const waitUntilTasks: Promise<unknown>[] = [];
+      const origWaitUntil = state.waitUntil.bind(state);
+      vi.spyOn(state, "waitUntil").mockImplementation((promise: Promise<unknown>) => {
+        waitUntilTasks.push(Promise.resolve(promise).catch(() => {}));
+        origWaitUntil(promise);
+      });
+      const serialized = serializeAdminConfig(DEFAULT_ADMIN_CONFIG);
+      impl.env = {
+        ...impl.env,
+        ENABLE_CLOUDFLARE_LIMITS: "true",
+        CF_AI_GATEWAY: "platform-gateway",
+        CF_AI_GATEWAY_ACCOUNT_ID: "platform-account-id",
+        CF_AI_GATEWAY_API_TOKEN: "platform-token",
+        CF_AI_GATEWAY_USE_BINDING: "false",
+        CF_AI_GATEWAY_PROVIDERS: "anthropic,cloudflare",
+        BLUEPRINTS: makeAdminConfigKv(async () => {
+          configReads++;
+          if (configReads === 1) {
+            firstLookupStarted.resolve();
+            await releaseFirstLookup.promise;
+          }
+          return serialized;
+        }),
+      };
+      impl.ownerId = OWNER_USER_ID;
+      impl.users = makeFakeUsers(() => {});
+      impl.storage.customIcon.put("pending");
+      impl.storage.chatMeta.put({
+        id: 0, title: "New Chat", mode: "auto", started: new Date(0), lastActive: new Date(0),
+        activeAgent: CHAT_MODEL,
+      });
+      impl.storage.chats.put({
+        chatId: 0, sequence: impl.nextChatSequence(0), timestamp: new Date(0),
+        author: OWNER, type: "message", message: "Track my espresso shots",
+      });
+
+      // Turn 1 starts an icon draw and blocks in getGatewayModels(), then gets stopped.
+      impl.startAgent(0, { profile: CHAT_MODEL, config: CHAT_MODEL_CONFIG }, OWNER, OWNER_USER_ID, false, true);
+      await firstLookupStarted.promise;
+      impl.cancelAgent(0);
+      await impl.waitForAgentIdle(0);
+      expect(impl.storage.customIcon.get()).toBe("pending");
+
+      // Turn 2 starts a replacement icon draw while Turn 1's getGatewayModels() is still paused.
+      impl.startAgent(0, { profile: CHAT_MODEL, config: CHAT_MODEL_CONFIG }, OWNER, OWNER_USER_ID, false, true);
+      await secondIconRequestStarted.promise;
+      expect(impl.workspaceIconGenerating()).toBe(true);
+
+      // Letting Turn 1's stale lookup finish must not clear Turn 2's active generating indicator.
+      const firstIconTask = waitUntilTasks[0];
+      releaseFirstLookup.resolve();
+      await firstIconTask;
+      expect(impl.workspaceIconGenerating()).toBe(true);
+
+      // Once Turn 2 finishes, generating clears cleanly and custom artwork lands.
+      releaseSecondIconRequest.resolve();
+      await impl.waitForAllAgentsToComplete();
+      let drained = 0;
+      while (drained < waitUntilTasks.length) {
+        const batch = waitUntilTasks.slice(drained);
+        drained = waitUntilTasks.length;
+        await Promise.all(batch);
+      }
+      expect(impl.workspaceIconGenerating()).toBe(false);
+      expect(impl.storage.look.get()?.shape).toBe("custom");
+      expect(impl.storage.look.get()?.custom?.layers).toHaveLength(2);
+    });
+  });
 });
+

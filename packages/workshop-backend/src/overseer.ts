@@ -1449,18 +1449,29 @@ class OverseerImpl implements AgentHooks {
   #reportedStorageBytes: number | undefined;
   readonly storageBytesSubscribers = new Set<(storageBytes: number | undefined) => void>();
   readonly #gadgetIconGeneratingSubscribers = new Set<(gadgetId: WorkpieceId) => void>();
-  #generatingWorkspaceIcon = false;
+  // Token identifying the in-flight chat-0 custom icon draw so an earlier stopped attempt cannot
+  // clear a later retry's loading state when its lookup winds down.
+  #workspaceIconAttempt: object | undefined;
   #workspaceIconGeneratingSent = false;
   readonly #generatingGadgetIcons = new Set<WorkpieceId>();
 
   /** True while chat 0's custom icon is being drawn and no custom/pinned shape has superseded it. */
   workspaceIconGenerating(): boolean {
-    if (!this.#generatingWorkspaceIcon || this.storage.deleting.get() ||
+    if (!this.#workspaceIconAttempt || this.storage.deleting.get() ||
         !this.storage.chatMeta.get(0) || this.storage.look.get()?.custom) {
       return false;
     }
     let status = this.storage.customIcon.get();
     return status !== "pinned" && status !== "pending_pinned";
+  }
+
+  /** Clears an active workspace-icon draw attempt and republishes the look if one was active. */
+  clearWorkspaceIconGenerating(): void {
+    if (this.#workspaceIconAttempt === undefined) return;
+    this.#workspaceIconAttempt = undefined;
+    if (this.ownerId && !this.storage.deleting.get()) {
+      this.markListingDirty("look");
+    }
   }
 
   #projectedWorkspaceLook(): WorkspaceLook | undefined {
@@ -12987,7 +12998,8 @@ class OverseerImpl implements AgentHooks {
     userGateway: UserGatewayRouting | undefined,
     signal: AbortSignal,
   ): Promise<void> {
-    this.#generatingWorkspaceIcon = true;
+    let attempt = {};
+    this.#workspaceIconAttempt = attempt;
     this.#workspaceIconGeneratingSent = true;
     this.markListingDirty("look");
     let publishedLook = false;
@@ -13012,7 +13024,9 @@ class OverseerImpl implements AgentHooks {
       }
       // Clear generating BEFORE putting the completed look so the listing pipeline sends one
       // ordered update transitioning directly from generating -> custom with no folder flash.
-      this.#generatingWorkspaceIcon = false;
+      if (this.#workspaceIconAttempt === attempt) {
+        this.#workspaceIconAttempt = undefined;
+      }
       publishedLook = true;
       // If the user already pinned a shape while the draw ran, store `custom` for the picker
       // without overriding their active selection.
@@ -13022,9 +13036,11 @@ class OverseerImpl implements AgentHooks {
         custom,
       });
     } finally {
-      this.#generatingWorkspaceIcon = false;
-      if (!publishedLook && this.ownerId && !this.storage.deleting.get()) {
-        this.markListingDirty("look");
+      if (this.#workspaceIconAttempt === attempt) {
+        this.#workspaceIconAttempt = undefined;
+        if (!publishedLook && this.ownerId && !this.storage.deleting.get()) {
+          this.markListingDirty("look");
+        }
       }
     }
   }
@@ -18005,9 +18021,10 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       let look = this.impl.storage.look.get();
       if (look && (look.custom || look.shape === "custom")) {
         this.impl.storage.look.put(stripCustomLook(look));
-      } else if (this.impl.workspaceIconGenerating()) {
-        this.impl.markListingDirty("look");
+      } else {
+        this.impl.clearWorkspaceIconGenerating();
       }
+
     }
 
     // Clean up all in-memory live state for this chat.
