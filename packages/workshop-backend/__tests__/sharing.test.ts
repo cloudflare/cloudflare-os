@@ -1,12 +1,14 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import * as fc from "fast-check";
 import { PROPERTY_RUN_OPTIONS } from "@gadgets/scripts/property-runs";
 import { createTypedStorage, collection } from "@gadgets/typed-storage";
 import {
   SharingManager, SharingStorage, accessIncludesGadget, accessIncludesLiveGadget,
+  deleteGadgetAccessRequests,
 } from "../src/sharing.js";
 import {
-  makeOverseerStorage, type CollaboratorRecord, type ShareKeyRecord,
+  accessRequestKey, makeOverseerStorage, type AccessRequestRecord, type CollaboratorRecord,
+  type ShareKeyRecord,
 } from "../src/storage-schema/overseer-storage.js";
 import {
   migrateToFrozenGadgetGrants, type OverseerMigrationHost,
@@ -15,6 +17,7 @@ import { createWorkshopLogger } from "../src/observability.js";
 import {
   AffectedCollaborator, AiChatAuthorInfo, PermissionEdge, CollaboratorRole, CollaboratorAccess,
   CollaboratorGrant, WorkpieceId, getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES,
+  type ShareTarget,
 } from "@gadgets/workshop-shared/api";
 import { makeMockStorage } from "./mock-storage.js";
 
@@ -28,6 +31,13 @@ function makeStorage(): SharingStorage {
         primaryKey: "id",
         nonUniqueIndexes: {
           byAlias(record: ShareKeyRecord) { return record.alias ?? null; }
+        }
+      }),
+      accessRequests: collection<AccessRequestRecord>()({
+        primaryKey: (record: AccessRequestRecord) =>
+            accessRequestKey(record.target, record.profile.id),
+        nonUniqueIndexes: {
+          byProfile(record: AccessRequestRecord) { return record.profile.id; }
         }
       }),
     },
@@ -1239,6 +1249,275 @@ describe("updateShareLink", () => {
     let { storage, mgr } = makeManager();
     seedLink(storage, "k1", OWNER);
     expect(() => mgr.updateShareLink(collab("a"), "k1", "x")).toThrow(/only edit/);
+  });
+});
+
+describe("access requests", () => {
+  // Requests list oldest first, so a frozen clock keeps requests made one after another from
+  // straddling a millisecond: those made at once list in key order.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function ask(mgr: SharingManager, id: string, target: ShareTarget, message?: string) {
+    return mgr.requestAccess({ target, profile: profile(id), message });
+  }
+  function approve(mgr: SharingManager, by: { profileId: string; isOwner: boolean }, id: string,
+                   grant: CollaboratorGrant) {
+    return mgr.approveAccessRequest({ caller: by, profileId: id, grant });
+  }
+  function deny(mgr: SharingManager, by: { profileId: string; isOwner: boolean }, id: string,
+                target: ShareTarget) {
+    return mgr.denyAccessRequest({ caller: by, profileId: id, target });
+  }
+  // Who is waiting for what, in the order listed.
+  function pending(mgr: SharingManager): [string, ShareTarget][] {
+    return mgr.listAccessRequests().map(request => [request.profile.id, request.target]);
+  }
+  function invite(mgr: SharingManager, id: string, grant: CollaboratorGrant, by = owner) {
+    return mgr.addCollaborator({ caller: by, profile: profile(id), grant });
+  }
+  function view(gadgetId: WorkpieceId): CollaboratorGrant {
+    return { gadgetId, mode: "view" };
+  }
+
+  it("keeps one request per person for each target, which asking again edits", () => {
+    let { mgr } = makeManager();
+    let first = ask(mgr, "a", "workspace", "please");
+    expect(first).toEqual({ message: "please", requested: new Date("2026-01-01T00:00:00Z") });
+    ask(mgr, "a", { gadgetId: 1 });
+
+    vi.setSystemTime(new Date("2026-01-02T00:00:00Z"));
+    expect(ask(mgr, "a", "workspace", "pretty please")).toEqual(
+        { message: "pretty please", requested: first.requested });
+    expect(mgr.getAccessRequest("workspace", "a")).toEqual(
+        { message: "pretty please", requested: first.requested });
+    // The gadget's is its own, and asking with no message removes the one there was.
+    expect(mgr.getAccessRequest({ gadgetId: 1 }, "a")).toEqual({ requested: first.requested });
+    expect(ask(mgr, "a", "workspace")).toEqual({ requested: first.requested });
+    expect(pending(mgr)).toEqual([["a", { gadgetId: 1 }], ["a", "workspace"]]);
+    expect(mgr.getAccessRequest("workspace", "b")).toBeUndefined();
+  });
+
+  it("lists requests oldest first, each with what its requester holds", () => {
+    let { mgr } = makeManager();
+    invite(mgr, "user", { gadgetId: 2 });
+    vi.setSystemTime(new Date("2026-01-02T00:00:00Z"));
+    ask(mgr, "late", "workspace");
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    ask(mgr, "user", "workspace", "let me build");
+
+    expect(mgr.listAccessRequests()).toEqual([
+      { profile: profile("user"), target: "workspace", message: "let me build",
+        requested: new Date("2026-01-01T00:00:00Z"), access: only(2) },
+      { profile: profile("late"), target: "workspace",
+        requested: new Date("2026-01-02T00:00:00Z") },
+    ]);
+  });
+
+  it("refuses a request for what the requester's access already includes", () => {
+    let { mgr } = makeManager();
+    invite(mgr, "builder", "workspace");
+    invite(mgr, "user", { gadgetId: 1 });
+    invite(mgr, "viewer", view(1));
+
+    expect(() => ask(mgr, OWNER, "workspace")).toThrow("You already have access.");
+    expect(() => ask(mgr, "builder", "workspace")).toThrow("You already have access.");
+    expect(() => ask(mgr, "builder", { gadgetId: 2 })).toThrow("You already have access.");
+    expect(() => ask(mgr, "user", { gadgetId: 1 })).toThrow("You already have access.");
+    expect(() => ask(mgr, "viewer", { gadgetId: 1 })).toThrow("You already have access.");
+    expect(pending(mgr)).toEqual([]);
+
+    // Someone given a gadget may ask for the workspace, or for a gadget they weren't given.
+    ask(mgr, "user", "workspace");
+    ask(mgr, "user", { gadgetId: 2 });
+    expect(pending(mgr)).toEqual([["user", { gadgetId: 2 }], ["user", "workspace"]]);
+  });
+
+  it("refuses a request for a gadget that cannot be shared as a missing workspace is", () => {
+    let { mgr } = makeManager();
+    let refusal: unknown;
+    try {
+      ask(mgr, "a", { gadgetId: 9 });
+    } catch (error) {
+      refusal = error;
+    }
+    expect(getOpenWorkspaceErrorCode(refusal)).toBe(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
+    expect(pending(mgr)).toEqual([]);
+  });
+
+  it("refuses a message that is too long, and more requests than a target can hold", () => {
+    let { mgr } = makeManager();
+    expect(() => ask(mgr, "a", "workspace", "x".repeat(501))).toThrow(/at most 500/);
+    ask(mgr, "a", "workspace", "x".repeat(500));
+
+    for (let i = 1; i < 200; i++) ask(mgr, `stranger${i}`, "workspace");
+    expect(() => ask(mgr, "one-more", "workspace")).toThrow(/Too many people/);
+    // Someone already waiting can still change their message, and other targets have room.
+    expect(ask(mgr, "a", "workspace", "still here").message).toBe("still here");
+    ask(mgr, "one-more", { gadgetId: 1 });
+    expect(mgr.listAccessRequests()).toHaveLength(201);
+  });
+
+  it("approval invites the requester as the approver's, and ends the request", () => {
+    let { storage, mgr } = makeManager();
+    invite(mgr, "builder", "workspace");
+    ask(mgr, "a", "workspace", "hello");
+    ask(mgr, "b", { gadgetId: 1 });
+    ask(mgr, "c", { gadgetId: 1 });
+
+    expect(approve(mgr, collab("builder"), "a", "workspace")).toEqual({
+      profile: profile("a"),
+      addedBy: [expect.objectContaining({ type: "user", sharer: "builder", role: "build" })],
+      access: BUILD,
+    });
+    expect(approve(mgr, owner, "b", { gadgetId: 1 }).access).toEqual(only(1));
+    expect(approve(mgr, owner, "c", view(1)).access).toEqual({ ...only(1), viewOnly: [1] });
+    expect(edgesOf(storage, "c")).toEqual([
+      expect.objectContaining({ type: "user", sharer: OWNER, gadgetId: 1, mode: "view" }),
+    ]);
+    expect(pending(mgr)).toEqual([]);
+    expect(mgr.getAccessRequest("workspace", "a")).toBeUndefined();
+
+    // The approver's invitation is what holds: removing the approver takes it away.
+    mgr.removeCollaborator(owner, "builder", []);
+    expect(mgr.getEffectiveAccess("a")).toBeUndefined();
+  });
+
+  it("approving the workspace for someone who holds a gadget keeps what others gave them", () => {
+    let { storage, mgr } = makeManager();
+    invite(mgr, "builder", "workspace");
+    invite(mgr, "user", { gadgetId: 1 });
+    invite(mgr, "user", { gadgetId: 2 }, collab("builder"));
+    ask(mgr, "user", "workspace");
+
+    approve(mgr, collab("builder"), "user", "workspace");
+    expect(mgr.getEffectiveAccess("user")).toEqual(BUILD);
+    // The approver's narrower grant became the workspace's; the owner's stands beside it.
+    expect(edgesOf(storage, "user")).toEqual([
+      expect.objectContaining({ sharer: OWNER, role: "use", gadgetId: 1 }),
+      expect.objectContaining({ sharer: "builder", role: "build" }),
+    ]);
+    mgr.removeCollaborator(collab("builder"), "user", []);
+    expect(mgr.getEffectiveAccess("user")).toEqual(only(1));
+  });
+
+  it("refuses to approve a request that is not pending, granting nothing", () => {
+    let { storage, mgr } = makeManager();
+    expect(() => approve(mgr, owner, "a", "workspace")).toThrow("no longer pending");
+
+    // One asked for a gadget is not one for the workspace, nor for another gadget.
+    ask(mgr, "a", { gadgetId: 1 });
+    expect(() => approve(mgr, owner, "a", "workspace")).toThrow("no longer pending");
+    expect(() => approve(mgr, owner, "a", { gadgetId: 2 })).toThrow("no longer pending");
+
+    deny(mgr, owner, "a", { gadgetId: 1 });
+    expect(() => approve(mgr, owner, "a", { gadgetId: 1 })).toThrow("no longer pending");
+    expect(storage.collaborators.get("a")).toBeUndefined();
+  });
+
+  it("lets only someone whose invitation would count approve or deny", () => {
+    let { flags, mgr } = makeManagerWithFlag();
+    invite(mgr, "builder", "workspace");
+    invite(mgr, "user", { gadgetId: 1 });
+    invite(mgr, "removed", "workspace");
+    mgr.removeCollaborator(owner, "removed", []);
+    ask(mgr, "a", "workspace");
+
+    for (let who of ["user", "removed", "stranger"]) {
+      expect(() => approve(mgr, collab(who), "a", "workspace")).toThrow(/permission/);
+      expect(() => deny(mgr, collab(who), "a", "workspace")).toThrow(/permission/);
+    }
+    flags.ownerInvitesOnly = true;
+    expect(() => approve(mgr, collab("builder"), "a", "workspace")).toThrow(/Only the workspace owner/);
+    expect(() => deny(mgr, collab("builder"), "a", "workspace")).toThrow(/Only the workspace owner/);
+    expect(pending(mgr)).toEqual([["a", "workspace"]]);
+    expect(mgr.getEffectiveAccess("a")).toBeUndefined();
+
+    approve(mgr, owner, "a", "workspace");
+    expect(mgr.getEffectiveAccess("a")).toEqual(BUILD);
+  });
+
+  it("denial ends the request, grants nothing, and lets the requester ask again", () => {
+    let { storage, mgr } = makeManager();
+    ask(mgr, "a", "workspace", "first");
+    ask(mgr, "a", { gadgetId: 1 });
+
+    deny(mgr, owner, "a", "workspace");
+    expect(mgr.getAccessRequest("workspace", "a")).toBeUndefined();
+    expect(pending(mgr)).toEqual([["a", { gadgetId: 1 }]]);
+    expect(storage.collaborators.get("a")).toBeUndefined();
+    // Denying what is no longer there changes nothing.
+    deny(mgr, owner, "a", "workspace");
+
+    expect(ask(mgr, "a", "workspace", "second").message).toBe("second");
+    expect(pending(mgr)).toEqual([["a", { gadgetId: 1 }], ["a", "workspace"]]);
+  });
+
+  it("any grant of what was asked for ends the request for good", async () => {
+    let { storage, mgr } = makeManager();
+    let { key } = await mgr.createShareLink({ caller: owner, grant: { gadgetId: 3 } });
+    ask(mgr, "invited", "workspace");
+    ask(mgr, "redeemed", { gadgetId: 3 });
+
+    invite(mgr, "invited", "workspace");
+    await mgr.redeemShareKey(
+        { rawKey: key, profileId: "redeemed", fetchProfile: async () => profile("redeemed") });
+    expect(Array.from(storage.accessRequests.list())).toEqual([]);
+
+    // Taken away again, they are not waiting: they would have to ask again.
+    mgr.removeCollaborator(owner, "invited", []);
+    expect(mgr.getEffectiveAccess("invited")).toBeUndefined();
+    expect(mgr.getAccessRequest("workspace", "invited")).toBeUndefined();
+    expect(pending(mgr)).toEqual([]);
+  });
+
+  it("a grant of less than was asked for leaves the request", () => {
+    let { mgr } = makeManager();
+    ask(mgr, "a", "workspace");
+    ask(mgr, "a", { gadgetId: 2 });
+    invite(mgr, "a", { gadgetId: 1 });
+    expect(pending(mgr)).toEqual([["a", { gadgetId: 2 }], ["a", "workspace"]]);
+    // The workspace includes every gadget.
+    invite(mgr, "a", "workspace");
+    expect(pending(mgr)).toEqual([]);
+  });
+
+  it("does not list a request whose requester came to hold it, or whose gadget is gone", () => {
+    let { gadgets, mgr } = makeManager();
+    // An invitation from someone removed confers nothing, so its holder may ask...
+    invite(mgr, "builder", "workspace");
+    invite(mgr, "a", "workspace", collab("builder"));
+    mgr.removeCollaborator(owner, "builder", []);
+    ask(mgr, "a", "workspace");
+    ask(mgr, "b", { gadgetId: 1 });
+    expect(pending(mgr)).toEqual([["b", { gadgetId: 1 }], ["a", "workspace"]]);
+
+    // ...and is no longer waiting once it confers again.
+    invite(mgr, "builder", "workspace");
+    expect(mgr.getEffectiveAccess("a")).toEqual(BUILD);
+    gadgets.delete(1);
+    expect(pending(mgr)).toEqual([]);
+    expect(mgr.getAccessRequest("workspace", "a")).toBeUndefined();
+    expect(mgr.getAccessRequest({ gadgetId: 1 }, "b")).toBeUndefined();
+    expect(() => approve(mgr, owner, "a", "workspace")).toThrow("no longer pending");
+    expect(() => approve(mgr, owner, "b", { gadgetId: 1 })).toThrow("no longer pending");
+  });
+
+  it("deleting a gadget deletes the requests for it alone", () => {
+    let { storage, mgr } = makeManager({ gadgets: [1, 10] });
+    ask(mgr, "a", { gadgetId: 1 });
+    ask(mgr, "a", { gadgetId: 10 });
+    ask(mgr, "a", "workspace");
+
+    deleteGadgetAccessRequests(storage, 1);
+    expect(Array.from(storage.accessRequests.list(), request => request.target)).toEqual([
+      { gadgetId: 10 }, "workspace",
+    ]);
   });
 });
 

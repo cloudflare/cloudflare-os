@@ -1,16 +1,20 @@
 // Collaborator authorization, sharing, and permission-graph logic for a Gadget's Overseer.
 //
-// This module owns all manipulation of the `collaborators` and `shareKeys` storage collections
-// and the permission graph that links them. It deliberately performs no RPC: anything that
-// requires talking to a User DO (resolving a profile from a username, fetching the owner's
-// profile, notifying a user that a gadget was opened, etc.) stays in the Overseer, which passes
-// resolved values (or, where laziness matters, a callback) into this module.
+// This module owns all manipulation of the `collaborators`, `shareKeys` and `accessRequests`
+// storage collections and the permission graph that links the first two. It deliberately performs
+// no RPC: anything that requires talking to a User DO (resolving a profile from a username,
+// fetching the owner's profile, notifying a user that a gadget was opened, etc.) stays in the
+// Overseer, which passes resolved values (or, where laziness matters, a callback) into this module.
 //
 // ACCESS: A collaborator holds "build" access to the whole workspace, or "use" access to some of
 // its gadgets, each live or only as a static snapshot ("view"; see CollaboratorAccess). Each
 // permission edge or share link confers its own grant only while its sharer (a link's creator)
 // holds "build". A collaborator holds the union over all their valid edges, in which a live grant
 // of a gadget covers a view of it; "use" access supports no grants.
+//
+// ACCESS REQUESTS: someone a target isn't shared with can ask for it. A request is outside the
+// permission graph and grants nothing: approving it grants the target as an invitation does, and
+// any grant that gives its requester what they asked for deletes it.
 //
 // LAZY REVOCATION MODEL: Access is determined by reachability from the owner in the permission
 // graph, recomputed live at every open() (see `getEffectiveAccess`). Revocation is therefore lazy:
@@ -30,10 +34,13 @@
 
 import { AiChatAuthorInfo, CollaboratorInfo, PermissionEdge, CollaboratorRole, CollaboratorAccess,
     CollaboratorGrant, AffectedCollaborator, WorkpieceId, createOpenWorkspaceError,
-    OPEN_WORKSPACE_ERROR_CODES } from "@gadgets/workshop-shared/api";
+    OPEN_WORKSPACE_ERROR_CODES, ACCESS_REQUEST_MESSAGE_MAX_LENGTH, type AccessRequest,
+    type AccessRequestInfo, type ShareTarget } from "@gadgets/workshop-shared/api";
 import { Collection, NonUniqueIndex, TypedStorage } from "@gadgets/typed-storage";
-import type { CollaboratorRecord, ShareKeyRecord, ShareLinkRecord }
-    from "./storage-schema/overseer-storage";
+import {
+  accessRequestKey, accessRequestKeyPrefix, type AccessRequestRecord, type CollaboratorRecord,
+  type ShareKeyRecord, type ShareLinkRecord,
+} from "./storage-schema/overseer-storage";
 
 /**
  * Why a share key granted nothing (see SharingManager.redeemShareKey): no key has its hash, its
@@ -132,6 +139,22 @@ function grantTarget(record: GrantFields): string {
   return grantKey({...record, mode: undefined});
 }
 
+// How many requests for one target can be pending, so that strangers can't fill storage.
+const MAX_REQUESTS_PER_TARGET = 200;
+
+// A request as its requester sees it.
+function requestOf({message, requested}: AccessRequestRecord): AccessRequest {
+  return message === undefined ? {requested} : {message, requested};
+}
+
+/** Delete the access requests for gadget `gadgetId`, which is being deleted. */
+export function deleteGadgetAccessRequests(storage: SharingStorage, gadgetId: WorkpieceId): void {
+  let prefix = accessRequestKeyPrefix({gadgetId});
+  for (let {target, profile} of Array.from(storage.accessRequests.list({prefix}))) {
+    storage.accessRequests.delete(accessRequestKey(target, profile.id));
+  }
+}
+
 // Fixed 256-bit key used to domain-separate share key hashes from other hashes in the system.
 // Not secret -- it only provides personalization.
 const SHARE_KEY_HMAC_KEY = new Uint8Array([
@@ -161,6 +184,10 @@ export interface SharingStorage extends TypedStorage {
   shareKeys: Collection<ShareKeyRecord> & {
     /** A link's copies, keyed by the link they alias. */
     byAlias: NonUniqueIndex<ShareKeyRecord, string>;
+  };
+  accessRequests: Collection<AccessRequestRecord> & {
+    /** Each person's requests, keyed by their profile.id. */
+    byProfile: NonUniqueIndex<AccessRequestRecord, string>;
   };
 }
 
@@ -256,12 +283,17 @@ export class SharingManager {
     }
   }
 
-  /** Check the same invitation policy for preflight and the actual grant, returning its edge fields. */
-  sharedGrantFields(caller: SharingCaller, grant: CollaboratorGrant): GrantFields {
+  // Throw if `ownerInvitesOnly` is set and `caller` isn't the owner, who alone may invite then.
+  #requireMayInvite(caller: SharingCaller): void {
     if (this.ownerInvitesOnly() && !caller.isOwner) {
       throw new Error(
           "Only the workspace owner can add people to a workspace that contains sensitive data.");
     }
+  }
+
+  /** Check the same invitation policy for preflight and the actual grant, returning its edge fields. */
+  sharedGrantFields(caller: SharingCaller, grant: CollaboratorGrant): GrantFields {
+    this.#requireMayInvite(caller);
     let fields = this.#grantFields(grant);
     this.#requireCanShare(caller);
     return fields;
@@ -364,6 +396,7 @@ export class SharingManager {
       this.#requireShareLinksAllowed({ redeeming: true });
       this.storage.collaborators.put({ profile, addedBy: edges });
     }
+    this.#endAnsweredRequests(opts.profileId);
   }
 
   // ---------------------------------------------------------------------------------------
@@ -412,6 +445,7 @@ export class SharingManager {
         {profile: opts.profile, addedBy: []};
     this.#grantEdge(record, opts.caller.profileId, fields, opts.note);
     this.storage.collaborators.put(record);
+    this.#endAnsweredRequests(record.profile.id);
     return {
       profile: record.profile,
       addedBy: record.addedBy,
@@ -746,6 +780,120 @@ export class SharingManager {
         new Set(keepUsers === "everyone" ? baseline.keys() : keepUsers));
 
     return this.#computeAffected(baseline, this.computeEffectiveAccess());
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Access requests
+
+  // Whether someone holding `access` can be waiting for `target`: it can be shared, and their
+  // access doesn't include it yet.
+  #requestable(target: ShareTarget, access: CollaboratorAccess | undefined): boolean {
+    if (target === "workspace") return access?.role !== "build";
+    return this.gadgetExists(target.gadgetId) &&
+        !(access && accessIncludesGadget(access, target.gadgetId));
+  }
+
+  /**
+   * Record that `profile` asks for `target` (see AuthenticatedApi.requestAccess()), in place of
+   * their request for it, if they have one, keeping when they first asked. The caller is
+   * responsible for resolving `profile` (via RPC). Throws for a gadget that can't be shared as an
+   * open of a missing one does.
+   */
+  requestAccess(opts: {
+    target: ShareTarget;
+    profile: AiChatAuthorInfo;
+    message?: string;
+  }): AccessRequest {
+    if (opts.target !== "workspace" && !this.gadgetExists(opts.target.gadgetId)) {
+      throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
+    }
+    if (!this.#requestable(opts.target, this.getEffectiveAccess(opts.profile.id))) {
+      throw new Error("You already have access.");
+    }
+    if (opts.message && opts.message.length > ACCESS_REQUEST_MESSAGE_MAX_LENGTH) {
+      throw new Error(
+          `A message can be at most ${ACCESS_REQUEST_MESSAGE_MAX_LENGTH} characters long.`);
+    }
+
+    let existing = this.storage.accessRequests.get(
+        accessRequestKey(opts.target, opts.profile.id));
+    if (!existing) {
+      let pending = this.storage.accessRequests.list(
+          {prefix: accessRequestKeyPrefix(opts.target), limit: MAX_REQUESTS_PER_TARGET});
+      if (Array.from(pending).length >= MAX_REQUESTS_PER_TARGET) {
+        throw new Error("Too many people are waiting for access. Try again later.");
+      }
+    }
+    let record: AccessRequestRecord = {
+      target: opts.target,
+      profile: opts.profile,
+      requested: existing?.requested ?? new Date(),
+      ...opts.message ? {message: opts.message} : {},
+    };
+    this.storage.accessRequests.put(record);
+    return requestOf(record);
+  }
+
+  /** The pending request of `profileId` for `target`, if they have one. */
+  getAccessRequest(target: ShareTarget, profileId: string): AccessRequest | undefined {
+    let record = this.storage.accessRequests.get(accessRequestKey(target, profileId));
+    return record && this.#requestable(target, this.getEffectiveAccess(profileId))
+        ? requestOf(record) : undefined;
+  }
+
+  /** The pending requests, oldest first (see Overseer.listAccessRequests()). */
+  listAccessRequests(): AccessRequestInfo[] {
+    let accesses = this.computeEffectiveAccess();
+    return Array.from(this.storage.accessRequests.list())
+        .filter(({target, profile}) => this.#requestable(target, accesses.get(profile.id)))
+        .toSorted((a, b) => a.requested.getTime() - b.requested.getTime())
+        .map(record => {
+          let access = accesses.get(record.profile.id);
+          return access ? {...record, access} : record;
+        });
+  }
+
+  /**
+   * Approve the pending request of `profileId` for what `grant` names by granting it, as
+   * addCollaborator() does, with the same requirements of the caller, to the profile the request
+   * recorded. That grant ends the request (see #endAnsweredRequests).
+   */
+  approveAccessRequest(opts: {
+    caller: SharingCaller;
+    profileId: string;
+    grant: CollaboratorGrant;
+  }): CollaboratorInfo {
+    let target: ShareTarget =
+        opts.grant === "workspace" ? "workspace" : {gadgetId: opts.grant.gadgetId};
+    let request = this.storage.accessRequests.get(accessRequestKey(target, opts.profileId));
+    if (!request || !this.#requestable(target, this.getEffectiveAccess(opts.profileId))) {
+      throw new Error("This request is no longer pending.");
+    }
+    return this.addCollaborator({caller: opts.caller, profile: request.profile, grant: opts.grant});
+  }
+
+  /**
+   * Deny the request of `profileId` for `target` by deleting it, if there is one. The caller must
+   * be someone whose approval would grant it.
+   */
+  denyAccessRequest(opts: {caller: SharingCaller; profileId: string; target: ShareTarget}): void {
+    this.#requireMayInvite(opts.caller);
+    this.#requireCanShare(opts.caller);
+    this.storage.accessRequests.delete(accessRequestKey(opts.target, opts.profileId));
+  }
+
+  // Delete the requests of `profileId` that are no longer pending: they hold what they asked for,
+  // or it can't be shared anymore. Called wherever they are granted something, so that a request
+  // doesn't come back if they later lose it.
+  #endAnsweredRequests(profileId: string): void {
+    let requests = Array.from(this.storage.accessRequests.byProfile.get(profileId));
+    if (requests.length === 0) return;
+    let access = this.getEffectiveAccess(profileId);
+    for (let {target} of requests) {
+      if (!this.#requestable(target, access)) {
+        this.storage.accessRequests.delete(accessRequestKey(target, profileId));
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------------------
