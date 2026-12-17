@@ -874,9 +874,10 @@ export type ChatBindingEntry =
 
 /**
  * Stores replay state for one compacted chat prefix. A chat keeps every checkpoint it has
- * published, so reading history or reverting can select the newest checkpoint below any sequence.
- * The summary never changes; a revert reaching below the boundary refolds the code state (`pins`,
- * `epoch`, `proposedChange`) from the log.
+ * published, so reading history can select the newest checkpoint below any sequence. Code state
+ * (`pins`, `proposedChange`) is not persisted on new checkpoints — it is derived on read from the
+ * current epoch's durable `"changes"` messages in `chats` so uncommitted edits can never push a
+ * checkpoint row past DO SQLite's 8 MiB limit.
  */
 export type CompactionCheckpoint = {
   /** Chat this checkpoint belongs to. */
@@ -929,14 +930,13 @@ export type CompactionCheckpoint = {
   observedCodeVersion?: number;
 
   /**
-   * The pins active at the boundary: each gadget's last surviving declaration before it (see
-   * ChatGadgetPinRecord). Replay establishes their base trees before applying `proposedChange`.
+   * Historical: active pins at the boundary. No longer persisted on new checkpoints; `loadChatHistory`
+   * derives them on read from `chats`.
    */
   pins?: ChatGadgetPinRecord[];
 
   /**
-   * Sequence of the message that opened the epoch the boundary lies in, mirroring
-   * ChatCodeBase.epoch; absent when the boundary is in the chat's first epoch.
+   * Historical: sequence that opened the boundary's epoch. No longer persisted on new checkpoints.
    */
   epoch?: number;
 
@@ -949,16 +949,9 @@ export type CompactionCheckpoint = {
   proposedChanges?: Uint8Array;
 
   /**
-   * Still-proposed code changes from before the boundary, composed into one change over `pins`
-   * (bounded by content size, not edit history). Individual batches remain addressable through
-   * the chat log, so reverting to a point before the boundary is still possible.
-   *
-   * This is content and nothing else: what replay applies over the pins' trees. It is absent
-   * when the composition leaves nothing, which says nothing about whether the prefix proposes
-   * anything. A pin can be the whole of a proposal (a merge commit, see ChatGadgetPinRecord), and
-   * provisional gadget creations and binding additions are recorded by the registry rows they
-   * created (`GadgetRecord.pending`, `BindingRecord.pending`), untouched by compaction. What a
-   * chat proposes is read from that state, never from this (see mergeChanges).
+   * Historical: composed proposed changes before the boundary. No longer persisted on new
+   * checkpoints (composing multiple steps' changes into one KV row can exceed DO SQLite's 8 MiB
+   * limit); `loadChatHistory` and `chatHistoryPage` derive it on read from `chats`.
    */
   proposedChange?: CodeChange;
 };

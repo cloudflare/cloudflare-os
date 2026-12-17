@@ -24,7 +24,7 @@ import {
   applyCodeChange, composeEpochChanges, diffFiles, type CodeContent,
 } from "@gadgets/workshop-shared/code-change";
 import { runAgent } from "../src/agent";
-import { buildCompactionState } from "../src/agent-compaction";
+import { buildCompactionState, foldCompactedCode } from "../src/agent-compaction";
 import { releaseMergeHeader, releasesMergedBy } from "../src/blueprint-release";
 import type { OverseerDurableObject } from "../src/overseer.js";
 
@@ -175,7 +175,7 @@ function compact(impl: any, compactedTo: number) {
   impl.storage.chatCompactions.put(
       { chatId: CHAT, compactedTo, summary: "Earlier work.", ...state });
   impl.storage.chatMeta.put({ ...impl.storage.chatMeta.get(CHAT), compactedTo });
-  return state;
+  return { ...state, ...impl.hydrateCompactedCode(CHAT, compactedTo) };
 }
 
 // Runs one agent turn, prompted by a new user message, in which the model makes `calls` and
@@ -228,7 +228,7 @@ async function expectLogFolds(impl: any, expected: Record<string, string>, chatI
   expect(Object.fromEntries(folded.get(GADGET)!)).toEqual(expected);
 
   // A checkpoint of the whole log replays to it: its pins' trees, then its change.
-  let state = buildCompactionState(messages, messages.at(-1)!.sequence + 1, [], undefined);
+  let state = foldCompactedCode(messages, messages.at(-1)!.sequence + 1, undefined);
   let checkpointPin = state.pins!.find(p => p.gadgetId === GADGET)!;
   expect(checkpointPin.baseCommit).toBe(pin(impl, chatId)!.baseCommit);
   let replayed = await commitTree(impl, checkpointPin.baseCommit);

@@ -436,15 +436,14 @@ export function buildCompactionState(
   return {
     chatBindings: [...chatBindings],
     nextChangeId,
-    ...foldCompactedCode(messages, compactedTo, previous),
   };
 }
 
 /**
- * The part of a checkpoint that merges and reverts decide: the pins active at `compactedTo`, the
- * epoch it lies in, and the changes still proposed before it. `messages` start at `previous`'s
- * boundary and may run past `compactedTo`, so a revert recorded after the boundary still drops the
- * changes before it. That is how a revert refolds a checkpoint without touching its summary.
+ * Derives the code state at `compactedTo` from the chat's durable log: the pins active at the
+ * boundary, the epoch it lies in, and the changes still proposed before it. `messages` start at
+ * the epoch's start (or `previous`'s boundary) and may run past `compactedTo`, so a revert
+ * recorded after the boundary still drops the changes before it.
  */
 export function foldCompactedCode(
     messages: AiChatMessage[], compactedTo: number, previous: CompactionCheckpoint | undefined)

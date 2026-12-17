@@ -995,6 +995,36 @@ describe("client delivery of worktree content", () => {
         .toEqual({ [id]: [["secret.txt", { set: "worktree content\n" }]] });
   }));
 
+  it("commits and hydrates a compaction checkpoint when uncommitted changes exceed 8 MiB",
+      () => withClient(async (impl, client) => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, { "a.txt": "one\n" });
+    let { id } = await createThroughBarrier(impl, 1, c1);
+    // Three valid steps (< MAX_CODE_CHANGE_SIZE each) whose composed text is 10.5 MiB (> 8 MiB DO
+    // SQLite row limit). Persisting proposedChange inline on the checkpoint throws SQLITE_TOOBIG.
+    let body = "x".repeat(3_500_000);
+    for (let i = 1; i <= 3; i++) {
+      await barrier(impl, 1, { changes: [
+        { change: { [id]: [[`part-${i}.txt`, { set: body }]] } },
+      ]});
+    }
+
+    let messages = chatMessages(impl, 1);
+    let compactedTo = messages.at(-1)!.sequence + 1;
+    impl.commitChatCompaction(1, {
+      chatId: 1, compactedTo, summary: "summary",
+      ...buildCompactionState(messages, compactedTo, [], undefined),
+    });
+
+    let loaded = impl.loadChatHistory(1);
+    expect(loaded.checkpoint?.compactedTo).toBe(compactedTo);
+    expect(loaded.checkpoint?.proposedChange?.[id]).toHaveLength(3);
+
+    let page = await client.getChatHistory(1);
+    expect(page.compacted?.to).toBe(compactedTo);
+    expect(page.compacted?.proposedChange?.[id]).toHaveLength(3);
+  }));
+
   // A page is one RPC reply, which fails past 32 MiB: ten 2 MiB images would take it most of the
   // way there, in base64.
   it("getChatHistory inlines images up to a page's budget, newest first",
@@ -1590,7 +1620,7 @@ describe("logs from the born-pinned version", () => {
     // A checkpoint whose boundary lies past the merge re-establishes the base from the merge's
     // worktreePins, exactly as before (pins clear at the boundary).
     let messages = chatMessages(impl, 1);
-    let state = buildCompactionState(messages, messages.at(-1)!.sequence + 1, [], undefined);
+    let state = impl.hydrateCompactedCode(1, messages.at(-1)!.sequence + 1);
     expect(state.pins).toContainEqual({ gadgetId: id, baseCommit: repin });
 
     // A client write under the legacy pin needs no declaration, like any pinned write.

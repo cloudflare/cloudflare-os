@@ -231,7 +231,7 @@ export type ChatHistory = {
 type AgentPassOutcome =
   | {type: "finished"; lastRequest?: CachedRequest}
   | {type: "reloadForCompaction"}
-  | {type: "compacted"; checkpoint: CompactionCheckpoint}
+  | {type: "compacted"}
   | {type: "transientFailure"; error: AgentTurnError};
 
 type AgentProgress = {
@@ -1785,7 +1785,6 @@ export async function runAgent(
       hooks.emitChatStreamEvent(chatId, {type: "streamReset"});
       await scheduler.wait(1000 * retries);
     }
-    if (outcome.type === "compacted") hooks.commitChatCompaction(chatId, outcome.checkpoint);
     if (outcome.type === "finished") return outcome.lastRequest;
     if (isCompactionTurn(history.chatMessages.toReversed())) return undefined;
     abortSignal.throwIfAborted();
@@ -4899,7 +4898,8 @@ async function runAgentPass(
               ]),
               checkpoint),
         };
-        return {type: "compacted", checkpoint: compacted};
+        hooks.commitChatCompaction(chatId, compacted);
+        return {type: "compacted"};
       } catch (error) {
         // Compaction for the token budget triggers below the limit, so the turn's own prompt
         // still fits and a failed summary must not fail the turn. Cancellation, an explicit
