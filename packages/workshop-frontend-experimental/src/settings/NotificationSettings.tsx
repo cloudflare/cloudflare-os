@@ -7,14 +7,17 @@ import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { workspaceTitle } from '@/workspaces/workspaceList'
 import { isWorkspaceMuted } from '@/workspaces/workspaceMute'
+import { SettingDefinitionRow } from './SettingDefinitionRow'
 import { useAttempt } from './useAttempt'
+import { useShareEmailSetting } from './useShareEmailSetting'
 
 const UNTIL = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
 /**
  * What the user is told of, and where: this browser, where the deployment and the browser can
- * have it, and the workspaces that are kept quiet. While the Workshop is in view, a task is told
- * of at the top of the window instead (`TaskNotices`).
+ * have it, email about shares, where the deployment sends it, and the workspaces that are kept
+ * quiet. While the Workshop is in view, a task is told of at the top of the window instead
+ * (`TaskNotices`).
  */
 export const NotificationSettings = () => {
   const workspacesState = useWorkspaces()
@@ -23,6 +26,8 @@ export const NotificationSettings = () => {
   const { problem, attempt } = useAttempt()
   const browser = useBrowserPushSetting()
   const pushAttempt = useAttempt()
+  const shareEmails = useShareEmailSetting()
+  const emailAttempt = useAttempt()
 
   const workspaces = workspacesState.status === 'ready' ? workspacesState.workspaces : []
   // As it is drawn everywhere else.
@@ -40,6 +45,14 @@ export const NotificationSettings = () => {
             onChange={(on) => void pushAttempt.attempt(on ? 'turn on browser notifications' : 'turn off browser notifications', () => browser.setOn(on))}
           />
         </SettingsGroup>
+      )}
+      {shareEmails && (
+        <>
+          {emailAttempt.problem && <p role="alert" className="px-5 text-base text-kumo-danger">{emailAttempt.problem}</p>}
+          <SettingsGroup title="Email">
+            <SettingDefinitionRow setting={shareEmails} attempt={emailAttempt.attempt} />
+          </SettingsGroup>
+        </>
       )}
       <MutedWorkspaces
         title="Muted workspaces"
