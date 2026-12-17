@@ -257,6 +257,41 @@ function provisionalAsset(change: Change, folder?: string) {
   };
 }
 
+/** Saved values that replacing the file will overwrite. Keep the provider's
+ * version token internal to the action and out of agent-visible media rows. */
+export function imageVersion(item: Data) {
+  if (typeof item.contentHash !== "string" || !item.contentHash.trim()) return;
+  return pick(item, "contentHash size width height focalX focalY");
+}
+
+export function sameImage(saved: Data, change: Change) {
+  return (
+    !!change.previousImage &&
+    JSON.stringify(imageVersion(saved)) === JSON.stringify(change.previousImage)
+  );
+}
+
+/** Apply edits in journal order while the saved version is still available.
+ * The delivery URL serves the old bytes until the replacement is committed. */
+export function previewAsset(saved: Data, item: Data, pending: Change[]) {
+  for (const x of pending) {
+    if (x.ref.kind !== "Asset" || x.ref.id !== saved.id) continue;
+    if (x.method === "update") Object.assign(item, obj(x.args.changes));
+    if (x.method === "replaceImage" && sameImage(saved, x)) {
+      const { width, height } = obj(x.args.dimensions);
+      Object.assign(item, {
+        width,
+        height,
+        size: x.file?.size,
+        focalX: null,
+        focalY: null,
+        url: null,
+      });
+    }
+  }
+  return item;
+}
+
 /** Only the final destination matters when several moves are awaiting review. */
 export function mediaMoves(changes: Change[]) {
   const moves = new Map<string, string | null>();
@@ -300,12 +335,9 @@ function simulateMedia(items: Data[], r: Ref, args: Data, changes: Change[], fir
     const i = items.findIndex((item) => item.id === (x.method === "move" ? x.args.id : x.ref.id));
     if (i < 0) continue;
     if (x.ref.kind === "Asset" && x.method === "delete") items.splice(i, 1);
-    if (x.ref.kind === "Asset" && x.method === "update")
-      Object.assign(items[i], obj(x.args.changes));
     if (x.ref.kind === "MediaLibrary" && x.method === "move") items[i].folderId = x.args.folderId;
   }
-  // Filter once after the last move so an asset can leave and return, and a
-  // pending upload can be moved before the provider has assigned it an ID.
+  // Filter once after the last move so an asset can leave and return.
   if (folder || options.unfiledOnly)
     for (let i = items.length - 1; i >= 0; i--) {
       if (folder ? items[i].folderId !== folder : items[i].folderId != null) items.splice(i, 1);
@@ -1169,6 +1201,7 @@ export function overlay(
     } else if (method === "read" || method === "settings") {
       const value = obj(result.value);
       if (x.method === "delete") throw new Error("This resource was deleted.");
+      if (r.kind === "Asset") continue; // previewAsset already applied the metadata edits.
       if (r.kind === "Byline" && x.method === "update") {
         if (bylineUrlMatches(x, value)) {
           const { customFields: _fields, ...patch } = obj(x.args.patch);

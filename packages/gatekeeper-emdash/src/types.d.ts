@@ -815,7 +815,9 @@ export interface EmDashAsset extends EmDashFolderAsset {
   update(changes: EmDashMediaChanges): Promise<void>;
 
   /** Wait for the upload to resolve. Replace a saved JPEG, PNG or WebP with a still image of the same MIME type.
-   * Supply the file's exact pixel dimensions, up to 4,194,304 pixels total. */
+   * Supply the file's exact pixel dimensions, up to 4,194,304 pixels total.
+   * Requires a saved content hash. Resets the crop everywhere the image is used.
+   * The preview has no URL and downloads wait for the replacement decision. */
   replaceImage(file: EmDashFile, dimensions: { width: number; height: number }): Promise<void>;
 
   /** Deletes a saved asset. Wait for upload approval and check the saved ID first. EmDash may refuse when it is in use. */

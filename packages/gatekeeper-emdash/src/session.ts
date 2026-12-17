@@ -1144,6 +1144,13 @@ export class Actions {
       if (r.kind === "Asset" && method === "replaceImage") {
         if (!change.file) throw new ActionApplyError("Supply replacement image bytes.");
         requireReplacementBytes(input, await this.#files.read(change.file));
+        await authorize(view.queue, {
+          title: "Review EmDash image replacement",
+          description:
+            "Show the saved file version, dimensions and crop before overwriting the image.",
+          subresources: requirements(this.grant.origin, [["library"]]),
+          containsRestrictedData: false,
+        });
       }
       if ((await this.#writeEpoch(r.kind, method)) !== epoch)
         throw new ActionApplyError("EmDash reconnected. Review this change again.");

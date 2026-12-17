@@ -369,6 +369,9 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (deletesComments(x))
     summary =
       "Permanently delete the selected comments and all their replies, including approved, pending, spam and trashed replies.";
+  if (x.ref.kind === "Asset" && x.method === "replaceImage")
+    summary =
+      "Replace this image everywhere it is used, including published pages. EmDash resets the crop by clearing both focal coordinates.";
   const preview = buildDescription(summary).inline("Site", grant.origin);
   const { collection, folder, entry, id, locale } = x.ref;
   if (collection) preview.inline("Collection", collection);
@@ -381,6 +384,7 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
     preview.inline("Package digest", String(params.packageDigest));
     preview.inline("Plan digest", String(params.planDigest));
   }
+  if (x.previousImage) preview.json("Current image", x.previousImage);
   if (x.previousRedirect) preview.json("Current redirect", x.previousRedirect);
   if (x.targetFingerprint) preview.inline("Target fingerprint", x.targetFingerprint);
   const scheduledAt = x.restoreScheduledAt ?? x.cancelScheduledAt;

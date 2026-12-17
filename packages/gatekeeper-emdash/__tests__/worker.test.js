@@ -15,12 +15,19 @@ test("checks streamed replacement bytes inside workerd before approval", async (
       origin,
       url: origin + "/_emdash/admin",
     });
-    const queue = { dup: () => queue, submitAction: vi.fn(), [Symbol.dispose]() {} };
+    const queue = {
+      dup: () => queue,
+      submitAction: vi.fn(),
+      authorizeObservation: vi.fn(),
+      [Symbol.dispose]() {},
+    };
     const session = await Session.open(actions, ref, queue, { branch: null });
     try {
       for (const [format, bytes] of Object.entries(pixel)) {
         const contentType = "image/" + format;
-        api.get.mockResolvedValue({ item: { id: "a", mimeType: contentType, status: "ready" } });
+        api.get.mockResolvedValue({
+          item: { id: "a", mimeType: contentType, status: "ready", contentHash: "sha1:saved" },
+        });
         const replace = (source) =>
           session.write("replaceImage", {
             file: {
@@ -48,6 +55,10 @@ test("checks streamed replacement bytes inside workerd before approval", async (
         await expect(replace(format === "png" ? pixel.jpeg : pixel.png)).rejects.toThrow("image");
         assert.equal(queue.submitAction.mock.calls.length, 0);
         assert.equal(state.storage.kv.get("allocation:totalBytes"), 0);
+        queue.authorizeObservation.mockRejectedValueOnce(new Error("Denied media review"));
+        await expect(replace(bytes)).rejects.toThrow("Denied media review");
+        assert.equal(state.storage.kv.get("allocation:totalBytes"), 0);
+        assert.equal(queue.submitAction.mock.calls.length, 0);
         await replace(bytes);
         assert.equal(queue.submitAction.mock.calls.length, 1);
         await actions.bound.rejectAction(queue.submitAction.mock.calls[0][0]);

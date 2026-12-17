@@ -1,6 +1,8 @@
 import {
   bylineUrlMatches,
   sameRedirect,
+  imageVersion,
+  sameImage,
   fieldMigrationNeeded,
   fieldUpdate,
   bindsReference,
@@ -84,6 +86,7 @@ export interface ChangePreview {
   targetFingerprint?: string;
   previousBylineSlug?: string;
   previousRedirect?: Data;
+  previousImage?: Data;
   previousTerm?: { slug: string; locale: string };
   restoreState?: string;
   assignmentGroup?: string;
@@ -811,7 +814,13 @@ export async function sendChange(
   }
   if (r.kind === "Asset") {
     const saved = await asset(api, r);
-    if (method === "replaceImage") requireReplacementImage(a, saved.mimeType, saved.status);
+    if (method === "replaceImage") {
+      requireReplacementImage(a, saved.mimeType, saved.status);
+      if (!sameImage(saved, change))
+        throw new ActionApplyError(
+          "The saved image, dimensions or crop changed. Review the current image before replacing it.",
+        );
+    }
   }
   if (layout && r.kind === "Menu" && !["rename", "delete"].includes(method)) {
     const members = rows(layout.items);
@@ -1601,7 +1610,15 @@ export async function checkEdit(
   }
   if (r.kind === "Asset") {
     const saved = await asset(api, r);
-    if (method === "replaceImage") requireReplacementImage(a, saved.mimeType, saved.status);
+    if (method === "replaceImage") {
+      requireReplacementImage(a, saved.mimeType, saved.status);
+      const version = imageVersion(saved);
+      if (!version)
+        throw new ActionApplyError(
+          "This asset has no saved content hash. Choose a versioned image before replacing it.",
+        );
+      if (preview) preview.previousImage = version;
+    }
     if (method !== "update") return false;
     const changes = obj(a.changes);
     // Rule 1. Both nulls remove the saved crop, including an edge at zero.
