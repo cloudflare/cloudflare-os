@@ -227,13 +227,46 @@ export function localRead(r: Ref, method: string, change: Change, titleField?: s
         ),
       };
   }
+  if (r.kind === "CollectionModel") {
+    if (change.ref.kind !== "Schema" || change.method !== "createCollection")
+      throw new Error("Choose a pending collection.");
+    // The creation response will resolve this handle to the saved slug.
+    // Keep the provisional ID for matching the field edits in this branch.
+    if (method === "listFields" || method === "getField")
+      return { needs: [["catalog"]], value: [] };
+    if (method === "read") {
+      const settings = obj(a.options);
+      return {
+        needs: [["catalog"]],
+        value: {
+          ...settings,
+          slug: str(a.slug),
+          fields: [],
+          supportsRevisions:
+            Array.isArray(settings.supports) && settings.supports.includes("revisions"),
+        },
+      };
+    }
+  }
+  if (
+    r.kind === "MediaFolder" &&
+    (change.ref.kind !== "MediaLibrary" || change.method !== "createFolder")
+  )
+    throw new Error("Choose a pending media folder.");
   if (r.kind === "MediaFolder" && method === "list") return { needs: [["folders"]], value: [] };
   if (method === "read") {
     if (r.kind === "Asset") {
       // A provisional file contains only caller-supplied metadata. There is
       // no provider asset to probe until the upload has been applied.
-      const parent: Need = r.folder && !temporary(r.folder) ? ["folder", r.folder] : ["library"];
-      return { needs: [parent], value: provisionalAsset(change, r.folder) };
+      const file = provisionalAsset(change);
+      if (r.folder !== undefined && r.folder !== file.folderId)
+        throw new Error("That asset is outside the selected folder.");
+      const parent: Need = r.folder
+        ? temporary(r.folder)
+          ? ["folders"]
+          : ["folder", r.folder]
+        : ["library"];
+      return { needs: [parent], value: file };
     }
     if (r.kind === "MediaFolder")
       return { needs: [["folders"]], value: { id: change.key, name: a.name } };
@@ -255,7 +288,12 @@ export function localRead(r: Ref, method: string, change: Change, titleField?: s
   throw new Error("This EmDash operation has not finished yet.");
 }
 
-function provisionalAsset(change: Change, folder?: string) {
+function provisionalAsset(change: Change) {
+  if (
+    change.method !== "upload" ||
+    (change.ref.kind !== "MediaLibrary" && change.ref.kind !== "MediaFolder")
+  )
+    throw new Error("Choose a pending media upload.");
   const f = obj(change.args.file),
     o = obj(change.args.options ?? {});
   return {
@@ -264,7 +302,7 @@ function provisionalAsset(change: Change, folder?: string) {
     url: null,
     alt: o.alt ?? null,
     caption: o.caption ?? null,
-    folderId: folder ?? o.folderId ?? null,
+    folderId: change.ref.kind === "MediaFolder" ? str(change.ref.id) : (o.folderId ?? null),
   };
 }
 
@@ -314,8 +352,12 @@ function simulateMedia(items: Data[], r: Ref, args: Data, changes: Change[], fir
   const options = obj(args.options ?? {});
   const folder = r.kind === "MediaFolder" ? r.id : undefined;
   for (const x of changes) {
-    if (first && x.method === "upload") {
-      const data = provisionalAsset(x, x.ref.kind === "MediaFolder" ? x.ref.id : undefined);
+    if (
+      first &&
+      x.method === "upload" &&
+      (x.ref.kind === "MediaFolder" || x.ref.kind === "MediaLibrary")
+    ) {
+      const data = provisionalAsset(x);
       if (matchesMedia(data, options)) items.unshift(data);
     }
     const i = items.findIndex((item) => item.id === (x.method === "move" ? x.args.id : x.ref.id));
@@ -1114,12 +1156,13 @@ export function previewCatalog(saved: Data[], changes: Change[], stale: Set<stri
   const items = new Map(
     saved.map((item) => [item.slug, pick(item, "id slug label sortOrder admin")]),
   );
+  const created = new Map<string, Data>();
   let sort = false;
   for (const change of changes) {
     if (stale.has(change.key)) continue;
     const { slug, slugs } = change.args;
     if (change.ref.kind === "CollectionModel" && change.method === "update") {
-      const item = items.get(change.ref.id);
+      const item = temporary(change.ref.id) ? created.get(change.ref.id) : items.get(change.ref.id);
       const settings = obj(change.args.settings);
       if (item) {
         if (settings.admin !== undefined) {
@@ -1134,7 +1177,9 @@ export function previewCatalog(saved: Data[], changes: Change[], stale: Set<stri
     if (change.ref.kind !== "Schema") continue;
     if (change.method === "deleteCollection") items.delete(slug);
     if (change.method === "createCollection" && !items.has(slug)) {
-      items.set(slug, { slug, ...pick(obj(change.args.options), "label sortOrder") });
+      const row = { slug, ...pick(obj(change.args.options), "label sortOrder admin") };
+      items.set(slug, row);
+      created.set(change.key, row);
       sort = true;
     }
     if (change.method === "reorderCollections") {
@@ -1378,8 +1423,8 @@ export async function overlay(
       x.method === "reorderCollections" &&
       Array.isArray(x.args.slugs)
     ) {
-      const position = x.args.slugs.indexOf(r.id);
       const model = obj(result.value);
+      const position = x.args.slugs.indexOf(model.slug);
       if (position < 0) delete model.sortOrder;
       else model.sortOrder = position;
     }
@@ -1471,6 +1516,8 @@ export async function overlay(
           ...patch
         } = collectionUpdate(value, obj(x.args.settings));
         Object.assign(value, patch);
+        if (Array.isArray(patch.supports))
+          value.supportsRevisions = patch.supports.includes("revisions");
       } else if (r.kind === "Section" && x.method === "update")
         editSection(value, obj(x.args.patch));
       else if (x.method === "update" || x.method === "updateSettings")
@@ -1560,7 +1607,10 @@ export async function overlay(
       obj(result.value).fields = fields;
     } else if (method === "getField") {
       result.value = single ? fields[0] : fields.find((field) => field.slug === args.slug);
-      if (!result.value) throw new Error("This field is pending deletion.");
+      if (!result.value)
+        throw new Error(
+          temporary(r.id) ? "No pending field with that slug." : "This field is pending deletion.",
+        );
     } else result.value = fields;
   }
   return result;

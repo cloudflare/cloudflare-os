@@ -2202,6 +2202,48 @@ describe("queued changes", () => {
     expect(missing.failed?.outcomeUnknown).toBeFalsy();
     expect(send).not.toHaveBeenCalled();
   });
+  it("opens a new collection and its pending fields through the returned handle", async () => {
+    const { session, queue, get, actions } = setup();
+    const schema = await session({ kind: "Schema" }, "author");
+    const options = {
+      label: "News",
+      supports: ["drafts", "revisions"],
+      admin: { quickCreate: true },
+    };
+    const id = await schema.write("createCollection", { slug: "news", options });
+    const news = schema.child("CollectionModel", id);
+    expect(await news.read("read")).toEqual({
+      slug: "news",
+      ...options,
+      supportsRevisions: true,
+      fields: [],
+    });
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["catalog"]]),
+    );
+    expect(await news.read("listFields")).toEqual([]);
+    await expect(news.read("getField", { slug: "headline" })).rejects.toThrow("No pending field");
+    const field = { slug: "headline", type: "text", label: "Headline" };
+    await news.write("addField", { field });
+    await news.write("update", { settings: { label: "Stories", supports: ["drafts"] } });
+    const fields = await news.read<Data[]>("listFields");
+    expect(fields).toMatchObject([{ ...field, sortOrder: 0 }]);
+    expect(await news.read("getField", { slug: field.slug })).toEqual(fields[0]);
+    expect(await news.read("read")).toMatchObject({
+      slug: "news",
+      label: "Stories",
+      supportsRevisions: false,
+      fields,
+    });
+    expect(get).not.toHaveBeenCalled();
+    expect(await schema.read("listCollections")).toContainEqual({ slug: "news", label: "Stories" });
+    const other = await session({ kind: "Schema" }, "other");
+    await expect(other.child("CollectionModel", id).read("read")).rejects.toThrow(
+      "no longer pending",
+    );
+    await actions.reject(queue.submitAction.mock.calls[1][0]);
+    expect(await news.read("listFields")).toEqual([]);
+  });
   it("reviews creation because a previous collection can be deleted even on failure", async () => {
     const { session, queue, send, actions } = setup();
     const schema = await session({ kind: "Schema" });
@@ -17160,6 +17202,41 @@ describe("domain behavior and observer coverage", () => {
     await actions.apply(action);
     expect((send.mock.calls[0][2] as FormData).get("file")).toMatchObject({ type: "image/png" });
   });
+  it.each(["MediaFolder", "MediaLibrary", "unfiled"])(
+    "checks pending %s uploads against their actual folder",
+    async (kind) => {
+      const { session, queue, get } = setup();
+      const library = await session({ kind: "MediaLibrary" }, "editor");
+      const a = library.child("MediaFolder", "a");
+      const b = library.child("MediaFolder", "b");
+      const id = await (kind === "MediaFolder" ? a : library).write("upload", {
+        file: {
+          filename: "photo.png",
+          contentType: "image/png",
+          size: pixel.png.length,
+          bytes: pixel.png,
+        },
+        options: kind === "unfiled" ? {} : { folderId: kind === "MediaFolder" ? "b" : "a" },
+      });
+      const file = { id, folderId: kind === "unfiled" ? null : "a", filename: "photo.png" };
+      expect(await library.child("Asset", id).read("read")).toMatchObject(file);
+      const matching = a.child("Asset", id);
+      if (kind === "unfiled") await expect(matching.read("read")).rejects.toThrow("outside");
+      else {
+        expect(await matching.read("read")).toMatchObject(file);
+        expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+          requirements(origin, [["folder", "a"]]),
+        );
+      }
+      const count = queue.authorizeObservation.mock.calls.length;
+      await expect(b.child("Asset", id).read("read")).rejects.toThrow("outside");
+      expect(queue.authorizeObservation).toHaveBeenCalledTimes(count);
+      expect(get).not.toHaveBeenCalled();
+      get.mockResolvedValue({ items: [] });
+      expect(await b.read("list")).toEqual([]);
+      expect(await a.read("list")).toMatchObject(kind === "unfiled" ? [] : [file]);
+    },
+  );
   it("matches a provisional folder upload using EmDash's filename fallback", async () => {
     const { session, get } = setup();
     get.mockResolvedValue({ items: [] });
