@@ -1082,7 +1082,8 @@ export interface AuthenticatedApi extends RpcTarget {
 
   /**
    * Whether the user is emailed when someone adds them as a collaborator (see
-   * `setShareEmailsEnabled()`), or null when the deployment sends no such emails.
+   * `setShareEmailsEnabled()`), or null when they can't be: the deployment sends no such emails,
+   * or the account has no email address to send them to.
    */
   getShareEmailsEnabled(): Promise<boolean | null>;
 

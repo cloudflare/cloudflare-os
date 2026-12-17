@@ -42,7 +42,7 @@ import { rankVisitScores, recordVisitScore } from "./frecency.js";
 import type { AdminViewTerms } from "./admin-access.js";
 import { openAdminUserView } from "./admin-user-view.js";
 import { UserSubscriptions } from "./user-subscriptions.js";
-import { inviteHeld, sameShare, sendShareEmail, shareEmailConfig, type ShareInvite } from "./share-email.js";
+import { inviteHeld, isPermanentShareEmailError, sameShare, sendShareEmail, shareEmailAddress, shareEmailConfig, type ShareInvite } from "./share-email.js";
 
 const logger = createWorkshopLogger("workshop.user");
 
@@ -1586,13 +1586,16 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * taken again, even once dropped, so a delivery the Overseer retries sends no email twice, nor
    * is one telling of a share they were emailed about within SHARE_EMAIL_RETENTION_MS, or one past
    * SHARE_EMAILS_PER_DAY, so that sharing over and over neither floods them nor spends the
-   * deployment's sending. None are kept while the deployment sends no share emails; while the user
-   * has turned them off, each is kept only as dropped, so that turning them on again before the
-   * Overseer retries does not send it.
+   * deployment's sending. None are kept while the deployment sends no share emails, or this user's
+   * username is no address to send them to. One shared while the user has them off, or before they
+   * last turned them off, is kept only as dropped, so that turning them on again before the
+   * Overseer's delivery lands does not send it.
    */
   async recordShareInvites(invites: ShareInvite[]): Promise<void> {
-    if (!shareEmailConfig(this.env)) return;
+    let config = shareEmailConfig(this.env);
+    if (!config || !shareEmailAddress(config, this.storage.profile.get().id)) return;
     let enabled = this.storage.shareEmailsEnabled.get();
+    let offAt = this.storage.shareEmailsOffAt.get();
     let now = Date.now();
     let kept = Array.from(this.storage.shareEmails.list());
     for (let invite of invites) {
@@ -1602,7 +1605,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         logger.warn("share email limited", {event: "share.email.limited", gadgetId: invite.workspaceId});
         continue;
       }
-      let record = {invite, queuedAt: now, attempts: 0, retryAt: now, ...enabled ? {} : {droppedAt: now}};
+      let off = !enabled || invite.sharedAt <= offAt;
+      let record = {invite, queuedAt: now, attempts: 0, retryAt: now, ...off ? {droppedAt: now} : {}};
       this.storage.shareEmails.put(record);
       kept.push(record);
     }
@@ -1620,11 +1624,11 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     });
   }
 
-  // Send each share email that is due, retrying one that fails (see SHARE_EMAIL_ATTEMPTS), and
-  // forget each sent or dropped one past SHARE_EMAIL_RETENTION_MS. One to a username that is no
-  // address, or due after the user turned share emails off, is dropped unsent; so is one whose
-  // share was emailed meanwhile under another invite (a revocation and re-grant while it was being
-  // sent), or one past its sharer's allowance.
+  // Send each share email that is due, retrying one that fails for a while (see
+  // SHARE_EMAIL_ATTEMPTS), and forget each sent or dropped one past SHARE_EMAIL_RETENTION_MS. One to
+  // a username that is no address, or due after the user turned share emails off, is dropped unsent;
+  // so is one whose share was emailed meanwhile under another invite (a revocation and re-grant while
+  // it was being sent), one past its sharer's allowance, and one refused for good.
   async #sendDueShareEmails(): Promise<void> {
     let recipient = this.storage.profile.get().id;
     for (let {invite: {id}} of Array.from(this.storage.shareEmails.list())) {
@@ -1641,8 +1645,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       }
       if (retryAt > now) continue;
       let config = this.storage.shareEmailsEnabled.get() ? shareEmailConfig(this.env) : undefined;
+      // Checked before the sharer's allowance is taken, which an email with nowhere to go would waste.
+      let address = config && shareEmailAddress(config, recipient);
       try {
-        if (!config || Array.from(this.storage.shareEmails.list()).some(other =>
+        if (!config || !address || Array.from(this.storage.shareEmails.list()).some(other =>
             other.sentAt !== undefined && sameShare(other.invite, invite))) {
           this.#dropShareEmail(invite.id);
           continue;
@@ -1653,16 +1659,14 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
           continue;
         }
         if (this.storage.shareEmails.get(invite.id)?.droppedAt !== undefined) continue;
-        if (await sendShareEmail(config, invite, recipient)) {
-          this.storage.shareEmails.put({...record, sentAt: Date.now()});
-          logger.info("share email sent", {event: "share.email.sent", gadgetId: invite.workspaceId});
-        } else {
-          this.storage.shareEmails.delete(invite.id);
-        }
+        await sendShareEmail(config, invite, recipient, address);
+        this.storage.shareEmails.put({...record, sentAt: Date.now()});
+        logger.info("share email sent", {event: "share.email.sent", gadgetId: invite.workspaceId});
       } catch (error) {
         if (this.storage.shareEmails.get(invite.id)?.droppedAt !== undefined) continue;
-        if (attempts + 1 >= SHARE_EMAIL_ATTEMPTS) {
-          this.storage.shareEmails.delete(invite.id);
+        if (isPermanentShareEmailError(error) || attempts + 1 >= SHARE_EMAIL_ATTEMPTS) {
+          // Kept as a receipt, so that the Overseer delivering it again does not start it over.
+          this.#dropShareEmail(invite.id);
           logger.warn("share email dropped", {event: "share.email.dropped", gadgetId: invite.workspaceId, error});
         } else {
           this.storage.shareEmails.put({...record, attempts: attempts + 1, retryAt: Date.now() + 30_000 * 4 ** attempts});
@@ -1673,15 +1677,26 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     await this.#armExpirySweep();
   }
 
-  /** Whether shares to this user are emailed, or null when the deployment sends no share emails. */
+  /**
+   * Whether shares to this user are emailed, or null when they cannot be: the deployment sends no
+   * share emails, or this user's username is no address.
+   */
   getShareEmailsEnabled(): boolean | null {
-    return shareEmailConfig(this.env) ? this.storage.shareEmailsEnabled.get() : null;
+    let config = shareEmailConfig(this.env);
+    return config && shareEmailAddress(config, this.storage.profile.get().id)
+      ? this.storage.shareEmailsEnabled.get() : null;
   }
 
-  /** Turn share emails to this user on or off. Turning them off drops those not yet sent. */
+  /**
+   * Turn share emails to this user on or off. Turning them off drops those not yet sent, and those
+   * of shares given before then that reach this DO later.
+   */
   setShareEmailsEnabled(enabled: boolean): void {
     this.storage.shareEmailsEnabled.put(enabled);
-    if (!enabled) this.#dropUnsentShareEmails(() => true);
+    if (!enabled) {
+      this.storage.shareEmailsOffAt.put(Date.now());
+      this.#dropUnsentShareEmails(() => true);
+    }
   }
 
   // Drop each share email not yet sent that `which` picks, keeping its record as a receipt (see

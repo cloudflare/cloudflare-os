@@ -415,6 +415,9 @@ export function makeUserStorage(storage: DurableObjectStorage) {
 
       // Whether shares to this user are emailed (see AuthenticatedApi.setShareEmailsEnabled()).
       shareEmailsEnabled: true,
+      // When the user last turned them off (epoch ms; 0: never), before which shares are not
+      // emailed, however late they reach this DO (see recordShareInvites()).
+      shareEmailsOffAt: 0,
 
       // When each attempt in the last day to send a share email from this user's shares took its
       // allowance (see takeShareEmailAllowance()).

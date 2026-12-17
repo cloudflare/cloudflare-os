@@ -155,7 +155,7 @@ import {
   SharingManager, SharingCaller, accessCovers, accessIncludesGadget, accessIncludesLiveGadget,
   type UnredeemedShareKey,
 } from "./sharing";
-import { inviteHeld, shareEmailConfig, type ShareInvite } from "./share-email";
+import { inviteHeld, sameShare, shareEmailConfig, type ShareInvite } from "./share-email";
 import {
   MAX_VERIFICATION_PASSES, ObserverLedger, sameObserverScope, type ObserverScope,
 } from "./observer-ledger";
@@ -1690,7 +1690,10 @@ class OverseerImpl implements AgentHooks {
     let update: PendingUserUpdate = {userId, seq: (row?.seq ?? 0) + 1};
     let owed = role === null ? [] : [...new Set([...row?.parts ?? [], ...parts])];
     let owedHooks = role === null ? [] : [...new Set([...row?.hookIds ?? [], ...hookIds])];
-    let owedInvites = role === null ? [] : [...row?.invites ?? [], ...invites];
+    // One invite per share: a newer one replaces another of the same share (given, taken back and
+    // given again while undelivered), so that the row stays bounded by what they can be shared.
+    let owedInvites = role === null ? [] : [
+      ...(row?.invites ?? []).filter(old => !invites.some(invite => sameShare(old, invite))), ...invites];
     role = role === undefined ? row?.role : role;
     profileId ??= row?.profileId;
     if (profileId !== undefined) update.profileId = profileId;
@@ -13966,7 +13969,10 @@ class OverseerImpl implements AgentHooks {
     if (grant === "workspace") {
       let gadgets = [...this.storage.gadgets.list()]
           .filter(record => record.type === "gadget" && !record.pending).length;
-      shared = {kind: "workspace", members: sharing.listCollaborators().length + 1, gadgets};
+      // Members as the Members view counts them: the owner and whoever may build, not those who
+      // only use some of its gadgets.
+      let members = sharing.listCollaborators().filter(({access}) => access.role === "build").length + 1;
+      shared = {kind: "workspace", members, gadgets};
     } else {
       let gadget = this.storage.gadgets.get(grant.gadgetId);
       if (gadget?.type !== "gadget") return;
@@ -13974,7 +13980,7 @@ class OverseerImpl implements AgentHooks {
         noun: gadget.output?.noun ?? "App", icon: gadget.output?.icon, viewOnly: grant.mode === "view"};
     }
     this.#queueUserUpdate(this.users.idFromName(profileId).toString(), profileId, {invites: [{
-      id: crypto.randomUUID(), workspaceId: this.ctx.id.toString(),
+      id: crypto.randomUUID(), sharedAt: Date.now(), workspaceId: this.ctx.id.toString(),
       workspaceTitle: this.storage.title.get(), sharer: {id: sharer.id, name: sharer.name}, shared,
     }]});
     this.#requestUserUpdates();

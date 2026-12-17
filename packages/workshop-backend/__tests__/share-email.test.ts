@@ -20,18 +20,21 @@ declare module "cloudflare:workers" {
 
 type Impl = OverseerDurableObject["impl"];
 
-// Every email sent, by recipient, whether the binding refuses the next send, what it waits for
-// before answering, and how many sends have begun, so that a test can act while a send is in
-// flight.
+// Every email sent, by recipient, whether the binding refuses the next send (with the code it
+// refuses it with, which `refuse: true` leaves to an error that may pass), what it waits for before
+// answering, and how many sends have begun, so that a test can act while a send is in flight.
 const sent = new Map<string, EmailMessageBuilder[]>();
 const binding = {
-  refuse: false,
+  refuse: false as boolean | string,
   gate: undefined as Promise<void> | undefined,
   begun: 0,
   async send(message: EmailMessageBuilder) {
     binding.begun++;
     await binding.gate;
-    if (binding.refuse) throw new Error("E_SENDER_NOT_VERIFIED");
+    if (binding.refuse) {
+      let code = binding.refuse === true ? "E_INTERNAL_SERVER_ERROR" : binding.refuse;
+      throw Object.assign(new Error(code), {code});
+    }
     let to = String(message.to);
     sent.set(to, [...sent.get(to) ?? [], message]);
     return {messageId: crypto.randomUUID()};
@@ -77,6 +80,10 @@ it("emails someone once about access they did not already have", async () => {
   const {workspace, session} = await setup();
   const bob = `bob-${crypto.randomUUID()}@example.test`;
   await newUser(bob, "Bob");
+  // Who only uses a gadget is no member, so not counted as one in Bob's email.
+  const carol = `carol-${crypto.randomUUID()}@example.test`;
+  await newUser(carol, "Carol");
+  await session.addCollaborator(carol, {gadgetId: 10});
 
   await session.addCollaborator(bob, {gadgetId: 10});
   await vi.waitFor(() => expect(sent.get(bob)?.map(email => email.subject))
@@ -144,11 +151,11 @@ it("emails no one whose access was taken away before the invite reached them", a
   expect(sent.get(dave)).toBeUndefined();
 });
 
-it("sends nothing to a username that is no address", async () => {
+it("sends nothing to a username that is no address, and offers no switch for it", async () => {
   const name = `erin-${crypto.randomUUID()}`;
   const user = await newUser(name, "Erin");
-  await user.recordShareInvites([{id: crypto.randomUUID(), workspaceId: "w", workspaceTitle: "Sales",
-    sharer: {id: "alice@example.test", name: "Alice Chen"}, shared: {kind: "workspace", members: 2, gadgets: 0}}]);
+  expect(await user.getShareEmailsEnabled()).toBeNull();
+  await user.recordShareInvites([workspaceInvite()]);
   await runInDurableObject(user, async (instance, ctx) => {
     await instance.alarm();
     expect(Array.from(makeUserStorage(ctx.storage).shareEmails.list())).toEqual([]);
@@ -156,18 +163,19 @@ it("sends nothing to a username that is no address", async () => {
   expect(sent.get(name)).toBeUndefined();
 });
 
-it("tries a refused email again later, and then gives it up", async () => {
+it("tries a refused email again later, then gives it up for good", async () => {
   const frank = `frank-${crypto.randomUUID()}@example.test`;
   const user = await newUser(frank, "Frank");
+  const invite = workspaceInvite();
   binding.refuse = true;
   try {
-    await user.recordShareInvites([{id: crypto.randomUUID(), workspaceId: "w", workspaceTitle: "Sales",
-      sharer: {id: "alice@example.test", name: "Alice Chen"}, shared: {kind: "workspace", members: 2, gadgets: 0}}]);
+    await user.recordShareInvites([invite]);
     for (let attempt = 1; attempt <= 5; attempt++) {
       await runInDurableObject(user, async (instance, ctx) => {
         let storage = makeUserStorage(ctx.storage);
-        await vi.waitFor(() => expect(Array.from(storage.shareEmails.list(), email => email.attempts))
-            .toEqual(attempt < 5 ? [attempt] : []));
+        await vi.waitFor(() => expect(Array.from(storage.shareEmails.list(),
+            email => email.droppedAt === undefined ? email.attempts : "dropped"))
+            .toEqual(attempt < 5 ? [attempt] : ["dropped"]));
         // Due now, rather than after its back-off.
         for (let email of storage.shareEmails.list()) storage.shareEmails.put({...email, retryAt: 0});
         if (attempt < 5) await instance.alarm();
@@ -176,13 +184,40 @@ it("tries a refused email again later, and then gives it up", async () => {
   } finally {
     binding.refuse = false;
   }
+  // The Overseer delivers it again: it is not tried again.
+  await user.recordShareInvites([invite]);
+  await runInDurableObject(user, instance => instance.alarm());
   expect(sent.get(frank)).toBeUndefined();
+});
+
+it("gives up at once an email refused in a way trying again cannot change", async () => {
+  const gail = `gail-${crypto.randomUUID()}@example.test`;
+  const user = await newUser(gail, "Gail");
+  binding.refuse = "E_RECIPIENT_SUPPRESSED";
+  try {
+    await user.recordShareInvites([workspaceInvite()]);
+    await vi.waitFor(async () => expect(await runInDurableObject(user, (_instance, ctx) =>
+      Array.from(makeUserStorage(ctx.storage).shareEmails.list(), email => email.droppedAt !== undefined)))
+        .toEqual([true]));
+  } finally {
+    binding.refuse = false;
+  }
+  expect(binding.begun).toBeGreaterThan(0);
+  expect(sent.get(gail)).toBeUndefined();
+});
+
+it("sends a share with an overlong title under a subject Email Sending takes", async () => {
+  const hana = `hana-${crypto.randomUUID()}@example.test`;
+  const user = await newUser(hana, "Hana");
+  await user.recordShareInvites([{...workspaceInvite(), workspaceTitle: "S".repeat(2000)}]);
+  await vi.waitFor(() => expect(sent.get(hana)).toHaveLength(1));
+  expect(String(sent.get(hana)![0].subject).length).toBeLessThanOrEqual(998);
 });
 
 // A share of Alice's "Sales" workspace, as its Overseer would hand it over, each from a sharer of
 // its own, so that no test spends another's sharer allowance.
-const workspaceInvite = (): ShareInvite => ({id: crypto.randomUUID(), workspaceId: "w", workspaceTitle: "Sales",
-  sharer: {id: `alice-${crypto.randomUUID()}@example.test`, name: "Alice Chen"},
+const workspaceInvite = (): ShareInvite => ({id: crypto.randomUUID(), sharedAt: Date.now(), workspaceId: "w",
+  workspaceTitle: "Sales", sharer: {id: `alice-${crypto.randomUUID()}@example.test`, name: "Alice Chen"},
   shared: {kind: "workspace", members: 2, gadgets: 0}});
 
 // A share of one of its gadgets, live.
@@ -242,6 +277,18 @@ it("emails no invite first taken while share emails were off, once they are on",
   await user.recordShareInvites([invite]);
   await runInDurableObject(user, instance => instance.alarm());
   expect(sent.get(ruth)).toBeUndefined();
+});
+
+it("emails no share given before share emails were last turned off, however late it arrives", async () => {
+  const sam = `sam-${crypto.randomUUID()}@example.test`;
+  const user = await newUser(sam, "Sam");
+  const invite = workspaceInvite();
+  // Turned off and on while the Overseer's delivery of the invite was still being retried.
+  await user.setShareEmailsEnabled(false);
+  await user.setShareEmailsEnabled(true);
+  await user.recordShareInvites([invite]);
+  await runInDurableObject(user, instance => instance.alarm());
+  expect(sent.get(sam)).toBeUndefined();
 });
 
 it("emails a share once when it is taken back and given again while being sent", async () => {
@@ -374,7 +421,7 @@ it("sends no share email past the sharer's daily allowance", async () => {
 });
 
 it("escapes what users name in the email", () => {
-  const {subject, html} = renderShareEmail({id: "i", workspaceId: "w", workspaceTitle: "<b>Sales</b>",
+  const {subject, html} = renderShareEmail({id: "i", sharedAt: 0, workspaceId: "w", workspaceTitle: "<b>Sales</b>",
     sharer: {id: "alice@example.test", name: "Alice \"<script>\""},
     shared: {kind: "gadget", gadgetId: 3, title: "Line\r\nBreak", noun: "Doc", icon: "fileText", viewOnly: true}},
     "https://os.example.test/");

@@ -13,6 +13,8 @@ import { accessIncludesGadget, accessIncludesLiveGadget } from "./sharing.js";
 export type ShareInvite = {
   /** Random. The recipient's User DO sends one email per id, however often it is delivered. */
   id: string;
+  /** When it was shared (epoch ms), which orders it against the recipient turning emails off. */
+  sharedAt: number;
   /** The workspace's Overseer DO id. */
   workspaceId: string;
   workspaceTitle: string;
@@ -59,24 +61,44 @@ export function shareEmailConfig(env: Cloudflare.Env): ShareEmailConfig | undefi
 const EMAIL_ADDRESS = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
- * Send `invite` to `recipient`, the username it was shared with. Resolves false without sending
- * when the username is no address to send to.
+ * Where share emails to `recipient`, a username, go: the redirect when testing, else the username
+ * if it is an address; undefined when there is nowhere to send them.
  */
-export async function sendShareEmail(config: ShareEmailConfig, invite: ShareInvite,
-                                     recipient: string): Promise<boolean> {
-  if (!config.redirectTo && !EMAIL_ADDRESS.test(recipient)) return false;
+export function shareEmailAddress(config: ShareEmailConfig, recipient: string): string | undefined {
+  return config.redirectTo ?? (EMAIL_ADDRESS.test(recipient) ? recipient : undefined);
+}
+
+// Rejections that sending the same email again cannot change: the message or the recipient is at
+// fault, not the moment. The deployment's own setup is retried, as fixing it may let them through.
+const PERMANENT_SEND_ERRORS: Record<string, true> = {E_VALIDATION_ERROR: true,
+  E_RECIPIENT_NOT_ALLOWED: true, E_RECIPIENT_PLAN_RESTRICTED: true, E_RECIPIENT_SUPPRESSED: true,
+  E_CONTENT_TOO_LARGE: true};
+
+/** Whether `error`, thrown by sendShareEmail(), will be thrown again however often it is retried. */
+export function isPermanentShareEmailError(error: unknown): boolean {
+  return error instanceof TypeError || (error instanceof Error && "code" in error &&
+      Object.hasOwn(PERMANENT_SEND_ERRORS, String(error.code)));
+}
+
+// Email Sending refuses longer subjects.
+const MAX_SUBJECT_LENGTH = 998;
+
+/** Send `invite` to `recipient`, the username it was shared with, at `address` (shareEmailAddress()). */
+export async function sendShareEmail(config: ShareEmailConfig, invite: ShareInvite, recipient: string,
+                                     address: string): Promise<void> {
   let {subject, html, text, images} = renderShareEmail(invite, config.baseUrl);
+  if (config.redirectTo) subject = `[to ${recipient}] ${subject}`;
+  if (subject.length > MAX_SUBJECT_LENGTH) subject = `${subject.slice(0, MAX_SUBJECT_LENGTH - 1)}\u2026`;
   await config.binding.send({
     from: {email: config.from, name: "Cloudflare OS"},
-    to: config.redirectTo ?? recipient,
-    subject: config.redirectTo ? `[to ${recipient}] ${subject}` : subject,
+    to: address,
+    subject,
     html, text,
     attachments: images.map(({contentId, base64}): EmailAttachment => ({
       disposition: "inline", contentId, filename: `${contentId}.png`, type: "image/png",
       content: Uint8Array.fromBase64(base64),
     })),
   });
-  return true;
 }
 
 /** The email for `invite`, linking into the Workshop at `baseUrl`, with the images its HTML embeds. */
