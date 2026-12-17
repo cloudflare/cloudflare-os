@@ -306,10 +306,7 @@ class Discussion extends RpcTarget implements T.EmDashCollectionDiscussion {
     return this.#s.read("findPeople", { query });
   }
 
-  async start(
-    body: string,
-    options?: { anchor?: T.EmDashAnchor; revision?: string },
-  ): Promise<T.EmDashThread> {
+  async start(body: string, options?: T.EmDashDiscussionStartOptions): Promise<T.EmDashThread> {
     const idCreated = await this.#s.write("start", { body, options });
     return new Thread(this.#s.child("Thread", idCreated));
   }

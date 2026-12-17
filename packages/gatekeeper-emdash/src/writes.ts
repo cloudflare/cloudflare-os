@@ -301,7 +301,40 @@ async function requireExclusiveImage(api: Source, saved: Data) {
     );
 }
 
+// Match the public form's z.email() syntax and raw string lengths. The
+// provider uses the same validation error for human challenges.
+const visitorEmail =
+  /^(?:[A-Za-z0-9_'+-]+\.)*[A-Za-z0-9_'+-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/;
+
 function requireWriteAccess(ref: Ref, method: string, args: Data) {
+  if (ref.kind === "Entry" && method === "postComment") {
+    const { body, authorName, authorEmail } = obj(args.input);
+    if (typeof body !== "string" || !body.trim() || body.length > 5000)
+      throw new ActionApplyError("Visitor comments must contain 1 to 5,000 characters.");
+    if (typeof authorName !== "string" || !authorName.trim() || authorName.length > 100)
+      throw new ActionApplyError("The visitor's name must contain 1 to 100 characters.");
+    if (
+      typeof authorEmail !== "string" ||
+      authorEmail.length > 254 ||
+      !visitorEmail.test(authorEmail)
+    )
+      throw new ActionApplyError("Use a valid visitor email address of at most 254 characters.");
+  }
+  if (ref.kind === "Discussion" && (method === "start" || method === "updateAnchors")) {
+    const options = obj(args.options ?? {});
+    const revision = args.revision ?? options.revision;
+    const { type } = obj(options.anchor ?? { type: "entry" });
+    if (
+      (method === "updateAnchors" ||
+        type === "block" ||
+        type === "text" ||
+        revision !== undefined) &&
+      (typeof revision !== "string" || !revision.trim() || revision.length > 512)
+    )
+      throw new ActionApplyError(
+        "Supply the source revision from the entry read for this discussion anchor.",
+      );
+  }
   if (ref.kind === "Layout" && (method === "createWidgetArea" || method === "createMenu")) {
     const input = obj(args.input);
     if (!supportsResourceKey(input.name))
@@ -526,6 +559,19 @@ export function projectChange(ref: Ref, method: string, args: Data) {
       seg(id);
     }
   }
+  if (op === "Discussion.updateAnchors") {
+    const changes = rows(args.changes);
+    if (changes.length < 1 || changes.length > 100)
+      throw new ActionApplyError("Update 1 to 100 discussion anchors at a time.");
+    return {
+      revision: args.revision,
+      changes: changes.map(({ threadId, anchor: target, state }) => {
+        if (typeof threadId !== "string" || !threadId.trim() || threadId.length > 64)
+          throw new ActionApplyError("Choose a discussion thread ID of 1 to 64 characters.");
+        return { threadId, anchor: anchor(target), state };
+      }),
+    };
+  }
   if (op === "Discussion.start" || op === "Thread.reply" || op === "Thread.editComment") {
     const body = typeof args.body === "string" ? args.body.trim() : "";
     if (!body || body.length > 10_000)
@@ -534,7 +580,11 @@ export function projectChange(ref: Ref, method: string, args: Data) {
       );
     if (op === "Discussion.start") {
       const { revision, anchor: target } = obj(args.options ?? {});
-      return { body, revision, options: target === undefined ? undefined : { anchor: target } };
+      return {
+        body,
+        revision,
+        options: target === undefined ? undefined : { anchor: anchor(target) },
+      };
     }
     return { ...args, body };
   }
@@ -600,7 +650,37 @@ export function projectChange(ref: Ref, method: string, args: Data) {
 }
 
 function anchor(value: unknown) {
-  return only(value, "type field blockKey start end quote prefix suffix");
+  const a = obj(value);
+  if (a.type === "entry") return only(a, "type");
+  if (typeof a.field !== "string" || !/^[a-z][a-z0-9_]{0,62}$/.test(a.field))
+    throw new ActionApplyError("Choose a valid field slug up to 63 characters long.");
+  if (a.type === "field") return only(a, "type field");
+  if (typeof a.blockKey !== "string" || !a.blockKey || a.blockKey.length > 128)
+    throw new ActionApplyError("Choose a block key of 1 to 128 characters.");
+  if (a.type === "block") return only(a, "type field blockKey");
+  const { start, end, quote, prefix, suffix } = a;
+  if (
+    typeof start !== "number" ||
+    !Number.isSafeInteger(start) ||
+    start < 0 ||
+    typeof end !== "number" ||
+    !Number.isSafeInteger(end) ||
+    typeof quote !== "string" ||
+    !quote ||
+    quote.length > 2000 ||
+    end - start !== quote.length
+  )
+    throw new ActionApplyError(
+      "Quote 1 to 2,000 characters and match the passage offsets to its UTF-16 length.",
+    );
+  if (
+    typeof prefix !== "string" ||
+    prefix.length > 64 ||
+    typeof suffix !== "string" ||
+    suffix.length > 64
+  )
+    throw new ActionApplyError("Use at most 64 characters of context on each side of the passage.");
+  return only(a, "type field blockKey start end quote prefix suffix");
 }
 function credits(value: unknown) {
   return value === undefined

@@ -1167,6 +1167,30 @@ describe("queued changes", () => {
     expect(failed?.outcomeUnknown).toBeFalsy();
     expect(send).not.toHaveBeenCalled();
   });
+  it("checks visitor comment limits and email syntax before asking for approval", async () => {
+    const { session, queue, get } = setup();
+    const editor = await session(article);
+    get.mockResolvedValue({ item: { ...story, status: "published" } });
+    const valid = {
+      body: "a".repeat(5000),
+      authorName: "n".repeat(100),
+      authorEmail: "e".repeat(242) + "@example.org",
+    };
+    for (const [field, value, issue] of [
+      ["body", "", "5,000"],
+      ["body", valid.body + " ", "5,000"],
+      ["authorName", "", "100 characters"],
+      ["authorName", valid.authorName + " ", "100 characters"],
+      ["authorEmail", "reader", "email address"],
+      ["authorEmail", "x" + valid.authorEmail, "254 characters"],
+    ] as const)
+      await expect(
+        editor.write("postComment", { input: { ...valid, [field]: value } }),
+      ).rejects.toThrow(issue);
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    await editor.write("postComment", { input: valid });
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+  });
   it("requires review for visitor comments, even when the name and body look ordinary", async () => {
     const { session, queue, send, get } = setup();
     const editor = await session(article);
@@ -9602,12 +9626,103 @@ describe("domain behavior and observer coverage", () => {
       }
     },
   );
+  it.each(["start", "reply"])(
+    "settles a missing entry before %s but retries failed reads",
+    async (method) => {
+      const { session, get, queue, actions, send } = setup();
+      const notes = (await session(collectionEntry)).child("Discussion");
+      const target = method === "start" ? notes : notes.child("Thread", "t");
+      await target.write(method, { body: "Note" });
+      const [id] = queue.submitAction.mock.calls[0];
+      for (const e of [
+        new Error("timeout"),
+        new ProviderError(404, "HTTP_ERROR"),
+        new ProviderError(503, "NOT_FOUND"),
+      ]) {
+        get.mockRejectedValueOnce(e);
+        expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+      }
+      get.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
+      const { failed } = await actions.applyResult(id);
+      expect(failed?.retryable).toBe(false);
+      expect(failed?.outcomeUnknown).toBeFalsy();
+      expect(failed?.message).toContain("trashed or removed");
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+  it.each([
+    { type: "block", field: "body", blockKey: "b" },
+    {
+      type: "text",
+      field: "body",
+      blockKey: "b",
+      start: 0,
+      end: 4,
+      quote: "News",
+      prefix: "",
+      suffix: "",
+    },
+  ])("requires and dispatches the source revision for $type anchors", async (anchor) => {
+    const { session, queue, actions, send } = setup();
+    const notes = (await session(collectionEntry)).child("Discussion");
+    const start = (revision?: string) =>
+      notes.write("start", { body: "Review", options: { anchor, revision } });
+    for (const revision of [undefined, "", "  "])
+      await expect(start(revision)).rejects.toThrow("source revision");
+    await expect(start("stale")).rejects.toThrow("entry changed");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    await start("1");
+    await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(send.mock.calls[0][2]).toMatchObject({ anchor, _rev: "1" });
+  });
+  it("checks passage offsets and limits before staging starts or anchor edits", async () => {
+    const { session, queue } = setup();
+    const notes = (await session(collectionEntry)).child("Discussion");
+    const anchor = {
+      type: "text",
+      field: "body",
+      blockKey: "b",
+      start: 0,
+      end: 2,
+      quote: "🌿",
+      prefix: "",
+      suffix: "",
+    };
+    const start = (patch: Data) =>
+      notes.write("start", {
+        body: "Review",
+        options: { anchor: { ...anchor, ...patch }, revision: "1" },
+      });
+    const update = (amount: number, patch: Data = {}) =>
+      notes.write("updateAnchors", {
+        revision: "1",
+        changes: Array.from({ length: amount }, (_, i) => ({
+          threadId: String(i),
+          state: "attached",
+          anchor: { ...anchor, ...patch },
+        })),
+      });
+    await expect(start({ end: 1 })).rejects.toThrow("UTF-16");
+    await expect(start({ blockKey: "" })).rejects.toThrow("block key");
+    await expect(start({ field: "Bad" })).rejects.toThrow("field slug");
+    await expect(update(1, { start: -1 })).rejects.toThrow("UTF-16");
+    await expect(update(1, { prefix: "a".repeat(65) })).rejects.toThrow("context");
+    await expect(update(0)).rejects.toThrow("1 to 100");
+    await expect(update(101)).rejects.toThrow("1 to 100");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    await start({});
+    await update(100);
+    expect(queue.submitAction).toHaveBeenCalledTimes(2);
+  });
   it("waits for an entry save before binding a discussion edit to its revision", async () => {
     const { session, queue, actions } = setup();
     const entry = await session(collectionEntry, "editing");
     const notes = entry.child("Discussion");
     await entry.write("update", { revision: "1", changes: { fields: { title: "New" } } });
-    const start = { body: "Anchored", options: { revision: "1" } };
+    const start = {
+      body: "Anchored",
+      options: { revision: "1", anchor: { type: "block", field: "body", blockKey: "b" } },
+    };
     await expect(notes.write("start", start)).rejects.toThrow("change to this revision is pending");
     await expect(
       notes.write("updateAnchors", {

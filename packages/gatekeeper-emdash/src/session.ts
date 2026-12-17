@@ -1972,6 +1972,16 @@ export class Actions {
           );
       }
       if (
+        !dispatched &&
+        (x.ref.kind === "Discussion" || x.ref.kind === "Thread") &&
+        e instanceof ProviderError &&
+        e.status === 404 &&
+        (e.code === "NOT_FOUND" || e.code === "COLLECTION_NOT_FOUND")
+      )
+        throw new ActionApplyError(
+          "EmDash could not find the discussion entry. Check whether it was trashed or removed.",
+        );
+      if (
         dispatched &&
         (x.ref.kind === "Discussion" ||
           (x.ref.kind === "Thread" && ["reply", "editComment", "setStatus"].includes(x.method))) &&

@@ -222,8 +222,11 @@ export interface EmDashEntry {
 
   /** Submits a visitor comment on a published entry under the supplied name and email. Requires explicit OAuth content:write or admin scope. It can be public immediately. Use the site's comment form if a human challenge is required. */
   postComment(input: {
+    /** 1 to 5,000 characters. */
     body: string;
+    /** 1 to 100 characters. */
     authorName: string;
+    /** Valid email address of at most 254 characters. */
     authorEmail: string;
     parentId?: string;
   }): Promise<void>;
@@ -414,10 +417,12 @@ export interface EmDashLock {
   holder: { userId: string; name: string | null; acquiredAt: string; expiresAt: string } | null;
 }
 
-/** Editor position for a review thread. Character positions count UTF-16 code units. */
+/** Entry and field discussions may be independent of the current revision. */
+export type EmDashGeneralAnchor = { type: "entry" } | { type: "field"; field: string };
+
+/** Editor position in UTF-16 code units. Quote 1 to 2,000 units with at most 64 on each side. */
 export type EmDashAnchor =
-  | { type: "entry" }
-  | { type: "field"; field: string }
+  | EmDashGeneralAnchor
   | { type: "block"; field: string; blockKey: string }
   | {
       type: "text";
@@ -444,6 +449,11 @@ export interface EmDashDiscussion {
   list(status?: "open" | "resolved" | "all"): Promise<EmDashCursor<EmDashThreadDetails>>;
 }
 
+/** Use the revision from the entry read that supplied the block or passage. */
+export type EmDashDiscussionStartOptions =
+  | { anchor?: EmDashGeneralAnchor; revision?: string }
+  | { anchor: EmDashAnchor; revision: string };
+
 /** Editorial discussion accessed through the collection that owns the entry. */
 export interface EmDashCollectionDiscussion extends EmDashDiscussion {
   /** Searches the site's directory of mentionable people by display name. */
@@ -452,13 +462,10 @@ export interface EmDashCollectionDiscussion extends EmDashDiscussion {
   /** Opens a thread belonging to this entry. */
   getThread(id: string): Promise<EmDashThread>;
 
-  /** Starts a thread at the entry, a field, a block or an exact passage. */
-  start(
-    body: string,
-    options?: { anchor?: EmDashAnchor; revision?: string },
-  ): Promise<EmDashThread>;
+  /** Starts a thread. Block and text anchors require the revision from read(). */
+  start(body: string, options?: EmDashDiscussionStartOptions): Promise<EmDashThread>;
 
-  /** Reattaches or marks quoted passages orphaned against the given entry revision. */
+  /** Reattaches or marks 1 to 100 quoted passages orphaned against the given entry revision. */
   updateAnchors(
     revision: string,
     changes: { threadId: string; anchor: EmDashAnchor; state: "attached" | "orphaned" }[],

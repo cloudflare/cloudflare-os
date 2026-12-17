@@ -1101,6 +1101,17 @@ export class Test extends DurableObject {
       const handle = article ?? owner;
       const before = await handle.read();
       if (article) {
+        using discussion = await article.discussion();
+        let refusedAnchor = false;
+        try {
+          using _unexpected = await discussion.start("Review", {
+            anchor: { type: "block", field: "body", blockKey: "a" },
+          });
+        } catch {
+          refusedAnchor = true;
+        }
+        if (!refusedAnchor || queue.actions.length)
+          throw Error("allowed a block anchor without a revision");
         let refusedDraft = false;
         try {
           await article.postComment({
