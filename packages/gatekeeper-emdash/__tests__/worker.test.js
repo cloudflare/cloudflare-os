@@ -4,24 +4,56 @@ import { assert, expect, test, vi } from "vitest";
 import { Actions, Session } from "../src/session";
 import { openSession } from "../src/capabilities";
 import { pixel, pixelHash } from "./image-fixtures";
+import { digest } from "../src/wire";
 import { Picker, pinGrant } from "../src/picker";
 import { parseGrant, resources } from "../src/resources";
 
 test("reselecting the same plugin names refreshes changed definitions and checks the URL at binding", async () => {
   const origin = "https://site.example.org";
   const choice = resources.find((item) => item.kind === "PluginTools");
-  let hash = "old";
-  const api = { origin, plugins: async (names) => names.map((name) => ({ name, hash })) };
-  const picker = new Picker(api, choice, ["plugin-tools"]);
   const name = "example__publish";
-  const before = await picker.selected(name);
-  assert.deepEqual((await pinGrant(api, parseGrant(before, origin))).tools, { [name]: "old" });
-  assert.equal(await picker.selected(name), before);
-  hash = "new";
-  const after = await picker.selected(name);
+  const other = "example__read";
+  const hashes = { [name]: "a".repeat(64), [other]: "b".repeat(64) };
+  const definitions = (names) => names.map((key) => ({ name: key, hash: hashes[key] }));
+  const api = {
+    origin,
+    plugins: async (names) => definitions(names).toReversed(),
+    pluginPage: async () => definitions([name, other]),
+  };
+  const picker = new Picker(api, choice, ["plugin-tools"]);
+  const request = { parentId: "root", query: "", cursor: null };
+  const [first, second] = (await picker.browse(request)).items;
+  const before = await picker.selected(first.id);
+  const both = await picker.selected(first.id + "," + second.id);
+  assert.deepEqual((await pinGrant(api, parseGrant(both, origin))).tools, hashes);
+  assert.equal(await picker.selected(first.id), before);
+  const legacy = before.split("&version=")[0];
+  const aggregate = legacy + "&version=" + (await digest([[name, hashes[name]]]));
+  assert.deepEqual((await pinGrant(api, parseGrant(aggregate, origin))).tools, {
+    [name]: hashes[name],
+  });
+  hashes[name] = "c".repeat(64);
+  for (const url of [legacy, aggregate, before, both])
+    assert.equal(await picker.selected(url), url);
+  for (const url of [aggregate, before, both])
+    await expect(pinGrant(api, parseGrant(url, origin))).rejects.toThrow("Reselect");
+  await expect(picker.selected(first.id)).rejects.toThrow("Reselect");
+  await expect(picker.selected(first.id + "," + second.id)).rejects.toThrow("Reselect");
+  await expect(picker.selected(name + "," + second.id)).rejects.toThrow("Reselect all");
+  const fresh = (await picker.browse(request)).items[0];
+  const after = await picker.selected(fresh.id);
   assert.notEqual(before, after);
-  await expect(pinGrant(api, parseGrant(before, origin))).rejects.toThrow("Reselect");
-  assert.deepEqual((await pinGrant(api, parseGrant(after, origin))).tools, { [name]: "new" });
+  assert.deepEqual((await pinGrant(api, parseGrant(after, origin))).tools, {
+    [name]: hashes[name],
+  });
+  assert.equal(
+    await picker.selected(second.id),
+    await picker.selected((await picker.browse(request)).items[1].id),
+  );
+  assert.throws(
+    () => parseGrant(before + "&tool=other", origin),
+    /Invalid plugin selection version/,
+  );
   assert.throws(
     () => parseGrant(after + "&version=wrong", origin),
     /Invalid plugin selection version/,

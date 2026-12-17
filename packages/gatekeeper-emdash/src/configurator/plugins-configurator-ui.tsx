@@ -7,18 +7,27 @@ import {
   type ConfiguratorUISpec,
 } from "@gadgets/configurator-ui";
 import type { PickerApi } from "./picker-types";
+function prefill(resourceUrl: string) {
+  const params = new URLSearchParams(new URL(resourceUrl).hash.slice(1));
+  const version = params.get("version");
+  const pins = version?.startsWith("v2.") ? version.slice(3).split(".") : [];
+  return params
+    .getAll("tool")
+    .map((name, i) => encodeURIComponent(name) + (pins[i] ? ":" + pins[i] : ""))
+    .join(",");
+}
+
+function toolName(id: string) {
+  return id.split(":")[0];
+}
+
 export default {
-  initial: { tools: null },
+  initial: { tools: null, original: null },
   initialValuesFromResourceUrl({ resourceUrl }) {
-    return {
-      tools: new URLSearchParams(new URL(resourceUrl).hash.slice(1))
-        .getAll("tool")
-        .map(encodeURIComponent)
-        .join(","),
-    };
+    return { tools: prefill(resourceUrl), original: resourceUrl };
   },
   isReady({ values }) {
-    const tools = values.tools?.split(",") ?? [];
+    const tools = values.tools?.split(",").map(toolName) ?? [];
     return (
       tools.length > 0 &&
       tools.length <= 50 &&
@@ -27,6 +36,8 @@ export default {
     );
   },
   resourceUrl({ values, ui }) {
+    if (values.original && values.tools === prefill(values.original))
+      return ui.selected(values.original);
     return ui.selected(values.tools ?? "");
   },
   render({ values, ui, setValues }) {
@@ -37,9 +48,11 @@ export default {
         <Field
           label="Add a plugin tool"
           description={
-            full
-              ? "You selected 50 tools. Remove one to add another."
-              : "Choose up to 50 tools. Each call needs your approval. Newly installed or changed tools require reselection."
+            selected.some((id) => !id.includes(":"))
+              ? "To edit this older selection, remove all tools and choose them again. Renaming keeps your existing selection."
+              : full
+                ? "You selected 50 tools. Remove one to add another."
+                : "Choose up to 50 tools. Each call needs your approval. Newly installed or changed tools require reselection."
           }
         >
           <HierarchyPicker
@@ -50,7 +63,7 @@ export default {
             value={null}
             loadItems={(request) => ui.browse(request)}
             onChange={(id) => {
-              if (id && !full && !selected.includes(id))
+              if (id && !full && !selected.some((other) => toolName(other) === toolName(id)))
                 setValues({ tools: [...selected, id].join(",") });
             }}
           />
@@ -64,7 +77,7 @@ export default {
                   setValues({ tools: selected.filter((other) => name !== other).join(",") || null })
                 }
               >
-                Remove {decodeURIComponent(name)}
+                Remove {decodeURIComponent(toolName(name))}
               </Button>
             ))}
           </Section>
@@ -72,4 +85,4 @@ export default {
       </Section>
     );
   },
-} satisfies ConfiguratorUISpec<PickerApi, { tools: string | null }>;
+} satisfies ConfiguratorUISpec<PickerApi, { tools: string | null; original?: string | null }>;

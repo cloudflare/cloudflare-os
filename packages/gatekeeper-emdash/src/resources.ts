@@ -258,7 +258,15 @@ export function parseGrant(input: string, origin: string) {
     const fragment = new URLSearchParams(url.hash.slice(1));
     const names = fragment.getAll("tool");
     const versions = fragment.getAll("version");
-    if (versions.length > 1 || (versions.length && !/^[a-f0-9]{64}$/.test(versions[0])))
+    const version = versions[0];
+    // Older links have one digest over the entire selection. New links
+    // retain a digest per tool so removing one need not repin the others.
+    const pins = version?.startsWith("v2.") ? version.slice(3).split(".") : undefined;
+    if (
+      versions.length > 1 ||
+      (pins && pins.length !== names.length) ||
+      (pins ?? versions).some((pin) => !/^[a-f0-9]{64}$/.test(pin))
+    )
       throw new Error("Invalid plugin selection version.");
     if (
       kind === "PluginTools" &&
@@ -268,7 +276,7 @@ export function parseGrant(input: string, origin: string) {
         new Set(names).size !== names.length)
     )
       throw new Error("Choose between one and fifty distinct plugin tools.");
-    return { ref, names, version: versions[0], resource, kind, url: origin + path + url.hash };
+    return { ref, names, version, pins, resource, kind, url: origin + path + url.hash };
   }
   throw new Error("Unknown EmDash resource.");
 }

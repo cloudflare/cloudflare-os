@@ -108,10 +108,11 @@ export class Test extends DurableObject {
           .replace(":id", "one") + (spec.id === "plugin-tools" ? "#tool=extra__check" : "");
       if (spec.id === "plugin-tools") {
         const legacy = link;
-        link = await _picker.selected("extra__check");
-        if (!link.startsWith(legacy + "&version=") || !/[a-f0-9]{64}$/.test(link))
-          throw Error("plugin selection lost the connected port or definition version");
         const request = { parentId: "root", query: "", cursor: null };
+        const extra = (await _picker.browse({ ...request, query: "extra__check" })).items[0].id;
+        link = await _picker.selected(extra);
+        if (!link.startsWith(legacy + "&version=v2.") || !/[a-f0-9]{64}$/.test(link))
+          throw Error("plugin selection lost the connected port or definition version");
         const names = new Set();
         let cursor = null;
         do {
@@ -119,7 +120,7 @@ export class Test extends DurableObject {
           if (!page.items.length || page.items.length > 50)
             throw Error("unexpected plugin page size");
           for (const tool of page.items) {
-            if (tool.id === "oversized__tool") {
+            if (tool.title === "oversized__tool") {
               if (tool.selectable !== false || !tool.unselectableReason?.includes("96 KiB"))
                 throw Error("unreadable schema offered");
               continue;
@@ -147,10 +148,10 @@ export class Test extends DurableObject {
         )
           throw Error("missing plugin description match");
         const found = await _picker.browse({ ...request, query: "TOOL200" });
-        if (found.items.length !== 1 || found.items[0].id !== "catalog__tool200")
+        if (found.items.length !== 1 || found.items[0].title !== "catalog__tool200")
           throw Error("missing plugin search result");
         if (
-          !(await _picker.selected("extra__check," + found.items[0].id)).startsWith(
+          !(await _picker.selected(extra + "," + found.items[0].id)).startsWith(
             legacy + "&tool=catalog__tool200&version=",
           )
         )

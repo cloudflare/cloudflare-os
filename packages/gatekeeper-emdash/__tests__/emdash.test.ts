@@ -395,6 +395,27 @@ describe("resource grants", () => {
       else expect(() => parseGrant(resourceUrl, origin)).toThrow("fifty");
     }
   });
+  it("preserves a prefilled plugin URL on rename and keeps individual pins on edits", async () => {
+    const ui = { browse: vi.fn(), selected: vi.fn(async (value: string) => value) };
+    const resourceUrlPattern = resources.find((r) => r.kind === "PluginTools")!.resource.urlPattern;
+    const url = base + "/plugins/tools#tool=example__one&tool=example__two";
+    const a = "a".repeat(64);
+    const b = "b".repeat(64);
+    for (const resourceUrl of [url, url + "&version=" + a, url + "&version=v2." + a + "." + b]) {
+      const values = pluginPicker.initialValuesFromResourceUrl({
+        resourceUrl,
+        resourceUrlPattern,
+        ui,
+      });
+      expect(await pluginPicker.resourceUrl({ values, ui })).toBe(resourceUrl);
+      if (resourceUrl.includes("v2.")) {
+        expect(values.tools).toBe("example__one:" + a + ",example__two:" + b);
+        values.tools = values.tools.split(",")[1];
+        expect(await pluginPicker.resourceUrl({ values, ui })).toBe("example__two:" + b);
+      }
+    }
+    expect(pluginPicker.isReady({ values: { tools: "name:" + a + ",name:" + b } })).toBe(false);
+  });
   it("does not broaden invalid selections", () => {
     expect(parseGrant(base + "/content/posts", origin).ref).toEqual({
       kind: "Collection",

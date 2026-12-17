@@ -202,7 +202,7 @@ function mcpFailure(error: unknown): never {
 
 type PluginView = "pin" | "summary" | "schema";
 type Plugin = McpTool & { hash: string };
-type PluginSummary = McpTool & { unavailable?: string };
+type PluginSummary = Plugin & { unavailable?: string };
 
 // A single selected schema gets its own byte budget. Never let a truncated
 // catalog projection stand in for the JSON a caller needs to construct input.
@@ -585,17 +585,20 @@ export class EmDashApi implements Source {
       // Skip matches before projection so neither earlier pages nor unrelated
       // schemas consume the result budget. The extra match indicates another page.
       let skipped = 0;
-      const issues = new Map<string, string>();
+      // Match by position so duplicate names never inherit another row's definition.
+      const definitions: Promise<{ hash: string; unavailable?: string }>[] = [];
       const summaries = await client.listMatchingToolSummaries(51, (tool) => {
         if (!tool.name.includes("__")) return false;
         const description = typeof tool.description === "string" ? tool.description : "";
         if (!(tool.name + " " + description).toLowerCase().includes(search) || skipped++ < offset)
           return false;
-        const issue = pluginSchemaError(tool.inputSchema);
-        if (issue) issues.set(tool.name, issue);
+        const unavailable = pluginSchemaError(tool.inputSchema);
+        definitions.push(digest([tool]).then((hash) => ({ hash, unavailable })));
         return true;
       });
-      return summaries.map((tool) => ({ ...tool, unavailable: issues.get(tool.name) }));
+      return Promise.all(
+        summaries.map(async (tool, i) => ({ ...tool, ...(await definitions[i]) })),
+      );
     }).catch(mcpFailure);
   }
   async tool(name: string, args: Data, write = false, hash?: string) {

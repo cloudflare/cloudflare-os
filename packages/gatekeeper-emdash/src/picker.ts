@@ -41,13 +41,6 @@ const paths = {
   Taxonomy: "taxonomies",
 };
 
-// Server catalog ordering can change between selection and binding.
-async function pluginSelection(api: Source, names: string[]) {
-  const tools = Object.fromEntries((await api.plugins(names, "pin")).map((x) => [x.name, x.hash]));
-  const version = await digest(names.map((name) => [name, tools[name]]));
-  return { tools, version };
-}
-
 export async function pinGrant(api: Source, parsed: ReturnType<typeof parseGrant>): Promise<Grant> {
   const { kind, names, url } = parsed;
   const ref = { ...parsed.ref };
@@ -100,11 +93,23 @@ export async function pinGrant(api: Source, parsed: ReturnType<typeof parseGrant
       break;
     }
     case "PluginTools": {
-      const selection = await pluginSelection(api, names);
-      // Legacy name-only URLs still pin the live definitions at bind time.
-      if (parsed.version !== undefined && parsed.version !== selection.version)
+      const tools = Object.fromEntries(
+        (await api.plugins(names, "pin")).map((x) => [x.name, x.hash]),
+      );
+      // Verify in URL order even if the catalog was reordered. Legacy
+      // name-only URLs still pin the live definitions at bind time.
+      if (parsed.pins) {
+        for (const [i, name] of names.entries()) {
+          if (parsed.pins[i] !== tools[name])
+            throw new Error("The plugin definition changed. Reselect " + name + ".");
+        }
+      } else if (
+        parsed.version !== undefined &&
+        parsed.version !== (await digest(names.map((name) => [name, tools[name]])))
+      ) {
         throw new Error("The selected plugin definitions changed. Reselect the plugin tools.");
-      grant.tools = selection.tools;
+      }
+      grant.tools = tools;
       break;
     }
   }
@@ -146,9 +151,19 @@ export class Picker extends RpcTarget implements PickerApi {
   }
   async selected(value: string) {
     const { kind, resource } = this.#choice;
-    if (kind === "PluginTools") {
+    // An unchanged prefill is already a URL. Preserve it exactly, even
+    // when a tool is unavailable, so a rename cannot rebind the resource.
+    const changed = kind === "PluginTools" && !value.startsWith("https://");
+    if (changed) {
       const p = new URLSearchParams();
-      for (const name of value.split(",")) p.append("tool", decodeURIComponent(name));
+      const pins = [];
+      for (const id of value.split(",")) {
+        const [name, hash] = id.split(":");
+        if (!hash) throw new Error("Reselect all plugin tools to edit this older selection.");
+        p.append("tool", decodeURIComponent(name));
+        pins.push(hash);
+      }
+      p.set("version", "v2." + pins.join("."));
       value = this.#api.origin + "/_emdash/admin/" + this.#choice.path + "#" + p;
     }
     const parsed = parseGrant(value, this.#api.origin);
@@ -161,11 +176,8 @@ export class Picker extends RpcTarget implements PickerApi {
       )
     )
       throw new Error("Choose " + resource.title + " on the connected site.");
-    if (parsed.kind === "PluginTools") {
-      const { version } = await pluginSelection(this.#api, parsed.names);
-      return parsed.url + "&version=" + version;
-    }
-    return parsed.url;
+    if (changed) await pinGrant(this.#api, parsed);
+    return parsed.kind === "PluginTools" ? value : parsed.url;
   }
   #members(acceptedPatterns?: string[]) {
     return resources.filter(
@@ -189,7 +201,7 @@ export class Picker extends RpcTarget implements PickerApi {
       if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("Invalid plugin tool page.");
       const matches = await this.#api.pluginPage(search, offset);
       const items = matches.slice(0, 50).map((tool) => ({
-        id: encodeURIComponent(tool.name),
+        id: encodeURIComponent(tool.name) + ":" + tool.hash,
         title: tool.name,
         subtitle: tool.description?.slice(0, 160),
         selectable: !tool.unavailable,
