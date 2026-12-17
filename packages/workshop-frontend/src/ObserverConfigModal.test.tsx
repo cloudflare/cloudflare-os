@@ -50,6 +50,7 @@ vi.mock('@cloudflare/kumo', () => {
     { Option: ({ children, value }: { children: ReactNode, value: string }) => <option value={value}>{children}</option> },
   )
   return {
+    Badge: ({ children }: { children: ReactNode }) => <span>{children}</span>,
     Collapsible,
     Dialog,
     Loader: () => <span>Loading</span>,
@@ -607,5 +608,32 @@ describe('ObserverConfigModal account selection', () => {
     // stays on offer for a gatekeeper that refused on an auth error without reporting the expiry.
     expect(findButton(rendered, 'Verify again')?.disabled).toBe(false)
     expect(findButton(rendered, 'Re-authenticate this account')).toBeDefined()
+  })
+
+  it('shows a Private badge instead of Connect for ownerOnly resources and disables confirmation', async () => {
+    const gmailResource: SupportedResource = {
+      id: 'gmail',
+      title: 'Gmail',
+      description: 'Private mailbox',
+      urlPattern: GMAIL_RESOURCE_PATTERN,
+      ownerOnly: true,
+    }
+    const gmailNeed: ObserverBindingNeed = {
+      gatekeeperId: 20,
+      vendorId: 'google',
+      resourceTitle: 'My Inbox',
+      resourceTypeId: 'gmail',
+      resourceUrl: 'https://mail.google.com/',
+      failure: { accountId: 1, reason: 'Owner only' },
+    }
+    const api = fakeApi([], {}, [DOC_RESOURCE, gmailResource])
+
+    const rendered = await render([], { api, needs: [gmailNeed] })
+
+    expect(rendered.textContent).toContain('Private')
+    expect(rendered.textContent).toContain('Only the owner can open this')
+    expect(rendered.textContent).not.toContain('Owner only')
+    expect(findButton(rendered, 'Connect')).toBeUndefined()
+    expect(findButton(rendered, 'Verify and open')?.disabled).toBe(true)
   })
 })
