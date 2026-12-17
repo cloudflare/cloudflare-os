@@ -913,6 +913,12 @@ export function assignmentIssue(settings: Data, fields: Data[]) {
     return "Choose an existing datetime field or publishedAt, createdAt or updatedAt for dateField, or pass null to clear it.";
 }
 
+export function assignsCollectionField(change: Change) {
+  if (change.ref.kind !== "CollectionModel" || change.method !== "update") return false;
+  const settings = obj(change.args.settings);
+  return settings.titleField != null || settings.dateField != null;
+}
+
 /** Follow the branch in order. If a prior change was rejected or the
  * collection changed, later replacements must still match their own base. */
 export function previewCollectionSettings(saved: Data, changes: Change[], stale?: Set<string>) {
@@ -921,16 +927,7 @@ export function previewCollectionSettings(saved: Data, changes: Change[], stale?
   // in queue order so a stale assignment cannot preview unrelated settings.
   const needsFields =
     Array.isArray(saved.fields) &&
-    changes.some((change) => {
-      if (
-        change.ref.kind !== "CollectionModel" ||
-        change.ref.id !== saved.slug ||
-        change.method !== "update"
-      )
-        return false;
-      const settings = obj(change.args.settings);
-      return settings.titleField != null || settings.dateField != null;
-    });
+    changes.some((change) => change.ref.id === saved.slug && assignsCollectionField(change));
   const fields = needsFields ? structuredClone(rows(saved.fields)) : undefined;
   for (const change of changes) {
     if (
@@ -1031,17 +1028,31 @@ function previewFields(
   changes: Change[],
   complete: boolean,
   createdAt?: Map<string, string>,
+  settings?: Data,
 ) {
+  // Delete pointers when the matching field goes away. A later action can
+  // explicitly select a new field with the same slug.
+  const remove = (index: number) => {
+    const [removed] = items.splice(index, 1);
+    if (settings)
+      for (const key of ["titleField", "dateField"])
+        if (settings[key] === removed.slug) delete settings[key];
+  };
   for (const change of changes) {
     const a = change.args;
     if (change.method === "deleteCollection") {
       const removed = new Map(rows(a.removedFields).map((field) => [field.name, field.id]));
       for (let i = items.length - 1; i >= 0; i--) {
         const field = items[i];
-        if (field.id && removed.get(model.id + "." + field.slug) === field.id) items.splice(i, 1);
+        if (field.id && removed.get(model.id + "." + field.slug) === field.id) remove(i);
       }
     }
     if (!sameResource(model, change)) continue;
+    if (settings && change.method === "update") {
+      const patch = obj(a.settings);
+      for (const key of ["titleField", "dateField"])
+        if (patch[key] !== undefined) settings[key] = patch[key];
+    }
     if (change.method === "addField" && complete) {
       const added = obj(a.field);
       if (items.some((item) => item.slug === added.slug)) continue;
@@ -1058,7 +1069,7 @@ function previewFields(
     }
     if (change.targetId) {
       const i = items.findIndex((y) => y.slug === a.slug && y.id === change.targetId);
-      if (i >= 0 && change.method === "deleteField") items.splice(i, 1);
+      if (i >= 0 && change.method === "deleteField") remove(i);
       if (
         i >= 0 &&
         change.method === "updateField" &&
@@ -1308,9 +1319,16 @@ export function overlay(
         // EmDash decides whether the fields change in place or become an
         // inactive version. Only preview metadata, never mix schema versions.
         Object.assign(value, pick(obj(x.args.patch), "label description icon category"));
-      } else if (r.kind === "CollectionModel" && x.method === "update")
-        Object.assign(value, collectionUpdate(value, obj(x.args.settings)));
-      else if (r.kind === "Section" && x.method === "update") editSection(value, obj(x.args.patch));
+      } else if (r.kind === "CollectionModel" && x.method === "update") {
+        // Replay title and date assignments with the field mutations below.
+        const {
+          titleField: _title,
+          dateField: _date,
+          ...patch
+        } = collectionUpdate(value, obj(x.args.settings));
+        Object.assign(value, patch);
+      } else if (r.kind === "Section" && x.method === "update")
+        editSection(value, obj(x.args.patch));
       else if (r.kind === "Taxonomy" && x.method === "update")
         editTaxonomy(value, obj(x.args.patch));
       else if (x.method === "update" || x.method === "updateSettings")
@@ -1383,17 +1401,16 @@ export function overlay(
       : single
         ? [obj(result.value)]
         : rows(result.value);
-    previewFields(fields, model, changes, !single, result.fieldCreatedAt);
+    previewFields(
+      fields,
+      model,
+      changes,
+      !single,
+      result.fieldCreatedAt,
+      r.kind === "CollectionModel" && method === "read" ? obj(result.value) : undefined,
+    );
     if (detail) {
-      const value = obj(result.value);
-      // EmDash drops these pointers in the same transaction as the field.
-      // Compare IDs so a stale deletion never clears the replacement's setting.
-      const saved = rows(value.fields);
-      for (const key of ["titleField", "dateField"]) {
-        const target = saved.find((field) => field.slug === value[key]);
-        if (target && !fields.some((field) => field.id === target.id)) delete value[key];
-      }
-      value.fields = fields;
+      obj(result.value).fields = fields;
     } else if (method === "getField") {
       result.value = single ? fields[0] : fields.find((field) => field.slug === args.slug);
       if (!result.value) throw new Error("This field is pending deletion.");

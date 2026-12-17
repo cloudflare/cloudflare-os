@@ -2700,6 +2700,31 @@ describe("queued changes", () => {
     );
     expect(send).not.toHaveBeenCalled();
   });
+  it.each([true, false])(
+    "classifies a clear only after a prior in-flight description settles (accepted=%s)",
+    async (accepted) => {
+      const { session, queue } = setup();
+      const first = await session({ kind: "CollectionModel", id: "posts" }, "editing");
+      const second = await session({ kind: "CollectionModel", id: "posts" }, "editing");
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      queue.submitAction.mockImplementationOnce(async () => {
+        entered.resolve();
+        await release.promise;
+        if (!accepted) throw new Error("Declined");
+      });
+      const original = first.write("update", { settings: { description: "From this chat" } });
+      await entered.promise;
+      const clear = second.write("update", { settings: { description: "" } });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(queue.submitAction).toHaveBeenCalledTimes(1);
+      release.resolve();
+      if (accepted) await original;
+      else await expect(original).rejects.toThrow("Declined");
+      await clear;
+      expect(queue.submitAction.mock.calls[1][1].autoApprovable).toBe(!accepted);
+    },
+  );
   it("reviews collection removals against the same branch's pending metadata", async () => {
     const { session, actions, queue, send } = setup();
     const ref = { kind: "CollectionModel", id: "posts" } as const;
@@ -2778,6 +2803,60 @@ describe("queued changes", () => {
     expect(await schema.read("read")).not.toHaveProperty("description");
     await expect(actions.apply(queue.submitAction.mock.calls[3][0])).rejects.toThrow("datetime");
     expect(send).not.toHaveBeenCalled();
+  });
+  it.each(["titleField", "dateField"])(
+    "keeps a later %s assignment to a replacement field",
+    async (key) => {
+      const { session, get } = setup();
+      const field = {
+        id: "old",
+        slug: "headline",
+        type: key === "titleField" ? "text" : "datetime",
+      };
+      const item = { ...model, [key]: field.slug, fields: [field] };
+      get.mockImplementation(async (path) =>
+        path.endsWith("/headline") ? { item: field } : { item },
+      );
+      const schema = await session({ kind: "CollectionModel", id: "posts" });
+      await schema.write("deleteField", { slug: field.slug });
+      await schema.write("addField", {
+        field: { slug: field.slug, label: "Replacement", type: field.type },
+      });
+      const before = await schema.read<Data>("read");
+      expect(before).not.toHaveProperty(key);
+      expect(before.fields).toMatchObject([{ label: "Replacement" }]);
+      await schema.write("update", { settings: { [key]: field.slug } });
+      expect(await schema.read("read")).toMatchObject({
+        [key]: field.slug,
+        fields: [{ label: "Replacement" }],
+      });
+    },
+  );
+  it("previews a label and order in the catalog only while the associated field assignment is valid", async () => {
+    const { session, get, queue } = setup();
+    const schema = await session({ kind: "Schema" });
+    const posts = schema.child("CollectionModel", "posts");
+    const field = { id: "t", slug: "headline", type: "text" };
+    const item = { ...model, fields: [field] };
+    const pages = { slug: "pages", id: "p", label: "Pages", sortOrder: 2 };
+    const summary = { slug: model.slug, id: model.id, label: model.label, sortOrder: 1 };
+    get.mockImplementation(async (path) =>
+      path === "schema/collections" ? { items: [summary, pages] } : { item },
+    );
+    const read = () => schema.read("listCollections");
+    await posts.write("update", {
+      settings: { label: "News", sortOrder: 3, titleField: field.slug },
+    });
+    expect(await read()).toMatchObject([{ slug: "pages" }, { slug: "posts", label: "News" }]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["catalog"], ["model", "posts", model.id]]),
+    );
+    item.fields = [];
+    expect(await read()).toMatchObject([{ slug: "posts", label: "Posts" }, { slug: "pages" }]);
+    expect(await posts.read("read")).toMatchObject({ label: "Posts" });
+    await posts.write("addField", { field: { slug: "headline", type: "text", label: "Headline" } });
+    await posts.write("update", { settings: { titleField: "headline", label: "Reassigned" } });
+    expect(await read()).toMatchObject([{ slug: "posts", label: "Reassigned" }, { slug: "pages" }]);
   });
   it.each(["titleField", "dateField"])(
     "clears %s only for a matching pending deletion",

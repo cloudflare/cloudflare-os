@@ -34,6 +34,7 @@ import {
   mediaMoves,
   previewCatalog,
   previewCollectionSettings,
+  assignsCollectionField,
   previewTermUpdates,
   setsTermParent,
   termInputIssue,
@@ -1652,11 +1653,35 @@ export async function lookup(
       }
     }
   };
-  const catalog = async () => {
+  const catalog = async (known?: Data) => {
     add("catalog");
     const saved = rows((await all("schema/collections")).items);
     for (const row of saved) checkCollectionTarget(row);
     await checkDeletions(saved);
+    // The catalog alone cannot validate a field assignment. Check each
+    // affected collection once, including earlier edits in this branch.
+    const affected = new Set(pending.filter(assignsCollectionField).map((change) => change.ref.id));
+    for (const row of saved) {
+      if (typeof row.slug !== "string" || !affected.has(row.slug)) continue;
+      let detail = known?.slug === row.slug ? known : row;
+      if (!Array.isArray(detail.fields)) {
+        const data = await currentRow(api.get(modelPath(row.slug), { includeFields: true }));
+        if (data) detail = record(data);
+      }
+      if (
+        !row.id ||
+        detail.id !== row.id ||
+        detail.slug !== row.slug ||
+        !Array.isArray(detail.fields)
+      ) {
+        for (const change of pending)
+          if (change.ref.id === row.slug && assignsCollectionField(change))
+            staleActions.add(change.key);
+        continue;
+      }
+      add("model", row.slug, row.id);
+      previewCollectionSettings(detail, pending, staleActions);
+    }
     return previewCatalog(saved, pending, staleActions);
   };
   const locale = a.locale ?? r.locale;
@@ -1725,7 +1750,7 @@ export async function lookup(
         r.kind === "CollectionModel" &&
         pending.some((change) => change.method === "reorderCollections")
       )
-        await catalog();
+        await catalog(x);
       else await checkDeletions();
       if (r.kind === "CollectionModel") previewCollectionSettings(x, pending, staleActions);
       const model =

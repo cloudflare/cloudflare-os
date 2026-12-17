@@ -893,7 +893,27 @@ export class Actions {
     if (method === "postComment") return this.api.epoch("visitor");
     return this.api.epoch(optionalWritePermission(this.grant.ref.kind));
   }
+  // The journal serializes submission after classification. A following
+  // schema edit also needs the earlier edit visible during classification.
+  readonly #schemaSubmissions = new Map<View["branch"], Promise<void>>();
   async stage(view: View, ref: Ref, method: string, args: Data) {
+    if (ref.kind !== "CollectionModel" && ref.kind !== "Schema")
+      return this.#stage(view, ref, method, args);
+    const branch = view.branch;
+    const earlier = this.#schemaSubmissions.get(branch);
+    const main = branch === null ? undefined : this.#schemaSubmissions.get(null);
+    const done = Promise.withResolvers<void>();
+    this.#schemaSubmissions.set(branch, done.promise);
+    try {
+      await Promise.all([main, earlier]);
+      return await this.#stage(view, ref, method, args);
+    } finally {
+      if (this.#schemaSubmissions.get(branch) === done.promise)
+        this.#schemaSubmissions.delete(branch);
+      done.resolve();
+    }
+  }
+  async #stage(view: View, ref: Ref, method: string, args: Data) {
     if (ref.kind === "Thread" && typeof args.id === "string" && args.id.startsWith("preview:"))
       throw new ActionApplyError(
         "Wait for the comment to be saved, then list the thread for its comment ID.",
