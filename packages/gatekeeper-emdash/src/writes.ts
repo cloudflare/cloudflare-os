@@ -569,23 +569,7 @@ export function projectChange(ref: Ref, method: string, args: Data) {
   if (op === "Menu.updateItem" && value.link !== undefined) {
     const link = obj(value.link);
     const { link: _link, ...appearance } = value;
-    const destination =
-      link.type === "custom"
-        ? "url"
-        : link.type === "collection"
-          ? "referenceCollection"
-          : "referenceId";
-    if (
-      !str(link[destination]).trim() ||
-      (link.referenceId !== undefined && !str(link.referenceId).trim()) ||
-      (link.referenceCollection !== undefined && !str(link.referenceCollection).trim())
-    )
-      throw new Error("Provide a complete menu destination.");
-    const target = only(
-      link,
-      destination === "url" ? "type url" : "type referenceId referenceCollection",
-    );
-    if (destination === "url") target.url = str(target.url).trim();
+    const target = menuDestination(link);
     return { ...args, patch: { ...appearance, ...target } };
   }
   if (value.admin !== undefined) {
@@ -693,13 +677,42 @@ function replacementItems(items: Data[]) {
   });
 }
 
+function filled(field: unknown) {
+  return typeof field === "string" && field.trim().length > 0;
+}
+
+function menuDestination(link: Data) {
+  const custom = link.type === "custom";
+  const target = only(link, custom ? "type url" : "type referenceId referenceCollection");
+  if (custom) {
+    const url = typeof target.url === "string" ? target.url.trim() : "";
+    const relative = /^\/(?![/\\])|^#/.test(url);
+    const absolute = /^(https?|mailto|tel):/i.test(url) && URL.canParse(url);
+    if (
+      (!relative && !absolute) ||
+      [...url].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
+    )
+      throw new ActionApplyError(
+        "Provide a complete menu destination using a site path, fragment, HTTP, HTTPS, mailto or tel URL.",
+      );
+    target.url = url;
+  } else if (
+    (target.referenceId !== undefined && !filled(target.referenceId)) ||
+    (target.referenceCollection !== undefined && !filled(target.referenceCollection)) ||
+    (target.type === "collection"
+      ? !filled(target.referenceCollection)
+      : !filled(target.referenceId))
+  )
+    throw new ActionApplyError("Provide a complete menu destination.");
+  return target;
+}
+
 function menuInput(input: Data) {
-  const item = pick(
-    input,
-    "label type url referenceCollection referenceId titleAttr target cssClasses",
-  );
-  if (item.url !== undefined) item.url = str(item.url).trim();
-  return item;
+  if (!filled(input.label)) throw new ActionApplyError("Provide a nonempty menu label.");
+  return {
+    ...pick(input, "label titleAttr target cssClasses"),
+    ...menuDestination(pick(input, "type url referenceCollection referenceId")),
+  };
 }
 
 function menuItem(x: Data) {

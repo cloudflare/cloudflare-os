@@ -3955,6 +3955,37 @@ describe("queued changes", () => {
     });
     expect(send).not.toHaveBeenCalled();
   });
+  it("matches pending menu deletions by row ID for renames and translations", async () => {
+    const { session, get, queue } = setup();
+    const layout = await session({ kind: "Layout" }, "edit");
+    const other = await session({ kind: "Layout" }, "other");
+    const menu = layout.child("Menu", "main", "en");
+    let row = { id: "original", name: "main", locale: "en", items: [] };
+    get.mockImplementation(async (path) => (path === "menus" ? { items: [row] } : row));
+    const { itemsVersion } = await menu.read<Data>("read");
+    const input = { name: "main", locale: "fr", label: "Accueil", translationOf: row.id };
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    queue.submitAction.mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    const deletion = menu.write("delete", { expectedItemsVersion: itemsVersion });
+    await entered.promise;
+    try {
+      await expect(layout.write("createMenu", { input })).rejects.toThrow("pending menu deletion");
+    } finally {
+      release.resolve();
+      await deletion;
+    }
+    await expect(layout.write("createMenu", { input })).rejects.toThrow("pending menu deletion");
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+    await other.write("createMenu", { input });
+    row = { ...row, id: "replacement" };
+    await menu.write("rename", { label: "New navigation" });
+    await layout.write("createMenu", { input: { ...input, translationOf: row.id } });
+    expect(queue.submitAction).toHaveBeenCalledTimes(4);
+  });
   it("allows a rename before menu deletion and refuses another while deletion is pending", async () => {
     const { session, get, queue } = setup();
     const ref = { kind: "Menu", id: "main", locale: "en" } as const;
@@ -8010,6 +8041,47 @@ describe("domain behavior and observer coverage", () => {
       { label: "b", type: "custom", customUrl: "/b", parentIndex: 1 },
       { label: "sibling", type: "custom", customUrl: "/sibling", parentIndex: 1 },
       { label: "a", type: "custom", customUrl: "/a", parentIndex: 2 },
+    ]);
+  });
+  it("requires a complete destination for every replacement, addition and link change", async () => {
+    const { session, queue, get, actions, tool } = setupMenu();
+    const menu = await session({ kind: "Menu", id: "main", locale: "en" });
+    get.mockResolvedValue({ id: "nav", name: "main", locale: "en", items: [] });
+    const { itemsVersion } = await menu.read<Data>("read");
+    const archive = { label: "News", type: "collection", referenceCollection: "posts" };
+    for (const link of [
+      { type: "collection" },
+      { type: "collection", referenceId: "a" },
+      { type: "collection", referenceCollection: " " },
+      { type: "collection", referenceCollection: "posts", referenceId: " " },
+      { type: "page", referenceId: "" },
+      { type: "post" },
+      { type: "taxonomy" },
+      { type: "custom" },
+      { type: "custom", url: " " },
+      { type: "custom", url: "//example.net" },
+    ]) {
+      const item = { label: "Link", ...link };
+      await expect(
+        menu.write("replaceItems", { items: [archive, item], expectedItemsVersion: itemsVersion }),
+      ).rejects.toThrow("menu destination");
+      await expect(menu.write("addItem", { item })).rejects.toThrow("menu destination");
+      await expect(menu.write("updateItem", { id: "link", patch: { link } })).rejects.toThrow(
+        "menu destination",
+      );
+    }
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    const items = [
+      archive,
+      { ...archive, referenceId: "article" },
+      { label: "Tip", type: "custom", url: "#tip" },
+    ];
+    await menu.write("replaceItems", { items, expectedItemsVersion: itemsVersion });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(tool.mock.calls[0][1].items).toEqual([
+      archive,
+      items[1],
+      { label: "Tip", type: "custom", customUrl: "#tip" },
     ]);
   });
   it("refuses incomplete, ambiguous and cyclic menu trees before approval", async () => {

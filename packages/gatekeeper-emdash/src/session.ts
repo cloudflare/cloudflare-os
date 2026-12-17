@@ -569,6 +569,7 @@ export class Actions {
   #checkPendingMenu(view: View, change: Change) {
     const { epoch, method } = change;
     const menu = this.#ref(change.ref, epoch);
+    const menuId = this.#targetId(change, epoch);
     for (const prior of this.#pendingAndSubmitting(view)) {
       if (
         prior.epoch !== epoch ||
@@ -580,7 +581,13 @@ export class Actions {
       )
         continue;
       const other = this.#ref(prior.ref, epoch);
-      if (menu.id !== other.id || menu.locale !== other.locale) continue;
+      const otherId = this.#targetId(prior, epoch);
+      if (
+        menuId && otherId
+          ? menuId !== otherId
+          : menu.id !== other.id || menu.locale !== other.locale
+      )
+        continue;
       if (prior.method === "delete")
         throw new ActionApplyError("Wait for the pending menu deletion before editing this menu.");
       throw new ActionApplyError(
@@ -1402,6 +1409,26 @@ export class Actions {
         // A preceding patch can introduce metadata without changing the fingerprint.
         if (this.#checkPendingBlock(view, r, epoch, change)) change.auto = false;
         this.#submitting.set(change, view.branch);
+      } else if (
+        r.kind === "Layout" &&
+        method === "createMenu" &&
+        obj(input.input).translationOf !== undefined
+      ) {
+        // Resolve a provisional source again after the inventory check. A
+        // deletion can be in flight before Workshop reports it as pending.
+        const source = obj(this.#arguments(r, method, input, epoch).input).translationOf;
+        if (
+          this.#pendingAndSubmitting(view).some(
+            (prior) =>
+              prior.epoch === epoch &&
+              prior.ref.kind === "Menu" &&
+              prior.method === "delete" &&
+              this.#targetId(prior, epoch) === source,
+          )
+        )
+          throw new ActionApplyError(
+            "The translation source has a pending menu deletion. Wait for the decision before copying it.",
+          );
       } else if (r.kind === "Menu") {
         this.#checkPendingMenu(view, change);
         if (method !== "rename") this.#submitting.set(change, view.branch);

@@ -1082,7 +1082,9 @@ export interface EmDashMenuInfo {
   locale: string;
 }
 
-/** Navigation item. Custom links take a URL. References identify a collection, an entry, or a term. */
+/** Navigation item. Supply a label and a destination. Custom links require a URL.
+ * Collections require referenceCollection, with referenceId for an entry instead of an archive.
+ * Pages, posts and taxonomy terms require referenceId. */
 export interface EmDashMenuItem {
   label: string;
   type: "custom" | "page" | "post" | "taxonomy" | "collection";
