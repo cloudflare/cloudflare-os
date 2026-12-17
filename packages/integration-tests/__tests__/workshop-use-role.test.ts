@@ -174,6 +174,9 @@ const DENIED_OVERSEER: Record<Exclude<keyof Overseer, keyof RpcTarget | UseSurfa
   revokeShareLink: ws => ws.revokeShareLink("link", []),
   changeDefaultShareLink: ws => ws.changeDefaultShareLink("link", "workspace", []),
   previewRevokeShareLink: ws => ws.previewRevokeShareLink("link"),
+  listAccessRequests: ws => ws.listAccessRequests(),
+  approveAccessRequest: ws => ws.approveAccessRequest("someone", "workspace"),
+  denyAccessRequest: ws => ws.denyAccessRequest("someone", "workspace"),
 };
 
 const deniedGadget = (chatId: number): Record<

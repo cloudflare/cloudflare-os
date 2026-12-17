@@ -9,7 +9,7 @@ import { settleRestart, type Harness, startHarness } from "../src/harness.js";
 import { mockChatCompletion } from "../src/mock-model.js";
 import { NetworkInterceptor } from "../src/network-interceptor.js";
 import {
-  connect, logIn, nextUsernames, signUp, stubFor, waitFor, WorkpieceRecorder,
+  connect, logIn, nextUsernames, signUp, stubFor, waitFor, WorkpieceRecorder, workspaceUrlId,
 } from "../src/rpc-client.js";
 
 let harness: Harness | undefined;
@@ -476,4 +476,97 @@ it.concurrent("losing a build path falls back to the owner's direct gadget grant
   await expect(freshWorkspace.newChat("hi", null, "auto")).rejects.toThrow(USE_ONLY);
   using freshGadget = await freshWorkspace.getGadget(gadgetId);
   expect(await freshGadget.getUiBundle()).toEqual(ownerBundle);
+});
+
+it.concurrent("someone not let in asks for access, which a member denies or approves", async () => {
+  const [ownerName, strangerName, userName] = usernames("askowner", "askstranger", "askuser");
+  if (!ownerName || !strangerName || !userName) throw new Error("Missing test username");
+  using ownerPublic = connect(requireHarness().url);
+  using strangerPublic = connect(requireHarness().url);
+  using userPublic = connect(requireHarness().url);
+  using owner = await signUp(ownerPublic, ownerName);
+  using stranger = await signUp(strangerPublic, strangerName);
+  using user = await signUp(userPublic, userName);
+  using workspace = await owner.newWorkspace();
+  const workspaceId = await activate(workspace);
+  const urlId = await workspaceUrlId(workspace);
+  using gadget = await workspace.createGadget("App", undefined, "APP");
+  const gadgetId = await gadget.getId();
+  const gadgetUrlId = await (async () => {
+    const workpieces = new WorkpieceRecorder();
+    using subscriber = stubFor(workpieces);
+    using _subscription = await workspace.subscribeToWorkpieces(subscriber);
+    await workpieces.loaded;
+    const summary = workpieces.summaries.get(gadgetId);
+    if (summary?.type !== "gadget") throw new Error(`No gadget ${gadgetId} is listed`);
+    return summary.urlId;
+  })();
+
+  // Refused, a stranger asks by the address that refused them. Asking grants nothing, and
+  // asking again, by either of the workspace's names, edits the one request.
+  await expectOpenDenied(stranger, urlId);
+  expect(await stranger.getMyAccessRequest(urlId)).toBeNull();
+  const asked = await stranger.requestAccess(urlId, "Let me in");
+  expect(asked).toEqual({ message: "Let me in", requested: expect.any(Date) });
+  await expectOpenDenied(stranger, urlId);
+  expect(await stranger.getMyAccessRequest(workspaceId)).toEqual(asked);
+  expect(await stranger.requestAccess(workspaceId, "Please?"))
+      .toEqual({ message: "Please?", requested: asked.requested });
+  expect(await workspace.listAccessRequests()).toEqual([{
+    profile: expect.objectContaining({ id: strangerName }),
+    target: "workspace", message: "Please?", requested: asked.requested,
+  }]);
+
+  // Denied, they are told nothing and let in to nothing, and may ask again.
+  await workspace.denyAccessRequest(strangerName, "workspace");
+  expect(await stranger.getMyAccessRequest(urlId)).toBeNull();
+  expect(await workspace.listAccessRequests()).toEqual([]);
+  await expectOpenDenied(stranger, urlId);
+
+  // Approved, they are the approver's invitee, and no longer waiting.
+  await stranger.requestAccess(urlId);
+  expect(await workspace.approveAccessRequest(strangerName, "workspace")).toEqual({
+    profile: expect.objectContaining({ id: strangerName }),
+    addedBy: [expect.objectContaining({ type: "user", sharer: ownerName, role: "build" })],
+    access: { role: "build" },
+  });
+  expect(await stranger.getMyAccessRequest(urlId)).toBeNull();
+  await expect(workspace.approveAccessRequest(strangerName, "workspace"))
+      .rejects.toThrow("no longer pending");
+  using strangerWorkspace = await stranger.openWorkspace(workspaceId);
+  expect(await strangerWorkspace.getMetadata()).toMatchObject({ role: "build" });
+
+  // A gadget is asked for by its link, and approved for that gadget alone.
+  await user.requestAccess(gadgetUrlId, "To use it");
+  expect(await user.getMyAccessRequest(workspaceId)).toBeNull();
+  expect(await workspace.listAccessRequests()).toEqual([{
+    profile: expect.objectContaining({ id: userName }),
+    target: { gadgetId }, message: "To use it", requested: expect.any(Date),
+  }]);
+  await workspace.approveAccessRequest(userName, { gadgetId });
+  using shell = await user.openGadget(gadgetUrlId);
+  using _held = await shell.getGadget(gadgetId);
+  await expect(user.requestAccess(gadgetUrlId)).rejects.toThrow("You already have access.");
+  await expect(shell.listAccessRequests()).rejects.toThrow(USE_ONLY);
+
+  // Holding only the gadget, they ask for its workspace by the id their session says, and any
+  // member who may invite approves: here the one just let in.
+  await user.requestAccess((await shell.getMetadata()).id, "To build");
+  expect(await strangerWorkspace.listAccessRequests()).toEqual([{
+    profile: expect.objectContaining({ id: userName }),
+    target: "workspace", message: "To build", requested: expect.any(Date),
+    access: gadgetAccess(gadgetId),
+  }]);
+  const widened = await strangerWorkspace.approveAccessRequest(userName, "workspace");
+  expect(widened.access).toEqual({ role: "build" });
+  expect(widened.addedBy).toEqual([
+    expect.objectContaining({ type: "user", sharer: ownerName, role: "use", gadgetId }),
+    expect.objectContaining({ type: "user", sharer: strangerName, role: "build" }),
+  ]);
+  using userWorkspace = await user.openWorkspace(workspaceId);
+  expect(await userWorkspace.getMetadata()).toMatchObject({ role: "build" });
+
+  // What an address finds nothing for can't be asked for, as it can't be opened.
+  const missing = await user.requestAccess("0".repeat(32)).catch((error: unknown) => error);
+  expect(getOpenWorkspaceErrorCode(missing)).toBe(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
 });
