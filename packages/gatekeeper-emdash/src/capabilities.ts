@@ -979,7 +979,7 @@ class LayoutMenu extends RpcTarget implements T.EmDashLayoutMenu {
     await this.#s.write("reorder", { items });
   }
 
-  async replaceItems(items: (T.EmDashMenuItem & { parentIndex?: number })[]): Promise<void> {
+  async replaceItems(items: T.EmDashMenuReplacementItem[]): Promise<void> {
     await this.#s.write("replaceItems", { items });
   }
 

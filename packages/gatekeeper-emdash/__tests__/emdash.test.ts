@@ -92,6 +92,11 @@ async function replaceBlocks(section: Session, patch: Data) {
     patch: { ...patch, expectedSectionId: id, expectedContentFingerprint: contentFingerprint },
   });
 }
+function setupRevisions() {
+  const fixture = setup();
+  fixture.api.tools = async () => [{ name: "revision_list" }, { name: "revision_restore" }];
+  return fixture;
+}
 function setup(binding: Grant = grant) {
   const get = vi.fn(async (path: string, _options?: Data): Promise<Data> => {
     if (path === "admin/transfer/imports/staged/plan") return stagedResponse;
@@ -3957,7 +3962,7 @@ describe("queued changes", () => {
     expect(send).not.toHaveBeenCalled();
   });
   it("checks every revision against the bound entry and collection", async () => {
-    const { session, tool, queue } = setup();
+    const { session, tool, queue } = setupRevisions();
     const entry = await session(article);
     const fields = { ...story.data, body: [{ _type: "block", _key: "one" }] };
     const good = {
@@ -4071,8 +4076,37 @@ describe("queued changes", () => {
       expect(await sibling.read("references")).toHaveProperty("related");
     },
   );
+  it("lists, verifies and restores revisions without MCP on a REST-only site", async () => {
+    const { session, api, get, send, tool, actions, queue } = setup();
+    const entry = await session(collectionEntry);
+    const snapshot = {
+      id: "old",
+      entryId: story.id,
+      collection: "posts",
+      data: { title: "Previous" },
+    };
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/revisions")) return { items: [snapshot] };
+      if (path === "revisions/old") return { item: snapshot };
+      if (path === "schema/collections/posts") return { item: model };
+      return { item: story, _rev: "1" };
+    });
+    expect(await entry.read("revisions", { limit: 1 })).toMatchObject([
+      { id: "old", fields: { title: "Previous" } },
+    ]);
+    expect(get).toHaveBeenCalledWith("content/posts/en1/revisions", { limit: 1 });
+    expect(await canRead(api, requirements(origin, [["history", "posts", story.id]]))).toEqual([
+      true,
+    ]);
+    await entry.write("restoreRevision", { revisionId: "old" });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(tool).not.toHaveBeenCalled();
+    expect(get.mock.calls.filter(([path]) => path === "revisions/old")).toHaveLength(2);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0].slice(0, 3)).toEqual(["POST", "revisions/old/restore", {}]);
+  });
   it("fetches a selected snapshot directly without listing a full history", async () => {
-    const { session, get, tool, queue, actions } = setup();
+    const { session, get, tool, queue, actions } = setupRevisions();
     const entry = await session(collectionEntry);
     const revision = { id: "old", entryId: story.id, collection: "posts", data: { title: "Old" } };
     tool.mockImplementation(async (name, args) => {
@@ -4096,7 +4130,7 @@ describe("queued changes", () => {
     expect(tool.mock.calls.map(([name]) => name)).toEqual(["revision_list", "revision_restore"]);
   });
   it("refuses missing or changed live link selections even when the restore revision still matches", async () => {
-    const { session, get, tool, actions, queue } = setup();
+    const { session, get, tool, actions, queue } = setupRevisions();
     const entry = await session(collectionEntry);
     let live: Data | null = null;
     get.mockImplementation(async (path) => {
@@ -4131,7 +4165,7 @@ describe("queued changes", () => {
   it.each([false, true])(
     "requires a new decision if a link-free restore changes mode from revisions=%s",
     async (revisions) => {
-      const { session, tool, queue, actions, get } = setup();
+      const { session, tool, queue, actions, get } = setupRevisions();
       const entry = await session(collectionEntry);
       let usesDrafts = revisions;
       get.mockImplementation(async (path) => {
@@ -4150,7 +4184,7 @@ describe("queued changes", () => {
     },
   );
   it("shows the existing publication time and rechecks it before restoring a draft", async () => {
-    const { session, tool, actions, queue, get } = setup();
+    const { session, tool, actions, queue, get } = setupRevisions();
     const entry = await session(collectionEntry);
     let scheduledAt = "2031-10-02T14:00:00Z";
     get.mockImplementation(async (path) => {
@@ -4172,7 +4206,7 @@ describe("queued changes", () => {
     expect(tool).not.toHaveBeenCalled();
   });
   it("reports a restore conflict at the provider as a definite rejection", async () => {
-    const { session, tool, actions, queue } = setup();
+    const { session, tool, actions, queue } = setupRevisions();
     const entry = await session(collectionEntry);
     const old = { id: "old", collection: "posts", entryId: story.id, data: {} };
     tool.mockRejectedValueOnce(new ProviderError(409, "CONFLICT"));
@@ -4183,7 +4217,7 @@ describe("queued changes", () => {
     expect(tool.mock.calls.at(-1)?.[0]).toBe("revision_restore");
   });
   it("rechecks the entry after looking up the restore target before dispatch", async () => {
-    const { session, get, tool, actions, queue } = setup();
+    const { session, get, tool, actions, queue } = setupRevisions();
     const entry = await session(collectionEntry);
     let revision = "1";
     let visits = 0;
@@ -4201,7 +4235,7 @@ describe("queued changes", () => {
     expect(tool).not.toHaveBeenCalled();
   });
   it("requires Collection for a restore and withholds the old revision in the editing branch", async () => {
-    const { session, queue, actions, tool, get, send } = setup();
+    const { session, queue, actions, tool, get, send } = setupRevisions();
     const direct = await session(article);
     const args = { revisionId: "old" };
     expect(sessionTypes(source, "Entry")).not.toContain("restoreRevision(");
@@ -7489,6 +7523,58 @@ describe("domain behavior and observer coverage", () => {
       expect(await canRead(api, observed)).toEqual([false]);
     },
   );
+  it("copies a nested menu in parent-first order while preserving sibling order", async () => {
+    const { session, get, tool, queue, actions } = setup();
+    const sourceMenu = await session({ kind: "Menu", id: "source", locale: "en" });
+    const destination = await session({ kind: "Menu", id: "main", locale: "en" });
+    const items = [
+      { id: "a", parentId: "b" },
+      { id: "other", parentId: null },
+      { id: "b", parentId: "root" },
+      { id: "sibling", parentId: "root" },
+      { id: "root", parentId: null },
+    ].map((item, sortOrder) => ({
+      ...item,
+      sortOrder,
+      label: item.id,
+      type: "custom",
+      customUrl: "/" + item.id,
+    }));
+    get.mockImplementation(async (path) =>
+      path === "menus/source"
+        ? { id: "from", name: "source", locale: "en", items }
+        : { id: "nav", name: "main", locale: "en", items: [] },
+    );
+    const saved = await sourceMenu.read<{ items: Data[] }>("read");
+    await destination.write("replaceItems", { items: saved.items });
+    const [id, review] = queue.submitAction.mock.calls[0];
+    expect(JSON.stringify(review)).toContain("parentIndex");
+    await actions.apply(id);
+    expect(tool.mock.calls[0][1].items).toEqual([
+      { label: "other", type: "custom", customUrl: "/other" },
+      { label: "root", type: "custom", customUrl: "/root" },
+      { label: "b", type: "custom", customUrl: "/b", parentIndex: 1 },
+      { label: "sibling", type: "custom", customUrl: "/sibling", parentIndex: 1 },
+      { label: "a", type: "custom", customUrl: "/a", parentIndex: 2 },
+    ]);
+  });
+  it("refuses incomplete, ambiguous and cyclic menu trees before approval", async () => {
+    const { session, queue, get } = setup();
+    const menu = await session({ kind: "Menu", id: "main", locale: "en" });
+    const root = { id: "root", label: "Root", type: "custom", url: "/" };
+    const child = { ...root, id: "child", parentId: "root" };
+    for (const items of [
+      [child],
+      [root, root],
+      [{ ...root, parentId: "child" }, child],
+      [root, { ...child, parentIndex: 1 }],
+      [{ ...root, parentIndex: 0 }],
+    ]) {
+      await expect(menu.write("replaceItems", { items })).rejects.toThrow(/menu/i);
+    }
+    expect(get).not.toHaveBeenCalled();
+    expect(queue.submitAction).not.toHaveBeenCalled();
+  });
   it("copies a nullable saved menu link through both item creation and MCP replacement", async () => {
     const { session, get, send, tool, queue, actions } = setup();
     const sourceMenu = await session({ kind: "Menu", id: "source", locale: "en" });
@@ -12034,6 +12120,7 @@ describe("domain behavior and observer coverage", () => {
       restoreRevision: { revisionId: "saved" },
     };
     if (method === "schedule") api.tools = async () => [{ name: "content_schedule" }];
+    if (method === "restoreRevision") api.tools = async () => [{ name: "revision_restore" }];
     await entry.write(method, inputs[method] ?? { revision: "1" });
     const dispatch = method === "restoreRevision" || method === "schedule" ? tool : send;
     dispatch.mockRejectedValueOnce(new ProviderError(409, "ENTRY_LOCKED"));
@@ -13238,6 +13325,7 @@ describe("domain behavior and observer coverage", () => {
       setMcpSessionId: vi.fn(),
       noteCredentialsExpired: vi.fn(),
     });
+    vi.spyOn(real, "tools").mockResolvedValue([{ name: "revision_list" }]);
     const error = { code: -32603, message: "provider detail" };
     vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
       const { id } = (await new Request(url, init).json()) as Data;

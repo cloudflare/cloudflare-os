@@ -2,6 +2,7 @@ import { ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 import {
   filePath,
+  supports,
   obj,
   ProviderError,
   segment as seg,
@@ -304,6 +305,8 @@ async function probe(
     case "comparison":
       return read(collectionPath(a) + "/" + seg(b) + "/compare");
     case "history":
+      if (!(await supports(api, "revision_list")))
+        return read(collectionPath(a) + "/" + seg(b) + "/revisions", { limit: 1 });
       await api.tool("revision_list", { collection: a, id: b, limit: 1 });
       return true;
     case "terms":

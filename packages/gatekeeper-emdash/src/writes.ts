@@ -490,6 +490,7 @@ export function projectChange(ref: Ref, method: string, args: Data) {
     throw new ActionApplyError(
       "Wait for EmDash to save the collection before editing existing fields.",
     );
+  if (op === "Menu.replaceItems") return { items: replacementItems(rows(args.items)) };
   if (op === "MediaLibrary.upload" || op === "MediaFolder.upload") {
     const file = obj(args.file);
     return { ...args, file: { ...file, contentType: uploadType(file) } };
@@ -624,6 +625,65 @@ function edits(a: Data) {
         ? { bylines: credits(bylines?.expected), references: selections("expected") }
         : undefined,
   };
+}
+
+// Normalize a saved tree once, before approval. Stored parent IDs have no
+// meaning in the destination menu. EmDash only accepts earlier array indices.
+function replacementItems(items: Data[]) {
+  const byId = new Map<string, number>();
+  for (const [i, item] of items.entries()) {
+    if (item.id === undefined) continue;
+    const id = str(item.id);
+    if (byId.has(id)) throw new ActionApplyError("Each saved menu item ID must be unique.");
+    byId.set(id, i);
+  }
+  const children = new Map<number, number[]>();
+  const roots: number[] = [];
+  let reorder = false;
+  const parents = items.map(({ parentId, parentIndex }, i) => {
+    if (
+      parentIndex !== undefined &&
+      (typeof parentIndex !== "number" ||
+        !Number.isInteger(parentIndex) ||
+        parentIndex < 0 ||
+        parentIndex >= i)
+    )
+      throw new ActionApplyError("Menu parents must come before children when using parentIndex.");
+    const parent = parentId == null ? parentIndex : byId.get(str(parentId));
+    if (
+      parentId != null &&
+      (parent === undefined || (parentIndex !== undefined && parentIndex !== parent))
+    )
+      throw new ActionApplyError(
+        "Include each saved menu parent exactly once and use matching parent IDs and indices.",
+      );
+    if (parent === undefined) roots.push(i);
+    else {
+      if (parent >= i) reorder = true;
+      const group = children.get(parent) ?? [];
+      group.push(i);
+      children.set(parent, group);
+    }
+    return parent;
+  });
+  // Preserve caller order when already valid. Otherwise visit each sibling
+  // group in its original order after its parent, without recursive descent.
+  const order = reorder ? roots : items.map((_, i) => i);
+  if (reorder) {
+    for (const index of order) for (const child of children.get(index) ?? []) order.push(child);
+    if (order.length !== items.length)
+      throw new ActionApplyError("Menu parent links must not form a cycle.");
+  }
+  const positions = new Map(order.map((index, i) => [index, i]));
+  return order.map((index) => {
+    const item = pick(
+      items[index],
+      "label type url referenceCollection referenceId titleAttr target cssClasses",
+    );
+    const parent = parents[index];
+    if (parent !== undefined) item.parentIndex = positions.get(parent);
+    return item;
+  });
 }
 
 function menuItem(x: Data) {
@@ -1046,16 +1106,8 @@ export async function sendChange(
       throw new ActionApplyError(
         "A menu position is invalid, an item or parent is missing, or the order creates a cycle. Read the menu and submit a new order.",
       );
-    if (method === "replaceItems")
-      rows(a.items).forEach((x, i) => {
-        if (
-          x.parentIndex !== undefined &&
-          (!Number.isInteger(x.parentIndex) ||
-            Number(x.parentIndex) < 0 ||
-            Number(x.parentIndex) >= i)
-        )
-          throw new Error("Menu parents must come before children.");
-      });
+    if (method === "replaceItems" && rows(a.items).some((item) => item.parentId != null))
+      throw new ActionApplyError("Review this nested menu again before replacing its items.");
   }
   if (layout && r.kind === "WidgetArea" && (a.id || a.ids)) {
     if (method === "reorder") requireWidgetOrder(layout, a.ids);
@@ -1136,6 +1188,7 @@ export async function sendChange(
     case "TrashedEntry.deletePermanently":
       return del(path() + "/permanent");
     case "Entry.restoreRevision": {
+      const useMcp = await supports(api, "revision_restore");
       const selected = await selectedRevision(api, r, a.revisionId);
       const state = await restoreState(api, r, selected);
       if (state !== change.restoreState)
@@ -1153,7 +1206,9 @@ export async function sendChange(
         throw new ActionApplyError(
           "The entry changed before the restore. Read it again and review the new draft.",
         );
-      return tool("revision_restore", { revisionId: a.revisionId });
+      return useMcp
+        ? tool("revision_restore", { revisionId: a.revisionId })
+        : post("revisions/" + seg(a.revisionId) + "/restore", {});
     }
     case "Entry.setTerms":
       return post(path() + "/terms/" + seg(a.taxonomy), {
@@ -1402,7 +1457,11 @@ export async function sendChange(
         locale,
       );
     case "Menu.replaceItems":
-      return tool("menu_set_items", { name: r.id, ...locale, items: rows(a.items).map(menuItem) });
+      return tool("menu_set_items", {
+        name: r.id,
+        ...locale,
+        items: replacementItems(rows(a.items)).map(menuItem),
+      });
     case "Menu.delete":
       return del(menu(), locale);
     case "Section.update":

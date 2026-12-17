@@ -1094,6 +1094,15 @@ export interface EmDashMenuItem {
   cssClasses?: string;
 }
 
+/** For a saved menu, keep id and parentId together. For new items, parentIndex
+ * points to an earlier element of the input array. The array defines sibling order. */
+export interface EmDashMenuReplacementItem extends EmDashMenuItem {
+  id?: string;
+  parentId?: string | null;
+  parentIndex?: number;
+  sortOrder?: number;
+}
+
 /** Supply the entire new destination in link. Omit a collection's referenceId only to link to its archive. */
 export interface EmDashMenuItemChanges {
   label?: string;
@@ -1134,8 +1143,8 @@ export interface EmDashLayoutMenu extends EmDashMenu {
   /** Sets integer positions from 0 to 2147483647 and parents. Parent IDs must belong to this menu and form no cycles. */
   reorder(items: { id: string; parentId: string | null; sortOrder: number }[]): Promise<void>;
 
-  /** Replaces the full menu. A nested item's parentIndex refers to an earlier array element. */
-  replaceItems(items: (EmDashMenuItem & { parentIndex?: number })[]): Promise<void>;
+  /** Replaces the full menu. Pass read().items to copy a menu with its nesting intact. */
+  replaceItems(items: EmDashMenuReplacementItem[]): Promise<void>;
 
   /** Deletes the menu and its items. */
   delete(): Promise<void>;

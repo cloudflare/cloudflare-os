@@ -2245,11 +2245,16 @@ export async function lookup(
       editorial();
       add("history", r.collection, r.id);
       return page(
-        await api.tool("revision_list", {
-          collection: r.collection,
-          id: r.id,
-          limit: a.limit ?? 50,
-        }),
+        await route(
+          api,
+          "revision_list",
+          {
+            collection: r.collection,
+            id: r.id,
+            limit: a.limit ?? 50,
+          },
+          () => api.get(current() + "/revisions", { limit: a.limit ?? 50 }),
+        ),
         (x) => {
           if (x.entryId !== r.id || x.collection !== r.collection)
             throw new Error("EmDash returned a revision for a different entry.");
