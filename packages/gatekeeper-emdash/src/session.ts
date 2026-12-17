@@ -575,9 +575,7 @@ export class Actions {
         prior.epoch !== epoch ||
         prior.ref.kind !== "Menu" ||
         prior.method === "rename" ||
-        (method === "rename"
-          ? prior.method !== "delete"
-          : !changesAllMenuItems(method) && !changesAllMenuItems(prior.method))
+        (method === "rename" && prior.method !== "delete")
       )
         continue;
       const other = this.#ref(prior.ref, epoch);
@@ -590,6 +588,22 @@ export class Actions {
         continue;
       if (prior.method === "delete")
         throw new ActionApplyError("Wait for the pending menu deletion before editing this menu.");
+      if (!changesAllMenuItems(method) && !changesAllMenuItems(prior.method)) {
+        // A deletion may have entered submission since this edit read its view.
+        if (prior.method === "deleteItem") {
+          const removed = new Set(this.#menuDeletion(prior)?.map((link) => link.id));
+          const edits = method === "reorder" ? rows(change.args.items) : [change.args];
+          if (
+            edits.some((edit) =>
+              [edit.id, edit.parentId].some((id) => typeof id === "string" && removed.has(id)),
+            )
+          )
+            throw new ActionApplyError(
+              "A pending deletion removes this menu item. Read the menu again.",
+            );
+        }
+        continue;
+      }
       throw new ActionApplyError(
         "Wait for pending menu item changes to settle, then read the menu again before editing its links.",
       );
@@ -1147,7 +1161,7 @@ export class Actions {
       const saved = obj(rule.value);
       if (saved.id !== input.id) throw new ActionApplyError("Reopen the selected redirect.");
       preview.previousRedirect = redirectConfig(saved);
-    } else if (r.kind === "Menu" && (method === "addItem" || method === "deleteItem")) {
+    } else if (r.kind === "Menu" && ["addItem", "updateItem", "deleteItem"].includes(method)) {
       const menu = obj((await this.read(view, r, "read", {})).value);
       if (!temporary(r.id)) preview.targetId = str(menu.id);
       if (method === "addItem") requireMenuSpace(rows(menu.items), input.parentId);
@@ -1155,16 +1169,18 @@ export class Actions {
         const items = rows(menu.items);
         const selected = items.find((item) => item.id === input.id);
         if (!selected) throw new ActionApplyError("The menu item is missing. Read the menu again.");
-        if (!selected.subtreeVersion)
-          throw new ActionApplyError("Fix the cycle in this menu branch before deleting it.");
-        if (
-          typeof args.expectedSubtreeVersion !== "string" ||
-          args.expectedSubtreeVersion !== selected.subtreeVersion
-        )
-          throw new ActionApplyError(
-            "Read the menu again and pass the selected item's current subtreeVersion before deleting its links.",
-          );
-        preview.menuDeletion = await menuSubtree(items, input.id);
+        if (method === "deleteItem") {
+          if (!selected.subtreeVersion)
+            throw new ActionApplyError("Fix the cycle in this menu branch before deleting it.");
+          if (
+            typeof args.expectedSubtreeVersion !== "string" ||
+            args.expectedSubtreeVersion !== selected.subtreeVersion
+          )
+            throw new ActionApplyError(
+              "Read the menu again and pass the selected item's current subtreeVersion before deleting its links.",
+            );
+          preview.menuDeletion = await menuSubtree(items, input.id);
+        }
       }
     } else if (r.kind === "Section" && method === "update") {
       // Classify against this chat's view, including any earlier patches

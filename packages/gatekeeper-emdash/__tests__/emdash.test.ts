@@ -4102,7 +4102,8 @@ describe("queued changes", () => {
     expect(queue.submitAction).not.toHaveBeenCalled();
     get.mockResolvedValue({ ...saved, items: [root, child, { ...sibling, label: "Unrelated" }] });
     await menu.write("deleteItem", args);
-    expect(JSON.stringify(queue.submitAction.mock.calls[0])).toContain("2 links");
+    expect(JSON.stringify(queue.submitAction.mock.calls[0])).toContain("every link nested");
+    expect(JSON.stringify(queue.submitAction.mock.calls[0])).not.toContain("2 links");
     expect(JSON.stringify(queue.submitAction.mock.calls[0])).not.toContain(expectedSubtreeVersion);
   });
   it("refuses a stale menu subtree deletion and shows the changed links", async () => {
@@ -8084,6 +8085,66 @@ describe("domain behavior and observer coverage", () => {
       { label: "Tip", type: "custom", customUrl: "#tip" },
     ]);
   });
+  it("retains saved custom headings without accepting an incomplete new link", async () => {
+    const { session, get, actions, tool, queue, send } = setupMenu();
+    const heading = {
+      id: "heading",
+      label: "Topics",
+      parentId: null,
+      type: "custom",
+      customUrl: null,
+    };
+    const child = { ...heading, id: "a", label: "A", parentId: "heading", customUrl: "/a" };
+    get.mockImplementation(async (path) =>
+      path === "menus/main"
+        ? { id: "nav", name: "main", locale: "en", items: [heading, child] }
+        : { id: "copy", name: "copy", locale: "en", items: [] },
+    );
+    const menu = await session({ kind: "Menu", id: "main", locale: "en" });
+    const copy = await session({ kind: "Menu", id: "copy", locale: "en" });
+    const { items } = await menu.read<{ items: Data[] }>("read");
+    expect(items[0]).toMatchObject({ url: "#" });
+    await copy.write("replaceItems", {
+      items,
+      expectedItemsVersion: (await copy.read<Data>("read")).itemsVersion,
+    });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(tool.mock.calls[0][1].items).toEqual([
+      { label: "Topics", type: "custom", customUrl: "#" },
+      { label: "A", type: "custom", customUrl: "/a", parentIndex: 0 },
+    ]);
+    await deleteMenuItem(menu, "heading");
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    expect(send.mock.calls[0][0]).toBe("DELETE");
+  });
+  it("checks menu item edits against this chat's pending subtree deletion", async () => {
+    const { session, get, queue } = setup();
+    const ref = { kind: "Menu", id: "main", locale: "en" } as const;
+    const menu = await session(ref, "edit");
+    const other = await session(ref, "other");
+    const root = { id: "root", parentId: null, type: "custom", label: "Home", customUrl: "/" };
+    const child = { ...root, id: "child", parentId: "root" };
+    get.mockResolvedValue({ id: "nav", name: "main", locale: "en", items: [root, child] });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    queue.submitAction.mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    const deletion = deleteMenuItem(menu, "root");
+    const args = { id: "child", patch: { label: "Changed" } };
+    await entered.promise;
+    try {
+      await expect(menu.write("updateItem", args)).rejects.toThrow(/menu item/);
+    } finally {
+      release.resolve();
+      await deletion;
+    }
+    await expect(menu.write("updateItem", args)).rejects.toThrow("missing");
+    await expect(menu.write("updateItem", { ...args, id: "root" })).rejects.toThrow("missing");
+    await other.write("updateItem", args);
+    expect(queue.submitAction).toHaveBeenCalledTimes(2);
+  });
   it("refuses incomplete, ambiguous and cyclic menu trees before approval", async () => {
     const { session, queue, get } = setup();
     const menu = await session({ kind: "Menu", id: "main", locale: "en" });
@@ -8187,9 +8248,11 @@ describe("domain behavior and observer coverage", () => {
         missing === "parent"
           ? { id: "p", parentId: "other", sortOrder: 1 }
           : { id: "other", parentId: null, sortOrder: 0 };
-      await menu.write("reorder", {
+      const request = menu.write("reorder", {
         items: [{ id: "child", parentId: null, sortOrder: 3 }, sibling],
       });
+      if (missing === "pending deletion") await expect(request).rejects.toThrow("pending deletion");
+      else await request;
       const reorder = queue.submitAction.mock.calls.at(-1)![0];
       if (missing !== "pending deletion") get.mockResolvedValue({ ...row, items: [parent, child] });
       expect(await menu.read("read")).toMatchObject({ items: [parent, child] });

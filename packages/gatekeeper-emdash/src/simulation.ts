@@ -384,12 +384,18 @@ export function changesAllMenuItems(method: string) {
   return method === "replaceItems" || method === "delete";
 }
 
+/** EmDash renders saved custom headings without a URL as fragment links. */
+export function menuUrl(item: Data) {
+  const url = item.customUrl ?? item.url;
+  return item.type === "custom" && !url ? "#" : url;
+}
+
 function menuLinkFields(item: Data) {
   return [
     item.sortOrder,
     item.type,
     item.referenceCollection,
-    item.customUrl ?? item.url,
+    menuUrl(item),
     item.label,
     item.titleAttr,
     item.target,

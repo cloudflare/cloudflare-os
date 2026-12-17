@@ -322,13 +322,7 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
     summary =
       "Create a menu for this locale. It may immediately replace fallback navigation, even if empty.";
   if (x.ref.kind === "Menu" && x.method === "deleteItem")
-    summary =
-      "Remove this menu item and every link nested under it." +
-      (x.menuDeletion
-        ? " This removes " +
-          x.menuDeletion.length +
-          (x.menuDeletion.length === 1 ? " link." : " links.")
-        : "");
+    summary = "Remove this menu item and every link nested under it.";
   if (x.method === "updateField" && !x.auto)
     summary =
       (x.bindsReference

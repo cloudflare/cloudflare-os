@@ -30,6 +30,7 @@ import {
   editedRedirectPaths,
   redirectConfig,
   menuNeeds,
+  menuUrl,
   changesAllMenuItems,
   matchesMedia,
   mediaMoves,
@@ -2690,7 +2691,8 @@ export async function lookup(
           // EmDash returns nullable link fields but only accepts strings or
           // omitted properties on creation. Keep a root's parentId null.
           const optional = pick(x, "referenceCollection referenceId target titleAttr cssClasses");
-          if (x.customUrl != null) optional.url = x.customUrl;
+          const url = menuUrl(x);
+          if (url != null) optional.url = url;
           for (const key of Object.keys(optional)) if (optional[key] == null) delete optional[key];
           return { ...pick(x, "id parentId sortOrder label type"), ...optional };
         }),
