@@ -418,6 +418,9 @@ export class EmDashAccount extends McpAccountBase<Env> {
         for (const path of tokenReads[spec.kind]) paths.add(path);
       }
     }
+    // Read the profile once. The same response verifies the Administration
+    // card and pins a verified actor to this connection.
+    const needsProfile = paths.delete("auth/me");
     const result = await this.#probeAccess(server, accessToken, paths, discover);
     const token = accessToken ?? this.staticToken(server);
     if (!token) throw new Error("EmDash requires authentication.");
@@ -446,6 +449,11 @@ export class EmDashAccount extends McpAccountBase<Env> {
         denied.add(path);
       }
     }
+    const identified = await this.#profile(server, token, discover);
+    if (needsProfile && !identified) {
+      if (!discover) throw new Error("Cannot verify EmDash access to the selected resources.");
+      denied.add("auth/me");
+    }
     if (discover) {
       const granted = resources
         .filter(
@@ -457,24 +465,33 @@ export class EmDashAccount extends McpAccountBase<Env> {
         .map(({ resource }) => resource.id);
       if (!granted.length) throw new Error("Cannot verify access to any EmDash resources.");
       this.ctx.storage.kv.put("types:" + server.serverId, granted);
-      // Without a verified profile this binding stays pinned to this connection.
-      if (denied.has("auth/me")) return result;
-    }
-    const profile = await fetch(new URL("/_emdash/api/auth/me", server.endpoint), {
-      headers: { Authorization: "Bearer " + token },
-      redirect: "manual",
-      signal: AbortSignal.timeout(10000),
-    });
-    if (profile.ok) {
-      const user = parseJson(await readTextCapped(profile, 65536)) as { data?: { id?: string } };
-      if (typeof user.data?.id === "string" && user.data.id)
-        this.ctx.storage.kv.put("actor:" + server.serverId, user.data.id);
-    } else {
-      await profile.body?.cancel();
-      if (![403, 404, 405].includes(profile.status))
-        throw new Error("Cannot confirm EmDash identity.");
     }
     return result;
+  }
+  async #profile(server: ConnectedServer, token: string, discover: boolean) {
+    try {
+      const profile = await fetch(new URL("/_emdash/api/auth/me", server.endpoint), {
+        headers: { Authorization: "Bearer " + token },
+        redirect: "manual",
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!profile.ok) {
+        await profile.body?.cancel().catch(() => {});
+        if (profile.status === 401 && server.auth === "token") throw new TokenRejected();
+        if (![403, 404, 405].includes(profile.status))
+          throw new Error("Cannot confirm EmDash identity.");
+        return false;
+      }
+      const user = parseJson(await readTextCapped(profile, 65536)) as { data?: { id?: string } };
+      if (typeof user.data?.id !== "string" || !user.data.id) return false;
+      this.ctx.storage.kv.put("actor:" + server.serverId, user.data.id);
+      return true;
+    } catch (error) {
+      // Without a verified profile, onboarding can retain the other cards
+      // but bindings stay pinned to this connection. A 401 rejects the token.
+      if (!discover || error instanceof TokenRejected) throw error;
+      return false;
+    }
   }
   async #tokenRead(
     server: ConnectedServer,

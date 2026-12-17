@@ -4,6 +4,83 @@ import { assert, expect, test, vi } from "vitest";
 import { Actions, Session } from "../src/session";
 import { openSession } from "../src/capabilities";
 import { pixel, pixelHash } from "./image-fixtures";
+import { Picker, pinGrant } from "../src/picker";
+import { parseGrant, resources } from "../src/resources";
+
+test("reselecting the same plugin names refreshes changed definitions and checks the URL at binding", async () => {
+  const origin = "https://site.example.org";
+  const choice = resources.find((item) => item.kind === "PluginTools");
+  let hash = "old";
+  const api = { origin, plugins: async (names) => names.map((name) => ({ name, hash })) };
+  const picker = new Picker(api, choice, ["plugin-tools"]);
+  const name = "example__publish";
+  const before = await picker.selected(name);
+  assert.deepEqual((await pinGrant(api, parseGrant(before, origin))).tools, { [name]: "old" });
+  assert.equal(await picker.selected(name), before);
+  hash = "new";
+  const after = await picker.selected(name);
+  assert.notEqual(before, after);
+  await expect(pinGrant(api, parseGrant(before, origin))).rejects.toThrow("Reselect");
+  assert.deepEqual((await pinGrant(api, parseGrant(after, origin))).tools, { [name]: "new" });
+  assert.throws(
+    () => parseGrant(after + "&version=wrong", origin),
+    /Invalid plugin selection version/,
+  );
+});
+
+test.each(["ok", "timeout", "body", "rejected"])(
+  "reads the onboarding profile once on %s",
+  async (mode) => {
+    const account = env.ACCOUNT.get(env.ACCOUNT.newUniqueId());
+    let profiles = 0;
+    vi.stubGlobal("fetch", async (url) => {
+      const path = new URL(url).pathname.split("/_emdash/api/")[1];
+      if (path === "mcp") return new Response(null, { status: 404 });
+      if (path === "auth/me") {
+        profiles++;
+        if (mode === "timeout") throw new DOMException("Timeout", "TimeoutError");
+        if (mode === "rejected") return new Response(null, { status: 401 });
+        if (mode === "body")
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(new Error("interrupted"));
+              },
+            }),
+          );
+        return Response.json({ success: true, data: { id: "editor" } });
+      }
+      return Response.json({ success: true, data: { items: [] } });
+    });
+    await runInDurableObject(account, async (instance, state) => {
+      const server = {
+        endpoint: "https://site.example.org/_emdash/api/mcp",
+        serverId: "test",
+        auth: "token",
+      };
+      const kv = state.storage.kv;
+      kv.put("pat:test", "ec_pat_example");
+      kv.put("types:test", ["asset", "administration"]);
+      kv.put("selectedCards", false);
+      const pending = instance.probe(server, null);
+      if (mode === "rejected")
+        await expect(pending).rejects.toThrow("rejected this personal token");
+      else {
+        await pending;
+        assert.deepEqual(
+          kv.get("types:test"),
+          mode === "ok" ? ["asset", "administration"] : ["asset"],
+        );
+        assert.equal(kv.get("actor:test"), mode === "ok" ? "editor" : undefined);
+      }
+      assert.equal(profiles, 1);
+      if (mode === "body" || mode === "timeout") {
+        kv.put("selectedCards", true);
+        await expect(instance.probe(server, null)).rejects.toThrow();
+      }
+    });
+  },
+);
 
 test("checks streamed replacement bytes inside workerd before approval", async () => {
   const account = env.ACCOUNT.get(env.ACCOUNT.newUniqueId());

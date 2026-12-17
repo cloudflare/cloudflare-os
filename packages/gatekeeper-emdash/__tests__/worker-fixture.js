@@ -100,15 +100,17 @@ export class Test extends DurableObject {
       const config = await user.startResourceConfigurator(spec.id);
       using _picker = config.ui;
       if (!config.iframeHtml) throw Error("missing picker for " + spec.id);
-      const link =
+      let link =
         spec.urlPattern
           .replace("https://*:*", "https://site.example.org:8443")
           .replace(":collection", "posts")
           .replace(":locale", "en")
           .replace(":id", "one") + (spec.id === "plugin-tools" ? "#tool=extra__check" : "");
       if (spec.id === "plugin-tools") {
-        if ((await _picker.selected("extra__check")) !== link)
-          throw Error("plugin selection lost the connected port");
+        const legacy = link;
+        link = await _picker.selected("extra__check");
+        if (!link.startsWith(legacy + "&version=") || !/[a-f0-9]{64}$/.test(link))
+          throw Error("plugin selection lost the connected port or definition version");
         const request = { parentId: "root", query: "", cursor: null };
         const names = new Set();
         let cursor = null;
@@ -148,8 +150,9 @@ export class Test extends DurableObject {
         if (found.items.length !== 1 || found.items[0].id !== "catalog__tool200")
           throw Error("missing plugin search result");
         if (
-          (await _picker.selected("extra__check," + found.items[0].id)) !==
-          link + "&tool=catalog__tool200"
+          !(await _picker.selected("extra__check," + found.items[0].id)).startsWith(
+            legacy + "&tool=catalog__tool200&version=",
+          )
         )
           throw Error("lost plugin selection across pages");
         const selection = [...names].slice(0, 49).concat(found.items[0].id);

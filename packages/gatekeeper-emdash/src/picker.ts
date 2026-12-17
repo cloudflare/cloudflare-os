@@ -21,6 +21,7 @@ import { lookup, record, transfer } from "./reads";
 import { entryTitle } from "./simulation";
 import {
   type Source,
+  digest,
   ProviderError,
   supports,
   str,
@@ -39,6 +40,13 @@ const paths = {
   BlockType: "schema/block-types",
   Taxonomy: "taxonomies",
 };
+
+// Server catalog ordering can change between selection and binding.
+async function pluginSelection(api: Source, names: string[]) {
+  const tools = Object.fromEntries((await api.plugins(names, "pin")).map((x) => [x.name, x.hash]));
+  const version = await digest(names.map((name) => [name, tools[name]]));
+  return { tools, version };
+}
 
 export async function pinGrant(api: Source, parsed: ReturnType<typeof parseGrant>): Promise<Grant> {
   const { kind, names, url } = parsed;
@@ -91,11 +99,14 @@ export async function pinGrant(api: Source, parsed: ReturnType<typeof parseGrant
       ref.pin = kind === "Taxonomy" ? taxonomyGroup(item) : str(item.id);
       break;
     }
-    case "PluginTools":
-      grant.tools = Object.fromEntries(
-        (await api.plugins(names, "pin")).map((x) => [x.name, x.hash]),
-      );
+    case "PluginTools": {
+      const selection = await pluginSelection(api, names);
+      // Legacy name-only URLs still pin the live definitions at bind time.
+      if (parsed.version !== undefined && parsed.version !== selection.version)
+        throw new Error("The selected plugin definitions changed. Reselect the plugin tools.");
+      grant.tools = selection.tools;
       break;
+    }
   }
   return grant;
 }
@@ -150,6 +161,10 @@ export class Picker extends RpcTarget implements PickerApi {
       )
     )
       throw new Error("Choose " + resource.title + " on the connected site.");
+    if (parsed.kind === "PluginTools") {
+      const { version } = await pluginSelection(this.#api, parsed.names);
+      return parsed.url + "&version=" + version;
+    }
     return parsed.url;
   }
   #members(acceptedPatterns?: string[]) {

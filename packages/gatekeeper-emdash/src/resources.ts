@@ -255,7 +255,11 @@ export function parseGrant(input: string, origin: string) {
     }
     if (kind === "Entry" || kind === "Byline") ref.single = true;
     if (kind !== "PluginTools" && url.hash) throw new Error("Unexpected resource fragment.");
-    const names = new URLSearchParams(url.hash.slice(1)).getAll("tool");
+    const fragment = new URLSearchParams(url.hash.slice(1));
+    const names = fragment.getAll("tool");
+    const versions = fragment.getAll("version");
+    if (versions.length > 1 || (versions.length && !/^[a-f0-9]{64}$/.test(versions[0])))
+      throw new Error("Invalid plugin selection version.");
     if (
       kind === "PluginTools" &&
       (!names.length ||
@@ -264,7 +268,7 @@ export function parseGrant(input: string, origin: string) {
         new Set(names).size !== names.length)
     )
       throw new Error("Choose between one and fifty distinct plugin tools.");
-    return { ref, names, resource, kind, url: origin + path + url.hash };
+    return { ref, names, version: versions[0], resource, kind, url: origin + path + url.hash };
   }
   throw new Error("Unknown EmDash resource.");
 }
