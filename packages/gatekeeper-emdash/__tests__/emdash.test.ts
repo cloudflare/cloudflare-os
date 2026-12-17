@@ -92,6 +92,11 @@ async function replaceBlocks(section: Session, patch: Data) {
     patch: { ...patch, expectedSectionId: id, expectedContentFingerprint: contentFingerprint },
   });
 }
+function setupMenu() {
+  const fixture = setup();
+  fixture.api.tools = async () => [{ name: "menu_set_items" }];
+  return fixture;
+}
 function setupRevisions() {
   const fixture = setup();
   fixture.api.tools = async () => [{ name: "revision_list" }, { name: "revision_restore" }];
@@ -3890,8 +3895,81 @@ describe("queued changes", () => {
       slug: "stored-copy",
     });
   });
+  it("only queues a full menu replacement with MCP and rechecks availability at apply", async () => {
+    const { api, session, queue, get, tool, actions } = setup();
+    const menu = await session({ kind: "Menu", id: "main", locale: "en" });
+    const args = { items: [{ type: "custom", label: "Home", url: "/" }] };
+    get.mockResolvedValue({ name: "main", locale: "en", id: "m1", items: [] });
+    await expect(menu.write("replaceItems", args)).rejects.toThrow("MCP menu_set_items");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    expect(await menu.read("read")).toMatchObject({ items: [] });
+
+    const discover = vi
+      .fn<Source["tools"]>()
+      .mockResolvedValueOnce([{ name: "menu_set_items" }])
+      .mockRejectedValueOnce(new Error("timeout"))
+      .mockResolvedValue([]);
+    api.tools = discover;
+    await menu.write("replaceItems", args);
+    const [id] = queue.submitAction.mock.calls[0];
+    expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+    const { failed } = await actions.applyResult(id);
+    expect(failed?.retryable).toBe(false);
+    expect(failed?.outcomeUnknown).toBeFalsy();
+    expect(failed?.message).toContain("MCP menu_set_items");
+    expect(discover).toHaveBeenLastCalledWith("menu_set_items");
+    expect(tool).not.toHaveBeenCalled();
+    expect(await menu.read("read")).toMatchObject({ items: [] });
+  });
+  it("refuses to replace a destination menu whose links changed during review", async () => {
+    const { session, queue, get, tool, actions } = setupMenu();
+    const menu = await session({ kind: "Menu", id: "main", locale: "en" });
+    const row = {
+      id: "a",
+      parentId: null,
+      sortOrder: 0,
+      label: "A",
+      type: "custom",
+      customUrl: "/a",
+    };
+    const other = { ...row, id: "b", label: "B", sortOrder: 1 };
+    const saved = { name: "main", locale: "en", id: "m1", items: [row, other] };
+    for (const items of [
+      [row],
+      [row, other, { ...row, id: "c" }],
+      [{ ...row, customUrl: "/edited" }, other],
+      [row, { ...other, parentId: row.id }],
+      [row, { ...other, sortOrder: 3 }],
+    ]) {
+      get.mockResolvedValueOnce(saved).mockResolvedValueOnce({ ...saved, items });
+      await menu.write("replaceItems", { items: [{ type: "custom", label: "Home", url: "/" }] });
+      const [id] = queue.submitAction.mock.calls.at(-1)!;
+      const { failed } = await actions.applyResult(id);
+      expect(failed?.retryable).toBe(false);
+      expect(failed?.message).toContain("destination menu items changed");
+    }
+    expect(tool).not.toHaveBeenCalled();
+  });
+  it("can populate a new empty menu once the saved menu ID is known", async () => {
+    const { session, queue, get, send, tool, actions } = setupMenu();
+    const layout = await session({ kind: "Layout" });
+    const input = { name: "main", label: "Menu", locale: "en" };
+    const id = await layout.write("createMenu", { input });
+    const menu = layout.child("Menu", id, "en");
+    await menu.write("replaceItems", { items: [{ type: "custom", label: "Home", url: "/" }] });
+    const created = { ...input, id: "m1" };
+    send.mockResolvedValueOnce(created);
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    get.mockResolvedValue({ ...created, items: [] });
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    expect(tool).toHaveBeenCalledWith(
+      "menu_set_items",
+      expect.objectContaining({ name: "main" }),
+      true,
+    );
+  });
   it("waits for assigned item IDs after a whole-menu replacement", async () => {
-    const { session, queue, get } = setup();
+    const { session, queue, get } = setupMenu();
     get.mockResolvedValue({ name: "main", label: "Menu", locale: "en", id: "m1", items: [] });
     const menu = await session({ kind: "Menu", id: "main", locale: "en" });
     await menu.write("replaceItems", { items: [{ type: "custom", label: "Home", url: "/" }] });
@@ -4076,6 +4154,22 @@ describe("queued changes", () => {
       expect(await sibling.read("references")).toHaveProperty("related");
     },
   );
+  it("keeps history-only observations readable after the entry moves to Trash", async () => {
+    const { session, api, get, queue } = setup();
+    const entry = await session(collectionEntry);
+    get.mockResolvedValueOnce({ item: story, _rev: "1" }).mockImplementation(async (path) => {
+      if (path.endsWith("/revisions"))
+        return { items: [{ id: "old", entryId: story.id, collection: "posts", data: {} }] };
+      throw new ProviderError(404, "NOT_FOUND");
+    });
+    await entry.read("revisions");
+    expect(get).toHaveBeenCalledWith("content/posts/en1");
+    const observed = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    expect(observed).toEqual(requirements(origin, [["history", "posts", story.id]]));
+    expect(await canRead(api, observed)).toEqual([true]);
+    get.mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
+    expect(await canRead(api, observed)).toEqual([false]);
+  });
   it("lists, verifies and restores revisions without MCP on a REST-only site", async () => {
     const { session, api, get, send, tool, actions, queue } = setup();
     const entry = await session(collectionEntry);
@@ -7524,7 +7618,7 @@ describe("domain behavior and observer coverage", () => {
     },
   );
   it("copies a nested menu in parent-first order while preserving sibling order", async () => {
-    const { session, get, tool, queue, actions } = setup();
+    const { session, get, tool, queue, actions } = setupMenu();
     const sourceMenu = await session({ kind: "Menu", id: "source", locale: "en" });
     const destination = await session({ kind: "Menu", id: "main", locale: "en" });
     const items = [
@@ -7576,7 +7670,7 @@ describe("domain behavior and observer coverage", () => {
     expect(queue.submitAction).not.toHaveBeenCalled();
   });
   it("copies a nullable saved menu link through both item creation and MCP replacement", async () => {
-    const { session, get, send, tool, queue, actions } = setup();
+    const { session, get, send, tool, queue, actions } = setupMenu();
     const sourceMenu = await session({ kind: "Menu", id: "source", locale: "en" });
     const destination = await session({ kind: "Menu", id: "main", locale: "en" });
     const row = {

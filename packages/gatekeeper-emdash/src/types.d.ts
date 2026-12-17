@@ -1143,7 +1143,7 @@ export interface EmDashLayoutMenu extends EmDashMenu {
   /** Sets integer positions from 0 to 2147483647 and parents. Parent IDs must belong to this menu and form no cycles. */
   reorder(items: { id: string; parentId: string | null; sortOrder: number }[]): Promise<void>;
 
-  /** Replaces the full menu. Pass read().items to copy a menu with its nesting intact. */
+  /** Requires MCP. Pass read().items to copy a menu with its nesting intact. Deletes all destination items. If they change before approval, read again and resubmit. */
   replaceItems(items: EmDashMenuReplacementItem[]): Promise<void>;
 
   /** Deletes the menu and its items. */

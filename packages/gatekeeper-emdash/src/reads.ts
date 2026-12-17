@@ -1789,7 +1789,8 @@ export async function lookup(
     (r.kind === "Entry" && ["terms", "lockStatus", "revisions"].includes(method))
   ) {
     const { item, revision } = await entry(api, r);
-    add(revision ? "draft" : "published", r.collection, r.id);
+    // History remains readable by ID even after this live entry moves to Trash.
+    if (action !== "Entry.revisions") add(revision ? "draft" : "published", r.collection, r.id);
     if (action === "Discussion.list") {
       for (const change of pending) {
         const target = change.ref;
@@ -2242,7 +2243,6 @@ export async function lookup(
         (!Number.isInteger(a.limit) || Number(a.limit) < 1 || Number(a.limit) > 50)
       )
         throw new Error("Request between 1 and 50 recent revisions.");
-      editorial();
       add("history", r.collection, r.id);
       return page(
         await route(

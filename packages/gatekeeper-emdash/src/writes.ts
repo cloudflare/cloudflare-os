@@ -87,6 +87,7 @@ export interface ChangePreview {
   bindsReference?: boolean;
   sectionRemovals?: string[];
   sectionBaseline?: string;
+  menuBaseline?: string;
   restoreBaseline?: string;
   restoreScheduledAt?: string;
   cancelScheduledAt?: string;
@@ -930,6 +931,25 @@ async function layoutRow(api: Source, r: Ref, method: string) {
   return row;
 }
 
+export async function requireMenuTool(api: Source) {
+  if (!(await supports(api, "menu_set_items", true)))
+    throw new ActionApplyError(
+      "Replacing all menu items requires the EmDash MCP menu_set_items tool. Enable MCP or edit individual links.",
+    );
+}
+
+export function menuFingerprint(items: unknown) {
+  // Compare the persisted rows, including hierarchy and order, not resolved link previews.
+  return digest(
+    rows(items).map((item) =>
+      pick(
+        item,
+        "id menuId parentId sortOrder type referenceCollection referenceId customUrl label titleAttr target cssClasses createdAt locale translationGroup",
+      ),
+    ),
+  );
+}
+
 export function requireMenuSpace(members: Data[], parentId: unknown) {
   if (parentId != null && !members.some((item) => item.id === parentId))
     throw new ActionApplyError("The menu parent is missing. Read the menu again.");
@@ -1068,6 +1088,7 @@ export async function sendChange(
   await ensureParent(api, r);
   await checkTermParent(api, r, method, a);
   await checkTranslationSource(api, r, method, a);
+  if (r.kind === "Menu" && method === "replaceItems") await requireMenuTool(api);
   let layout: Data | undefined;
   if (layoutChild(r)) {
     layout = await currentRow(layoutRow(api, r, method));
@@ -1099,6 +1120,10 @@ export async function sendChange(
   }
   if (r.kind === "Asset" && method !== "replaceImage") await asset(api, r);
   if (layout && r.kind === "Menu" && !["rename", "delete"].includes(method)) {
+    if (method === "replaceItems" && (await menuFingerprint(layout.items)) !== change.menuBaseline)
+      throw new ActionApplyError(
+        "The destination menu items changed. Read the menu and submit a new replacement for review.",
+      );
     const members = rows(layout.items);
     if (method === "addItem") requireMenuSpace(members, a.parentId);
     else checkMembers(members, [a.parentId, a.id]);
@@ -1941,7 +1966,12 @@ export async function checkEdit(
   }
   if (preview && targetsTaxonomy(r, method))
     preview.targetId = taxonomyGroup(record(await api.get("taxonomies/" + seg(r.id))));
-  if (preview && layoutChild(r)) preview.targetId = str((await layoutRow(api, r, method)).id);
+  if (preview && layoutChild(r)) {
+    const layout = await layoutRow(api, r, method);
+    preview.targetId = str(layout.id);
+    if (r.kind === "Menu" && method === "replaceItems")
+      preview.menuBaseline = await menuFingerprint(layout.items);
+  }
   if (r.kind === "Taxonomy" && method === "updateTerm") {
     const patch = obj(a.patch);
     if (!preview && !termEditNeedsReview(patch)) return false;

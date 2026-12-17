@@ -271,7 +271,7 @@ export async function supports(api: Source, name: string, requiresMcp = false) {
   const transfer = name.startsWith("site_import_") || name.startsWith("site_export_");
   const contentWrite = name === "content_create" || name === "content_update";
   try {
-    return (await api.tools(transfer || contentWrite ? name : undefined)).some(
+    return (await api.tools(transfer || contentWrite || requiresMcp ? name : undefined)).some(
       (t) => t.name === name,
     );
   } catch (error) {
@@ -522,7 +522,7 @@ export class EmDashApi implements Source {
     if (truncated && requireDecisionFor && !tools.some((t) => t.name === requireDecisionFor))
       throw new McpResponseLimitError(
         "tools/list",
-        "The MCP catalog is incomplete. Cannot confirm transfer tool availability.",
+        "The MCP catalog is incomplete. Cannot confirm tool availability.",
       );
     return tools;
   }

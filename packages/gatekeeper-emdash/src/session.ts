@@ -51,6 +51,8 @@ import {
   requireWidgetOrder,
   requireReplacementGrant,
   requireMenuSpace,
+  requireMenuTool,
+  menuFingerprint,
   checkTermDeletion,
   checkTermParent,
   checkTranslationSource,
@@ -1074,6 +1076,18 @@ export class Actions {
     }
     let requiresReview = false;
     const preview: ChangePreview = {};
+    if (r.kind === "Menu" && method === "replaceItems") {
+      await requireMenuTool(this.api);
+      if (temporary(r.id)) {
+        // A new menu starts empty. Translations may inherit links from their source.
+        const menu = obj((await this.read(view, r, "read", {})).value);
+        if (rows(menu.items).length)
+          throw new ActionApplyError(
+            "Wait for EmDash to save the menu before replacing its items.",
+          );
+        preview.menuBaseline = await menuFingerprint(menu.items);
+      }
+    }
     if (r.kind === "Redirects" && (method === "update" || method === "delete")) {
       // Use this branch's view so a second decision can depend on the first,
       // including a rule that still has a provisional ID.
