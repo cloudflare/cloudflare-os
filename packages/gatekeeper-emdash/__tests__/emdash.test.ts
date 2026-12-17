@@ -7631,6 +7631,113 @@ describe("domain behavior and observer coverage", () => {
       expect(get).toHaveBeenLastCalledWith("taxonomies/topics", { locale: selected });
     },
   );
+  it("reads the requested sibling of a pending taxonomy and never presents a fallback as that locale", async () => {
+    const { session, get, queue } = setup();
+    const root = await session({ kind: "Taxonomies" });
+    const saved = {
+      id: "en-id",
+      name: "topics",
+      label: "Topics",
+      locale: "en",
+      translationGroup: "group",
+    };
+    get.mockImplementation(async (path) =>
+      path === "taxonomies" ? { taxonomies: [saved] } : { taxonomy: saved },
+    );
+    const key = await root.write("create", {
+      input: { name: "topics", label: "Sujets", locale: "fr", translationOf: saved.id },
+    });
+    const family = root.child("Taxonomy", key);
+    expect(await family.read("read", { locale: "fr" })).toMatchObject({
+      id: key,
+      locale: "fr",
+      label: "Sujets",
+    });
+    expect(await family.read("read", { locale: "en" })).toMatchObject({
+      id: saved.id,
+      locale: "en",
+      label: "Topics",
+    });
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["taxonomies", "en"]]),
+    );
+    await expect(family.read("read", { locale: "de" })).rejects.toThrow("Wait for EmDash");
+    get.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
+    await expect(family.read("read", { locale: "de" })).rejects.toThrow("Wait for EmDash");
+    expect(queue.authorizeObservation).toHaveBeenCalledTimes(2);
+    const defaultKey = await root.write("create", { input: { name: "news", label: "News" } });
+    await expect(root.child("Taxonomy", defaultKey).read("read")).rejects.toThrow(
+      "default taxonomy locale",
+    );
+  });
+  it("blocks a translation behind deletion of any variant in its family only in the deleting chat", async () => {
+    const { session, get, queue, actions } = setup();
+    const row = {
+      name: "topics",
+      label: "News",
+      locale: "en",
+      id: "en1",
+      translationGroup: "group",
+    };
+    const german = { ...row, locale: "de", id: "de1" };
+    get.mockImplementation(async (path) =>
+      path === "taxonomies" ? { taxonomies: [german] } : { taxonomy: row },
+    );
+    const root = await session({ kind: "Taxonomies" }, "here");
+    const other = await session({ kind: "Taxonomies" }, "other");
+    const input = { name: "topics", locale: "fr", label: "Sujets", translationOf: german.id };
+    const family = root.child("Taxonomy", "topics");
+    const deleting = family.write("delete");
+    const translating = root.write("create", { input });
+    await deleting;
+    await expect(translating).rejects.toThrow("pending taxonomy deletion");
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+    await other.write("create", { input });
+    german.translationGroup = "new-family";
+    await root.write("create", { input });
+    german.translationGroup = "group";
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    await root.write("create", { input });
+  });
+  it("checks a pending deletion even when the translation source has no saved ID", async () => {
+    const { session, queue } = setup();
+    const root = await session({ kind: "Taxonomies" });
+    const input = { name: "topics", label: "Topics", locale: "en" };
+    const key = await root.write("create", { input });
+    await root.child("Taxonomy", key).write("delete");
+    await expect(
+      root.write("create", { input: { ...input, locale: "fr", translationOf: key } }),
+    ).rejects.toThrow("pending taxonomy deletion");
+    expect(queue.submitAction).toHaveBeenCalledTimes(2);
+  });
+  it("refuses invalid taxonomy definitions before queuing or previewing any changes", async () => {
+    const { session, queue, get } = setup();
+    const root = await session({ kind: "Taxonomies" });
+    const family = root.child("Taxonomy", "topics");
+    const input = { name: "topics", label: "Topics", locale: "en" };
+    for (const field of ["label", "labelSingular"])
+      for (const value of ["", "   ", "x".repeat(201)]) {
+        await expect(root.write("create", { input: { ...input, [field]: value } })).rejects.toThrow(
+          "1 to 200",
+        );
+        await expect(
+          family.write("update", { patch: { locale: "en", hierarchical: true, [field]: value } }),
+        ).rejects.toThrow("1 to 200");
+      }
+    await expect(root.write("create", { input: { ...input, name: "Bad Name" } })).rejects.toThrow(
+      "taxonomy name",
+    );
+    await expect(family.write("update", { patch: { locale: "bad locale" } })).rejects.toThrow(
+      "taxonomy locale",
+    );
+    for (const collections of [["bad name"], Array(101).fill("posts")])
+      await expect(
+        family.write("update", { patch: { locale: "en", collections } }),
+      ).rejects.toThrow("collection slugs");
+    expect(get).not.toHaveBeenCalled();
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    await root.write("create", { input: { ...input, label: "x".repeat(200) } });
+  });
   it("creates a taxonomy through REST and resolves follow-up edits to the saved name", async () => {
     const { session, queue, actions, send, tool, get } = setup();
     get.mockResolvedValue({ taxonomy: { id: "definition-id" } });

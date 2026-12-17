@@ -868,10 +868,29 @@ export class Actions {
               saved: obj(obj(create.args.input).fields ?? {}),
             })
           : undefined;
-      base =
-        r.kind === "Byline"
-          ? await pendingByline(this.api, relevant, provisional)
-          : localRead(r, method, create, titleField);
+      if (r.kind === "Taxonomy" && method === "read") {
+        const input = obj(create.args.input);
+        if (args.locale !== undefined && args.locale !== input.locale) {
+          // Read the named family so saved variants and earlier edits remain
+          // visible. A provider fallback is not the requested definition.
+          const name = str(input.name);
+          const wait =
+            "Wait for EmDash to save the taxonomy, then read its translations for the requested locale.";
+          if (temporary(name)) throw new Error(wait);
+          try {
+            base = await this.read(view, { kind: "Taxonomy", id: name }, method, args);
+          } catch (error) {
+            if (error instanceof ProviderError && error.status === 404)
+              throw new Error(wait, { cause: error });
+            throw error;
+          }
+          if (obj(base.value).locale !== args.locale) throw new Error(wait);
+        } else base = localRead(r, method, create);
+      } else
+        base =
+          r.kind === "Byline"
+            ? await pendingByline(this.api, relevant, provisional)
+            : localRead(r, method, create, titleField);
     } else {
       const transitions =
         method === "listEntries" && obj(args.options ?? {}).status
@@ -1093,7 +1112,8 @@ export class Actions {
     if (
       ref.kind !== "CollectionModel" &&
       ref.kind !== "Schema" &&
-      !(ref.kind === "Taxonomy" && method === "update") &&
+      !(ref.kind === "Taxonomy" && (method === "update" || method === "delete")) &&
+      !(ref.kind === "Taxonomies" && method === "create") &&
       !(ref.kind === "Menu" && method === "reorder") &&
       !(ref.kind === "WidgetArea" && ["addWidget", "deleteWidget", "reorder"].includes(method))
     )

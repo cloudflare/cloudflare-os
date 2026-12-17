@@ -315,7 +315,35 @@ async function requireExclusiveImage(api: Source, saved: Data) {
 const visitorEmail =
   /^(?:[A-Za-z0-9_'+-]+\.)*[A-Za-z0-9_'+-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/;
 
+function checkTaxonomyDefinition(input: Data, create: boolean) {
+  const slug = /^[a-z][a-z0-9_]{0,62}$/;
+  if (create && (typeof input.name !== "string" || !slug.test(input.name)))
+    throw new ActionApplyError(
+      "Use a taxonomy name of up to 63 lowercase letters, digits and underscores starting with a letter.",
+    );
+  if (input.locale !== undefined && !validTermLocale(input.locale))
+    throw new ActionApplyError("Choose a valid taxonomy locale such as en or fr-CA.");
+  for (const key of ["label", "labelSingular"]) {
+    const value = input[key];
+    if (value === undefined && (!create || key !== "label")) continue;
+    if (key === "labelSingular" && !create && value === null) continue;
+    if (typeof value !== "string" || !value.trim() || value.length > 200)
+      throw new ActionApplyError(
+        "Use taxonomy labels of 1 to 200 characters. To clear a singular label on update, pass labelSingular: null.",
+      );
+  }
+  if (
+    input.collections !== undefined &&
+    (!Array.isArray(input.collections) ||
+      input.collections.length > 100 ||
+      input.collections.some((name) => typeof name !== "string" || !slug.test(name)))
+  )
+    throw new ActionApplyError("Choose at most 100 valid collection slugs for this taxonomy.");
+}
+
 function requireWriteAccess(ref: Ref, method: string, args: Data) {
+  if (ref.kind === "Taxonomies" && method === "create")
+    checkTaxonomyDefinition(obj(args.input), true);
   if (ref.kind === "Entry" && method === "postComment") {
     const { body, authorName, authorEmail, parentId } = obj(args.input);
     if (parentId !== undefined && (typeof parentId !== "string" || !parentId.trim()))
@@ -419,6 +447,7 @@ function requireWriteAccess(ref: Ref, method: string, args: Data) {
     const locale = obj(args.patch ?? {}).locale;
     if (method === "update" && (typeof locale !== "string" || !locale.trim()))
       throw new ActionApplyError("Pass the taxonomy locale returned by read().");
+    if (method === "update") checkTaxonomyDefinition(obj(args.patch), false);
   }
   if (method === "upload" && (ref.kind === "MediaFolder" || ref.kind === "MediaLibrary")) {
     const folder = ref.kind === "MediaFolder" ? ref.id : obj(args.options ?? {}).folderId;
@@ -1034,6 +1063,26 @@ export async function checkTranslationSource(
     throw new ActionApplyError(
       "Use the same name as the translation source and localize the label.",
     );
+  if (menu) return;
+  const group = temporary(id) ? undefined : taxonomyGroup(original);
+  for (const change of pending) {
+    if (change.ref.kind !== "Taxonomy" || change.method !== "delete") continue;
+    // Deletion removes every variant. A provisional definition has no
+    // saved family ID yet, but EmDash groups all locales with the same name.
+    const key = change.ref.id;
+    const creation = temporary(key)
+      ? pending.find((x) => x.key === key && x.ref.kind === "Taxonomies" && x.method === "create")
+          ?.args.input
+      : undefined;
+    if (
+      group && change.targetId
+        ? group === change.targetId
+        : key === id || key === input.name || (creation && obj(creation).name === input.name)
+    )
+      throw new ActionApplyError(
+        "The translation source has a pending taxonomy deletion. Wait for the decision before translating it.",
+      );
+  }
 }
 
 /** Rule 1. Clearing saved copy, keywords or a preview removes content. */

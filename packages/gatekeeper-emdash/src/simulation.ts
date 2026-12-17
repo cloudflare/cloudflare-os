@@ -237,7 +237,13 @@ export function localRead(r: Ref, method: string, change: Change, titleField?: s
         return { needs: [["sections"]], value: { source: "user", ...created } };
       if (r.kind === "WidgetArea")
         return { needs: [["widget-areas"]], value: { ...created, widgets: [] } };
-      if (r.kind === "Taxonomy") return { needs: [["taxonomies"]], value: created };
+      if (r.kind === "Taxonomy") {
+        if (!input.locale)
+          throw new Error(
+            "Wait for EmDash to choose the default taxonomy locale before reading this definition.",
+          );
+        return { needs: [["taxonomies"]], value: created };
+      }
       return { needs, value: created };
     }
   }

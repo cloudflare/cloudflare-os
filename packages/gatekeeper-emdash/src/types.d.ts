@@ -965,7 +965,10 @@ export interface EmDashTaxonomies {
   /** Opens a taxonomy family by name. */
   get(name: string): Promise<EmDashEditableTaxonomy>;
 
-  /** Creates a definition or a locale variant. With translationOf, keep the source name and localize the label. */
+  /**
+   * Creates a definition or locale variant. Keep the source name for translations.
+   * Supply a locale to preview the new definition before EmDash saves it.
+   */
   create(input: {
     name: string;
     label: string;
@@ -979,7 +982,11 @@ export interface EmDashTaxonomies {
 
 /** Read-only access to a taxonomy across its locales. Use Taxonomies to make changes. */
 export interface EmDashTaxonomy {
-  /** Reads one definition, defaulting to the site's locale. */
+  /**
+   * Reads one definition, defaulting to the site's locale for saved families.
+   * A pending creation previews its supplied locale. Wait for EmDash to save
+   * it if no locale was supplied or the requested variant isn't available.
+   */
   read(locale?: string): Promise<EmDashTaxonomyInfo>;
 
   /** Lists all localized definitions in this family. */
@@ -1002,8 +1009,9 @@ export interface EmDashTaxonomy {
 /** A taxonomy opened through Taxonomies. Writes target its current name. */
 export interface EmDashEditableTaxonomy extends EmDashTaxonomy {
   /**
-   * Pass the locale returned by read(). Clearing a saved label requires approval
-   * and affects only that locale. Hierarchy and collection
+   * Pass the locale returned by read(). Labels must contain 1 to 200 characters.
+   * Use labelSingular: null to clear the saved singular label in this locale.
+   * Clearing it requires approval. Hierarchy and collection
    * assignments apply to every variant. Supplying collections replaces the entire
    * list, including hidden links to deleted collections, and requires approval.
    */
