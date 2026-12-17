@@ -1,7 +1,7 @@
 import type { Ref } from "./resources";
 import { privateNeed, taxonomyGroup, type Need } from "./access";
 import type { Change } from "./writes";
-import { obj, pick, rows, segment, str, temporary, type Data } from "./wire";
+import { digest, obj, pick, rows, segment, str, temporary, type Data } from "./wire";
 import type { Result } from "./reads";
 
 /** Only creation returns a token computed from the inserted row. Updates can return another editor's intervening draft. */
@@ -382,6 +382,55 @@ export function matchesLayoutDeletion(change: Change, kind: Ref["kind"], row: Da
 
 // EmDash stores sort_order in a PostgreSQL integer, even on sites where
 // the application can represent larger positions.
+/** Pin only the affected links, including changes already visible on this branch.
+ * Keep references separate so newly assigned IDs can resolve before dispatch. */
+export async function menuSubtree(items: Data[], root: unknown) {
+  const selected = new Set([root]);
+  const children = new Map<unknown, unknown[]>();
+  for (const item of items) {
+    const group = children.get(item.parentId) ?? [];
+    group.push(item.id);
+    children.set(item.parentId, group);
+  }
+  for (const id of selected) for (const child of children.get(id) ?? []) selected.add(child);
+  const members = items.filter((item) => selected.has(item.id));
+  if (!members.some((item) => item.id === root)) return [];
+  return Promise.all(
+    members.map(async (item) => ({
+      id: str(item.id),
+      parentId: item.parentId == null ? null : str(item.parentId),
+      referenceId: item.referenceId == null ? null : str(item.referenceId),
+      fingerprint: await digest([
+        item.sortOrder,
+        item.type,
+        item.referenceCollection,
+        item.customUrl ?? item.url,
+        item.label,
+        item.titleAttr,
+        item.target,
+        item.cssClasses,
+      ]),
+    })),
+  );
+}
+
+export async function matchesMenuSubtree(items: Data[], change: Change) {
+  const expected = change.menuDeletion;
+  if (!expected?.length) return false;
+  const actual = await menuSubtree(items, change.args.id);
+  if (actual.length !== expected.length) return false;
+  const saved = new Map(actual.map((item) => [item.id, item]));
+  return expected.every((link) => {
+    const item = saved.get(link.id);
+    return (
+      item &&
+      item.parentId === link.parentId &&
+      item.referenceId === link.referenceId &&
+      item.fingerprint === link.fingerprint
+    );
+  });
+}
+
 const maxMenuPosition = 2_147_483_647;
 
 export function validMenuPositions(order: Data[]) {
@@ -1085,14 +1134,14 @@ function previewFields(
 }
 
 /** Fold pending changes over a fresh copy, retaining all real source permissions. */
-export function overlay(
+export async function overlay(
   base: Result,
   r: Ref,
   method: string,
   args: Data,
   changes: Change[],
   first: boolean,
-): Result {
+): Promise<Result> {
   // Moderation folds decisions during lookup to merge filtered inbox pages.
   if (
     r.kind === "Moderation" ||
@@ -1336,10 +1385,14 @@ export function overlay(
           "Wait for EmDash to assign the replacement menu item IDs before reading the menu.",
         );
       if (r.kind === "Menu" || r.kind === "WidgetArea") {
-        // A projected list is not the saved destination of a bulk replacement.
-        if (r.kind === "Menu" && x.method !== "rename") delete value.itemsVersion;
         const key = r.kind === "Menu" ? "items" : "widgets";
         const list = rows(value[key] ?? []);
+        if (r.kind === "Menu" && x.method !== "rename") {
+          if (x.method === "updateItem" && !list.some((item) => item.id === x.args.id)) continue;
+          if (x.method === "deleteItem" && !(await matchesMenuSubtree(list, x))) continue;
+          // A projected list is not the saved destination of a bulk replacement.
+          delete value.itemsVersion;
+        }
         if (x.method === "addItem") {
           const parentId = x.args.parentId ?? null;
           if (parentId !== null && !list.some((item) => item.id === parentId)) continue;
@@ -1380,10 +1433,8 @@ export function overlay(
         if (r.kind === "Menu" && (x.method === "addItem" || x.method === "reorder"))
           list.sort((a, b) => Number(a.sortOrder) - Number(b.sortOrder));
         if (x.method === "deleteItem") {
-          const removed = new Set([x.args.id]);
-          for (const id of removed)
-            for (const item of list) if (item.parentId === id) removed.add(item.id);
-          value[key] = list.filter((item) => !removed.has(item.id));
+          const removed = new Set(x.menuDeletion?.map((link) => link.id));
+          value[key] = list.filter((item) => !removed.has(str(item.id)));
         } else
           value[key] = list.filter((item) => x.method !== "deleteWidget" || item.id !== x.args.id);
       }

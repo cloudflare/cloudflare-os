@@ -85,6 +85,7 @@ import {
   createsEntry,
   localRead,
   mediaMoves,
+  menuSubtree,
   collectionColumns,
   overlay,
   redirectConfig,
@@ -644,6 +645,15 @@ export class Actions {
     // against a provisional handle, before it has a permanent name.
     return this.#answer(change.ref.id, epoch)?.targetId;
   }
+  #menuDeletion(change: Change) {
+    const resolve = (id: string) => str(this.#resolve(id, change.epoch, false));
+    return change.menuDeletion?.map((link) => ({
+      ...link,
+      id: resolve(link.id),
+      parentId: link.parentId && resolve(link.parentId),
+      referenceId: link.referenceId && resolve(link.referenceId),
+    }));
+  }
   #pending(view: View, epoch: string) {
     return view.handle
       .pending()
@@ -653,6 +663,7 @@ export class Actions {
         ...x,
         ref: this.#ref(x.ref, epoch),
         targetId: this.#targetId(x, epoch),
+        menuDeletion: this.#menuDeletion(x),
         args: this.#arguments(x.ref, x.method, x.args, epoch),
       }));
   }
@@ -790,7 +801,21 @@ export class Actions {
           : undefined;
       const saved = destination !== undefined && r.folder ? { ...r, folder: undefined } : r;
       // Even schema catalogs can lose access on refresh within the same connection.
-      base = await lookup(this.api, this.grant, saved, method, args, cursor, transitions, relevant);
+      const trashPage =
+        method === "revisions" && r.kind === "Entry"
+          ? this.storage.kv.get<TrashPage>(trashPageKey(r.collection, r.id))
+          : undefined;
+      base = await lookup(
+        this.api,
+        this.grant,
+        saved,
+        method,
+        args,
+        cursor,
+        transitions,
+        relevant,
+        trashPage,
+      );
     }
     if (
       !cursor &&
@@ -836,7 +861,7 @@ export class Actions {
     const result =
       r.kind === "Byline" && temporary(r.id)
         ? base
-        : overlay(base, r, method, args, relevant, !cursor);
+        : await overlay(base, r, method, args, relevant, !cursor);
     // A new or edited provisional rule can enter a search on any page.
     if (redirectList && previous)
       result.value = rows(result.value).filter((item) => !shown.has(str(item.id)));
@@ -1121,10 +1146,15 @@ export class Actions {
       const saved = obj(rule.value);
       if (saved.id !== input.id) throw new ActionApplyError("Reopen the selected redirect.");
       preview.previousRedirect = redirectConfig(saved);
-    } else if (r.kind === "Menu" && method === "addItem") {
+    } else if (r.kind === "Menu" && (method === "addItem" || method === "deleteItem")) {
       const menu = obj((await this.read(view, r, "read", {})).value);
       if (!temporary(r.id)) preview.targetId = str(menu.id);
-      requireMenuSpace(rows(menu.items), input.parentId);
+      if (method === "addItem") requireMenuSpace(rows(menu.items), input.parentId);
+      else {
+        preview.menuDeletion = await menuSubtree(rows(menu.items), input.id);
+        if (!preview.menuDeletion.length)
+          throw new ActionApplyError("The menu item is missing. Read the menu again.");
+      }
     } else if (r.kind === "Section" && method === "update") {
       // Classify against this chat's view, including any earlier patches
       // to the current saved ID. Dispatch independently checks the live row.
@@ -1426,7 +1456,13 @@ export class Actions {
       const d = await sendChange(
         api,
         this.grant,
-        { ...x, ref, args, targetId: this.#targetId(x, x.epoch) },
+        {
+          ...x,
+          ref,
+          args,
+          targetId: this.#targetId(x, x.epoch),
+          menuDeletion: this.#menuDeletion(x),
+        },
         bytes,
         check,
       );

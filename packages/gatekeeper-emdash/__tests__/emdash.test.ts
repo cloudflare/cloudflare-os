@@ -3924,6 +3924,95 @@ describe("queued changes", () => {
     expect(tool).not.toHaveBeenCalled();
     expect(await menu.read("read")).toMatchObject({ items: [] });
   });
+  it("refuses a stale menu subtree deletion and shows the changed links", async () => {
+    const { session, get, queue, send, actions } = setup();
+    const menu = await session({ kind: "Menu", id: "main", locale: "en" });
+    const root = {
+      id: "p",
+      label: "Root",
+      parentId: null,
+      sortOrder: 0,
+      type: "custom",
+      customUrl: "/",
+    };
+    const child = { ...root, id: "c", parentId: "p", label: "Child" };
+    const sibling = { ...root, id: "other", sortOrder: 2 };
+    const saved = { id: "nav", name: "main", locale: "en", items: [root, child, sibling] };
+    for (const items of [
+      [...saved.items, { ...child, id: "new", parentId: "c" }],
+      [root, child, { ...sibling, parentId: "c" }],
+      [root, { ...child, customUrl: "/edited" }, sibling],
+      [root, sibling],
+    ]) {
+      get.mockResolvedValue(saved);
+      await menu.write("deleteItem", { id: "p" });
+      expect(await menu.read("read")).toMatchObject({ items: [{ id: "other" }] });
+      get.mockResolvedValue({ ...saved, items });
+      expect((await menu.read<Data>("read")).items).toHaveLength(items.length);
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls.at(-1)![0]);
+      expect(failed).toMatchObject({
+        retryable: false,
+        message: expect.stringContaining("subtree"),
+      });
+    }
+    expect(send).not.toHaveBeenCalled();
+    get.mockResolvedValue(saved);
+    await menu.write("deleteItem", { id: "p" });
+    get.mockResolvedValue({ ...saved, items: [root, child, { ...sibling, label: "Updated" }] });
+    await actions.apply(queue.submitAction.mock.calls.at(-1)![0]);
+    expect(send.mock.calls[0].slice(0, 2)).toEqual(["DELETE", "menus/main/items/p"]);
+  });
+  it("resolves provisional children before dispatching a subtree deletion", async () => {
+    const { session, get, queue, send, actions } = setup();
+    const menu = await session({ kind: "Menu", id: "main", locale: "en" });
+    const root = { id: "p", label: "Root", type: "custom", customUrl: "/" };
+    const saved = { id: "nav", name: "main", locale: "en", items: [root] };
+    get.mockResolvedValue(saved);
+    await menu.write("addItem", {
+      parentId: "p",
+      item: { type: "custom", label: "Child", url: "/child" },
+    });
+    await menu.write("deleteItem", { id: "p" });
+    send.mockResolvedValueOnce({ item: { id: "saved-child" } });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    get.mockResolvedValue({
+      ...saved,
+      items: [
+        root,
+        {
+          id: "saved-child",
+          parentId: "p",
+          sortOrder: 0,
+          type: "custom",
+          label: "Child",
+          customUrl: "/child",
+        },
+      ],
+    });
+    expect(await menu.read("read")).toMatchObject({ items: [] });
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    expect(send.mock.calls[1].slice(0, 2)).toEqual(["DELETE", "menus/main/items/p"]);
+  });
+  it("retries menu reads but settles updates if their item no longer exists", async () => {
+    const { session, get, queue, actions, send } = setupMenu();
+    const menu = await session({ kind: "Menu", id: "main", locale: "en" });
+    const saved = { id: "nav", name: "main", locale: "en", items: [{ id: "a", label: "A" }] };
+    get.mockResolvedValue(saved);
+    await menu.write("updateItem", { id: "a", patch: { label: "Edited" } });
+    const id = queue.submitAction.mock.calls[0][0];
+    get.mockRejectedValueOnce(new Error("timeout"));
+    expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+    get.mockResolvedValue({ ...saved, items: [] });
+    const { failed } = await actions.applyResult(id);
+    expect(failed?.retryable).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    const { itemsVersion } = await menu.read<Data>("read");
+    expect(itemsVersion).toEqual(expect.any(String));
+    await menu.write("replaceItems", {
+      items: [{ type: "custom", label: "B", url: "/b" }],
+      expectedItemsVersion: itemsVersion,
+    });
+  });
   it("holds a full replacement while link edits are submitting or pending on the branch", async () => {
     const { session, get, queue, actions } = setupMenu();
     const ref = { kind: "Menu", id: "main", locale: "en" } as const;
@@ -4243,6 +4332,39 @@ describe("queued changes", () => {
     await expect(entry.read("compare")).rejects.toThrow();
     get.mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
     expect(await canRead(api, observed)).toEqual([false]);
+  });
+  it("checks exact Trash membership before listing revisions for an entry that left the live collection", async () => {
+    const { session, get, queue } = setup();
+    const entry = await session(collectionEntry);
+    const snapshot = { id: "old", entryId: story.id, collection: "posts", data: story.data };
+    let inTrash = true;
+    let failure = new ProviderError(404, "NOT_FOUND");
+    get.mockImplementation(async (path, params) => {
+      if (path === "content/posts/en1") throw failure;
+      if (path.endsWith("/trash"))
+        return params?.cursor === "more"
+          ? { items: inTrash ? [story] : [] }
+          : { items: [{ id: "other", slug: story.id }], nextCursor: "more" };
+      if (path.endsWith("/revisions")) return { items: [snapshot] };
+      throw new Error("Unexpected path");
+    });
+    expect(await entry.read("revisions")).toMatchObject([{ id: "old" }]);
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+      requirements(origin, [["history", "posts", story.id]]),
+    );
+    snapshot.entryId = "wrong";
+    await expect(entry.read("revisions")).rejects.toThrow("different entry");
+    get.mockClear();
+    inTrash = false;
+    await expect(entry.read("revisions")).rejects.toThrow();
+    expect(get.mock.calls.some(([path]) => path.endsWith("/revisions"))).toBe(false);
+    get.mockClear();
+    failure = new ProviderError(403, "FORBIDDEN");
+    await expect(entry.read("revisions")).rejects.toThrow();
+    expect(get).toHaveBeenCalledTimes(1);
+    get.mockResolvedValueOnce({ item: { ...story, id: "other" }, _rev: "1" });
+    await expect(entry.read("revisions")).rejects.toThrow();
+    expect(get).toHaveBeenCalledTimes(2);
   });
   it("checks draft permission for history in Trash and after permanent deletion", async () => {
     const { session, api, get, queue } = setup();
@@ -7939,7 +8061,9 @@ describe("domain behavior and observer coverage", () => {
         epoch: "first",
         auto: false,
       };
-      expect(overlay(saved, ref, "read", {}, [change], true).value).toMatchObject({ items });
+      expect((await overlay(saved, ref, "read", {}, [change], true)).value).toMatchObject({
+        items,
+      });
       await expect(sendChange(api, grant, change)).rejects.toThrow("position");
     }
     expect(queue.submitAction).not.toHaveBeenCalled();

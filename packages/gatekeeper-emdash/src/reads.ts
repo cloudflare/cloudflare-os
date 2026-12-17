@@ -11,6 +11,8 @@ import {
   ensureParent,
   entry,
   entryPath,
+  inTrash,
+  type TrashPage,
   flattenTerms,
   termInventory,
   modelPath,
@@ -1585,6 +1587,7 @@ export async function lookup(
   cursor?: Result["cursor"],
   transitions?: string[],
   pending: Change[] = [],
+  trashPage?: TrashPage,
 ): Promise<Result> {
   // For reads of a pinned row, check the actual response. Names and slugs
   // can be reassigned between a preliminary probe and the read.
@@ -1801,13 +1804,9 @@ export async function lookup(
   // EmDash accepts a slug here and returns no resolved entry ID.
   if (action === "Entry.terms" && r.single)
     throw new Error("Open the entry through a Collection binding to read term assignments.");
-  if (
-    r.kind === "Discussion" ||
-    (r.kind === "Entry" && ["terms", "lockStatus", "revisions"].includes(method))
-  ) {
+  if (r.kind === "Discussion" || (r.kind === "Entry" && ["terms", "lockStatus"].includes(method))) {
     const { item, revision } = await entry(api, r);
-    // History remains readable by ID even after this live entry moves to Trash.
-    if (action !== "Entry.revisions") add(revision ? "draft" : "published", r.collection, r.id);
+    add(revision ? "draft" : "published", r.collection, r.id);
     if (action === "Discussion.list") {
       for (const change of pending) {
         const target = change.ref;
@@ -2259,6 +2258,17 @@ export async function lookup(
         (!Number.isInteger(a.limit) || Number(a.limit) < 1 || Number(a.limit) > 50)
       )
         throw new Error("Request between 1 and 50 recent revisions.");
+      // The ordinary lookup excludes Trash. Never fall back on a permission
+      // error or an ID-or-slug lookup that returned a different live row.
+      try {
+        await entry(api, r);
+      } catch (error) {
+        if (
+          !(error instanceof ProviderError && error.status === 404 && error.code === "NOT_FOUND") ||
+          !(await inTrash(api, str(r.collection), str(r.id), trashPage))
+        )
+          throw error;
+      }
       add("history", r.collection, r.id);
       return page(
         await route(

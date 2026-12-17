@@ -205,7 +205,7 @@ export interface EmDashEntry {
     revision: string;
   }>;
 
-  /** Lists up to 50 recent revisions, newest first. Restore through a collection. */
+  /** Lists up to 50 recent revisions, newest first, including while this exact entry ID is in Trash. Restore through a collection. */
   revisions(limit?: number): Promise<EmDashRevision[]>;
 
   /** Reads up to 1,000 linked IDs per field. Pass a field slug to read just that selection. Following a cursor requires schema access. Replace only complete selections through the collection, as translations share them. */

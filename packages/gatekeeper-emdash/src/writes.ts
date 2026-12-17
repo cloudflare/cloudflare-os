@@ -14,6 +14,8 @@ import {
   validMenuPositions,
   nextMenuPosition,
   termUrlMatches,
+  matchesMenuSubtree,
+  type menuSubtree,
   setsTermParent,
   termInputIssue,
   validTermLocale,
@@ -89,6 +91,7 @@ export interface ChangePreview {
   sectionRemovals?: string[];
   sectionBaseline?: string;
   menuBaseline?: string;
+  menuDeletion?: Awaited<ReturnType<typeof menuSubtree>>;
   restoreBaseline?: string;
   restoreScheduledAt?: string;
   cancelScheduledAt?: string;
@@ -956,7 +959,7 @@ export function requireWidgetOrder(area: Data, ids: unknown) {
 function checkMembers(items: Data[], ids: unknown[]) {
   for (const id of ids)
     if (id !== null && id !== undefined && !items.some((item) => item.id === id))
-      throw new Error("The item is outside this resource.");
+      throw new ActionApplyError("The item is outside this resource. Read it again.");
 }
 
 async function selectedRevision(api: Source, r: Ref, id: unknown) {
@@ -1116,6 +1119,10 @@ export async function sendChange(
     const members = rows(layout.items);
     if (method === "addItem") requireMenuSpace(members, a.parentId);
     else checkMembers(members, [a.parentId, a.id]);
+    if (method === "deleteItem" && !(await matchesMenuSubtree(members, change)))
+      throw new ActionApplyError(
+        "The menu subtree changed. Read the menu and review the deletion again.",
+      );
     if (method === "reorder" && !validMenuOrder(members, rows(a.items)))
       throw new ActionApplyError(
         "A menu position is invalid, an item or parent is missing, or the order creates a cycle. Read the menu and submit a new order.",
