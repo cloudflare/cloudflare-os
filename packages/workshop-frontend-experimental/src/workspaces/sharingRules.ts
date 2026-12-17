@@ -7,6 +7,7 @@ import type {
   GatekeeperVendorInfo,
   ObserverBindingNeed,
   ObserverBindingPathStep,
+  ShareTarget as ServerTarget,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
 import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
@@ -57,6 +58,14 @@ export const ACCESS_LABELS: Record<GadgetAccess, string> = { use: 'Can use', vie
 /** What sharing `target` gives whoever it is shared with, the server's way: a gadget for `access`, to use it unless said. */
 export const grantOf = (target: ShareTarget, access: GadgetAccess = 'use'): CollaboratorGrant =>
   target.kind !== 'gadget' ? 'workspace' : access === 'view' ? { gadgetId: target.gadgetId, mode: 'view' } : { gadgetId: target.gadgetId }
+
+/** What is shared, the server's way, as an access request names it: the workspace, or one gadget. */
+export const serverTargetOf = (target: ShareTarget): ServerTarget =>
+  target.kind === 'gadget' ? { gadgetId: target.gadgetId } : 'workspace'
+
+/** Whether what the server names (an access request's target) is `target`. */
+export const appliesTo = (what: ServerTarget, target: ShareTarget) =>
+  target.kind === 'gadget' ? what !== 'workspace' && what.gadgetId === target.gadgetId : what === 'workspace'
 
 /** Whether someone may only view the gadget, as a snapshot. Not whoever edits, who has every gadget in full. */
 export const holdsOnlyView = (access: CollaboratorAccess, gadgetId: number) =>

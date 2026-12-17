@@ -1,4 +1,5 @@
 import { AlertCircleIcon } from '@/components/icons'
+import { AskForAccess } from '@/workspaces/AskForAccess'
 import { PaneNotice } from '@/blocks/PaneNotice'
 import { SidePane } from '@/blocks/SidePane'
 import { AsidePane } from './AsidePane'
@@ -27,8 +28,8 @@ export type GadgetLinkPaneProps = {
  * (`useGadgetLink`). Shown as an app to use (`AsidePane`, given the output's `urlId`), with none
  * of what would open the whole workspace, to its owner too, who sees it as whoever they share it
  * with does. A gadget the session does not list, as the viewer's access does not include it or
- * the link names none, can't be opened, and says so, as does a link that finds nothing, which one
- * only just made may for a moment: each offers Try again.
+ * the link names none, can't be opened, and offers to ask for access to it (`AskForAccess`); a
+ * link that finds nothing, which one only just made may for a moment, says so. Each offers Try again.
  */
 export const GadgetLinkPane = ({ urlId, address, spot, fullScreen, onFullScreenChange, narrow, onBack }: GadgetLinkPaneProps) => {
   const { state, retry } = useGadgetLink(urlId)
@@ -63,12 +64,12 @@ export const GadgetLinkPane = ({ urlId, address, spot, fullScreen, onFullScreenC
 
   // Access granted later is found by trying again, and so is a link too new for the server to
   // have found yet, which it refuses as it does one whose app is gone.
-  const notice = state.status === 'failed'
-    ? { title: 'Couldn’t open this app', description: state.description, action: { label: 'Try again', onClick: retry } }
-    : undefined
+  const content = state.status !== 'failed' ? <PaneNotice title="Loading…" />
+    : state.refused ? <AskForAccess id={urlId} what="gadget" onTryAgain={retry} onTint />
+    : <PaneNotice onTint icon={AlertCircleIcon} title="Couldn’t open this app" description={state.description} action={{ label: 'Try again', onClick: retry }} />
   return (
     <SidePane placement="page" narrow={narrow} onBack={onBack}>
-      {notice ? <PaneNotice onTint icon={AlertCircleIcon} {...notice} /> : <PaneNotice title="Loading…" />}
+      {content}
     </SidePane>
   )
 }

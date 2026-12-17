@@ -1,11 +1,12 @@
-import { AppWindowIcon, SquareLock01Icon } from '@/components/icons'
+import { AppWindowIcon } from '@/components/icons'
 import type { OutputSummary, WorkspaceMetadataWithTimestamps } from '@gadgets/workshop-shared/api'
 import { WorkspaceCrumb } from '@/blocks/WorkspaceCrumb'
-import { DropdownMenu, EmptyState, type EmptyStateAction, PageLayout } from '@gadgets/ui'
+import { DropdownMenu, type EmptyStateAction, PageLayout } from '@gadgets/ui'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useLibrary } from '@/library/OutputsFeedContext'
 import { workspaceLabel } from './workspaceLabel'
 import { useWorkspaceLooks } from './useWorkspaceLooks'
+import { AskForAccess } from './AskForAccess'
 
 export type SharedAppPaneProps = {
   /** The workspace, as listed, which the viewer can only use an app of (`role === 'use'`). */
@@ -20,6 +21,7 @@ export type SharedAppPaneProps = {
  * that it is not theirs to open, in its place beside the sidebar, and the way to what was shared
  * with them, which their Library has (`useLibrary`): the app, or a menu of them where there are
  * several, else the Library itself. Nothing of the workspace is read, as what it has is a member's.
+ * They may ask to join it (`AskForAccess`), which, once they have, it says in place of that.
  */
 export const SharedAppPane = ({ workspace, onOpenOutput, onOpenLibrary }: SharedAppPaneProps) => {
   const title = workspace.title || 'Workspace'
@@ -50,10 +52,14 @@ export const SharedAppPane = ({ workspace, onOpenOutput, onOpenLibrary }: Shared
         </nav>
       )}
     >
-      <EmptyState
-        icon={SquareLock01Icon}
-        title="You’re not a member of this workspace"
-        description={`${who} shared ${apps.length > 1 ? 'some gadgets' : 'a gadget'} from ${title} with you to use, not the workspace itself. ${apps.length > 1 ? 'They’re' : 'It’s'} in your Library.`}
+      <AskForAccess
+        id={workspace.id}
+        what="workspace"
+        askLabel="Ask to join"
+        unrequested={{
+          title: 'You’re not a member of this workspace',
+          description: `${who} shared ${apps.length > 1 ? 'some gadgets' : 'a gadget'} from ${title} with you to use, not the workspace itself. ${apps.length > 1 ? 'They’re' : 'It’s'} in your Library.`,
+        }}
         actions={[action]}
       />
     </PageLayout>

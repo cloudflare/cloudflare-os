@@ -1,5 +1,7 @@
 import { useCallback, useRef, useState, type ReactNode } from 'react'
 import type {
+  AccessRequest,
+  AccessRequestInfo,
   AffectedCollaborator,
   AiChatAuthorInfo,
   CollaboratorAccess,
@@ -8,6 +10,7 @@ import type {
   ObserverBindingNeed,
   ObserverBindingPathStep,
   ShareLinkInfo,
+  ShareTarget,
   UserDirectoryRecord,
   WorkpiecesSubscriber,
   WorkspaceMetadata,
@@ -15,6 +18,8 @@ import type {
 import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
 import { Building06Icon, UserGroupIcon } from '@/components/icons'
 import { AccessMenu, Banner, Button, ListGroup, MemberListItem, ShareNote } from '@gadgets/ui'
+import { AccessRequestList, type AccessRequestRow } from '@/blocks/AccessRequestList'
+import { AccessRequestNotice } from '@/blocks/AccessRequestNotice'
 import { ConfirmAccessForm, type ConfirmAccessIssue, type ConfirmAccessRow } from '@/blocks/ConfirmAccessForm'
 import { InviteField } from '@/blocks/InviteField'
 import { ProtectedResourceList, type ProtectedResourceEntry } from '@/blocks/ProtectedResourceList'
@@ -103,6 +108,18 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
   let triage = true
   const linkFor = (grant: CollaboratorGrant): ShareLinkInfo =>
     ({ linkId: 'link', created: new Date(), createdBy: viewer, default: true, ...(grant === 'workspace' ? {} : { role: 'use' as const, gadgetId: grant.gadgetId, mode: grant.mode }) })
+  // Who asked: Katherine for the checklist, and Alan, who uses it, for the whole workspace.
+  let requests: Omit<AccessRequestInfo, 'access'>[] = [
+    { profile: ALAN, target: 'workspace', message: 'I’d like to help with the rest of the launch, not just the checklist.', requested: new Date(Date.now() - 3 * 60 * 60 * 1000) },
+    { profile: person('katherine', 'Katherine Johnson'), target: { gadgetId: CHECKLIST.id }, requested: new Date(Date.now() - 20 * 60 * 1000) },
+  ]
+  const answer = (id: string, target: ShareTarget) => {
+    // The same request: for the workspace, or for the one gadget.
+    const found = requests.find((each) => each.profile.id === id && (each.target === 'workspace' ? target === 'workspace' : target !== 'workspace' && each.target.gadgetId === target.gadgetId))
+    if (!found) throw new Error('That request is no longer pending.')
+    requests = requests.filter((each) => each !== found)
+    return found
+  }
   const sharing = {
     getMetadata: () => later(() => {
       if (failing) throw new Error('The workspace couldn’t be reached.')
@@ -147,6 +164,16 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
       own = linkFor(grant)
       return { key: 'preview-key', linkId: 'link', affected: [] }
     }),
+    listAccessRequests: () => later(() => requests.map((each) => ({ ...structuredClone(each), access: people.find(({ profile }) => profile.id === each.profile.id)?.access }))),
+    // Approved, the request is an invitation from the viewer.
+    approveAccessRequest: (id: string, grant: CollaboratorGrant) => later(() => {
+      const { profile } = answer(id, grant === 'workspace' ? grant : { gadgetId: grant.gadgetId })
+      const had = people.find((each) => each.profile.id === id)
+      const added: CollaboratorInfo = { profile, addedBy: [...(had?.addedBy ?? []), by(viewer.id)], access: granted(had?.access, grant) }
+      people = [...people.filter((each) => each.profile.id !== id), added]
+      return added
+    }),
+    denyAccessRequest: (id: string, target: ShareTarget) => later(() => void answer(id, target)),
     // Lists the checklist, whose link id its link names it by.
     subscribeToWorkpieces: (subscriber: WorkpiecesSubscriber) => later(() => {
       void subscriber.entry({ ...CHECKLIST, urlId: '7c0ffee07C0FFEE07c0ffe', type: 'gadget' })
@@ -414,6 +441,50 @@ const ResourceRemovalPreview = () => {
   )
 }
 
+const KATHERINE_ASKS: AccessRequestRow = { id: 'katherine', name: 'Katherine Johnson', requested: new Date(Date.now() - 20 * 60 * 1000) }
+const ALAN_ASKS: AccessRequestRow = { id: 'alan', name: 'Alan Turing', message: 'I’d like to help with the rest of the launch, not just the checklist.', requested: new Date(Date.now() - 3 * 60 * 60 * 1000), holds: 'Can use 1 gadget' }
+
+const AccessRequestsPreview = () => {
+  const { report, say } = useReport()
+  const [request, setRequest] = useState<AccessRequest | null>(null)
+  return (
+    <Section title="AccessRequestList, AccessRequestNotice (whoever asked for access, first asked first, with what they hold already and what they wrote: Approve and Deny for whoever may let people in, a gadget's Approve a menu of use or view, and nothing to press for anyone else; in place of what someone can't open, Ask for access with an optional message, then that they asked, with what they wrote and Edit message, a message too long saying so before it can be sent)">
+      <figure className="flex w-full max-w-md flex-col gap-2 self-start">
+        <figcaption className="text-sm text-kumo-subtle">For the workspace, as a member who may invite</figcaption>
+        <AccessRequestList requests={[ALAN_ASKS]} onApprove={(id) => say(`approved ${id}`)} onDeny={(id) => say(`denied ${id}`)} />
+      </figure>
+      <figure className="flex w-full max-w-md flex-col gap-2 self-start">
+        <figcaption className="text-sm text-kumo-subtle">For a gadget, deciding on Katherine</figcaption>
+        <AccessRequestList
+          requests={[KATHERINE_ASKS, { ...ALAN_ASKS, id: 'alan-2' }]}
+          deciding="katherine"
+          choices={[{ value: 'use', label: 'Can use', hint: 'Opens it live' }, { value: 'view', label: 'Can view', hint: 'Opens a snapshot' }]}
+          onApprove={(id, access) => say(`approved ${id} to ${access}`)}
+          onDeny={(id) => say(`denied ${id}`)}
+        />
+      </figure>
+      <figure className="flex w-full max-w-md flex-col gap-2 self-start">
+        <figcaption className="text-sm text-kumo-subtle">As a member who may not invite</figcaption>
+        <AccessRequestList requests={[ALAN_ASKS, KATHERINE_ASKS]} />
+      </figure>
+      <figure className="flex w-full max-w-md flex-col gap-2 self-start rounded-3xl bg-kumo-tint">
+        <figcaption className="px-4 pt-3 text-sm text-kumo-subtle">Where they can't open it ({request ? 'asked' : 'not asked yet'})</figcaption>
+        <AccessRequestNotice
+          what="gadget"
+          request={request}
+          onTint
+          onSend={(message) => later(() => {
+            setRequest({ ...(message ? { message } : {}), requested: request?.requested ?? new Date() })
+            say(message ? `asked, saying “${message}”` : 'asked, saying nothing')
+          })}
+          onTryAgain={() => setRequest(null)}
+        />
+      </figure>
+      <p role="status" className="w-full text-sm text-kumo-subtle">{report}</p>
+    </Section>
+  )
+}
+
 const GOOGLE = { id: 'google', name: 'Google', color: '#e8f0fe' }
 const GITLAB = { id: 'gitlab', name: 'GitLab', color: '#fc6d26' }
 const SLACK = { id: 'slack', name: 'Slack', color: '#4a154b' }
@@ -557,5 +628,6 @@ export const SharingPreview = () => (
     <InvitePreview />
     <RemovalPreview />
     <ResourceRemovalPreview />
+    <AccessRequestsPreview />
   </>
 )

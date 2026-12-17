@@ -49,11 +49,13 @@ const sessionOf = (listed: WorkpieceSummary[], disposed = vi.fn<() => void>()) =
   [Symbol.dispose]: disposed,
 })
 
-// A link that finds nothing, as one only just made does for a moment: every call through it fails as the open did.
-const unfound = () => {
-  const refuse = () => Promise.reject(createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound))
+// A link whose open fails with `code`: every call through it fails as the open did.
+const failing = (code: (typeof OPEN_WORKSPACE_ERROR_CODES)[keyof typeof OPEN_WORKSPACE_ERROR_CODES]) => {
+  const refuse = () => Promise.reject(createOpenWorkspaceError(code))
   return { getMetadata: refuse, subscribeToWorkpieces: refuse, [Symbol.dispose]: () => {} }
 }
+// A link that finds nothing, as one only just made does for a moment.
+const unfound = () => failing(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound)
 
 // An API whose links open each of `sessions` in turn.
 const mount = async (...sessions: object[]) => {
@@ -75,9 +77,11 @@ describe('a link page', () => {
     expect(disposed).toHaveBeenCalled()
   })
 
-  it('says so where the session lists nothing', async () => {
-    await mount(sessionOf([]))
-    expect(seen()).toEqual({ status: 'failed', description: expect.stringContaining('isn’t shared with you') })
+  it('offers to ask for access where the session lists nothing, or the workspace refuses the viewer', async () => {
+    await mount(sessionOf([]), failing(OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied))
+    expect(seen()).toMatchObject({ status: 'failed', refused: true })
+    await act(async () => retry())
+    expect(seen()).toMatchObject({ status: 'failed', refused: true })
   })
 
   it('says a link that finds nothing may be too new, and opens it afresh on trying again, as one just made is found a moment later', async () => {
