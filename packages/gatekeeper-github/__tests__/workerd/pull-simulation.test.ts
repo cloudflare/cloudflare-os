@@ -16,8 +16,8 @@ import type {
   GitHubCommitFilter, GitHubCreatePullRequestOptions, GitHubPullRequestMergeOptions,
 } from "../../src/types";
 import type {
-  CreatePullRequestActionData, GatekeeperProps, MergePullRequestActionData, Outcome,
-  PushActionData,
+  CreatePullRequestActionData, GatekeeperProps, GitHubActionData, MergePullRequestActionData,
+  Outcome, PostReviewActionData, PushActionData,
 } from "./worker";
 
 const OWNER = "acme";
@@ -429,8 +429,19 @@ async function repoGatekeeper() {
       unwrap(hooks.submitMerge(scenario, props, stubOf(queue), action, {
         title: "merge", description: "test merge", implementsRevert: false,
       })),
+    submitReview: (queue: TestApprovalQueue, action: PostReviewActionData) =>
+      unwrap(hooks.submitReview(scenario, props, stubOf(queue), action, {
+        title: "review", description: "test review", implementsRevert: false,
+      })),
+    submitAction: (queue: TestApprovalQueue, action: GitHubActionData) =>
+      unwrap(hooks.submitAction(scenario, props, stubOf(queue), action, {
+        title: "action", description: "test action", implementsRevert: false,
+      })),
     applyAction: (actionId: number, cache: TestGitCache) =>
       unwrap(hooks.applyAction(scenario, props, actionId, stubOf(cache))),
+    describe: () => unwrap(hooks.describe(scenario, props)),
+    renderActionCard: (actionId: number, description: ActionDescription) =>
+      unwrap(hooks.renderActionCard(scenario, props, actionId, description)),
     rejectAction: (actionId: number) => unwrap(hooks.rejectAction(scenario, props, actionId)),
     openPullRequest: (id: string, cache?: TestGitCache) =>
       unwrap(hooks.openPullRequest(scenario, props, id, cache === undefined ? undefined : stubOf(cache))),
@@ -1048,5 +1059,124 @@ describe("pending commit walk", () => {
     const page = await gk.listCommitsFirstPage({ ref: "feature" }, cache);
     expect(page?.map(commit => commit.id)).toEqual([HEAD3, HEAD1, OLD]);
     expect(github.requests.some(url => url.searchParams.get("sha") === HEAD1)).toBe(false);
+  });
+
+  it("renders approval cards on demand via renderActionCard without storing HTML on ActionDescription", async () => {
+    scenarioGitHub();
+    const gk = await repoGatekeeper();
+    expect((await gk.describe()).hasActionCard).toBe(true);
+    const cache = scenarioCache();
+    const push = await queuePush(gk, cache, "feature", HEAD1);
+    expect(await gk.renderActionCard(push.approvalId, { title: "Push", description: "", autoApprovable: false, implementsRevert: false })).toBeNull();
+
+    const createAction = await gk.prepareCreatePullRequest({
+      title: "Add <resource> cards", head: "feature", base: "main", bodyMarkdown: "Render cards natively.",
+    });
+    const createQueue = new TestApprovalQueue();
+    await gk.submitCreatePullRequest(createQueue, createAction);
+    const createdEntry = createQueue.submitted[0];
+    expect(createdEntry.description.descriptionIsComplete).toBe(true);
+    expect("cardHtml" in createdEntry.description).toBe(false);
+
+    const createdCard = await gk.renderActionCard(createAction.approvalId, createdEntry.description);
+    expect(createdCard).toContain("Add &lt;resource&gt; cards");
+    expect(createdCard).toContain("Head branch");
+    expect(createdCard).toContain("feature");
+    expect(createdCard).toContain("Base branch");
+    expect(createdCard).toContain("main");
+    expect(createdCard).toContain("Render cards natively.");
+
+    const { action: mergeAction, card: merged } = await queueMerge(gk, createAction.provisionalId, {
+      method: "squash", commitTitle: "Add resource cards (#1)",
+    });
+    expect(merged.descriptionIsComplete).toBe(true);
+    expect("cardHtml" in merged).toBe(false);
+    const mergedCard = await gk.renderActionCard(mergeAction.approvalId, merged);
+    expect(mergedCard).toContain("squash");
+    expect(mergedCard).toContain("Add resource cards (#1)");
+
+    await gk.rejectAction(mergeAction.approvalId);
+    expect(await gk.renderActionCard(mergeAction.approvalId, merged)).toBeNull();
+
+    // A diff-comments-only review shows a bounded excerpt beside each file/line coordinate.
+    const reviewAction: PostReviewActionData = {
+      type: "postReview",
+      approvalId: 99,
+      submittedAt: Date.now(),
+      owner: OWNER,
+      repo: REPO,
+      pullId: "7",
+      provisionalReviewId: "~r1",
+      review: {
+        decision: "comment",
+        revision: { baseSha: BASE, headSha: HEAD1 },
+        diffComments: [{
+          provisionalCommentId: "~c1",
+          target: { subjectType: "line", path: "src/app.ts", line: 42, side: "new" },
+          bodyMarkdown: "Check null <guard> before dereferencing.",
+        }],
+      },
+    };
+    const reviewQueue = new TestApprovalQueue();
+    await gk.submitReview(reviewQueue, reviewAction);
+    const reviewCard = await gk.renderActionCard(reviewAction.approvalId, reviewQueue.submitted[0].description);
+    expect(reviewCard).toContain("Reviewed head");
+    expect(reviewCard).toContain(HEAD1);
+    expect(reviewCard).toContain("src/app.ts:42 (new)");
+    expect(reviewCard).toContain("Check null &lt;guard&gt; before dereferencing.");
+
+    // Large inline review batches cap rows in the preview card and adjust wording when truncated.
+    const bigReview: PostReviewActionData = {
+      ...reviewAction,
+      approvalId: 102,
+      provisionalReviewId: "~r2",
+      review: {
+        decision: "comment",
+        revision: { baseSha: BASE, headSha: HEAD1 },
+        diffComments: Array.from({ length: 10 }, (_, idx) => ({
+          provisionalCommentId: `~bc${idx}`,
+          target: { subjectType: "line" as const, path: `src/f${idx}.ts`, line: idx + 1, side: "new" as const },
+          bodyMarkdown: `Comment ${idx}`,
+        })),
+      },
+    };
+    const bigReviewQueue = new TestApprovalQueue();
+    await gk.submitReview(bigReviewQueue, bigReview);
+    const completeBigDesc = { ...bigReviewQueue.submitted[0].description, descriptionIsComplete: true as const };
+    const incompleteBigDesc = { ...bigReviewQueue.submitted[0].description, descriptionIsComplete: undefined };
+    const completeCard = await gk.renderActionCard(bigReview.approvalId, completeBigDesc);
+    expect(completeCard).toContain("src/f7.ts:8 (new)");
+    expect(completeCard).not.toContain("src/f8.ts:9 (new)");
+    expect(completeCard).toContain("+2 more diff comments; see Exact request below.");
+    const incompleteCard = await gk.renderActionCard(bigReview.approvalId, incompleteBigDesc);
+    expect(incompleteCard).toContain("+2 more diff comments; additional comments are not fully shown.");
+
+    // removeLabels warns that it replaces the full label set from a submission-time snapshot.
+    const removeSome: GitHubActionData = {
+      type: "removeLabels",
+      approvalId: 100,
+      submittedAt: Date.now(),
+      owner: OWNER,
+      repo: REPO,
+      targetKind: "pull",
+      targetId: "7",
+      labels: ["bug"],
+      previousLabels: ["bug", "priority"],
+    };
+    const removeAll: GitHubActionData = {
+      ...removeSome,
+      approvalId: 101,
+      previousLabels: ["bug"],
+    };
+    const removeQueue = new TestApprovalQueue();
+    await gk.submitAction(removeQueue, removeSome);
+    await gk.submitAction(removeQueue, removeAll);
+    const removeSomeCard = await gk.renderActionCard(removeSome.approvalId, removeQueue.submitted[0].description);
+    expect(removeSomeCard).toContain("Replaces the full label set from a submission-time snapshot");
+    expect(removeSomeCard).toContain("Replace all labels with");
+    expect(removeSomeCard).toContain("priority");
+    const removeAllCard = await gk.renderActionCard(removeAll.approvalId, removeQueue.submitted[1].description);
+    expect(removeAllCard).toContain("Replace all labels with");
+    expect(removeAllCard).toContain("(none)");
   });
 });

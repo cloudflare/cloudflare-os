@@ -20,7 +20,8 @@ import type { GoogleSpreadsheetSession } from "../../src/sheets-types";
 import type { GoogleSlidesGatekeeperImplProps } from "../../src/slides";
 import type { GooglePresentationSession } from "../../src/slides-types";
 import type {
-  ActionKind, ApplyActionsResult, ApprovalQueue, BranchView, GitCache, HookController, ResourceDescription,
+  ActionDescription, ActionKind, ApplyActionsResult, ApprovalQueue, BranchView, GitCache,
+  HookController, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {TestGitCache} from "../test-git-cache";
 import type {
@@ -535,6 +536,13 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     return this.#gatekeeper(facetName, id, props).describe();
   }
 
+  async renderActionCard(
+      facetName: string, id: string, props: GmailGatekeeperImplProps,
+      actionId: number, description: ActionDescription,
+  ): Promise<string | null> {
+    return this.#gatekeeper(facetName, id, props).renderActionCard(actionId, description);
+  }
+
   async rejectAction(
       facetName: string, id: string, props: GmailGatekeeperImplProps,
       actionId: number,
@@ -555,6 +563,11 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     } finally {
       queueStub[Symbol.dispose]();
     }
+  }
+
+  /** Read the actual group's preflight description over the facet RPC. */
+  async gmailDescribeAccess(facetName: string, id: string, props: GmailGatekeeperImplProps, ids: string[]) {
+    return this.#gatekeeper(facetName, id, props).describeAccess(ids);
   }
 
   /** The facet's verifyObserverAccess(), with each observer's verifier minted for its account. */

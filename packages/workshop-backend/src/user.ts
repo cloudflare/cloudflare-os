@@ -320,6 +320,10 @@ async function checkGatekeeperVendorFilter(
     vendorId: string,
     filter: GatekeeperVendorFilter): Promise<boolean> {
   try {
+    if (filter.vendorIds !== undefined && !filter.vendorIds.includes(vendorId)) {
+      return false;
+    }
+
     if (filter.resourceUrl) {
       let resources = await vendor.getSupportedResources();
       let matched = false;
@@ -1944,8 +1948,11 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     // Resolve the quick model (used for lightweight tasks like title generation): the user's
     // choice where it may be used (see #chosenQuickModel), else in AI Gateway mode the
     // deployment's own.
-    result.quickModel = this.#chosenQuickModel(models)?.config ??
-        models?.gateway.getQuickModelConfig();
+    let fallbackQuick = models?.gateway.getQuickModelConfig();
+    if (fallbackQuick && models?.isDisabled(fallbackQuick.model)) {
+      fallbackQuick = undefined;
+    }
+    result.quickModel = this.#chosenQuickModel(models)?.config ?? fallbackQuick;
     return result;
   }
 
@@ -2572,10 +2579,12 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
     let promises: Promise<GatekeeperVendorInfo | null>[] = [];
 
-    for (let [id, vendor] of this.vendors) {
-      if (disabledGatekeeperSet.has(id)) {
-        continue;  // Whole gatekeeper disabled by admin.
-      }
+    let ids = filter.vendorIds !== undefined
+        ? new Set(filter.vendorIds)
+        : this.vendors.keys();
+    for (let id of ids) {
+      let vendor = this.vendors.get(id);
+      if (!vendor || disabledGatekeeperSet.has(id)) continue;
       promises.push((async () => {
         if (filter && !(await checkGatekeeperVendorFilter(vendor, id, filter))) {
           return null;

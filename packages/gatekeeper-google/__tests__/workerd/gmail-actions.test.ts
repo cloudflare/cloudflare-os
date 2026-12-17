@@ -38,6 +38,9 @@ type TestHooks = {
       facetName: string, id: string, props: GmailGatekeeperImplProps): Promise<ActionKind[]>;
   describe(
       facetName: string, id: string, props: GmailGatekeeperImplProps): Promise<ResourceDescription>;
+  renderActionCard(
+      facetName: string, id: string, props: GmailGatekeeperImplProps,
+      actionId: number, description: ActionDescription): Promise<string | null>;
   rejectAction(
       facetName: string, id: string, props: GmailGatekeeperImplProps,
       actionId: number): Promise<void>;
@@ -600,6 +603,11 @@ function actionHarness(
       return initialization.then(() => flushStorage(userStorage)).then(() => flushStorage(storage))
         .then(() => runHook(hook, instance =>
           instance.applyAction(facetName, id, gmailProps, actionId)));
+    },
+    renderActionCard(actionId: number, description: ActionDescription): Promise<string | null> {
+      return initialization.then(() => flushStorage(userStorage)).then(() => flushStorage(storage))
+        .then(() => runHook(hook, instance =>
+          instance.renderActionCard(facetName, id, gmailProps, actionId, description)));
     },
     rejectAction(actionId: number): Promise<void> {
       return initialization.then(() => flushStorage(userStorage)).then(() => flushStorage(storage))
@@ -8660,5 +8668,71 @@ describe("Gmail Send mail as addresses", () => {
     expect((await queue.read!()).observations).toEqual(expect.arrayContaining([
       expect.objectContaining({title: "List Gmail Send mail as addresses"}),
     ]));
+  });
+
+  it("renders native email envelope cards on demand via renderActionCard without storing HTML on ActionDescription", async () => {
+    const delegated = {...TEAM, sendAsEmail: "exec@example.com", displayName: "Exec", treatAsAlias: false};
+    const {gatekeeper} = sendAsHarness({sendAs: () => [PRIMARY, TEAM, delegated]});
+    expect((await gatekeeper.describe()).hasActionCard).toBe(true);
+    const queue = approvalQueue();
+    const session = await gatekeeper.startSession(queue);
+    await session.send(["alice@example.com"], "Q1 <rollout> \u26A0\uFE0F", "Plain summary", {
+      from: "team@example.com",
+      cc: ["bob@example.com"],
+      bcc: ["Alert \u26A0\uFE0F <audit@example.com>"],
+      html: "<p>Rich <b>HTML</b></p>",
+    });
+    await session.send(["board@example.com"], "Board update", "Delegated body", {
+      from: "exec@example.com",
+    });
+    await session.createDraft({
+      to: ["carol@example.com"],
+      subject: "Draft subject",
+      text: "Draft body",
+      attachments: [{filename: "brief.pdf", mimeType: "application/pdf", content: new ArrayBuffer(2048)}],
+    });
+    const {submissions} = await queue.read!();
+    const sent = submissions[0]!;
+    const delegatedSent = submissions[1]!;
+    const draft = submissions[2]!;
+    const sentDesc = sent.description as ActionDescription;
+    const delegatedDesc = delegatedSent.description as ActionDescription;
+    const draftDesc = draft.description as ActionDescription;
+    expect("cardHtml" in sentDesc).toBe(false);
+    expect("cardHtml" in draftDesc).toBe(false);
+
+    const sentCard = await gatekeeper.renderActionCard(sent.actionId, sentDesc);
+    expect(sentCard).toContain("team@example.com");
+    expect(sentCard).toContain("Mailbox");
+    expect(sentCard).toContain(PRIMARY.sendAsEmail);
+    expect(sentCard).not.toContain("another person");
+    expect(sentCard).toContain("alice@example.com");
+    expect(sentCard).toContain("bob@example.com");
+    expect(sentCard).toContain("Q1 &lt;rollout&gt;");
+    expect(sentCard).toContain("audit@example.com");
+    expect(sentCard).toContain("HTML body included; see Exact request below.");
+    expect(sentCard).not.toContain("<b>HTML</b>");
+    const truncatedHtmlDesc: ActionDescription = {
+      ...sentDesc,
+      fields: sentDesc.fields?.map(f => (
+        f.label === "HTML" && f.kind === "text" ? { ...f, truncated: { totalBytes: 5000, shownBytes: 100 } } : f
+      )),
+    };
+    const truncatedHtmlCard = await gatekeeper.renderActionCard(sent.actionId, truncatedHtmlDesc);
+    expect(truncatedHtmlCard).toContain("HTML body included; not fully shown below.");
+
+    const delegatedCard = await gatekeeper.renderActionCard(delegatedSent.actionId, delegatedDesc);
+    expect(delegatedCard).toContain("exec@example.com");
+    expect(delegatedCard).toContain("another person&#39;s address");
+    expect(delegatedCard).toContain(PRIMARY.sendAsEmail);
+
+    const draftCard = await gatekeeper.renderActionCard(draft.actionId, draftDesc);
+    expect(draftCard).toContain(PRIMARY.sendAsEmail);
+    expect(draftCard).toContain("carol@example.com");
+    expect(draftCard).toContain("brief.pdf");
+    expect(draftCard).toContain("2 KB (uploaded)");
+
+    await gatekeeper.rejectAction(draft.actionId);
+    expect(await gatekeeper.renderActionCard(draft.actionId, draftDesc)).toBeNull();
   });
 });

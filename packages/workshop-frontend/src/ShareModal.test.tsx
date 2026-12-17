@@ -2168,6 +2168,63 @@ describe('ShareModal', () => {
       expect(button(rendered, 'Invite').disabled).toBe(false)
     })
 
+    it('sorts private connections first with deduplicated counts and keeps deletion focus in displayed order', async () => {
+      const server = connections()
+      const sharedDoc1: ObserverBindingNeed = {
+        gatekeeperId: 10, vendorId: 'google', resourceTypeId: 'docs',
+        resourceTitle: 'Q3 plan', resourceUrl: 'https://docs.google.com/d/q3',
+      }
+      const sharedDoc2: ObserverBindingNeed = {
+        gatekeeperId: 11, vendorId: 'google', resourceTypeId: 'docs',
+        resourceTitle: 'Q3 plan', resourceUrl: 'https://docs.google.com/d/q3',
+      }
+      const inbox1: ObserverBindingNeed = {
+        gatekeeperId: 12, vendorId: 'google', resourceTypeId: 'gmail',
+        resourceTitle: 'Primary inbox', resourceUrl: 'https://mail.google.com/mail/u/0/',
+      }
+      const inbox2: ObserverBindingNeed = {
+        gatekeeperId: 13, vendorId: 'google', resourceTypeId: 'gmail',
+        resourceTitle: 'Work inbox', resourceUrl: 'https://mail.google.com/mail/u/1/',
+      }
+      // Interleave private and non-private connections in original order.
+      let reqs: ObserverBindingNeed[] = [inbox1, sharedDoc1, inbox2, sharedDoc2]
+      const rendered = await render(
+        fakeOverseer({
+          listObserverRequirements: async () => [...reqs],
+          getGatekeeperById: ((id: number) => {
+            const gk = server.getGatekeeperById(id) as unknown as { remove: () => Promise<void> }
+            return { ...gk, remove: async () => { reqs = reqs.filter(r => r.gatekeeperId !== id); await gk.remove() } }
+          }) as unknown as Overseer['getGatekeeperById'],
+          deleteChat: server.deleteChat,
+        }),
+        fakeAuthenticatedApi({ listGatekeeperVendors: async () => [google] }),
+      )
+
+      // 2 distinct private mailboxes + 1 distinct shared doc (2 bindings to same URL) = 3 total.
+      expect(resourcesPill(rendered).textContent).toContain('(3)')
+      await click(resourcesPill(rendered))
+
+      const headings = [...rendered.querySelectorAll('h3:not(#people-heading)')].map(h => h.textContent?.trim())
+      expect(headings).toEqual(['Private (2)', 'Other protected resources (1)'])
+      const order = [...rendered.querySelectorAll('li[data-gatekeeper-id]')].map(li => Number(li.getAttribute('data-gatekeeper-id')))
+      expect(order).toEqual([12, 13, 10, 11])
+
+      // Deleting the first private row focuses the next displayed row (the second private row, 13), not original-order neighbor 10.
+      const firstDelete = button(rendered, 'Delete Primary inbox from workspace')
+      firstDelete.focus()
+      await click(firstDelete)
+      await click(button(rendered, 'Delete'))
+      expect(document.activeElement).toBe(button(rendered, 'Delete Work inbox from workspace'))
+
+      // Deleting the last private row removes the Private section without losing focus on the remaining row (10).
+      await click(button(rendered, 'Delete Work inbox from workspace'))
+      await click(button(rendered, 'Delete'))
+      expect([...rendered.querySelectorAll('h3:not(#people-heading)')]).toEqual([])
+      expect(document.activeElement).toBe(
+        rendered.querySelector('li[data-gatekeeper-id="10"] button[data-resource-control]'),
+      )
+    })
+
     it('invites people to view only the snapshot when the composer says Can view', async () => {
       const addCollaborator = vi.fn<Overseer['addCollaborator']>(async (userId, grant) => profileFor(userId, grant, 'Ada'))
       const rendered = await renderGadget(fakeOverseer({ addCollaborator }))

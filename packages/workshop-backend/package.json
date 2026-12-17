@@ -28,7 +28,7 @@
     "diff3": "0.0.3",
     "entities": "^9.0.0",
     "es-module-lexer": "3.0.4",
-    "jose": "^6.3.0",
+    "jose": "^6.3.1",
     "typebox": "1.4.8",
     "yjs": "^13.6.33",
     "zod": "catalog:"

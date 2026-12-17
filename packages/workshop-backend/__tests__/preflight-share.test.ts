@@ -1,0 +1,165 @@
+import { describe, expect, it, vi } from "vitest";
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
+import type { AccessDescription, Gatekeeper, ResourceAccess, SupportedResource } from "@gadgets/workshop-shared/gatekeeper";
+import type { OverseerDurableObject } from "../src/overseer.js";
+import type { GatekeeperRecord } from "../src/storage-schema/overseer-storage.js";
+import { preflightMatcher } from "../src/share-preflight.js";
+
+declare module "cloudflare:workers" {
+  interface ProvidedEnv {
+    TEST_OVERSEER: DurableObjectNamespace<OverseerDurableObject>;
+  }
+}
+
+const alice = "alice@example.com";
+const bob = "bob@example.org";
+const file = "https://docs.example/d/1";
+const aliceOnly: ResourceAccess = { kind: "principals", principals: [{ kind: "email", email: "Alice@Example.com" }] };
+const everyone: ResourceAccess = { kind: "principals", principals: [{ kind: "everyone" }] };
+const doc: AccessDescription = {
+  bindingAccess: aliceOnly,
+  url: file,
+};
+
+describe("preflightMatcher", () => {
+  it("matches everyone even when other grants are unresolved", () => {
+    const bindingAccess: ResourceAccess = { kind: "principals", incomplete: true,
+      principals: [{ kind: "group", email: "staff@example.org" }, { kind: "everyone" }] };
+    expect(preflightMatcher({ bindingAccess }, [])(bob)).toEqual({ status: "allowed" });
+  });
+
+  it("matches alternative grants and never treats an unexpanded group as an individual", () => {
+    const evaluate = preflightMatcher({ bindingAccess: { kind: "principals", principals: [
+      { kind: "group", email: alice }, { kind: "domain", domain: "EXAMPLE.org" },
+    ] } }, []);
+    expect(evaluate(alice).status).toBe("unknown");
+    expect(evaluate(bob).status).toBe("allowed");
+    expect(evaluate("bob@other.example.org").status).toBe("unknown");
+  });
+
+  it("keeps known grants but does not infer denial from incomplete or missing information", () => {
+    const evaluate = preflightMatcher({ bindingAccess: { kind: "principals", incomplete: true,
+      principals: [{ kind: "email", email: alice }] } }, []);
+    expect(evaluate(alice).status).toBe("allowed");
+    expect(evaluate(bob).status).toBe("unknown");
+    expect(preflightMatcher({}, [])(alice).status).toBe("unknown");
+    expect(preflightMatcher(doc, ["missing"])(alice).status).toBe("unknown");
+  });
+
+  it("preserves a Drive file denial without assuming a reader can download its content", () => {
+    const evaluate = preflightMatcher({ subresources: [{
+      subresourceId: "drive/file/123", url: file,
+      access: { kind: "principals", principals: [{ kind: "email", email: alice }] },
+    }] }, ["drive/file/123", "drive/content/123"]);
+    expect(evaluate(alice)).toEqual({ status: "unknown" });
+    expect(evaluate(bob)).toEqual({ status: "denied", resources: [{ url: file }] });
+  });
+
+  it("omits invalid and non-HTTPS links without losing the denial", () => {
+    const evaluate = preflightMatcher({ bindingAccess: aliceOnly, url: "not a URL",
+      subresources: [{ subresourceId: "a", access: aliceOnly, url: "http://example.com" }],
+    }, ["a"]);
+    expect(evaluate(bob)).toEqual({ status: "denied" });
+  });
+
+  it("requires every read, returning distinct denied URLs only, even alongside unknowns", () => {
+    const evaluate = preflightMatcher({ ...doc, subresources: [
+      { subresourceId: "a", access: aliceOnly, url: file },
+      { subresourceId: "b", access: everyone, url: file + "2" },
+      { subresourceId: "c", access: aliceOnly, url: file + "3" },
+      { subresourceId: "other", access: aliceOnly, url: file + "4" },
+    ] }, ["a", "b", "c", "missing"]);
+    expect(evaluate(bob)).toEqual({ status: "denied", resources: [{ url: file }, { url: file + "3" }] });
+    expect(preflightMatcher({ bindingAccess: everyone, subresources: [
+      { subresourceId: "a", access: aliceOnly },
+    ] }, ["a"])(bob)).toEqual({ status: "denied" });
+  });
+});
+
+it("checks each supported connection once for its creator, including a legacy binding before its first read", async () => {
+  await runInDurableObject(env.TEST_OVERSEER.getByName("preflight"), async (instance: OverseerDurableObject) => {
+    const impl = instance.impl;
+    impl.ownerId = "owner";
+    impl.ownerProfileId = "owner";
+    const supportedResources: SupportedResource[] = [
+      { id: "mail", urlPattern: "https://mail.example/*", title: "Mail", description: "", ownerOnly: true },
+      { id: "other", urlPattern: "https://crm.example/*", title: "CRM", description: "" },
+      { id: "doc", urlPattern: "https://docs.example/*", title: "Doc", description: "", hasAccessDescription: true },
+    ];
+    const listGatekeeperVendors = vi.fn(async (filter?: { vendorIds?: string[] }) =>
+      (filter?.vendorIds ?? []).map(id => ({ id, supportedResources: id === "test" ? supportedResources : [] })));
+    impl.users = {
+      idFromString: (id: string) => id,
+      get: () => ({ listGatekeeperVendors }),
+    } as unknown as typeof impl.users;
+    function seed(id: number, resourceTypeId?: string, creatorUserId: string | null = "owner", vendorId = "test") {
+      impl.storage.gatekeepers.put({
+        id, creatorUserId: creatorUserId ?? undefined, class: {} as GatekeeperRecord["class"], resourceTitle: "Test",
+        creationSpec: { type: "gatekeeper", vendorId, resourceTypeId,
+          resourceUrl: file, typeUrlPattern: "https://docs.example/*" },
+      });
+    }
+    seed(1, "mail");
+    seed(2, "other");
+    seed(3);
+    seed(4, "doc", "collaborator");
+    seed(5, "doc");
+    seed(6, "doc", null); // The creator of this older binding was not recorded.
+    seed(7, "doc", "owner", "offline");
+    const describeAccess = vi.fn<NonNullable<Gatekeeper<unknown>["describeAccess"]>>(async () => doc);
+    const getFacet = vi.fn(async (id: number) => {
+      if (id === 5) throw new Error("unavailable");
+      return { describeAccess };
+    });
+    impl.getGatekeeperFacet = getFacet as unknown as typeof impl.getGatekeeperFacet;
+    const view = { gadgetId: 10, mode: "view" } as const;
+    expect(await impl.preflightShare([alice], view, "owner")).toEqual({ connections: [] });
+    await impl.preflightShare(["username"], "workspace", "owner");
+    expect(getFacet).not.toHaveBeenCalled();
+    const batch = Array.from({ length: 96 }, (_, i) => "user" + i + "@example.com");
+    batch.push(alice.toUpperCase(), alice, bob, "username");
+    for (const grant of ["workspace", view] as const) {
+      await expect(impl.preflightShare(["a".repeat(255)], grant, "owner")).rejects.toThrow("254");
+      await expect(impl.preflightShare([...batch, alice], grant, "owner")).rejects.toThrow("at most 100");
+    }
+    listGatekeeperVendors.mockClear();
+    const report = await impl.preflightShare(batch, "workspace", "owner");
+    expect(listGatekeeperVendors.mock.calls).toEqual([[{ vendorIds: ["test", "offline"] }]]);
+    expect(getFacet.mock.calls).toEqual([[3], [5]]);
+    expect(describeAccess).toHaveBeenCalledExactlyOnceWith([]);
+    const byId = new Map(report.connections.map(c => [c.gatekeeperId, c.recipients]));
+    expect(byId.get(1)).toContainEqual({ recipient: alice, result: { status: "denied" } });
+    for (const id of [2, 4, 5, 6, 7]) {
+      expect(byId.get(id)).toContainEqual({ recipient: alice, result: { status: "unknown" } });
+    }
+    expect(byId.get(3)).toHaveLength(99);
+    expect(byId.get(3)?.slice(-3)).toEqual([
+      { recipient: alice, result: { status: "allowed" } },
+      { recipient: bob, result: { status: "denied", resources: [{ url: file }] } },
+      { recipient: "username", result: { status: "unknown" } },
+    ]);
+    getFacet.mockClear();
+    await impl.preflightShare([alice], "workspace", "collaborator");
+    expect(getFacet).toHaveBeenCalledExactlyOnceWith(4);
+
+    describeAccess.mockClear();
+    using usable = vi.spyOn(impl, "gatekeeperUsable");
+    usable.mockReturnValueOnce(false);
+    const blocked = await impl.preflightShare([alice], "workspace", "collaborator");
+    expect(blocked.connections.find(c => c.gatekeeperId === 4)?.recipients[0]?.result.status).toBe("unknown");
+    expect(describeAccess).not.toHaveBeenCalled();
+
+    // Acquiring the facet can consume the remaining budget. Do not start a late provider call.
+    using clock = vi.spyOn(Date, "now");
+    getFacet.mockImplementationOnce(async () => {
+      clock.mockReturnValue(Date.now() + 5_000);
+      return { describeAccess };
+    });
+    const late = await impl.preflightShare([alice], "workspace", "collaborator");
+    expect(late.connections.find(c => c.gatekeeperId === 4)?.recipients).toEqual([
+      { recipient: alice, result: { status: "unknown" } },
+    ]);
+    expect(describeAccess).not.toHaveBeenCalled();
+  });
+});

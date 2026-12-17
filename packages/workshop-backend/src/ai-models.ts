@@ -592,7 +592,8 @@ function makeHandle(args: HandleArgs): ModelHandle {
         // either with a quick request. Managed-effort Anthropic models must use adaptive
         // thinking, so select their lowest effort; other Anthropic models disable it (or omit
         // the unsupported off setting). For OpenAI Responses, passing no reasoningEffort disables
-        // reasoning.
+        // reasoning. Workers AI's Gemma 4 26B enables thinking by default and ignores
+        // `reasoning_effort: "none"`, so disable it via pi's `samplingParams`.
         ...(thinking
             ? (args.reasoning === undefined
                 ? apiExtras
@@ -600,7 +601,10 @@ function makeHandle(args: HandleArgs): ModelHandle {
             : args.model.api === "anthropic-messages"
                 ? (anthropicCompat?.supportsMidConvoEffort === true
                     ? { effort: "low" } : { thinkingEnabled: false })
-                : {}),
+                : args.model.provider === "cloudflare-workers-ai" &&
+                    args.model.id === "@cf/google/gemma-4-26b-a4b-it"
+                    ? { samplingParams: { chat_template_kwargs: { enable_thinking: false } } }
+                    : {}),
         ...options,
         ...(fetch !== undefined ? { fetch } : {}),
         ...(args.apiKey !== undefined ? { apiKey: args.apiKey } : {}),

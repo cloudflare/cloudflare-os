@@ -1197,7 +1197,16 @@ export class TestGatekeeper
       suggestedBindingName: "TEST_THING",
       tsType: "TestThing",
       hasGadgetUi: true,
+      hasActionCard: true,
     };
+  }
+
+  async renderActionCard(action: number, description: ActionDescription): Promise<string | null> {
+    const state = await control(this.ctx.exports).getActionState(this.ctx.props.label);
+    const pending = state.pending.find(entry => entry.id === action);
+    if (!pending) return null;
+    const escaped = description.title.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return `<div class="c"><p>${escaped}: ${pending.value}</p></div>`;
   }
 
   async getGadgetUi(): Promise<{ path: string; code: string }[]> {

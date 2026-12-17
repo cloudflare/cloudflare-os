@@ -541,6 +541,9 @@ export interface UserPreferencesSubscriber extends RpcTarget {
  * that support certain features. This type specifies the filter.
  */
 export type GatekeeperVendorFilter = {
+  /** Filter for specific vendors by ID. */
+  vendorIds?: string[],
+
   /** Filter for vendors that can connect to the given resource. */
   resourceUrl?: string,
 };
@@ -4490,8 +4493,8 @@ export interface AdminWorkspaceView extends RpcTarget {
   /**
    * One page of the workspace's action log, as Overseer.listActions() pages it. Admin access is
    * never in it (see AdminAccessRecord). Unless the call runs under a grant, every action,
-   * observation and hook entry has an empty `description.description` and no
-   * `description.fields` or `description.location`: titles, states, resources and times remain.
+   * observation and hook entry has an empty `description.description` and no `description.fields`
+   * or `description.location`: titles, states, resources and times remain.
    */
   listActions(options?: { beforeId?: number; filter?: ActionHistoryFilter })
       : Promise<ActionHistoryPage>;
@@ -6615,6 +6618,17 @@ export interface Overseer extends RpcTarget {
       : Promise<ActionHistoryPage>;
 
   /**
+   * Renders a gatekeeper-authored static HTML approval card for pending action `id`, or `null`
+   * when the action is not pending, is a resource creation, belongs to a restricted workspace,
+   * has no gatekeeper card, or its connection has been removed. Throws when the connection is
+   * temporarily blocked pending restart or when rendering fails, so callers can retry later.
+   *
+   * Rendered on demand through `Gatekeeper.renderActionCard()` rather than stored in the action
+   * log. Requires workspace build access.
+   */
+  renderActionCard(id: number): Promise<string | null>;
+
+  /**
    * Approve an action that is currently in the "pending" state. The action will be performed on
    * approval. Refused for any other action on a connection whose resource is unsaved.
    *
@@ -7234,6 +7248,14 @@ export interface Overseer extends RpcTarget {
    * and all collaborators.
    */
   listCollaborators(): Promise<CollaboratorInfo[]>;
+
+  /**
+   * Can the recipients read what this grant requires? At most 100 recipients, each up to 254 characters.
+   * Live checks run only for the connection creator and match each supplied address as a provider
+   * identity (not other accounts the recipient may have connected). Observer verification remains
+   * authoritative.
+   */
+  preflightShare(recipientEmails: string[], grant: CollaboratorGrant): Promise<PreflightShareResult>;
 
   /**
    * Share this workspace, or one of its gadgets (see CollaboratorGrant), with another user: invite
@@ -10293,6 +10315,30 @@ export type PermissionEdge = {
    */
   keyId: string;
 });
+
+/** Advisory read access for one prospective recipient on one connection. */
+export type PreflightResult =
+  | { status: "allowed" }
+  | { status: "unknown" }
+  | {
+      status: "denied";
+      /**
+       * Best-effort links to review access, deduplicated by URL, not an inventory of denied
+       * resources. Objects leave room for titles from a later metadata lookup.
+       */
+      resources?: { url: string }[];
+    };
+
+/** One in-scope connection's results, in input order after trimming, lowercasing and deduplication. */
+export type PreflightConnectionReport = {
+  gatekeeperId: WorkpieceId;
+  recipients: { recipient: string; result: PreflightResult }[];
+};
+
+/** The advisory results of Overseer.preflightShare(). */
+export type PreflightShareResult = {
+  connections: PreflightConnectionReport[];
+};
 
 /** Information about a single collaborator, returned by list/add operations. */
 export type CollaboratorInfo = {
