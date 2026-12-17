@@ -12,13 +12,14 @@ import {
   getAdminGrantErrorCode, getOpenWorkspaceErrorCode, type AdminApi, type AdminGrantRecord,
   type AuthenticatedApi, type Overseer,
 } from "@gadgets/workshop-shared/api";
+import type { TestSession } from "../fixtures/gatekeeper-test/src/test-gatekeeper.js";
 import {
   ADMIN_USERNAME, settleRestart, startHarness, TEST_GATEKEEPER_BINDING, TEST_GATEKEEPER_DIR,
-  TEST_VENDOR_ID, type Harness,
+  TEST_VENDOR_ID, testControl, type Harness,
 } from "../src/harness.js";
 import { NetworkInterceptor } from "../src/network-interceptor.js";
 import {
-  connect, listConnectedAccounts, logIn, MAX_OBSERVER_PROMPTS, nextUsernames,
+  accountLabel, connect, listConnectedAccounts, logIn, MAX_OBSERVER_PROMPTS, nextUsernames,
   ObserverConfigRecorder, signUp, stubFor, waitFor, type ConnectedAccount,
 } from "../src/rpc-client.js";
 
@@ -358,6 +359,41 @@ it("refuses a new owner who has no account or owns it already, and an owner not 
   expect(await codeOf(superAdmin.requestOwnershipTransfer(id, GRACE, true, REASON, HOPPER)))
       .toBe(ADMIN_GRANT_ERROR_CODES.workspaceChanged);
   expect(await superAdmin.listContentAccessRequests({ pending: true })).toEqual([]);
+});
+
+it("leaves a workspace with its owner when the new owner cannot read what it has read", async () => {
+  using stack = new DisposableStack();
+  const [from, to] = await Promise.all(["reader", "barred"].map(prefix => person(stack, prefix)));
+  const { id, ws } = await newWorkspace(stack, from!);
+  const account = await provisionAccount(from!.api);
+  const url = `https://gadgets-test.example/things/read-${id.slice(0, 8)}`;
+  await testControl(harness, "report-subresources", { resourceUrl: url });
+  using connection = await ws.newGatekeeper(account.id, url);
+  if (!connection) throw new Error("Failed to create the test connection");
+  // The workspace reads something through the connection, which the new owner's account may not.
+  using session = await connection.openSession() as RpcStub<TestSession>;
+  await expect(session.readValue(false, false, undefined, ["doc-1"])).resolves.toBe(42);
+  const heirAccount = await provisionAccount(to!.api);
+  await testControl(harness, "verify-outcome", {
+    label: accountLabel(heirAccount), resourceUrl: url, subresource: "doc-1", allow: false,
+    reason: "The test refused this subresource.",
+  });
+
+  expect((await superAdmin.requestOwnershipTransfer(id, to!.name, true, REASON)).transfer)
+      .toMatchObject({ completed: false });
+  // Choosing the account that cannot read it verifies nobody, and the workspace stays where it is.
+  const callback = stubFor(new ObserverConfigRecorder().alwaysChoose(heirAccount.id, MAX_OBSERVER_PROMPTS));
+  try {
+    await expect(to!.api.openWorkspace(id, undefined, callback)).rejects.toThrow();
+  } finally {
+    callback[Symbol.dispose]();
+  }
+  await settleRestart();
+  expect((await superAdmin.listWorkspaces({ owner: from!.name })).workspaces
+      .some(workspace => workspace.id === id)).toBe(true);
+  expect((await superAdmin.listWorkspaces({ owner: to!.name })).workspaces).toEqual([]);
+  // The owner's session was not ended: nothing changed hands.
+  expect((await ws.getMetadata()).owner).toBeUndefined();
 });
 
 // Last: the redeploy changes the deployment for every case after it.
