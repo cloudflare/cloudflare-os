@@ -465,7 +465,9 @@ async function probe(
         throw error;
       }
     case "search":
-      return read("search", { q: "test", collections: a, limit: 1, status: "published" });
+      // Public search has no separate permission. Each result records its own
+      // published entry. History survives a change to a database without FTS.
+      return ids.length <= 1;
     case "library":
       return read("media", { limit: 1 });
     case "folders":

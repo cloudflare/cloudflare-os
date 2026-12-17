@@ -2564,7 +2564,7 @@ export async function lookup(
       return page(d, (x) => {
         if (collection && x.collection !== collection)
           throw new Error("Search returned an unrelated collection.");
-        add("published", x.collection, x.id);
+        add("published", str(x.collection), str(x.id));
         return {
           ...pick(x, "id collection title"),
           ...searchLink(api, x.url),

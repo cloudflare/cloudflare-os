@@ -1918,6 +1918,13 @@ export async function sendChange(
         (!change.file || wanted.bytes !== file().length || wanted.sha256 !== change.file.digest)
       )
         throw new ActionApplyError("Import file size or SHA-256 mismatch.");
+      // The missing inventory is available even after analysis starts. Check
+      // the exact operation just before PUT, on the same REST connection.
+      const operation = assertId(record(await api.get(imp())), r.id);
+      if (str(operation.state) !== "uploading")
+        throw new ActionApplyError(
+          "This import is no longer uploading. Check status() before continuing with the import.",
+        );
       return api.send("PUT", imp() + "/files/" + relative, file());
     }
     case "Import.analyze":

@@ -4308,6 +4308,7 @@ describe("queued changes", () => {
         },
       ],
     });
+    get.mockResolvedValueOnce({ operation: { id: "im1", state: "uploading" } });
     await actions.apply(id);
     expect(send).toHaveBeenCalledWith(
       "PUT",
@@ -5826,7 +5827,9 @@ describe("MCP and REST adapters", () => {
       const { session, actions, queue, get, send, store } = setup();
       const job = await session({ kind: "Import", id: "staged" });
       await job.write("uploadFile", { path, bytes: new Uint8Array([1, 2]) });
-      get.mockResolvedValueOnce({ items: [] });
+      get
+        .mockResolvedValueOnce({ items: [] })
+        .mockResolvedValueOnce({ operation: { id: "staged", state: "uploading" } });
       send.mockRejectedValueOnce(new ProviderError(status, code));
       const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
       expect(failed?.retryable).toBe(false);
@@ -5836,6 +5839,26 @@ describe("MCP and REST adapters", () => {
       expect(store.get("allocation:totalBytes")).toBe(0);
     },
   );
+  it("keeps the file when status is unavailable and refuses it once analysis has started", async () => {
+    const { session, actions, queue, get, send, store } = setup();
+    const job = await session({ kind: "Import", id: "staged" });
+    await job.write("uploadFile", { path: "index/000000.ndjson", bytes: new Uint8Array([1]) });
+    const id = queue.submitAction.mock.calls[0][0];
+    for (const operation of [{ id: "staged" }, { id: "other", state: "planned" }]) {
+      get.mockResolvedValueOnce({ items: [] }).mockResolvedValueOnce({ operation });
+      expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+      expect(store.get("allocation:totalBytes")).toBe(1);
+    }
+    get.mockResolvedValueOnce({ items: [] }).mockResolvedValueOnce({
+      operation: { id: "staged", state: "analyzing" },
+    });
+    const { failed } = await actions.applyResult(id);
+    expect(failed?.retryable).toBe(false);
+    expect(failed?.outcomeUnknown).toBeFalsy();
+    expect(failed?.message).toContain("no longer uploading");
+    expect(send).not.toHaveBeenCalled();
+    expect(store.get("allocation:totalBytes")).toBe(0);
+  });
   it("releases queued bytes only on a confirmed missing import before upload", async () => {
     const { session, actions, queue, get, send, store } = setup();
     const job = await session({ kind: "Import", id: "gone" });
@@ -5870,7 +5893,9 @@ describe("MCP and REST adapters", () => {
       path: "records/entry/000000.ndjson",
       bytes: new Uint8Array([1]),
     });
-    get.mockResolvedValueOnce({ items: [] });
+    get
+      .mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({ operation: { id: "gone", state: "uploading" } });
     send.mockRejectedValueOnce(new ProviderError(status, code));
     const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
     expect(failed?.retryable).toBe(false);
@@ -6997,7 +7022,8 @@ describe("MCP and REST adapters", () => {
   });
   it("reports missing destination storage before a file upload without replaying bytes", async () => {
     const { session, actions, queue, get, send, store } = setup();
-    get.mockResolvedValue({ items: [] });
+    get.mockResolvedValueOnce({ items: [] });
+    get.mockResolvedValueOnce({ operation: { id: "im1", state: "uploading" } });
     const imp = await session({ kind: "Import", id: "im1" });
     await imp.write("uploadFile", {
       path: "records/entry/000000.ndjson",
@@ -7014,10 +7040,11 @@ describe("MCP and REST adapters", () => {
     "lets the exact upload confirm a file after one missing page (verified=%s)",
     async (verified) => {
       const { session, actions, queue, get, send, store } = setup();
-      get.mockResolvedValue({
+      get.mockResolvedValueOnce({
         items: [{ path: "records/entry/000001.ndjson" }],
         nextCursor: "later",
       });
+      get.mockResolvedValueOnce({ operation: { id: "im1", state: "uploading" } });
       const imp = await session({ kind: "Import", id: "im1" });
       const bytes = new Uint8Array([1, 2, 3]);
       await imp.write("uploadFile", { path: "records/entry/000000.ndjson", bytes });
@@ -7031,9 +7058,10 @@ describe("MCP and REST adapters", () => {
       const id = queue.submitAction.mock.calls[0][0];
       if (verified) await actions.apply(id);
       else await expect(actions.apply(id)).rejects.toThrow("refused this import file");
-      expect(get).toHaveBeenCalledExactlyOnceWith("admin/transfer/imports/im1/missing", {
-        limit: 100,
-      });
+      expect(get.mock.calls).toEqual([
+        ["admin/transfer/imports/im1/missing", { limit: 100 }],
+        ["admin/transfer/imports/im1"],
+      ]);
       expect(send).toHaveBeenCalledExactlyOnceWith(
         "PUT",
         "admin/transfer/imports/im1/files/records/entry/000000.ndjson",
@@ -7046,10 +7074,11 @@ describe("MCP and REST adapters", () => {
     "warns about changed staged bytes after a late %s",
     async (code) => {
       const { session, actions, queue, get, send, store } = setup();
-      get.mockResolvedValue({
+      get.mockResolvedValueOnce({
         items: [{ path: "records/entry/000001.ndjson" }],
         nextCursor: "later",
       });
+      get.mockResolvedValueOnce({ operation: { id: "im1", state: "uploading" } });
       const imp = await session({ kind: "Import", id: "im1" });
       await imp.write("uploadFile", {
         path: "records/entry/000000.ndjson",
@@ -9850,6 +9879,30 @@ describe("domain behavior and observer coverage", () => {
     get.mockResolvedValueOnce(changed);
     expect(await canRead(api, ids)).toEqual([true, true]);
     expect(get).toHaveBeenLastCalledWith("content/posts/draft/revisions/editors");
+  });
+  it("rechecks each published search hit without depending on the current search engine", async () => {
+    const { session, get, api, queue } = setup();
+    get.mockResolvedValueOnce({ items: [{ id: "one", collection: "posts", title: "News" }] });
+    const collection = await session({ kind: "Collection", id: "posts" });
+    await collection.read("search", { query: "news" });
+    const needs = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    expect(needs).toEqual(
+      requirements(origin, [
+        ["search", "posts"],
+        ["published", "posts", "one"],
+      ]),
+    );
+    get.mockClear();
+    get
+      .mockRejectedValue(new ProviderError(503, "SEARCH_UNAVAILABLE"))
+      .mockResolvedValueOnce({ item: { type: "posts", id: "one", status: "published" } })
+      .mockResolvedValueOnce({ item: { type: "posts", id: "one", status: "draft" } });
+    expect(await canRead(api, needs)).toEqual([true, true]);
+    expect(await canRead(api, needs)).toEqual([true, false]);
+    expect(
+      await canRead(api, requirements(origin, [["search"], ["search", "posts", "other"]])),
+    ).toEqual([true, false]);
+    expect(get.mock.calls).toEqual([["content/posts/one"], ["content/posts/one"]]);
   });
   it.each(["search", "suggest"])(
     "resolves site routes for %s without fabricating public links",
