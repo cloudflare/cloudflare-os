@@ -500,8 +500,9 @@ describe("restarting sessions when verification scope widens", () => {
     });
 
     // Neither a provisional gadget nor a missing one is shareable, so neither reveals what it
-    // binds.
-    expect(() => impl.listObserverRequirements({ gadgetId: 100 })).toThrow(/No such gadget/);
+    // binds; a provisional gadget explains that its pending changes must be kept first.
+    expect(() => impl.listObserverRequirements({ gadgetId: 100 }))
+        .toThrow("Keep this gadget's pending changes before sharing it.");
     expect(() => impl.listObserverRequirements({ gadgetId: 999 })).toThrow(/No such gadget/);
   }));
 });
