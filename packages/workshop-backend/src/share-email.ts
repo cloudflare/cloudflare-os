@@ -13,7 +13,7 @@ import { accessIncludesGadget, accessIncludesLiveGadget } from "./sharing.js";
 export type ShareInvite = {
   /** Random. The recipient's User DO sends one email per id, however often it is delivered. */
   id: string;
-  /** When it was shared (epoch ms), which orders it against the recipient turning emails off. */
+  /** When it was shared (epoch ms), which orders it against the recipient turning emails on. */
   sharedAt: number;
   /** The workspace's Overseer DO id. */
   workspaceId: string;

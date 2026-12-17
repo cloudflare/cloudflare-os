@@ -151,6 +151,23 @@ it("emails no one whose access was taken away before the invite reached them", a
   expect(sent.get(dave)).toBeUndefined();
 });
 
+it("emails no one about a gadget deleted before the invite reached them", async () => {
+  const {workspace, session} = await setup();
+  const uma = `uma-${crypto.randomUUID()}@example.test`;
+  const umaUser = await newUser(uma, "Uma");
+  const release = await holdInvites(workspace, umaUser);
+  await session.addCollaborator(uma, {gadgetId: 10});
+  // A member since, so she still holds whatever the workspace has.
+  await session.addCollaborator(uma, "workspace");
+  await withImpl(workspace, impl => impl.deliverUserUpdates());
+  await release();
+  await withImpl(workspace, impl => { impl.storage.gadgets.delete(10); });
+  // The retry its failure scheduled.
+  await runInDurableObject(env.TEST_OVERSEER.get(workspace.id), instance => instance.alarm());
+  await vi.waitFor(() => expect(sent.get(uma)?.map(email => email.subject))
+      .toEqual(["Alice Chen added you to the Sales workspace"]));
+});
+
 it("sends nothing to a username that is no address, and offers no switch for it", async () => {
   const name = `erin-${crypto.randomUUID()}`;
   const user = await newUser(name, "Erin");
@@ -269,7 +286,8 @@ it("emails no one who turned share emails off, and drops one still waiting", asy
 it("emails no invite first taken while share emails were off, once they are on", async () => {
   const ruth = `ruth-${crypto.randomUUID()}@example.test`;
   const user = await newUser(ruth, "Ruth");
-  const invite = workspaceInvite();
+  // Shared a moment before she turned them on, as it was while they were off.
+  const invite = {...workspaceInvite(), sharedAt: Date.now() - 1000};
   await user.setShareEmailsEnabled(false);
   await user.recordShareInvites([invite]);
   await user.setShareEmailsEnabled(true);
@@ -279,11 +297,21 @@ it("emails no invite first taken while share emails were off, once they are on",
   expect(sent.get(ruth)).toBeUndefined();
 });
 
+it("counts no share given while share emails were off against the day's emails", async () => {
+  const tess = `tess-${crypto.randomUUID()}@example.test`;
+  const user = await newUser(tess, "Tess");
+  await user.setShareEmailsEnabled(false);
+  await user.recordShareInvites(Array.from({length: 40}, (_, i) => ({...workspaceInvite(), workspaceId: `w${i}`})));
+  await user.setShareEmailsEnabled(true);
+  await user.recordShareInvites([{...workspaceInvite(), sharedAt: Date.now() + 1000}]);
+  await vi.waitFor(() => expect(sent.get(tess)).toHaveLength(1));
+});
+
 it("emails no share given before share emails were last turned off, however late it arrives", async () => {
   const sam = `sam-${crypto.randomUUID()}@example.test`;
   const user = await newUser(sam, "Sam");
-  const invite = workspaceInvite();
-  // Turned off and on while the Overseer's delivery of the invite was still being retried.
+  // Shared before then, its delivery still being retried as they were turned off and on.
+  const invite = {...workspaceInvite(), sharedAt: Date.now() - 1000};
   await user.setShareEmailsEnabled(false);
   await user.setShareEmailsEnabled(true);
   await user.recordShareInvites([invite]);

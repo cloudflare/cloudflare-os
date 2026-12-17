@@ -1928,9 +1928,18 @@ class OverseerImpl implements AgentHooks {
       else if (role === null) await boundedUserUpdate(user.forgetSharedWorkspace(workspaceId));
       else if (role) await boundedUserUpdate(user.updateSharedWorkspaceRole(workspaceId, role, access()));
       event = "share.invite.delivery.failed";
-      // Nor about a workspace whose deletion began meanwhile, which removes their listing instead.
+      // A view of a gadget opens nothing while snapshot sharing is off, though its grant is kept
+      // (see requireSnapshotSharing()), so it is not emailed about then. Read before what they
+      // hold, which nothing awaited may come between and the call.
+      let viewable = !invites?.some(invite => invite.shared.kind === "gadget" && invite.shared.viewOnly) ||
+          (await readAdminConfig(this.env)).snapshotSharingEnabled;
+      // Nor about a workspace whose deletion began meanwhile, which removes their listing instead,
+      // or a gadget deleted since.
       let held = invites && !this.storage.deleting.get() && access();
-      let deliver = held ? invites!.filter(invite => inviteHeld(held, invite)) : [];
+      let deliver = held ? invites!.filter(invite => inviteHeld(held, invite) &&
+          (invite.shared.kind === "workspace" ||
+            (this.storage.gadgets.get(invite.shared.gadgetId)?.type === "gadget" &&
+              (viewable || !invite.shared.viewOnly)))) : [];
       if (deliver.length) await boundedUserUpdate(user.recordShareInvites(deliver));
       event = "workspace.listing.push.failed";
       // Hook titles and descriptions are free text an agent may have written from a protected
@@ -17730,8 +17739,14 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       return null;
     }
 
-    // Who the email names, read before the share.
-    let sharer = shareEmailConfig(this.impl.env) && await this.#getClientProfile();
+    // Who the email names, read before the share, which it never holds up: should their profile
+    // not load, the email names them by their username.
+    let sharer = shareEmailConfig(this.impl.env) && await this.#getClientProfile().catch((error: unknown) => {
+      this.impl.logger.warn("failed to read the sharer's profile for a share email", {
+        event: "share.email.sharer.profile.failed", error,
+      });
+      return {type: "user" as const, id: this.clientProfileId, name: this.clientProfileId};
+    });
     let sharing = await this.impl.getSharingManager();
     let before = sharing.getEffectiveAccess(profile.id);
     let info = sharing.addCollaborator({
