@@ -9488,14 +9488,56 @@ describe("domain behavior and observer coverage", () => {
         if (path.endsWith("/threads")) return { items: [saved] };
         throw error;
       });
-      expect(await notes.read("list")).toMatchObject(visible);
+      expect(await notes.read("list")).toMatchObject([
+        { id: "t", anchor: { type: "entry" }, comments: [] },
+      ]);
     }
     get.mockImplementation(async (path) =>
       path.endsWith("/threads")
         ? { items: [saved] }
         : { item: { ...story, id: "wrong" }, _rev: "1" },
     );
-    expect(await notes.read("list")).toMatchObject(visible);
+    expect(await notes.read("list")).toMatchObject([
+      { id: "t", anchor: { type: "entry" }, comments: [] },
+    ]);
+  });
+  it("shows only saved threads once Trash blocks unbound discussion writes", async () => {
+    const { session, get } = setup();
+    const notes = (await session(collectionEntry)).child("Discussion");
+    const thread = {
+      id: "t",
+      entryId: story.id,
+      collection: "posts",
+      status: "open",
+      mentions: [],
+      comments: [],
+    };
+    let trashed = false;
+    get.mockImplementation(async (path, params) => {
+      if (path.endsWith("/threads"))
+        return {
+          items: params?.cursor ? [] : [thread],
+          nextCursor: params?.cursor ? undefined : "more",
+        };
+      if (trashed) throw new ProviderError(404, "NOT_FOUND");
+      return { item: story, _rev: "1" };
+    });
+    const id = await notes.write("start", { body: "New note" });
+    await notes.child("Thread", "t").write("reply", { body: "Reply" });
+    const cursor = notes.pages("list", { status: "open" });
+    expect(await cursor.next()).toMatchObject([{ id: "t", comments: [{ body: "Reply" }] }, { id }]);
+    trashed = true;
+    await expect(cursor.next()).rejects.toThrow("new discussion list");
+    expect(await notes.read("list", { status: "open" })).toMatchObject([{ id: "t", comments: [] }]);
+    expect(get).toHaveBeenLastCalledWith(
+      "content/posts/en1/threads",
+      expect.objectContaining({ status: "open" }),
+    );
+    trashed = false;
+    expect(await notes.read("list")).toMatchObject([
+      { id: "t", comments: [{ body: "Reply" }] },
+      { id },
+    ]);
   });
   it("previews status changes, edits, anchors and deleted editorial comments", async () => {
     const { session, get } = setup();

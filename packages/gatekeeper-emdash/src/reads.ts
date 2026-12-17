@@ -2315,26 +2315,29 @@ export async function lookup(
       return page(await all(current() + "/threads/mentionable", { q: a.query }), person);
     case "Discussion.list": {
       add("discussion", r.collection, r.id);
-      // Saved threads remain readable in Trash and on large entries. Only
-      // revision-bound previews need the live row, and only if it verifies.
-      const bound = pending.filter(
-        (change) => sameResource(r, change) && change.args.revision !== undefined,
+      // EmDash can serve saved threads from Trash, but every thread write
+      // checks the live entry. Do that extra read only for matching previews.
+      const edits = pending.filter(
+        ({ ref }) =>
+          ref.collection === r.collection &&
+          ((ref.kind === "Discussion" && ref.id === r.id) ||
+            (ref.kind === "Thread" && ref.entry === r.id)),
       );
-      if (bound.length) {
-        const revision = await entry(api, r).then(
-          (saved) => saved.revision,
-          () => undefined,
-        );
-        for (const change of bound)
-          if (change.args.revision !== revision) staleActions.add(change.key);
+      if (edits.length) {
+        const live = await entry(api, r).catch(() => undefined);
+        for (const change of edits) {
+          if (
+            !live ||
+            (change.args.revision !== undefined && change.args.revision !== live.revision)
+          )
+            staleActions.add(change.key);
+        }
       }
       // A changed thread can enter as well as leave a status filter.
-      const changing = pending.some(
-        ({ ref, method: change }) =>
-          ref.kind === "Thread" &&
-          ref.entry === r.id &&
-          ref.collection === r.collection &&
-          (change === "setStatus" || change === "reply"),
+      const changing = edits.some(
+        (change) =>
+          !staleActions.has(change.key) &&
+          (change.method === "setStatus" || change.method === "reply"),
       );
       return page(
         await sizedPage(

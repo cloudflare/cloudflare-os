@@ -709,30 +709,6 @@ export class Actions {
     args = this.#arguments(r, method, args, epoch);
     const changes = this.#pending(view, epoch);
     const discussion = r.kind === "Discussion" && method === "list";
-    const discussionDecisions = discussion
-      ? changes
-          .filter(
-            (change) =>
-              change.ref.kind === "Thread" &&
-              change.ref.collection === r.collection &&
-              change.ref.entry === r.id &&
-              !temporary(change.ref.id) &&
-              (change.method === "delete" ||
-                change.method === "deleteComment" ||
-                (args.status !== "all" &&
-                  (change.method === "setStatus" || change.method === "reply"))),
-          )
-          .map((change) => change.key)
-      : undefined;
-    if (
-      discussion &&
-      cursor &&
-      JSON.stringify(typeof cursor === "object" ? cursor.discussionDecisions : []) !==
-        JSON.stringify(discussionDecisions)
-    )
-      throw new Error(
-        "Thread decisions changed. Start a new discussion list to see the current threads.",
-      );
     const relevant =
       r.kind === "Byline" || r.kind === "Bylines"
         ? await effectiveBylineChanges(this.api, changes)
@@ -831,6 +807,32 @@ export class Actions {
       // Even schema catalogs can lose access on refresh within the same connection.
       base = await lookup(this.api, this.grant, saved, method, args, cursor, transitions, relevant);
     }
+    // A decision that stopped applying can reveal a thread on an earlier page.
+    const discussionDecisions = discussion
+      ? changes
+          .filter(
+            (change) =>
+              !base.staleActions?.has(change.key) &&
+              change.ref.kind === "Thread" &&
+              change.ref.collection === r.collection &&
+              change.ref.entry === r.id &&
+              !temporary(change.ref.id) &&
+              (change.method === "delete" ||
+                change.method === "deleteComment" ||
+                (args.status !== "all" &&
+                  (change.method === "setStatus" || change.method === "reply"))),
+          )
+          .map((change) => change.key)
+      : undefined;
+    if (
+      discussion &&
+      cursor &&
+      JSON.stringify(typeof cursor === "object" ? cursor.discussionDecisions : []) !==
+        JSON.stringify(discussionDecisions)
+    )
+      throw new Error(
+        "Thread decisions changed. Start a new discussion list to see the current threads.",
+      );
     if (
       !cursor &&
       method === "list" &&
