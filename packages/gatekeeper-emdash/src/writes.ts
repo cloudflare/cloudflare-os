@@ -1,6 +1,8 @@
 import {
   bylineUrlMatches,
   collectionUpdate,
+  collectionColumns,
+  previewColumns,
   sameRedirect,
   fieldMigrationNeeded,
   fieldUpdate,
@@ -90,6 +92,7 @@ export interface ChangePreview {
   targetFingerprint?: string;
   previousBylineSlug?: string;
   previousRedirect?: Data;
+  previousColumns?: string[] | null;
   previousImage?: Data;
   previousImageDigest?: string;
   previousTerm?: { slug: string; locale: string };
@@ -411,8 +414,8 @@ function requireFolderName(value: unknown) {
   return name;
 }
 
-// EmDash 1.7.1 uses the filename for generic MIME types on multipart,
-// signed uploads and media_upload. Explicit types win over the extension.
+// EmDash 1.7.1 uses the filename for generic MIME types on multipart
+// and signed uploads. Explicit types win over the extension.
 const uploadTypes: Record<string, string> = {
   pdf: "application/pdf",
   png: "image/png",
@@ -657,18 +660,9 @@ async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
   // EmDash deduplicates by hash before applying placement, names or metadata.
   const withText = options.alt !== undefined || options.caption !== undefined;
   const needsNewAsset = folderId || withText || options.ensureUniqueFilename;
-  if (
-    !needsNewAsset &&
-    !options.fieldId &&
-    !options.blockType &&
-    bytes.length <= 256 * 1024 &&
-    (await supports(api, "media_upload"))
-  ) {
-    let raw = "";
-    for (let at = 0; at < bytes.length; at += 8192)
-      raw += String.fromCharCode(...bytes.subarray(at, at + 8192));
-    return api.tool("media_upload", { filename, contentType, base64: btoa(raw) }, true);
-  }
+  // Even an advertised media_upload tool can refuse a read-only token or
+  // role before its handler runs. MCP does not distinguish that exception
+  // from a failure after storage. Choose REST before dispatch for all sizes.
   // Confirmation cannot check placement if a folder was deleted during
   // upload, or set alt text and captions. Multipart inserts the ready row
   // with its folder foreign key and metadata in one write.
@@ -1208,8 +1202,15 @@ export async function sendChange(
       const settings = obj(a.settings);
       if (settings.admin === undefined) return put(modelPath(r.id), settings);
       const saved = check.savedCollection ?? (await savedCollection(api, r));
-      if (change.auto && removesColumns(settings, saved))
-        throw new ActionApplyError("Removing saved list columns requires manual review.");
+      if (
+        collectionColumns(settings) &&
+        (saved.id !== change.targetId ||
+          JSON.stringify(collectionColumns(saved) ?? null) !==
+            JSON.stringify(change.previousColumns))
+      )
+        throw new ActionApplyError(
+          "The collection or its list columns changed. Review the current columns before replacing them.",
+        );
       return put(modelPath(r.id), collectionUpdate(saved, settings));
     }
     case "Schema.deleteCollection": {
@@ -1561,6 +1562,7 @@ export type EditCheck = {
   selectedField?: Data;
   /** Apply-time row, never persisted or copied from the submission preview. */
   savedCollection?: Data;
+  pendingCollectionEdits?: Change[];
 };
 
 /** Check the wire format even when a draft has not been assigned its permanent ID. */
@@ -1757,15 +1759,6 @@ async function savedCollection(api: Source, r: Ref) {
   return saved;
 }
 
-/** Rule 1. An explicit column list replaces the full selection. */
-export function removesColumns(settings: Data, saved?: Data) {
-  const next = obj(settings.admin ?? {}).listColumns;
-  if (!Array.isArray(next)) return false;
-  if (!saved) return true;
-  const current = obj(saved.admin ?? {}).listColumns;
-  return Array.isArray(current) && current.some((slug) => !next.includes(slug));
-}
-
 /** Recheck the saved item, including changes to publication state after submission. */
 export async function checkEdit(
   api: Source,
@@ -1831,7 +1824,17 @@ export async function checkEdit(
     if (!clears.length && settings.admin === undefined) return false;
     const saved = await savedCollection(api, r);
     if (!preview) check.savedCollection = saved;
-    return clears.some((key) => !!saved[key]) || removesColumns(settings, saved);
+    const next = collectionColumns(settings);
+    if (next) {
+      const previous = previewColumns(saved, check.pendingCollectionEdits ?? []);
+      if (preview) {
+        preview.previousColumns = previous;
+        preview.targetId = str(saved.id);
+      }
+      // Rule 1. Reordering or extending the selection preserves all columns.
+      if (previous?.some((slug) => !next.includes(slug))) return true;
+    }
+    return clears.some((key) => !!saved[key]);
   }
   if (
     preview &&

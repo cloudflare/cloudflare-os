@@ -2808,6 +2808,15 @@ describe("queued changes", () => {
     expect(await schema.read("read")).toMatchObject({
       admin: { quickCreate: false, listColumns: [] },
     });
+    expect(queue.submitAction.mock.calls[2][1].fields).toEqual(
+      expect.arrayContaining([
+        { label: "Current columns", kind: "json", value: JSON.stringify(["date"], null, 2) },
+        { label: "Columns to remove", kind: "json", value: JSON.stringify(["date"], null, 2) },
+      ]),
+    );
+    get.mockResolvedValue({
+      item: { ...model, admin: { listColumns: ["date"], quickCreate: false } },
+    });
     await actions.apply(queue.submitAction.mock.calls[2][0]);
     expect(send).toHaveBeenCalledWith(
       "PUT",
@@ -2815,6 +2824,49 @@ describe("queued changes", () => {
       { admin: { quickCreate: false, listColumns: [] } },
       undefined,
     );
+  });
+  it.each([
+    { columns: ["title", "date", "author"] },
+    { columns: ["date", "title"] },
+    { columns: ["title"] },
+    { columns: undefined },
+  ])("stops an approved column removal when the saved list changes (%#)", async ({ columns }) => {
+    const { session, get, actions, queue, send } = setup();
+    const schema = await session({ kind: "CollectionModel", id: "posts" });
+    const original = { ...model, admin: { listColumns: ["title", "date"] } };
+    get.mockResolvedValue({ item: original });
+    await schema.write("update", {
+      settings: { label: "Changed", admin: { listColumns: ["title"] } },
+    });
+    const [key, review] = queue.submitAction.mock.calls[0];
+    expect(review.autoApprovable).toBe(false);
+    expect(JSON.stringify(review)).toContain("Columns to remove");
+    expect(JSON.stringify(review)).toContain("date");
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+      requirements(origin, [["model", "posts", model.id]]),
+    );
+    const changed = { ...model, admin: { listColumns: columns } };
+    get.mockImplementation(async (path) =>
+      path === "schema/collections" ? { items: [changed] } : { item: changed },
+    );
+    expect(await schema.read("read")).toMatchObject({ label: model.label, admin: changed.admin });
+    await expect(actions.apply(key)).rejects.toThrow("list columns changed");
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("distinguishes default and empty columns and requires authorization for the saved selection", async () => {
+    const { session, get, actions, queue, send } = setup();
+    const schema = await session({ kind: "CollectionModel", id: "posts" });
+    const update = () =>
+      schema.write("update", { settings: { admin: { listColumns: ["title"] } } });
+    queue.authorizeObservation.mockRejectedValueOnce(new Error("Denied"));
+    await expect(update()).rejects.toThrow("Denied");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    await update();
+    const [key, review] = queue.submitAction.mock.calls[0];
+    expect(JSON.stringify(review)).toContain("EmDash defaults");
+    get.mockResolvedValue({ item: { ...model, admin: { listColumns: [] } } });
+    await expect(actions.apply(key)).rejects.toThrow("list columns changed");
+    expect(send).not.toHaveBeenCalled();
   });
   it("allows editorial settings and refuses undeclared properties before submission", async () => {
     const { session, queue } = setup();
@@ -5242,26 +5294,45 @@ describe("MCP and REST adapters", () => {
     expect(data.get("deduplicate")).toBe("false");
     for (const [key, value] of Object.entries(options)) expect(data.get(key)).toBe(String(value));
   });
-  it("keeps MCP deduplication for a plain small upload", async () => {
-    const { session, actions, api, queue, tool, send } = setup();
-    api.tools = async () => [{ name: "media_upload" }];
-    tool.mockResolvedValueOnce({ item: { id: "photo" } });
-    const library = await session({ kind: "MediaLibrary" });
-    const file = {
-      filename: "a.jpg",
-      contentType: "image/jpeg",
-      size: 1,
-      bytes: new Uint8Array(1),
-    };
-    await library.write("upload", { file });
-    await actions.apply(queue.submitAction.mock.calls[0][0]);
-    expect(tool).toHaveBeenCalledWith(
-      "media_upload",
-      { filename: file.filename, contentType: file.contentType, base64: "AA==" },
-      true,
-    );
-    expect(send).not.toHaveBeenCalled();
-  });
+  it.each(["success", "denied", "ambiguous"])(
+    "uses a single multipart request for a small upload when MCP is advertised (%s)",
+    async (outcome) => {
+      const { session, actions, api, queue, tool, send, store } = setup();
+      api.tools = async () => [{ name: "media_upload" }];
+      const library = await session({ kind: "MediaLibrary" });
+      const file = {
+        filename: "a.jpg",
+        contentType: "image/jpeg",
+        size: 1,
+        bytes: new Uint8Array(1),
+      };
+      await library.write("upload", { file });
+      if (outcome === "success")
+        send.mockResolvedValueOnce({ item: { id: "photo" }, deduplicated: true });
+      if (outcome === "denied")
+        send.mockRejectedValueOnce(new ProviderError(403, "INSUFFICIENT_SCOPE"));
+      if (outcome === "ambiguous")
+        send.mockRejectedValueOnce(new ProviderError(503, "UPLOAD_ERROR"));
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+      if (outcome === "success") expect(failed).toBeUndefined();
+      else {
+        expect(failed?.retryable).toBe(false);
+        expect(!!failed?.outcomeUnknown).toBe(outcome === "ambiguous");
+        if (outcome === "denied") expect(failed?.message).toContain("media:write");
+      }
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith("POST", "media", expect.any(FormData));
+      const body = send.mock.calls[0][2] as FormData;
+      expect(body.get("deduplicate")).toBeNull();
+      expect(body.get("file")).toMatchObject({
+        name: file.filename,
+        size: file.size,
+        type: file.contentType,
+      });
+      expect(tool).not.toHaveBeenCalled();
+      expect(store.get("allocation:totalBytes")).toBe(0);
+    },
+  );
   it.each(["MediaLibrary", "MediaFolder"] as const)(
     "sends a large %s upload to its folder in one multipart write",
     async (kind) => {

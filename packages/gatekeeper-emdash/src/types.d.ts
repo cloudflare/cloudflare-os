@@ -621,7 +621,8 @@ export interface EmDashCollectionModel {
   read(): Promise<EmDashCollectionSchema & EmDashCollectionSettings>;
 
   /** Changes supplied settings. Omitted admin properties are retained. An explicit
-   * listColumns replaces the list (up to four field slugs). Removing columns requires review. */
+   * listColumns replaces the list on a saved collection (up to four field slugs).
+   * Removing columns requires review. A changed selection requires a new edit. */
   update(settings: EmDashCollectionSettings): Promise<void>;
 
   /** Lists this collection's field definitions. */

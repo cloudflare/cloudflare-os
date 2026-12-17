@@ -33,6 +33,7 @@ import {
   matchesMedia,
   mediaMoves,
   previewCatalog,
+  previewColumns,
   previewTermUpdates,
   setsTermParent,
   termInputIssue,
@@ -1718,6 +1719,7 @@ export async function lookup(
       if (r.collectionId) assertId(x, r.collectionId);
       checkCollectionTarget(x);
       add("model", collectionSlug(), x.id);
+      if (r.kind === "CollectionModel") previewColumns(x, pending, staleActions);
       if (
         r.kind === "CollectionModel" &&
         pending.some((change) => change.method === "reorderCollections")

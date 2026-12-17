@@ -387,6 +387,17 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   }
   if (x.previousImage)
     preview.json("Current image", pick(x.previousImage, "size width height focalX focalY"));
+  if (x.previousColumns !== undefined) {
+    const next = obj(obj(x.args.settings).admin).listColumns;
+    if (x.previousColumns === null) preview.inline("Current columns", "EmDash defaults");
+    else {
+      preview.json("Current columns", x.previousColumns);
+      const removed = x.previousColumns.filter(
+        (slug) => !Array.isArray(next) || !next.includes(slug),
+      );
+      if (removed.length) preview.json("Columns to remove", removed);
+    }
+  }
   if (x.previousRedirect) preview.json("Current redirect", x.previousRedirect);
   if (x.targetFingerprint) preview.inline("Target fingerprint", x.targetFingerprint);
   const scheduledAt = x.restoreScheduledAt ?? x.cancelScheduledAt;

@@ -56,7 +56,6 @@ import {
   checkTranslationSource,
   removesBlockMetadata,
   collectionClears,
-  removesColumns,
   sectionRemovals,
   sendChange,
   type Change,
@@ -83,6 +82,7 @@ import {
   createsEntry,
   localRead,
   mediaMoves,
+  collectionColumns,
   overlay,
   redirectConfig,
   revisionFor,
@@ -1060,7 +1060,11 @@ export class Actions {
     } else if (r.kind === "CollectionModel" && method === "update" && temporary(r.id)) {
       // Until creation resolves, no saved row can prove this clear is a no-op.
       const settings = obj(input.settings);
-      requiresReview = collectionClears(settings).length > 0 || removesColumns(settings);
+      if (collectionColumns(settings))
+        throw new ActionApplyError(
+          "Wait for EmDash to save the collection before replacing its list columns.",
+        );
+      requiresReview = collectionClears(settings).length > 0;
     } else if (method === "updateTerm" && (temporary(r.id) || temporary(input.id))) {
       if (obj(input.patch).slug !== undefined)
         throw new ActionApplyError("Wait for the term to be saved before changing its slug.");
@@ -1073,6 +1077,12 @@ export class Actions {
       !temporary(String(input.revision).replace(/^revision:/, ""))
     ) {
       const check: EditCheck = { preview };
+      if (
+        r.kind === "CollectionModel" &&
+        method === "update" &&
+        collectionColumns(obj(input.settings))
+      )
+        check.pendingCollectionEdits = this.#pending(view, epoch);
       if (
         r.kind === "CollectionModel" &&
         (method === "updateField" || method === "deleteField") &&
@@ -1114,6 +1124,15 @@ export class Actions {
     }
     if (method === "unschedule" && !preview.cancelScheduledAt)
       throw new ActionApplyError("Wait for the schedule to be saved before cancelling it.");
+    if (preview.previousColumns !== undefined)
+      await authorize(view.queue, {
+        title: "Review EmDash collection columns",
+        description: "Compare the current columns with the replacement list.",
+        subresources: requirements(this.grant.origin, [
+          ["model", str(r.id), str(preview.targetId)],
+        ]),
+        containsRestrictedData: false,
+      });
     if (preview.previousBylineSlug && preview.previousBylineSlug !== obj(input.patch).slug)
       await authorize(view.queue, {
         title: "Review EmDash byline URL",

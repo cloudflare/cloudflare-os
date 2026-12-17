@@ -873,10 +873,47 @@ export function collectionUpdate(saved: Data, settings: Data) {
   return { ...settings, admin };
 }
 
+/** Preserve the distinction between default columns and an explicit empty selection. */
+export function collectionColumns(settings: Data): string[] | undefined {
+  const columns = obj(settings.admin ?? {}).listColumns;
+  if (columns === undefined) return;
+  if (!Array.isArray(columns) || !columns.every((value) => typeof value === "string"))
+    throw new Error("Expected collection list column slugs.");
+  return columns;
+}
+
+/** Follow the branch in order. If a prior change was rejected or the
+ * collection changed, later replacements must still match their own base. */
+export function previewColumns(saved: Data, changes: Change[], stale?: Set<string>) {
+  let columns = collectionColumns(saved) ?? null;
+  for (const change of changes) {
+    if (
+      change.ref.kind !== "CollectionModel" ||
+      change.method !== "update" ||
+      change.ref.id !== saved.slug ||
+      stale?.has(change.key)
+    )
+      continue;
+    const next = collectionColumns(obj(change.args.settings));
+    if (!next) continue;
+    if (
+      change.targetId !== saved.id ||
+      JSON.stringify(change.previousColumns) !== JSON.stringify(columns)
+    ) {
+      stale?.add(change.key);
+      continue;
+    }
+    columns = next;
+  }
+  return columns;
+}
+
 /** Fold the catalog in queue order. An invalid reorder changes no positions,
  * including on the individual model reads that use the same validation. */
 export function previewCatalog(saved: Data[], changes: Change[], stale: Set<string>) {
-  const items = new Map(saved.map((item) => [item.slug, pick(item, "slug label sortOrder")]));
+  const items = new Map(
+    saved.map((item) => [item.slug, pick(item, "id slug label sortOrder admin")]),
+  );
   let sort = false;
   for (const change of changes) {
     if (stale.has(change.key)) continue;
@@ -885,6 +922,11 @@ export function previewCatalog(saved: Data[], changes: Change[], stale: Set<stri
       const item = items.get(change.ref.id);
       const settings = obj(change.args.settings);
       if (item) {
+        if (collectionColumns(settings)) {
+          const columns = previewColumns(item, [change], stale);
+          if (stale.has(change.key)) continue;
+          item.admin = { listColumns: columns };
+        }
         Object.assign(item, pick(settings, "label sortOrder"));
         if (settings.sortOrder !== undefined) sort = true;
       }
