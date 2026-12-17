@@ -13934,10 +13934,8 @@ class OverseerImpl implements AgentHooks {
       let leaveSession = this.joinSession({kind: "build", profileId});
       try {
         await this.ensureObserver(profileId, clientUser, "workspace", opts.configureCb, opts.open);
-        if (this.liveTransfer()?.to.id === profileId) {
-          await this.completeTransfer(profileId);
-          return {role: "build"};
-        }
+        // Where it has to wait (see completeTransfer()), they have the access they had.
+        if (await this.completeTransfer(profileId)) return {role: "build"};
       } catch (err) {
         // Refused as an owner-to-be: a collaborator who only uses gadgets keeps those.
         if (sharing.getEffectiveAccess(profileId)?.role !== "use") throw err;
@@ -14484,8 +14482,8 @@ class OverseerImpl implements AgentHooks {
 
   /**
    * Give this workspace to `profileId`, the user the transfer held is for, who has just been
-   * verified as an observer of it (see authorizeCollaborator()). Changes nothing unless a live
-   * transfer names them.
+   * verified as an observer of it (see authorizeCollaborator()). Resolves whether it changed
+   * hands: it changes nothing unless a live transfer names them.
    *
    * In one transaction: the owner changes; everything the previous owner shared becomes the new
    * owner's, and the previous owner a "build" collaborator or nobody
@@ -14501,14 +14499,14 @@ class OverseerImpl implements AgentHooks {
    * give, and the feedback report it was given with is told.
    *
    * Every session is then ended, as after a revocation, so that each opens again under the new
-   * owner. Throws, changing nothing, while a decision is being applied on a connection it would
-   * remove.
+   * owner. It does not change hands while a decision is being applied on a connection it would
+   * remove: the transfer stays held.
    */
-  async completeTransfer(profileId: string): Promise<void> {
+  async completeTransfer(profileId: string): Promise<boolean> {
     let sharing = await this.getSharingManager();
     let transfer = this.liveTransfer();
     let previousUserId = this.ownerId;
-    if (!transfer || !previousUserId || transfer.to.id !== profileId) return;
+    if (!transfer || !previousUserId || transfer.to.id !== profileId) return false;
     let {from, to, keepPreviousOwner} = transfer;
     let userId = this.users.idFromName(to.id).toString();
     let observer = this.storage.observers.get(to.id);
@@ -14518,8 +14516,9 @@ class OverseerImpl implements AgentHooks {
     if (gatekeepers.some(gatekeeper => actsAsOwner(gatekeeper) &&
         Array.from(this.storage.actions.pendingByGatekeeper.get(gatekeeper.id))
             .some(action => this.#deciding.has(action.id)))) {
-      throw new Error("A decision on one of this workspace's requests is still in progress. " +
-          "Try again once it finishes.");
+      this.logger.info("ownership transfer waits for a decision in progress",
+          {event: "workspace.ownership.transfer.deferred"});
+      return false;
     }
     let grant = this.storage.ownerAdminGrant.get();
     let endedGrant = grant && isAdminGrantLive(grant) ? {...grant, revokedAt: new Date()} : undefined;
@@ -14572,6 +14571,7 @@ class OverseerImpl implements AgentHooks {
     // At once, as after any revocation: a previous owner who is left out holds a session until
     // it. A directory sync it cuts short is tried again from the alarm the updates above arm.
     this.scheduleAccessRestart("Gadget restarted because its ownership was transferred.");
+    return true;
   }
 
   // Set once this instance has given the workspace to a new owner, until the restart replaces it.
@@ -15446,10 +15446,11 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
 
     try {
       await impl.authorizeCollaborator(to.id, newOwner);
-    } catch (err) {
-      // Held for them to open: nothing here names what could not be verified.
+    } catch {
+      // Held for them to open. What could not be verified is theirs to be told when they do, and
+      // names connections and accounts: none of it is logged.
       impl.logger.info("ownership transfer waits for its new owner", {
-        event: "workspace.ownership.transfer.held", error: err,
+        event: "workspace.ownership.transfer.held",
       });
     }
     let completed = impl.ownerId === impl.users.idFromName(to.id).toString();
@@ -16578,6 +16579,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   async grantAdminAccess(options?: { reportId?: string }): Promise<AdminAccessGrant> {
     let policy = await this.#ownerGrantPolicy();
     let giver = await this.#getClientProfile();
+    let sharing = await this.impl.getSharingManager();
     let reportId = options?.reportId;
     if (!this.impl.ownerId) throw new Error("Workspace has been deleted.");
     // As the account-wide grant does: a report's switch is said first.
@@ -16597,9 +16599,14 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
           { scope: "workspace", workspaceId, grantId: live && isAdminGrantLive(live) ? live.id : undefined });
     }
     // Nothing is awaited from here until the grant is put: the workspace is still its owner's,
-    // and the caller may still give its grant.
+    // and the caller may still give its grant. A session outlives its access until the restart a
+    // removal schedules, so a caller whose access went meanwhile, as a previous owner's does when
+    // the workspace changes hands without them, gives none.
     if (!this.impl.ownerId) throw new Error("Workspace has been deleted.");
     this.#requireGrantGiver();
+    if (!this.isOwner && sharing.getEffectiveAccess(this.clientProfileId)?.role !== "build") {
+      throw new Error("You no longer have access to this workspace.");
+    }
     let stored = this.impl.storage.ownerAdminGrant.get();
     // The live grant with its later end and the caller as who gave it, still naming the report
     // it named before.

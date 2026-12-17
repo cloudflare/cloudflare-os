@@ -1015,7 +1015,8 @@ content request for the previous owner's workspace gives no grant once it has ch
 
 Every session on the workspace then ends at once, as after a revocation, and each opens again
 under the new owner. The workspace does not change hands while a decision is being applied on a
-connection the change would remove: it stays held, for the next time its new owner opens it.
+connection the change would remove: it stays held, for the next time its new owner opens it, and
+they open it meanwhile with the access they already had.
 
 **Grants to admins.** The workspace's own grant ends with the change, as one its new owner did
 not give, and the feedback report it was given with is told. A grant an approval gave stands

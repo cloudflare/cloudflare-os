@@ -400,6 +400,7 @@ export class SharingManager {
     let hash = await hashShareKey(opts.rawKey);
     let keyRecord = this.storage.shareKeys.get(hash);
     if (!keyRecord) return "unknown";
+    let transfers = this.#transfers;
 
     // Edges point at the link, not the individual key, so a link's keys collapse to one grant.
     // A copy of a link is an alias; follow it to the link that owns the metadata.
@@ -441,6 +442,9 @@ export class SharingManager {
       // setting ownerInvitesOnly, so check again right before the write.
       let profile = await opts.fetchProfile();
       this.#requireShareLinksAllowed({ redeeming: true });
+      // The workspace may have changed hands meanwhile, which can revoke the link or drop this
+      // copy of it: the key is theirs to try again, as it then stands.
+      if (this.#transfers !== transfers) return "revoked";
       this.storage.collaborators.put({ profile, addedBy: edges });
     }
   }

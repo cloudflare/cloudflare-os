@@ -2218,6 +2218,28 @@ describe("transferOwnership", () => {
     expect([...storage.shareKeys.list()].filter(key => key.alias !== undefined)).toEqual([]);
   });
 
+  it("admits nobody by a key whose redemption the handoff overtook", async () => {
+    const { storage, mgr } = makeManager();
+    seedCollaborator(storage, "alice", [userEdge(OWNER)]);
+    const alice = { profileId: "alice", isOwner: false };
+    const { linkId } = await mgr.createShareLink({ caller: alice, grant: "workspace" });
+    const { key: copy } = await mgr.newShareLinkKey({
+      caller: { profileId: OWNER, isOwner: true }, linkId, requireViewSharing: async () => {},
+    });
+
+    // The previous owner redeems the copy for the first time as the workspace changes hands.
+    const redeemed = await mgr.redeemShareKey({
+      rawKey: copy, profileId: OWNER,
+      fetchProfile: async () => {
+        mgr.transferOwnership(profile(OWNER), NEW_OWNER, false);
+        return profile(OWNER);
+      },
+    });
+
+    expect(redeemed).toBe("revoked");
+    expect(mgr.getEffectiveAccess(OWNER)).toBeUndefined();
+  });
+
   it("makes the previous owner's default the new owner's when theirs is dropped", () => {
     const { storage, mgr } = makeManager();
     // The new owner no longer holds build, so their default link goes: it must not first cost
