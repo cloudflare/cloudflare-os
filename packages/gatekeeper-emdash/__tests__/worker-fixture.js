@@ -1276,6 +1276,29 @@ export class Test extends DurableObject {
       throw Error("lost replacement grant");
     await oauthAccount([], mediaScopes, "unconfirmed", await oauthUser.reconnect());
     await oauthUser.revoke();
+    const limited = await oauthAccount(
+      ["asset", "users"],
+      "media:read media:write admin",
+      "pat-switch",
+    );
+    if ((await limited.describe()).grantedResourceTypeIds.join() !== "asset")
+      throw Error("expected limited consent");
+    const { url: replaceUrl } = await limited.reconnect();
+    const replaced = await worker.fetch(
+      new Request(replaceUrl, {
+        method: "POST",
+        headers: { Origin: new URL(replaceUrl).origin },
+        body: new URLSearchParams({ token: "ec_pat_viewer", replace: "yes" }),
+      }),
+      this.env,
+      this.ctx,
+    );
+    if (!(await replaced.text()).includes("fake-reconnect"))
+      throw Error("personal token had to cover a denied OAuth card");
+    await limited.commitReconnect(await this.env.TEST.getByName("reconnect").stage());
+    if ((await limited.describe()).grantedResourceTypeIds.join() !== "asset")
+      throw Error("personal token acquired a denied OAuth card");
+    await limited.revoke();
     return {
       reconnected: true,
       oauth: true,

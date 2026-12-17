@@ -1460,7 +1460,7 @@ export interface EmDashUsers {
   /** Lists signup domains and default roles, including pending changes on this branch. */
   listDomains(): Promise<{ domain: string; defaultRole: EmDashRole; enabled: boolean }[]>;
 
-  /** Adds a signup domain. */
+  /** Adds an enabled signup domain. Wait for approval and reread listDomains() before editing or deleting it. */
   addDomain(domain: string, defaultRole: EmDashRole): Promise<void>;
 
   /** Updates a domain's signup policy. */

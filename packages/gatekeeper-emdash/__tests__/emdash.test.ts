@@ -17491,6 +17491,26 @@ describe("domain behavior and observer coverage", () => {
       true,
     ]);
   });
+  it("does not retarget a follow-up edit when a different administrator adds the domain", async () => {
+    const { session, queue, get, send, actions } = setup();
+    const ref = { kind: "Users" } as const;
+    const users = await session(ref, "edit");
+    const create = users.write("addDomain", { domain: " NEW.org ", defaultRole: "author" });
+    const disable = users.write("updateDomain", { domain: "new.ORG", patch: { enabled: false } });
+    await Promise.all([create, expect(disable).rejects.toThrow("pending domain addition")]);
+    const saved = { domain: "new.org", enabled: true, defaultRole: 40 };
+    get.mockResolvedValue({ domains: [saved] });
+    await expect(users.write("deleteDomain", { domain: "New.org" })).rejects.toThrow(
+      "pending domain addition",
+    );
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+    expect(await users.read("listDomains")).toEqual([{ ...saved, defaultRole: "editor" }]);
+    send.mockRejectedValueOnce(new ProviderError(409, "CONFLICT"));
+    const [id] = queue.submitAction.mock.calls[0];
+    expect((await actions.applyResult(id, "edit")).failed?.message).toContain("already allowed");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await users.read("listDomains")).toEqual([{ ...saved, defaultRole: "editor" }]);
+  });
   it("replays signup policy in branch order without exposing the private inventory", async () => {
     const { session, queue, get } = setup();
     const ref = { kind: "Users" } as const;
@@ -17512,11 +17532,11 @@ describe("domain behavior and observer coverage", () => {
       { domain: "existing.org", enabled: false, defaultRole: "editor" },
       { domain: "new.org", enabled: true, defaultRole: "subscriber" },
     ]);
-    await users.write("updateDomain", { domain: "New.org", patch: { defaultRole: "author" } });
+    await users.write("updateDomain", { domain: "Existing.org", patch: { defaultRole: "author" } });
     await users.write("addDomain", { domain: "REMOVE.org", defaultRole: "subscriber" });
     expect(await users.read("listDomains")).toEqual([
-      { domain: "existing.org", enabled: false, defaultRole: "editor" },
-      { domain: "new.org", enabled: true, defaultRole: "author" },
+      { domain: "existing.org", enabled: false, defaultRole: "author" },
+      { domain: "new.org", enabled: true, defaultRole: "subscriber" },
       { domain: "remove.org", enabled: true, defaultRole: "subscriber" },
     ]);
     expect(await other.read("listDomains")).toEqual([

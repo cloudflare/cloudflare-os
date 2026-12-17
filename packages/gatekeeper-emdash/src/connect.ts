@@ -297,12 +297,18 @@ export class EmDashAccount extends McpAccountBase<Env> {
       if (!/^ec_pat_[a-zA-Z0-9_-]+$/.test(token)) throw new Error("Invalid EmDash token.");
       this.ctx.storage.kv.put(key, token);
     }
-    const types = this.ctx.storage.kv.get<string[]>("requestedTypes") ?? [];
+    const additions = this.ctx.storage.kv.get<string[] | boolean>("requestedExpansion");
+    const expanding = Array.isArray(additions) ? additions.length > 0 : !!additions;
+    // OAuth may have consented to fewer cards than the original request.
+    // Keep that request for OAuth retries, but a PAT has no scope response
+    // to filter it. Only probe and advertise the currently granted cards.
+    const types =
+      token && !expanding && this.hasConnectedServer()
+        ? this.#granted(this.#types(), this.grantedOAuthScope())
+        : (this.ctx.storage.kv.get<string[]>("requestedTypes") ?? []);
     const scopes = new Set(this.#consentScopes(types));
     this.ctx.storage.kv.put("types:" + id, types);
-    const additions = this.ctx.storage.kv.get<string[] | boolean>("requestedExpansion");
-    if (Array.isArray(additions) ? additions.length : additions)
-      this.ctx.storage.kv.put("expansion:" + id, additions);
+    if (expanding) this.ctx.storage.kv.put("expansion:" + id, additions);
     try {
       const outcome = await this.beginConnect(nonce, {
         endpoint: endpoint(origin),

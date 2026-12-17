@@ -888,6 +888,7 @@ function simulateList(
     // EmDash returns the complete policy. Its create route trims the domain,
     // and every lookup compares lowercase names. Duplicate adds do not replace a rule.
     const rules = new Map(items.map((item) => [str(item.domain).toLowerCase(), item]));
+    const conflicted = new Set<string>();
     for (const change of changes) {
       if (
         !sameResource(r, change) ||
@@ -897,9 +898,10 @@ function simulateList(
       const domain = str(change.args.domain).toLowerCase();
       if (change.method === "addDomain") {
         const key = domain.trim();
-        if (!rules.has(key))
-          rules.set(key, { domain: key, defaultRole: change.args.defaultRole, enabled: true });
-      } else if (change.method === "deleteDomain") rules.delete(domain);
+        if (rules.has(key)) conflicted.add(key);
+        else rules.set(key, { domain: key, defaultRole: change.args.defaultRole, enabled: true });
+      } else if (conflicted.has(domain)) continue; // Older queues can still contain follow-ups.
+      else if (change.method === "deleteDomain") rules.delete(domain);
       else {
         const rule = rules.get(domain);
         const patch = obj(change.args.patch);

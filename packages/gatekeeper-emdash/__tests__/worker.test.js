@@ -221,6 +221,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
         const form = new URLSearchParams(await req.text());
         const granted = new Map([
           ["asset-only", "media:read media:write"],
+          ["pat-switch", "media:read"],
           ["replacement", "media:read media:write"],
           ["narrowed", "content:read"],
           ["unchanged", "media:read media:write"],
@@ -242,6 +243,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           throw Error("missing PKCE verifier or unknown code");
         const code = form.get("code");
         const distinct = [
+          "pat-switch",
           "swapped",
           "dropped-admin",
           "partial-schema",
@@ -267,6 +269,8 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
         revoked.some(({ token }) => req.headers.get("Authorization") === "Bearer " + token) ||
         ![
           "Bearer fake-access-token",
+          "Bearer ec_pat_viewer",
+          "Bearer pat-switch-token",
           "Bearer subscriber-token",
           "Bearer analyzer-token",
           "Bearer executor-token",
@@ -820,6 +824,8 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
     { token: "unconfirmed-refresh" },
     { token: "replacement-token" },
     { token: "replacement-refresh" },
+    { token: "pat-switch-token" },
+    { token: "pat-switch-refresh" },
   ]);
   assert.equal(titles.site, "B");
   assert.equal(titles.writer, "New title");

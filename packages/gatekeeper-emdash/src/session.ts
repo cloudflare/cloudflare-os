@@ -1249,6 +1249,7 @@ export class Actions {
       ref.kind !== "CollectionModel" &&
       ref.kind !== "Schema" &&
       ref.kind !== "Taxonomy" &&
+      !(ref.kind === "Users" && method.endsWith("Domain")) &&
       !(ref.kind === "Taxonomies" && method === "create") &&
       !(ref.kind === "Menu" && method === "reorder") &&
       !(ref.kind === "WidgetArea" && ["addWidget", "deleteWidget", "reorder"].includes(method))
@@ -1745,6 +1746,22 @@ export class Actions {
               "The translation source is pending deletion. Choose another byline.",
             );
         }
+        this.#submitting.set(change, view.branch);
+      } else if (r.kind === "Users" && method.endsWith("Domain")) {
+        // The domain is the only address. A failed create must never let a
+        // follow-up edit land on a rule another administrator created.
+        if (
+          this.#pendingAndSubmitting(view).some(
+            (prior) =>
+              prior.epoch === epoch &&
+              prior.ref.kind === "Users" &&
+              prior.method === "addDomain" &&
+              str(prior.args.domain).trim().toLowerCase() === input.domain,
+          )
+        )
+          throw new ActionApplyError(
+            "Wait for the pending domain addition to succeed, then check listDomains() before changing this rule.",
+          );
         this.#submitting.set(change, view.branch);
       } else if (r.kind === "Asset") {
         if (method === "replaceImage") this.#checkPendingImage(view, r, epoch);
