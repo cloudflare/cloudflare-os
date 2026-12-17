@@ -7,9 +7,14 @@ import type { ToggleSetting } from './settingDefinition'
 // elsewhere meanwhile, and may be another account's. Held in an object, as state must not be a stub.
 type Read = { api: ApiSession['api']; checked: boolean | null }
 
-// Each reader's way to hear a change made by another (the Settings page and search each read it),
-// so that neither shows what the other changed.
+// Each reader's way to hear what another read or changed (the Settings page and search each read
+// it), so that both always show the same.
 const listeners = new Set<(read: Read) => void>()
+// Bumped by each change, so that a read begun before one is not shown over it.
+let writes = 0
+const publish = (read: Read) => {
+  for (const listener of listeners) listener(read)
+}
 
 /**
  * Whether the user is emailed when something is shared with them, kept with the account. None
@@ -32,9 +37,10 @@ export const useShareEmailSetting = (enabled = true): ToggleSetting | undefined 
     // Over a lost connection it could only fail; the new connection's `api` reads it.
     if (reconnecting || !enabled) return
     let cancelled = false
+    const before = writes
     api.getShareEmailsEnabled().then(
       (checked) => {
-        if (!cancelled) setRead({ api, checked })
+        if (!cancelled && writes === before) publish({ api, checked })
       },
       // What was read stays; with nothing read, there is nothing to offer.
       () => {},
@@ -57,8 +63,9 @@ export const useShareEmailSetting = (enabled = true): ToggleSetting | undefined 
     remote: true,
     checked,
     set: async (next) => {
+      writes++
       await api.setShareEmailsEnabled(next)
-      for (const listener of listeners) listener({ api, checked: next })
+      publish({ api, checked: next })
     },
   }
 }
