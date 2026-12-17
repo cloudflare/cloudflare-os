@@ -2759,6 +2759,38 @@ describe("queued changes", () => {
       );
     },
   );
+  it("refuses to resubmit legacy columns with Quick Create unless they are explicitly replaced", async () => {
+    const { session, queue, get, actions, send } = setup();
+    const schema = await session({ kind: "CollectionModel", id: "posts" });
+    const legacy = ["a", "b", "c", "d", "e"];
+    const saved = { ...model, admin: { listColumns: legacy, quickCreate: true } };
+    const toggle = () => schema.write("update", { settings: { admin: { quickCreate: false } } });
+    get.mockResolvedValue({ item: saved });
+    await expect(toggle()).rejects.toThrow("explicit replacement");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    get.mockResolvedValue({ item: model });
+    await toggle();
+    get.mockResolvedValue({ item: saved });
+    expect(await schema.read("read")).toMatchObject({ admin: saved.admin });
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+      "explicit replacement",
+    );
+    expect(send).not.toHaveBeenCalled();
+    const listColumns = legacy.slice(0, 4);
+    await schema.write("update", { settings: { admin: { listColumns } } });
+    expect(queue.submitAction.mock.calls[1][1].autoApprovable).toBe(false);
+    await toggle();
+    expect(await schema.read("read")).toMatchObject({ admin: { listColumns, quickCreate: false } });
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    get.mockResolvedValue({ item: { ...model, admin: { listColumns, quickCreate: true } } });
+    await actions.apply(queue.submitAction.mock.calls[2][0]);
+    expect(send).toHaveBeenLastCalledWith(
+      "PUT",
+      "schema/collections/posts",
+      { admin: { listColumns, quickCreate: false } },
+      undefined,
+    );
+  });
   it("merges partial editor settings in branch order and uses fresh values at dispatch", async () => {
     const { session, get, actions, queue, send } = setup();
     const ref = { kind: "CollectionModel", id: "posts" } as const;
@@ -5365,6 +5397,10 @@ describe("MCP and REST adapters", () => {
   it.each([
     [403, "INSUFFICIENT_SCOPE", "media:write"],
     [403, "FORBIDDEN", "media:write"],
+    [400, "INVALID_TYPE", "allowed upload types"],
+    [400, "VALIDATION_ERROR", "site's upload limit"],
+    [503, "INVALID_TYPE", "may or may not have taken effect"],
+    [400, "OTHER", "may or may not have taken effect"],
     [413, "PAYLOAD_TOO_LARGE", "Use a smaller file"],
     [413, "HTTP_ERROR", "may or may not have taken effect"],
     [503, "PAYLOAD_TOO_LARGE", "may or may not have taken effect"],
@@ -5432,6 +5468,62 @@ describe("MCP and REST adapters", () => {
       expect(store.get("allocation:totalBytes")).toBe(0);
     },
   );
+  it.each([
+    ["image/jpeg", 8 * 1024 * 1024 + 1],
+    ["image/png", 10 * 1024 * 1024],
+    ["image/webp", 16 * 1024 * 1024],
+  ] as const)(
+    "keeps a saved hash for %s beyond EmDash's 8 MiB streamed hash limit",
+    async (contentType, size) => {
+      const { session, queue, actions, send, api, get } = setup();
+      const library = await session({ kind: "MediaLibrary" });
+      const filename = "cover." + contentType.split("/")[1];
+      const id = await library.write("upload", {
+        file: { filename, contentType, bytes: new Uint8Array(size), size },
+      });
+      const item = {
+        id: "saved",
+        filename,
+        size,
+        mimeType: contentType,
+        status: "ready",
+        contentHash: "sha1:large",
+        storageKey: "image",
+      };
+      send.mockResolvedValueOnce({ item });
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith("POST", "media", expect.any(FormData));
+      const form = send.mock.calls[0][2] as FormData;
+      expect(form.get("file")).toMatchObject({ name: filename, type: contentType, size });
+      expect(form.get("deduplicate")).toBe("false");
+      expect(api.uploadTarget).not.toHaveBeenCalled();
+      get.mockResolvedValue({ item });
+      expect(await library.child("Asset", id).read("read")).toMatchObject({
+        replacementVersion: expect.any(String),
+      });
+    },
+  );
+  it.each([
+    ["image/jpeg", 8 * 1024 * 1024],
+    ["application/pdf", 8 * 1024 * 1024 + 1],
+  ] as const)("keeps signed uploads for %s at %i bytes", async (contentType, size) => {
+    const { session, actions, queue, send } = setup();
+    const library = await session({ kind: "MediaLibrary" });
+    await library.write("upload", {
+      file: { filename: "photo", contentType, size, bytes: new Uint8Array(size) },
+    });
+    send
+      .mockResolvedValueOnce({ mediaId: "saved", uploadUrl: "https://storage.example.com/pending" })
+      .mockResolvedValueOnce({ item: { id: "saved", size } });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(send).toHaveBeenNthCalledWith(
+      1,
+      "POST",
+      "media/upload-url",
+      expect.objectContaining({ size, contentType }),
+    );
+  });
   it("confirms a large staged upload only after approval and releases the file", async () => {
     const { api, session, actions, queue, send, store } = setup();
     const bytes = new Uint8Array(1024 * 1024 + 1);

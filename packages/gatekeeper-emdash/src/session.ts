@@ -291,7 +291,7 @@ const referencePaths: Record<string, string[]> = {
   "Maintenance.retryMediaWork": ["contentId"],
 };
 
-// Multipart and MCP uploads can deduplicate to an existing published asset.
+// Multipart uploads can deduplicate to an existing published asset.
 // Resolve handles before submission. Never silently retarget a queued
 // mutation to the result of an upload when applying older journal entries.
 function requireSavedAsset(ref: Ref, method: string, args: Data) {
@@ -1080,7 +1080,7 @@ export class Actions {
       if (
         r.kind === "CollectionModel" &&
         method === "update" &&
-        collectionColumns(obj(input.settings))
+        obj(input.settings).admin !== undefined
       )
         check.pendingCollectionEdits = this.#pending(view, epoch);
       if (

@@ -763,7 +763,9 @@ export interface EmDashMediaLibrary {
   /** Opens one existing asset. */
   getAsset(id: string): Promise<EmDashLibraryAsset>;
 
-  /** Uploads a file. Wait for the saved ID before making changes. EmDash can reuse an existing asset. */
+  /** Uploads a file. Wait for the saved ID before making changes. EmDash can reuse an existing asset.
+   * JPEG, PNG and WebP files over 8 MiB use multipart to preserve the saved hash for replaceImage.
+   * Allow room for multipart overhead in the site's upload limit. */
   upload(
     file: EmDashFile,
     options?: EmDashUploadOptions & { folderId?: string },

@@ -2,6 +2,7 @@ import {
   bylineUrlMatches,
   collectionUpdate,
   collectionColumns,
+  validColumns,
   previewColumns,
   sameRedirect,
   fieldMigrationNeeded,
@@ -183,15 +184,14 @@ function only(value: unknown, keys: string) {
 const imageDimension = (value: unknown) =>
   typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 2_147_483_647;
 
+const replaceableTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
+
 function requireReplacementImage(args: Data, mimeType: unknown, status: unknown) {
   if (status !== undefined && status !== "ready")
     throw new ActionApplyError("Wait for the image to be ready before replacing it.");
   const mime = imageMime(mimeType);
   const file = obj(args.file);
-  if (
-    !["image/jpeg", "image/png", "image/webp"].includes(mime) ||
-    imageMime(file.contentType) !== mime
-  )
+  if (!replaceableTypes.has(mime) || imageMime(file.contentType) !== mime)
     throw new ActionApplyError("Use the same MIME type as the saved JPEG, PNG or WebP image.");
   if (!file.size) throw new ActionApplyError("Choose a nonempty replacement image.");
   const { width, height } = obj(args.dimensions);
@@ -466,6 +466,13 @@ function uploadType(file: Data) {
   );
 }
 
+function validateColumns(columns: unknown) {
+  if (columns !== undefined && !validColumns(columns))
+    throw new ActionApplyError(
+      "EmDash cannot save these list columns. Supply an explicit replacement for review with at most four valid field slugs.",
+    );
+}
+
 export function projectChange(ref: Ref, method: string, args: Data) {
   requireWriteAccess(ref, method, args);
   checkContentKeys(ref, method, args);
@@ -571,16 +578,7 @@ export function projectChange(ref: Ref, method: string, args: Data) {
   }
   if (value.admin !== undefined) {
     const admin = only(value.admin, "listColumns quickCreate");
-    const columns = admin.listColumns;
-    if (
-      columns !== undefined &&
-      (!Array.isArray(columns) ||
-        columns.length > 4 ||
-        columns.some((slug) => typeof slug !== "string" || !/^[a-z][a-z0-9_]{0,62}$/.test(slug)))
-    )
-      throw new ActionApplyError(
-        "Supply at most four valid field slugs for the collection list columns.",
-      );
+    validateColumns(admin.listColumns);
     value.admin = admin;
   }
   if (value.fields)
@@ -639,7 +637,17 @@ function menuItem(x: Data) {
 const fileOptions = "alt caption fieldId blockType blockVersion ensureUniqueFilename";
 // Both REST upload routes check permissions before allocating or storing
 // media. Never classify later storage or confirmation failures this way.
-function uploadPermission(error: unknown) {
+function uploadRefusal(error: unknown): never {
+  if (error instanceof ProviderError && error.status === 400) {
+    if (error.code === "VALIDATION_ERROR")
+      throw new ActionApplyError(
+        "EmDash rejected the upload request. Check the site's upload limit, filename and MIME type.",
+      );
+    if (error.code === "INVALID_TYPE")
+      throw new ActionApplyError(
+        "EmDash rejected this file type. Check the site's allowed upload types.",
+      );
+  }
   if (
     error instanceof ProviderError &&
     error.status === 403 &&
@@ -648,6 +656,7 @@ function uploadPermission(error: unknown) {
     throw new ActionApplyError(
       "EmDash refused the upload. Use a connection with media:write and an account allowed to upload files.",
     );
+  throw error;
 }
 
 async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
@@ -659,14 +668,18 @@ async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
     contentType = str(file.contentType);
   // EmDash deduplicates by hash before applying placement, names or metadata.
   const withText = options.alt !== undefined || options.caption !== undefined;
-  const needsNewAsset = folderId || withText || options.ensureUniqueFilename;
+  // EmDash 1.7.1 stops hashing signed and streamed files above 8 MiB.
+  // Multipart keeps large originals versioned. Preserve the fresh asset
+  // guarantee of the signed route, even when a matching file exists.
+  const largeImage = bytes.length > 8 * 1024 * 1024 && replaceableTypes.has(contentType);
+  const needsNewAsset = folderId || withText || options.ensureUniqueFilename || largeImage;
   // Even an advertised media_upload tool can refuse a read-only token or
   // role before its handler runs. MCP does not distinguish that exception
   // from a failure after storage. Choose REST before dispatch for all sizes.
   // Confirmation cannot check placement if a folder was deleted during
   // upload, or set alt text and captions. Multipart inserts the ready row
   // with its folder foreign key and metadata in one write.
-  if (bytes.length > 1024 * 1024 && !folderId && !withText) {
+  if (bytes.length > 1024 * 1024 && !folderId && !withText && !largeImage) {
     const target = await api
       .send("POST", "media/upload-url", {
         filename,
@@ -675,22 +688,7 @@ async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
         ...metadata,
         deduplicate: false,
       })
-      .catch((error: unknown) => {
-        uploadPermission(error);
-        // This endpoint validates the request and hook output before creating
-        // a pending row. The same error during upload or confirmation is ambiguous.
-        if (error instanceof ProviderError && error.status === 400) {
-          if (error.code === "VALIDATION_ERROR")
-            throw new ActionApplyError(
-              "EmDash rejected the upload request. Check the site's upload limit, filename and MIME type.",
-            );
-          if (error.code === "INVALID_TYPE")
-            throw new ActionApplyError(
-              "EmDash rejected this file type. Check the site's allowed upload types.",
-            );
-        }
-        throw error;
-      });
+      .catch(uploadRefusal);
     const id = seg(target.mediaId);
     await api.uploadTarget(target, bytes);
     const confirmed = await api.send("POST", "media/" + id + "/confirm", { size: bytes.length });
@@ -704,7 +702,6 @@ async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
   for (const [k, v] of Object.entries(metadata)) if (v !== undefined) data.set(k, String(v));
   if (needsNewAsset) data.set("deduplicate", "false");
   const d = await api.send("POST", "media", data).catch((error: unknown) => {
-    uploadPermission(error);
     // EmDash rejects the multipart length or file size before storing any bytes.
     if (
       error instanceof ProviderError &&
@@ -714,7 +711,7 @@ async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
       throw new ActionApplyError(
         "EmDash rejected the upload size. Use a smaller file or raise the site's upload limit to include multipart overhead.",
       );
-    throw error;
+    uploadRefusal(error);
   });
   if (folderId && record(d).folderId !== folderId)
     throw new Error("The site did not store the upload in this folder.");
@@ -1211,7 +1208,9 @@ export async function sendChange(
         throw new ActionApplyError(
           "The collection or its list columns changed. Review the current columns before replacing them.",
         );
-      return put(modelPath(r.id), collectionUpdate(saved, settings));
+      const merged = collectionUpdate(saved, settings);
+      validateColumns(obj(merged.admin).listColumns);
+      return put(modelPath(r.id), merged);
     }
     case "Schema.deleteCollection": {
       const current = await collectionDeletion(api, str(a.slug));
@@ -1825,8 +1824,9 @@ export async function checkEdit(
     const saved = await savedCollection(api, r);
     if (!preview) check.savedCollection = saved;
     const next = collectionColumns(settings);
+    const previous = previewColumns(saved, check.pendingCollectionEdits ?? []);
+    if (settings.admin !== undefined) validateColumns(next ?? previous ?? undefined);
     if (next) {
-      const previous = previewColumns(saved, check.pendingCollectionEdits ?? []);
       if (preview) {
         preview.previousColumns = previous;
         preview.targetId = str(saved.id);

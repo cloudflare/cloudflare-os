@@ -873,6 +873,15 @@ export function collectionUpdate(saved: Data, settings: Data) {
   return { ...settings, admin };
 }
 
+/** EmDash permits more than four columns on legacy reads, but never on writes. */
+export function validColumns(columns: unknown) {
+  return (
+    Array.isArray(columns) &&
+    columns.length <= 4 &&
+    columns.every((slug) => typeof slug === "string" && /^[a-z][a-z0-9_]{0,62}$/.test(slug))
+  );
+}
+
 /** Preserve the distinction between default columns and an explicit empty selection. */
 export function collectionColumns(settings: Data): string[] | undefined {
   const columns = obj(settings.admin ?? {}).listColumns;
@@ -894,8 +903,15 @@ export function previewColumns(saved: Data, changes: Change[], stale?: Set<strin
       stale?.has(change.key)
     )
       continue;
-    const next = collectionColumns(obj(change.args.settings));
-    if (!next) continue;
+    const settings = obj(change.args.settings);
+    if (settings.admin === undefined) continue;
+    const next = collectionColumns(settings);
+    if (!next) {
+      // An omitted list must be copied back on the PUT. A legacy selection
+      // can make that impossible after an earlier change was rejected.
+      if (columns !== null && !validColumns(columns)) stale?.add(change.key);
+      continue;
+    }
     if (
       change.targetId !== saved.id ||
       JSON.stringify(change.previousColumns) !== JSON.stringify(columns)
@@ -922,10 +938,10 @@ export function previewCatalog(saved: Data[], changes: Change[], stale: Set<stri
       const item = items.get(change.ref.id);
       const settings = obj(change.args.settings);
       if (item) {
-        if (collectionColumns(settings)) {
+        if (settings.admin !== undefined) {
           const columns = previewColumns(item, [change], stale);
           if (stale.has(change.key)) continue;
-          item.admin = { listColumns: columns };
+          if (columns !== null) item.admin = { listColumns: columns };
         }
         Object.assign(item, pick(settings, "label sortOrder"));
         if (settings.sortOrder !== undefined) sort = true;
