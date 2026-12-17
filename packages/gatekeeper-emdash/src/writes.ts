@@ -632,7 +632,7 @@ function menuItem(x: Data) {
       x,
       "label type referenceCollection referenceId titleAttr target cssClasses parentIndex",
     ),
-    customUrl: x.url,
+    ...(x.url === undefined ? {} : { customUrl: x.url }),
   };
 }
 const fileOptions = "alt caption fieldId blockType blockVersion ensureUniqueFilename";
@@ -890,13 +890,26 @@ function checkMembers(items: Data[], ids: unknown[]) {
       throw new Error("The item is outside this resource.");
 }
 
-async function recentRevision(api: Source, r: Ref, id: unknown) {
-  const list = await api.tool("revision_list", { collection: r.collection, id: r.id, limit: 50 });
-  const revision = rows(list.items).find(
-    (x) => x.id === id && x.entryId === r.id && x.collection === r.collection,
-  );
-  if (!revision) throw new Error("Choose a recent revision of this entry.");
-  return revision;
+async function selectedRevision(api: Source, r: Ref, id: unknown) {
+  // A single snapshot may fit even when a page of history does not.
+  try {
+    const data = await currentRow(api.get("revisions/" + seg(id)));
+    const revision = data && obj(data.item);
+    if (
+      !revision ||
+      revision.id !== id ||
+      revision.entryId !== r.id ||
+      revision.collection !== r.collection
+    )
+      throw new ActionApplyError("Choose a saved revision of this entry and collection.");
+    return revision;
+  } catch (error) {
+    if (error instanceof ResponseTooLargeError)
+      throw new ActionApplyError(
+        "This revision exceeds the 2 MiB response limit. Review it in EmDash.",
+      );
+    throw error;
+  }
 }
 
 // The comparison's live side contains raw translation groups, including
@@ -907,7 +920,7 @@ async function restoreState(api: Source, r: Ref, selected: Data) {
   const incomplete =
     "EmDash did not expose the restore mode and all live links for this revision. Restore it in EmDash.";
   try {
-    const schema = record(await api.get(modelPath(r.collection), { includeFields: true }));
+    const schema = record(await api.get(modelPath(r.collection)));
     if (!Array.isArray(schema.supports)) throw new ActionApplyError(incomplete);
     if (schema.supports.includes("revisions")) return "draft";
     if (!fields.length) return "live";
@@ -1123,7 +1136,7 @@ export async function sendChange(
     case "TrashedEntry.deletePermanently":
       return del(path() + "/permanent");
     case "Entry.restoreRevision": {
-      const selected = await recentRevision(api, r, a.revisionId);
+      const selected = await selectedRevision(api, r, a.revisionId);
       const state = await restoreState(api, r, selected);
       if (state !== change.restoreState)
         throw new ActionApplyError(
@@ -2021,7 +2034,7 @@ export async function checkEdit(
         throw new ActionApplyError("Read the current draft before restoring a revision.");
       preview.restoreBaseline = revision;
       if (item.scheduledAt != null) preview.restoreScheduledAt = str(item.scheduledAt);
-      const selected = await recentRevision(api, r, a.revisionId);
+      const selected = await selectedRevision(api, r, a.revisionId);
       for (const field of Object.keys(obj(obj(selected.data)._references ?? {}))) fields.add(field);
       preview.restoreState = await restoreState(api, r, selected);
       shared = preview.restoreState !== "draft";

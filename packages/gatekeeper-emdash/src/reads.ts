@@ -82,6 +82,8 @@ export type Result = {
     | string
     | ((TransitionCursor | OrderedEntryCursor | { main?: string } | InboxCursor) & {
         preview?: PreviewState;
+        /** A changed decision can make an earlier, hidden thread visible. */
+        discussionDecisions?: string[];
         /** Queued edits already considered for each redirect in this search. */
         redirectEdits?: Map<string, string>;
         redirectScan?: RedirectScan;
@@ -2644,13 +2646,14 @@ export async function lookup(
       needs.push(...menuNeeds(r, d));
       return result({
         ...pick(d, menuKeys),
-        items: items.map((x) => ({
-          ...pick(
-            x,
-            "id parentId sortOrder label type referenceCollection referenceId target titleAttr cssClasses",
-          ),
-          url: x.customUrl,
-        })),
+        items: items.map((x) => {
+          // EmDash returns nullable link fields but only accepts strings or
+          // omitted properties on creation. Keep a root's parentId null.
+          const optional = pick(x, "referenceCollection referenceId target titleAttr cssClasses");
+          if (x.customUrl != null) optional.url = x.customUrl;
+          for (const key of Object.keys(optional)) if (optional[key] == null) delete optional[key];
+          return { ...pick(x, "id parentId sortOrder label type"), ...optional };
+        }),
       });
     }
     case "Layout.listSections":

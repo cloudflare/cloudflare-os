@@ -142,7 +142,7 @@ export interface EmDashCollectionEntry extends EmDashEntry {
   discardDraft(revision: string): Promise<void>;
 
   /**
-   * Restores a recent revision returned by revisions(). Requires schema read
+   * Restores a saved revision returned by revisions(). Requires schema read
    * access to check whether this restores a draft or replaces live content.
    * If EmDash cannot show every affected live link, restore in EmDash.
    * An existing schedule can publish the restored draft without further approval.
@@ -439,6 +439,7 @@ export interface EmDashDiscussion {
    * Lists open threads by default. Pending threads and replies show their text
    * before EmDash assigns authors and resolves mentions. A preview: comment ID is
    * for display only. List again after approval to edit or remove that comment.
+   * Restart the list if a decision changes which saved threads match while paging.
    */
   list(status?: "open" | "resolved" | "all"): Promise<EmDashCursor<EmDashThreadDetails>>;
 }

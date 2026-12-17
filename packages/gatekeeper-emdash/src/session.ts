@@ -648,6 +648,31 @@ export class Actions {
       this.#checkPendingEntry(view, r, epoch);
     args = this.#arguments(r, method, args, epoch);
     const changes = this.#pending(view, epoch);
+    const discussion = r.kind === "Discussion" && method === "list";
+    const discussionDecisions = discussion
+      ? changes
+          .filter(
+            (change) =>
+              change.ref.kind === "Thread" &&
+              change.ref.collection === r.collection &&
+              change.ref.entry === r.id &&
+              !temporary(change.ref.id) &&
+              (change.method === "delete" ||
+                change.method === "deleteComment" ||
+                (args.status !== "all" &&
+                  (change.method === "setStatus" || change.method === "reply"))),
+          )
+          .map((change) => change.key)
+      : undefined;
+    if (
+      discussion &&
+      cursor &&
+      JSON.stringify(typeof cursor === "object" ? cursor.discussionDecisions : []) !==
+        JSON.stringify(discussionDecisions)
+    )
+      throw new Error(
+        "Thread decisions changed. Start a new discussion list to see the current threads.",
+      );
     const relevant =
       r.kind === "Byline" || r.kind === "Bylines"
         ? await effectiveBylineChanges(this.api, changes)
@@ -853,7 +878,6 @@ export class Actions {
       (r.kind === "MediaLibrary" && method === "listFolders") ||
       (r.kind === "Layout" && method === "listSections");
     const media = (r.kind === "MediaLibrary" || r.kind === "MediaFolder") && method === "list";
-    const discussion = r.kind === "Discussion" && method === "list";
     if (result.cursor && (previous || result.supplementalIds || trackAll || media || discussion)) {
       // A later edit can move any delivered folder, section or redirect
       // beyond the saved cursor, even if no edit was queued yet.
@@ -872,7 +896,11 @@ export class Actions {
       }
       const continuation =
         typeof result.cursor === "string" ? { main: result.cursor } : result.cursor;
-      result.cursor = { ...continuation, preview: { shown, previewIds } };
+      result.cursor = {
+        ...continuation,
+        ...(discussion && { discussionDecisions }),
+        preview: { shown, previewIds },
+      };
     }
     if (r.kind === "Collection" && method === "listTrash") {
       const locale = obj(args.options ?? {}).locale;

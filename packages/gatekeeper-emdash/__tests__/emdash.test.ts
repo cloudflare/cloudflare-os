@@ -97,6 +97,8 @@ function setup(binding: Grant = grant) {
     if (path === "admin/transfer/imports/staged/plan") return stagedResponse;
     if (path === "schema/collections") return { items: [model] };
     if (path === "schema/collections/posts") return { item: model };
+    if (path === "revisions/old" || path === "revisions/saved")
+      return { item: { id: path.split("/")[1], entryId: story.id, collection: "posts", data: {} } };
     if (path === "content/posts/en1") return { item: story, _rev: "1" };
     if (
       path === "content/posts" ||
@@ -4024,7 +4026,7 @@ describe("queued changes", () => {
   it.each(["publish", "restoreRevision"])(
     "withholds only references promoted by a pending %s",
     async (method) => {
-      const { session, get, tool, queue, actions } = setup();
+      const { session, get, queue, actions } = setup();
       const snapshot = {
         id: "d1",
         entryId: "fr1",
@@ -4047,7 +4049,6 @@ describe("queued changes", () => {
           _rev: "1",
         };
       });
-      tool.mockResolvedValue({ items: [snapshot] });
       const posts = await session({ kind: "Collection", id: "posts" }, "editing");
       const french = posts.child("Entry", "fr1");
       const sibling = posts.child("Entry", story.id);
@@ -4070,11 +4071,36 @@ describe("queued changes", () => {
       expect(await sibling.read("references")).toHaveProperty("related");
     },
   );
+  it("fetches a selected snapshot directly without listing a full history", async () => {
+    const { session, get, tool, queue, actions } = setup();
+    const entry = await session(collectionEntry);
+    const revision = { id: "old", entryId: story.id, collection: "posts", data: { title: "Old" } };
+    tool.mockImplementation(async (name, args) => {
+      if (name === "revision_list" && args.limit !== 1) throw new ResponseTooLargeError();
+      return { items: [revision] };
+    });
+    await entry.read("revisions", { limit: 1 });
+    for (const mismatch of [{ id: "wrong" }, { entryId: "wrong" }, { collection: "other" }]) {
+      get
+        .mockResolvedValueOnce({ item: story, _rev: "1" })
+        .mockResolvedValueOnce({ item: { ...revision, ...mismatch } });
+      await expect(entry.write("restoreRevision", { revisionId: "old" })).rejects.toThrow(
+        "this entry",
+      );
+    }
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    get.mockClear();
+    await entry.write("restoreRevision", { revisionId: "old" });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(get.mock.calls.filter(([path]) => path === "revisions/old")).toHaveLength(2);
+    expect(tool.mock.calls.map(([name]) => name)).toEqual(["revision_list", "revision_restore"]);
+  });
   it("refuses missing or changed live link selections even when the restore revision still matches", async () => {
     const { session, get, tool, actions, queue } = setup();
     const entry = await session(collectionEntry);
     let live: Data | null = null;
     get.mockImplementation(async (path) => {
+      if (path === "revisions/old") return { item: old };
       if (path.endsWith("/compare")) return { live };
       if (path.startsWith("schema/")) return { item: { ...model, supports: [] } };
       return { item: story, _rev: "1" };
@@ -4085,7 +4111,6 @@ describe("queued changes", () => {
       collection: "posts",
       data: { _references: { related: ["older"] } },
     };
-    tool.mockResolvedValue({ items: [old] });
     const restore = () => entry.write("restoreRevision", { revisionId: old.id });
     await expect(restore()).rejects.toThrow("all live links");
     live = { _references: { other: [] } };
@@ -4097,7 +4122,7 @@ describe("queued changes", () => {
     await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
       "live reference selection changed",
     );
-    expect(tool.mock.calls.every(([name]) => name === "revision_list")).toBe(true);
+    expect(tool).not.toHaveBeenCalled();
     await restore();
     live = { _references: { related: ["current", "added-by-sibling"], other: ["another"] } };
     await actions.apply(queue.submitAction.mock.calls[1][0]);
@@ -4109,35 +4134,31 @@ describe("queued changes", () => {
       const { session, tool, queue, actions, get } = setup();
       const entry = await session(collectionEntry);
       let usesDrafts = revisions;
-      get.mockImplementation(async (path) =>
-        path.startsWith("schema/")
+      get.mockImplementation(async (path) => {
+        if (path === "revisions/old")
+          return { item: { id: "old", entryId: story.id, collection: "posts", data: {} } };
+        return path.startsWith("schema/")
           ? { item: { ...model, supports: usesDrafts ? ["revisions"] : [] } }
-          : { item: story, _rev: "1" },
-      );
-      tool.mockResolvedValue({
-        items: [
-          { id: "old", entryId: story.id, collection: "posts", data: { title: "Old title" } },
-        ],
+          : { item: story, _rev: "1" };
       });
       await entry.write("restoreRevision", { revisionId: "old" });
       const [id, description] = queue.submitAction.mock.calls[0];
       expect(JSON.stringify(description)).toContain(revisions ? "working draft" : "live entry");
       usesDrafts = !usesDrafts;
       await expect(actions.apply(id)).rejects.toThrow("restore mode changed");
-      expect(tool.mock.calls.every(([name]) => name === "revision_list")).toBe(true);
+      expect(tool).not.toHaveBeenCalled();
     },
   );
   it("shows the existing publication time and rechecks it before restoring a draft", async () => {
     const { session, tool, actions, queue, get } = setup();
     const entry = await session(collectionEntry);
     let scheduledAt = "2031-10-02T14:00:00Z";
-    get.mockImplementation(async (path) =>
-      path.startsWith("schema/")
+    get.mockImplementation(async (path) => {
+      if (path === "revisions/old")
+        return { item: { id: "old", entryId: story.id, collection: "posts", data: {} } };
+      return path.startsWith("schema/")
         ? { item: model }
-        : { item: { ...story, status: "scheduled", scheduledAt }, _rev: "1" },
-    );
-    tool.mockResolvedValue({
-      items: [{ id: "old", collection: "posts", entryId: story.id, data: {} }],
+        : { item: { ...story, status: "scheduled", scheduledAt }, _rev: "1" };
     });
     await entry.write("restoreRevision", { revisionId: "old" });
     const [id, description] = queue.submitAction.mock.calls[0];
@@ -4148,16 +4169,13 @@ describe("queued changes", () => {
     );
     scheduledAt = "2031-10-01T14:00:00Z";
     await expect(actions.apply(id)).rejects.toThrow("schedule changed");
-    expect(tool.mock.calls.every(([name]) => name === "revision_list")).toBe(true);
+    expect(tool).not.toHaveBeenCalled();
   });
   it("reports a restore conflict at the provider as a definite rejection", async () => {
     const { session, tool, actions, queue } = setup();
     const entry = await session(collectionEntry);
     const old = { id: "old", collection: "posts", entryId: story.id, data: {} };
-    tool.mockImplementation(async (name) => {
-      if (name === "revision_list") return { items: [old] };
-      throw new ProviderError(409, "CONFLICT");
-    });
+    tool.mockRejectedValueOnce(new ProviderError(409, "CONFLICT"));
     await entry.write("restoreRevision", { revisionId: old.id });
     await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
       "Read the entry again",
@@ -4168,19 +4186,19 @@ describe("queued changes", () => {
     const { session, get, tool, actions, queue } = setup();
     const entry = await session(collectionEntry);
     let revision = "1";
-    get.mockImplementation(async (path) =>
-      path.startsWith("schema/") ? { item: model } : { item: story, _rev: revision },
-    );
-    const history = { items: [{ id: "old", entryId: story.id, collection: "posts", data: {} }] };
-    tool.mockResolvedValueOnce(history).mockImplementationOnce(async () => {
-      revision = "2";
-      return history;
+    let visits = 0;
+    get.mockImplementation(async (path) => {
+      if (path === "revisions/old") {
+        if (++visits === 2) revision = "2";
+        return { item: { id: "old", entryId: story.id, collection: "posts", data: {} } };
+      }
+      return path.startsWith("schema/") ? { item: model } : { item: story, _rev: revision };
     });
     await entry.write("restoreRevision", { revisionId: "old" });
     const [id, description] = queue.submitAction.mock.calls[0];
     expect(JSON.stringify(description)).toContain("simultaneous edit");
     await expect(actions.apply(id)).rejects.toThrow("entry changed before the restore");
-    expect(tool.mock.calls.map(([name]) => name)).toEqual(["revision_list", "revision_list"]);
+    expect(tool).not.toHaveBeenCalled();
   });
   it("requires Collection for a restore and withholds the old revision in the editing branch", async () => {
     const { session, queue, actions, tool, get, send } = setup();
@@ -4191,8 +4209,6 @@ describe("queued changes", () => {
     await expect(direct.write("restoreRevision", args)).rejects.toThrow("through its collection");
     expect(get).not.toHaveBeenCalled();
     expect(tool).not.toHaveBeenCalled();
-    const old = { id: "old", entryId: story.id, collection: "posts", data: { title: "Earlier" } };
-    tool.mockResolvedValue({ items: [old] });
     const entry = await session(collectionEntry, "editing");
     const other = await session(collectionEntry, "other");
     const { revision } = await entry.read<Data>("read");
@@ -4209,7 +4225,7 @@ describe("queued changes", () => {
     expect(await entry.read("read")).toMatchObject({ title: "News", revision });
   });
   it("withholds discarded and restored reference fields only on the entry whose draft changes", async () => {
-    const { session, get, tool, queue, actions } = setup();
+    const { session, get, queue, actions } = setup();
     const old = {
       collection: "posts",
       entryId: story.id,
@@ -4218,6 +4234,7 @@ describe("queued changes", () => {
     };
     const draft = { ...old, id: "current", data: { _references: { discarded: [] } } };
     get.mockImplementation(async (path) => {
+      if (path === "revisions/old") return { item: old };
       if (path === "revisions/current") return { item: draft };
       if (path === "schema/collections/posts") return { item: model };
       const id = path.split("/")[2];
@@ -4232,7 +4249,6 @@ describe("queued changes", () => {
         _rev: "1",
       };
     });
-    tool.mockResolvedValue({ items: [draft, old] });
     const posts = await session({ kind: "Collection", id: "posts" }, "editing");
     const entry = posts.child("Entry", story.id);
     await entry.write("restoreRevision", { revisionId: old.id });
@@ -7473,6 +7489,45 @@ describe("domain behavior and observer coverage", () => {
       expect(await canRead(api, observed)).toEqual([false]);
     },
   );
+  it("copies a nullable saved menu link through both item creation and MCP replacement", async () => {
+    const { session, get, send, tool, queue, actions } = setup();
+    const sourceMenu = await session({ kind: "Menu", id: "source", locale: "en" });
+    const destination = await session({ kind: "Menu", id: "main", locale: "en" });
+    const row = {
+      id: "original",
+      parentId: null,
+      sortOrder: 0,
+      label: "News",
+      type: "custom",
+      customUrl: "/news",
+      referenceId: null,
+      referenceCollection: null,
+      target: null,
+      titleAttr: null,
+      cssClasses: null,
+    };
+    get.mockImplementation(async (path) =>
+      path === "menus/source"
+        ? { id: "from", name: "source", locale: "en", items: [row] }
+        : { id: "nav", name: "main", locale: "en", items: [] },
+    );
+    const { items } = await sourceMenu.read<{ items: Data[] }>("read");
+    expect(items).toStrictEqual([
+      { id: "original", parentId: null, sortOrder: 0, label: "News", type: "custom", url: "/news" },
+    ]);
+    await destination.write("addItem", { item: items[0] });
+    send.mockResolvedValueOnce({ item: { id: "added" } });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    const expected = { label: "News", type: "custom", customUrl: "/news" };
+    expect(send.mock.calls[0][2]).toEqual(expected);
+    await destination.write("replaceItems", { items });
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    expect(tool).toHaveBeenCalledWith(
+      "menu_set_items",
+      { name: "main", locale: "en", items: [expected] },
+      true,
+    );
+  });
   it("previews a child with the saved parent ID after approving just the parent", async () => {
     const { session, get, send, queue, actions } = setup();
     const menu = await session({ kind: "Menu", id: "main", locale: "en" });
@@ -8394,6 +8449,34 @@ describe("domain behavior and observer coverage", () => {
     await start();
     await actions.apply(queue.submitAction.mock.calls[2][0]);
     expect(send.mock.calls[1][2]).toMatchObject({ body: "Note", _rev: undefined });
+  });
+  it("requires a fresh open-thread cursor after rejecting an earlier resolution", async () => {
+    const { session, get, queue, actions } = setup();
+    const first = {
+      id: "early",
+      entryId: story.id,
+      collection: "posts",
+      status: "open",
+      mentions: [],
+      comments: [],
+    };
+    get.mockImplementation(async (path, args) =>
+      path.endsWith("/threads")
+        ? { items: args?.cursor ? [] : [first], nextCursor: args?.cursor ? undefined : "more" }
+        : { item: story, _rev: "1" },
+    );
+    const notes = (await session(collectionEntry, "editing")).child("Discussion");
+    await notes.child("Thread", "early").write("setStatus", { status: "resolved" });
+    const pages = notes.pages("list", { status: "open" });
+    const all = notes.pages("list", { status: "all" });
+    expect(await pages.next()).toEqual([]);
+    expect(await all.next()).toMatchObject([{ id: "early", status: "resolved" }]);
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    await expect(pages.next()).rejects.toThrow("new discussion list");
+    expect(await all.next()).toEqual([]);
+    expect(await notes.pages("list", { status: "open" }).next()).toMatchObject([
+      { id: "early", status: "open" },
+    ]);
   });
   it("skips a saved thread only when the cursor already delivered its provisional ID", async () => {
     const { session, actions, queue, get, send } = setup();
@@ -11950,12 +12033,6 @@ describe("domain behavior and observer coverage", () => {
       trash: {},
       restoreRevision: { revisionId: "saved" },
     };
-    if (method === "restoreRevision") {
-      const history = {
-        items: [{ id: "saved", entryId: story.id, collection: "posts", data: {} }],
-      };
-      tool.mockResolvedValueOnce(history).mockResolvedValueOnce(history);
-    }
     if (method === "schedule") api.tools = async () => [{ name: "content_schedule" }];
     await entry.write(method, inputs[method] ?? { revision: "1" });
     const dispatch = method === "restoreRevision" || method === "schedule" ? tool : send;
@@ -11963,7 +12040,7 @@ describe("domain behavior and observer coverage", () => {
     await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
       "lockStatus()",
     );
-    expect(dispatch).toHaveBeenCalledTimes(method === "restoreRevision" ? 3 : 1);
+    expect(dispatch).toHaveBeenCalledTimes(1);
   });
   it("withholds stale assignment baselines only in the editing branch and taxonomy", async () => {
     const { session, get, actions, queue } = setup();
