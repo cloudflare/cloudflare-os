@@ -1983,6 +1983,10 @@ export class Actions {
           throw new ActionApplyError(
             "EmDash could not find the discussion entry. Check whether it was trashed or removed.",
           );
+        if (dispatched && e.status === 403 && e.code === "INSUFFICIENT_SCOPE")
+          throw new ActionApplyError(
+            "EmDash refused the discussion change. Check the connection's content:write scope before resubmitting.",
+          );
         if (dispatched && e.status === 403 && e.code === "FORBIDDEN")
           throw new ActionApplyError(
             "EmDash refused the discussion change. Check your editorial permissions and the comment author.",

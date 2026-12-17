@@ -949,8 +949,8 @@ export async function checkTermDeletion(api: Source, r: Ref, id: unknown, pendin
   if (term) return requireTermRoute(api, r, term);
 }
 
-async function fieldTarget(api: Source, r: Ref, slug: unknown) {
-  const path = modelPath(r.id) + "/fields/" + seg(slug);
+async function fieldTarget(api: Source, collection: unknown, slug: unknown) {
+  const path = modelPath(collection) + "/fields/" + seg(slug);
   const data = await currentRow(api.get(path));
   const field = data && record(data);
   if (!field || field.slug !== slug || !field.id)
@@ -1467,7 +1467,7 @@ export async function sendChange(
       return post(fields(), obj(a.field));
     case "CollectionModel.updateField":
     case "CollectionModel.deleteField": {
-      const { path: fieldPath, id: fieldId, field } = await fieldTarget(api, r, a.slug);
+      const { path: fieldPath, id: fieldId, field } = await fieldTarget(api, r.id, a.slug);
       if (fieldId !== change.targetId)
         throw new ActionApplyError(
           "The field changed. Review the current field and submit a new change.",
@@ -2000,14 +2000,67 @@ export function collectionClears(settings: Data) {
 
 /** Without a saved entry the provider may still generate or change block keys. */
 export function checkAttachments(method: string, a: Data, data?: Data) {
-  if (method === "start")
-    checkAttachment(data, obj(obj(a.options ?? {}).anchor ?? { type: "entry" }));
+  const fields = new Map<string, "any" | "portableText">();
+  function attach(target: Data) {
+    if (target.type === "entry") return;
+    const name = str(target.field);
+    if (target.type === "field") {
+      if (!fields.has(name)) fields.set(name, "any");
+    } else {
+      checkAttachment(data, target);
+      fields.set(name, "portableText");
+    }
+  }
+  if (method === "start") attach(obj(obj(a.options ?? {}).anchor ?? { type: "entry" }));
   if (method === "updateAnchors") {
     const changes = rows(a.changes);
     if (new Set(changes.map((x) => x.threadId)).size !== changes.length)
       throw new ActionApplyError("Choose each discussion thread just once per anchor update.");
-    for (const change of changes)
-      if (change.state === "attached") checkAttachment(data, obj(change.anchor));
+    for (const change of changes) if (change.state === "attached") attach(obj(change.anchor));
+  }
+  return fields;
+}
+
+// Reusable blocks also have keys. Only portableText fields support attached
+// passages. A content-only token must leave the schema check to EmDash.
+async function checkAnchorFields(api: Source, r: Ref, fields: ReturnType<typeof checkAttachments>) {
+  if (!fields.size) return;
+  try {
+    // An anchor batch may refer to 100 fields. Prefer one schema read for
+    // mixed batches, falling back to selected fields for oversized schemas.
+    let catalog: Data[] | undefined;
+    if (fields.size > 1) {
+      try {
+        const model = await entryModel(api, r, true);
+        if (!model) return;
+        if (model.slug !== r.collection)
+          throw new ActionApplyError("The discussion collection changed. Read the entry again.");
+        catalog = rows(model.fields);
+      } catch (e) {
+        if (!(e instanceof ResponseTooLargeError)) throw e;
+      }
+    }
+    for (const [slug, required] of fields) {
+      const field = catalog
+        ? catalog.find((f) => f.slug === slug)
+        : (await fieldTarget(api, r.collection, slug)).field;
+      if (!field)
+        throw new ActionApplyError("The field is missing. Read the collection fields again.");
+      if (required === "portableText" && field.type !== required)
+        throw new ActionApplyError("Choose a Portable Text field for a block or text anchor.");
+    }
+  } catch (error) {
+    if (
+      error instanceof ProviderError &&
+      error.status === 403 &&
+      (error.code === "INSUFFICIENT_SCOPE" || error.code === "FORBIDDEN")
+    )
+      return;
+    if (error instanceof ResponseTooLargeError)
+      throw new ActionApplyError(
+        "The selected field exceeds the 2 MiB response limit. Review its anchors in EmDash.",
+      );
+    throw error;
   }
 }
 
@@ -2139,7 +2192,7 @@ export async function checkEdit(
     r.kind === "CollectionModel" &&
     (method === "updateField" || method === "deleteField")
   ) {
-    const field = check.selectedField ?? (await fieldTarget(api, r, a.slug)).field;
+    const field = check.selectedField ?? (await fieldTarget(api, r.id, a.slug)).field;
     if (temporary(field.id))
       throw new ActionApplyError(
         "Wait for EmDash to save this field before editing or deleting it.",
@@ -2240,7 +2293,8 @@ export async function checkEdit(
   if (a.revision !== undefined && revision !== a.revision)
     throw new ActionApplyError("The entry changed. Read it again before saving.");
   if (r.kind === "Discussion") {
-    checkAttachments(method, a, obj(item.data ?? {}));
+    const fields = checkAttachments(method, a, obj(item.data ?? {}));
+    await checkAnchorFields(api, r, fields);
     return false;
   }
   if (!["update", "publish", "schedule", "restoreRevision", "setTerms"].includes(method))

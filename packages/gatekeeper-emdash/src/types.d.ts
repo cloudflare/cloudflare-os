@@ -420,7 +420,11 @@ export interface EmDashLock {
 /** Entry and field discussions may be independent of the current revision. */
 export type EmDashGeneralAnchor = { type: "entry" } | { type: "field"; field: string };
 
-/** Editor position in UTF-16 code units. Quote 1 to 2,000 units with at most 64 on each side. */
+/**
+ * Block and text anchors require a Portable Text field. Use its saved block key.
+ * Text offsets count UTF-16 code units in the concatenated spans. Quote 1 to
+ * 2,000 units with at most 64 on each side.
+ */
 export type EmDashAnchor =
   | EmDashGeneralAnchor
   | { type: "block"; field: string; blockKey: string }

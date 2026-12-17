@@ -109,6 +109,8 @@ function setupRevisions() {
   fixture.api.tools = async () => [{ name: "revision_list" }, { name: "revision_restore" }];
   return fixture;
 }
+const titleField = { item: { slug: "title", type: "string", id: "title" } };
+const bodyField = { item: { slug: "body", type: "portableText", id: "body" } };
 function withBlock(text: string) {
   return {
     item: {
@@ -9463,6 +9465,7 @@ describe("domain behavior and observer coverage", () => {
           items: params?.cursor || params?.status === "resolved" ? [] : [saved],
           nextCursor: params?.cursor ? undefined : "later",
         };
+      if (path.endsWith("/fields/title")) return titleField;
       return { item: { ...story, id: path.split("/")[2], type: path.split("/")[1] }, _rev: "1" };
     });
     const posts = await session({ kind: "Collection", id: "posts" }, "editing");
@@ -9579,7 +9582,11 @@ describe("domain behavior and observer coverage", () => {
     };
     let revision = "1";
     get.mockImplementation(async (path) =>
-      path.endsWith("/threads") ? { items: [saved] } : { item: story, _rev: revision },
+      path.endsWith("/threads")
+        ? { items: [saved] }
+        : path.endsWith("/fields/title")
+          ? titleField
+          : { item: story, _rev: revision },
     );
     const notes = (await session(collectionEntry)).child("Discussion");
     const anchor = { type: "field", field: "title" };
@@ -9729,7 +9736,9 @@ describe("domain behavior and observer coverage", () => {
     },
   ])("requires and dispatches the source revision for $type anchors", async (anchor) => {
     const { session, queue, actions, send, get } = setup();
-    get.mockResolvedValue(withBlock("News"));
+    get.mockImplementation(async (path) =>
+      path.endsWith("/fields/body") ? bodyField : withBlock("News"),
+    );
     const notes = (await session(collectionEntry)).child("Discussion");
     const start = (revision?: string) =>
       notes.write("start", { body: "Review", options: { anchor, revision } });
@@ -9743,7 +9752,9 @@ describe("domain behavior and observer coverage", () => {
   });
   it("checks passage offsets and limits before staging starts or anchor edits", async () => {
     const { session, queue, get } = setup();
-    get.mockResolvedValue(withBlock("🌿"));
+    get.mockImplementation(async (path) =>
+      path.endsWith("/fields/body") ? bodyField : withBlock("🌿"),
+    );
     const notes = (await session(collectionEntry)).child("Discussion");
     const anchor = {
       type: "text",
@@ -9781,6 +9792,91 @@ describe("domain behavior and observer coverage", () => {
     await update(100);
     expect(queue.submitAction).toHaveBeenCalledTimes(2);
   });
+  it.each(["start", "updateAnchors"])(
+    "checks the saved type of the selected field before staging and sending %s",
+    async (method) => {
+      const { session, queue, actions, get, send } = setup();
+      const notes = (await session(collectionEntry)).child("Discussion");
+      const anchor = { type: "block", field: "body", blockKey: "b" };
+      const submit = () =>
+        notes.write(
+          method,
+          method === "start"
+            ? { body: "Review", options: { anchor, revision: "1" } }
+            : {
+                revision: "1",
+                changes: [
+                  { threadId: "one", anchor, state: "attached" },
+                  { threadId: "two", anchor: { type: "field", field: "body" }, state: "attached" },
+                ],
+              },
+        );
+      let type = "blocks";
+      const lookupBodyField = vi.fn(async () => ({ item: { ...bodyField.item, type } }));
+      get.mockImplementation(async (path) =>
+        path === "schema/collections/posts/fields/body" ? lookupBodyField() : withBlock("News"),
+      );
+      await expect(submit()).rejects.toThrow("Portable Text");
+      lookupBodyField.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
+      await expect(submit()).rejects.toThrow("field is missing");
+      expect(queue.submitAction).not.toHaveBeenCalled();
+      type = "portableText";
+      await submit();
+      type = "blocks";
+      const [id] = queue.submitAction.mock.calls[0];
+      lookupBodyField.mockRejectedValueOnce(new Error("timeout"));
+      expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+      const { failed } = await actions.applyResult(id);
+      expect(failed?.retryable).toBe(false);
+      expect(failed?.message).toContain("Portable Text");
+      expect(send).not.toHaveBeenCalled();
+      expect(lookupBodyField).toHaveBeenCalledTimes(5);
+    },
+  );
+  it("checks mixed anchor fields together and skips orphaned fields", async () => {
+    const { session, queue, get } = setup();
+    const notes = (await session(collectionEntry)).child("Discussion");
+    get.mockImplementation(async (path) =>
+      path === "content/posts/en1"
+        ? withBlock("News")
+        : { item: { ...model, fields: [bodyField.item, titleField.item] } },
+    );
+    await notes.write("updateAnchors", {
+      revision: "1",
+      changes: [
+        { threadId: "one", state: "attached", anchor: { type: "field", field: "title" } },
+        {
+          threadId: "two",
+          state: "attached",
+          anchor: { type: "block", field: "body", blockKey: "b" },
+        },
+        {
+          threadId: "three",
+          state: "orphaned",
+          anchor: { type: "block", field: "old", blockKey: "gone" },
+        },
+      ],
+    });
+    expect(get.mock.calls.filter(([path]) => path.startsWith("schema/"))).toEqual([
+      ["schema/collections/posts", { includeFields: true }],
+    ]);
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+  });
+  it("lets EmDash enforce anchor field types for a connection without schema access", async () => {
+    const { session, queue, actions, get, send } = setup();
+    const notes = (await session(collectionEntry)).child("Discussion");
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/fields/body")) throw new ProviderError(403, "INSUFFICIENT_SCOPE");
+      return withBlock("News");
+    });
+    const anchor = { type: "block", field: "body", blockKey: "b" };
+    await notes.write("start", { body: "Note", options: { anchor, revision: "1" } });
+    send.mockRejectedValueOnce(new ProviderError(400, "VALIDATION_ERROR"));
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(failed?.message).toContain("anchor");
+    expect(failed?.outcomeUnknown).toBeFalsy();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
   it("checks saved anchor targets before approval and dispatch but permits orphaning a lost quote", async () => {
     const { session, queue, get, send, actions } = setup();
     const notes = (await session(collectionEntry)).child("Discussion");
@@ -9806,7 +9902,9 @@ describe("domain behavior and observer coverage", () => {
       });
     await expect(start({})).rejects.toThrow("anchored block");
     await expect(update("attached")).rejects.toThrow("anchored block");
-    get.mockResolvedValue(withBlock("[News]"));
+    get.mockImplementation(async (path) =>
+      path.endsWith("/fields/body") ? bodyField : withBlock("[News]"),
+    );
     await expect(start({ quote: "Text" })).rejects.toThrow("quoted passage");
     await expect(start({ prefix: "!" })).rejects.toThrow("quoted passage");
     await expect(start({ start: 0, end: 4 })).rejects.toThrow("quoted passage");
@@ -9907,6 +10005,8 @@ describe("domain behavior and observer coverage", () => {
       for (const [status, code, issue] of [
         [400, "VALIDATION_ERROR", method === "updateAnchors" ? "anchors" : "mentions"],
         [403, "FORBIDDEN", "editorial permissions"],
+        [403, "INSUFFICIENT_SCOPE", "content:write"],
+        [503, "INSUFFICIENT_SCOPE", undefined],
         [500, "VALIDATION_ERROR", undefined],
         [400, "HTTP_ERROR", undefined],
         [404, "NOT_FOUND", undefined],
@@ -9936,7 +10036,11 @@ describe("domain behavior and observer coverage", () => {
     const { session, queue, actions, get } = setup();
     const original = get.getMockImplementation()!;
     get.mockImplementation(async (path, options) =>
-      path === "content/posts/en1" ? withBlock("News") : original(path, options),
+      path === "content/posts/en1"
+        ? withBlock("News")
+        : path.endsWith("/fields/body")
+          ? bodyField
+          : original(path, options),
     );
     const entry = await session(collectionEntry, "editing");
     const notes = entry.child("Discussion");
