@@ -603,7 +603,8 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
     if (!rebasing.current) keep(dictationBase.current ? withPreview(dictationBase.current, dictationSettled.current) : next)
     // Written in, what dictation had to say is old news.
     if (!changing.current) dictation.clearNotice()
-    if (links && documentLength(next) < documentLength(previous)) links.onPresent(linksIn(draftWords(next)))
+    // On every change: a link pill replaced by typing leaves the draft as long as it was.
+    if (links?.lines.length) links.onPresent(linksIn(draftWords(next)))
     // The first thing written in it.
     if (draftIsEmpty(previous) && !draftIsEmpty(next)) onCommandsWanted?.()
     const key = about.current
