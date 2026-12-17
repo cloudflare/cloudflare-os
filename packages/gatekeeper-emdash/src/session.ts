@@ -566,7 +566,7 @@ export class Actions {
     }
     return change?.method === "update" && removesBlockMetadata(metadata, obj(change.args.patch));
   }
-  #checkMenuReplacement(view: View, change: Change) {
+  #checkPendingMenu(view: View, change: Change) {
     const { epoch, method } = change;
     const menu = this.#ref(change.ref, epoch);
     for (const prior of this.#pendingAndSubmitting(view)) {
@@ -574,14 +574,18 @@ export class Actions {
         prior.epoch !== epoch ||
         prior.ref.kind !== "Menu" ||
         prior.method === "rename" ||
-        (!changesAllMenuItems(method) && !changesAllMenuItems(prior.method))
+        (method === "rename"
+          ? prior.method !== "delete"
+          : !changesAllMenuItems(method) && !changesAllMenuItems(prior.method))
       )
         continue;
       const other = this.#ref(prior.ref, epoch);
-      if (menu.id === other.id && menu.locale === other.locale)
-        throw new ActionApplyError(
-          "Wait for pending menu item changes to settle, then read the menu again before editing its links.",
-        );
+      if (menu.id !== other.id || menu.locale !== other.locale) continue;
+      if (prior.method === "delete")
+        throw new ActionApplyError("Wait for the pending menu deletion before editing this menu.");
+      throw new ActionApplyError(
+        "Wait for pending menu item changes to settle, then read the menu again before editing its links.",
+      );
     }
   }
   #checkSectionRename(view: View, change: Change) {
@@ -1398,9 +1402,9 @@ export class Actions {
         // A preceding patch can introduce metadata without changing the fingerprint.
         if (this.#checkPendingBlock(view, r, epoch, change)) change.auto = false;
         this.#submitting.set(change, view.branch);
-      } else if (r.kind === "Menu" && method !== "rename") {
-        this.#checkMenuReplacement(view, change);
-        this.#submitting.set(change, view.branch);
+      } else if (r.kind === "Menu") {
+        this.#checkPendingMenu(view, change);
+        if (method !== "rename") this.#submitting.set(change, view.branch);
       } else if (r.kind === "Section") {
         this.#checkSectionRename(view, change);
         this.#submitting.set(change, view.branch);

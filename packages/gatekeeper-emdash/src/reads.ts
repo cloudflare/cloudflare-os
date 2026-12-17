@@ -2653,9 +2653,16 @@ export async function lookup(
         if (deletion) {
           // Inventories omit the items. Suppress only a deletion that can
           // still apply to the list the caller reviewed.
-          const savedMenu = await currentRow(
-            api.get("menus/" + seg(row.name), { locale: row.locale }),
-          );
+          const savedMenu = await api
+            .get("menus/" + seg(row.name), { locale: row.locale })
+            .catch((error: unknown) => {
+              if (
+                error instanceof ResponseTooLargeError ||
+                (error instanceof ProviderError && [403, 404].includes(error.status))
+              )
+                return undefined;
+              throw error;
+            });
           if (
             savedMenu &&
             matchesLayoutDeletion(deletion, "Menu", savedMenu) &&

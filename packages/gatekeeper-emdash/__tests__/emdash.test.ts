@@ -3931,6 +3931,58 @@ describe("queued changes", () => {
     expect(tool).not.toHaveBeenCalled();
     expect(await menu.read("read")).toMatchObject({ items: [] });
   });
+  it("preserves saved menu summaries when the deletion preflight grows too large", async () => {
+    const { session, get, queue, actions, send, tool } = setup();
+    const layout = await session({ kind: "Layout" });
+    const menu = layout.child("Menu", "main", "en");
+    const row = { id: "nav", name: "main", locale: "en" };
+    const summaries = [row, { id: "footer", name: "footer", locale: "en" }];
+    get.mockResolvedValue({ ...row, items: [] });
+    await menu.write("delete", {
+      expectedItemsVersion: (await menu.read<Data>("read")).itemsVersion,
+    });
+    get.mockImplementation(async (path) => {
+      if (path === "menus") return { items: summaries };
+      throw new ResponseTooLargeError();
+    });
+    tool.mockResolvedValue({ translations: summaries });
+    expect(await layout.read("listMenus", { locale: "en" })).toEqual(summaries);
+    expect(await layout.read("menuTranslations", { id: row.id })).toEqual(summaries);
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(failed).toMatchObject({
+      retryable: false,
+      message: expect.stringContaining("too large"),
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("allows a rename before menu deletion and refuses another while deletion is pending", async () => {
+    const { session, get, queue } = setup();
+    const ref = { kind: "Menu", id: "main", locale: "en" } as const;
+    const menu = await session(ref, "edit");
+    const other = await session(ref, "other");
+    get.mockResolvedValue({ id: "nav", name: "main", locale: "en", items: [] });
+    await menu.write("rename", { label: "First" });
+    const { itemsVersion } = await menu.read<Data>("read");
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    queue.submitAction.mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    const deletion = menu.write("delete", { expectedItemsVersion: itemsVersion });
+    await entered.promise;
+    try {
+      await expect(menu.write("rename", { label: "Overlapping" })).rejects.toThrow(
+        "pending menu deletion",
+      );
+    } finally {
+      release.resolve();
+      await deletion;
+    }
+    await expect(menu.write("rename", { label: "After" })).rejects.toThrow("pending menu deletion");
+    await other.write("rename", { label: "Another chat" });
+    expect(queue.submitAction).toHaveBeenCalledTimes(3);
+  });
   it("pins deletion of a whole menu to the links read and shows a stale deletion again", async () => {
     const { session, get, send, queue, actions } = setup();
     const layout = await session({ kind: "Layout" });

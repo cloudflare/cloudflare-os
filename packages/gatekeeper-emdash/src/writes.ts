@@ -1094,7 +1094,15 @@ export async function sendChange(
   if (r.kind === "Menu" && method === "replaceItems") await requireMenuTool(api);
   let layout: Data | undefined;
   if (layoutChild(r)) {
-    layout = await currentRow(layoutRow(api, r, method));
+    try {
+      layout = await currentRow(layoutRow(api, r, method));
+    } catch (error) {
+      if (r.kind === "Menu" && error instanceof ResponseTooLargeError)
+        throw new ActionApplyError(
+          "The saved menu is too large to verify. Review its links in EmDash before editing it.",
+        );
+      throw error;
+    }
     if (!change.targetId || layout?.id !== change.targetId)
       throw new ActionApplyError("The layout resource changed. Select it again before editing it.");
     if (
