@@ -419,6 +419,33 @@ describe('AdminWorkspacesPanel', () => {
     expect(container.textContent).not.toContain('Waiting for alice@example.test')
   })
 
+  it('pages a new search’s results while a page of the one before is still on its way', async () => {
+    const admin = fakeAdmin()
+    admin.listWorkspaces.mockResolvedValueOnce({ workspaces: [LAUNCH], nextCursor: 'old' })
+    await render(admin)
+    let late!: (page: { workspaces: AdminWorkspaceRecord[] }) => void
+    admin.listWorkspaces.mockReturnValueOnce(new Promise((resolve) => { late = resolve }))
+    await click(button('Load more'))
+    admin.listWorkspaces.mockResolvedValueOnce({ workspaces: [STANDUP], nextCursor: 'new' })
+    await type(field('Owner'), 'someone-else@example.test')
+    await click(button('Search'))
+
+    expect(button('Load more').disabled).toBe(false)
+    // The old page changes nothing when it arrives.
+    await act(async () => late({ workspaces: [LAUNCH] }))
+    expect(container.textContent).not.toContain('Launch tracker')
+    expect(button('Load more').disabled).toBe(false)
+  })
+
+  it('says, where it offers Approve, what approving a transfer does', async () => {
+    await render(fakeAdmin([LAUNCH], [transferRequest({
+      transfer: { newOwner: 'alice@example.test', keepPreviousOwner: false },
+    })]))
+    const waiting = card('Transfers waiting for approval')
+    expect(waiting.textContent).toContain('alice@example.test becomes the owner at once')
+    expect(waiting.textContent).toContain('every copy of anyone’s link stop working')
+  })
+
   it('lists again, with the requests, on Refresh', async () => {
     const admin = await render()
     await click(button('Refresh'))

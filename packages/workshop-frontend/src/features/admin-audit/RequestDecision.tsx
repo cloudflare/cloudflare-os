@@ -25,6 +25,14 @@ const adminRefusalMessage = (err: unknown): string | undefined => {
 
 type Decision = 'approve' | 'deny'
 
+/** What approving a transfer does that cannot be taken back, for whoever is about to approve it. */
+export const transferConsequences = (transfer: NonNullable<AdminContentRequest['transfer']>): string =>
+  `${transfer.newOwner} becomes the owner at once, or once they open it and confirm their accounts. ` +
+  'Built-in connections and the admin connection are removed, so a gadget bound to one has to be bound again. ' +
+  (transfer.keepPreviousOwner
+    ? 'The previous owner stays as a collaborator who can edit.'
+    : 'The previous owner loses access, and the share links they made and every copy of anyone’s link stop working.')
+
 /**
  * What an approved transfer came to, for whoever approved or requested it: the workspace changed
  * hands, or is held until its new owner opens it and is verified against its connections.
@@ -130,6 +138,10 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
             : superAdmin ? 'Waiting for approval' : 'Waiting for a super admin to approve it'},
         until <time dateTime={request.expiresAt.toISOString()}>{formatFullTimestamp(request.expiresAt)}</time>.
       </p>
+      {/* Said beside Approve, which a super admin's click carries out with no further step. */}
+      {transfer && mayApprove && (
+        <p className="text-sm text-kumo-subtle break-words">Approving it: {transferConsequences(transfer)}</p>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         {mayApprove && (
           <Button

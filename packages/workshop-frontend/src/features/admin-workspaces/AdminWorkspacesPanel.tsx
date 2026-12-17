@@ -165,6 +165,8 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
     const current = ++listing.current
     setFailed(false)
     setRequestsReady(false)
+    // A page still on its way belongs to the listing this one replaces, and is dropped.
+    setLoadingMore(false)
     admin.listWorkspaces(queryFor(filter)).then(
       (page) => {
         if (stale) return
@@ -235,7 +237,8 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
       logRpcFailure('Failed to list more of the deployment’s workspaces:', err)
       toasts.add({ title: 'Couldn’t load more workspaces', description: rpcFailureDescription(err), variant: 'error' })
     } finally {
-      setLoadingMore(false)
+      // Unless a newer listing began, whose own paging this would cut short.
+      if (listing.current === current) setLoadingMore(false)
     }
   }
 
@@ -313,9 +316,10 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
       <div>
         <h2 ref={heading} tabIndex={-1} className="text-lg font-semibold text-kumo-strong">Workspaces</h2>
         <p className="text-sm text-kumo-subtle mt-0.5">
-          Every workspace on the deployment, by owner. Listing them shows their titles and owners,
-          never their content. Transferring one gives it a new owner, once a super admin asks for
-          it or approves it.
+          The workspaces the deployment&rsquo;s directory lists, by owner: their titles and owners,
+          never their content. An older workspace is listed once someone has opened it again, so a
+          search that finds none does not show an owner has none. Transferring one gives it a new
+          owner, once a super admin asks for it or approves it.
         </p>
       </div>
 
@@ -477,8 +481,8 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
                   <Table.Row>
                     <Table.Cell colSpan={5} className="py-8 text-center text-kumo-subtle">
                       {filter.owner || filter.query
-                        ? 'No workspace matches these filters.'
-                        : 'The deployment lists no workspaces yet.'}
+                        ? 'The directory lists no workspace that matches. One not opened in a long time may be missing.'
+                        : 'The directory lists no workspaces yet.'}
                     </Table.Cell>
                   </Table.Row>
                 )}

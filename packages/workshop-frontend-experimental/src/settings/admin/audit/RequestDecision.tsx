@@ -2,7 +2,7 @@ import { useState } from 'react'
 import {
   ADMIN_GRANT_LIFETIME_SECONDS, ADMIN_TRANSFER_LIFETIME_SECONDS, type AdminContentRequest,
 } from '@gadgets/workshop-shared/api'
-import { Button } from '@gadgets/ui'
+import { Button, ConfirmMenu } from '@gadgets/ui'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { messageOf } from '../../useAttempt'
 import type { AdminCapability } from '../AdminContext'
@@ -14,6 +14,14 @@ const TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
 const asciiLowerCase = (name: string) => name.replace(/[A-Z]/g, (letter) => letter.toLowerCase())
 
 type Decision = 'approve' | 'deny'
+
+/** What approving a transfer does that cannot be taken back, for whoever is about to approve it. */
+export const transferConsequences = (transfer: NonNullable<AdminContentRequest['transfer']>): string =>
+  `${transfer.newOwner} becomes the owner at once, or once they open it and confirm their accounts. ` +
+  'Built-in connections and the admin connection are removed, so a gadget bound to one has to be bound again. ' +
+  (transfer.keepPreviousOwner
+    ? 'The previous owner stays as a collaborator who can edit.'
+    : 'The previous owner loses access, and the share links they made and every copy of anyone’s link stop working.')
 
 /** What came of a decision, as the log says it once the decision has settled. */
 export type DecisionOutcome = { text: string; failed: boolean }
@@ -101,7 +109,21 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
         , until <time dateTime={request.expiresAt.toISOString()}>{TIME.format(request.expiresAt)}</time>.
       </p>
       <div className="flex flex-wrap items-center gap-2">
-        {mayApprove && (
+        {/* A transfer cannot be taken back, so its approval is asked for twice, with what it does. */}
+        {mayApprove && transfer && (
+          <ConfirmMenu
+            label={deciding === 'approve' ? 'Approving…' : 'Approve…'}
+            title={`Give ${title} to ${transfer.newOwner}?`}
+            description={transferConsequences(transfer)}
+            confirmLabel="Approve"
+            triggerVariant="primary"
+            side="bottom"
+            align="start"
+            disabled={busy}
+            onConfirm={() => void decide('approve')}
+          />
+        )}
+        {mayApprove && !transfer && (
           <Button variant="primary" disabled={busy} onClick={() => void decide('approve')}>
             {deciding === 'approve' ? 'Approving…' : 'Approve'}
           </Button>

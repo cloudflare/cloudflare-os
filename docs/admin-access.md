@@ -939,7 +939,7 @@ whose `transfer` says to whom, and whether the previous owner stays): see
 row, each by its own request, which names the owner the row showed (`expectedOwner`). Its dialog
 asks for the new owner, what becomes of the previous one
 and the reason, and says what a transfer does. The tab lists the transfers waiting for approval
-with Approve, offered to a super admin, beside Deny, or Withdraw on the
+with Approve, offered to a super admin with what approving it does said beside it, beside Deny, or Withdraw on the
 admin's own. A workspace whose transfer waits for approval says so and cannot be put in another;
 one held for a new owner to open says that, and a new transfer of it, once approved, replaces
 the held one. A workspace with a content access request waiting says that too, and is held out of
