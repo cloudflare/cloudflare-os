@@ -4372,6 +4372,30 @@ describe("queued changes", () => {
     );
     expect(store.get("allocation:totalBytes")).toBe(0);
   });
+  it.each(["duplicate", "createTranslation"])(
+    "settles %s when the copy source disappears",
+    async (method) => {
+      const { session, actions, queue, send, tool, get } = setup();
+      const posts = await session({ kind: "Collection", id: "posts" });
+      await posts.write(
+        method,
+        method === "duplicate"
+          ? { entryId: story.id }
+          : { entryId: story.id, input: { locale: "fr", fields: {} } },
+      );
+      const [key] = queue.submitAction.mock.calls[0];
+      get.mockRejectedValueOnce(new ProviderError(503, "UNAVAILABLE"));
+      expect((await actions.applyResult(key)).failed?.retryable).toBe(true);
+      get.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
+      const { failed } = await actions.applyResult(key);
+      expect(failed?.retryable).toBe(false);
+      expect(failed?.outcomeUnknown).toBeFalsy();
+      expect(failed?.message).toContain("reopen the entry");
+      expect(get).toHaveBeenLastCalledWith("content/posts/en1");
+      expect(send).not.toHaveBeenCalled();
+      expect(tool).not.toHaveBeenCalled();
+    },
+  );
   it("waits for EmDash to copy the stored row and generate the duplicate's title and slug", async () => {
     const { session, tool, get, queue, actions, send } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
@@ -17339,6 +17363,7 @@ describe("domain behavior and observer coverage", () => {
       const kept = { id: "kept", folderId: target, filename: "kept.png" };
       get.mockImplementation(async (path, params) => {
         if (path === "media/photo") return { item: incoming };
+        if (path === "media/folders/target") return { item: { id: target } };
         if (path !== "media") throw Error(path);
         if (!params?.cursor) return { items: [], nextCursor: "more" };
         if (params.cursor === "more") return { items: [], nextCursor: "last" };
@@ -17367,6 +17392,7 @@ describe("domain behavior and observer coverage", () => {
       await library.write("move", { id: "missing", folderId: target });
       let failure = new ProviderError(404, "NOT_FOUND");
       get.mockImplementation(async (path) => {
+        if (path === "media/folders/target") return { item: { id: target } };
         if (path === "media/missing") throw failure;
         return { items: [{ id: "kept", folderId: target }], nextCursor: "more" };
       });
@@ -17385,11 +17411,62 @@ describe("domain behavior and observer coverage", () => {
       expect(queue.authorizeObservation).toHaveBeenCalledTimes(1);
     },
   );
+  it("keeps saved media visible when its pending move loses the destination", async () => {
+    const { session, get, queue } = setup();
+    const library = await session({ kind: "MediaLibrary" });
+    const from = library.child("MediaFolder", "source");
+    const destination = library.child("MediaFolder", "dest");
+    const photo = library.child("Asset", "photo");
+    const saved = { id: "photo", folderId: "source", filename: "photo.png" };
+    let failure = new ProviderError(404, "NOT_FOUND");
+    get.mockImplementation(async (path, params) => {
+      if (path === "media/folders/dest") throw failure;
+      if (path === "media/folders/source") return { item: { id: "source" } };
+      if (path === "media/photo") return { item: saved };
+      if (path === "media") return { items: params?.folderId === "dest" ? [] : [saved] };
+      throw Error(path);
+    });
+    await library.write("move", { id: "photo", folderId: "dest" });
+    expect(await from.read("list")).toMatchObject([saved]);
+    expect(await destination.read("list")).toEqual([]);
+    expect(await library.read("list")).toMatchObject([saved]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["library"]]),
+    );
+    expect(await from.child("Asset", "photo").read("read")).toMatchObject(saved);
+    expect(await photo.read("read")).toMatchObject(saved);
+    for (failure of [
+      new ProviderError(404, "HTTP_ERROR"),
+      new ProviderError(503, "NOT_FOUND"),
+      new ProviderError(403, "FORBIDDEN"),
+    ]) {
+      await expect(from.read("list")).rejects.toThrow(failure);
+      await expect(photo.read("read")).rejects.toThrow(failure);
+    }
+    await library.write("move", { id: "photo", folderId: null });
+    expect(await photo.read("read")).toMatchObject({ folderId: null });
+  });
+  it("checks a shared destination once and skips superseded and off-page moves", async () => {
+    const { session, get } = setup();
+    const library = await session({ kind: "MediaLibrary" });
+    const items = ["one", "two"].map((id) => ({ id, filename: id + ".png" }));
+    get.mockImplementation(async (path) => {
+      if (path === "media") return { items };
+      if (path === "media/folders/dest") return { item: { id: "dest" } };
+      throw Error(path);
+    });
+    await library.write("move", { id: "other", folderId: "unrelated" });
+    await library.write("move", { id: "one", folderId: "old" });
+    for (const { id } of items) await library.write("move", { id, folderId: "dest" });
+    expect(await library.read("list")).toMatchObject([{ folderId: "dest" }, { folderId: "dest" }]);
+    expect(get.mock.calls.map(([path]) => path)).toEqual(["media", "media/folders/dest"]);
+  });
   it("moves an existing asset into a provisional folder and returns it to its original page", async () => {
     const { session, get, queue } = setup();
     const asset = { id: "photo", filename: "photo.png", mimeType: "image/png", folderId: "source" };
     get.mockImplementation(async (path) => {
       if (path === "media/photo") return { item: asset };
+      if (path === "media/folders/source") return { item: { id: "source" } };
       if (path === "media") return { items: [asset] };
       throw Error(path);
     });

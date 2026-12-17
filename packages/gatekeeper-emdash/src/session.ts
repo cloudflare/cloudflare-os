@@ -26,7 +26,6 @@ import {
   type Ref,
 } from "./resources";
 import {
-  ensureParent,
   privateNeed,
   requirements,
   taxonomyGroup,
@@ -50,6 +49,7 @@ import {
   menuFingerprint,
   menuVersion,
   effectiveBylineChanges,
+  effectiveMediaChanges,
   collectionDeletion,
   entryModel,
   includeIncomingMedia,
@@ -916,7 +916,7 @@ export class Actions {
     args = this.#arguments(r, method, args, epoch);
     const changes = this.#pending(view, epoch);
     const discussion = r.kind === "Discussion" && method === "list";
-    const relevant =
+    let relevant =
       r.kind === "Byline" || r.kind === "Bylines"
         ? await effectiveBylineChanges(this.api, changes)
         : changes;
@@ -967,12 +967,12 @@ export class Actions {
     // Only a library or site binding can supply a move. A standalone folder
     // grant must keep checking the saved membership, even for a download.
     const library = this.grant.ref.kind === "MediaLibrary" || this.grant.ref.kind === "Site";
+    if (library && r.kind === "Asset")
+      relevant = await effectiveMediaChanges(this.api, relevant, [r.id]);
     const destination =
       library && r.kind === "Asset" ? mediaMoves(relevant).get(str(r.id)) : undefined;
-    if (destination !== undefined && r.folder) {
-      if (r.folder !== destination) throw new Error("The asset is moving out of this folder.");
-      if (!temporary(destination)) await ensureParent(this.api, r);
-    }
+    if (destination !== undefined && r.folder && r.folder !== destination)
+      throw new Error("The asset is moving out of this folder.");
     let base: Result;
     const redirect = r.kind === "Redirects" && method === "get";
     const provisional = redirect ? args.id : r.id;
@@ -1096,13 +1096,18 @@ export class Actions {
       throw new Error(
         "Thread decisions changed. Start a new discussion list to see the current threads.",
       );
-    if (
-      !cursor &&
-      method === "list" &&
-      (r.kind === "MediaFolder" || r.kind === "MediaLibrary") &&
-      library
-    )
-      await includeIncomingMedia(this.api, base, r, args, relevant);
+    if (library && method === "list" && (r.kind === "MediaFolder" || r.kind === "MediaLibrary")) {
+      const incoming =
+        r.kind === "MediaFolder" ? r.id : obj(args.options ?? {}).unfiledOnly ? null : undefined;
+      relevant = await effectiveMediaChanges(
+        this.api,
+        relevant,
+        rows(base.value).map((item) => item.id),
+        cursor ? undefined : incoming,
+      );
+      if (!cursor && incoming !== undefined)
+        await includeIncomingMedia(this.api, base, incoming, args, relevant);
+    }
     if (destination !== undefined) {
       if (method === "read") obj(base.value).folderId = destination;
       base.needs.push(

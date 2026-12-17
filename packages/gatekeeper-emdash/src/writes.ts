@@ -1501,7 +1501,8 @@ export async function sendChange(
     case "Collection.createDraft":
     case "Collection.createTranslation": {
       const translation = method === "createTranslation";
-      if (translation) await entry(api, { kind: "Entry", collection: r.id, id: str(a.entryId) });
+      if (translation)
+        await savedEntryForApply(api, { kind: "Entry", collection: r.id, id: str(a.entryId) });
       const body = {
         ...pick(input, "slug locale createdAt publishedAt"),
         ...(translation ? { translationOf: a.entryId } : pick(input, "references taxonomies")),
@@ -1516,7 +1517,7 @@ export async function sendChange(
     }
     case "Collection.duplicate": {
       const source = { kind: "Entry" as const, collection: r.id, id: str(a.entryId) };
-      await entry(api, source);
+      await savedEntryForApply(api, source);
       return route(
         api,
         "content_duplicate",

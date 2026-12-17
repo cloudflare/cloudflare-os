@@ -160,18 +160,64 @@ function media(x: Data, api: Source) {
     url: publicMediaUrl(api, x),
   };
 }
+/** Ignore moves that can no longer land. Walk back only as far as the
+ * last viable move for each asset on this page or moving into this view. */
+export async function effectiveMediaChanges(
+  api: Source,
+  pending: Change[],
+  visible: unknown[],
+  incoming?: string | null,
+) {
+  const targets = new Set(visible);
+  const created = new Map<string, number>();
+  const deleted = new Map<string, number>();
+  for (const [i, x] of pending.entries()) {
+    if (x.ref.kind === "MediaFolder" && x.method === "delete") deleted.set(str(x.ref.id), i);
+    if (x.ref.kind !== "MediaLibrary") continue;
+    if (x.method === "createFolder") created.set(x.key, i);
+    if (incoming !== undefined && x.method === "move" && x.args.folderId === incoming)
+      targets.add(x.args.id);
+  }
+
+  const folders = new Map<string, boolean>();
+  async function available(id: string, index: number) {
+    if ((deleted.get(id) ?? Infinity) < index) return false;
+    if (temporary(id)) return (created.get(id) ?? Infinity) < index;
+    if (!folders.has(id)) {
+      try {
+        await ensureParent(api, { kind: "Asset", folder: id });
+        folders.set(id, true);
+      } catch (error) {
+        if (!(error instanceof ProviderError && error.status === 404 && error.code === "NOT_FOUND"))
+          throw error;
+        folders.set(id, false);
+      }
+    }
+    return folders.get(id);
+  }
+
+  const ignored = new Set<Change>();
+  for (let i = pending.length - 1; i >= 0 && targets.size; i--) {
+    const x = pending[i];
+    if (x.ref.kind === "Asset" && x.method === "delete") targets.delete(x.ref.id);
+    if (x.ref.kind !== "MediaLibrary" || x.method !== "move" || !targets.has(x.args.id)) continue;
+    if (x.args.folderId === null || (await available(str(x.args.folderId), i)))
+      targets.delete(x.args.id);
+    else ignored.add(x);
+  }
+  return ignored.size ? pending.filter((change) => !ignored.has(change)) : pending;
+}
+
 /** A filtered folder page omits assets moving in from another container.
  * Fetch only the incoming rows. Existing members stay on their provider page. */
 export async function includeIncomingMedia(
   api: Source,
   base: Result,
-  ref: Ref,
+  target: string | null,
   args: Data,
   pending: Change[],
 ) {
   const options = obj(args.options ?? {});
-  const target = ref.kind === "MediaFolder" ? ref.id : options.unfiledOnly ? null : undefined;
-  if (target === undefined) return;
   const items = rows(base.value);
   for (const [id, folder] of mediaMoves(pending)) {
     if (folder !== target || temporary(id) || items.some((item) => item.id === id)) continue;
