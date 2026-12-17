@@ -2212,7 +2212,7 @@ describe("queued changes", () => {
     };
     const id = await schema.write("createCollection", { slug: "news", options });
     const news = schema.child("CollectionModel", id);
-    expect(await news.read("read")).toEqual({
+    expect(await news.read("read")).toMatchObject({
       slug: "news",
       ...options,
       supportsRevisions: true,
@@ -2244,6 +2244,87 @@ describe("queued changes", () => {
     await actions.reject(queue.submitAction.mock.calls[1][0]);
     expect(await news.read("listFields")).toEqual([]);
   });
+  it("reopens a new model by slug for edits only in the branch that created it", async () => {
+    const { session, get, queue, actions } = setup();
+    const fallback = get.getMockImplementation()!;
+    get.mockImplementation(async (path, options) => {
+      if (path === "schema/collections/news") throw new ProviderError(404, "NOT_FOUND");
+      return fallback(path, options);
+    });
+    const first = await session({ kind: "Schema" }, "author");
+    const id = await first.write("createCollection", { slug: "news", options: { label: "News" } });
+    const later = await session({ kind: "Schema" }, "author");
+    const reopened = later.child("CollectionModel", "news");
+    expect(await reopened.read("read")).toMatchObject({
+      slug: "news",
+      label: "News",
+      supports: ["drafts", "revisions"],
+      supportsRevisions: true,
+      hasSeo: false,
+      routable: true,
+      hidden: false,
+      editLocking: true,
+      commentsEnabled: false,
+    });
+    const other = await session({ kind: "Schema" }, "other");
+    await expect(other.child("CollectionModel", "news").read("read")).rejects.toThrow("NOT_FOUND");
+    get.mockRejectedValueOnce(new ProviderError(403, "INSUFFICIENT_SCOPE"));
+    await expect(reopened.write("update", { settings: { label: "Hidden" } })).rejects.toThrow(
+      "403",
+    );
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+    const field = { slug: "headline", type: "text", label: "Headline" };
+    await reopened.write("addField", { field });
+    await reopened.write("update", { settings: { label: "Stories" } });
+    const fields = await reopened.read<Data[]>("listFields");
+    expect(fields).toMatchObject([field]);
+    expect(await reopened.read("getField", { slug: field.slug })).toEqual(fields[0]);
+    expect(await first.child("CollectionModel", id).read("read")).toMatchObject({
+      label: "Stories",
+      fields,
+    });
+    expect(await later.read("listCollections")).toContainEqual({ slug: "news", label: "Stories" });
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    await expect(reopened.read("read")).rejects.toThrow("NOT_FOUND");
+  });
+  it("prefers the saved collection when a pending creation uses the same slug", async () => {
+    const { session } = setup();
+    const schema = await session({ kind: "Schema" });
+    const id = await schema.write("createCollection", {
+      slug: "posts",
+      options: { label: "Pending", supports: [] },
+    });
+    expect(await schema.child("CollectionModel", id).read("read")).toMatchObject({
+      label: "Pending",
+      supports: [],
+      supportsRevisions: false,
+    });
+    expect(await schema.child("CollectionModel", "posts").read("read")).toMatchObject({
+      label: "Posts",
+      supportsRevisions: true,
+      fields: model.fields,
+    });
+  });
+  it.each([
+    { slugs: ["news", "missing"], expected: 8 },
+    { slugs: ["news", "news"], expected: 8 },
+    { slugs: ["news", "posts"], expected: 0 },
+  ])(
+    "validates a pending model's position against the catalog for $slugs",
+    async ({ slugs, expected }) => {
+      const { session } = setup();
+      const schema = await session({ kind: "Schema" });
+      await schema.write("reorderCollections", { slugs: ["posts"] });
+      const id = await schema.write("createCollection", {
+        slug: "news",
+        options: { label: "News", sortOrder: 8 },
+      });
+      await schema.write("reorderCollections", { slugs });
+      expect(await schema.child("CollectionModel", id).read("read")).toMatchObject({
+        sortOrder: expected,
+      });
+    },
+  );
   it("reviews creation because a previous collection can be deleted even on failure", async () => {
     const { session, queue, send, actions } = setup();
     const schema = await session({ kind: "Schema" });

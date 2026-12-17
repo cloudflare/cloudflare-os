@@ -26,6 +26,7 @@ import {
   type Ref,
 } from "./resources";
 import {
+  modelPath,
   privateNeed,
   requirements,
   taxonomyGroup,
@@ -578,6 +579,36 @@ export class Actions {
     for (const key of handleKeys) if (r[key]) r[key] = str(this.#resolve(r[key], epoch, required));
     return r;
   }
+  async #viewRef(view: View, ref: Ref, epoch: string) {
+    const r = this.#ref(ref, epoch);
+    if (
+      r.kind !== "CollectionModel" ||
+      r.collectionId ||
+      temporary(ref.id) ||
+      (this.grant.ref.kind !== "Schema" && this.grant.ref.kind !== "Site")
+    )
+      return r;
+    const creation = this.#pending(view, epoch).find(
+      (x) => x.ref.kind === "Schema" && x.method === "createCollection" && x.args.slug === r.id,
+    );
+    if (!creation) return r;
+    // A queued creation can conflict with a real model. Only redirect a
+    // missing slug, and keep dependent edits tied to that specific creation.
+    try {
+      await this.api.get(modelPath(r.id));
+      return r;
+    } catch (error) {
+      if (!(
+        error instanceof ProviderError &&
+        error.status === 404 &&
+        (error.code === "NOT_FOUND" || error.code === "COLLECTION_NOT_FOUND")
+      ))
+        throw error;
+    }
+    if (!this.#pending(view, epoch).some((change) => change.key === creation.key))
+      throw new Error("The creating action is no longer pending. Reopen the resource.");
+    return { ...r, id: creation.key };
+  }
   #arguments(ref: Ref, method: string, args: Data, epoch: string, required = false) {
     return mapReferences(ref, method, args, (id) => {
       // A menu or taxonomy handle routes by name. Translation sources
@@ -910,7 +941,7 @@ export class Actions {
     cursor?: Result["cursor"],
   ): Promise<Result> {
     const epoch = await this.api.epoch();
-    const r = this.#ref(ref, epoch);
+    const r = await this.#viewRef(view, ref, epoch);
     if (r.kind === "Entry" && (method === "read" || method === "compare"))
       this.#checkPendingEntry(view, r, epoch);
     args = this.#arguments(r, method, args, epoch);
@@ -1046,6 +1077,25 @@ export class Actions {
           r.kind === "Byline"
             ? await pendingByline(this.api, relevant, provisional)
             : localRead(r, method, create, titleField);
+      if (
+        r.kind === "CollectionModel" &&
+        method === "read" &&
+        relevant.some((x) => x.method === "reorderCollections")
+      ) {
+        // Validate the whole order, including saved siblings and earlier deletions.
+        const catalog = await lookup(
+          this.api,
+          this.grant,
+          { kind: "Schema" },
+          "listCollections",
+          {},
+          undefined,
+          undefined,
+          relevant,
+        );
+        base.needs = catalog.needs;
+        base.staleActions = catalog.staleActions;
+      }
     } else {
       const transitions =
         method === "listEntries" && obj(args.options ?? {}).status
@@ -1305,7 +1355,7 @@ export class Actions {
     if (ref.single && method === "setTerms")
       throw new ActionApplyError("Change term assignments through the collection.");
     const epoch = await this.#writeEpoch(ref.kind, method);
-    const r = this.#ref(ref, epoch);
+    const r = await this.#viewRef(view, ref, epoch);
     if (r.kind === "BlockType") this.#checkPendingBlock(view, r, epoch);
     if (method === "postComment" && (temporary(r.id) || temporary(r.collection)))
       throw new ActionApplyError(

@@ -525,7 +525,7 @@ export interface EmDashSchema {
   /** Lists the site's collections in display order. */
   listCollections(): Promise<EmDashCollectionSummary[]>;
 
-  /** Opens the schema of one collection. */
+  /** Opens the saved model or, if the slug is missing, this chat's pending creation. */
   getCollection(slug: string): Promise<EmDashCollectionModel>;
 
   /** Creates an empty collection after review. EmDash may first finish a pending deletion at the
@@ -564,6 +564,7 @@ export interface EmDashNewCollection {
   description?: string;
   icon?: string;
   group?: string | null;
+  /** Defaults to drafts and revisions. Pass [] to opt out of both. */
   supports?: (
     | "drafts"
     | "revisions"

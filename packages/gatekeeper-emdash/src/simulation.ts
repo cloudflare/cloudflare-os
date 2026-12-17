@@ -236,14 +236,25 @@ export function localRead(r: Ref, method: string, change: Change, titleField?: s
       return { needs: [["catalog"]], value: [] };
     if (method === "read") {
       const settings = obj(a.options);
+      const supports = Array.isArray(settings.supports)
+        ? settings.supports
+        : ["drafts", "revisions"];
       return {
         needs: [["catalog"]],
         value: {
           ...settings,
           slug: str(a.slug),
           fields: [],
-          supportsRevisions:
-            Array.isArray(settings.supports) && settings.supports.includes("revisions"),
+          supports,
+          supportsRevisions: supports.includes("revisions"),
+          hasSeo: settings.hasSeo ?? supports.includes("seo"),
+          routable: settings.routable !== false,
+          hidden: settings.hidden === true,
+          editLocking: settings.editLocking !== false,
+          commentsEnabled: false,
+          commentsModeration: "first_time",
+          commentsClosedAfterDays: 90,
+          commentsAutoApproveUsers: true,
         },
       };
     }
@@ -1295,6 +1306,10 @@ export async function overlay(
     base.value instanceof Uint8Array
   )
     return base;
+  // Earlier reorders can reset the positions of saved siblings only. This
+  // model did not exist yet and starts with its own requested sort order.
+  if (r.kind === "CollectionModel" && temporary(r.id))
+    changes = changes.slice(changes.findIndex((change) => change.key === r.id) + 1);
   // A supplemental page may still need its status filter even if all its edits are stale.
   const stale = base.staleActions;
   if (stale) changes = changes.filter((change) => !stale.has(change.key));
