@@ -1573,25 +1573,14 @@ export async function taxonomyLocaleMatches(api: Source, row: Data, locale: unkn
 export function taxonomyChecks(api: Source, preview = false) {
   const inventories = new Map<string | undefined, Promise<Data[]>>();
   let manifest: ReturnType<typeof siteLocales> | undefined;
-  let usedManifest = false;
-  async function key(input: Data, resolveAlias: boolean, track = true) {
-    if (input.locale && !resolveAlias) return str(input.locale).toLowerCase();
-    const site = await (manifest ??= siteLocales(api));
-    const locale = input.locale ?? site.fallback;
-    if (track && (site.implicit || site.canonical.size)) usedManifest = true;
-    // Without a site i18n config, creation and the inventory preserve
-    // spelling, including for the implicit default "en".
-    if (site.implicit) return locale ? str(locale) : undefined;
-    // The manifest lists configured paths but can omit the alias map.
-    // An unknown spelling is not evidence of a separate locale.
-    return locale ? site.canonical.get(str(locale).toLowerCase())?.toLowerCase() : undefined;
-  }
-  async function matches(input: Data, locale: unknown) {
-    if (input.locale === locale) return true;
-    const requested = await key({ locale }, true, false);
-    if (!requested || requested !== (await key(input, true, false))) return false;
-    usedManifest = true;
-    return true;
+  const familyDetails = new Map<string, Promise<Data | undefined>>();
+  function detail(name: string) {
+    let request = familyDetails.get(name);
+    if (!request) {
+      request = currentRow(api.get("taxonomies/" + seg(name)));
+      familyDetails.set(name, request);
+    }
+    return request;
   }
   function inventory(locale?: string) {
     let page = inventories.get(locale);
@@ -1644,25 +1633,53 @@ export function taxonomyChecks(api: Source, preview = false) {
       if (!preview) throw error;
     }
   }
-  async function vacantLocale(name: string, input: Data, resolveAliases: boolean) {
-    const canonical = await key(input, resolveAliases);
-    const locale = canonical ?? (input.locale && str(input.locale).toLowerCase());
-    if (typeof locale !== "string" || (await variant(name, str(input.locale ?? locale)))) return;
-    return { locale, canonical };
+  let usedManifest = false;
+  function view(includeManifest: boolean) {
+    async function key(input: Data, resolveAlias: boolean) {
+      if (input.locale && !resolveAlias) return str(input.locale).toLowerCase();
+      if (!includeManifest) return;
+      const site = await (manifest ??= siteLocales(api));
+      const locale = input.locale ?? site.fallback;
+      if (site.implicit || site.canonical.size) usedManifest = true;
+      // Without a site i18n config, creation and the inventory preserve
+      // spelling, including for the implicit default "en".
+      if (site.implicit) return locale ? str(locale) : undefined;
+      // The manifest lists configured paths but can omit the alias map.
+      // An unknown spelling is not evidence of a separate locale.
+      return locale ? site.canonical.get(str(locale).toLowerCase())?.toLowerCase() : undefined;
+    }
+    async function matches(input: Data, locale: unknown) {
+      if (input.locale === locale) return true;
+      const requested = await key({ locale }, true);
+      return !!requested && requested === (await key(input, true));
+    }
+    async function vacantLocale(name: string, input: Data, resolveAliases: boolean) {
+      const canonical = await key(input, resolveAliases);
+      const locale = canonical ?? (input.locale && str(input.locale).toLowerCase());
+      if (typeof locale !== "string" || (await variant(name, str(input.locale ?? locale)))) return;
+      return { locale, canonical };
+    }
+    return { key, matches, inventory, detail, variant, destinations, probe, vacantLocale };
   }
-  return {
-    key,
-    matches,
-    inventory,
-    variant,
-    destinations,
-    probe,
-    vacantLocale,
-    get usedManifest() {
-      return usedManifest;
-    },
-  };
+  const full = view(true);
+  // Render both views from the same provider rows. An occupied creation,
+  // failed destination or later edit can erase the effect of a locale match.
+  async function observe<T>(
+    render: (locales: typeof full) => Promise<T>,
+    visible: (value: T) => unknown = (value) => value,
+  ) {
+    const value = await render(full);
+    if (usedManifest) {
+      const other = await render(view(false)).catch(() => undefined);
+      if (other === undefined || JSON.stringify(visible(value)) !== JSON.stringify(visible(other)))
+        return { value, localized: true };
+    }
+    return { value, localized: false };
+  }
+  return { ...full, observe };
 }
+
+type TaxonomyView = Omit<ReturnType<typeof taxonomyChecks>, "observe">;
 
 const missingDestination =
   "A destination collection is missing. Refresh the collection selection and submit again.";
@@ -1728,7 +1745,7 @@ export async function pendingTaxonomy(
   pending: Change[],
   creationKey?: string,
   original?: Data,
-  locales = taxonomyChecks(api),
+  locales: TaxonomyView = taxonomyChecks(api),
 ) {
   const name = str(input.name);
   const source = input.translationOf;
@@ -1738,7 +1755,7 @@ export async function pendingTaxonomy(
     if (!saved)
       throw new Error("The taxonomy translation source is missing. Read the family again.");
   } else if (!saved) {
-    const data = await currentRow(api.get("taxonomies/" + seg(name)));
+    const data = await locales.detail(name);
     if (data) saved = record(data);
   }
   if (
@@ -1762,7 +1779,7 @@ export async function pendingTaxonomy(
 async function pendingDefinitions(
   api: Source,
   pending: Change[],
-  locales: ReturnType<typeof taxonomyChecks>,
+  locales: TaxonomyView,
   r: Ref,
   locale?: unknown,
 ) {
@@ -1802,7 +1819,7 @@ export async function replayTaxonomy(
   saved: Data | undefined,
   pending: Change[],
   creating?: { input: Data; creationKey?: string },
-  locales = taxonomyChecks(api),
+  locales: TaxonomyView = taxonomyChecks(api),
 ) {
   const group = saved && taxonomyGroup(saved);
   const variants = new Map<string, unknown>();
@@ -1947,17 +1964,20 @@ export async function effectiveTermChanges(
     );
   const data = needsDefinition ? await currentRow(api.get("taxonomies/" + seg(name))) : undefined;
   const locales = taxonomyChecks(api, mode === "read");
-  const { value, changes, deleted, hasCreation } = await replayTaxonomy(
-    api,
-    name,
-    data && record(data),
-    pending,
-    undefined,
-    locales,
-  );
   // Only a creation that survives the same branch, family, vacancy and
   // destination checks as read() can stand in for a missing saved family.
   const unsaved = needsDefinition && !data;
+  const {
+    value: { value, changes, deleted, hasCreation },
+    localized,
+  } = await locales.observe(
+    (checks) => replayTaxonomy(api, name, data && record(data), pending, undefined, checks),
+    (state) => [
+      state.deleted,
+      unsaved && state.hasCreation,
+      state.changes.map((change) => change.key),
+    ],
+  );
   if (unsaved && (mode !== "read" || r.pin || !hasCreation))
     throw new ProviderError(404, "NOT_FOUND");
   if (deleted) throw new Error("Wait for the taxonomy deletion decision before using its terms.");
@@ -1965,7 +1985,7 @@ export async function effectiveTermChanges(
     changes,
     hierarchical: value.hierarchical === true,
     unsaved,
-    usedManifest: locales.usedManifest,
+    usedManifest: localized,
   };
 }
 
@@ -2000,7 +2020,7 @@ export async function termPreview(
   const matched = new Map<string, string>();
   const deferred = new Set<string>();
   const empty = new Set<string>();
-  if (locales && changes.length) {
+  if (locales && !locales.implicit && changes.length) {
     const codes = new Set<string>();
     const known = locales.canonical;
     const legacy = [...terms.values()].some(
@@ -2032,7 +2052,7 @@ export async function termPreview(
       const lower = code.toLowerCase();
       if (
         !validTermLocale(code) ||
-        matched.has(lower) ||
+        matched.has(code) ||
         (known.has(lower) && !legacy) ||
         temporary(taxonomy)
       )
@@ -2045,8 +2065,8 @@ export async function termPreview(
         continue;
       const filtered = await probe(code);
       if (!filtered.length) {
-        if (!known.size) empty.add(lower);
-        else if (!known.has(lower)) deferred.add(lower);
+        if (!known.size) empty.add(code);
+        else if (!known.has(lower)) deferred.add(code);
         continue;
       }
       const spellings = new Set(filtered.map((row) => str(row.locale)));
@@ -2066,23 +2086,25 @@ export async function termPreview(
       if (!canonical && !known.size && spellings.size === 1 && spellings.has(code))
         canonical = code;
       if (!canonical) {
-        deferred.add(lower);
+        deferred.add(code);
         continue;
       }
-      matched.set(lower, canonical);
-      for (const spelling of spellings) matched.set(spelling.toLowerCase(), canonical);
+      matched.set(code, canonical);
+      for (const spelling of spellings) matched.set(spelling, canonical);
     }
   }
   const plain = (locale: unknown) =>
-    typeof locale === "string" ? (matched.get(locale.toLowerCase()) ?? locale) : undefined;
+    typeof locale === "string" ? (matched.get(locale) ?? locale) : undefined;
   let used = false;
   const resolve = (locale: unknown) => {
     const code = plain(locale);
     if (!locales) return code;
     const resolved = code
-      ? deferred.has(code.toLowerCase())
+      ? deferred.has(code)
         ? undefined
-        : locales.resolve(code)
+        : locales.implicit
+          ? code
+          : locales.resolve(code)
       : locales.fallback;
     if (resolved !== code) used = true;
     return resolved;
@@ -3075,34 +3097,37 @@ export async function lookup(
                 all("taxonomies/" + id() + "/translations", { locale }, "translations"),
               )
             )?.items;
-      const items = [];
       // A locale filter can normalize an old spelling away. Hydrate the
       // exact IDs in translation order from a single unfiltered inventory.
       const definitions =
         method === "translations" && variants?.length
           ? new Map((await locales.inventory()).map((row) => [str(row.id), row]))
           : undefined;
-      for (const x of variants ?? []) {
-        const value = method === "list" ? x : definitions?.get(str(x.id));
-        if (!value || (method === "translations" && value.name !== r.id))
-          throw new Error("The taxonomy translation changed. Read the family again.");
-        if (r.pin && taxonomyGroup(value) !== r.pin)
-          throw new Error("The taxonomy changed. Select it again.");
-        assertId(value, x.id);
-        const preview = await replayTaxonomy(
-          api,
-          str(value.name ?? r.id),
-          value,
-          pending,
-          undefined,
-          locales,
-        );
-        if (!preview.deleted) items.push(pick(preview.value, taxonomyKeys));
-      }
-      const created = await pendingDefinitions(api, pending, locales, r, locale);
-      if (!variants && !created.length) throw new ProviderError(404, "NOT_FOUND");
-      if (locales.usedManifest) add("content-locales");
-      return result([...items, ...created]);
+      const { value: visible, localized } = await locales.observe(async (checks) => {
+        const items = [];
+        for (const x of variants ?? []) {
+          const value = method === "list" ? x : definitions?.get(str(x.id));
+          if (!value || (method === "translations" && value.name !== r.id))
+            throw new Error("The taxonomy translation changed. Read the family again.");
+          if (r.pin && taxonomyGroup(value) !== r.pin)
+            throw new Error("The taxonomy changed. Select it again.");
+          assertId(value, x.id);
+          const preview = await replayTaxonomy(
+            api,
+            str(value.name ?? r.id),
+            value,
+            pending,
+            undefined,
+            checks,
+          );
+          if (!preview.deleted) items.push(pick(preview.value, taxonomyKeys));
+        }
+        const created = await pendingDefinitions(api, pending, checks, r, locale);
+        if (!variants && !created.length) throw new ProviderError(404, "NOT_FOUND");
+        return [...items, ...created];
+      });
+      if (localized) add("content-locales");
+      return result(visible);
     }
     case "Taxonomy.read": {
       const locales = taxonomyChecks(api, true);
@@ -3111,10 +3136,16 @@ export async function lookup(
       // first valid explicit creation. An explicit locale can also select
       // a pending variant ahead of EmDash's saved fallback.
       if (!data || locale) {
-        const [created] = await pendingDefinitions(api, pending, locales, r, locale);
+        const {
+          value: [created],
+          localized,
+        } = await locales.observe(
+          (checks) => pendingDefinitions(api, pending, checks, r, locale),
+          (definitions) => definitions[0],
+        );
         if (created) {
           add("taxonomies");
-          if (locales.usedManifest) add("content-locales");
+          if (localized) add("content-locales");
           return result(created);
         }
       }
@@ -3122,10 +3153,13 @@ export async function lookup(
       const x = record(data);
       if (r.pin && taxonomyGroup(x) !== r.pin)
         throw new Error("The taxonomy changed. Select it again.");
-      const preview = await replayTaxonomy(api, str(r.id), x, pending, undefined, locales);
+      const { value: preview, localized } = await locales.observe(
+        (checks) => replayTaxonomy(api, str(r.id), x, pending, undefined, checks),
+        (state) => (state.deleted ? undefined : pick(state.value, taxonomyKeys)),
+      );
       if (preview.deleted) throw new Error("This resource was deleted.");
       add("taxonomies", x.locale);
-      if (locales.usedManifest) add("content-locales");
+      if (localized) add("content-locales");
       return result(pick(preview.value, taxonomyKeys));
     }
     case "Taxonomy.listTerms":
@@ -3177,9 +3211,7 @@ export async function lookup(
           : items;
       const additions = (view?: TermView) =>
         view?.created.filter(
-          (term) =>
-            !termLocale ||
-            String(view.filter ?? termLocale).toLowerCase() === String(term.locale).toLowerCase(),
+          (term) => !termLocale || (view.filter ?? termLocale) === term.locale,
         ) ?? [];
       if (
         method === "getTerm" &&
@@ -3242,11 +3274,7 @@ export async function lookup(
               .slice(0, 1);
           const winner =
             matches.find((row) => row.id === preferred) ??
-            matches.find(
-              (row) =>
-                String(row.locale).toLowerCase() ===
-                String(view?.filter ?? termLocale).toLowerCase(),
-            );
+            matches.find((row) => row.locale === (view?.filter ?? termLocale));
           if (!winner)
             throw new Error("Wait for the term changes before resolving this locale's aliases.");
           return [winner];

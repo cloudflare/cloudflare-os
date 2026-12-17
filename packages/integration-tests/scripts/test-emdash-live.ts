@@ -82,3 +82,8 @@ try {
   process.chdir(tests);
   rmSync(root, { recursive: true, force: true });
 }
+
+// After a Vite restart, a listener from the old server can outlive stop().
+// Give it time to close normally. This standalone process owns the site and
+// reaches this point only after Vitest, server shutdown and cleanup succeed.
+setTimeout(() => process.exit(process.exitCode ?? 0), 2_000).unref();

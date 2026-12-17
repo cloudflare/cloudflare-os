@@ -880,7 +880,10 @@ export class Actions {
       ) {
         const input = obj(create.args.input);
         const locales = taxonomyChecks(this.api);
-        await pendingTaxonomy(this.api, input, relevant, create.key, undefined, locales);
+        const { localized } = await locales.observe(
+          (checks) => pendingTaxonomy(this.api, input, relevant, create.key, undefined, checks),
+          () => true,
+        );
         const result = await this.read(
           view,
           { kind: "Taxonomy", id: str(input.name) },
@@ -888,7 +891,7 @@ export class Actions {
           args,
           cursor,
         );
-        if (locales.usedManifest) result.needs.push(["content-locales"]);
+        if (localized) result.needs.push(["content-locales"]);
         return result;
       }
       if (r.kind === "Taxonomy" && method === "read") {
@@ -915,16 +918,15 @@ export class Actions {
               "Wait for EmDash to choose the default taxonomy locale before reading this definition.",
             );
           const locales = taxonomyChecks(this.api);
-          const { value } = await pendingTaxonomy(
-            this.api,
-            input,
-            relevant,
-            create.key,
-            undefined,
-            locales,
+          const {
+            value: { value },
+            localized,
+          } = await locales.observe(
+            (checks) => pendingTaxonomy(this.api, input, relevant, create.key, undefined, checks),
+            (state) => state.value,
           );
           base = { needs: [["taxonomies"]], value };
-          if (locales.usedManifest) base.needs.push(["content-locales"]);
+          if (localized) base.needs.push(["content-locales"]);
         }
       } else
         base =

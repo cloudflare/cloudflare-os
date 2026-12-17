@@ -15412,6 +15412,91 @@ describe("domain behavior and observer coverage", () => {
     await expect(family.read("read", { locale: "FR" })).rejects.toThrow("Cannot share");
     expect(await family.read("read", { locale: "fr" })).toMatchObject({ id: key });
   });
+  it("keeps manifest access off the ledger when an occupied translation no longer affects the result", async () => {
+    const { session, queue, get } = setup();
+    const root = await session({ kind: "Taxonomies" });
+    const family = root.child("Taxonomy", "topics");
+    const saved = {
+      id: "en",
+      name: "topics",
+      label: "Topics",
+      locale: "en",
+      translationGroup: "group",
+      hierarchical: false,
+      collections: [],
+    };
+    const replacement = { ...saved, id: "other", locale: "fr", label: "Other" };
+    const variants = [saved];
+    get.mockImplementation(async (path, params) => {
+      if (path === "manifest") return { i18n: { locales: ["en", "fr"] } };
+      if (path === "taxonomies") return taxonomyInventory(variants, params);
+      if (path.endsWith("/translations")) return { translations: variants };
+      return { taxonomy: taxonomyInventory(variants, params).taxonomies[0] ?? saved };
+    });
+    const key = await root.write("create", {
+      input: { name: "topics", locale: "fr", label: "Sujets", translationOf: saved.id },
+    });
+    const locale = "FR";
+    const locales = requirements(origin, [["content-locales"]])[0];
+    const observed = () => queue.authorizeObservation.mock.calls.at(-1)![0].subresources;
+    expect(await root.read("list", { locale })).toMatchObject([{ id: key }]);
+    expect(observed()).toContain(locales);
+    variants.push(replacement);
+    queue.authorizeObservation.mockImplementation(async (description) => {
+      if (description.subresources?.includes(locales)) throw new Error("Cannot share");
+    });
+    expect(await root.read("list", { locale })).toMatchObject([{ id: replacement.id }]);
+    expect(observed()).toEqual(requirements(origin, [["taxonomies", locale]]));
+    expect(await family.read("read", { locale })).toMatchObject({ id: replacement.id });
+    expect(await family.read("translations")).toMatchObject([
+      { id: saved.id },
+      { id: replacement.id },
+    ]);
+  });
+  it.each([true, false])(
+    "matches pending term spellings only with locale evidence (configured %s)",
+    async (configured) => {
+      const { session, queue, get } = setup();
+      get.mockImplementation(async (path) => {
+        if (path === "taxonomies") return { taxonomies: [] };
+        if (path === "manifest")
+          return {
+            contentLocale: { defaultLocale: "en", implicit: !configured },
+            i18n: configured ? { locales: ["en", "fr"] } : null,
+          };
+        throw new ProviderError(404, "NOT_FOUND");
+      });
+      const root = await session({ kind: "Taxonomies" });
+      const key = await root.write("create", {
+        input: { name: "topics", locale: "en", label: "Topics" },
+      });
+      const pending = root.child("Taxonomy", key);
+      const family = root.child("Taxonomy", "topics");
+      const create = (locale: string) =>
+        pending.write("createTerm", { input: { locale, slug: "news", label: "News" } });
+      const lower = await create("fr");
+      const locales = requirements(origin, [["content-locales"]])[0];
+      const observed = () => queue.authorizeObservation.mock.calls.at(-1)![0].subresources;
+      const upper = { options: { locale: "FR" } };
+      for (const target of [pending, family]) {
+        expect(await target.read("listTerms", { options: { locale: "fr" } })).toMatchObject([
+          { id: lower },
+        ]);
+        expect(observed()).not.toContain(locales);
+        expect(await target.read("listTerms", upper)).toMatchObject(
+          configured ? [{ id: lower, locale: "fr" }] : [],
+        );
+        expect(observed()?.includes(locales)).toBe(configured);
+        const find = target.read("getTerm", { slug: "news", locale: "FR" });
+        if (configured) await expect(find).resolves.toMatchObject({ id: lower });
+        else await expect(find).rejects.toThrow("No term");
+      }
+      const other = await create("FR");
+      expect(await family.read("listTerms", upper)).toMatchObject(
+        configured ? [{ id: lower, locale: "fr" }] : [{ id: other, locale: "FR" }],
+      );
+    },
+  );
   it("previews terms in a verified new family through both handles in its own branch", async () => {
     const { session, queue, get } = setup();
     const root = await session({ kind: "Taxonomies" }, "editing");

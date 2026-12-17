@@ -563,8 +563,7 @@ export function setsTermParent(method: string, args: Data) {
   );
 }
 
-const termUrlKey = (slug: unknown, locale: unknown) =>
-  JSON.stringify([String(locale).toLowerCase(), slug]);
+const termUrlKey = (slug: unknown, locale: unknown) => JSON.stringify([locale, slug]);
 
 /** Parent links use translation groups. Resolve both sides before filtering
  * by locale, parent or search, then project away these internal group IDs. */
@@ -685,7 +684,7 @@ export function previewTermUpdates(
         // of the same locale. A second such translation cannot safely move
         // an existing group until the first has a saved row.
         const earlier = unconfirmed.get(group);
-        const empty = emptyLocales.has(locale.toLowerCase());
+        const empty = emptyLocales.has(locale);
         if (empty && earlier && !deleted.has(earlier)) continue;
         const key = termUrlKey(group, locale);
         const existing = variants.get(key);
