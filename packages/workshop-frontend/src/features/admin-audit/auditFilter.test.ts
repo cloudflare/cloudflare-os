@@ -5,6 +5,7 @@ import {
   ADMIN_WORKSPACE_METHODS,
   ADMIN_WRITE_ACTIONS,
   type AdminAccessRecord,
+  type AdminAuditRecord,
   type AdminSettingRecord,
   type AdminUserAccessRecord,
 } from '@gadgets/workshop-shared/api'

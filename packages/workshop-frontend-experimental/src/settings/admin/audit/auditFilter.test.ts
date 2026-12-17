@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type {
   AdminAccessRecord,
+  AdminAuditRecord,
   AdminSettingRecord,
   AdminUserAccessRecord,
 } from '@gadgets/workshop-shared/api'
