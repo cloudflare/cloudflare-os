@@ -2174,17 +2174,27 @@ export class Actions {
         )
           throw new ActionApplyError("The redirect no longer exists. Read the rules again.");
       }
+      const move = x.ref.kind === "MediaLibrary" && x.method === "move";
+      const metadata = x.ref.kind === "Asset" && x.method === "update";
       if (
         dispatched &&
-        x.ref.kind === "MediaLibrary" &&
-        x.method === "move" &&
         e instanceof ProviderError &&
-        e.status === 404 &&
-        e.code === "NOT_FOUND"
-      )
-        throw new ActionApplyError(
-          "EmDash could not find the asset or destination folder. Select the asset and folder again.",
-        );
+        (move || metadata || (x.ref.kind === "Asset" && x.method === "delete"))
+      ) {
+        // The PUT and DELETE routes check ownership before mutating the asset.
+        if (e.status === 403 && (e.code === "FORBIDDEN" || e.code === "INSUFFICIENT_SCOPE"))
+          throw new ActionApplyError(
+            "EmDash refused the media change. Check this account's media:write scope and permission to " +
+              (x.method === "delete" ? "delete" : "edit") +
+              " this asset.",
+          );
+        if ((move || metadata) && e.status === 404 && e.code === "NOT_FOUND")
+          throw new ActionApplyError(
+            move
+              ? "EmDash could not find the asset or destination folder. Select the asset and folder again."
+              : "EmDash could not find the asset. Select the asset again.",
+          );
+      }
       if (
         dispatched &&
         ((x.ref.kind === "MediaLibrary" && x.method === "createFolder") ||

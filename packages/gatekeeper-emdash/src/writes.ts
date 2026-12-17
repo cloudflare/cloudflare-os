@@ -647,6 +647,14 @@ export function projectChange(ref: Ref, method: string, args: Data) {
     const file = obj(args.file);
     return { ...args, file: { ...file, contentType: uploadType(file) } };
   }
+  if (op === "MediaLibrary.move") {
+    // Pending uploads are resolved and checked by requireSavedAsset.
+    for (const id of args.folderId === null ? [args.id] : [args.id, args.folderId]) {
+      if (typeof id !== "string" || !id.trim() || !(temporary(id) || supportsResourceKey(id)))
+        throw new ActionApplyError("Choose a valid asset ID and a folder ID or null.");
+    }
+    return { id: args.id, folderId: args.folderId };
+  }
   if (op === "MediaLibrary.createFolder" || op === "MediaFolder.rename")
     return { name: requireFolderName(args.name) };
   if (ref.kind === "Moderation") {
@@ -1340,6 +1348,24 @@ async function blockTarget(api: Source, r: Ref, method: string, args: Data) {
   return { targetId, targetFingerprint: str(version.fingerprint) };
 }
 
+// Only the live entry lookup can establish that the target disappeared.
+// A missing schema or a failed response after dispatch has different semantics.
+async function savedEntryForApply(api: Source, r: Ref) {
+  try {
+    return await entry(api, r);
+  } catch (error) {
+    if (
+      error instanceof ProviderError &&
+      error.status === 404 &&
+      (error.code === "NOT_FOUND" || error.code === "COLLECTION_NOT_FOUND")
+    )
+      throw new ActionApplyError(
+        "The entry or collection is missing. Check Trash, reopen the entry and submit a new change.",
+      );
+    throw error;
+  }
+}
+
 export async function sendChange(
   api: Source,
   grant: Grant,
@@ -1529,7 +1555,7 @@ export async function sendChange(
     }
     case "Entry.unschedule": {
       // DELETE has no precondition. Compare the approved time immediately before dispatch.
-      const { item, revision } = await entry(api, r);
+      const { item, revision } = await savedEntryForApply(api, r);
       if (!revision || !change.cancelScheduledAt || item.scheduledAt !== change.cancelScheduledAt)
         throw new ActionApplyError(
           "The publication schedule changed. Review the cancellation again.",
@@ -1558,7 +1584,7 @@ export async function sendChange(
         );
       // revision_restore has no current-revision precondition. Check after
       // reading history to minimize the gap before the provider's write.
-      const { item, revision } = await entry(api, r);
+      const { item, revision } = await savedEntryForApply(api, r);
       if ((item.scheduledAt ?? undefined) !== change.restoreScheduledAt)
         throw new ActionApplyError("The publication schedule changed. Review the restore again.");
       if (!change.restoreBaseline || revision !== change.restoreBaseline)
@@ -2437,7 +2463,9 @@ export async function checkEdit(
     // Rule 5. Translations omit scheduling details and can hide siblings.
     return true;
   }
-  const { item, revision } = await entry(api, r);
+  const { item, revision } = await (r.kind === "Entry" && !preview
+    ? savedEntryForApply(api, r)
+    : entry(api, r));
   if (method === "postComment" && (item.status !== "published" || item.deletedAt != null))
     throw new ActionApplyError("Visitor comments require a published entry outside Trash.");
   if (method === "unschedule" && preview) {

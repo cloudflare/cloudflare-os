@@ -584,6 +584,25 @@ describe("observations", () => {
       ).toMatchObject([{ id: saved[0] }]);
     },
   );
+  it.each(["NOT_FOUND", "COLLECTION_NOT_FOUND"])(
+    "settles a queued publication after a confirmed missing entry lookup (%s)",
+    async (code) => {
+      const { session, get, send, tool, actions, queue } = setup();
+      const posts = await session({ kind: "Collection", id: "posts" });
+      await posts.child("Entry", story.id).write("publish", { revision: "1" });
+      const [key] = queue.submitAction.mock.calls[0];
+      get.mockRejectedValueOnce(new ProviderError(503, code));
+      expect((await actions.applyResult(key)).failed?.retryable).toBe(true);
+      get.mockRejectedValueOnce(new ProviderError(404, code));
+      const { failed } = await actions.applyResult(key);
+      expect(get).toHaveBeenLastCalledWith("content/posts/en1");
+      expect(failed?.retryable).toBe(false);
+      expect(failed?.message).toContain("reopen the entry");
+      expect(failed?.outcomeUnknown).toBeFalsy();
+      expect(send).not.toHaveBeenCalled();
+      expect(tool).not.toHaveBeenCalled();
+    },
+  );
   it("merges a pending publication in the site's order across the page boundary", async () => {
     const { session, get } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
@@ -17074,6 +17093,50 @@ describe("domain behavior and observer coverage", () => {
     expect(await list("text/plain, image/")).toHaveLength(2);
     expect(await list("audio/, video/")).toEqual([]);
     expect(await list("image/png, application/pdf")).toMatchObject([{ id: "moved" }]);
+  });
+  it("rejects invalid media moves before replay can break library reads", async () => {
+    const { session, queue, get } = setup();
+    const library = await session({ kind: "MediaLibrary" });
+    for (const bad of ["", "  ", "..", "a/b"]) {
+      await expect(library.write("move", { id: bad, folderId: null })).rejects.toThrow(
+        "valid asset ID",
+      );
+      await expect(library.write("move", { id: "photo", folderId: bad })).rejects.toThrow(
+        "valid asset ID",
+      );
+    }
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    get.mockResolvedValue({ items: [{ id: "other", filename: "other.jpg" }] });
+    expect(await library.read("list")).toMatchObject([{ id: "other" }]);
+    await library.write("move", { id: "photo", folderId: null });
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+  });
+  it.each(["move", "update", "delete"])("reports media ownership refusal on %s", async (method) => {
+    for (const [status, code, unknown] of [
+      [403, "FORBIDDEN", false],
+      [403, "INSUFFICIENT_SCOPE", false],
+      [500, "FORBIDDEN", true],
+      [403, "UNEXPECTED", true],
+    ] as const) {
+      const { session, queue, actions, send, get } = setup();
+      get.mockResolvedValue({ item: { id: "photo", filename: "photo.png" } });
+      const library = await session({ kind: "MediaLibrary" });
+      if (method === "move") await library.write("move", { id: "photo", folderId: null });
+      else
+        await library
+          .child("Asset", "photo")
+          .write(method, method === "delete" ? {} : { changes: { caption: "Updated" } });
+      send.mockRejectedValueOnce(new ProviderError(status, code));
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(!!failed?.outcomeUnknown).toBe(unknown);
+      if (!unknown) {
+        expect(failed?.retryable).toBe(false);
+        expect(failed?.message).toContain(
+          "permission to " + (method === "delete" ? "delete" : "edit"),
+        );
+      }
+    }
   });
   it.each([
     [404, "NOT_FOUND", false],
