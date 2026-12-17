@@ -68,6 +68,7 @@ import {
   selectedTermRoute,
   termPreview,
   effectiveTermChanges,
+  pendingTaxonomy,
   bylineConflict,
   entryModel,
   referenceConflict,
@@ -1040,7 +1041,11 @@ export async function checkTranslationSource(
   if (!menu && !(r.kind === "Taxonomies" && method === "create")) return;
   const input = obj(a.input);
   const id = input.translationOf;
-  if (id === undefined) return;
+  const explicit = !menu && (input.hierarchical !== undefined || input.collections !== undefined);
+  if (id === undefined) {
+    if (explicit) await pendingTaxonomy(api, input, pending);
+    return;
+  }
   let original: Data | undefined;
   if (temporary(id)) {
     const create = pending.find(
@@ -1083,6 +1088,8 @@ export async function checkTranslationSource(
         "The translation source has a pending taxonomy deletion. Wait for the decision before translating it.",
       );
   }
+  if (explicit)
+    await pendingTaxonomy(api, input, pending, undefined, temporary(id) ? undefined : original);
 }
 
 /** Rule 1. Clearing saved copy, keywords or a preview removes content. */

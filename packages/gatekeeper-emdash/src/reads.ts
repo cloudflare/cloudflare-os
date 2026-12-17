@@ -1567,14 +1567,37 @@ export async function taxonomyLocaleMatches(api: Source, row: Data, locale: unkn
   return items.some((item) => item.id === row.id && item.name === row.name);
 }
 
+// Match EmDash's comparison with visible collections, ignoring order
+// and duplicates. Explicit settings on creation are assertions, not edits.
+function matchesTaxonomyStructure(input: Data, family: Data) {
+  if (input.hierarchical !== undefined && input.hierarchical !== family.hierarchical) return false;
+  if (input.collections === undefined) return true;
+  if (!Array.isArray(input.collections) || !Array.isArray(family.collections)) return false;
+  const requested = new Set(input.collections);
+  const saved = new Set(family.collections);
+  return requested.size === saved.size && [...saved].every((slug) => requested.has(slug));
+}
+
+function requireTaxonomyStructure(input: Data, family: Data) {
+  if (!matchesTaxonomyStructure(input, family))
+    throw new ActionApplyError(
+      "The taxonomy hierarchy or collections differ from the family. Omit both settings to inherit them, or update the family first.",
+    );
+}
+
 /** All variants with the same name inherit one structure, even when the
  * caller omitted translationOf. Replay this branch's structural edits in order. */
-export async function pendingTaxonomy(api: Source, create: Change, pending: Change[]) {
-  const input = obj(create.args.input);
+export async function pendingTaxonomy(
+  api: Source,
+  input: Data,
+  pending: Change[],
+  creationKey?: string,
+  original?: Data,
+) {
   const name = str(input.name);
   const source = input.translationOf;
-  let saved: Data | undefined;
-  if (source && !temporary(source)) {
+  let saved = original;
+  if (!saved && source && !temporary(source)) {
     const { items } = await collectRows(
       (cursor) => api.get("taxonomies", cursor ? { cursor } : undefined),
       "taxonomies",
@@ -1582,13 +1605,14 @@ export async function pendingTaxonomy(api: Source, create: Change, pending: Chan
     saved = items.find((row) => row.id === source && row.name === name);
     if (!saved)
       throw new Error("The taxonomy translation source is missing. Read the family again.");
-  } else {
+  } else if (!saved) {
     const data = await currentRow(api.get("taxonomies/" + seg(name)));
     if (data) saved = record(data);
   }
   const group = saved && taxonomyGroup(saved);
   const variants = new Set<string>();
-  const value: Data = { ...pick(input, "name label labelSingular locale"), id: create.key };
+  const value: Data = { ...pick(input, "name label labelSingular locale"), id: creationKey };
+  const blockedParents = new Set<string>();
   if (saved) {
     if (
       saved.name !== name ||
@@ -1602,13 +1626,16 @@ export async function pendingTaxonomy(api: Source, create: Change, pending: Chan
     if (change.ref.kind === "Taxonomies" && change.method === "create") {
       const definition = obj(change.args.input);
       if (definition.name !== name) continue;
-      if (!saved && !variants.size) {
+      if (saved || variants.size) {
+        if (change.key === creationKey) requireTaxonomyStructure(input, value);
+        else if (!matchesTaxonomyStructure(definition, value)) continue;
+      } else {
         value.hierarchical = definition.hierarchical ?? false;
         value.collections = Array.isArray(definition.collections)
           ? [...new Set(definition.collections)]
           : [];
       }
-      if (change.key === create.key && temporary(source) && !variants.has(source))
+      if (change.key === creationKey && temporary(source) && !variants.has(source))
         throw new Error(
           "Wait for the translation source to be saved before reading this taxonomy.",
         );
@@ -1622,8 +1649,13 @@ export async function pendingTaxonomy(api: Source, create: Change, pending: Chan
     if (change.method === "delete")
       throw new Error("Wait for the taxonomy deletion decision before using this variant.");
     if (change.method === "update") editTaxonomy(value, obj(change.args.patch));
+    // Disabling hierarchy does not unlink existing children. Check each
+    // attachment at its own position in the journal, including sibling edits.
+    if (value.hierarchical !== true && setsTermParent(change.method, change.args))
+      blockedParents.add(change.key);
   }
-  return value;
+  if (!creationKey && (saved || variants.size)) requireTaxonomyStructure(input, value);
+  return { value, blockedParents };
 }
 
 /** Hierarchy is shared by every locale. Switching it off leaves existing
@@ -1642,6 +1674,7 @@ export async function effectiveTermChanges(
       (x.method !== "updateTerm" || !termInputIssue(obj(x.args.patch))),
   );
   let hierarchical = false;
+  let blockedParents: Set<string> | undefined;
   let definitionId: string | undefined;
   if (
     checkParent ||
@@ -1655,7 +1688,9 @@ export async function effectiveTermChanges(
       );
       if (!create)
         throw new Error("The creating action is no longer pending. Reopen the taxonomy.");
-      hierarchical = (await pendingTaxonomy(api, create, pending)).hierarchical === true;
+      const preview = await pendingTaxonomy(api, obj(create.args.input), pending, create.key);
+      hierarchical = preview.value.hierarchical === true;
+      blockedParents = preview.blockedParents;
     } else {
       const definition = record(await api.get("taxonomies/" + seg(r.id)));
       hierarchical = definition.hierarchical === true;
@@ -1676,7 +1711,12 @@ export async function effectiveTermChanges(
       hierarchical = obj(args.patch).hierarchical === true;
     if (!["updateTerm", "createTerm", "reorderTerms", "deleteTerm"].includes(method)) continue;
     if (method === "createTerm" && change.targetId !== definitionId) continue;
-    if (!hierarchical && setsTermParent(method, args)) continue;
+    if (
+      blockedParents
+        ? blockedParents.has(change.key)
+        : !hierarchical && setsTermParent(method, args)
+    )
+      continue;
     changes.push(change);
   }
   return { changes, hierarchical };

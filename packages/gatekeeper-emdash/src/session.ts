@@ -897,7 +897,7 @@ export class Actions {
             );
           base = {
             needs: [["taxonomies"]],
-            value: await pendingTaxonomy(this.api, create, relevant),
+            value: (await pendingTaxonomy(this.api, input, relevant, create.key)).value,
           };
         }
       } else
@@ -1126,7 +1126,7 @@ export class Actions {
     if (
       ref.kind !== "CollectionModel" &&
       ref.kind !== "Schema" &&
-      !(ref.kind === "Taxonomy" && (method === "update" || method === "delete")) &&
+      ref.kind !== "Taxonomy" &&
       !(ref.kind === "Taxonomies" && method === "create") &&
       !(ref.kind === "Menu" && method === "reorder") &&
       !(ref.kind === "WidgetArea" && ["addWidget", "deleteWidget", "reorder"].includes(method))

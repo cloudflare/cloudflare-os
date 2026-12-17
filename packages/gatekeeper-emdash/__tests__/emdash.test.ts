@@ -7732,6 +7732,114 @@ describe("domain behavior and observer coverage", () => {
       expect(queue.submitAction.mock.calls.length).toBe(count);
     },
   );
+  it.each([true, false])(
+    "requires explicitly supplied shared settings to match at creation, preview and apply (translationOf %s)",
+    async (explicit) => {
+      const { session, get, actions, queue, send } = setup();
+      const root = await session({ kind: "Taxonomies" });
+      const saved = {
+        name: "topics",
+        id: "en",
+        locale: "en",
+        translationGroup: "family",
+        hierarchical: true,
+        collections: ["posts", "pages"],
+      };
+      get.mockImplementation(async (path) =>
+        path === "taxonomies" ? { taxonomies: [saved] } : { taxonomy: saved },
+      );
+      const input = {
+        name: "topics",
+        locale: "fr",
+        label: "Sujets",
+        translationOf: explicit ? saved.id : undefined,
+      };
+      for (const conflict of [
+        { hierarchical: false },
+        { collections: ["posts"] },
+        { collections: ["posts", "pages", "other"] },
+      ])
+        await expect(root.write("create", { input: { ...input, ...conflict } })).rejects.toThrow(
+          "inherit",
+        );
+      expect(queue.submitAction).not.toHaveBeenCalled();
+      const key = await root.write("create", {
+        input: { ...input, hierarchical: true, collections: ["pages", "posts", "pages"] },
+      });
+      const family = root.child("Taxonomy", key);
+      expect(await family.read("read")).toMatchObject({
+        hierarchical: true,
+        collections: saved.collections,
+      });
+      saved.hierarchical = false;
+      await expect(family.read("read")).rejects.toThrow("inherit");
+      await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow("inherit");
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+  it("uses earlier changes for explicit taxonomy structure checks and keeps later edits separate", async () => {
+    const { session, get } = setup();
+    const saved = {
+      name: "topics",
+      id: "en",
+      locale: "en",
+      translationGroup: "family",
+      hierarchical: false,
+      collections: [],
+    };
+    get.mockImplementation(async (path) =>
+      path === "taxonomies" ? { taxonomies: [saved] } : { taxonomy: saved },
+    );
+    const root = await session({ kind: "Taxonomies" }, "here");
+    const original = root.child("Taxonomy", "topics");
+    const options = { hierarchical: true, collections: ["posts"] };
+    await original.write("update", { patch: { locale: "en", ...options } });
+    const input = {
+      name: "topics",
+      locale: "fr",
+      label: "Sujets",
+      translationOf: saved.id,
+      ...options,
+    };
+    const other = await session({ kind: "Taxonomies" }, "other");
+    await expect(other.write("create", { input })).rejects.toThrow("inherit");
+    const key = await root.write("create", { input });
+    const family = root.child("Taxonomy", key);
+    expect(await family.read("read")).toMatchObject(options);
+    await original.write("update", { patch: { locale: "en", hierarchical: false } });
+    expect(await family.read("read")).toMatchObject({
+      hierarchical: false,
+      collections: ["posts"],
+    });
+  });
+  it.each([true, false])(
+    "keeps pending children linked after hierarchy is switched off (initial hierarchy %s)",
+    async (hierarchical) => {
+      const { session, get, queue } = setup();
+      get.mockImplementation(async (path) => {
+        if (path === "manifest") return { contentLocale: { defaultLocale: "en", implicit: true } };
+        throw new ProviderError(404, "NOT_FOUND");
+      });
+      const root = await session({ kind: "Taxonomies" });
+      const input = { name: "topics", locale: "en", label: "Topics", hierarchical };
+      const key = await root.write("create", { input });
+      const family = root.child("Taxonomy", key);
+      const parentId = await family.write("createTerm", {
+        input: { label: "Parent", locale: "en" },
+      });
+      if (!hierarchical)
+        await family.write("update", { patch: { locale: "en", hierarchical: true } });
+      const childId = await family.write("createTerm", {
+        input: { label: "Child", locale: "en", parentId },
+      });
+      await family.write("update", { patch: { locale: "en", hierarchical: false } });
+      const before = queue.submitAction.mock.calls.length;
+      await expect(family.write("deleteTerm", { id: parentId })).rejects.toThrow("child terms");
+      expect(queue.submitAction.mock.calls.length).toBe(before);
+      await family.write("deleteTerm", { id: childId });
+      await family.write("deleteTerm", { id: parentId });
+    },
+  );
   it("previews the flat default structure of a new family", async () => {
     const { session } = setup();
     const root = await session({ kind: "Taxonomies" });
@@ -7813,7 +7921,10 @@ describe("domain behavior and observer coverage", () => {
   });
   it("creates a taxonomy through REST and resolves follow-up edits to the saved name", async () => {
     const { session, queue, actions, send, tool, get } = setup();
-    get.mockResolvedValue({ taxonomy: { id: "definition-id" } });
+    get
+      .mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"))
+      .mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"))
+      .mockResolvedValue({ taxonomy: { id: "definition-id" } });
     const directory = await session({ kind: "Taxonomies" });
     const input = {
       name: "topics",
