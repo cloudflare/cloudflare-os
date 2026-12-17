@@ -5616,6 +5616,34 @@ describe("MCP and REST adapters", () => {
     );
     expect(await canRead(api, restricted)).toEqual([false]);
   });
+  it.each(["updateDomain", "deleteDomain"])(
+    "records no private observation when %s has no saved rule",
+    async (method) => {
+      const { session, get, queue } = setup();
+      get.mockResolvedValue({ domains: [] });
+      const users = await session({ kind: "Users" });
+      await expect(
+        users.write(method, {
+          domain: "typo.example.org",
+          ...(method === "updateDomain" && { patch: { enabled: false } }),
+        }),
+      ).rejects.toThrow("Select a saved signup rule");
+      expect(queue.authorizeObservation).not.toHaveBeenCalled();
+      expect(queue.submitAction).not.toHaveBeenCalled();
+    },
+  );
+  it("does not submit a private signup snapshot without consent", async () => {
+    const { session, get, queue } = setup();
+    get.mockResolvedValue({
+      domains: [{ domain: "example.org", createdAt: "2026-02-01", enabled: true, defaultRole: 40 }],
+    });
+    queue.authorizeObservation.mockRejectedValueOnce(new Error("review denied"));
+    const users = await session({ kind: "Users" });
+    await expect(users.write("deleteDomain", { domain: "example.org" })).rejects.toThrow(
+      "review denied",
+    );
+    expect(queue.submitAction).not.toHaveBeenCalled();
+  });
   it("settles a signup policy change when administrator access is lost before dispatch", async () => {
     const { session, actions, queue, send, get } = setup();
     get

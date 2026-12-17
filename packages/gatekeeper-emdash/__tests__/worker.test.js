@@ -128,6 +128,39 @@ test("only exposes a fixed diagnostic for server-written MCP probe failures", as
   assert.equal(request.mock.calls.length, 2);
 });
 
+test("onboarding skips unavailable inventories but rejects invalid credentials and requires selected cards", async () => {
+  const account = env.ACCOUNT.get(env.ACCOUNT.newUniqueId());
+  let reject = false;
+  vi.stubGlobal("fetch", async (url) => {
+    const path = new URL(url).pathname.split("/_emdash/api/")[1];
+    if (path === "mcp") return new Response(null, { status: 404 });
+    if (path === "media") return Response.json({ success: true, data: { items: [] } });
+    if (path === "admin/users" && reject) return new Response(null, { status: 401 });
+    if (path === "schema/collections" || path === "admin/users")
+      throw new DOMException("Inventory timed out", "TimeoutError");
+    return new Response(null, { status: 403 });
+  });
+  await runInDurableObject(account, async (instance, state) => {
+    const server = {
+      endpoint: "https://site.example.org/_emdash/api/mcp",
+      serverId: "test",
+      auth: "token",
+    };
+    const kv = state.storage.kv;
+    kv.put("pat:test", "ec_pat_example");
+    kv.put("types:test", ["schema", "asset", "users"]);
+    kv.put("selectedCards", false);
+    await instance.probe(server, null);
+    assert.deepEqual(kv.get("types:test"), ["asset"]);
+    kv.put("types:test", ["asset", "users"]);
+    reject = true;
+    await expect(instance.probe(server, null)).rejects.toThrow("rejected this personal token");
+    reject = false;
+    kv.put("selectedCards", true);
+    await expect(instance.probe(server, null)).rejects.toThrow("Inventory timed out");
+  });
+});
+
 test("REST-only connect skips an oversized catalog but still needs a valid authenticated read", async () => {
   const account = env.ACCOUNT.get(env.ACCOUNT.newUniqueId());
   const paths = [];

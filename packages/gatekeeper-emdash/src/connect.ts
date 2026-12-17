@@ -25,6 +25,12 @@ export const baseUrl = (env: Env) =>
   stripTrailingSlashes(env.BASE_URL ?? "http://localhost:8787/gatekeeper/emdash");
 const logger = createLogger<McpLogFields>({ component: "gatekeeper.emdash", vendorId: "emdash" });
 
+class TokenRejected extends Error {
+  constructor() {
+    super("EmDash rejected this personal token.");
+  }
+}
+
 const slots = ["pat:", "extra:", "scopes:", "actor:", "types:", "expansion:"];
 
 // Personal tokens have no scope introspection. Verify the selected card's
@@ -412,7 +418,7 @@ export class EmDashAccount extends McpAccountBase<Env> {
         for (const path of tokenReads[spec.kind]) paths.add(path);
       }
     }
-    const result = await this.#probeAccess(server, accessToken, paths);
+    const result = await this.#probeAccess(server, accessToken, paths, discover);
     const token = accessToken ?? this.staticToken(server);
     if (!token) throw new Error("EmDash requires authentication.");
     // Onboarding does not select a card. Retain only the types with a
@@ -427,11 +433,14 @@ export class EmDashAccount extends McpAccountBase<Env> {
           result.sessionId,
           this.fetchOptions(),
         );
-        readable = await probeMcp(client.callTool(path, bylineProbe())).then(
+        readable = await client.callTool(path, bylineProbe()).then(
           (response) => !response.isError,
-          () => false,
+          (error: unknown) => {
+            if (error instanceof McpAuthRequiredError) throw new TokenRejected();
+            return false;
+          },
         );
-      } else readable = await this.#tokenRead(server, token, path, "permission");
+      } else readable = await this.#tokenRead(server, token, path, "permission", discover);
       if (!readable) {
         if (!discover) throw new Error("Cannot verify EmDash access to the selected resources.");
         denied.add(path);
@@ -448,6 +457,8 @@ export class EmDashAccount extends McpAccountBase<Env> {
         .map(({ resource }) => resource.id);
       if (!granted.length) throw new Error("Cannot verify access to any EmDash resources.");
       this.ctx.storage.kv.put("types:" + server.serverId, granted);
+      // Without a verified profile this binding stays pinned to this connection.
+      if (denied.has("auth/me")) return result;
     }
     const profile = await fetch(new URL("/_emdash/api/auth/me", server.endpoint), {
       headers: { Authorization: "Bearer " + token },
@@ -470,28 +481,40 @@ export class EmDashAccount extends McpAccountBase<Env> {
     token: string,
     path: string,
     mode: "connect" | "permission",
+    discover: boolean,
   ) {
     const url = new URL("/_emdash/api/" + path, server.endpoint);
     url.searchParams.set("limit", "1");
-    const response = await fetch(url, {
-      headers: { Authorization: "Bearer " + token },
-      redirect: "manual",
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!response.ok) {
-      await response.body?.cancel();
-      if (response.status === 401) throw new Error("EmDash rejected this personal token.");
+    try {
+      const response = await fetch(url, {
+        headers: { Authorization: "Bearer " + token },
+        redirect: "manual",
+        signal: AbortSignal.timeout(10000),
+      });
+      if (response.status === 401) {
+        await response.body?.cancel().catch(() => {});
+        throw new TokenRejected();
+      }
+      // The initial probe establishes that this is EmDash. An additional
+      // permission only needs the status. Widget inventories ignore limit.
+      if (!response.ok || mode === "permission") {
+        await response.body?.cancel();
+        return response.ok;
+      }
+      return obj(parseJson(await readTextCapped(response))).success === true;
+    } catch (error) {
+      // An unavailable inventory cannot establish access. Onboarding can
+      // still retain other cards, but a rejected token invalidates all of them.
+      if (!discover || error instanceof TokenRejected) throw error;
       return false;
     }
-    // The initial probe establishes that this is EmDash. An additional
-    // permission only needs the status. Widget inventories ignore limit.
-    if (mode === "permission") {
-      await response.body?.cancel();
-      return true;
-    }
-    return obj(parseJson(await readTextCapped(response))).success === true;
   }
-  async #probeAccess(server: ConnectedServer, accessToken: string | null, paths: Set<string>) {
+  async #probeAccess(
+    server: ConnectedServer,
+    accessToken: string | null,
+    paths: Set<string>,
+    discover: boolean,
+  ) {
     try {
       const result = await probeMcp(
         super.probe(server, accessToken),
@@ -517,7 +540,7 @@ export class EmDashAccount extends McpAccountBase<Env> {
       ])) {
         if (path === "byline_list") continue;
         try {
-          if (await this.#tokenRead(server, token, path, "connect")) {
+          if (await this.#tokenRead(server, token, path, "connect", discover)) {
             paths.delete(path);
             return { info: {}, sessionId: null };
           }

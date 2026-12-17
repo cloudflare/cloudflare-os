@@ -1439,19 +1439,20 @@ export class Actions {
         preview.menuBaseline = await menuFingerprint(menu.items);
       }
     }
+    let domainObservation: Observation | undefined;
     if (r.kind === "Users" && (method === "updateDomain" || method === "deleteDomain")) {
       this.#checkPendingDomain(view, epoch, input.domain);
       const inventory = await this.read(view, r, "listDomains", {});
-      await authorize(view.queue, {
-        title: "Review EmDash signup policy",
-        description: "Show the current signup rule before changing or removing it.",
-        subresources: requirements(this.grant.origin, inventory.needs),
-        containsRestrictedData: true,
-      });
       const rule = rows(inventory.value).find((row) => row.domain === input.domain);
       const createdAt = inventory.domainCreatedAt?.get(str(input.domain));
       if (!rule || !createdAt || typeof rule.enabled !== "boolean")
         throw new ActionApplyError("Select a saved signup rule from listDomains().");
+      domainObservation = {
+        title: "Review EmDash signup policy",
+        description: "Show the current signup rule before changing or removing it.",
+        subresources: requirements(this.grant.origin, inventory.needs),
+        containsRestrictedData: true,
+      };
       preview.previousDomain = {
         createdAt,
         enabled: rule.enabled,
@@ -1843,6 +1844,9 @@ export class Actions {
         this.#submitting.set(change, view.branch);
       }
       if (method === "schedule") requireFutureSchedule(input.at);
+      // Authorization commits an observation immediately. Only record the
+      // private rule once the approval is ready to disclose its snapshot.
+      if (domainObservation) await authorize(view.queue, domainObservation);
       await view.handle.submit(definitionName(r.kind, method, change.auto), change, {
         fence: { generation: epoch },
       });
