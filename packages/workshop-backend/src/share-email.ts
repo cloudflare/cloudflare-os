@@ -91,13 +91,12 @@ export function renderShareEmail(invite: ShareInvite, baseUrl: string): {
   // The Settings page in both frontends.
   let settings = new URL("profile", root).href;
   let images = [{contentId: "logo", base64: LOGO_PNG}];
-  let content: {subject: string; headline: string; summary: string; itemTitle: string;
+  let content: {subject: string; headline: string; itemTitle: string;
                 itemDetail: string; access: string; reason: string; icon: string};
   if (shared.kind === "workspace") {
     content = {
       subject: `${sharer.name} added you to the ${workspaceTitle} workspace`,
       headline: `${firstName} added you to the ${workspaceTitle} workspace`,
-      summary: "You're a member: you can see and change everything in it.",
       itemTitle: workspaceTitle,
       itemDetail: `${shared.members} member${shared.members === 1 ? "" : "s"} \u00b7 ` +
           `${shared.gadgets} gadget${shared.gadgets === 1 ? "" : "s"}`,
@@ -113,7 +112,6 @@ export function renderShareEmail(invite: ShareInvite, baseUrl: string): {
     content = {
       subject: `${sharer.name} shared ${shared.title} with you`,
       headline: `${firstName} shared ${shared.title} with you`,
-      summary: shared.viewOnly ? "You can view it." : "You can use it.",
       itemTitle: shared.title,
       itemDetail: `${shared.noun} \u00b7 ${workspaceTitle}`,
       access: shared.viewOnly ? "Can view" : "Can use",
@@ -125,7 +123,7 @@ export function renderShareEmail(invite: ShareInvite, baseUrl: string): {
   let footer = `You got this because ${content.reason}.`;
   let text = [
     `${sharer.name} (${sharer.id})`, "",
-    content.headline, content.summary, "",
+    content.headline, "",
     `${content.itemTitle} \u00b7 ${content.itemDetail} \u00b7 ${content.access}`, "",
     `${open}: ${link.href}`, "",
     footer, `To stop these emails, turn them off in Settings: ${settings}`,
@@ -170,7 +168,7 @@ const FORMAT_ICON =
     `<img src="cid:format" width="24" height="24" alt="" style="display:block;border:0"></td></tr></table>`;
 
 function page(c: {
-  sharer: ShareInvite["sharer"]; headline: string; summary: string; itemTitle: string;
+  sharer: ShareInvite["sharer"]; headline: string; itemTitle: string;
   itemDetail: string; access: string; icon: string; open: string; href: string; footer: string;
   settings: string; host: string;
 }): string {
@@ -197,7 +195,6 @@ function page(c: {
 <div style="font-size:15px;color:#737373;line-height:21px">${e(c.sharer.id)}</div>
 </td></tr></table></td></tr>
 <tr><td style="padding-top:24px;font-size:24px;line-height:30px;font-weight:700;letter-spacing:-0.02em;color:#111111">${e(c.headline)}</td></tr>
-<tr><td style="padding-top:8px;font-size:16px;line-height:24px;color:#737373">${e(c.summary).replace("&#39;", "&rsquo;")}</td></tr>
 <tr><td style="padding-top:24px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f5f5f5;border-radius:22px">
 <tr><td style="padding:16px 20px;width:48px;vertical-align:middle">${c.icon}</td>
