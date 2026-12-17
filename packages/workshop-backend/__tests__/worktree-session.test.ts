@@ -8,7 +8,9 @@ import {
 } from "@gadgets/workshop-shared/code-change";
 import type { GitOid, GitPullHints } from "@gadgets/workshop-shared/gatekeeper";
 import type { OverseerDurableObject } from "../src/overseer.js";
-import { WorktreeSessionImpl, type WorktreeSessionHost } from "../src/worktree-session";
+import {
+  DIFF_BUDGET, WorktreeSessionImpl, type WorktreeSessionHost,
+} from "../src/worktree-session";
 import type { WorktreeTurnAccess } from "../src/agent";
 import { formatUnifiedDiff } from "../src/agent";
 import { assertNotGitlink, WorkspaceGitCache } from "../src/git-cache";
@@ -1089,6 +1091,79 @@ describe("commit and diff", () => {
       errors: [],
     });
   }));
+
+  it("diff() and structuredDiff() stop reading at DIFF_BUDGET and list the rest as notes",
+      () => withImpl(async impl => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, {
+      "a.txt": "aaaa\n", "b.txt": "bbbb\n", "c.txt": "cccc\n", "d.txt": "dddd\n",
+    });
+    let { session } = await createWorktreeSession(impl, 1, c1);
+    for (let name of ["a", "b", "c", "d"]) await session.writeFile(`${name}.txt`, "xxxx\n");
+
+    let saved = { ...DIFF_BUDGET };
+    try {
+      // By file count: the first two are read, the rest only listed.
+      DIFF_BUDGET.maxFiles = 2;
+      let byCount = await session.structuredDiff();
+      expect(byCount.files.map(file => file.path)).toEqual(["a.txt", "b.txt"]);
+      expect(byCount.errors.map(error => error.file)).toEqual(["c.txt", "d.txt"]);
+      for (let error of byCount.errors) expect(error.error).toMatch(/^not diffed: /);
+      expect(await session.diff()).toContain("(cannot diff c.txt: not diffed: ");
+
+      // By text: a.txt's two sides come to 10 characters, which reaches the limit, so nothing
+      // after it is read.
+      DIFF_BUDGET.maxFiles = saved.maxFiles;
+      DIFF_BUDGET.maxTextChars = 10;
+      let byText = await session.structuredDiff();
+      expect(byText.files.map(file => file.path)).toEqual(["a.txt"]);
+      expect(byText.errors.map(error => error.file)).toEqual(["b.txt", "c.txt", "d.txt"]);
+    } finally {
+      Object.assign(DIFF_BUDGET, saved);
+    }
+
+    // Under the default budget, everything is diffed.
+    let all = await session.structuredDiff();
+    expect(all.files).toHaveLength(4);
+    expect(all.errors).toEqual([]);
+  }));
+
+  it("diff() past DIFF_BUDGET pulls nothing for the paths it only lists", async () => {
+    // A path past the budget is never read, so its blob is never pulled: a blob that could not
+    // be obtained at all, which fails a diff that reads it (see above), only gets a note.
+    let pulls: GitOid[][] = [];
+    let harness = makeLocalHarness(async (_cache, oids) => {
+      pulls.push(oids);
+      throw new Error("simulated pull outage");
+    });
+    let cache = harness.cache;
+    let base = await cache.writeFilesAsCommit(new Map([["a.txt", "one\n"]]), {
+      parents: [],
+      author: { name: "Alice", email: "alice@example.com" },
+      message: "base",
+      timestamp: new Date(1700000000_000),
+    });
+    let ghostTree = await cache.putFromGatekeeper(7, "tree", treePayload([
+      { mode: "100644", name: "ghost.txt", oid: "ab".repeat(20) },
+    ]));
+    let ghostTarget = await cache.putFromGatekeeper(
+        7, "commit", commitPayload(ghostTree, [], "ghost target"));
+    let session = harness.session(base);
+
+    let saved = { ...DIFF_BUDGET };
+    try {
+      // a.txt sorts first and is read (it is local); the budget is then spent.
+      DIFF_BUDGET.maxFiles = 1;
+      let result = await session.structuredDiff(ghostTarget);
+      expect(result.files.map(file => file.path)).toEqual(["a.txt"]);
+      expect(result.errors).toEqual([
+        { file: "ghost.txt", error: expect.stringMatching(/^not diffed: /) },
+      ]);
+      expect(pulls).toEqual([]);
+    } finally {
+      Object.assign(DIFF_BUDGET, saved);
+    }
+  });
 
   it("structuredDiff() reports symlinks as errors and gitlinks as submodules",
       () => withImpl(async impl => {

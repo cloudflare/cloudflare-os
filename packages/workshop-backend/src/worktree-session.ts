@@ -53,6 +53,29 @@ import { blobByteStream } from "./git-chunked-blob";
 const MAX_BINDING_GREP_CHARS = 1024 * 1024;
 
 /**
+ * How much one diff() or structuredDiff() reads before it stops reading file contents. The diff
+ * holds both sides' text of every file it reads until it returns, and pulls each missing blob
+ * as it goes, so without a total a diff between distant commits (a branch rebased onto a much
+ * newer base, say: thousands of changed paths) holds far more than the Overseer's 128 MB and
+ * resets it, mid-turn, again on every resume. Once either limit is reached, the remaining paths
+ * are still listed, as notes (`errors` in structuredDiff()), without being read.
+ *
+ * `maxTextChars` counts the UTF-16 length of both sides of every file read. It is checked before
+ * each file, so one file pair can still take the total past it, up to the per-file whole-text
+ * limit (MAX_WHOLE_TEXT_BYTES) on each side. Mutable only so tests can lower it.
+ */
+export const DIFF_BUDGET = {
+  maxFiles: 500,
+  maxTextChars: 8 * 1024 * 1024,
+};
+
+function diffBudgetNote(): string {
+  return `not diffed: the diff reached its limit of ${DIFF_BUDGET.maxFiles} files or ` +
+      `${DIFF_BUDGET.maxTextChars / (1024 * 1024)} Mi characters of text before this path. Diff a ` +
+      `narrower range (e.g. a merge base against the head) or read this file directly`;
+}
+
+/**
  * What the session needs from the overseer: the git plumbing, the worktree's registry record
  * (whose headCommit the step barrier owns), and its replicator. Structurally satisfied by
  * OverseerImpl.
@@ -527,8 +550,17 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
       }
     };
 
+    // Bounded by DIFF_BUDGET: past it, a path is listed with a note and nothing of it is read
+    // (or pulled), so the diff's memory and its pulls stop growing with the number of paths.
+    let filesRead = 0;
+    let charsRead = 0;
     let changes: ({ file: ChangedFile } | { submodule: DiffSubmodule })[] = [];
     for (let path of [...paths].toSorted()) {
+      if (filesRead >= DIFF_BUDGET.maxFiles || charsRead >= DIFF_BUDGET.maxTextChars) {
+        changes.push({ file: { path, note: diffBudgetNote() } });
+        continue;
+      }
+      filesRead++;
       let oldSide = await readSide(target, path);
       let newSide: DiffSide;
       const value = overlay.get(path);
@@ -545,6 +577,7 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
       } else {
         newSide = await readSide(base, path);
       }
+      charsRead += (oldSide.text?.length ?? 0) + (newSide.text?.length ?? 0);
 
       let submodule: DiffSubmodule | undefined;
       if (oldSide.gitlink !== newSide.gitlink) {
