@@ -118,13 +118,15 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, pic
   const [chosenLook, setChosenLook] = useState<GadgetLookChange>()
   const saidLook = gadget?.look
   if (chosenLook) {
-    const nextIcon = chosenLook.icon !== undefined && saidLook?.icon !== chosenLook.icon ? chosenLook.icon : undefined
+    const nextIcon = chosenLook.icon !== undefined && (saidLook?.icon !== chosenLook.icon || saidLook?.generating) ? chosenLook.icon : undefined
     const nextColor = chosenLook.color !== undefined && saidLook?.color !== chosenLook.color ? chosenLook.color : undefined
     if (nextIcon !== chosenLook.icon || nextColor !== chosenLook.color) {
       setChosenLook(nextIcon !== undefined || nextColor !== undefined ? { ...(nextIcon !== undefined ? { icon: nextIcon } : {}), ...(nextColor !== undefined ? { color: nextColor } : {}) } : undefined)
     }
   }
-  const displayedLook: GadgetLook | undefined = chosenLook ? { ...saidLook, ...chosenLook } : saidLook
+  const displayedLook: GadgetLook | undefined = chosenLook
+    ? { ...saidLook, ...chosenLook, ...(chosenLook.icon !== undefined ? { generating: undefined } : {}) }
+    : saidLook
   // The service connection currently being edited, kept while closing so the dialog doesn't blank.
   const [serviceEdit, setServiceEdit] = useState<{ open: boolean; info?: ServiceBindingEditInfo }>({ open: false })
   // Sequence counter to ignore superseded readServiceEditInfo() responses if the user clicks Edit again or closes.
