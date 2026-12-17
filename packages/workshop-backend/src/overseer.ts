@@ -2976,6 +2976,9 @@ class OverseerImpl implements AgentHooks {
   #deletingChats = new Set<number>();
 
   markChatDeleting(chatId: number): void {
+    if (this.#deletingChats.has(chatId)) {
+      throw new Error("Chat is already being deleted.");
+    }
     this.#deletingChats.add(chatId);
   }
 
@@ -3899,6 +3902,8 @@ class OverseerImpl implements AgentHooks {
         let current = this.storage.boundHooks.get(hook.id);
         if (current && current.enabled) {
           this.storage.boundHooks.put({ ...current, enabled: false });
+          this.sessionWatchers.end(`hook:${hook.id}`);
+          stampBindHookAction(this.storage, current.actionId, false);
         }
       }
     }
@@ -18115,7 +18120,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   async enableHook(id: number): Promise<void> {
     let record = this.impl.storage.boundHooks.get(id);
     if (!record) throw new Error("Invalid hook ID.");
-    if (this.impl.isHookTargetDeleting(record)) {
+    if (this.impl.isHookTargetDeleting?.(record)) {
       throw new Error("Cannot enable a hook for a chat that is being deleted.");
     }
 
@@ -18754,8 +18759,10 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         let id = queue.shift()!;
         if (seen.has(id)) continue;
         seen.add(id);
-        subtreeIds.push(id);
+        // Acquire the deletion fence BEFORE adding to subtreeIds so a rejected overlapping delete
+        // never clears another in-flight cascade's fence in finally.
         this.impl.markChatDeleting(id);
+        subtreeIds.push(id);
         // Preserve queued human steers until the purge phase actually deletes the chat so a
         // fallible discardBranch()/disableChatHooks() failure never discards already-sent steers.
         this.impl.cancelAgent(id, { preserveQueuedSteers: true });
@@ -18765,6 +18772,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
           if (!seen.has(child.id)) queue.push(child.id);
         }
       }
+
 
       // Complete all fallible gatekeeper work (branch discards and hook disables) across the whole
       // subtree before purging any chat data. Because every chat in subtreeIds is fenced against

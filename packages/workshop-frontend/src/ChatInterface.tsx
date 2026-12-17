@@ -7167,27 +7167,28 @@ function ChatInterface({
                     })}
                   </ReadTimeline>
                 )}
+                {selectedChatId !== null && (() => {
+                  const spawnedChildren = chatList.filter(
+                    (chat) => chat.parentChatId === selectedChatId,
+                  );
+                  if (spawnedChildren.length === 0) return null;
+                  return (
+                    <div className="mt-3">
+                      <SpawnedAgentsCard
+                        heading="Spawned agents"
+                        agents={spawnedChildren.map(rowItemFromChildMetadata)}
+                        onOpenAgent={(chatId) => onNavigateToChat(chatId)}
+                      />
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* ── Bottom: input, update state, and cost ──────────────── */}
               <div className={`flex-shrink-0 bg-kumo-base ${sidebarMode ? "" : "border-t border-kumo-line"}`}>
                 <div className={useConstrainedChatWidth ? "mx-auto w-full max-w-[920px]" : ""}>
-                  {selectedChatId !== null && (() => {
-                    const spawnedChildren = chatList.filter(
-                      (chat) => chat.parentChatId === selectedChatId,
-                    );
-                    if (spawnedChildren.length === 0) return null;
-                    return (
-                      <div className="mb-2">
-                        <SpawnedAgentsCard
-                          heading="Spawned agents"
-                          agents={spawnedChildren.map(rowItemFromChildMetadata)}
-                          onOpenAgent={(chatId) => onNavigateToChat(chatId)}
-                        />
-                      </div>
-                    );
-                  })()}
                   {/* Remount all transient composer state when the conversation changes. */}
+
                   <ChatComposer
                     key={`${workspaceId}:${selectedChatId}`}
                     ownsWorkspace={ownsWorkspace}

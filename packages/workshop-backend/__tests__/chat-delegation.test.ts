@@ -1097,6 +1097,11 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
       } as never;
       impl.markChatDeleting(deletingHookChatId);
       try {
+        // Overlapping delete must fail without clearing the active cascade's fence.
+        await expect(fakeDelClient.deleteChat(deletingHookChatId))
+            .rejects.toThrow("Chat is already being deleted.");
+        expect(() => impl.assertChatNotActive(deletingHookChatId))
+            .toThrow("Chat is being deleted.");
         expect(impl.isHookTargetDeleting(fakeHookRecord)).toBe(true);
         expect(() => impl.enableHookRecord(fakeHookRecord)).toThrow(/removed|deleted/i);
         expect(impl.storage.boundHooks.get(88)?.enabled).toBe(false);
