@@ -227,6 +227,7 @@ function setup(binding: Grant = grant) {
   const applyResult = async (id: number, branch: string | null = null) =>
     host.applyList({ branch }, [id]);
   const actions = {
+    applyList: (ids: number[], branch: string | null = null) => host.applyList({ branch }, ids),
     applyResult,
     apply: async (id: number, branch: string | null = null) => {
       const result = await applyResult(id, branch);
@@ -14970,7 +14971,7 @@ describe("domain behavior and observer coverage", () => {
       }
     },
   );
-  it("drops an expired schedule from provisional details and filtered lists, allowing a new time", async () => {
+  it("hides an expired provisional schedule and waits for rejection before approving a replacement in order", async () => {
     const { session, queue, actions, send } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
     const at = "2030-01-01T12:00:00Z";
@@ -14989,13 +14990,19 @@ describe("domain behavior and observer coverage", () => {
     expect(await list("scheduled")).toEqual([]);
     expect(await list("draft")).toMatchObject([{ id, status: "draft" }]);
     const later = "2030-01-01T13:00:00Z";
+    await expect(draft.write("schedule", { revision, at: later })).rejects.toThrow(
+      "Reject the expired schedule",
+    );
+    expect(queue.submitAction).toHaveBeenCalledTimes(2);
+    const [[create], [expired]] = queue.submitAction.mock.calls;
+    await actions.reject(expired);
     await draft.write("schedule", { revision, at: later });
     expect(await draft.read("read")).toMatchObject({ scheduledAt: later });
-    const [[create], [expired], [replacement]] = queue.submitAction.mock.calls;
+    const [replacement] = queue.submitAction.mock.calls[2];
     send.mockResolvedValueOnce({ item: story, _rev: "1" });
-    await actions.apply(create);
-    await expect(actions.apply(expired)).rejects.toThrow("Choose a new time");
-    await actions.apply(replacement);
+    expect(await actions.applyList([create, replacement])).toEqual({
+      applied: [create, replacement],
+    });
     expect(send).toHaveBeenCalledTimes(2);
     expect(send).toHaveBeenLastCalledWith(
       "POST",
@@ -15003,6 +15010,30 @@ describe("domain behavior and observer coverage", () => {
       { _rev: "1", scheduledAt: later },
       undefined,
     );
+  });
+  it("keeps a failed schedule out of previews but requires rejection in its own approval branch", async () => {
+    const { session, queue, actions, send } = setup();
+    const editing = await session(collectionEntry, "editing");
+    const other = await session(collectionEntry, "other");
+    const at = "2030-01-01T12:00:00Z";
+    const deadline = Date.parse(at);
+    using now = vi.spyOn(Date, "now").mockReturnValue(deadline - 60000);
+    await editing.write("schedule", { revision: "1", at });
+    const [expired] = queue.submitAction.mock.calls[0];
+    now.mockReturnValue(deadline);
+    expect(await actions.applyList([expired], "editing")).toMatchObject({
+      applied: [],
+      failed: { action: expired, retryable: false },
+    });
+    expect(await editing.read("read")).toMatchObject({ status: "draft", revision: "1" });
+    const later = { revision: "1", at: "2030-01-02T12:00:00Z" };
+    await expect(editing.write("schedule", later)).rejects.toThrow("Reject the expired schedule");
+    await other.write("schedule", later);
+    await actions.reject(expired);
+    await editing.write("schedule", later);
+    const [replacement] = queue.submitAction.mock.calls[2];
+    expect(await actions.applyList([replacement], "editing")).toEqual({ applied: [replacement] });
+    expect(send).toHaveBeenCalledTimes(1);
   });
   it("requires a future, unambiguous publication instant before queueing a schedule", async () => {
     const { session, queue } = setup();

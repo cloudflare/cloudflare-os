@@ -570,16 +570,7 @@ export class Actions {
   // overlapping calls in this branch while that decision is outstanding.
   readonly #submitting = new Map<Change, View["branch"]>();
   #pendingAndSubmitting(view: View) {
-    const now = Date.now();
-    // A schedule still awaiting a decision can no longer run. Keep a claimed
-    // one in the conflict checks until its in-flight request settles.
-    const pending = view.handle
-      .pending()
-      .filter(
-        ({ id, action }) =>
-          !expiredSchedule(action.payload, now) || this.#journal.get(id)?.state === "claimed",
-      )
-      .map(({ action }) => action.payload);
+    const pending = view.handle.pending().map(({ action }) => action.payload);
     for (const [change, branch] of this.#submitting)
       if (branch === null || branch === view.branch) pending.push(change);
     return pending;
@@ -729,6 +720,19 @@ export class Actions {
   }
   #checkPendingEntry(view: View, ref: Ref, epoch: string, revision?: unknown, method?: string) {
     const pending = this.#pendingAndSubmitting(view);
+    // Workshop approves earlier actions in this branch and staging first.
+    // A terminal failure leaves the preview but still blocks that list
+    // until the editor rejects it.
+    if (method === "schedule") {
+      for (const { record: prior } of this.#journal.listOutstanding()) {
+        if (
+          prior.state === "failed" &&
+          prior.action.payload.method === "schedule" &&
+          (prior.view?.branch == null || prior.view.branch === view.branch)
+        )
+          pending.push(prior.action.payload);
+      }
+    }
     const kind = ref.kind === "TrashedEntry" ? "TrashedEntry" : "Entry";
     const target = this.#ref(ref, epoch);
     for (const change of pending) {
@@ -739,6 +743,10 @@ export class Actions {
         prior.id !== (target.kind === "Thread" ? target.entry : target.id)
       )
         continue;
+      if (method === "schedule" && expiredSchedule(change, Date.now()))
+        throw new ActionApplyError(
+          "Reject the expired schedule in Workshop before submitting a new time.",
+        );
       if (method && change.method === "trash")
         throw new ActionApplyError(
           "Wait for the pending Trash decision before editing this entry or its discussion.",
