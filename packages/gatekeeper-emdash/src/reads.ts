@@ -8,6 +8,7 @@ import {
   collectionPath,
   draftSnapshot,
   discussionThreads,
+  type ThreadPages,
   deletesNote,
   drafts,
   ensureParent,
@@ -661,11 +662,11 @@ function checkAttachment(data: Data | undefined, target: Data) {
     );
 }
 
-// A fresh cache per preview or preflight. Thread and field permissions can
-// change independently of the entry revision.
-function discussionChecks(api: Source, r: Ref) {
+/** Use a fresh cache per preview or preflight. Thread and field permissions
+ * can change independently of the entry revision. */
+export function discussionChecks(api: Source, r: Ref, pages?: ThreadPages) {
   return {
-    thread: discussionThreads(api, r),
+    thread: discussionThreads(api, r, pages),
     types: new Map<string, ReturnType<typeof anchorFieldTypes>>(),
   };
 }
@@ -1739,6 +1740,7 @@ export async function lookup(
   cursor?: Result["cursor"],
   transitions?: string[],
   pending: Change[] = [],
+  threadPages?: ThreadPages,
 ): Promise<Result> {
   // For reads of a pinned row, check the actual response. Names and slugs
   // can be reassigned between a preliminary probe and the read.
@@ -2489,7 +2491,7 @@ export async function lookup(
         const snapshot = edits.some((x) => !deletesNote(x.ref, x.method))
           ? await entry(api, r).catch(() => undefined)
           : undefined;
-        const checks = discussionChecks(api, r);
+        const checks = discussionChecks(api, r, threadPages);
         for (const change of edits) {
           if (deletesNote(change.ref, change.method)) {
             if (!temporary(change.ref.id)) {
@@ -2510,6 +2512,16 @@ export async function lookup(
           if (change.args.revision !== undefined && change.args.revision !== snapshot.revision) {
             staleActions.add(change.key);
             continue;
+          }
+          if (
+            change.ref.kind === "Thread" &&
+            change.method === "setStatus" &&
+            !temporary(change.ref.id)
+          ) {
+            // A decision is part of the cursor for the whole discussion,
+            // including pages before the thread first becomes visible.
+            const thread = await checks.thread(str(change.ref.id)).catch(() => undefined);
+            if (!thread?.resolvable) staleActions.add(change.key);
           }
           if (change.ref.kind === "Discussion") {
             try {
@@ -2534,16 +2546,21 @@ export async function lookup(
           !staleActions.has(change.key) &&
           (change.method === "setStatus" || change.method === "reply"),
       );
+      const threadStatus = changing ? "all" : a.status;
       return page(
         await sizedPage(
           api,
           current() + "/threads",
-          { ...query, status: changing ? "all" : a.status },
+          { ...query, status: threadStatus },
           query.limit,
         ),
         (x) => {
           if (x.entryId !== r.id || x.collection !== r.collection)
             throw new Error("EmDash returned a thread outside the selected entry.");
+          threadPages?.remember(str(x.id), {
+            cursor: query.cursor,
+            status: typeof threadStatus === "string" ? threadStatus : "open",
+          });
           // Recheck the page's own permissions too. A reply between the
           // lookup and this page can revoke the author's right to delete.
           for (const change of edits) {

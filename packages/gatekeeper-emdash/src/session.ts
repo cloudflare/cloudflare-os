@@ -23,7 +23,15 @@ import {
   type Kind,
   type Ref,
 } from "./resources";
-import { ensureParent, privateNeed, requirements, taxonomyGroup, type TrashPage } from "./access";
+import {
+  ensureParent,
+  privateNeed,
+  requirements,
+  taxonomyGroup,
+  type TrashPage,
+  type ThreadPage,
+  type ThreadPages,
+} from "./access";
 import {
   prepareEntryRead,
   pendingByline,
@@ -634,6 +642,41 @@ export class Actions {
         );
     }
   }
+  #threadPages(ref: Ref, epoch: string): ThreadPages | undefined {
+    if (ref.kind !== "Thread" && ref.kind !== "Discussion") return;
+    const key = (id: string) =>
+      "threadPage:" + JSON.stringify([epoch, ref.collection, ref.entry ?? ref.id, id]);
+    return {
+      get: (id) => this.storage.kv.get<ThreadPage>(key(id)),
+      remember: (id, page) => {
+        if (!page.cursor || page.cursor.length <= 2048) this.storage.kv.put(key(id), page);
+      },
+    };
+  }
+  #checkPendingAnchors(view: View, change: Change) {
+    const { epoch } = change;
+    const target = this.#ref(change.ref, epoch);
+    const threadIds = (edit: Change) =>
+      rows(edit.args.changes).map((row) => this.#resolve(row.threadId, epoch, false));
+    const selected = new Set(threadIds(change));
+    for (const prior of this.#pendingAndSubmitting(view)) {
+      if (
+        prior.epoch !== epoch ||
+        prior.ref.kind !== "Discussion" ||
+        prior.method !== "updateAnchors"
+      )
+        continue;
+      const ref = this.#ref(prior.ref, epoch);
+      if (
+        ref.id === target.id &&
+        ref.collection === target.collection &&
+        threadIds(prior).some((id) => selected.has(id))
+      )
+        throw new ActionApplyError(
+          "An anchor update is pending for this thread. Wait for the decision and reread the discussion.",
+        );
+    }
+  }
   #checkPendingEntry(view: View, ref: Ref, epoch: string, revision?: unknown, method?: string) {
     const pending = this.#pendingAndSubmitting(view);
     const kind = ref.kind === "TrashedEntry" ? "TrashedEntry" : "Entry";
@@ -818,7 +861,17 @@ export class Actions {
           : undefined;
       const saved = destination !== undefined && r.folder ? { ...r, folder: undefined } : r;
       // Even schema catalogs can lose access on refresh within the same connection.
-      base = await lookup(this.api, this.grant, saved, method, args, cursor, transitions, relevant);
+      base = await lookup(
+        this.api,
+        this.grant,
+        saved,
+        method,
+        args,
+        cursor,
+        transitions,
+        relevant,
+        this.#threadPages(saved, epoch),
+      );
     }
     // A decision that stopped applying can reveal a thread on an earlier page.
     const discussionDecisions = discussion
@@ -1255,7 +1308,7 @@ export class Actions {
       !temporary(r.folder) &&
       !temporary(String(input.revision).replace(/^revision:/, ""))
     ) {
-      const check: EditCheck = { preview };
+      const check: EditCheck = { preview, threadPages: this.#threadPages(r, epoch) };
       if (r.kind === "CollectionModel" && method === "update") {
         const settings = obj(input.settings);
         if (
@@ -1483,6 +1536,8 @@ export class Actions {
         this.#submitting.set(change, view.branch);
       } else if (["Entry", "Discussion", "Thread", "TrashedEntry"].includes(r.kind)) {
         this.#checkPendingEntry(view, r, epoch, input.revision ?? preview.restoreBaseline, method);
+        if (r.kind === "Discussion" && method === "updateAnchors")
+          this.#checkPendingAnchors(view, change);
         this.#submitting.set(change, view.branch);
       }
       await view.handle.submit(definitionName(r.kind, method, change.auto), change, {
@@ -1517,7 +1572,7 @@ export class Actions {
       const api = this.api.forAction(x.epoch, () => {
         dispatched = true;
       });
-      const check: EditCheck = {};
+      const check: EditCheck = { threadPages: this.#threadPages(ref, x.epoch) };
       if (ref.kind === "Byline" || ref.kind === "Bylines")
         await checkBylineFields(api, ref, x.method, args);
       const requiresReview = await checkEdit(api, ref, x.method, args, check);

@@ -223,33 +223,62 @@ export function deletesNote(ref: Ref, method: string) {
   return ref.kind === "Thread" && (method === "delete" || method === "deleteComment");
 }
 
+/** Page hints are local to one connection, collection and entry. */
+export type ThreadPage = { status: string; cursor?: string };
+export interface ThreadPages {
+  get(id: string): ThreadPage | undefined;
+  remember(id: string, page: ThreadPage): void;
+}
+
 /** The editorial list resolves live and trashed entries without loading
  * their bodies. Keep only the metadata needed to verify pending writes. */
-export function discussionThreads(api: Source, ref: Ref) {
+export function discussionThreads(api: Source, ref: Ref, pages?: ThreadPages) {
   const threads = new Map<
     string,
     {
       field: unknown;
       removable: boolean;
+      resolvable: boolean;
       removableComments: Set<string>;
     }
   >();
+  const path = entryPath(ref) + "/threads";
+  function remember(row: Data) {
+    if (row.entryId !== (ref.entry ?? ref.id) || row.collection !== ref.collection) return [];
+    const id = str(row.id);
+    const anchor = obj(row.anchor ?? {});
+    const can = obj(row.can ?? {});
+    threads.set(id, {
+      field: anchor.type === "entry" ? undefined : anchor.field,
+      removable: can.delete === true,
+      resolvable: can.resolve === true,
+      removableComments: new Set(
+        rows(row.comments)
+          .filter((c) => c.deletedAt == null && obj(c.can ?? {}).delete === true)
+          .map((c) => str(c.id)),
+      ),
+    });
+    return [id];
+  }
   const find = pagedAccess(
-    (cursor) => sizedPage(api, entryPath(ref) + "/threads", { cursor, status: "all" }, 40),
-    (row) => {
-      if (row.entryId !== (ref.entry ?? ref.id) || row.collection !== ref.collection) return [];
-      const id = str(row.id);
-      const anchor = obj(row.anchor ?? {});
-      threads.set(id, {
-        field: anchor.type === "entry" ? undefined : anchor.field,
-        removable: obj(row.can ?? {}).delete === true,
-        removableComments: new Set(
-          rows(row.comments)
-            .filter((c) => c.deletedAt == null && obj(c.can ?? {}).delete === true)
-            .map((c) => str(c.id)),
-        ),
-      });
-      return [id];
+    (cursor) => sizedPage(api, path, { cursor, status: "all" }, 40),
+    remember,
+    async (id) => {
+      if (threads.has(id)) return true;
+      const hint = pages?.get(id);
+      if (!hint) return false;
+      try {
+        const data = await sizedPage(api, path, hint, 40);
+        for (const row of rows(data.items)) remember(row);
+        return threads.has(id);
+      } catch (error) {
+        if (
+          error instanceof ResponseTooLargeError ||
+          (error instanceof ProviderError && error.code === "INVALID_CURSOR")
+        )
+          return false;
+        throw error;
+      }
     },
   );
   return async (id: string) => ((await find(id)) ? threads.get(id) : undefined);

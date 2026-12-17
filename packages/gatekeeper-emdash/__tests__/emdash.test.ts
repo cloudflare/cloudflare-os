@@ -9356,6 +9356,29 @@ describe("domain behavior and observer coverage", () => {
     await actions.apply(queue.submitAction.mock.calls[2][0]);
     expect(send.mock.calls[1][2]).toMatchObject({ body: "Note", _rev: undefined });
   });
+  it("uses consistent resolution permissions when the selected thread is on a later page", async () => {
+    const { session, get } = setup();
+    const saved = {
+      id: "later",
+      collection: "posts",
+      entryId: story.id,
+      status: "open",
+      can: { resolve: false },
+      comments: [],
+      mentions: [],
+    };
+    get.mockImplementation(async (path, params) => {
+      if (!path.endsWith("/threads")) return { item: story, _rev: "1" };
+      if (params?.cursor) return { items: [saved] };
+      return { items: [{ ...saved, id: "first" }], nextCursor: "next" };
+    });
+    const notes = (await session(collectionEntry)).child("Discussion");
+    await notes.child("Thread", "later").write("setStatus", { status: "resolved" });
+    const pages = notes.pages("list", { status: "open" });
+    expect(await pages.next()).toMatchObject([{ id: "first" }]);
+    expect(await pages.next()).toMatchObject([{ id: "later", status: "open" }]);
+    expect(await pages.next()).toBeNull();
+  });
   it("requires a fresh open-thread cursor after rejecting an earlier resolution", async () => {
     const { session, get, queue, actions } = setup();
     const first = {
@@ -9363,6 +9386,7 @@ describe("domain behavior and observer coverage", () => {
       entryId: story.id,
       collection: "posts",
       status: "open",
+      can: { resolve: true },
       mentions: [],
       comments: [],
     };
@@ -10195,12 +10219,12 @@ describe("domain behavior and observer coverage", () => {
       expect(failed?.outcomeUnknown).toBeFalsy();
       expect(send).not.toHaveBeenCalled();
       await expect(remove()).rejects.toThrow();
-      present = true;
       get.mockResolvedValueOnce({ items: [{ ...saved, entryId: "other" }] });
       await expect(remove()).rejects.toThrow("not found on this entry");
       get.mockResolvedValueOnce({ items: [{ ...saved, collection: "other" }] });
       await expect(remove()).rejects.toThrow("not found on this entry");
       expect(get.mock.calls.some(([path]) => path.endsWith("/trash"))).toBe(false);
+      present = true;
       await remove();
       await actions.apply(queue.submitAction.mock.calls[1][0]);
       expect(send).toHaveBeenCalledExactlyOnceWith(
@@ -10211,6 +10235,69 @@ describe("domain behavior and observer coverage", () => {
       );
     },
   );
+  it.each(["delete", "deleteComment"])(
+    "uses the selected discussion page before scanning oversized threads for %s",
+    async (method) => {
+      const { session, get, queue, send, actions } = setup();
+      const notes = (await session(collectionEntry)).child("Discussion");
+      const saved = {
+        id: "short",
+        collection: "posts",
+        entryId: story.id,
+        status: "open",
+        can: { delete: true },
+        comments: [{ id: "c", can: { delete: true } }],
+        mentions: [],
+      };
+      let overflow = false;
+      get.mockImplementation(async (path, params) => {
+        if (!path.endsWith("/threads") || params?.status !== "open")
+          throw new ResponseTooLargeError();
+        if (params?.cursor === "after") return { items: [saved] };
+        if (overflow) throw new ResponseTooLargeError();
+        return { items: [{ ...saved, id: "early" }], nextCursor: "after" };
+      });
+      const pages = notes.pages("list", { status: "open" });
+      await pages.next();
+      expect(await pages.next()).toMatchObject([{ id: "short" }]);
+      overflow = true;
+      const thread = notes.child("Thread", "short");
+      await thread.write(method, method === "delete" ? {} : { id: "c" });
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      expect(get.mock.calls.slice(2)).toEqual(
+        Array.from({ length: 2 }, () => [
+          "content/posts/en1/threads",
+          { status: "open", cursor: "after", limit: 40 },
+        ]),
+      );
+      expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
+  it("falls back from an expired thread page and checks the permission again", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const notes = (await session(collectionEntry)).child("Discussion");
+    const saved = {
+      id: "t",
+      collection: "posts",
+      entryId: story.id,
+      status: "open",
+      can: { delete: true },
+      comments: [],
+      mentions: [],
+    };
+    get.mockResolvedValue({ items: [saved] });
+    await notes.read("list", { status: "open" });
+    await notes.child("Thread", "t").write("delete");
+    get.mockRejectedValueOnce(new ProviderError(400, "INVALID_CURSOR"));
+    saved.can.delete = false;
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(failed?.retryable).toBe(false);
+    expect(get).toHaveBeenLastCalledWith(
+      "content/posts/en1/threads",
+      expect.objectContaining({ status: "all" }),
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
   it("keeps another editor's reply visible when it prevents a pending thread deletion", async () => {
     const { session, get, queue, actions, send } = setup();
     const notes = (await session(collectionEntry)).child("Discussion");
@@ -10235,6 +10322,58 @@ describe("domain behavior and observer coverage", () => {
     expect(failed?.message).toContain("permission");
     expect(send).not.toHaveBeenCalled();
     await expect(thread.write("delete")).rejects.toThrow("permission");
+  });
+  it("serializes overlapping anchor moves per thread in the same branch", async () => {
+    const { session, get, queue, actions } = setup();
+    const notes = (await session(collectionEntry, "edit")).child("Discussion");
+    const other = (await session(collectionEntry, "other")).child("Discussion");
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/threads"))
+        return {
+          items: [
+            {
+              id: "t",
+              collection: "posts",
+              entryId: story.id,
+              anchor: { type: "field", field: "gone" },
+              comments: [],
+            },
+          ],
+        };
+      if (path.endsWith("/fields/gone")) throw new ProviderError(404, "NOT_FOUND");
+      if (path.endsWith("/fields/title")) return titleField;
+      return { item: story, _rev: "1" };
+    });
+    const move = (threadId: string) =>
+      notes.write("updateAnchors", {
+        revision: "1",
+        changes: [{ threadId, state: "attached", anchor: { type: "field", field: "title" } }],
+      });
+    const orphan = (discussion: Session = notes) =>
+      discussion.write("updateAnchors", {
+        revision: "1",
+        changes: [{ threadId: "t", state: "orphaned", anchor: { type: "field", field: "gone" } }],
+      });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    queue.submitAction.mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    const first = move("t");
+    await entered.promise;
+    try {
+      await expect(orphan(notes)).rejects.toThrow("anchor update is pending");
+    } finally {
+      release.resolve();
+      await first;
+    }
+    await expect(orphan(notes)).rejects.toThrow("anchor update is pending");
+    await orphan(other);
+    await move("different");
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    await orphan(notes);
+    expect(queue.submitAction).toHaveBeenCalledTimes(4);
   });
   it("suppresses a whole anchor batch if orphaning would switch to a missing field", async () => {
     const { session, get, queue, actions, send } = setup();
@@ -10325,6 +10464,7 @@ describe("domain behavior and observer coverage", () => {
       collection: "posts",
       status: "open",
       mentions: [],
+      can: { resolve: true },
       comments: [
         { id: "a", body: "First", can: { delete: true, edit: true } },
         { id: "b", body: "Second", can: { delete: true } },

@@ -32,6 +32,7 @@ import {
   collectionPath,
   draftSnapshot,
   discussionThreads,
+  type ThreadPages,
   deletesNote,
   ensureParent,
   entry,
@@ -61,6 +62,7 @@ import {
   currentRow,
   fieldTarget,
   checkSavedAttachments,
+  discussionChecks,
   selectedTermRoute,
   termPreview,
   effectiveTermChanges,
@@ -1797,6 +1799,7 @@ function role(value: unknown) {
 }
 /** The transport choice is recomputed at apply and never persisted in the action. */
 export type EditCheck = {
+  threadPages?: ThreadPages;
   oversizedPlanDigest?: string;
   preview?: ChangePreview;
   contentToolFields?: Data;
@@ -2167,7 +2170,7 @@ export async function checkEdit(
   if (method === "unschedule" && !preview) return false;
   if (r.kind === "Thread") {
     if (deletesNote(r, method)) {
-      const thread = await discussionThreads(api, r)(str(r.id));
+      const thread = await discussionThreads(api, r, check.threadPages)(str(r.id));
       if (!thread)
         throw new ActionApplyError(
           "The thread was not found on this entry. Reread the discussion before deleting.",
@@ -2193,7 +2196,14 @@ export async function checkEdit(
   if (a.revision !== undefined && revision !== a.revision)
     throw new ActionApplyError("The entry changed. Read it again before saving.");
   if (r.kind === "Discussion") {
-    await checkSavedAttachments(api, r, method, a, item);
+    await checkSavedAttachments(
+      api,
+      r,
+      method,
+      a,
+      item,
+      discussionChecks(api, r, check.threadPages),
+    );
     return false;
   }
   if (!["update", "publish", "schedule", "restoreRevision", "setTerms"].includes(method))
