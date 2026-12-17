@@ -538,20 +538,50 @@ export async function memberTerm(api: Source, taxonomy: string, id: unknown) {
 // EmDash transfer format v1 orders every object's keys by UTF-16 code unit.
 // Serialize entries directly: JSON.stringify on a reconstructed object would
 // reorder numeric keys in principalMappings. Input is parsed REST JSON.
-function canonicalPlanJson(value: unknown, depth = 0): string {
+function canonicalJson(value: unknown, label: string, depth = 0): string {
   if (value === null || typeof value !== "object") {
     if (typeof value === "number" && !Number.isFinite(value))
-      throw new Error("Invalid number in the EmDash import plan.");
+      throw new Error("Invalid number in the EmDash " + label + ".");
     return JSON.stringify(value);
   }
-  if (depth >= 64) throw new Error("EmDash import plan exceeds the format's nesting limit.");
+  if (depth >= 64) throw new Error("EmDash " + label + " exceeds the format's nesting limit.");
   if (Array.isArray(value))
-    return "[" + value.map((item) => canonicalPlanJson(item, depth + 1)).join(",") + "]";
+    return "[" + value.map((item) => canonicalJson(item, label, depth + 1)).join(",") + "]";
   const fields = obj(value);
   const entries = Object.keys(fields)
     .toSorted()
-    .map((key) => JSON.stringify(key) + ":" + canonicalPlanJson(fields[key], depth + 1));
+    .map((key) => JSON.stringify(key) + ":" + canonicalJson(fields[key], label, depth + 1));
   return "{" + entries.join(",") + "}";
+}
+
+export function sectionFingerprint(content: unknown) {
+  if (!Array.isArray(content))
+    throw new ActionApplyError("The section blocks are unavailable. Read the section again.");
+  return sha256Hex(canonicalJson(content, "section"));
+}
+
+/** Compare in branch order. The next edit can depend on a pending block
+ * replacement, but a rejected or stale replacement cannot supply its base. */
+export async function checkSectionPreviews(base: Result, ref: Ref, pending: Change[]) {
+  const listing = ref.kind === "Layout";
+  for (const section of listing ? rows(base.value) : [obj(base.value)]) {
+    let content = section.content;
+    for (const change of pending) {
+      if (
+        change.ref.kind !== "Section" ||
+        change.method !== "update" ||
+        change.ref.id !== (listing ? section.slug : ref.id) ||
+        (!temporary(change.ref.id) && change.targetId !== section.id) ||
+        base.staleActions?.has(change.key)
+      )
+        continue;
+      const next = obj(change.args.patch).content;
+      if (next === undefined) continue;
+      if (!Array.isArray(content) || (await sectionFingerprint(content)) !== change.sectionBaseline)
+        (base.staleActions ??= new Set()).add(change.key);
+      else content = next;
+    }
+  }
 }
 
 export async function verifiedImportPlan(api: Source, r: Ref) {
@@ -559,7 +589,7 @@ export async function verifiedImportPlan(api: Source, r: Ref) {
   const plan = obj(d.plan);
   // The staged file and the operation row are read and updated separately.
   // Check the entire file, including fields omitted from the public result.
-  const bytes = new TextEncoder().encode(canonicalPlanJson(plan));
+  const bytes = new TextEncoder().encode(canonicalJson(plan, "import plan"));
   if ("sha256:" + (await sha256Hex(bytes)) !== d.planDigest)
     throw new ActionApplyError(
       "The import plan does not match its digest. Reread plan() before editing or executing.",

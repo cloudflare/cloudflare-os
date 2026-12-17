@@ -757,13 +757,13 @@ export interface EmDashMediaLibrary {
   }): Promise<EmDashCursor<EmDashMediaDetails>>;
 
   /** Opens one existing asset. */
-  getAsset(id: string): Promise<EmDashAsset>;
+  getAsset(id: string): Promise<EmDashLibraryAsset>;
 
   /** Uploads a file. Wait for the saved ID before making changes. EmDash can reuse an existing asset. */
   upload(
     file: EmDashFile,
     options?: EmDashUploadOptions & { folderId?: string },
-  ): Promise<EmDashAsset>;
+  ): Promise<EmDashLibraryAsset>;
 
   /** Lists matching media folders. */
   listFolders(query?: string): Promise<EmDashCursor<EmDashFolderInfo>>;
@@ -814,15 +814,18 @@ export interface EmDashAsset extends EmDashFolderAsset {
   /** Edits a saved asset's caption, alt text, dimensions or focal point. */
   update(changes: EmDashMediaChanges): Promise<void>;
 
+  /** Deletes a saved asset. Wait for upload approval and check the saved ID first. EmDash may refuse when it is in use. */
+  delete(): Promise<void>;
+}
+
+/** The media library can replace shared storage objects used by more than one asset. */
+export interface EmDashLibraryAsset extends EmDashAsset {
   /** Wait for the upload to resolve. Replace a saved JPEG, PNG or WebP with a still image of the same MIME type.
-   * Supply the file's exact pixel dimensions, up to 4,194,304 pixels total.
+   * Supply displayed pixel dimensions after EXIF rotation, up to 4,194,304 pixels total.
    * Requires a saved content hash and a stored file of at most 16 MiB.
    * Wait for previous crop, dimension or file edits to settle, then read the asset again.
    * Resets the crop everywhere the image is used. Reads, lists and downloads show the saved file until replacement succeeds. */
   replaceImage(file: EmDashFile, dimensions: { width: number; height: number }): Promise<void>;
-
-  /** Deletes a saved asset. Wait for upload approval and check the saved ID first. EmDash may refuse when it is in use. */
-  delete(): Promise<void>;
 }
 
 /** Each page includes site settings and index coverage, even when there are no matching entries. */
@@ -1154,7 +1157,8 @@ export interface EmDashSection {
 
 /** A section opened through Layout. EmDash addresses writes by the current slug. */
 export interface EmDashLayoutSection extends EmDashSection {
-  /** Replacing a saved preview requires review. Pass null to clear it. Combine edits with
+  /** Content replaces the entire block list. Reread it if the saved blocks change.
+   * Replacing a saved preview requires review. Pass null to clear it. Combine edits with
    * a rename or wait and reopen by the new slug before submitting another change. */
   update(patch: Partial<Omit<EmDashSectionInput, "source" | "themeId">>): Promise<void>;
 

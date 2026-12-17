@@ -29,6 +29,8 @@ import {
   pendingByline,
   previewBylineFields,
   checkBylineFields,
+  checkSectionPreviews,
+  sectionFingerprint,
   effectiveBylineChanges,
   collectionDeletion,
   entryModel,
@@ -47,6 +49,7 @@ import {
   termEditNeedsReview,
   projectChange,
   requireWidgetOrder,
+  requireReplacementGrant,
   requireMenuSpace,
   checkTermDeletion,
   checkTermParent,
@@ -777,6 +780,11 @@ export class Actions {
         base.needs = base.needs.filter(([kind, id]) => kind !== "asset" || !shown.has(id));
       }
     }
+    if (
+      (r.kind === "Section" && method === "read") ||
+      (r.kind === "Layout" && method === "listSections")
+    )
+      await checkSectionPreviews(base, r, relevant);
     const result =
       r.kind === "Byline" && temporary(r.id)
         ? base
@@ -867,6 +875,7 @@ export class Actions {
     return result;
   }
   #writeEpoch(kind: Kind, method: string) {
+    if (kind === "Asset" && method === "replaceImage") requireReplacementGrant(this.grant);
     if (needsImportAnalysis(kind, method)) return this.api.epoch("transfer:analyze");
     // MCP permits one-time approval for starting and advancing, but not cancelling.
     if (kind === "Import" && (method === "cancel" || method === "abandon"))
@@ -1021,6 +1030,8 @@ export class Actions {
       // to the current saved ID. Dispatch independently checks the live row.
       const section = obj((await this.read(view, r, "read", {})).value);
       if (!temporary(r.id)) preview.targetId = str(section.id);
+      if (obj(input.patch).content !== undefined)
+        preview.sectionBaseline = await sectionFingerprint(section.content);
       preview.sectionRemovals = sectionRemovals(section, obj(input.patch));
       requiresReview = preview.sectionRemovals.length > 0;
     } else if (method === "updateTerm" && (temporary(r.id) || temporary(input.id))) {
@@ -1474,6 +1485,10 @@ export class Actions {
       ) {
         // EmDash checks these conditions before uploading any bytes. A
         // later failure updating the metadata can still mean the file changed.
+        if (e.status === 403 && e.code === "FORBIDDEN")
+          throw new ActionApplyError(
+            "EmDash refused the replacement. Check image ownership and media edit permissions.",
+          );
         if (e.status === 400 && e.code === "INVALID_TYPE")
           throw new ActionApplyError(
             "EmDash refused the replacement. Use the same MIME type as the saved JPEG, PNG or WebP image.",

@@ -25,7 +25,7 @@ import pluginPicker from "../src/configurator/plugins-configurator-ui";
 import picker from "../src/configurator/resource-configurator-ui";
 import { lookup } from "../src/reads";
 import { overlay } from "../src/simulation";
-import { animated, pixel } from "./image-fixtures";
+import { animated, pixel, rotatedJpeg } from "./image-fixtures";
 import { canRead, checkObserverBatches, requirements } from "../src/access";
 import { allowedKinds, verdict } from "../src/policy";
 import { checkEdit, sendChange, type Change } from "../src/writes";
@@ -8473,6 +8473,47 @@ describe("domain behavior and observer coverage", () => {
       pages.close();
     }
   });
+  it("refuses a section replacement after an editor adds a block to the same row", async () => {
+    const { session, queue, get, send, actions } = setup();
+    const saved = {
+      id: "section",
+      slug: "hero",
+      title: "Original",
+      source: "user",
+      content: [{ text: "A" }],
+    };
+    get.mockImplementation(async (path) =>
+      path === "sections" ? { items: [saved] } : { item: saved },
+    );
+    const layout = await session({ kind: "Layout" });
+    const hero = layout.child("Section", "hero");
+    const patch = { title: "Edited", content: [{ text: "B" }] };
+    await hero.write("update", { patch });
+    await hero.write("update", { patch: { content: [{ text: "C" }] } });
+    expect(await hero.read("read")).toMatchObject({ title: "Edited", content: [{ text: "C" }] });
+    saved.content.push({ text: "Added elsewhere" });
+    expect(await hero.read("read")).toEqual(saved);
+    expect(await layout.read("listSections")).toEqual([saved]);
+    for (const [id] of queue.submitAction.mock.calls)
+      expect((await actions.applyResult(id)).failed).toMatchObject({
+        retryable: false,
+        message: expect.stringContaining("section blocks changed"),
+      });
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("accepts successive section replacements after the first saves with reordered object keys", async () => {
+    const { session, queue, get, send, actions } = setup();
+    const saved: Data = { id: "section", slug: "hero", source: "user", content: [] };
+    get.mockResolvedValue({ item: saved });
+    const hero = (await session({ kind: "Layout" })).child("Section", "hero");
+    await hero.write("update", { patch: { content: [{ text: "A", type: "block" }] } });
+    await hero.write("update", { patch: { content: [] } });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    saved.content = [{ type: "block", text: "A" }];
+    expect(await hero.read("read")).toMatchObject({ content: [] });
+    await actions.apply(queue.submitAction.mock.calls[1][0]);
+    expect(send).toHaveBeenLastCalledWith("PUT", "sections/hero", { content: [] }, undefined);
+  });
   it("reviews removal of a pending section's description and image", async () => {
     const { session, queue } = setup();
     const layout = await session({ kind: "Layout" });
@@ -10122,6 +10163,27 @@ describe("domain behavior and observer coverage", () => {
     );
     expect(queue.submitAction).toHaveBeenCalledTimes(2);
   });
+  it("refuses new and previously queued replacements through a single asset grant", async () => {
+    const ref = { kind: "Asset", id: "a" } as const;
+    const direct = { ...grant, ref };
+    const { session, api, get, send, queue } = setup(direct);
+    const asset = await session(ref);
+    await expect(asset.write("replaceImage", {})).rejects.toThrow("media library");
+    await expect(
+      sendChange(api, direct, {
+        ref,
+        method: "replaceImage",
+        args: {},
+        key: "legacy",
+        createdAt: "",
+        epoch: "first",
+        auto: false,
+      }),
+    ).rejects.toThrow("media library");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
   it("waits for the saved asset before any mutation of a deduplicated upload", async () => {
     const { session, queue, get, send, actions } = setup();
     const library = await session({ kind: "MediaLibrary" });
@@ -10204,6 +10266,35 @@ describe("domain behavior and observer coverage", () => {
       expect(store.get("allocation:totalBytes")).toBe(0);
     },
   );
+  it("records EXIF display dimensions without rotating or re-encoding the uploaded bytes", async () => {
+    const { session, queue, get, send, actions } = setup();
+    const asset = (await session({ kind: "MediaLibrary" })).child("Asset", "photo");
+    get.mockResolvedValue({
+      item: {
+        id: "photo",
+        mimeType: "image/jpeg",
+        contentHash: "sha1:saved",
+        storageKey: "fixture/image",
+      },
+    });
+    const file = {
+      filename: "rotated.jpg",
+      contentType: "image/jpeg",
+      bytes: rotatedJpeg,
+      size: rotatedJpeg.length,
+    };
+    await expect(
+      asset.write("replaceImage", { file, dimensions: { width: 2, height: 1 } }),
+    ).rejects.toThrow("dimensions");
+    await asset.write("replaceImage", { file, dimensions: { width: 1, height: 2 } });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    const form = send.mock.calls[0][2] as FormData;
+    expect(form.get("width")).toBe("1");
+    expect(form.get("height")).toBe("2");
+    const received = form.get("file");
+    if (!received || typeof received === "string") throw new Error("Missing JPEG");
+    expect(new Uint8Array(await received.arrayBuffer())).toEqual(rotatedJpeg);
+  });
   it("compares stored bytes before replacing even when the media row is unchanged", async () => {
     const { session, queue, store, get, send, actions, api } = setup();
     const asset = await session({ kind: "Asset", id: "a" });
@@ -10564,6 +10655,9 @@ describe("domain behavior and observer coverage", () => {
     [400, "INVALID_STATE", false],
     [400, "VALIDATION_ERROR", false],
     [413, "PAYLOAD_TOO_LARGE", false],
+    [403, "FORBIDDEN", false],
+    [403, "MEDIA_REPLACE_METADATA_ERROR", true],
+    [500, "FORBIDDEN", true],
     [500, "INVALID_TYPE", true],
     [500, "MEDIA_REPLACE_METADATA_ERROR", true],
   ] as const)("classifies image replacement refusal %s %s", async (status, code, unknown) => {
@@ -10592,6 +10686,7 @@ describe("domain behavior and observer coverage", () => {
     const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
     expect(failed?.retryable).toBe(false);
     expect(!!failed?.outcomeUnknown).toBe(unknown);
+    if (status === 403 && code === "FORBIDDEN") expect(failed?.message).toContain("ownership");
     expect(send).toHaveBeenCalledTimes(1);
   });
   it("requires review to remove a saved focal point, including zero coordinates", async () => {
@@ -11411,6 +11506,34 @@ describe("domain behavior and observer coverage", () => {
     await actions.reject(queue.submitAction.mock.calls[0][0]);
     expect(await folder.read("list")).toMatchObject([asset]);
   });
+  it("matches comma-separated MIME types on pending uploads and moves into a folder", async () => {
+    const { get, session } = setup();
+    const library = await session({ kind: "MediaLibrary" });
+    const folder = library.child("MediaFolder", "dest");
+    get.mockImplementation(async (path) => {
+      if (path === "media") return { items: [] };
+      if (path === "media/moved")
+        return { item: { id: "moved", mimeType: "image/png", folderId: "source" } };
+      if (path === "media/folders/dest") return { item: { id: "dest" } };
+      throw new Error(path);
+    });
+    const id = await folder.write("upload", {
+      file: {
+        filename: "new.jpg",
+        contentType: "image/jpeg",
+        size: pixel.jpeg.length,
+        bytes: pixel.jpeg,
+      },
+    });
+    await library.write("move", { id: "moved", folderId: "dest" });
+    const list = (mimeType: string) => folder.read<Data[]>("list", { options: { mimeType } });
+    expect((await list(" image/jpeg, image/png ")).map((row) => row.id).toSorted()).toEqual(
+      [id, "moved"].toSorted(),
+    );
+    expect(await list("text/plain, image/")).toHaveLength(2);
+    expect(await list("audio/, video/")).toEqual([]);
+    expect(await list("image/png, application/pdf")).toMatchObject([{ id: "moved" }]);
+  });
   it("retains media metadata history after deletion without implying access to file bytes", async () => {
     const { api, session, get, queue } = setup();
     const asset = { id: "gone", filename: "gone.png", storageKey: "gone.png" };
@@ -11715,7 +11838,8 @@ describe("domain behavior and observer coverage", () => {
     const folderTypes = sessionTypes(source, "MediaFolder");
     expect(folderTypes).toContain("interface EmDashFolderAsset");
     expect(folderTypes).not.toContain("replaceImage(");
-    expect(sessionTypes(source, "Asset")).toContain("replaceImage(");
+    expect(sessionTypes(source, "Asset")).not.toContain("replaceImage(");
+    expect(sessionTypes(source, "Asset")).toContain("update(");
     expect(sessionTypes(source, "MediaLibrary")).toContain("replaceImage(");
     for (const method of ["update", "replaceImage", "delete"]) {
       await expect(file.write(method)).rejects.toThrow("media library");

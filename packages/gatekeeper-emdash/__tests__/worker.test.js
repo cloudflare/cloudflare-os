@@ -2,12 +2,13 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { assert, expect, test, vi } from "vitest";
 import { Actions, Session } from "../src/session";
+import { openSession } from "../src/capabilities";
 import { pixel } from "./image-fixtures";
 
 test("checks streamed replacement bytes inside workerd before approval", async () => {
   const account = env.ACCOUNT.get(env.ACCOUNT.newUniqueId());
   await runInDurableObject(account, async (_instance, state) => {
-    const ref = { kind: "Asset", id: "a" };
+    const ref = { kind: "MediaLibrary" };
     const origin = "https://site.example.org";
     const api = {
       origin,
@@ -26,58 +27,70 @@ test("checks streamed replacement bytes inside workerd before approval", async (
       authorizeObservation: vi.fn(),
       [Symbol.dispose]() {},
     };
-    const session = await Session.open(actions, ref, queue, { branch: null });
-    try {
-      for (const [format, bytes] of Object.entries(pixel)) {
-        const contentType = "image/" + format;
-        api.get.mockResolvedValue({
-          item: {
-            id: "a",
-            mimeType: contentType,
-            status: "ready",
-            contentHash: "sha1:saved",
-            storageKey: "photo",
+    const single = { kind: "Asset", id: "a" };
+    const narrow = new Actions(state.storage, api, {
+      ref: single,
+      origin,
+      url: origin + "/_emdash/admin",
+    });
+    using direct = openSession(
+      "Asset",
+      await Session.open(narrow, single, queue, { branch: null }),
+    );
+    assert.equal("replaceImage" in direct, false);
+    assert.equal(typeof direct.update, "function");
+    using library = openSession(
+      "MediaLibrary",
+      await Session.open(actions, ref, queue, { branch: null }),
+    );
+    using asset = await library.getAsset("a");
+    for (const [format, bytes] of Object.entries(pixel)) {
+      const contentType = "image/" + format;
+      api.get.mockResolvedValue({
+        item: {
+          id: "a",
+          mimeType: contentType,
+          status: "ready",
+          contentHash: "sha1:saved",
+          storageKey: "photo",
+        },
+      });
+      const replace = (source) =>
+        asset.replaceImage(
+          {
+            filename: "photo." + format,
+            contentType,
+            size: source.length,
+            bytes: new ReadableStream({
+              start(controller) {
+                controller.enqueue(source.subarray(0, 5));
+                controller.enqueue(source.subarray(5));
+                controller.close();
+              },
+            }),
           },
-        });
-        const replace = (source) =>
-          session.write("replaceImage", {
-            file: {
-              filename: "photo." + format,
-              contentType,
-              size: source.length,
-              bytes: new ReadableStream({
-                start(controller) {
-                  controller.enqueue(source.subarray(0, 5));
-                  controller.enqueue(source.subarray(5));
-                  controller.close();
-                },
-              }),
-            },
-            dimensions: { width: 1, height: 1 },
-          });
-        if (format === "png") {
-          // Exercise repeated decoder traps and then a good decode in the same Worker.
-          const damaged = bytes.slice();
-          damaged[41] ^= 0xff;
-          for (let attempt = 0; attempt < 8; attempt++)
-            await expect(replace(damaged)).rejects.toThrow("decodable");
-        }
-        await expect(replace(bytes.slice(0, -1))).rejects.toThrow("image");
-        await expect(replace(format === "png" ? pixel.jpeg : pixel.png)).rejects.toThrow("image");
-        assert.equal(queue.submitAction.mock.calls.length, 0);
-        assert.equal(state.storage.kv.get("allocation:totalBytes"), 0);
-        queue.authorizeObservation.mockRejectedValueOnce(new Error("Denied media review"));
-        await expect(replace(bytes)).rejects.toThrow("Denied media review");
-        assert.equal(state.storage.kv.get("allocation:totalBytes"), 0);
-        assert.equal(queue.submitAction.mock.calls.length, 0);
-        await replace(bytes);
-        assert.equal(queue.submitAction.mock.calls.length, 1);
-        await actions.bound.rejectAction(queue.submitAction.mock.calls[0][0]);
-        queue.submitAction.mockClear();
-        assert.equal(state.storage.kv.get("allocation:totalBytes"), 0);
+          { width: 1, height: 1 },
+        );
+      if (format === "png") {
+        // Exercise repeated decoder traps and then a good decode in the same Worker.
+        const damaged = bytes.slice();
+        damaged[41] ^= 0xff;
+        for (let attempt = 0; attempt < 8; attempt++)
+          await expect(replace(damaged)).rejects.toThrow("decodable");
       }
-    } finally {
-      session.close();
+      await expect(replace(bytes.slice(0, -1))).rejects.toThrow("image");
+      await expect(replace(format === "png" ? pixel.jpeg : pixel.png)).rejects.toThrow("image");
+      assert.equal(queue.submitAction.mock.calls.length, 0);
+      assert.equal(state.storage.kv.get("allocation:totalBytes"), 0);
+      queue.authorizeObservation.mockRejectedValueOnce(new Error("Denied media review"));
+      await expect(replace(bytes)).rejects.toThrow("Denied media review");
+      assert.equal(state.storage.kv.get("allocation:totalBytes"), 0);
+      assert.equal(queue.submitAction.mock.calls.length, 0);
+      await replace(bytes);
+      assert.equal(queue.submitAction.mock.calls.length, 1);
+      await actions.bound.rejectAction(queue.submitAction.mock.calls[0][0]);
+      queue.submitAction.mockClear();
+      assert.equal(state.storage.kv.get("allocation:totalBytes"), 0);
     }
   });
 });

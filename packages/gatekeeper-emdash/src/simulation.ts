@@ -271,12 +271,22 @@ export function mediaMoves(changes: Change[]) {
 }
 
 export function matchesMedia(item: Data, options: Data) {
-  const mime = String(options.mimeType ?? "")
-    .split(";")[0]
+  const types = String(options.mimeType ?? "")
+    .split(",")
+    .map((type) => type.trim())
+    .filter(Boolean);
+  const type = String(item.mimeType ?? item.contentType ?? "")
+    .split(";", 1)[0]
     .trim()
     .toLowerCase();
-  const type = String(item.mimeType ?? item.contentType ?? "").toLowerCase();
-  if (mime && !(mime.endsWith("/") ? type.startsWith(mime) : type === mime)) return false;
+  if (
+    types.length &&
+    !types.some((value) => {
+      const mime = value.split(";", 1)[0].trim().toLowerCase();
+      return mime.endsWith("/") ? type.startsWith(mime) : type === mime;
+    })
+  )
+    return false;
   let term = String(options.query ?? "")
     .trim()
     .toLowerCase();

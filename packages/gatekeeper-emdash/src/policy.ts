@@ -89,6 +89,7 @@ export function* actionPolicies() {
       const delivery =
         ["PluginTools", "Transfers", "Export", "Import"].includes(resource) ||
         method === "replaceItems" ||
+        method === "replaceImage" ||
         method === "advanceMediaIndex"
           ? ("await-decision" as const)
           : ("continue-with-simulation" as const);
@@ -371,7 +372,7 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
       "Permanently delete the selected comments and all their replies, including approved, pending, spam and trashed replies.";
   if (x.ref.kind === "Asset" && x.method === "replaceImage")
     summary =
-      "Replace this image everywhere it is used, including published pages. EmDash resets the crop by clearing both focal coordinates.";
+      "Replace this image everywhere it is used, including published pages. Older assets may share this file and change too. EmDash resets the crop by clearing both focal coordinates on the selected asset.";
   const preview = buildDescription(summary).inline("Site", grant.origin);
   const { collection, folder, entry, id, locale } = x.ref;
   if (collection) preview.inline("Collection", collection);

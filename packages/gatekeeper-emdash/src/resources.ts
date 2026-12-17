@@ -20,7 +20,11 @@ const definitions = {
     "Media folder",
     "Browse and upload files in one folder, rename it or remove it.",
   ],
-  Asset: ["media/assets/:id", "Media asset", "Read or change one file."],
+  Asset: [
+    "media/assets/:id",
+    "Media asset",
+    "Read a file, edit its metadata or delete it. Replacing image bytes requires the media library.",
+  ],
   Bylines: ["bylines", "Bylines", "Manage the directory of author credits."],
   Byline: ["bylines/:id", "Author credit", "Manage a single byline."],
   Taxonomies: ["taxonomies", "Taxonomies", "Manage classifications and terms."],

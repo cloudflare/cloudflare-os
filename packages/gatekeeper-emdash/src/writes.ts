@@ -36,6 +36,7 @@ import {
 } from "./access";
 import {
   record,
+  sectionFingerprint,
   readTransferStatus,
   verifiedImportPlan,
   blockDetails,
@@ -79,6 +80,7 @@ export interface ChangePreview {
   stagesDraft?: boolean;
   bindsReference?: boolean;
   sectionRemovals?: string[];
+  sectionBaseline?: string;
   restoreBaseline?: string;
   restoreScheduledAt?: string;
   cancelScheduledAt?: string;
@@ -236,6 +238,12 @@ async function storedImageDigest(api: Source, saved: Data) {
 }
 
 const focalCoordinate = (value: unknown) => typeof value === "number" && value >= 0 && value <= 1;
+
+/** Legacy EmDash rows can share the object that replaceImage overwrites. */
+export function requireReplacementGrant(grant: Grant) {
+  if (grant.ref.kind !== "MediaLibrary" && grant.ref.kind !== "Site")
+    throw new ActionApplyError("Replacing a shared image file requires a media library binding.");
+}
 
 function requireWriteAccess(ref: Ref, method: string, args: Data) {
   if (ref.kind === "Layout" && (method === "createWidgetArea" || method === "createMenu")) {
@@ -804,6 +812,7 @@ export async function sendChange(
   check: EditCheck = {},
 ): Promise<Data> {
   const { ref: r, method, args: a, review } = change;
+  if (r.kind === "Asset" && method === "replaceImage") requireReplacementGrant(grant);
   requireWriteAccess(r, method, a);
   checkContentKeys(r, method, a);
   const path = () => entryPath(r),
@@ -841,6 +850,15 @@ export async function sendChange(
     layout = await currentRow(layoutRow(api, r, method));
     if (!change.targetId || layout?.id !== change.targetId)
       throw new ActionApplyError("The layout resource changed. Select it again before editing it.");
+    if (
+      r.kind === "Section" &&
+      method === "update" &&
+      patch.content !== undefined &&
+      (await sectionFingerprint(layout.content)) !== change.sectionBaseline
+    )
+      throw new ActionApplyError(
+        "The section blocks changed. Read the section and review the replacement again.",
+      );
     if (
       r.kind === "Section" &&
       method === "update" &&

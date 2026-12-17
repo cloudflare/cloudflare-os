@@ -86,11 +86,17 @@ export function requireReplacementBytes(args: Data, bytes: Uint8Array) {
   const mime = imageMime(obj(args.file).contentType);
   const dimensions = obj(args.dimensions);
   try {
-    const { type, width, height } = imageSize(bytes);
+    const { type, width, height, orientation } = imageSize(bytes);
     const format = type === "jpg" ? "image/jpeg" : "image/" + type;
     if (mime !== format || !complete(bytes, mime, width, height))
       throw new ActionApplyError("Choose a complete image matching the replacement MIME type.");
-    if (width !== dimensions.width || height !== dimensions.height)
+    // EmDash records the displayed dimensions. The decoder and allocation
+    // checks still use the encoded raster, before EXIF rotation/reflection.
+    const swap = orientation !== undefined && orientation >= 5 && orientation <= 8;
+    if (
+      (swap ? height : width) !== dimensions.width ||
+      (swap ? width : height) !== dimensions.height
+    )
       throw new ActionApplyError("The supplied dimensions must match the replacement image.");
     if (width * height > maxPixels)
       throw new ActionApplyError("Choose a replacement image with at most 4194304 pixels.");

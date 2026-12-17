@@ -519,16 +519,16 @@ class MediaLibrary extends RpcTarget implements T.EmDashMediaLibrary {
     return new Pages(this.#s.pages("list", { options }));
   }
 
-  async getAsset(id: string): Promise<T.EmDashAsset> {
-    return new Asset(this.#s.child("Asset", id));
+  async getAsset(id: string): Promise<T.EmDashLibraryAsset> {
+    return new LibraryAsset(this.#s.child("Asset", id));
   }
 
   async upload(
     file: T.EmDashFile,
     options?: T.EmDashUploadOptions & { folderId?: string },
-  ): Promise<T.EmDashAsset> {
+  ): Promise<T.EmDashLibraryAsset> {
     const idCreated = await this.#s.write("upload", { file, options });
-    return new Asset(this.#s.child("Asset", idCreated));
+    return new LibraryAsset(this.#s.child("Asset", idCreated));
   }
 
   async listFolders(query?: string): Promise<T.EmDashCursor<T.EmDashFolderInfo>> {
@@ -632,15 +632,24 @@ class Asset extends RpcTarget implements T.EmDashAsset {
     await this.#s.write("update", { changes });
   }
 
+  async delete(): Promise<void> {
+    await this.#s.write("delete");
+  }
+}
+
+@validateRpc()
+class LibraryAsset extends Asset implements T.EmDashLibraryAsset {
+  #libraryAsset: Session;
+  constructor(session: Session) {
+    super(session);
+    this.#libraryAsset = session;
+  }
+
   async replaceImage(
     file: T.EmDashFile,
     dimensions: { width: number; height: number },
   ): Promise<void> {
-    await this.#s.write("replaceImage", { file, dimensions });
-  }
-
-  async delete(): Promise<void> {
-    await this.#s.write("delete");
+    await this.#libraryAsset.write("replaceImage", { file, dimensions });
   }
 }
 
