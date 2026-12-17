@@ -2933,7 +2933,8 @@ class OverseerImpl implements AgentHooks {
     // user's decision): they then stay steers, read when the agent next runs.
     let meta = this.storage.chatMeta.get(chatId);
     if (meta?.queuedSteers) {
-      let next = turn && !this.#decisionWait(chatId) ? turn : undefined;
+      let next = turn && !this.#decisionWait(chatId) && !this.#deletingChats.has(chatId)
+          ? turn : undefined;
       if (next) meta.activeAgent = next.aiModel.profile;
       this.#logQueuedSteers(meta, !next);
       if (next) {
@@ -2950,7 +2951,9 @@ class OverseerImpl implements AgentHooks {
   // Shared post-teardown / post-preparation-release scheduling: resume an approved decision claim
   // first, and only drain runnable pending calls if the chat is neither active nor paused.
   #scheduleNextAgentWork(chatId: number): void {
+    if (this.#deletingChats.has(chatId)) return;
     if (this.storage.activeAgents.get(chatId) !== undefined) {
+
       this.resumeAgentAfterDecision(chatId);
       if (this.storage.chatMeta.get(chatId)?.activeAgent ||
           this.storage.activeAgents.get(chatId) !== undefined) {
@@ -3849,7 +3852,7 @@ class OverseerImpl implements AgentHooks {
   // related histories. (Chat docs may still hold content in the gadget's files root, and chats
   // may still pin the gadget; the pins stay because the chat's rows still fold on them. Both are
   // inert because the registry entry -- the enumeration source of truth -- is gone.)
-  async removeWorkpiece(id: WorkpieceId): Promise<void> {
+  async removeWorkpiece(id: WorkpieceId, options?: { localOnly?: boolean }): Promise<void> {
     let record = this.storage.gadgets.get(id);
     if (!record) {
       throw new Error(`No such workpiece: ${id}`);
@@ -3859,7 +3862,7 @@ class OverseerImpl implements AgentHooks {
     let def = this.defaultGadgetId;
     for (let hook of Array.from(this.storage.boundHooks.list())) {
       if ((hook.gadgetId ?? def) === id) {
-        await this.deleteHook(hook.id);
+        await this.deleteHook(hook.id, options);
       }
     }
 
@@ -3901,23 +3904,36 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
-  async removeChatWorkpieces(chatId: number): Promise<void> {
+  // Returns true if this hook targets a provisional gadget belonging to a chat currently fenced
+  // for deletion (see deleteChat Phase 2 / enableHook / enableHookRecord).
+  isHookTargetDeleting(record: BoundHookRecord): boolean {
+    let gadgetId = record.gadgetId ?? this.defaultGadgetId;
+    if (gadgetId === undefined) return false;
+    let gadget = this.storage.gadgets.get(gadgetId);
+    return gadget?.type === "gadget" &&
+        gadget.pending !== undefined &&
+        this.#deletingChats.has(gadget.pending.chatId);
+  }
+
+  async removeChatWorkpieces(chatId: number, options?: { localOnly?: boolean }): Promise<void> {
     for (let gadget of this.listPendingGadgets(chatId)) {
-      await this.removeWorkpiece(gadget.id);
+      await this.removeWorkpiece(gadget.id, options);
     }
     for (let record of Array.from(this.storage.gadgets.list())) {
       if (record.type === "worktree" && record.chatId === chatId) {
-        await this.removeWorkpiece(record.id);
+        await this.removeWorkpiece(record.id, options);
       }
     }
     this.#deleteBindingEdges(edge => edge.pending?.chatId === chatId);
   }
 
   // Disable (if needed) and delete a bound hook, updating its action-log record to match.
-  async deleteHook(id: number): Promise<void> {
+  // `localOnly: true` is used exclusively by deleteChat's purge phase after disableChatHooks()
+  // and the enableHook deletion fence have already completed all remote disable RPCs.
+  async deleteHook(id: number, options?: { localOnly?: boolean }): Promise<void> {
     let record = this.storage.boundHooks.get(id);
     if (!record) return;
-    if (record.enabled) {
+    if (record.enabled && !options?.localOnly) {
       await record.controller.disable();
     }
     this.storage.boundHooks.delete(record.id);
@@ -3949,7 +3965,8 @@ class OverseerImpl implements AgentHooks {
   // requireLiveHook).
   enableHookRecord(record: BoundHookRecord): void {
     let current = this.storage.boundHooks.get(record.id);
-    if (!current || !this.storage.gatekeepers.get(current.gatekeeperId)) {
+    if (!current || !this.storage.gatekeepers.get(current.gatekeeperId) ||
+        this.isHookTargetDeleting(current)) {
       this.ctx.waitUntil(record.controller.disable().catch(error => {
         this.logger.warn("failed to disable a hook removed while enabling", {
           event: "gatekeeper.hook.enable.compensate.failed",
@@ -11257,7 +11274,7 @@ class OverseerImpl implements AgentHooks {
   // Stops the chat's running agent. Its queued steers are dropped: the client that stops puts them
   // in its draft (see Overseer.stopAgent). Also closes delegated lanes against late peer wakes,
   // discards pending automated text calls, and cascades to materialized chat-spawned child IDs.
-  cancelAgent(chatId: number) {
+  cancelAgent(chatId: number, options?: { preserveQueuedSteers?: boolean }) {
     this.#stagedDelegations.delete(chatId);
     this.#clearDelegatedRetry(chatId);
     let meta = this.storage.chatMeta.get(chatId);
@@ -11270,7 +11287,7 @@ class OverseerImpl implements AgentHooks {
       this.#closeDelegatedChat(chatId);
     }
     this.#discardPendingTextCalls(chatId);
-    if (meta?.queuedSteers) {
+    if (!options?.preserveQueuedSteers && meta?.queuedSteers) {
       delete meta.queuedSteers;
       meta.lastActive = this.getChatTimestamp();
       this.storage.chatMeta.put(meta);
@@ -11321,7 +11338,7 @@ class OverseerImpl implements AgentHooks {
       // Leave any child lane that a human took over or queued a human steer in for that lane's
       // own Stop button so parent Stop never discards already-sent human steers.
       if (this.isHumanProtectedFromRemoteStop(childId)) continue;
-      this.cancelAgent(childId);
+      this.cancelAgent(childId, options);
     }
   }
 
@@ -12281,6 +12298,7 @@ class OverseerImpl implements AgentHooks {
 
       this.#delegatedDrainAttempts.delete(chatId);
       meta.activeAgent = userMeta.aiModel.profile;
+      delete meta.lastTurnFailed;
       meta.lastActive = this.getChatTimestamp();
       this.storage.chatMeta.put(meta);
       if (currentCtx?.delegation) {
@@ -18097,6 +18115,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   async enableHook(id: number): Promise<void> {
     let record = this.impl.storage.boundHooks.get(id);
     if (!record) throw new Error("Invalid hook ID.");
+    if (this.impl.isHookTargetDeleting(record)) {
+      throw new Error("Cannot enable a hook for a chat that is being deleted.");
+    }
 
     if (!record.enabled) {
       let props: GatekeeperHookLoopbackProps = {
@@ -18735,7 +18756,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         seen.add(id);
         subtreeIds.push(id);
         this.impl.markChatDeleting(id);
-        this.impl.cancelAgent(id);
+        // Preserve queued human steers until the purge phase actually deletes the chat so a
+        // fallible discardBranch()/disableChatHooks() failure never discards already-sent steers.
+        this.impl.cancelAgent(id, { preserveQueuedSteers: true });
         await this.impl.waitForAgentIdle(id);
         for (let child of Array.from(
             this.impl.storage.chatMeta.byListing.get(chatListingParentKey(id)))) {
@@ -18770,8 +18793,10 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   async #purgeDeletedChat(chatId: number): Promise<void> {
     // Delete the chat's workpiece registry footprint: provisional gadgets, all of its worktrees,
     // and provisional binding edges. Its drafts of surviving gadgets stop too, so none keeps
-    // running the discarded code.
-    await this.impl.removeChatWorkpieces(chatId);
+    // running the discarded code. Hook disable RPCs already completed in Phase 2 while enableHook
+    // was fenced, so purge runs strictly local cleanup.
+    await this.impl.removeChatWorkpieces(chatId, { localOnly: true });
+
     this.impl.proposedChangesChanged(chatId);
     this.impl.storage.chatMeta.delete(chatId);
     this.impl.storage.chatContext.delete(chatId);

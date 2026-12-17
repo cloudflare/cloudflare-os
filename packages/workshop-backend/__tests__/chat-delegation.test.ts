@@ -1016,7 +1016,8 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
       });
       impl.storage.chatMeta.put({
         id: delChild1Id, title: "Delete Child 1", started: tsDC1, lastActive: tsDC1,
-        parentChatId: delParentId, mode: "review",
+        parentChatId: delParentId, mode: "review", activeAgent: AGENT,
+        queuedSteers: [{ author: USER, text: "keep child 1 steer if delete fails" }],
       });
       impl.storage.chatMeta.put({
         id: delChild2Id, title: "Delete Child 2", started: tsDC2, lastActive: tsDC2,
@@ -1031,14 +1032,16 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
         impl: {
           markChatDeleting: (cid: number) => impl.markChatDeleting(cid),
           unmarkChatDeleting: (cid: number) => impl.unmarkChatDeleting(cid),
-          cancelAgent: (cid: number) => impl.cancelAgent(cid),
+          cancelAgent: (cid: number, opts?: { preserveQueuedSteers?: boolean }) =>
+            impl.cancelAgent(cid, opts),
           waitForAgentIdle: (cid: number) => impl.waitForAgentIdle(cid),
           discardBranch: async (cid: number, rev: number, who: AiChatAuthorInfo) => {
             if (cid === delChild2Id) throw new Error("Gatekeeper refused child 2 discard");
             return await discardSpy(cid, rev, who);
           },
           disableChatHooks: (cid: number) => impl.disableChatHooks(cid),
-          removeChatWorkpieces: (cid: number) => impl.removeChatWorkpieces(cid),
+          removeChatWorkpieces: (cid: number, opts?: { localOnly?: boolean }) =>
+            impl.removeChatWorkpieces(cid, opts),
           proposedChangesChanged: (cid: number) => impl.proposedChangesChanged(cid),
           deleteAllChatChanges: (cid: number) => impl.deleteAllChatChanges(cid),
           destroyLiveChat: (cid: number) => impl.destroyLiveChat(cid),
@@ -1050,7 +1053,57 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
           .rejects.toThrow("Gatekeeper refused child 2 discard");
       expect(impl.storage.chatMeta.get(delParentId)).toBeDefined();
       expect(impl.storage.chatMeta.get(delChild1Id)).toBeDefined();
-      expect([...impl.storage.chats.list({ prefix: chatKeyPrefix(delChild1Id) })].length).toBe(1);
+      expect(impl.storage.chatMeta.get(delChild1Id)?.activeAgent).toBeUndefined();
+      // Child 1's queued human steer must be preserved in its transcript (not dropped) when
+      // deleteChat fails on Child 2, without starting another turn.
+      const child1Msgs = [...impl.storage.chats.list({ prefix: chatKeyPrefix(delChild1Id) })];
+      expect(child1Msgs.some(m => m.type === "message" && m.message === "Keep Child 1")).toBe(true);
+      expect(child1Msgs.some(
+          m => m.type === "message" && m.message === "keep child 1 steer if delete fails")).toBe(true);
+
+      // enableHookRecord must reject and send compensating disable() if its provisional gadget's
+      // chat is fenced for deletion.
+      const deletingHookChatId = impl.nextChatId();
+      const tsHk = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: deletingHookChatId, title: "Deleting Hook Chat", started: tsHk, lastActive: tsHk,
+        mode: "review",
+      });
+      const pendingHookGadgetId = 4343;
+      impl.storage.gadgets.put({
+        type: "gadget", id: pendingHookGadgetId, title: "Pending Hook Gadget",
+        commitId: oldCommit, bindings: {}, created: tsHk, updated: tsHk,
+        pending: { chatId: deletingHookChatId },
+      });
+      impl.storage.gatekeepers.put({
+        id: 77, vendorId: "test", title: "Test GK", url: "https://gk.test",
+        bindingName: "TEST_GK", created: tsHk, updated: tsHk,
+        creationSpec: { type: "gatekeeper", vendorId: "test", accountId: "a", resourceId: "r" },
+      } as never);
+      let compensatedDisable = 0;
+      impl.storage.boundHooks.put({
+        id: 88, gatekeeperId: 77, gadgetId: pendingHookGadgetId, actionId: 99,
+        vendorId: "test", enabled: false, controller: {} as never, callback: {} as never,
+        description: { title: "Hook", description: "Delivers events" },
+      });
+      const fakeHookRecord = {
+        id: 88, gatekeeperId: 77, gadgetId: pendingHookGadgetId, actionId: 99,
+        vendorId: "test", enabled: false, callback: {} as never,
+        description: { title: "Hook", description: "Delivers events" },
+        controller: {
+          enable: async () => {},
+          disable: async () => { compensatedDisable += 1; },
+        },
+      } as never;
+      impl.markChatDeleting(deletingHookChatId);
+      try {
+        expect(impl.isHookTargetDeleting(fakeHookRecord)).toBe(true);
+        expect(() => impl.enableHookRecord(fakeHookRecord)).toThrow(/removed|deleted/i);
+        expect(impl.storage.boundHooks.get(88)?.enabled).toBe(false);
+        expect(compensatedDisable).toBe(1);
+      } finally {
+        impl.unmarkChatDeleting(deletingHookChatId);
+      }
 
 
 
