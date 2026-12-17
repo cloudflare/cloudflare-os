@@ -320,7 +320,7 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
       "Resume deleting this collection. Maintenance can permanently drop its content table.";
   if (x.method === "deletePermanently")
     summary =
-      "Permanently delete this Trash entry and its entire revision history. A simultaneous restore and deletion can still race the final check.";
+      "Permanently delete this entry, its revision history, visitor comments, editorial threads, SEO data and byline credits. This releases its edit lock. If this is the last translation, including entries in Trash, EmDash also removes the group's term assignments and reference links to and from other entries. A simultaneous restore and deletion can still race the final check.";
   if (x.ref.kind === "WidgetArea" && x.method === "delete")
     summary =
       "Delete this widget area and every widget in it. A simultaneous widget change after the final check can also be deleted.";

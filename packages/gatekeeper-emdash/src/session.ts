@@ -1061,14 +1061,15 @@ export class Actions {
     if (method === "postComment") return this.api.epoch("visitor");
     return this.api.epoch(optionalWritePermission(this.grant.ref.kind));
   }
-  // The journal serializes submission after classification. Schema edits
-  // and menu moves need the preceding changes visible during validation too.
+  // The journal serializes submission after classification. Schema edits,
+  // menu moves and widget orders also need earlier submissions during validation.
   readonly #orderedSubmissions = new Map<View["branch"], Promise<void>>();
   async stage(view: View, ref: Ref, method: string, args: Data) {
     if (
       ref.kind !== "CollectionModel" &&
       ref.kind !== "Schema" &&
-      !(ref.kind === "Menu" && method === "reorder")
+      !(ref.kind === "Menu" && method === "reorder") &&
+      !(ref.kind === "WidgetArea" && ["addWidget", "deleteWidget", "reorder"].includes(method))
     )
       return this.#stage(view, ref, method, args);
     const branch = view.branch;

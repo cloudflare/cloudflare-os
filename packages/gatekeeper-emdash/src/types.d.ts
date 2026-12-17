@@ -396,7 +396,12 @@ export interface EmDashTrashedEntry {
   /** Restores the entry as an unscheduled draft. */
   restore(): Promise<EmDashEntry>;
 
-  /** Permanently removes the entry and its revisions. Pass deletedAt from listTrash(). */
+  /**
+   * Pass deletedAt from listTrash(). Permanently removes the entry, its revisions,
+   * visitor comments, editorial threads, SEO data and byline credits, and releases
+   * the edit lock. Deleting the last translation, counting entries in Trash,
+   * also clears the group's term assignments and reference links to and from other entries.
+   */
   deletePermanently(expectedDeletedAt: string): Promise<void>;
 }
 

@@ -3614,7 +3614,15 @@ describe("queued changes", () => {
     await remove();
     const [id, approval] = queue.submitAction.mock.calls[0];
     expect(approval.autoApprovable).toBe(false);
-    expect(JSON.stringify(approval)).toContain(deletedAt);
+    for (const effect of [
+      deletedAt,
+      "visitor comments",
+      "editorial threads",
+      "last translation",
+      "reference links",
+      "term assignments",
+    ])
+      expect(JSON.stringify(approval)).toContain(effect);
     expect(await posts.read("listTrash")).toEqual([]);
     row.deletedAt = "2026-06-03T08:00:00Z";
     expect(await posts.read("listTrash")).toMatchObject([
@@ -10748,6 +10756,42 @@ describe("domain behavior and observer coverage", () => {
       "pending widget area decision",
     );
   });
+  it.each(["addWidget", "deleteWidget"])(
+    "waits for an in-flight %s before checking the complete widget order",
+    async (method) => {
+      const { session, queue, get } = setup();
+      const area = (await session({ kind: "Layout" }, "editing")).child("WidgetArea", "footer");
+      get.mockResolvedValue({ id: "area", name: "footer", widgets: [{ id: "a" }, { id: "b" }] });
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      queue.submitAction.mockImplementationOnce(async () => {
+        entered.resolve();
+        await release.promise;
+      });
+      const change = area.write(
+        method,
+        method === "addWidget" ? { widget: { type: "content" } } : { id: "a" },
+      );
+      await entered.promise;
+      get.mockClear();
+      const order = expect(area.write("reorder", { ids: ["b", "a"] })).rejects.toThrow(
+        "exactly once",
+      );
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(get).not.toHaveBeenCalled();
+      } finally {
+        release.resolve();
+      }
+      const provisional = await change;
+      await order;
+      expect(queue.submitAction).toHaveBeenCalledTimes(1);
+      await area.write("reorder", {
+        ids: method === "addWidget" ? [provisional, "b", "a"] : ["b"],
+      });
+      expect(queue.submitAction).toHaveBeenCalledTimes(2);
+    },
+  );
   it("orders provisional widgets against the editing branch and dispatches their saved IDs", async () => {
     const { session, get, send, queue, actions } = setup();
     const area = (await session({ kind: "Layout" }, "editing")).child("WidgetArea", "footer");
