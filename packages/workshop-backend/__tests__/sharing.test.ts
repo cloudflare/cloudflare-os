@@ -2202,6 +2202,37 @@ describe("transferOwnership", () => {
     expect(mgr.getEffectiveAccess("dave")).toEqual(BUILD);
   });
 
+  it("refuses a copy the previous owner was making as the workspace changed hands", async () => {
+    const { storage, mgr } = makeManager();
+    seedCollaborator(storage, "alice", [userEdge(OWNER)]);
+    const { linkId } = await mgr.createShareLink({
+      caller: { profileId: "alice", isOwner: false }, grant: { gadgetId: 1, mode: "view" },
+    });
+    // The handoff lands while the copy waits on the deployment's view policy.
+    const copy = mgr.newShareLinkKey({
+      caller: { profileId: OWNER, isOwner: true }, linkId,
+      requireViewSharing: async () => mgr.transferOwnership(profile(OWNER), NEW_OWNER, false),
+    });
+
+    await expect(copy).rejects.toThrow("Share link not found.");
+    expect([...storage.shareKeys.list()].filter(key => key.alias !== undefined)).toEqual([]);
+  });
+
+  it("makes the previous owner's default the new owner's when theirs is dropped", () => {
+    const { storage, mgr } = makeManager();
+    // The new owner no longer holds build, so their default link goes: it must not first cost
+    // the previous owner's link its place as the default.
+    seedCollaborator(storage, NEW_OWNER, [gadgetEdge(OWNER, 1)]);
+    storage.shareKeys.put({ id: "a-theirs", created: new Date(), createdBy: OWNER, role: "build", default: true });
+    storage.shareKeys.put({ id: "b-own", created: new Date(), createdBy: NEW_OWNER, role: "build", default: true });
+
+    mgr.transferOwnership(profile(OWNER), NEW_OWNER, true);
+
+    expect(mgr.listShareLinkRecords()).toEqual([
+      expect.objectContaining({ id: "a-theirs", createdBy: NEW_OWNER, default: true }),
+    ]);
+  });
+
   it("keeps the links of a previous owner who stays", async () => {
     const { mgr } = makeManager();
     const { key } = await mgr.createShareLink(

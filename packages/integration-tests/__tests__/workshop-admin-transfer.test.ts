@@ -359,3 +359,40 @@ it("refuses a new owner who has no account or owns it already, and an owner not 
       .toBe(ADMIN_GRANT_ERROR_CODES.workspaceChanged);
   expect(await superAdmin.listContentAccessRequests({ pending: true })).toEqual([]);
 });
+
+// Last: the redeploy changes the deployment for every case after it.
+it("carries out no held transfer once a redeploy turns admin writes off", async () => {
+  using stack = new DisposableStack();
+  const [from, to] = await Promise.all(["switched", "waiting"].map(prefix => person(stack, prefix)));
+  const { id, ws } = await newWorkspace(stack, from!);
+  const account = await provisionAccount(from!.api);
+  using connection =
+      await ws.newGatekeeper(account.id, `https://gadgets-test.example/things/${id.slice(0, 8)}`);
+  if (!connection) throw new Error("Failed to create the test connection");
+  const heirAccount = await provisionAccount(to!.api);
+  expect((await superAdmin.requestOwnershipTransfer(id, to!.name, true, REASON)).transfer)
+      .toMatchObject({ completed: false });
+
+  await harness.redeployWorkshop(config => {
+    config.vars = {
+      ...config.vars, ADMINS: [ADMIN_USERNAME, GRACE, HOPPER], SUPER_ADMINS: [ADMIN_USERNAME, HOPPER],
+    };
+  });
+  // The redeploy restarts every Worker, ending every session open at the time.
+  const heir = await waitFor("the new owner to log in again", async () => {
+    try {
+      return stack.use(await logIn(stack.use(connect(harness.url)), to!.name));
+    } catch {
+      return null;
+    }
+  });
+
+  // The switch that bounded the approval is off, so opening the workspace gives them nothing.
+  const callback = stubFor(new ObserverConfigRecorder().alwaysChoose(heirAccount.id, MAX_OBSERVER_PROMPTS));
+  try {
+    expect(await codeOf(heir.openWorkspace(id, undefined, callback)))
+        .toBe(OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied);
+  } finally {
+    callback[Symbol.dispose]();
+  }
+});

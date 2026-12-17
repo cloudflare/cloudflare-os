@@ -905,9 +905,9 @@ workspace about 100 ms after it answers, and an operation can throw partway.
 ## Transferring a workspace
 
 An admin can ask for a workspace to be given a new owner, for when its owner has left or handed
-the work on. It is the one admin action that gives someone a workspace. So it takes effect only
-when a super admin asks for it or approves it, as reading content without the owner does. A
-transfer is requested, listed, approved and denied through the same store (`AdminContentRequest`,
+the work on. It is the one admin action that gives someone a workspace. A transfer a super
+admin asks for takes effect at once, and any other admin's waits for a super admin to approve
+it: the rule that applies to reading content without the owner. A transfer is requested, listed, approved and denied through the same store (`AdminContentRequest`,
 whose `transfer` says to whom, and whether the previous owner stays): see
 [Asking for content without the owner](#asking-for-content-without-the-owner). What differs:
 
@@ -923,9 +923,9 @@ whose `transfer` says to whom, and whether the previous owner stays): see
 - **The new owner must have an account** (`newOwnerNotFound`) and not own the workspace already
   (`alreadyOwner`), by the directory at the request and by the workspace at the approval.
 - **The request can name the owner it means to take the workspace from** (`expectedOwner`), and is
-  then refused `workspaceChanged` unless the directory lists that owner. The Workshop always
-  names the owner its dialog showed, so a workspace that changed hands while the dialog was open
-  is not taken from someone the admin never saw.
+  then refused `workspaceChanged` unless the directory lists that owner. A caller that showed
+  someone the owner should pass it, so that a workspace which changed hands since is not taken
+  from an owner they never saw.
 - **A super admin transfers a workspace alone.** As for content access, a super admin's own
   request is approved at once, and a super admin may approve any pending transfer, one to
   themself included. So a super admin can take any workspace, with no second person's check.
@@ -960,14 +960,16 @@ share nothing, and one who is refused keeps exactly the access they had: a colla
 gadgets still opens those.
 
 **A held transfer stops in three ways.** It runs out after a day. A later approval for the same
-workspace replaces it, which is how a transfer to the wrong person is put right, and ends every
-session so that the person it was held for is not left part-way through being verified. And it is not
+workspace replaces it, which is how a transfer to the wrong person is put right. Where the
+replacement names someone else and is itself held, it ends every session, so that the person the
+first was held for is not left part-way through being verified. And it is not
 carried out while `ADMIN_WORKSPACE_WRITES` is off: the switch that bounds an approval also stops
 what an approval left to be done. There is no call that only cancels one.
 
-**Changing hands** (`OverseerImpl.completeTransfer()`) is one transaction:
+**Changing hands** (`OverseerImpl.completeTransfer()`) is one transaction, after which the
+directory is told, and told again from the workspace's alarm if the restart below cut that short:
 
-- the owner changes, and the directory is told;
+- the owner changes;
 - every grant the previous owner made and every share link they created becomes the new owner's
   (`SharingManager.transferOwnership()`), so that nobody else's access changes, whether or not
   only the owner's grants count (see `ownerInvitesOnly` in [sharing.md](sharing.md));
@@ -997,12 +999,14 @@ under the previous owner's account-wide grant is refused the same way, and an ap
 content request for the previous owner's workspace gives no grant once it has changed hands
 (`workspaceChanged`).
 
-Every session on the workspace then ends, as after a revocation, and each opens again under the
-new owner. The directory is told before that restart.
+Every session on the workspace then ends at once, as after a revocation, and each opens again
+under the new owner. The workspace does not change hands while a decision is being applied on a
+connection the change would remove: it stays held, for the next time its new owner opens it.
 
-**What does not change.** The workspace's own grant to admins, whoever gave it, stands until it
-runs out, as does a grant an earlier approval gave: neither was the previous owner's alone. The
-previous owner's account-wide grant no longer covers the workspace, and the new owner's does.
+**Grants to admins.** The workspace's own grant ends with the change, as one its new owner did
+not give, and the feedback report it was given with is told. A grant an approval gave stands
+until it runs out: admins gave it, not the owner. The previous owner's account-wide grant no
+longer covers the workspace, and the new owner's does.
 
 **What stays with the previous owner.** A connection keeps running on the account that created
 it, as a collaborator's does, the previous owner's included, until someone replaces it. A blueprint
