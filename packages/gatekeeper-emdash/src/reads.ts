@@ -1614,7 +1614,22 @@ export function taxonomyChecks(api: Source, preview = false) {
     }
     return true;
   }
-  return { key, variant, destinations };
+  // An unavailable inventory proves neither vacancy nor membership. Skip
+  // only the dependent preview. Writes still need a definitive answer.
+  async function probe<T>(request: Promise<T>) {
+    try {
+      return await request;
+    } catch (error) {
+      if (!preview) throw error;
+    }
+  }
+  async function vacantLocale(name: string, input: Data, resolveAliases: boolean) {
+    const canonical = await key(input, resolveAliases);
+    const locale = canonical ?? (input.locale && str(input.locale).toLowerCase());
+    if (typeof locale !== "string" || (await variant(name, str(input.locale ?? locale)))) return;
+    return { locale, canonical };
+  }
+  return { key, variant, destinations, probe, vacantLocale };
 }
 
 const missingDestination =
@@ -1763,13 +1778,11 @@ export async function replayTaxonomy(
           );
         continue;
       }
-      const canonical = await locales.key(input, resolveAliases);
-      const locale = canonical ?? (input.locale && str(input.locale).toLowerCase());
+      const available = await locales.probe(locales.vacantLocale(name, input, resolveAliases));
       if (
-        typeof locale !== "string" ||
-        (occupied.size > 0 && (!canonical || uncertainLocale)) ||
-        occupied.has(locale) ||
-        (await locales.variant(name, str(input.locale ?? locale)))
+        !available ||
+        (occupied.size > 0 && (!available.canonical || uncertainLocale)) ||
+        occupied.has(available.locale)
       ) {
         if (change.key === creating?.creationKey) throw new ActionApplyError(occupiedLocale);
         continue;
@@ -1785,8 +1798,8 @@ export async function replayTaxonomy(
         value.hierarchical = input.hierarchical ?? false;
         value.collections = input.collections === undefined ? [] : taxonomyCollections(input);
       }
-      if (!canonical) uncertainLocale = true;
-      occupied.add(locale);
+      if (!available.canonical) uncertainLocale = true;
+      occupied.add(available.locale);
       variants.set(change.key, input.locale);
       continue;
     }
@@ -1807,7 +1820,7 @@ export async function replayTaxonomy(
     if (method === "update") {
       const patch = obj(args.patch);
       if (provisional && patch.locale !== variants.get(key)) {
-        const sibling = await locales.variant(name, str(patch.locale));
+        const sibling = await locales.probe(locales.variant(name, str(patch.locale)));
         if (!sibling || sibling.id !== change.taxonomyRowId || taxonomyGroup(sibling) !== group)
           continue;
       }

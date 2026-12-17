@@ -2167,6 +2167,31 @@ export class Actions {
         );
       if (
         dispatched &&
+        e instanceof ProviderError &&
+        ((x.ref.kind === "Taxonomies" && x.method === "create") ||
+          (x.ref.kind === "Taxonomy" && x.method === "update"))
+      ) {
+        if (e.status === 400 && e.code === "VALIDATION_ERROR")
+          throw new ActionApplyError(
+            "EmDash rejected the taxonomy definition. Refresh the collection selection and check the labels and shared settings.",
+          );
+        // Only creation can conflict with an existing locale. An update
+        // error after the transaction can still mean the write succeeded.
+        if (x.method === "create" && e.status === 409 && e.code === "CONFLICT")
+          throw new ActionApplyError(
+            "EmDash already has this taxonomy locale. Read the saved translations and choose the existing definition.",
+          );
+        if (e.status === 404 && e.code === "NOT_FOUND")
+          throw new ActionApplyError(
+            "EmDash could not find the taxonomy definition or translation source. Read the family again.",
+          );
+        if (e.status === 403 && (e.code === "FORBIDDEN" || e.code === "INSUFFICIENT_SCOPE"))
+          throw new ActionApplyError(
+            "EmDash refused the taxonomy edit. Check taxonomies:manage access before submitting it again.",
+          );
+      }
+      if (
+        dispatched &&
         x.ref.kind === "Taxonomy" &&
         ["updateTerm", "createTerm"].includes(x.method) &&
         e instanceof ProviderError &&

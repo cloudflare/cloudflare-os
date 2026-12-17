@@ -15029,6 +15029,81 @@ describe("domain behavior and observer coverage", () => {
     expect(queue.submitAction).toHaveBeenCalledTimes(2);
     expect(send).not.toHaveBeenCalled();
   });
+  it("keeps saved taxonomy detail when a supplemental locale inventory fails but still checks writes", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const root = await session({ kind: "Taxonomies" });
+    const family = root.child("Taxonomy", "topics");
+    const saved = {
+      id: "en",
+      translationGroup: "family",
+      name: "topics",
+      locale: "en",
+      hierarchical: false,
+      collections: [],
+    };
+    let available = true;
+    get.mockImplementation(async (path, params) => {
+      if (path === "manifest")
+        return { i18n: { defaultLocale: "en", locales: ["en", "fr", "de"] } };
+      if (path === "taxonomies") {
+        if (!available && params?.locale) throw new ProviderError(503, "HTTP_ERROR");
+        return taxonomyInventory([saved], params);
+      }
+      return { taxonomy: saved };
+    });
+    const input = { name: "topics", locale: "fr", label: "Sujets", translationOf: saved.id };
+    const key = await root.write("create", { input });
+    await root
+      .child("Taxonomy", key)
+      .write("update", { patch: { locale: "fr", hierarchical: true } });
+    expect(await family.read("read")).toMatchObject({ hierarchical: true });
+    available = false;
+    expect(await family.read("read")).toMatchObject({ id: "en", hierarchical: false });
+    expect(await root.read("list")).toMatchObject([{ id: "en", hierarchical: false }]);
+    await expect(root.write("create", { input: { ...input, locale: "de" } })).rejects.toThrow(
+      "503",
+    );
+    const [id] = queue.submitAction.mock.calls[0];
+    expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+    available = true;
+    expect(await family.read("read")).toMatchObject({ hierarchical: true });
+  });
+  it.each(["create", "update"])(
+    "reports confirmed taxonomy %s refusals separately from uncertain writes",
+    async (method) => {
+      for (const [error, reason] of [
+        [new ProviderError(400, "VALIDATION_ERROR"), "Refresh the collection selection"],
+        [new ProviderError(409, "CONFLICT"), method === "create" ? "existing definition" : null],
+        [new ProviderError(404, "NOT_FOUND"), "translation source"],
+        [new ProviderError(403, "FORBIDDEN"), "taxonomies:manage"],
+        [new ProviderError(403, "INSUFFICIENT_SCOPE"), "taxonomies:manage"],
+        [new ProviderError(400, "HTTP_ERROR"), null],
+        [new ProviderError(503, "VALIDATION_ERROR"), null],
+        [new ProviderError(503, "CONFLICT"), null],
+        [new Error("lost response"), null],
+      ] as const) {
+        const { session, queue, actions, get, send } = setup();
+        const root = await session({ kind: "Taxonomies" });
+        const saved = { name: "topics", locale: "en", id: "en", label: "Topics", collections: [] };
+        get.mockImplementation(async (path, params) =>
+          path === "taxonomies" ? taxonomyInventory([saved], params) : { taxonomy: saved },
+        );
+        if (method === "create")
+          await root.write(method, { input: { name: "topics", locale: "fr", label: "Sujets" } });
+        else
+          await root
+            .child("Taxonomy", "topics")
+            .write(method, { patch: { locale: "en", label: "News" } });
+        send.mockRejectedValueOnce(error);
+        const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+        expect(failed?.retryable).toBe(false);
+        expect(!!failed?.outcomeUnknown).toBe(reason === null);
+        if (reason) expect(failed?.message).toContain(reason);
+        expect(send).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
   it("keeps saved definitions and independent edits readable on a transient destination failure", async () => {
     const { session, get, queue, actions, send } = setup();
     const root = await session({ kind: "Taxonomies" });
