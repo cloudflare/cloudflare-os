@@ -100,7 +100,7 @@ import { usePendingConnectionPreviews } from './features/connection-preview/useP
 import { usePreviewFocus } from './features/connection-preview/usePreviewFocus'
 import DeleteConfirmationDialog from './components/DeleteConfirmationDialog'
 import ReconnectingChip from './components/ReconnectingChip'
-import WorkspaceOpenErrorPage from './components/WorkspaceOpenErrorPage'
+import WorkspaceOpenErrorPage, { type WorkspaceAccessRequester } from './components/WorkspaceOpenErrorPage'
 import { observerOpenFailureMessage, useWorkspaceOpen } from './useWorkspaceOpen'
 import { useWorkspaceAddress, useWorkspaceId } from './workspaceUrlIds'
 import { reportIssue } from './errorReporting'
@@ -2005,6 +2005,15 @@ export default function GadgetEditor() {
     ...(selectedGadgetId !== null && gadgetPaneShown && { gadgetId: selectedGadgetId }),
   }), [id, reportAccess, metadata?.title, shownChatId, selectedGadgetId, gadgetPaneShown])
 
+  // How someone refused asks for access to what the address names: the gadget a link to one names,
+  // else the workspace, by whichever id the address has.
+  const accessRequestId = linkedUrlId ?? routeId
+  const accessRequest = useMemo<WorkspaceAccessRequester | undefined>(() => accessRequestId === undefined ? undefined : {
+    subject: linkedUrlId !== null ? 'gadget' : 'workspace',
+    load: () => authenticatedApi.getMyAccessRequest(accessRequestId),
+    send: message => authenticatedApi.requestAccess(accessRequestId, message),
+  }, [authenticatedApi, accessRequestId, linkedUrlId])
+
   // ── error / loading states ────────────────────────────────────────────────────
   if (error?.kind === 'open') {
     return (
@@ -2012,6 +2021,7 @@ export default function GadgetEditor() {
         kind={error.failure}
         onGoToWorkspaces={handleGoToWorkspaces}
         onRetry={retryOpen}
+        accessRequest={accessRequest}
       />
     )
   }
