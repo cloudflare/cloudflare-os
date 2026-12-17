@@ -68,6 +68,7 @@ import {
   clearsTaxonomyLabel,
   projectChange,
   requireWidgetOrder,
+  requireFutureSchedule,
   requireTrashVersion,
   requireReplacementGrant,
   requireMenuSpace,
@@ -1725,6 +1726,7 @@ export class Actions {
           this.#checkPendingAnchors(view, change);
         this.#submitting.set(change, view.branch);
       }
+      if (method === "schedule") requireFutureSchedule(input.at);
       await view.handle.submit(definitionName(r.kind, method, change.auto), change, {
         fence: { generation: epoch },
       });
@@ -1745,7 +1747,9 @@ export class Actions {
   async #execute(x: Change) {
     let dispatched = false;
     let releaseFile = false;
+    const check: EditCheck = { assignmentGroup: x.assignmentGroup };
     try {
+      if (x.method === "schedule") requireFutureSchedule(x.args.at);
       if (x.epoch !== (await this.#writeEpoch(x.ref.kind, x.method)))
         throw new Error("EmDash reconnected. Review this change again.");
       requireSavedAsset(x.ref, x.method, x.args);
@@ -1757,10 +1761,7 @@ export class Actions {
       const api = this.api.forAction(x.epoch, () => {
         dispatched = true;
       });
-      const check: EditCheck = {
-        threadPages: this.#threadPages(ref, x.epoch),
-        assignmentGroup: x.assignmentGroup,
-      };
+      check.threadPages = this.#threadPages(ref, x.epoch);
       if (ref.kind === "Byline" || ref.kind === "Bylines")
         await checkBylineFields(api, ref, x.method, args);
       const requiresReview = await checkEdit(api, ref, x.method, args, check);
@@ -2305,6 +2306,27 @@ export class Actions {
         )
           throw new ActionApplyError(
             "EmDash refused the change because another editor holds the lock. Check lockStatus() before resubmitting.",
+          );
+        if (
+          dispatched &&
+          x.method === "schedule" &&
+          e.status === 400 &&
+          e.code === "VALIDATION_ERROR"
+        )
+          throw new ActionApplyError(
+            "EmDash declined the schedule. Check that scheduling is enabled and the entry has a slug, then choose a new time in the future.",
+          );
+        if (
+          dispatched &&
+          x.method === "publish" &&
+          e.status === 409 &&
+          e.code === "CONFLICT" &&
+          check.publishesLinks !== false
+        )
+          // On D1, promoting references precedes the final revision check
+          // and is not rolled back with a failed publication.
+          throw new ActionOutcomeUnknownError(
+            "Publication conflicted with another edit. Live links may already have changed. Check the live reference selection and reread the entry before resubmitting.",
           );
         if (conditional && e.status === 409 && e.code === "CONFLICT")
           throw new ActionApplyError(

@@ -2300,6 +2300,8 @@ export async function lookup(
   let titleField: string | undefined;
   const titleSources = new Map<string, Data>();
   const isStale = async (change: Change, item: Data, revision: string | undefined) => {
+    if (change.method === "schedule" && !(Date.parse(str(change.args.at)) > Date.now()))
+      return true;
     if (change.method === "unschedule")
       return (
         !revision || !change.cancelScheduledAt || item.scheduledAt !== change.cancelScheduledAt

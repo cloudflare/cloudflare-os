@@ -14936,6 +14936,85 @@ describe("domain behavior and observer coverage", () => {
       expect(tool).toHaveBeenCalledTimes(transport === "MCP" ? 1 : 0);
     },
   );
+  it.each(["REST", "MCP"])(
+    "warns about partial publication over %s only with staged references",
+    async (transport) => {
+      for (const staged of [true, false]) {
+        const { session, api, get, queue, send, tool, actions } = setup();
+        if (transport === "MCP") api.tools = async () => [{ name: "content_publish" }];
+        get.mockImplementation(async (path) =>
+          path === "revisions/current"
+            ? {
+                item: {
+                  id: "current",
+                  collection: "posts",
+                  entryId: story.id,
+                  data: { _references: staged ? { related: [] } : {} },
+                },
+              }
+            : { item: { ...story, draftRevisionId: "current" }, _rev: "1" },
+        );
+        const entry = await session(collectionEntry);
+        await entry.write("publish", { revision: "1" });
+        const id = queue.submitAction.mock.calls[0][0];
+        const dispatch = transport === "MCP" ? tool : send;
+        dispatch.mockRejectedValueOnce(new ProviderError(409, "CONFLICT"));
+        const { failed } = await actions.applyResult(id);
+        expect(failed?.retryable).toBe(false);
+        expect(!!failed?.outcomeUnknown).toBe(staged);
+        expect(failed?.message).toContain(
+          staged ? "Check the live reference selection" : "Read the entry again",
+        );
+        await expect(actions.apply(id)).rejects.toThrow(failed!.message);
+        expect(dispatch).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+  it("requires a future, unambiguous publication instant before queueing a schedule", async () => {
+    const { session, queue } = setup();
+    const entry = await session(collectionEntry);
+    using now = vi.spyOn(Date, "now");
+    now.mockReturnValue(Date.parse("2030-01-01T12:00:00Z"));
+    for (const at of [
+      "2030-01-01T11:59:59Z",
+      "2030-01-01T13:00:00+01:00",
+      "2030-01-02T12:00:00",
+      "2030-02-30T14:00:00Z",
+      "invalid",
+    ]) {
+      await expect(entry.write("schedule", { revision: "1", at })).rejects.toThrow("future");
+    }
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    await entry.write("schedule", { revision: "1", at: "2030-01-01T07:01:00-05:00" });
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+  });
+  it.each(["approval", "REST discovery", "MCP discovery"])(
+    "settles a publication time passed during %s before dispatch",
+    async (step) => {
+      const { session, api, queue, actions, send, tool } = setup();
+      const at = "2030-01-01T12:00:00Z";
+      const deadline = Date.parse(at);
+      using now = vi.spyOn(Date, "now").mockReturnValue(deadline - 60000);
+      const entry = await session(collectionEntry);
+      await entry.write("schedule", { revision: "1", at });
+      expect(await entry.read("read")).toMatchObject({ status: "scheduled", scheduledAt: at });
+      if (step === "approval") {
+        now.mockReturnValue(deadline);
+        expect(await entry.read("read")).toMatchObject({ status: "draft", revision: "1" });
+      } else {
+        api.tools = async () => {
+          now.mockReturnValue(deadline);
+          return step === "MCP discovery" ? [{ name: "content_schedule" }] : [];
+        };
+      }
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+      expect(failed?.retryable).toBe(false);
+      expect(failed?.outcomeUnknown).toBeFalsy();
+      expect(failed?.message).toContain("Choose a new time");
+      expect(send).not.toHaveBeenCalled();
+      expect(tool).not.toHaveBeenCalled();
+    },
+  );
   it.each(["publish", "unpublish", "schedule", "discardDraft"])(
     "reports a late %s conflict as a definite refusal over REST and MCP",
     async (method) => {

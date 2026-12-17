@@ -574,6 +574,24 @@ function validateColumns(columns: unknown) {
     );
 }
 
+/** EmDash accepts site-local times too, but an approval must name a definite instant. */
+export function requireFutureSchedule(value: unknown) {
+  const at = str(value);
+  const timestamp = Date.parse(at);
+  if (
+    !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/.test(
+      at,
+    ) ||
+    !Number.isFinite(timestamp) ||
+    new Date(at.slice(0, 10) + "T00:00:00Z").toISOString().slice(0, 10) !== at.slice(0, 10)
+  )
+    throw new ActionApplyError(
+      "Choose a valid future ISO 8601 publication time with Z or a timezone offset.",
+    );
+  if (timestamp <= Date.now())
+    throw new ActionApplyError("The publication time has passed. Choose a new time in the future.");
+}
+
 export function projectChange(ref: Ref, method: string, args: Data) {
   requireWriteAccess(ref, method, args);
   checkContentKeys(ref, method, args);
@@ -1469,10 +1487,15 @@ export async function sendChange(
       return content("unpublish", { _rev: a.revision }, () =>
         post(path() + "/unpublish", { _rev: a.revision }),
       );
-    case "Entry.schedule":
-      return content("schedule", { _rev: a.revision, scheduledAt: a.at }, () =>
-        post(path() + "/schedule", { _rev: a.revision, scheduledAt: a.at }),
-      );
+    case "Entry.schedule": {
+      const useMcp = await supports(api, "content_schedule");
+      // Discovery can outlast a near-term schedule.
+      requireFutureSchedule(a.at);
+      const body = { _rev: a.revision, scheduledAt: a.at };
+      return useMcp
+        ? tool("content_schedule", { collection: r.collection, id: r.id, ...body })
+        : post(path() + "/schedule", body);
+    }
     case "Entry.unschedule": {
       // DELETE has no precondition. Compare the approved time immediately before dispatch.
       const { item, revision } = await entry(api, r);
@@ -1954,6 +1977,7 @@ export type EditCheck = {
   threadPages?: ThreadPages;
   oversizedPlanDigest?: string;
   preview?: ChangePreview;
+  publishesLinks?: boolean;
   assignmentGroup?: string;
   contentToolFields?: Data;
   selectedField?: Data;
@@ -2454,7 +2478,7 @@ export async function checkEdit(
     live =
       live || (item.status === "published" && (!revisions || !!changes.bylines || !!changes.seo));
   } else live = live || item.status === "published";
-  if (preview && (method === "publish" || method === "restoreRevision")) {
+  if (method === "publish" || (preview && method === "restoreRevision")) {
     // A revisioned restore replaces only this entry's draft. Publication
     // and a non-revisioned restore can write the group's live links.
     const current = item.draftRevisionId
@@ -2462,7 +2486,8 @@ export async function checkEdit(
       : undefined;
     const fields = new Set(Object.keys(obj(current?._references ?? {})));
     let shared = method === "publish";
-    if (method === "restoreRevision") {
+    if (method === "publish") check.publishesLinks = fields.size > 0;
+    if (preview && method === "restoreRevision") {
       if (!revision)
         throw new ActionApplyError("Read the current draft before restoring a revision.");
       preview.restoreBaseline = revision;
@@ -2472,7 +2497,7 @@ export async function checkEdit(
       preview.restoreState = await restoreState(api, r, selected);
       shared = preview.restoreState !== "draft";
     }
-    if (fields.size) {
+    if (preview && fields.size) {
       if (shared) preview.assignmentGroup = str(item.translationGroup ?? item.id);
       preview.affectedReferences = [...fields];
     }
