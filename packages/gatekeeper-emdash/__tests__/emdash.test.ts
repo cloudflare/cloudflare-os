@@ -3620,6 +3620,27 @@ describe("queued changes", () => {
       expect(send).toHaveBeenCalledTimes(1);
     },
   );
+  it.each([
+    [new ProviderError(409, "CONFLICT"), false],
+    [new ProviderError(409, "HTTP_ERROR"), true],
+    [new ProviderError(503, "CONFLICT"), true],
+    [new Error("lost response"), true],
+  ] as const)(
+    "distinguishes a translation conflict from an interrupted restore for %s",
+    async (error, unknown) => {
+      const { session, get, queue, actions, send } = setup();
+      const posts = await session({ kind: "Collection", id: "posts" });
+      get.mockResolvedValue({ items: [{ ...story, deletedAt }] });
+      await posts.child("TrashedEntry", story.id).write("restore");
+      send.mockRejectedValueOnce(error);
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+      expect(failed?.retryable).toBe(false);
+      expect(!!failed?.outcomeUnknown).toBe(unknown);
+      if (!unknown)
+        expect(failed?.message).toContain("Reread Trash and check for an active translation");
+      expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
   it.each(["deletePermanently", "restore"])(
     "settles a confirmed Trash read refusal before %s but retries transient failures",
     async (method) => {
@@ -12566,6 +12587,31 @@ describe("domain behavior and observer coverage", () => {
       );
       allowed = false;
       expect(await canRead(api, ids)).toEqual([false, false]);
+    },
+  );
+  it.each(["published", "reference-target"])(
+    "checks the exact %s variant when the working copy exceeds the response cap",
+    async (kind) => {
+      const { api, get } = setup();
+      const ids = requirements(origin, [[kind, "posts", story.id]]);
+      let translations = [{ id: story.id, status: "published", slug: "one" }];
+      let editor = false;
+      get.mockImplementation(async (path) => {
+        if (path === "content/posts/en1") throw new ResponseTooLargeError();
+        if (path === "content/posts/en1/translations") return { translations };
+        if (editor && path === "content/posts/permission-check/revisions/editors")
+          return { items: [] };
+        throw new ProviderError(403, "FORBIDDEN");
+      });
+      expect(await canRead(api, ids)).toEqual([true]);
+      translations[0].status = "draft";
+      expect(await canRead(api, ids)).toEqual([false]);
+      editor = true;
+      expect(await canRead(api, ids)).toEqual([true]);
+      translations = [{ id: "different", status: "published", slug: story.id }];
+      expect(await canRead(api, ids)).toEqual([false]);
+      translations = [];
+      expect(await canRead(api, ids)).toEqual([false]);
     },
   );
   it("does not substitute the draft probe for other visibility gates or a mismatched live row", async () => {

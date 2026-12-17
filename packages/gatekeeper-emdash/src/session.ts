@@ -2015,6 +2015,17 @@ export class Actions {
             "EmDash rejected the collection settings. Reread the schema and check the supplied values.",
           );
       }
+      if (
+        dispatched &&
+        x.ref.kind === "TrashedEntry" &&
+        x.method === "restore" &&
+        e instanceof ProviderError &&
+        e.status === 409 &&
+        e.code === "CONFLICT"
+      )
+        throw new ActionApplyError(
+          "EmDash refused the restore. Reread Trash and check for an active translation in this locale.",
+        );
       // The Trash preflight requires draft access. The mutation routes
       // separately check scope and role before writing anything.
       if (

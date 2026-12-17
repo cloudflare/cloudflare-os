@@ -55,9 +55,9 @@ export async function draftSnapshot(api: Source, r: Ref, id: string) {
     throw new Error("EmDash returned a revision for a different entry.");
   return obj(snapshot.data);
 }
-// A permission probe needs only the authenticated GET status. Even one row
-// can exceed the response limit. Membership checks still parse the actual data.
-async function canGet(api: Source, path: string, params?: Data) {
+/** Probe the authenticated GET status without buffering a potentially large row.
+ * Membership checks must still parse the actual data. */
+export async function canGet(api: Source, path: string, params?: Data) {
   const response = params ? await api.binary(path, params) : await api.binary(path);
   await response.body?.cancel();
   return response.ok;
@@ -115,6 +115,13 @@ export async function ensureParent(api: Source, r: Ref) {
 const revisionEditors = (collection: string, target: string) =>
   collectionPath(collection) + "/" + seg(target) + "/revisions/editors";
 
+// The translations route omits entry bodies and hides unpublished variants
+// from subscribers. A slug match or a different locale cannot prove access.
+async function visibleVariant(api: Source, collection: string, id: string) {
+  const data = await api.get(collectionPath(collection) + "/" + seg(id) + "/translations");
+  return rows(data.translations).find((item) => item.id === id);
+}
+
 // EmDash shows all menu links to draft readers. Other readers can see
 // links to a published row or translation group. Remember the IDs seen so
 // far so several links in one collection can share a single paged scan.
@@ -138,6 +145,8 @@ async function menuAccess(api: Source, collection: string, target: string) {
         const item = obj((await api.get(path + "/" + seg(id))).item);
         return item.id === id && item.type === collection && item.status === "published";
       } catch (error) {
+        if (error instanceof ResponseTooLargeError)
+          return (await visibleVariant(api, collection, id))?.status === "published";
         if (error instanceof ProviderError && [403, 404].includes(error.status)) return false;
         throw error;
       }
@@ -380,6 +389,13 @@ async function probe(
           (error.code === "NOT_FOUND" || error.code === "COLLECTION_NOT_FOUND");
         if (draft && (missing || error instanceof ResponseTooLargeError))
           return read(revisionEditors(a, "permission-check"));
+        if (error instanceof ResponseTooLargeError) {
+          const variant = await visibleVariant(api, a, b);
+          return (
+            !!variant &&
+            (variant.status === "published" || read(revisionEditors(a, "permission-check")))
+          );
+        }
         throw error;
       }
       const item = obj(data.item);

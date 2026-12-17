@@ -165,6 +165,7 @@ test("REST-only connect skips an oversized catalog but still needs a valid authe
 
 test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", async (mode) => {
   let writerSlug = "one";
+  let largeCollectionProbe = false;
   let approvalPending = true;
   const titles = { site: "A", writer: "Own draft" };
   const drafts = [];
@@ -334,6 +335,18 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
     if (path === "content/limited") throw Error("picker read an unrelated collection");
     if (new URL(req.url).host === "login.example.org" && path?.startsWith("schema/"))
       return Response.json({ error: { code: "INSUFFICIENT_SCOPE" } }, { status: 403 });
+    if (
+      owner === "writer" &&
+      path === "content/posts" &&
+      req.method === "GET" &&
+      new URL(req.url).searchParams.get("limit") === "1"
+    ) {
+      largeCollectionProbe = true;
+      return Response.json({
+        success: true,
+        data: { items: [{ id: "large", data: { text: "x".repeat(2 * 1024 * 1024) } }] },
+      });
+    }
     if (path === "content/posts/one/translations")
       return Response.json({
         success: true,
@@ -796,4 +809,5 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
   assert.equal(titles.site, "B");
   assert.equal(titles.writer, "New title");
   assert.equal(writerSlug, "edited");
+  assert.equal(largeCollectionProbe, true);
 });

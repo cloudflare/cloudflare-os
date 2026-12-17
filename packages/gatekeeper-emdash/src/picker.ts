@@ -10,6 +10,7 @@ import {
   entry,
   bylinePage,
   bylineProbe,
+  canGet,
   sizedPage,
   modelPath,
   taxonomyGroup,
@@ -54,7 +55,7 @@ export async function pinGrant(api: Source, parsed: ReturnType<typeof parseGrant
         // Editorial users may lack permission to inspect schema.
         if (kind !== "Collection" || !(error instanceof ProviderError && error.status === 403))
           throw error;
-        rows((await api.get(collectionPath(ref.id), { limit: 1 })).items);
+        if (!(await canGet(api, collectionPath(ref.id), { limit: 1 }))) throw error;
       }
       break;
     case "Entry": {
