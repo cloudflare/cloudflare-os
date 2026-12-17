@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Ref } from 'rea
 import { useNavigate } from '@tanstack/react-router'
 import {
   Alert02Icon, ArrowLeft01Icon, ArrowRight01Icon, Building06Icon, Cancel01Icon, CheckmarkCircle02Icon,
-  SquareLock01Icon, UserGroupIcon, ViewIcon,
+  InformationCircleIcon, SquareLock01Icon, UserGroupIcon, ViewIcon,
 } from '@/components/icons'
 import type { CollaboratorInfo, PreflightShareResult } from '@gadgets/workshop-shared/api'
 import { resolveSiteName } from '@gadgets/workshop-shared/api'
@@ -97,7 +97,6 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     report?: PreflightShareResult
   }>({ status: 'idle' })
   const preflightSeq = useRef(0)
-  // What a share that went ahead could not check, said once it has landed.
   // How many resources a share that went ahead could not check, said beside what came of it.
   const [unverified, setUnverified] = useState<{ after: 'invite' | 'change'; count: number }>()
   // Cancel any in-flight preflight grant if the dialog closes while checking.
@@ -212,7 +211,18 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   const { blockingCount } = preflightSummary
   const warning = blockingCount === 1 ? 'Can’t open it without access to this'
     : blockingCount > 1 ? 'Can’t open it without access to these' : undefined
-  const confirmingInvite = confirmation?.kind === 'invite' && (preflightChecking || warning !== undefined || preflightSummary.allAllowed)
+  // A check with nothing in it to stop the share, as after Check again: the share is offered, not made.
+  const cleared = !preflightChecking && preflightReport !== undefined && blockingCount === 0
+  const unverifiedCount = preflightSummary.warnings.length - blockingCount
+  const unverifiedText = `Couldn’t verify access to ${unverifiedCount} protected ${unverifiedCount === 1 ? 'resource' : 'resources'}`
+  const confirmingInvite = confirmation?.kind === 'invite' && (preflightChecking || warning !== undefined || cleared)
+
+  // The invite being checked is no longer the one asked for: its check, if still out, sends nothing.
+  const dropInviteCheck = () => {
+    preflightSeq.current++
+    setConfirmation(undefined)
+    setPreflight({ status: 'idle' })
+  }
 
   // Checks what `userId` could open, and goes ahead (`proceed`) unless something would lock them out.
   const runPreflight = async (userId: string, proceed?: { after: 'invite' | 'change'; go: () => void }) => {
@@ -368,7 +378,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                   <InviteField
                     value={invite.value}
                     onValueChange={(next) => {
-                      if (confirmation?.kind === 'invite') setConfirmation(undefined)
+                      if (confirmation?.kind === 'invite') dropInviteCheck()
                       invite.setValue(next)
                     }}
                     onInvite={handleInviteSubmit}
@@ -386,7 +396,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                           options: offered,
                           value: inviteAccess,
                           onChange: (next) => {
-                            if (confirmation?.kind === 'invite') setConfirmation(undefined)
+                            if (confirmation?.kind === 'invite') dropInviteCheck()
                             setInviteAccess(next)
                           },
                         }}
@@ -412,20 +422,25 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                                   Can open all {preflightSummary.checkedCount} protected {preflightSummary.checkedCount === 1 ? 'resource' : 'resources'}
                                 </span>
                               </>
-                            ) : (
+                            ) : blockingCount > 0 ? (
                               <>
                                 <Alert02Icon aria-hidden="true" className="size-4 shrink-0 text-kumo-warning" />
                                 <span className="break-words">{warning}</span>
+                              </>
+                            ) : (
+                              <>
+                                <InformationCircleIcon aria-hidden="true" className="size-4 shrink-0 text-kumo-subtle" />
+                                <span className="break-words text-kumo-subtle">{unverifiedText}</span>
                               </>
                             )}
                           </span>
                         </div>
                       </div>
-                      {preflightSummary.warnings.length > 0 ? (
+                      {blockingCount > 0 ? (
                         <ShareWarning
                           resources={preflightSummary.warnings}
                           checking={preflightChecking}
-                          onRecheck={preflightSummary.canRecheck ? () => void runPreflight(confirmation.userId, { after: 'invite', go: () => confirmInvite('use') }) : undefined}
+                          onRecheck={preflightSummary.canRecheck ? () => void runPreflight(confirmation.userId) : undefined}
                           onReview={() => setSubpage('resources')}
                         >
                           {gadget && viewsAllowed && (
@@ -433,7 +448,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                           )}
                           <Button variant={gadget && viewsAllowed ? 'secondary' : 'primary'} disabled={!checkReady} onClick={() => confirmInvite('use')}>{gadget ? 'Share anyway' : 'Invite anyway'}</Button>
                         </ShareWarning>
-                      ) : preflightSummary.allAllowed ? (
+                      ) : cleared ? (
                         <div className="flex items-center gap-2 px-1 [&>button]:h-8 [&>button]:px-3 [&>button]:text-xs">
                           <Button variant="primary" disabled={!checkReady} onClick={() => confirmInvite('use')}>{gadget ? 'Share' : 'Invite'}</Button>
                         </div>
@@ -492,7 +507,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                     const mine = removable(person)
                     // Anyone who can share can give its use; narrowing takes their grant away first.
                     const changeable = gadget !== undefined && standing.canShare && id !== user.id && (held === 'view' ? checkReady : mine && viewsAllowed)
-                    const upgradeBlocked = changeable && held === 'view' && confirmation?.kind === 'upgrade' && confirmation.userId === id && (preflightChecking || warning !== undefined || preflightSummary.allAllowed)
+                    const upgradeBlocked = changeable && held === 'view' && confirmation?.kind === 'upgrade' && confirmation.userId === id && (preflightChecking || warning !== undefined || cleared)
                     return (
                       <div key={id} className="flex flex-col">
                         <MemberListItem
@@ -500,7 +515,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                           role={label}
                           you={id === user.id}
                           landed={invite.landed === id}
-                          detail={upgradeBlocked ? (preflightChecking ? 'Checking access…' : preflightSummary.allAllowed ? 'Can open all protected resources' : warning) : undefined}
+                          detail={upgradeBlocked ? (preflightChecking ? 'Checking access…' : preflightSummary.allAllowed ? 'Can open all protected resources' : warning ?? unverifiedText) : undefined}
                           access={mine || changeable
                             ? (
                                 <AccessMenu
@@ -519,12 +534,12 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                               )
                             : undefined}
                         />
-                        {upgradeBlocked && preflightSummary.warnings.length > 0 && (
+                        {upgradeBlocked && blockingCount > 0 && (
                           <div className="appears px-1.5 pt-1 pb-2">
                             <ShareWarning
                               resources={preflightSummary.warnings}
                               checking={preflightChecking}
-                              onRecheck={preflightSummary.canRecheck ? () => void runPreflight(id, { after: 'change', go: () => changeAccess(person, 'use', true) }) : undefined}
+                              onRecheck={preflightSummary.canRecheck ? () => void runPreflight(id) : undefined}
                               onReview={() => setSubpage('resources')}
                             >
                               <Button variant="primary" onClick={() => setConfirmation(undefined)}>Keep view only</Button>
@@ -532,7 +547,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                             </ShareWarning>
                           </div>
                         )}
-                        {upgradeBlocked && preflightSummary.allAllowed && (
+                        {upgradeBlocked && cleared && (
                           <div className="appears flex items-center gap-2 px-1.5 pt-1 pb-2 [&>button]:h-8 [&>button]:px-3 [&>button]:text-xs">
                             <Button variant="primary" onClick={() => changeAccess(person, 'use', true)}>Allow live use</Button>
                             <Button variant="ghost" onClick={() => setConfirmation(undefined)}>Cancel</Button>
