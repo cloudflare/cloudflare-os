@@ -886,12 +886,13 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
               ]
             : work
           const began = workBegan
-          const hasWork = workFirstSeq !== undefined && workLastSeq !== undefined
-          if (hasWork) workBoundsByKey.set(`assistant:${id}`, { first: workFirstSeq, last: workLastSeq })
-          const traceSpan: ChatActivitySpan | undefined =
-            hasWork && (work.length >= 2 || (work.length >= 1 && trace.length >= 2))
-              ? { kind: 'phase', firstSequence: workFirstSeq, lastSequence: workLastSeq }
-              : undefined
+          let traceSpan: ChatActivitySpan | undefined
+          if (workFirstSeq !== undefined && workLastSeq !== undefined) {
+            workBoundsByKey.set(`assistant:${id}`, { first: workFirstSeq, last: workLastSeq })
+            if (work.length >= 2 || (work.length >= 1 && trace.length >= 2)) {
+              traceSpan = { kind: 'phase', firstSequence: workFirstSeq, lastSequence: workLastSeq }
+            }
+          }
           const traceTitle = traceSpan ? context.activityTitles?.get(activityTitleKey(traceSpan)) : undefined
           items.push(emit<AssistantItem>(`assistant:${id}`, [message, began, traceSpan?.firstSequence, traceSpan?.lastSequence, traceTitle, ...trace], () => ({
             kind: 'assistant',
