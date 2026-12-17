@@ -8,6 +8,7 @@ import {
   Database,
   MagnifyingGlass,
   Robot,
+  ShareNetwork,
   ShieldCheck,
   Sparkle,
   ShieldWarning,
@@ -1305,8 +1306,9 @@ export default function GatekeeperModal({
                       href={ownerOnlyNotice.action.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex h-7 shrink-0 items-center rounded-full bg-kumo-warning/20 px-3 text-[12px] font-medium text-kumo-default hover:bg-kumo-warning/30"
+                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-kumo-warning/20 px-3 text-[12px] font-medium text-kumo-default hover:bg-kumo-warning/30"
                     >
+                      <ShareNetwork size={12} aria-hidden="true" className="shrink-0" />
                       {ownerOnlyNotice.action.label}
                     </a>
                   )}

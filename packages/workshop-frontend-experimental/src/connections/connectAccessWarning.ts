@@ -3,14 +3,18 @@ import { RpcTarget, type RpcStub } from 'capnweb'
 import {
   ACCESS_CONFIRMATION_ERROR_CODES,
   createAccessConfirmationError,
+  type AuthenticatedApi,
   type ObserverAccountChoice,
   type ObserverConfigCallback,
   type Overseer,
+  type PreflightConnectOptions,
 } from '@gadgets/workshop-shared/api'
 import { findResourceType } from '@gadgets/workshop-shared/gatekeeper'
 import {
   connectNotice,
+  preflightConnectNotice,
   type ConnectNotice,
+  type ConnectNoticeContext,
 } from '@gadgets/workshop-shared/connect-preflight'
 import { useApi } from '@/rpc/ApiContext'
 
@@ -21,6 +25,25 @@ export type { ConnectNotice }
 class NonInteractiveObserverConfig extends RpcTarget implements ObserverConfigCallback {
   configure(): Promise<ObserverAccountChoice[]> {
     return Promise.reject(createAccessConfirmationError(ACCESS_CONFIRMATION_ERROR_CODES.notAsked))
+  }
+}
+
+/**
+ * The warning to show before connecting a resource to `workspaceId` (or `gadgetId`), from a
+ * workspace opened only for the check, so that it never asks anyone to confirm access.
+ */
+export const checkWorkspaceConnect = async (
+  api: RpcStub<AuthenticatedApi>,
+  workspaceId: string,
+  options: PreflightConnectOptions,
+  viewerId: string,
+  context?: Omit<ConnectNoticeContext, 'gadget'>,
+): Promise<ConnectNotice | undefined> => {
+  const opened = api.openWorkspace(workspaceId, undefined, new NonInteractiveObserverConfig())
+  try {
+    return await preflightConnectNotice(opened, options, viewerId, context)
+  } finally {
+    opened[Symbol.dispose]()
   }
 }
 
@@ -52,20 +75,16 @@ export const useWorkspaceConnectWarning = ({ workspaceId, enabled, ownerOnly, re
       return
     }
     let current = true
-    const opened = api.openWorkspace(workspaceId, undefined, new NonInteractiveObserverConfig())
     const resolvedResource = accountId !== undefined && resourceUrl !== undefined
       ? { accountId, resourceUrl }
       : undefined
-    Promise.resolve(opened.preflightConnect({
+    checkWorkspaceConnect(api, workspaceId, {
       ...(gadgetId !== undefined ? { gadgetId } : {}),
       ...(resolvedResource ? { resource: resolvedResource } : {}),
-    })).then(
-      (result) => {
-        if (!current) return
-        setNotice(connectNotice(result, viewerId, { gadget: gadgetId !== undefined, serviceName, resourceKind }))
-      },
+    }, viewerId, { serviceName, resourceKind }).then(
+      (next) => { if (current) setNotice(next) },
       () => { if (current) setNotice(undefined) },
-    ).finally(() => opened[Symbol.dispose]())
+    )
     return () => { current = false }
   }, [api, viewerId, reconnecting, workspaceId, active, accountId, resourceUrl, gadgetId, serviceName, resourceKind])
 

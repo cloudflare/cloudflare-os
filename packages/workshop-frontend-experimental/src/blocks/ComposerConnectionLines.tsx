@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
+import { cn } from '@cloudflare/kumo/utils'
 import { Button, DropdownMenu, useReducedMotion } from '@gadgets/ui'
 import { Cancel01Icon } from '@/components/icons'
 import { ServiceLogo } from '@/components/ServiceLogo'
@@ -34,6 +35,10 @@ export type ComposerConnection = {
   ask?: ComposerConnectionAsk
   /** What is said in place of its kind, such as what it waits for: "Connect Google to add it". */
   note?: string
+  /** The note is a caution: what connecting it would lock down, which sending adds it despite. */
+  caution?: boolean
+  /** Adds it when the draft is sent, which it then holds as any connecting: one the user was cautioned about. */
+  addOnSend?: () => void
 }
 
 /** What kind a connection is, on its service: "GitHub repository", or "Google Doc" as it is named already. */
@@ -58,7 +63,7 @@ const Line = ({ connection, onRemove }: { connection: ComposerConnection; onRemo
         ? <span role="alert" title={connection.problem} className="min-w-0 flex-1 truncate text-kumo-danger">{connection.problem}</span>
         : connection.pending
         ? <span role="status" className="min-w-0 flex-1 truncate text-kumo-subtle">Connecting…</span>
-        : <span className="min-w-0 flex-1 truncate text-kumo-subtle">{connection.note ?? connectionKind(connection)}</span>}
+        : <span title={connection.caution ? connection.note : undefined} className={cn('min-w-0 flex-1 truncate', connection.caution ? 'text-kumo-warning' : 'text-kumo-subtle')}>{connection.note ?? connectionKind(connection)}</span>}
       {ask && (ask.choices
         ? (
             <DropdownMenu label={ask.label} caret keepTrigger triggerClassName={ASK} align="end">

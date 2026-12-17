@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
 import { Banner, Button, Dialog, Select } from '@gadgets/ui'
-import { SecurityWarningIcon } from '@/components/icons'
+import { SecurityWarningIcon, Share08Icon } from '@/components/icons'
 import { ServiceDialogHeader } from './ServiceDialogHeader'
 
 /** One of the user's accounts on the service, to connect with. */
@@ -174,6 +174,8 @@ export const SetUpConnectionDialog = ({
                 action={typeof notice !== 'string' && notice.action
                   ? {
                       label: notice.action.label,
+                      icon: Share08Icon,
+                      quiet: true,
                       onSelect: () => { window.open(notice.action!.url, '_blank', 'noopener,noreferrer') },
                     }
                   : undefined}
