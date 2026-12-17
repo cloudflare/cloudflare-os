@@ -22,7 +22,7 @@ duplicate these roles:
 | **Pinned tiles** (top of sidebar) | Muscle-memory access to a small daily working set | Customizable dock (workspaces & apps) |
 | **Recents** (middle of sidebar) | Ambient awareness of *"what's happening right now"* | Live chronological stream of active chats across workspaces |
 | **Start Page** (`/`) | Starting a new chat + Chrome-like shortcut grid (custom shortcuts + frecency auto-fill) | Home Screen / New-tab launchpad |
-| **Bottom nav** (Workspaces, Library, Automations, Connections) | Global recognition, browsing, and filtering (Recents-first icon-tile drawers, no list-level starring) | Predictable App Library / Finder drawers |
+| **Bottom nav** (Workspaces, Library, Connections) | Global recognition, browsing, and filtering (Recents-first icon-tile drawers, no list-level starring; Library includes Apps, Outputs, and Automations) | Predictable App Library / Finder drawers |
 | **⌘K Search** | Global recall and direct commands | Spotlight — jump anywhere or change settings directly |
 
 ---

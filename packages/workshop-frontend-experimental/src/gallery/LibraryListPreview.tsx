@@ -133,7 +133,7 @@ export const LibraryListPreview = () => {
                     groups={groups.map(({ key, label, entries }) => ({
                       key,
                       label,
-                      cards: entries.map(({ value, time }) => ({ key: outputKey(value), content: <LibraryCard {...propsOf(value)} kind={(value.output ?? APP).noun} workspace={{ ...outputWorkspace(value, PREVIEW_LOOKS), href: `#${value.workspaceId}`, onSelect: () => say(`open the workspace ${value.workspaceTitle || 'Untitled'}`) }} owner={value.owner ?? { name: 'Ada Lovelace', you: true }} time={time} /> })),
+                      cards: entries.map(({ value, time }) => ({ key: outputKey(value), content: <LibraryCard {...propsOf(value)} variant="card" kind={(value.output ?? APP).noun} workspace={{ ...outputWorkspace(value, PREVIEW_LOOKS), href: `#${value.workspaceId}`, onSelect: () => say(`open the workspace ${value.workspaceTitle || 'Untitled'}`) }} owner={value.owner ?? { name: 'Ada Lovelace', you: true }} time={time} /> })),
                     }))}
                   />
                 )}

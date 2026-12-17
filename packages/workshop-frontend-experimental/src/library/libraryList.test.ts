@@ -77,4 +77,19 @@ describe('libraryList', () => {
       ['Workflows', ['Cutover']],
     ])
   })
+
+  it('keeps custom apps separate from a declared format whose id is also "app"', () => {
+    const CUSTOM_APP_FORMAT: BlueprintOutput = { id: 'app', noun: 'Ledger', plural: 'Ledgers', icon: 'table' }
+    const mixed = [
+      output('Plain App', 'Jira'),
+      output('Q3 Ledger', 'Finance', { output: CUSTOM_APP_FORMAT }),
+    ]
+    const mixedSpec = libraryList(mixed, [CUSTOM_APP_FORMAT])
+    expect(mixedSpec.filters!.filter((f) => f.facet === 'type').map(({ id, label }) => [id, label])).toEqual([
+      ['type:app', 'Apps'],
+      ['type:format:app', 'Ledgers'],
+    ])
+    expect(titles(narrowList(mixed, { query: '', searchText: mixedSpec.searchText, filters: mixedSpec.filters!.filter(({ id }) => id === 'type:app') }))).toEqual(['Plain App'])
+    expect(titles(narrowList(mixed, { query: '', searchText: mixedSpec.searchText, filters: mixedSpec.filters!.filter(({ id }) => id === 'type:format:app') }))).toEqual(['Q3 Ledger'])
+  })
 })

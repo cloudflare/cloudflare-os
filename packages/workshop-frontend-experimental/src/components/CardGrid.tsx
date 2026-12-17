@@ -31,6 +31,8 @@ export type CardGridProps = {
    * borderless tiles for Workspaces and Library.
    */
   tiles?: boolean
+  /** Whether cards animate as they move or arrive (default `true`; disable during live search). */
+  animated?: boolean
 }
 
 const Group = ({ label, labelHidden, cards, onReorder, wide, large, tiles }: Omit<CardGridGroup, 'key'> & { wide: boolean; large: boolean; tiles: boolean }) => {
@@ -98,19 +100,24 @@ const Group = ({ label, labelHidden, cards, onReorder, wide, large, tiles }: Omi
  * or moved a place at a time with Alt and an arrow key from anything focused in a card: left and
  * right along the line, up and down to the line above or below.
  */
-export const CardGrid = ({ groups, wide = false, large = false, tiles = false }: CardGridProps) => {
+export const CardGrid = ({ groups, wide = false, large = false, tiles = false, animated = true }: CardGridProps) => {
   const gridRef = useRef<HTMLDivElement>(null)
   const motionRef = useRef<CardGridMotion>(undefined)
   const [announcement, setAnnouncement] = useState('')
 
   useLayoutEffect(() => {
+    if (!animated) return
     const motion = new CardGridMotion(gridRef.current!, setAnnouncement)
     motionRef.current = motion
-    return () => motion.destroy()
-  }, [])
+    return () => {
+      motion.destroy()
+      motionRef.current = undefined
+    }
+  }, [animated])
 
   // After every render, from where React has put the cards.
   useLayoutEffect(() => {
+    if (!animated) return
     motionRef.current?.sync(groups.map(({ key, cards, onReorder }) => ({ key, cards: cards.map((card) => card.key), reorder: onReorder })))
   })
 

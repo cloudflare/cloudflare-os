@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Tabs as BaseTabs } from '@cloudflare/kumo/primitives/tabs'
 import { Cancel01Icon } from './icons/icons'
+import { isMotionOff } from './motion/motion'
 import { cn } from '@cloudflare/kumo/utils'
 
 export type TabsTab<Value extends string> = {
@@ -21,6 +22,11 @@ export type TabsTab<Value extends string> = {
    * anything is, the number being read out alone.
    */
   count?: { value: number; label: string; dot?: boolean }
+  /**
+   * A neutral numeric badge shown after the label (for example, live match counts while searching),
+   * paired with its screen-reader label ("matches"). Shown for zero too so empty tabs read clearly.
+   */
+  badge?: { value: number; label: string }
 }
 
 export type TabsProps<Value extends string> = {
@@ -51,6 +57,48 @@ export type TabsProps<Value extends string> = {
 
 const TAB = 'h-(--control-size) cursor-pointer rounded-full px-(--control-pad) text-(length:--control-text) font-medium text-kumo-subtle hover:text-kumo-default data-active:text-kumo-default'
 
+const TabBadge = ({ badge }: { badge?: { value: number; label: string } }) => {
+  const [kept, setKept] = useState(badge)
+  if (badge !== undefined && (kept?.value !== badge.value || kept?.label !== badge.label)) {
+    setKept(badge)
+  } else if (badge === undefined && kept !== undefined && isMotionOff()) {
+    setKept(undefined)
+  }
+  const shown = badge !== undefined
+  const displayed = badge ?? kept
+
+  return (
+    <>
+      <span
+        aria-hidden="true"
+        data-shown={shown || undefined}
+        onTransitionEnd={(event) => {
+          if (!shown && event.target === event.currentTarget && event.propertyName === 'grid-template-columns') {
+            setKept(undefined)
+          }
+        }}
+        className="inline-grid grid-cols-[0fr] opacity-0 transition-[grid-template-columns,margin,opacity] duration-200 ease-[cubic-bezier(0.2,0,0,1)] data-shown:ms-1.5 data-shown:grid-cols-[1fr] data-shown:opacity-100 motion-reduce:transition-none"
+      >
+        <span className="min-w-0 overflow-hidden">
+          {displayed !== undefined && (
+            <span
+              className={cn(
+                'inline-block min-w-4.5 rounded-full px-1.5 text-center text-xs/4.5 font-normal tabular-nums',
+                displayed.value > 0
+                  ? 'bg-kumo-contrast/6 text-kumo-subtle'
+                  : 'text-kumo-subtle/50',
+              )}
+            >
+              {displayed.value}
+            </span>
+          )}
+        </span>
+      </span>
+      {badge !== undefined && <span className="sr-only">{`, ${badge.value} ${badge.label}`}</span>}
+    </>
+  )
+}
+
 /**
  * A row of tabs, centred over what they choose between: plain text, with the chosen one on a pill.
  * One that was opened (`onClose`) has the way to put it away inside its pill, after its label.
@@ -75,16 +123,17 @@ const TabsRoot = <Value extends string>({ value, onValueChange, tabs, 'aria-labe
       {tabs.map((tab) =>
         tab.onClose === undefined && !tab.unsaved
           ? (
-              <BaseTabs.Tab key={tab.value} value={tab.value} title={tab.title} className={cn(TAB, 'data-active:bg-kumo-contrast/5', tab.count?.value && 'inline-flex items-center gap-1.5')}>
+              <BaseTabs.Tab key={tab.value} value={tab.value} title={tab.title} className={cn(TAB, 'inline-flex items-center data-active:bg-kumo-contrast/5')}>
                 {tab.label}
                 {Boolean(tab.count?.value) && (
                   <>
                     {tab.count!.dot
-                      ? <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-kumo-warning" />
-                      : <span aria-hidden="true" className="min-w-5 rounded-full bg-kumo-warning-tint px-1.5 text-xs/5 text-kumo-default tabular-nums">{tab.count!.value}</span>}
+                      ? <span aria-hidden="true" className="ms-1.5 size-2 shrink-0 rounded-full bg-kumo-warning" />
+                      : <span aria-hidden="true" className="ms-1.5 min-w-5 rounded-full bg-kumo-warning-tint px-1.5 text-xs/5 text-kumo-default tabular-nums">{tab.count!.value}</span>}
                     <span className="sr-only">{`, ${tab.count!.value} ${tab.count!.label}`}</span>
                   </>
                 )}
+                <TabBadge badge={tab.badge} />
               </BaseTabs.Tab>
             )
           : (

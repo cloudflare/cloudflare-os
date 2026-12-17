@@ -13,8 +13,10 @@ const cell = { title: 'Budget', spot: { label: 'Q3 › cell B7', context: 'Net r
 let container: HTMLDivElement
 let root: Root
 
-beforeEach(() => {
+beforeEach(async () => {
+  await userEvent.unhover(document.body)
   container = document.body.appendChild(document.createElement('div'))
+  container.className = 'p-4'
   root = createRoot(container)
 })
 
