@@ -244,56 +244,11 @@ export function localRead(r: Ref, method: string, change: Change, titleField?: s
   throw new Error("This EmDash operation has not finished yet.");
 }
 
-// EmDash 1.7.1 uses the filename for generic MIME types on multipart,
-// signed uploads and media_upload. Explicit types win over the extension.
-const uploadTypes: Record<string, string> = {
-  pdf: "application/pdf",
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  webp: "image/webp",
-  avif: "image/avif",
-  bmp: "image/bmp",
-  jxl: "image/jxl",
-  svg: "image/svg+xml",
-  mp3: "audio/mpeg",
-  wav: "audio/wav",
-  mp4: "video/mp4",
-  webm: "video/webm",
-  zip: "application/zip",
-  tar: "application/x-tar",
-  gz: "application/gzip",
-  csv: "text/csv",
-  doc: "application/msword",
-  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  xls: "application/vnd.ms-excel",
-  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  txt: "text/plain",
-  rtf: "application/rtf",
-  vtt: "text/vtt",
-  srt: "application/x-subrip",
-  woff: "font/woff",
-  woff2: "font/woff2",
-};
-function uploadType(file: Data) {
-  const type = String(file.contentType ?? "")
-    .split(";", 1)[0]
-    .trim()
-    .toLowerCase();
-  if (type && type !== "application/octet-stream") return type;
-  const name = String(file.filename).split("/").at(-1)!;
-  const dot = name.lastIndexOf(".");
-  const extension = name.slice(dot + 1).toLowerCase();
-  return dot > 0 && Object.hasOwn(uploadTypes, extension) ? uploadTypes[extension] : type;
-}
-
 function provisionalAsset(change: Change, folder?: string) {
   const f = obj(change.args.file),
     o = obj(change.args.options ?? {});
   return {
     ...f,
-    contentType: uploadType(f),
     id: change.key,
     url: null,
     alt: o.alt ?? null,

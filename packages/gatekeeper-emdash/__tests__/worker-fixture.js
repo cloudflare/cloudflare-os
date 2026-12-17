@@ -308,6 +308,7 @@ export class Test extends DurableObject {
           title: "Replacement",
           content: [{ text: "Edited" }],
           expectedContentFingerprint: detail.contentFingerprint,
+          expectedSectionId: detail.id,
         });
         await facet.rejectAction(queue.actions[1].id);
         let fallback = false;

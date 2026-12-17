@@ -46,19 +46,19 @@ test("checks streamed replacement bytes inside workerd before approval", async (
     using asset = await library.getAsset("a");
     for (const [format, bytes] of Object.entries(pixel)) {
       const contentType = "image/" + format;
-      api.get.mockImplementation(async (path) =>
-        path === "auth/me"
-          ? { role: 40 }
-          : {
-              item: {
-                id: "a",
-                mimeType: contentType,
-                status: "ready",
-                contentHash: "sha1:saved",
-                storageKey: "photo",
-              },
-            },
-      );
+      const item = {
+        id: "a",
+        mimeType: contentType,
+        status: "ready",
+        contentHash: "sha1:saved",
+        storageKey: "photo",
+      };
+      api.get.mockImplementation(async (path) => {
+        if (path === "settings") return {};
+        if (path === "media") return { items: [item], totalCount: 1 };
+        if (path === "media/a") return { item };
+        throw Error("Unexpected route for scoped editor");
+      });
       const replace = (source) =>
         asset.replaceImage(
           {

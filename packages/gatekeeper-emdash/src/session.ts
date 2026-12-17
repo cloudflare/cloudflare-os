@@ -1039,7 +1039,14 @@ export class Actions {
       const section = obj((await this.read(view, r, "read", {})).value);
       if (!temporary(r.id)) preview.targetId = str(section.id);
       if (obj(input.patch).content !== undefined) {
-        const expected = obj(args.patch).expectedContentFingerprint;
+        const { expectedContentFingerprint: expected, expectedSectionId } = obj(args.patch);
+        const expectedId = temporary(expectedSectionId)
+          ? (this.#answer(expectedSectionId, epoch)?.targetId ?? expectedSectionId)
+          : expectedSectionId;
+        if (typeof expectedId !== "string" || expectedId !== section.id)
+          throw new ActionApplyError(
+            "The section changed. Read it again and pass its id as expectedSectionId.",
+          );
         if (typeof expected !== "string" || expected !== section.contentFingerprint)
           throw new ActionApplyError(
             "Read the section again and pass its contentFingerprint as expectedContentFingerprint with the replacement blocks.",

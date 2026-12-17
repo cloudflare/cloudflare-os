@@ -818,11 +818,11 @@ export interface EmDashAsset extends EmDashFolderAsset {
   delete(): Promise<void>;
 }
 
-/** The media library can replace shared storage objects used by more than one asset. */
+/** The media library can replace a file that belongs to exactly one ready asset. */
 export interface EmDashLibraryAsset extends EmDashAsset {
   /** Wait for the upload to resolve. Replace a saved JPEG, PNG or WebP with a still image of the same MIME type.
    * Supply displayed pixel dimensions after EXIF rotation, up to 4,194,304 pixels total.
-   * Requires a verified editor or administrator, a saved content hash and a stored file of at most 16 MiB.
+   * Requires an editor or administrator with settings:read, a saved content hash and an unshared file of at most 16 MiB.
    * Wait for previous crop, dimension or file edits to settle, then read the asset again.
    * Resets the crop everywhere the image is used. Reads, lists and downloads show the saved file until replacement succeeds. */
   replaceImage(file: EmDashFile, dimensions: { width: number; height: number }): Promise<void>;
@@ -1157,13 +1157,13 @@ export interface EmDashSection {
   read(): Promise<EmDashSectionInfo>;
 }
 
-/** Use the fingerprint from the same read that supplied the blocks being edited. */
+/** Use the section ID and fingerprint from the same read that supplied the blocks being edited. */
 export type EmDashSectionPatch = Partial<
   Omit<EmDashSectionInput, "source" | "themeId" | "content">
 > &
   (
-    | { content: EmDashObject[]; expectedContentFingerprint: string }
-    | { content?: undefined; expectedContentFingerprint?: undefined }
+    | { content: EmDashObject[]; expectedContentFingerprint: string; expectedSectionId: string }
+    | { content?: undefined; expectedContentFingerprint?: undefined; expectedSectionId?: undefined }
   );
 
 /** A section opened through Layout. EmDash addresses writes by the current slug. */

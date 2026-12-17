@@ -148,7 +148,7 @@ const actionObjects: Record<string, [string, string]> = {
   "Layout.createMenu": ["input", "name label locale translationOf"],
   "Layout.createSection": ["input", sectionKeys + " source themeId"],
   "Layout.createWidgetArea": ["input", "name label description"],
-  "Section.update": ["patch", sectionKeys + " expectedContentFingerprint"],
+  "Section.update": ["patch", sectionKeys + " expectedContentFingerprint expectedSectionId"],
   "WidgetArea.addWidget": ["widget", widgetKeys],
   "WidgetArea.updateWidget": ["patch", widgetKeys],
   "Administration.updateSettings": [
@@ -245,19 +245,42 @@ export function requireReplacementGrant(grant: Grant) {
     throw new ActionApplyError("Replacing a shared image file requires a media library binding.");
 }
 
-// The library grant covers every row, but the connected author may only
-// be allowed to edit their own uploads. EmDash 1.7.1 gives media:edit_any
-// to editors and admins. Re-read the current role before the shared write.
+// In EmDash 1.7.1 both settings:read and media:edit_any require Editor.
+// This GET also works with scoped OAuth. Never return the settings to the
+// library session. The provider enforces media:write on the actual PUT.
 async function requireMediaEditor(api: Source) {
   try {
-    const user = await api.get("auth/me");
-    if (user.role === 40 || user.role === 50) return;
+    await api.get("settings");
   } catch (error) {
     if (!(error instanceof ProviderError && [403, 404, 405].includes(error.status))) throw error;
+    throw new ActionApplyError(
+      "Image replacement requires an editor or administrator. Connect with settings:read so Workshop can verify that permission.",
+    );
   }
-  throw new ActionApplyError(
-    "Replacing shared files requires an EmDash editor or administrator whose role can be verified through auth/me.",
-  );
+}
+
+// EmDash searches filename, ID and storage key across all ready media.
+// Any row sharing the exact key will match the same query. Require the
+// complete result and a unique owner before replacing that object.
+async function requireExclusiveImage(api: Source, saved: Data) {
+  const key = str(saved.storageKey);
+  const q = key.split("/").at(-1)!.trim().slice(0, 200);
+  if (!q) throw new ActionApplyError("Cannot verify which assets use this storage key.");
+  const page = await api.get("media", { q, page: 1, limit: 100 });
+  const matches = rows(page.items);
+  if (
+    page.nextCursor ||
+    page.totalCount !== matches.length ||
+    matches.some((row) => typeof row.storageKey !== "string" || !row.storageKey)
+  )
+    throw new ActionApplyError(
+      "Cannot verify exclusive storage from an incomplete media search. Upload a new file instead.",
+    );
+  const owners = matches.filter((row) => row.storageKey === key);
+  if (owners.length !== 1 || owners[0].id !== saved.id)
+    throw new ActionApplyError(
+      "This file may be shared by multiple media rows. Upload a new file instead of replacing it.",
+    );
 }
 
 function requireWriteAccess(ref: Ref, method: string, args: Data) {
@@ -380,6 +403,53 @@ function requireFolderName(value: unknown) {
   return name;
 }
 
+// EmDash 1.7.1 uses the filename for generic MIME types on multipart,
+// signed uploads and media_upload. Explicit types win over the extension.
+const uploadTypes: Record<string, string> = {
+  pdf: "application/pdf",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  avif: "image/avif",
+  bmp: "image/bmp",
+  jxl: "image/jxl",
+  svg: "image/svg+xml",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  mp4: "video/mp4",
+  webm: "video/webm",
+  zip: "application/zip",
+  tar: "application/x-tar",
+  gz: "application/gzip",
+  csv: "text/csv",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  txt: "text/plain",
+  rtf: "application/rtf",
+  vtt: "text/vtt",
+  srt: "application/x-subrip",
+  woff: "font/woff",
+  woff2: "font/woff2",
+};
+function uploadType(file: Data) {
+  const type = String(file.contentType ?? "")
+    .split(";", 1)[0]
+    .trim()
+    .toLowerCase();
+  if (type && type !== "application/octet-stream") return type;
+  const name = String(file.filename).split("/").at(-1)!;
+  const dot = name.lastIndexOf(".");
+  const extension = name.slice(dot + 1).toLowerCase();
+  if (dot > 0 && Object.hasOwn(uploadTypes, extension)) return uploadTypes[extension];
+  throw new ActionApplyError(
+    "Supply an explicit MIME type or a filename with a recognized extension.",
+  );
+}
+
 export function projectChange(ref: Ref, method: string, args: Data) {
   requireWriteAccess(ref, method, args);
   checkContentKeys(ref, method, args);
@@ -396,6 +466,10 @@ export function projectChange(ref: Ref, method: string, args: Data) {
     throw new ActionApplyError(
       "Wait for EmDash to save the collection before editing existing fields.",
     );
+  if (op === "MediaLibrary.upload" || op === "MediaFolder.upload") {
+    const file = obj(args.file);
+    return { ...args, file: { ...file, contentType: uploadType(file) } };
+  }
   if (op === "MediaLibrary.createFolder" || op === "MediaFolder.rename")
     return { name: requireFolderName(args.name) };
   if (ref.kind === "Moderation") {
@@ -436,7 +510,10 @@ export function projectChange(ref: Ref, method: string, args: Data) {
   if (!shape || args[shape[0]] === undefined) return args;
   const [param, keys] = shape;
   const value = only(args[param], keys);
-  if (op === "Section.update") delete value.expectedContentFingerprint;
+  if (op === "Section.update") {
+    delete value.expectedContentFingerprint;
+    delete value.expectedSectionId;
+  }
   if (op === "Layout.createSection" && value.previewMediaId === null) delete value.previewMediaId;
   if ((op === "Taxonomy.updateTerm" || op === "Taxonomy.createTerm") && value.parentId === "")
     delete value.parentId;
@@ -1157,6 +1234,7 @@ export async function sendChange(
       body.set("width", String(dims.width));
       body.set("height", String(dims.height));
       await requireMediaEditor(api);
+      await requireExclusiveImage(api, saved);
       return api.send("PUT", "media/" + id() + "/replace", body);
     }
     case "Asset.delete":
@@ -1704,6 +1782,7 @@ export async function checkEdit(
         await requireMediaEditor(api);
         preview.previousImage = version;
         preview.previousImageDigest = await storedImageDigest(api, saved);
+        await requireExclusiveImage(api, saved);
       }
     }
     if (method !== "update") return false;
