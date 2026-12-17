@@ -53,6 +53,7 @@ import {
   requireWidgetOrder,
   requireReplacementGrant,
   requireMenuSpace,
+  requireMenuOrder,
   requireMenuTool,
   checkTermDeletion,
   checkTermParent,
@@ -1161,12 +1162,16 @@ export class Actions {
       const saved = obj(rule.value);
       if (saved.id !== input.id) throw new ActionApplyError("Reopen the selected redirect.");
       preview.previousRedirect = redirectConfig(saved);
-    } else if (r.kind === "Menu" && ["addItem", "updateItem", "deleteItem"].includes(method)) {
+    } else if (
+      r.kind === "Menu" &&
+      ["addItem", "updateItem", "deleteItem", "reorder"].includes(method)
+    ) {
       const menu = obj((await this.read(view, r, "read", {})).value);
       if (!temporary(r.id)) preview.targetId = str(menu.id);
-      if (method === "addItem") requireMenuSpace(rows(menu.items), input.parentId);
+      const items = rows(menu.items);
+      if (method === "addItem") requireMenuSpace(items, input.parentId);
+      else if (method === "reorder") requireMenuOrder(items, input.items);
       else {
-        const items = rows(menu.items);
         const selected = items.find((item) => item.id === input.id);
         if (!selected) throw new ActionApplyError("The menu item is missing. Read the menu again.");
         if (method === "deleteItem") {

@@ -3986,6 +3986,45 @@ describe("queued changes", () => {
     await layout.write("createMenu", { input: { ...input, translationOf: row.id } });
     expect(queue.submitAction).toHaveBeenCalledTimes(4);
   });
+  it("rejects blank labels before queuing menu and link edits", async () => {
+    const { session, queue } = setup();
+    const layout = await session({ kind: "Layout" });
+    const menu = layout.child("Menu", "main", "en");
+    for (const label of ["", "  \t "]) {
+      await expect(
+        layout.write("createMenu", { input: { name: "main", locale: "en", label } }),
+      ).rejects.toThrow("menu label");
+      await expect(menu.write("rename", { label })).rejects.toThrow("menu label");
+      await expect(menu.write("updateItem", { id: "home", patch: { label } })).rejects.toThrow(
+        "menu label",
+      );
+    }
+    expect(queue.submitAction).not.toHaveBeenCalled();
+  });
+  it("previews pending menu labels in both inventories on the edited branch and saved row", async () => {
+    const { session, get, tool, queue, actions } = setup();
+    const layout = await session({ kind: "Layout" }, "edit");
+    const other = await session({ kind: "Layout" }, "other");
+    const menu = layout.child("Menu", "main", "en");
+    const saved = { id: "nav", name: "main", locale: "en", label: "Main" };
+    let row = saved;
+    get.mockImplementation(async (path) =>
+      path === "menus" ? { items: [row] } : { ...row, items: [] },
+    );
+    tool.mockImplementation(async () => ({ translations: [row] }));
+    await menu.write("rename", { label: "News" });
+    await menu.write("rename", { label: "Latest" });
+    const lists = async (view: Session, label: string) => {
+      expect(await view.read("listMenus", { locale: "en" })).toEqual([{ ...row, label }]);
+      expect(await view.read("menuTranslations", { id: row.id })).toEqual([{ ...row, label }]);
+    };
+    await lists(layout, "Latest");
+    await lists(other, "Main");
+    await actions.reject(queue.submitAction.mock.calls[1][0]);
+    await lists(layout, "News");
+    row = { ...saved, id: "replacement" };
+    await lists(layout, "Main");
+  });
   it("allows a rename before menu deletion and refuses another while deletion is pending", async () => {
     const { session, get, queue } = setup();
     const ref = { kind: "Menu", id: "main", locale: "en" } as const;
@@ -4229,7 +4268,7 @@ describe("queued changes", () => {
     await menu.write("replaceItems", args);
     await expect(
       menu.write("reorder", { items: [{ id: "home", parentId: null, sortOrder: 0 }] }),
-    ).rejects.toThrow("pending menu item");
+    ).rejects.toThrow("replacement menu item IDs");
     expect(queue.submitAction).toHaveBeenCalledTimes(4);
   });
   it("requires the saved destination version even for an empty menu", async () => {
@@ -8251,7 +8290,7 @@ describe("domain behavior and observer coverage", () => {
       const request = menu.write("reorder", {
         items: [{ id: "child", parentId: null, sortOrder: 3 }, sibling],
       });
-      if (missing === "pending deletion") await expect(request).rejects.toThrow("pending deletion");
+      if (missing === "pending deletion") await expect(request).rejects.toThrow("missing");
       else await request;
       const reorder = queue.submitAction.mock.calls.at(-1)![0];
       if (missing !== "pending deletion") get.mockResolvedValue({ ...row, items: [parent, child] });
@@ -8287,10 +8326,10 @@ describe("domain behavior and observer coverage", () => {
         await menu.write("reorder", {
           items: [...items, { id: leaf.id, parentId: null, sortOrder: 1 }],
         });
-      else await menu.write("reorder", { items });
+      else await expect(menu.write("reorder", { items })).rejects.toThrow("cycle");
       const result = await menu.read<{ items: Data[] }>("read");
-      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
       if (kind === "rotation") {
+        const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
         expect(result.items).toMatchObject([
           middle,
           { ...leaf, parentId: null, sortOrder: 1 },
@@ -8301,14 +8340,31 @@ describe("domain behavior and observer coverage", () => {
         expect(send).toHaveBeenCalledTimes(1);
       } else {
         expect(result.items).toMatchObject(saved);
-        expect(failed).toMatchObject({
-          retryable: false,
-          message: expect.stringContaining("cycle"),
-        });
+        expect(queue.submitAction).not.toHaveBeenCalled();
         expect(send).not.toHaveBeenCalled();
       }
     },
   );
+  it("checks a menu move against pending links and rechecks newly introduced cycles at dispatch", async () => {
+    const { session, get, actions, send, queue } = setup();
+    const menu = await session({ kind: "Menu", id: "main", locale: "en" });
+    const root = { id: "root", parentId: null, sortOrder: 0 };
+    const child = { id: "child", parentId: null, sortOrder: 1 };
+    const saved = { id: "nav", name: "main", locale: "en", items: [root, child] };
+    get.mockResolvedValue(saved);
+    await expect(
+      menu.write("reorder", { items: [{ ...child, parentId: "unknown" }] }),
+    ).rejects.toThrow("missing");
+    await menu.write("reorder", { items: [{ ...child, parentId: "root" }] });
+    await expect(
+      menu.write("reorder", { items: [{ ...root, parentId: "child" }] }),
+    ).rejects.toThrow("cycle");
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+    get.mockResolvedValue({ ...saved, items: [{ ...root, parentId: "child" }, child] });
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(failed).toMatchObject({ retryable: false, message: expect.stringContaining("cycle") });
+    expect(send).not.toHaveBeenCalled();
+  });
   it("blocks invalid menu positions before submission and ignores old invalid batches", async () => {
     const { session, api, get, queue, send } = setup();
     const ref: Ref = { kind: "Menu", id: "main", locale: "en" };

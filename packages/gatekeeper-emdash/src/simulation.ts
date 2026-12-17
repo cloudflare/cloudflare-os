@@ -898,6 +898,15 @@ function simulateList(
   }
   if (r.kind === "Discussion" && method === "list")
     return simulateDiscussion(items, r, args, changes, first);
+  if (r.kind === "Layout" && (method === "listMenus" || method === "menuTranslations")) {
+    const byId = new Map(items.map((row) => [row.id, row]));
+    for (const change of changes) {
+      if (change.ref.kind !== "Menu" || change.method !== "rename" || !change.targetId) continue;
+      const row = byId.get(change.targetId);
+      if (row) row.label = change.args.label;
+    }
+    return;
+  }
   if (r.kind === "Layout" && method === "listSections") {
     // EmDash searches saved titles, descriptions and keywords before
     // pagination. Preserve those matches and their cursor as a unit.

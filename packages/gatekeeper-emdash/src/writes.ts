@@ -354,6 +354,16 @@ function requireWriteAccess(ref: Ref, method: string, args: Data) {
     );
   if (ref.pin && ["Menu", "Section", "WidgetArea"].includes(ref.kind))
     throw new ActionApplyError("Edit menus, sections and widget areas through Layout.");
+  if (ref.kind === "Layout" && method === "createMenu" && !filled(obj(args.input).label))
+    throw new ActionApplyError("Provide a nonempty menu label.");
+  if (ref.kind === "Menu") {
+    const patch = method === "updateItem" ? obj(args.patch) : undefined;
+    if (
+      (method === "rename" && !filled(args.label)) ||
+      (patch?.label !== undefined && !filled(patch.label))
+    )
+      throw new ActionApplyError("Provide a nonempty menu label.");
+  }
   if (ref.kind === "Menu" && method === "reorder" && !validMenuPositions(rows(args.items)))
     throw new ActionApplyError(
       "Use a nonnegative integer up to 2147483647 for each menu position.",
@@ -966,6 +976,13 @@ export async function requireMenuTool(api: Source) {
     );
 }
 
+export function requireMenuOrder(members: Data[], items: unknown) {
+  if (!validMenuOrder(members, rows(items)))
+    throw new ActionApplyError(
+      "A menu position is invalid, an item or parent is missing, or the order creates a cycle. Read the menu and submit a new order.",
+    );
+}
+
 export function requireMenuSpace(members: Data[], parentId: unknown) {
   if (parentId != null && !members.some((item) => item.id === parentId))
     throw new ActionApplyError("The menu parent is missing. Read the menu again.");
@@ -1158,10 +1175,7 @@ export async function sendChange(
       throw new ActionApplyError(
         "The menu subtree changed. Read the menu and review the deletion again.",
       );
-    if (method === "reorder" && !validMenuOrder(members, rows(a.items)))
-      throw new ActionApplyError(
-        "A menu position is invalid, an item or parent is missing, or the order creates a cycle. Read the menu and submit a new order.",
-      );
+    if (method === "reorder") requireMenuOrder(members, a.items);
     if (method === "replaceItems" && rows(a.items).some((item) => item.parentId != null))
       throw new ActionApplyError("Review this nested menu again before replacing its items.");
   }
