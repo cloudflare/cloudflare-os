@@ -7636,7 +7636,9 @@ describe("domain behavior and observer coverage", () => {
           : target === "replaced"
             ? { ...taxonomy, id: "replacement" }
             : taxonomy;
-      get.mockResolvedValue({ taxonomy: row });
+      get.mockImplementation(async (path, params) =>
+        path === "taxonomies" ? taxonomyInventory([row], params) : { taxonomy: row },
+      );
       const [id] = queue.submitAction.mock.calls[1];
       if (target === "fallback" || target === "replaced") {
         expect(await family.read("read", { locale: selected })).toMatchObject({ label: row.label });
@@ -7655,7 +7657,7 @@ describe("domain behavior and observer coverage", () => {
           { locale: selected },
         );
       }
-      expect(get).toHaveBeenLastCalledWith("taxonomies/topics", { locale: selected });
+      expect(get).toHaveBeenCalledWith("taxonomies/topics", { locale: selected });
     },
   );
   it("reads the requested sibling of a pending taxonomy and never presents a fallback as that locale", async () => {
@@ -14746,11 +14748,13 @@ describe("domain behavior and observer coverage", () => {
     const root = await session({ kind: "Taxonomies" }, "here");
     const family = root.child("Taxonomy", "topics");
     const other = (await session({ kind: "Taxonomies" }, "elsewhere")).child("Taxonomy", "topics");
-    const french: Data = { id: "fr", locale: "fr", translationGroup: "group" };
-    const english = { id: "en", locale: "en", translationGroup: "group" };
-    get.mockImplementation(async (_path, params) => ({
-      taxonomy: params?.locale === "fr" ? french : english,
-    }));
+    const french: Data = { id: "fr", name: "topics", locale: "fr", translationGroup: "group" };
+    const english = { id: "en", name: "topics", locale: "en", translationGroup: "group" };
+    get.mockImplementation(async (path, params) =>
+      path === "taxonomies"
+        ? taxonomyInventory([english, french], params)
+        : { taxonomy: params?.locale === "fr" ? french : english },
+    );
     const addLabel = { patch: { locale: "fr", labelSingular: "Sujet" } };
     const clearLabel = { patch: { locale: "fr", labelSingular: null } };
     await Promise.all([family.write("update", addLabel), family.write("update", clearLabel)]);
@@ -14778,11 +14782,19 @@ describe("domain behavior and observer coverage", () => {
   it("reviews a singular label removal only in its own locale and rechecks before dispatch", async () => {
     const { session, queue, actions, send, get } = setup();
     const family = (await session({ kind: "Taxonomies" })).child("Taxonomy", "topics");
-    const french: Data = { id: "fr", locale: "fr", translationGroup: "group" };
-    const english = { id: "en", locale: "en", translationGroup: "group", labelSingular: "Topic" };
-    get.mockImplementation(async (_path, params) => ({
-      taxonomy: params?.locale === "fr" ? french : english,
-    }));
+    const french: Data = { id: "fr", name: "topics", locale: "fr", translationGroup: "group" };
+    const english = {
+      id: "en",
+      name: "topics",
+      locale: "en",
+      translationGroup: "group",
+      labelSingular: "Topic",
+    };
+    get.mockImplementation(async (path, params) =>
+      path === "taxonomies"
+        ? taxonomyInventory([english, french], params)
+        : { taxonomy: params?.locale === "fr" ? french : english },
+    );
     const clear = (locale: string) =>
       family.write("update", { patch: { locale, labelSingular: null } });
     await expect(clear("de")).rejects.toThrow("taxonomy locale");
@@ -14805,9 +14817,46 @@ describe("domain behavior and observer coverage", () => {
     );
     expect(send).toHaveBeenCalledTimes(1);
   });
+  it.each(["missing", "different"])(
+    "blocks a legacy taxonomy row when the mutation target is %s",
+    async (target) => {
+      const { session, get, queue, actions, send } = setup();
+      const family = (await session({ kind: "Taxonomies" })).child("Taxonomy", "topics");
+      const saved = {
+        name: "topics",
+        id: "legacy",
+        locale: "FR",
+        label: "Sujets",
+        translationGroup: "family",
+      };
+      const unreachable = target === "missing" ? [] : [{ ...saved, id: "current", locale: "fr" }];
+      let matching = unreachable;
+      get.mockImplementation(async (path, params) => {
+        if (path !== "taxonomies") return { taxonomy: saved };
+        expect(params?.locale).toBe("FR");
+        return { taxonomies: matching };
+      });
+      const edit = () =>
+        family.write("update", { patch: { locale: saved.locale, label: "Thèmes" } });
+      await expect(edit()).rejects.toThrow("can't be edited");
+      expect(queue.submitAction).not.toHaveBeenCalled();
+      matching = [saved];
+      await edit();
+      expect(await family.read("read")).toMatchObject({ label: "Thèmes" });
+      matching = unreachable;
+      expect(await family.read("read")).toMatchObject({ label: saved.label });
+      await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+        "can't be edited",
+      );
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
   it("sends the definition locale only in the query when editing a taxonomy", async () => {
     const { session, queue, actions, send, get } = setup();
-    get.mockResolvedValue({ taxonomy: { id: "def", locale: "fr", translationGroup: "family" } });
+    const saved = { name: "topics", id: "def", locale: "fr", translationGroup: "family" };
+    get.mockImplementation(async (path, params) =>
+      path === "taxonomies" ? taxonomyInventory([saved], params) : { taxonomy: saved },
+    );
     const taxonomy = (await session({ kind: "Taxonomies" })).child("Taxonomy", "topics");
     await taxonomy.write("update", { patch: { locale: "fr", label: "Sujets" } });
     expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(true);
@@ -14833,9 +14882,10 @@ describe("domain behavior and observer coverage", () => {
         collections: ["posts"],
       };
       const translated = { ...saved, id: "fr", locale: "fr" };
+      const variants = [saved];
       get.mockImplementation(async (path, options) =>
         path === "taxonomies"
-          ? taxonomyInventory([saved], options)
+          ? taxonomyInventory(variants, options)
           : { taxonomy: options?.locale === "fr" ? translated : saved },
       );
       const key =
@@ -14865,6 +14915,7 @@ describe("domain behavior and observer coverage", () => {
       if (mode === "pending") {
         send.mockResolvedValueOnce({ taxonomy: translated });
         await actions.apply(queue.submitAction.mock.calls[0][0]);
+        variants.push(translated);
         send.mockClear();
       }
       await expect(actions.apply(id)).rejects.toThrow("visible taxonomy collections changed");
@@ -14875,7 +14926,9 @@ describe("domain behavior and observer coverage", () => {
     const { session, get, queue, actions, send } = setup();
     const root = await session({ kind: "Taxonomies" });
     const saved = { id: "en", locale: "en", name: "topics", collections: ["posts", "pages"] };
-    get.mockResolvedValue({ taxonomy: saved });
+    get.mockImplementation(async (path, params) =>
+      path === "taxonomies" ? taxonomyInventory([saved], params) : { taxonomy: saved },
+    );
     const family = root.child("Taxonomy", saved.name);
     const replace = (collections: string[]) =>
       family.write("update", { patch: { locale: "en", collections } });
@@ -15009,7 +15062,9 @@ describe("domain behavior and observer coverage", () => {
     const family = root.child("Taxonomy", key);
     await family.write("update", { patch: { locale: "en", hierarchical: true } });
     expect(await family.read("read")).toMatchObject({ hierarchical: true, collections: ["news"] });
+    expect(await root.read("list")).toMatchObject([{ id: key, ...input, hierarchical: true }]);
     missing = true;
+    expect(await root.read("list")).toEqual([]);
     await expect(family.read("read")).rejects.toThrow("Refresh the collection selection");
     await expect(family.write("update", { patch: { locale: "en", label: "Tag" } })).rejects.toThrow(
       "Refresh",
@@ -15074,6 +15129,9 @@ describe("domain behavior and observer coverage", () => {
     async (method) => {
       for (const [error, reason] of [
         [new ProviderError(400, "VALIDATION_ERROR"), "Refresh the collection selection"],
+        [new ProviderError(401, "INVALID_TOKEN"), "Reconnect"],
+        [new ProviderError(401, "HTTP_ERROR"), null],
+        [new ProviderError(503, "INVALID_TOKEN"), null],
         [new ProviderError(409, "CONFLICT"), method === "create" ? "existing definition" : null],
         [new ProviderError(404, "NOT_FOUND"), "translation source"],
         [new ProviderError(403, "FORBIDDEN"), "taxonomies:manage"],
@@ -15150,7 +15208,8 @@ describe("domain behavior and observer coverage", () => {
       collections: ["posts"],
     };
     let missing = false;
-    get.mockImplementation(async (path) => {
+    get.mockImplementation(async (path, params) => {
+      if (path === "taxonomies") return taxonomyInventory([saved], params);
       if (path === "content/news" && missing) throw new ProviderError(404, "COLLECTION_NOT_FOUND");
       return { taxonomy: saved };
     });
@@ -15195,6 +15254,9 @@ describe("domain behavior and observer coverage", () => {
     const named = root.child("Taxonomy", "topics");
     expect(await named.read("read")).toMatchObject({ hierarchical: true });
     variants.push({ ...saved, id: "other", locale: "fr" });
+    expect(await root.read("list", { locale: "fr" })).toMatchObject([
+      { id: "other", hierarchical: false },
+    ]);
     expect(await named.read("read")).toMatchObject({ hierarchical: false });
     await expect(translated.read("read")).rejects.toThrow("already exists");
     await expect(
@@ -15260,7 +15322,11 @@ describe("domain behavior and observer coverage", () => {
       collections: ["posts"],
     };
     get.mockImplementation(async (path, params) =>
-      path === "taxonomies" ? taxonomyInventory([saved], params) : { taxonomy: saved },
+      path === "taxonomies"
+        ? taxonomyInventory([saved], params)
+        : path.endsWith("/translations")
+          ? { translations: [saved] }
+          : { taxonomy: saved },
     );
     const family = root.child("Taxonomy", saved.name);
     const key = await root.write("create", {
@@ -15272,7 +15338,18 @@ describe("domain behavior and observer coverage", () => {
     });
     const expected = { hierarchical: false, collections: ["news"], label: "Topics" };
     expect(await family.read("read")).toMatchObject(expected);
-    expect(await root.read("list")).toMatchObject([expected]);
+    const pending = { ...expected, label: "Sujets", id: key, locale: "fr" };
+    expect(await root.read("list")).toMatchObject([expected, pending]);
+    expect(await family.read("translations")).toMatchObject([expected, pending]);
+    expect(await root.read("list", { locale: "fr" })).toMatchObject([pending]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["taxonomies", "fr"]]),
+    );
+    expect(await root.read("list", { locale: "en" })).toMatchObject([expected]);
+    expect(await other.read("list", { locale: "fr" })).toEqual([]);
+    expect(await other.child("Taxonomy", saved.name).read("translations")).toMatchObject([
+      { id: saved.id },
+    ]);
     expect(await translated.read("read", { locale: "en" })).toMatchObject(expected);
     const child = { input: { label: "Child", parentId: "parent" } };
     const count = queue.submitAction.mock.calls.length;
@@ -15305,7 +15382,10 @@ describe("domain behavior and observer coverage", () => {
     };
     get.mockImplementation(async (path, params) => {
       if (path === "taxonomies")
-        return { taxonomies: [de, en].map((x) => ({ ...x, translationGroup: "group" })) };
+        return taxonomyInventory(
+          [de, en].map((x) => ({ ...x, translationGroup: "group" })),
+          params,
+        );
       if (path.endsWith("/translations")) return { translations: [de, en] };
       return { taxonomy: { ...(params?.locale === "de" ? de : en), translationGroup: "group" } };
     });

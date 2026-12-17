@@ -2175,6 +2175,10 @@ export class Actions {
           throw new ActionApplyError(
             "EmDash rejected the taxonomy definition. Refresh the collection selection and check the labels and shared settings.",
           );
+        if (e.status === 401 && e.code === "INVALID_TOKEN")
+          throw new ActionApplyError(
+            "EmDash rejected the credential before editing the taxonomy. Reconnect and submit the change again.",
+          );
         // Only creation can conflict with an existing locale. An update
         // error after the transaction can still mean the write succeeded.
         if (x.method === "create" && e.status === 409 && e.code === "CONFLICT")

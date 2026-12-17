@@ -105,6 +105,7 @@ const mcpStatuses = new Map<string, number>([
 // A provider's code field can contain arbitrary diagnostics, even in capitals.
 const diagnosticCodes = new Set([
   ...mcpStatuses.keys(),
+  "INVALID_TOKEN",
   "VALIDATION_ERROR",
   "INVALID_TYPE",
   "INVALID_STATE",

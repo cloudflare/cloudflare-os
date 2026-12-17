@@ -669,6 +669,13 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
     };
     const empty = { items: [] };
     const resource = { id: "one", name: "one", label: "One", locale: "en", slug: "one" };
+    const definition = {
+      ...resource,
+      id: "definition-en",
+      translationGroup: "group-one",
+      hierarchical: false,
+      collections: [],
+    };
     const operation = {
       operation: { id: "one", state: "complete", stage: null, progress: null },
     };
@@ -705,20 +712,16 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           size: 1,
         },
       },
-      taxonomies: { taxonomies: [] },
+      taxonomies: {
+        taxonomies: new URL(req.url).searchParams.get("locale") === "en" ? [definition] : [],
+      },
       "taxonomies/one": {
-        taxonomy: {
-          ...resource,
-          // The default can change within the family. An explicit locale
-          // addresses the same definition throughout an edit.
-          id:
-            new URL(req.url).searchParams.get("locale") === "en"
-              ? "definition-en"
-              : crypto.randomUUID(),
-          translationGroup: "group-one",
-          hierarchical: false,
-          collections: [],
-        },
+        // The default can change within the family. An explicit locale
+        // addresses the same definition throughout an edit.
+        taxonomy:
+          new URL(req.url).searchParams.get("locale") === "en"
+            ? definition
+            : { ...definition, id: crypto.randomUUID() },
       },
       menus: {
         items: [

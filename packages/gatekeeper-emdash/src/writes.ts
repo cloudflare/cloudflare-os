@@ -70,6 +70,7 @@ import {
   pendingTaxonomy,
   requireFreeTaxonomyLocale,
   replayTaxonomy,
+  taxonomyChecks,
   taxonomyCollections,
   matchesTaxonomyCollections,
   requireTaxonomyDestinations,
@@ -1027,6 +1028,15 @@ async function taxonomyTarget(api: Source, r: Ref, method: string, args: Data, r
     throw new ActionApplyError(
       "The taxonomy locale is unavailable. Read its translations and select it again.",
     );
+  if (patch) {
+    // Detail lookup also matches legacy spellings that the normalized
+    // PUT filter can no longer reach.
+    const target = await taxonomyChecks(api).variant(str(r.id), str(patch.locale));
+    if (!target || target.id !== saved.id || taxonomyGroup(target) !== taxonomyGroup(saved))
+      throw new ActionApplyError(
+        "This taxonomy definition can't be edited through this locale. Read its translations and select a writable variant.",
+      );
+  }
   return saved;
 }
 
