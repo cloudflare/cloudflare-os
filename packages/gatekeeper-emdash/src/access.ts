@@ -309,7 +309,20 @@ async function probe(
     case "terms":
       return read(collectionPath(a) + "/" + seg(b) + "/terms/" + seg(c));
     case "discussion":
-      return read(collectionPath(a) + "/" + seg(b) + "/threads", { limit: 1 });
+      if (ids.length !== 2) return false;
+      try {
+        return await read(collectionPath(a) + "/" + seg(b) + "/threads", { limit: 1 });
+      } catch (error) {
+        // The thread route checks both editorial:comment and draft access
+        // before resolving the collection and entry. A generic 404 proves neither.
+        if (
+          error instanceof ProviderError &&
+          error.status === 404 &&
+          (error.code === "NOT_FOUND" || error.code === "COLLECTION_NOT_FOUND")
+        )
+          return true;
+        throw error;
+      }
     case "search":
       return read("search", { q: "test", collections: a, limit: 1, status: "published" });
     case "library":

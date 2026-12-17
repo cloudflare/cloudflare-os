@@ -1805,24 +1805,12 @@ export async function lookup(
   // EmDash accepts a slug here and returns no resolved entry ID.
   if (action === "Entry.terms" && r.single)
     throw new Error("Open the entry through a Collection binding to read term assignments.");
-  if (r.kind === "Discussion" || (r.kind === "Entry" && ["terms", "lockStatus"].includes(method))) {
+  if (
+    action === "Discussion.findPeople" ||
+    (r.kind === "Entry" && ["terms", "lockStatus"].includes(method))
+  ) {
     const { item, revision } = await entry(api, r);
-    // Thread pages disclose discussion data. The entry check only pins
-    // the target and decides which pending edits can still be previewed.
-    if (action !== "Discussion.list") add(revision ? "draft" : "published", r.collection, r.id);
-    else {
-      for (const change of pending) {
-        const target = change.ref;
-        if (
-          target.kind === "Discussion" &&
-          target.collection === r.collection &&
-          target.id === r.id &&
-          change.args.revision !== undefined &&
-          change.args.revision !== revision
-        )
-          staleActions.add(change.key);
-      }
-    }
+    add(revision ? "draft" : "published", r.collection, r.id);
     // Every locale shares one assignment list. The term IDs returned for it
     // can differ by locale, so a pending replacement invalidates all of them.
     if (
@@ -2327,6 +2315,19 @@ export async function lookup(
       return page(await all(current() + "/threads/mentionable", { q: a.query }), person);
     case "Discussion.list": {
       add("discussion", r.collection, r.id);
+      // Saved threads remain readable in Trash and on large entries. Only
+      // revision-bound previews need the live row, and only if it verifies.
+      const bound = pending.filter(
+        (change) => sameResource(r, change) && change.args.revision !== undefined,
+      );
+      if (bound.length) {
+        const revision = await entry(api, r).then(
+          (saved) => saved.revision,
+          () => undefined,
+        );
+        for (const change of bound)
+          if (change.args.revision !== revision) staleActions.add(change.key);
+      }
       // A changed thread can enter as well as leave a status filter.
       const changing = pending.some(
         ({ ref, method: change }) =>

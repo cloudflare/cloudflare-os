@@ -9149,15 +9149,11 @@ describe("domain behavior and observer coverage", () => {
       comments: [],
     };
     for (const invalid of [{ entryId: "replacement" }, { collection: "other" }]) {
-      get
-        .mockResolvedValueOnce({ item: story, _rev: "1" })
-        .mockResolvedValueOnce({ items: [thread, { ...thread, ...invalid }] });
+      get.mockResolvedValueOnce({ items: [thread, { ...thread, ...invalid }] });
       await expect(direct.read("list")).rejects.toThrow("outside the selected entry");
     }
     expect(queue.authorizeObservation).not.toHaveBeenCalled();
-    get
-      .mockResolvedValueOnce({ item: story, _rev: "1" })
-      .mockResolvedValueOnce({ items: [thread] });
+    get.mockResolvedValueOnce({ items: [thread] });
     expect(await direct.read("list")).toMatchObject([{ id: "x" }]);
     const posts = await session({ kind: "Collection", id: "posts" });
     await posts.child("Entry", story.id).child("Discussion").write("start", { body: "Draft note" });
@@ -9293,7 +9289,7 @@ describe("domain behavior and observer coverage", () => {
     expect(await filtered.next()).toMatchObject([{ id: "middle" }]);
     expect(await filtered.next()).toMatchObject([{ id: "new" }, { id: "last" }]);
   });
-  it("retains discussion access in Trash without disclosing a mismatched entry or thread", async () => {
+  it("retains discussion access in Trash without disclosing mismatched threads", async () => {
     const { api, session, queue, get } = setup();
     const notes = (await session(collectionEntry)).child("Discussion");
     const thread = {
@@ -9303,26 +9299,32 @@ describe("domain behavior and observer coverage", () => {
       comments: [],
       mentions: [],
     };
-    get.mockResolvedValueOnce({ item: { ...story, id: "other" }, _rev: "1" });
-    await expect(notes.read("list")).rejects.toThrow("different resource");
-    get
-      .mockResolvedValueOnce({ item: story, _rev: "1" })
-      .mockResolvedValueOnce({ items: [{ ...thread, entryId: "other" }] });
-    await expect(notes.read("list")).rejects.toThrow("outside");
+    for (const mismatch of [{ entryId: "other" }, { collection: "pages" }]) {
+      get.mockResolvedValueOnce({ items: [thread, { ...thread, ...mismatch }] });
+      await expect(notes.read("list")).rejects.toThrow("outside");
+    }
     expect(queue.authorizeObservation).not.toHaveBeenCalled();
-    get
-      .mockResolvedValueOnce({ item: story, _rev: "1" })
-      .mockResolvedValueOnce({ items: [thread] });
-    expect(await notes.read("list")).toMatchObject([{ id: "thread" }]);
-    const observed = queue.authorizeObservation.mock.calls[0][0].subresources!;
-    expect(observed).toEqual(requirements(origin, [["discussion", "posts", story.id]]));
-    get.mockImplementation(async (path) => {
+    get.mockClear().mockImplementation(async (path) => {
       if (path.endsWith("/threads")) return { items: [thread] };
       throw new ProviderError(404, "NOT_FOUND");
     });
+    expect(await notes.read("list")).toMatchObject([{ id: "thread" }]);
+    expect(get.mock.calls.map(([path]) => path)).toEqual(["content/posts/en1/threads"]);
+    const observed = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    expect(observed).toEqual(requirements(origin, [["discussion", "posts", story.id]]));
     expect(await canRead(api, observed)).toEqual([true]);
-    get.mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
-    expect(await canRead(api, observed)).toEqual([false]);
+    for (const [status, code, allowed] of [
+      [404, "NOT_FOUND", true],
+      [404, "COLLECTION_NOT_FOUND", true],
+      [404, undefined, false],
+      [404, "FORBIDDEN", false],
+      [403, "NOT_FOUND", false],
+      [403, "FORBIDDEN", false],
+    ] as const) {
+      get.mockRejectedValueOnce(new ProviderError(status, code));
+      expect(await canRead(api, observed)).toEqual([allowed]);
+      expect(get).toHaveBeenLastCalledWith("content/posts/en1/threads", { limit: 1 });
+    }
   });
   it("previews editorial threads and replies only in the current branch and entry", async () => {
     const { session, get, queue, actions } = setup();
@@ -9476,10 +9478,24 @@ describe("domain behavior and observer coverage", () => {
       { id: free },
     ]);
     revision = "2";
-    expect(await notes.read("list")).toMatchObject([
+    const visible = [
       { id: "t", anchor: { type: "entry" }, comments: [{ body: "Still here" }] },
       { id: free },
-    ]);
+    ];
+    expect(await notes.read("list")).toMatchObject(visible);
+    for (const error of [new ProviderError(404, "NOT_FOUND"), new ResponseTooLargeError()]) {
+      get.mockImplementation(async (path) => {
+        if (path.endsWith("/threads")) return { items: [saved] };
+        throw error;
+      });
+      expect(await notes.read("list")).toMatchObject(visible);
+    }
+    get.mockImplementation(async (path) =>
+      path.endsWith("/threads")
+        ? { items: [saved] }
+        : { item: { ...story, id: "wrong" }, _rev: "1" },
+    );
+    expect(await notes.read("list")).toMatchObject(visible);
   });
   it("previews status changes, edits, anchors and deleted editorial comments", async () => {
     const { session, get } = setup();
