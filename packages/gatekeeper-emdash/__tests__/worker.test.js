@@ -1,6 +1,57 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { assert, test, vi } from "vitest";
+import { assert, expect, test, vi } from "vitest";
+import { Actions, Session } from "../src/session";
+import { pixel } from "./image-fixtures";
+
+test("checks streamed replacement bytes inside workerd before approval", async () => {
+  const account = env.ACCOUNT.get(env.ACCOUNT.newUniqueId());
+  await runInDurableObject(account, async (_instance, state) => {
+    const ref = { kind: "Asset", id: "a" };
+    const origin = "https://site.example.org";
+    const api = { origin, epoch: async () => "epoch", get: vi.fn() };
+    const actions = new Actions(state.storage, api, {
+      ref,
+      origin,
+      url: origin + "/_emdash/admin",
+    });
+    const queue = { dup: () => queue, submitAction: vi.fn(), [Symbol.dispose]() {} };
+    const session = await Session.open(actions, ref, queue, { branch: null });
+    try {
+      for (const [format, bytes] of Object.entries(pixel)) {
+        const contentType = "image/" + format;
+        api.get.mockResolvedValue({ item: { id: "a", mimeType: contentType, status: "ready" } });
+        const replace = (source) =>
+          session.write("replaceImage", {
+            file: {
+              filename: "photo." + format,
+              contentType,
+              size: source.length,
+              bytes: new ReadableStream({
+                start(controller) {
+                  controller.enqueue(source.subarray(0, 5));
+                  controller.enqueue(source.subarray(5));
+                  controller.close();
+                },
+              }),
+            },
+            dimensions: { width: 1, height: 1 },
+          });
+        await expect(replace(bytes.slice(0, -1))).rejects.toThrow("image");
+        await expect(replace(format === "png" ? pixel.jpeg : pixel.png)).rejects.toThrow("image");
+        assert.equal(queue.submitAction.mock.calls.length, 0);
+        assert.equal(state.storage.kv.get("allocation:totalBytes"), 0);
+        await replace(bytes);
+        assert.equal(queue.submitAction.mock.calls.length, 1);
+        await actions.bound.rejectAction(queue.submitAction.mock.calls[0][0]);
+        queue.submitAction.mockClear();
+        assert.equal(state.storage.kv.get("allocation:totalBytes"), 0);
+      }
+    } finally {
+      session.close();
+    }
+  });
+});
 
 test("only exposes a fixed diagnostic for server-written MCP probe failures", async () => {
   const request = vi.fn(async (url, init) => {

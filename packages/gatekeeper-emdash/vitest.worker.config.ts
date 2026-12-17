@@ -26,7 +26,10 @@ export default defineConfig({
         bindings: { BASE_URL: "https://workshop.example.org/gatekeeper/emdash///" },
         compatibilityDate: "2026-09-04",
         compatibilityFlags: ["allow_irrevocable_stub_storage", "global_fetch_strictly_public"],
-        modulesRules: [{ type: "Text", include: ["**/*.txt", "**/*.svg"] }],
+        modulesRules: [
+          { type: "Text", include: ["**/*.txt", "**/*.svg"] },
+          { type: "CompiledWasm", include: ["**/*.wasm"] },
+        ],
         durableObjects: {
           TEST: { className: "Test", useSQLite: true },
           ACCOUNT: { className: "EmDashAccount", useSQLite: true },

@@ -39,6 +39,7 @@ import {
   record,
   type Result,
 } from "./reads";
+import { requireReplacementBytes } from "./replacement";
 import { actionPolicies, definitionName, describeAction, verdict } from "./policy";
 import {
   checkEdit,
@@ -47,7 +48,6 @@ import {
   projectChange,
   requireWidgetOrder,
   requireMenuSpace,
-  requireReplacementImage,
   checkTermDeletion,
   checkTermParent,
   checkTranslationSource,
@@ -285,6 +285,19 @@ const referencePaths: Record<string, string[]> = {
   "Maintenance.usage": ["id"],
   "Maintenance.retryMediaWork": ["contentId"],
 };
+
+// Multipart and MCP uploads can deduplicate to an existing published asset.
+// A decision about a provisional upload cannot authorize replacing that ID.
+function requireSavedAsset(ref: Ref, method: string) {
+  if (
+    ref.kind === "Asset" &&
+    temporary(ref.id) &&
+    (method === "replaceImage" || method === "delete")
+  )
+    throw new ActionApplyError(
+      "Wait for the upload to finish and review the saved asset before replacing or deleting it.",
+    );
+}
 
 function mapReferences(ref: Ref, method: string, args: Data, visit: (id: string) => string) {
   const paths = referencePaths[ref.kind + "." + method];
@@ -854,6 +867,7 @@ export class Actions {
       throw new ActionApplyError("Change term assignments through the collection.");
     const epoch = await this.#writeEpoch(ref.kind, method);
     const r = this.#ref(ref, epoch);
+    requireSavedAsset(r, method);
     if (r.kind === "BlockType") this.#checkPendingBlock(view, r, epoch);
     if (method === "restoreRevision" && temporary(r.id))
       throw new ActionApplyError("Wait for the entry to be saved before restoring a revision.");
@@ -979,9 +993,6 @@ export class Actions {
       const saved = obj(rule.value);
       if (saved.id !== input.id) throw new ActionApplyError("Reopen the selected redirect.");
       preview.previousRedirect = redirectConfig(saved);
-    } else if (r.kind === "Asset" && method === "replaceImage" && temporary(r.id)) {
-      const pending = obj((await this.read(view, r, "read", {})).value);
-      requireReplacementImage(input, pending.contentType, undefined);
     } else if (r.kind === "Menu" && method === "addItem") {
       const menu = obj((await this.read(view, r, "read", {})).value);
       if (!temporary(r.id)) preview.targetId = str(menu.id);
@@ -1130,6 +1141,10 @@ export class Actions {
     try {
       if (file && file.size !== change.file?.size)
         throw new ActionApplyError("The declared size differs from the supplied file.");
+      if (r.kind === "Asset" && method === "replaceImage") {
+        if (!change.file) throw new ActionApplyError("Supply replacement image bytes.");
+        requireReplacementBytes(input, await this.#files.read(change.file));
+      }
       if ((await this.#writeEpoch(r.kind, method)) !== epoch)
         throw new ActionApplyError("EmDash reconnected. Review this change again.");
       if (r.kind === "Bylines") {
@@ -1186,6 +1201,7 @@ export class Actions {
     try {
       if (x.epoch !== (await this.#writeEpoch(x.ref.kind, x.method)))
         throw new Error("EmDash reconnected. Review this change again.");
+      requireSavedAsset(x.ref, x.method);
       const resume = x.method === "resumeAfterReview";
       const ref = this.#ref(x.ref, x.epoch, !resume);
       if (resume && (!x.review || !this.#sameReview(ref, x.review)))
@@ -1286,6 +1302,16 @@ export class Actions {
           },
         });
         return;
+      }
+      if (
+        x.ref.kind === "Asset" &&
+        e instanceof ProviderError &&
+        e.status === 404 &&
+        e.code === "NOT_FOUND" &&
+        (!dispatched || x.method === "replaceImage")
+      ) {
+        releaseFile = true;
+        throw new ActionApplyError("The saved asset no longer exists. Select another asset.");
       }
       if (e instanceof ProviderError) {
         // Status, plan and missing-file reads also check the transfer role.

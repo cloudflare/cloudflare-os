@@ -814,10 +814,11 @@ export interface EmDashAsset extends EmDashFolderAsset {
   /** Edits the caption, alt text, dimensions or focal point. */
   update(changes: EmDashMediaChanges): Promise<void>;
 
-  /** Replaces a ready JPEG, PNG or WebP with a nonempty image of the same MIME type. Supply positive integer pixel dimensions. */
+  /** Wait for the upload to resolve. Replace a saved JPEG, PNG or WebP with the same MIME type.
+   * Supply the file's exact pixel dimensions, up to 4,194,304 pixels total. */
   replaceImage(file: EmDashFile, dimensions: { width: number; height: number }): Promise<void>;
 
-  /** Deletes this asset. EmDash may refuse when it is in use. */
+  /** Deletes a saved asset. Wait for upload approval and check the saved ID first. EmDash may refuse when it is in use. */
   delete(): Promise<void>;
 }
 

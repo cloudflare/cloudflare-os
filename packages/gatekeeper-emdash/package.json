@@ -11,13 +11,15 @@
     "test:workerd": "vp run -F @gadgets/emdash-gatekeeper build:configurator && vitest run -c vitest.worker.config.ts"
   },
   "dependencies": {
+    "@cf-wasm/photon": "0.4.2",
     "@gadgets/configurator-ui": "workspace:*",
     "@gadgets/gatekeeper-kit": "workspace:*",
     "@gadgets/mcp-shared": "workspace:*",
     "@gadgets/observability": "workspace:*",
     "@gadgets/workshop-shared": "workspace:*",
     "capnweb": "catalog:",
-    "capnweb-validate": "catalog:"
+    "capnweb-validate": "catalog:",
+    "image-size": "2.3.0"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "catalog:",

@@ -25,6 +25,7 @@ import pluginPicker from "../src/configurator/plugins-configurator-ui";
 import picker from "../src/configurator/resource-configurator-ui";
 import { lookup } from "../src/reads";
 import { overlay } from "../src/simulation";
+import { pixel } from "./image-fixtures";
 import { canRead, checkObserverBatches, requirements } from "../src/access";
 import { allowedKinds, verdict } from "../src/policy";
 import { checkEdit, sendChange, type Change } from "../src/writes";
@@ -10120,24 +10121,112 @@ describe("domain behavior and observer coverage", () => {
     );
     expect(queue.submitAction).toHaveBeenCalledTimes(2);
   });
-  it("checks a pending upload's type before queuing a replacement", async () => {
-    const { session, queue } = setup();
+  it("waits for the saved asset before replacing or deleting a deduplicated upload", async () => {
+    const { session, queue, get, send, actions } = setup();
     const library = await session({ kind: "MediaLibrary" });
     const file = {
       filename: "image.jpg",
       contentType: "image/jpeg",
-      bytes: new Uint8Array([1]),
-      size: 1,
+      bytes: pixel.jpeg,
+      size: pixel.jpeg.length,
     };
-    const id = await library.write("upload", { file });
+    const id = await library.write("upload", { file, options: { alt: "upload" } });
     const asset = library.child("Asset", id);
-    const dimensions = { width: 10, height: 10 };
-    await expect(
-      asset.write("replaceImage", { file: { ...file, contentType: "image/png" }, dimensions }),
-    ).rejects.toThrow("same MIME");
+    const args = { file, dimensions: { width: 1, height: 1 } };
+    await expect(asset.write("replaceImage", args)).rejects.toThrow("Wait for the upload");
+    await expect(asset.write("delete")).rejects.toThrow("Wait for the upload");
     expect(queue.submitAction).toHaveBeenCalledTimes(1);
-    await asset.write("replaceImage", { file, dimensions });
-    expect(queue.submitAction).toHaveBeenCalledTimes(2);
+    const saved = { id: "existing", status: "ready", mimeType: file.contentType };
+    send.mockResolvedValueOnce({ item: saved });
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    get.mockResolvedValue({ item: saved });
+    await asset.write("replaceImage", args);
+    expect(get).toHaveBeenCalledWith("media/existing");
+    expect(JSON.stringify(queue.submitAction.mock.calls[1][1])).toContain("existing");
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  it.each(["png", "jpeg", "webp"] as const)(
+    "checks captured %s bytes before submission and sends the same bytes",
+    async (format) => {
+      const { session, queue, store, get, send, actions } = setup();
+      const asset = await session({ kind: "Asset", id: "a" });
+      const contentType = "image/" + format;
+      const original = pixel[format];
+      get.mockResolvedValue({ item: { id: "a", mimeType: contentType, status: "ready" } });
+      const replace = (bytes: Uint8Array, width = 1) =>
+        asset.write("replaceImage", {
+          file: { filename: "photo." + format, contentType, size: bytes.length, bytes },
+          dimensions: { width, height: 1 },
+        });
+      for (const bad of [
+        Uint8Array.of(1),
+        original.slice(0, -1),
+        format === "png" ? pixel.jpeg : pixel.png,
+      ])
+        await expect(replace(bad)).rejects.toThrow("image");
+      await expect(replace(original, 2)).rejects.toThrow("dimensions");
+      expect(queue.submitAction).not.toHaveBeenCalled();
+      expect(store.get("allocation:totalBytes")).toBe(0);
+      await replace(original);
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      expect(send).toHaveBeenCalledTimes(1);
+      const form = send.mock.calls[0][2] as FormData;
+      const sent = form.get("file");
+      if (!sent || typeof sent === "string") throw new Error("Missing replacement.");
+      expect(new Uint8Array(await sent.arrayBuffer())).toEqual(original);
+      expect(store.get("allocation:totalBytes")).toBe(0);
+    },
+  );
+  it.each(["preflight", "dispatch"])(
+    "settles only a confirmed missing replacement asset at %s",
+    async (step) => {
+      const { session, queue, get, actions, store, send } = setup();
+      const asset = await session({ kind: "Asset", id: "a" });
+      get.mockResolvedValue({ item: { id: "a", mimeType: "image/png", status: "ready" } });
+      await asset.write("replaceImage", {
+        file: {
+          filename: "a.png",
+          contentType: "image/png",
+          bytes: pixel.png,
+          size: pixel.png.length,
+        },
+        dimensions: { width: 1, height: 1 },
+      });
+      const [key] = queue.submitAction.mock.calls[0];
+      get.mockRejectedValueOnce(new ProviderError(503, "UNAVAILABLE"));
+      expect((await actions.applyResult(key)).failed?.retryable).toBe(true);
+      expect(store.get("allocation:totalBytes")).toBe(pixel.png.length);
+      if (step === "dispatch") send.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
+      else get.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
+      const { failed } = await actions.applyResult(key);
+      expect(failed).toMatchObject({
+        retryable: false,
+        message: expect.stringContaining("no longer exists"),
+      });
+      expect(failed?.outcomeUnknown).toBeFalsy();
+      expect(store.get("allocation:totalBytes")).toBe(0);
+      expect(send).toHaveBeenCalledTimes(step === "dispatch" ? 1 : 0);
+    },
+  );
+  it("rejects corrupt PNG data and oversized pixel buffers before approval", async () => {
+    const { session, queue, get, store } = setup();
+    const asset = await session({ kind: "Asset", id: "a" });
+    get.mockResolvedValue({ item: { id: "a", mimeType: "image/png", status: "ready" } });
+    const replace = (bytes: Uint8Array, width: number) =>
+      asset.write("replaceImage", {
+        file: { filename: "a.png", contentType: "image/png", bytes, size: bytes.length },
+        dimensions: { width, height: 1 },
+      });
+    const giant = pixel.png.slice();
+    new DataView(giant.buffer).setUint32(16, 4_194_305);
+    await expect(replace(giant, 4_194_305)).rejects.toThrow("pixels");
+    const damaged = pixel.png.slice();
+    damaged[41] ^= 0xff;
+    await expect(replace(damaged, 1)).rejects.toThrow("decodable");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    expect(store.get("allocation:totalBytes")).toBe(0);
+    await replace(pixel.png, 1);
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
   });
   it("checks the saved and replacement MIME types before staging or sending bytes", async () => {
     const { session, queue, get, actions, send } = setup();
@@ -10146,10 +10235,10 @@ describe("domain behavior and observer coverage", () => {
     const file = {
       filename: "photo.png",
       contentType: "IMAGE/PNG; name=test",
-      bytes: new Uint8Array([1]),
-      size: 1,
+      bytes: pixel.png,
+      size: pixel.png.length,
     };
-    const dimensions = { width: 10, height: 20 };
+    const dimensions = { width: 1, height: 1 };
     const replace = (contentType: string) =>
       asset.write("replaceImage", { file: { ...file, contentType }, dimensions });
     get.mockResolvedValue({ item: png });
@@ -10182,8 +10271,8 @@ describe("domain behavior and observer coverage", () => {
     await actions.apply(queue.submitAction.mock.calls[1][0]);
     expect(send).toHaveBeenCalledWith("PUT", "media/a/replace", expect.any(FormData));
     const form = send.mock.calls[0][2] as FormData;
-    expect(form.get("file")).toMatchObject({ type: "image/png", size: 1 });
-    expect(form.get("height")).toBe("20");
+    expect(form.get("file")).toMatchObject({ type: "image/png", size: pixel.png.length });
+    expect(form.get("height")).toBe("1");
   });
   it.each([
     [400, "INVALID_TYPE", false],
@@ -10197,7 +10286,12 @@ describe("domain behavior and observer coverage", () => {
     const asset = await session({ kind: "Asset", id: "a" });
     get.mockResolvedValue({ item: { id: "a", mimeType: "image/webp", status: "ready" } });
     await asset.write("replaceImage", {
-      file: { filename: "a.webp", contentType: "image/webp", bytes: new Uint8Array([1]), size: 1 },
+      file: {
+        filename: "a.webp",
+        contentType: "image/webp",
+        bytes: pixel.webp,
+        size: pixel.webp.length,
+      },
       dimensions: { width: 1, height: 1 },
     });
     send.mockRejectedValueOnce(new ProviderError(status, code));

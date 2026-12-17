@@ -14,6 +14,7 @@ import {
   termInputIssue,
   validTermLocale,
 } from "./simulation";
+import { imageMime, requireReplacementBytes } from "./replacement";
 import { richTextFields } from "./rich-text";
 import { ActionApplyError } from "@gadgets/gatekeeper-kit/actions";
 import { ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
@@ -166,15 +167,12 @@ function only(value: unknown, keys: string) {
   return projected;
 }
 
-const imageMime = (value: unknown) =>
-  typeof value === "string" ? value.split(";", 1)[0].trim().toLowerCase() : "";
-
 // The image metadata row uses PostgreSQL integer columns. A replacement
 // uploads bytes before attempting to store those dimensions.
 const imageDimension = (value: unknown) =>
   typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 2_147_483_647;
 
-export function requireReplacementImage(args: Data, mimeType: unknown, status: unknown) {
+function requireReplacementImage(args: Data, mimeType: unknown, status: unknown) {
   if (status !== undefined && status !== "ready")
     throw new ActionApplyError("Wait for the image to be ready before replacing it.");
   const mime = imageMime(mimeType);
@@ -1055,12 +1053,14 @@ export async function sendChange(
     case "Asset.update":
       return put("media/" + id(), pick(obj(a.changes), assetChangeKeys));
     case "Asset.replaceImage": {
+      const replacement = file();
+      requireReplacementBytes(a, replacement);
       const info = obj(a.file),
         dims = obj(a.dimensions);
       const body = new FormData();
       body.set(
         "file",
-        new Blob([Uint8Array.from(file())], { type: imageMime(info.contentType) }),
+        new Blob([Uint8Array.from(replacement)], { type: imageMime(info.contentType) }),
         str(info.filename),
       );
       body.set("width", String(dims.width));
