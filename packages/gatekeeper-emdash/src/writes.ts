@@ -646,13 +646,29 @@ async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
   // upload, or set alt text and captions. Multipart inserts the ready row
   // with its folder foreign key and metadata in one write.
   if (bytes.length > 1024 * 1024 && !folderId && !withText) {
-    const target = await api.send("POST", "media/upload-url", {
-      filename,
-      contentType,
-      size: bytes.length,
-      ...metadata,
-      deduplicate: false,
-    });
+    const target = await api
+      .send("POST", "media/upload-url", {
+        filename,
+        contentType,
+        size: bytes.length,
+        ...metadata,
+        deduplicate: false,
+      })
+      .catch((error: unknown) => {
+        // This endpoint validates the request and hook output before creating
+        // a pending row. The same error during upload or confirmation is ambiguous.
+        if (error instanceof ProviderError && error.status === 400) {
+          if (error.code === "VALIDATION_ERROR")
+            throw new ActionApplyError(
+              "EmDash rejected the upload request. Check the site's upload limit, filename and MIME type.",
+            );
+          if (error.code === "INVALID_TYPE")
+            throw new ActionApplyError(
+              "EmDash rejected this file type. Check the site's allowed upload types.",
+            );
+        }
+        throw error;
+      });
     const id = seg(target.mediaId);
     await api.uploadTarget(target, bytes);
     const confirmed = await api.send("POST", "media/" + id + "/confirm", { size: bytes.length });
@@ -1683,6 +1699,19 @@ export function termEditNeedsReview(patch: Data, saved?: Data) {
   );
 }
 
+/** Rule 1. Clearing saved copy, presentation or a field assignment removes content. */
+export function collectionClears(settings: Data) {
+  return clearedKeys(settings, [
+    "label",
+    "labelSingular",
+    "description",
+    "icon",
+    "group",
+    "titleField",
+    "dateField",
+  ]);
+}
+
 /** Recheck the saved item, including changes to publication state after submission. */
 export async function checkEdit(
   api: Source,
@@ -1742,6 +1771,15 @@ export async function checkEdit(
       "Custom fields may affect other translations. Open this credit through Bylines.",
     );
   await ensureParent(api, r);
+  if (r.kind === "CollectionModel" && method === "update") {
+    const clears = collectionClears(obj(a.settings));
+    if (!clears.length) return false;
+    const row = await currentRow(api.get(modelPath(r.id)));
+    if (!row || record(row).slug !== r.id)
+      throw new ActionApplyError("The collection changed. Read the schema again.");
+    const saved = record(row);
+    return clears.some((key) => !!saved[key]);
+  }
   if (
     preview &&
     r.kind === "CollectionModel" &&

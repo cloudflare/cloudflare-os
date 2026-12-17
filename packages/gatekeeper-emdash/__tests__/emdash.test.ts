@@ -2729,6 +2729,36 @@ describe("queued changes", () => {
       expect(await schema.read("read")).toMatchObject({ ...settings, fields });
     },
   );
+  it.each(["description", "label", "labelSingular", "icon", "group", "dateField", "titleField"])(
+    "checks a saved collection %s before clearing it at submission and apply",
+    async (key) => {
+      const { session, get, queue, actions, send } = setup();
+      const schema = await session({ kind: "CollectionModel", id: "posts" });
+      const value = ["titleField", "dateField", "group"].includes(key)
+        ? null
+        : key === "description"
+          ? ""
+          : " \t";
+      const clear = () => schema.write("update", { settings: { [key]: value } });
+      get.mockResolvedValue({ item: { ...model, [key]: "" } });
+      await clear();
+      expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(true);
+      get.mockResolvedValue({ item: { ...model, [key]: "Saved" } });
+      await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
+        "manual review",
+      );
+      expect(send).not.toHaveBeenCalled();
+      await clear();
+      expect(queue.submitAction.mock.calls[1][1].autoApprovable).toBe(false);
+      await actions.apply(queue.submitAction.mock.calls[1][0]);
+      expect(send).toHaveBeenCalledWith(
+        "PUT",
+        "schema/collections/posts",
+        { [key]: value },
+        undefined,
+      );
+    },
+  );
   it("allows editorial settings and refuses undeclared properties before submission", async () => {
     const { session, queue } = setup();
     const schema = await session({ kind: "CollectionModel", id: "posts" });
@@ -5227,6 +5257,42 @@ describe("MCP and REST adapters", () => {
       expect(send).toHaveBeenCalledTimes(1);
       expect(send).toHaveBeenCalledWith("POST", "media", expect.any(FormData));
       expect(api.uploadTarget).not.toHaveBeenCalled();
+      expect(store.get("allocation:totalBytes")).toBe(0);
+    },
+  );
+  it.each([
+    ["request", 400, "VALIDATION_ERROR", "site's upload limit"],
+    ["request", 400, "INVALID_TYPE", "allowed upload types"],
+    ["request", 503, "VALIDATION_ERROR", null],
+    ["request", 400, "OTHER", null],
+    ["storage", 400, "VALIDATION_ERROR", null],
+    ["confirm", 400, "VALIDATION_ERROR", null],
+  ] as const)(
+    "classifies signed upload %s %i %s only before allocation",
+    async (phase, status, code, message) => {
+      const { session, actions, queue, api, send, store } = setup();
+      const bytes = new Uint8Array(1024 * 1024 + 1);
+      await (
+        await session({ kind: "MediaLibrary" })
+      ).write("upload", {
+        file: { filename: "a.jpg", contentType: "image/jpeg", bytes, size: bytes.length },
+      });
+      const error = new ProviderError(status, code);
+      if (phase === "request") send.mockRejectedValueOnce(error);
+      else {
+        send.mockResolvedValueOnce({
+          mediaId: "a1",
+          uploadUrl: "https://storage.example.com/pending",
+        });
+        if (phase === "storage") vi.mocked(api.uploadTarget).mockRejectedValueOnce(error);
+        else send.mockRejectedValueOnce(error);
+      }
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+      expect(failed?.retryable).toBe(false);
+      expect(!!failed?.outcomeUnknown).toBe(!message);
+      if (message) expect(failed?.message).toContain(message);
+      expect(send).toHaveBeenCalledTimes(phase === "confirm" ? 2 : 1);
+      expect(api.uploadTarget).toHaveBeenCalledTimes(phase === "request" ? 0 : 1);
       expect(store.get("allocation:totalBytes")).toBe(0);
     },
   );
