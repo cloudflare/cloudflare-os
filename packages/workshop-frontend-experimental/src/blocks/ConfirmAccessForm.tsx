@@ -356,7 +356,7 @@ const FOOT = { tint: 'bg-kumo-tint before:from-kumo-tint', base: 'bg-kumo-base b
 
 const hasPrivate = (rows: readonly ConfirmAccessRow[] | undefined) => rows?.some((row) => row.ownerOnly) === true
 
-const headingOf = (again: boolean, priv: boolean) => (again ? 'Some access couldn’t be confirmed' : priv ? 'You can’t open this yet' : 'Confirm your access')
+const headingOf = (again: boolean, priv: boolean) => (priv ? 'You can’t open this yet' : again ? 'Some access couldn’t be confirmed' : 'Confirm your access')
 
 const descriptionOf = (what: string, again: boolean, priv: boolean) => priv
   ? `Private resources are tied to the owner’s account and can’t be shared. Ask whoever shared ${what} to remove them.`

@@ -338,6 +338,10 @@ const ConfirmAccess = ({ what, surface, needs, onAnswer, cancellable = false }: 
     const account = theirs.find(({ id }) => id === chosen.get(resource.key))
     const refused = refusedAccount(resource, known)
     const failure = resource.needs.find((need) => need.failure)?.failure
+    // Only lock out an ownerOnly row once it has failed verification (or the viewer has no account
+    // for the service): a collaborator who connected their own ownerOnly resource (e.g. MCP Server
+    // Portal) can still confirm it with their own account.
+    const lockedPrivate = resource.ownerOnly && (theirs.length === 0 || failure !== undefined)
     const missing = account ? missingAccess(account, requiredAccess(resource, vendor, account)) : []
     // Asked for once, for everything at the service the account is chosen for, which is what its line says of it.
     // Not private rows', which no grant lets anyone else open.
@@ -353,9 +357,9 @@ const ConfirmAccess = ({ what, surface, needs, onAnswer, cancellable = false }: 
       service: { id: serviceId, ...resource.service },
       accounts: theirs.map((each) => ({ id: each.id, name: accountNamed(each), expired: !each.credentialsValid })),
       chosen: account?.id,
-      ownerOnly: resource.ownerOnly,
-      ready: resource.ownerOnly ? false : accountWillDo(resource, vendor, account),
-      issue: resource.ownerOnly
+      ownerOnly: lockedPrivate,
+      ready: lockedPrivate ? false : accountWillDo(resource, vendor, account),
+      issue: lockedPrivate
         ? undefined
         : issueOf(account, missing, accessNames(missingForAll, vendor, account), account?.id === refused ? failure?.reason : undefined, {
             signIn: () => account && during(fixing, async () => openConnectWindow(await api.reconnectAccount(account.id))),
@@ -367,7 +371,7 @@ const ConfirmAccess = ({ what, surface, needs, onAnswer, cancellable = false }: 
             pending: pending === fixing,
           }),
       // For this resource alone: another account for it is not asked for what the rest are shown with theirs for.
-      connect: resource.ownerOnly || selfProvisions ? undefined : {
+      connect: lockedPrivate || selfProvisions ? undefined : {
         pending: pending === connectingHere,
         onSelect: () => during(connectingHere, async () => {
           if (automatic) return api.provisionAmbientAccount(resource.vendorId)
