@@ -121,7 +121,10 @@ const diagnosticCodes = new Set([
   "INVALID_CURSOR",
   "PAYLOAD_TOO_LARGE",
   "RATE_LIMITED",
-  "USE_SITE_COMMENT_FORM",
+  "COMMENTS_CLOSED",
+  "COMMENTS_DISABLED",
+  "COMMENT_REJECTED",
+  "TURNSTILE_FAILED",
   "TRANSFER_APPROVAL_REQUIRED",
   "TRANSFER_TARGET_NOT_EMPTY",
   "TRANSFER_MANIFEST_INVALID",
@@ -433,8 +436,6 @@ export class EmDashApi implements Source {
       } catch {
         /* non-JSON HTTP failure */
       }
-      if (visitor && method === "POST" && [400, 401, 403].includes(response.status))
-        throw new ProviderError(response.status, "USE_SITE_COMMENT_FORM");
       throw new ProviderError(response.status, error.code);
     }
     return response;

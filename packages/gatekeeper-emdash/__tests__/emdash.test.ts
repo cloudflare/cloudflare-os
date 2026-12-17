@@ -109,6 +109,28 @@ function setupRevisions() {
   fixture.api.tools = async () => [{ name: "revision_list" }, { name: "revision_restore" }];
   return fixture;
 }
+function withBlock(text: string) {
+  return {
+    item: {
+      ...story,
+      data: {
+        ...story.data,
+        body: [
+          {
+            _type: "block",
+            _key: "b",
+            children: [
+              { _type: "span", text: text.slice(0, 1) },
+              { _type: "link", text: "ignored" },
+              { _type: "span", text: text.slice(1) },
+            ],
+          },
+        ],
+      },
+    },
+    _rev: "1",
+  };
+}
 function setup(binding: Grant = grant) {
   const get = vi.fn(async (path: string, _options?: Data): Promise<Data> => {
     if (path === "admin/transfer/imports/staged/plan") return stagedResponse;
@@ -1140,6 +1162,37 @@ describe("queued changes", () => {
     );
     expect(dispatched).not.toHaveBeenCalled();
   });
+  it("keeps public form refusals distinct and discards untrusted diagnostics", async () => {
+    const api = new EmDashApi(origin, {
+      epoch: async () => "first",
+      getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+      transferScopes: async () => [],
+      hasPluginScope: async () => true,
+      assertConnectionCurrent: vi.fn(),
+      setMcpSessionId: vi.fn(),
+      noteCredentialsExpired: vi.fn(),
+    });
+    try {
+      for (const code of [
+        "COMMENTS_DISABLED",
+        "COMMENTS_CLOSED",
+        "TURNSTILE_FAILED",
+        "COMMENT_REJECTED",
+        "VALIDATION_ERROR",
+      ]) {
+        const status = code === "VALIDATION_ERROR" ? 400 : 403;
+        vi.stubGlobal("fetch", async () =>
+          Response.json({ error: { code, message: "private" } }, { status }),
+        );
+        await expect(api.send("POST", "comments/posts/en1", {})).rejects.toMatchObject({
+          status,
+          code,
+        });
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it("checks that a visitor comment still targets a public entry at submission and dispatch", async () => {
     const { session, get, actions, queue, send } = setup();
     const entry = await session(collectionEntry);
@@ -1211,6 +1264,13 @@ describe("queued changes", () => {
   });
   it.each([
     [404, "NOT_FOUND", "public entry"],
+    [403, "COMMENTS_CLOSED", "closed on this entry"],
+    [403, "COMMENTS_DISABLED", "disabled for this collection"],
+    [403, "TURNSTILE_FAILED", "Use its comment form"],
+    [403, "COMMENT_REJECTED", "moderation policy"],
+    [400, "VALIDATION_ERROR", "choose a parent"],
+    [503, "COMMENTS_CLOSED", "may or may not have taken effect"],
+    [400, "TURNSTILE_FAILED", "may or may not have taken effect"],
     [404, "HTTP_ERROR", "may or may not have taken effect"],
     [503, "NOT_FOUND", "may or may not have taken effect"],
     [429, "RATE_LIMITED", "Wait before resubmitting"],
@@ -1223,7 +1283,12 @@ describe("queued changes", () => {
       const editor = await session(article);
       get.mockResolvedValue({ item: { ...story, status: "published" } });
       await editor.write("postComment", {
-        input: { authorName: "Reader", authorEmail: "reader@example.org", body: "Hello" },
+        input: {
+          authorName: "Reader",
+          authorEmail: "reader@example.org",
+          body: "Hello",
+          parentId: "one",
+        },
       });
       send.mockRejectedValueOnce(new ProviderError(status, code));
       await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(message);
@@ -9663,7 +9728,8 @@ describe("domain behavior and observer coverage", () => {
       suffix: "",
     },
   ])("requires and dispatches the source revision for $type anchors", async (anchor) => {
-    const { session, queue, actions, send } = setup();
+    const { session, queue, actions, send, get } = setup();
+    get.mockResolvedValue(withBlock("News"));
     const notes = (await session(collectionEntry)).child("Discussion");
     const start = (revision?: string) =>
       notes.write("start", { body: "Review", options: { anchor, revision } });
@@ -9676,7 +9742,8 @@ describe("domain behavior and observer coverage", () => {
     expect(send.mock.calls[0][2]).toMatchObject({ anchor, _rev: "1" });
   });
   it("checks passage offsets and limits before staging starts or anchor edits", async () => {
-    const { session, queue } = setup();
+    const { session, queue, get } = setup();
+    get.mockResolvedValue(withBlock("🌿"));
     const notes = (await session(collectionEntry)).child("Discussion");
     const anchor = {
       type: "text",
@@ -9714,8 +9781,86 @@ describe("domain behavior and observer coverage", () => {
     await update(100);
     expect(queue.submitAction).toHaveBeenCalledTimes(2);
   });
+  it("checks saved anchor targets before approval and dispatch but permits orphaning a lost quote", async () => {
+    const { session, queue, get, send, actions } = setup();
+    const notes = (await session(collectionEntry)).child("Discussion");
+    const anchor = {
+      type: "text",
+      field: "body",
+      blockKey: "b",
+      start: 1,
+      end: 5,
+      quote: "News",
+      prefix: "[",
+      suffix: "]",
+    };
+    const start = (patch: Data) =>
+      notes.write("start", {
+        body: "Review",
+        options: { revision: "1", anchor: { ...anchor, ...patch } },
+      });
+    const update = (state: string) =>
+      notes.write("updateAnchors", {
+        revision: "1",
+        changes: [{ anchor, state, threadId: "one" }],
+      });
+    await expect(start({})).rejects.toThrow("anchored block");
+    await expect(update("attached")).rejects.toThrow("anchored block");
+    get.mockResolvedValue(withBlock("[News]"));
+    await expect(start({ quote: "Text" })).rejects.toThrow("quoted passage");
+    await expect(start({ prefix: "!" })).rejects.toThrow("quoted passage");
+    await expect(start({ start: 0, end: 4 })).rejects.toThrow("quoted passage");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    await start({});
+    await update("attached");
+    get.mockResolvedValue(withBlock("[Gone]"));
+    for (const [id] of queue.submitAction.mock.calls)
+      expect((await actions.applyResult(id)).failed?.message).toContain("quoted passage");
+    expect(send).not.toHaveBeenCalled();
+    get.mockResolvedValue({ item: story, _rev: "1" });
+    await update("orphaned");
+    send.mockResolvedValueOnce({ updated: 1 });
+    expect((await actions.applyResult(queue.submitAction.mock.calls[2][0])).failed).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    [0, "updated no", false],
+    [1, "1 of 2", true],
+    [2, "", false],
+    [3, "did not confirm", true],
+    [undefined, "did not confirm", true],
+  ] as const)("checks EmDash's anchor update count of %s", async (updated, message, unknown) => {
+    const { session, queue, send, actions } = setup();
+    const notes = (await session(collectionEntry)).child("Discussion");
+    const edit = (ids: string[]) =>
+      notes.write("updateAnchors", {
+        revision: "1",
+        changes: ids.map((threadId) => ({
+          threadId,
+          state: "attached",
+          anchor: { type: "entry" },
+        })),
+      });
+    await expect(edit(["one", "one"])).rejects.toThrow("just once");
+    await edit(["one", "two"]);
+    send.mockResolvedValueOnce({ updated });
+    const [id] = queue.submitAction.mock.calls[0];
+    const { failed } = await actions.applyResult(id);
+    if (!message) expect(failed).toBeUndefined();
+    else {
+      expect(failed?.message).toContain(message);
+      expect(failed?.message).toContain("Reread the discussion");
+      expect(!!failed?.outcomeUnknown).toBe(unknown);
+      expect(failed?.retryable).toBe(false);
+    }
+    expect(send).toHaveBeenCalledTimes(1);
+  });
   it("waits for an entry save before binding a discussion edit to its revision", async () => {
-    const { session, queue, actions } = setup();
+    const { session, queue, actions, get } = setup();
+    const original = get.getMockImplementation()!;
+    get.mockImplementation(async (path, options) =>
+      path === "content/posts/en1" ? withBlock("News") : original(path, options),
+    );
     const entry = await session(collectionEntry, "editing");
     const notes = entry.child("Discussion");
     await entry.write("update", { revision: "1", changes: { fields: { title: "New" } } });

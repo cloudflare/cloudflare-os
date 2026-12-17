@@ -23,7 +23,7 @@ import {
 } from "./simulation";
 import { imageMime, requireReplacementBytes } from "./replacement";
 import { richTextFields } from "./rich-text";
-import { ActionApplyError } from "@gadgets/gatekeeper-kit/actions";
+import { ActionApplyError, ActionOutcomeUnknownError } from "@gadgets/gatekeeper-kit/actions";
 import { readBytesCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import type { ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
 import {
@@ -308,7 +308,11 @@ const visitorEmail =
 
 function requireWriteAccess(ref: Ref, method: string, args: Data) {
   if (ref.kind === "Entry" && method === "postComment") {
-    const { body, authorName, authorEmail } = obj(args.input);
+    const { body, authorName, authorEmail, parentId } = obj(args.input);
+    if (parentId !== undefined && (typeof parentId !== "string" || !parentId.trim()))
+      throw new ActionApplyError(
+        "Choose a nonempty parent comment ID or omit it for a new comment.",
+      );
     if (typeof body !== "string" || !body.trim() || body.length > 5000)
       throw new ActionApplyError("Visitor comments must contain 1 to 5,000 characters.");
     if (typeof authorName !== "string" || !authorName.trim() || authorName.length > 100)
@@ -1395,15 +1399,25 @@ export async function sendChange(
         anchor: anchor(options.anchor ?? { type: "entry" }),
         _rev: a.revision ?? options.revision,
       });
-    case "Discussion.updateAnchors":
-      return api.send("PATCH", threads() + "/anchors", {
-        _rev: a.revision,
-        anchors: rows(a.changes).map((x) => ({
-          threadId: x.threadId,
-          anchor: x.anchor ? anchor(x.anchor) : x.anchor,
-          anchorState: x.state,
-        })),
-      });
+    case "Discussion.updateAnchors": {
+      const anchors = rows(a.changes).map((x) => ({
+        threadId: x.threadId,
+        anchor: anchor(x.anchor),
+        anchorState: x.state,
+      }));
+      const result = await api.send("PATCH", threads() + "/anchors", { _rev: a.revision, anchors });
+      const count = result.updated;
+      if (count === anchors.length) return result;
+      const next = "Reread the discussion before retrying.";
+      if (count === 0) throw new ActionApplyError("EmDash updated no discussion anchors. " + next);
+      // The entry revision cannot pin thread membership. EmDash skips missing
+      // threads and does not identify which writes succeeded.
+      throw new ActionOutcomeUnknownError(
+        (typeof count === "number" && Number.isInteger(count) && count > 0 && count < anchors.length
+          ? "EmDash updated " + count + " of " + anchors.length + " discussion anchors. "
+          : "EmDash did not confirm how many discussion anchors changed. ") + next,
+      );
+    }
     case "Thread.reply":
       return post(thread() + "/comments", { body: a.body });
     case "Thread.editComment":
@@ -1982,6 +1996,42 @@ export function collectionClears(settings: Data) {
   ]);
 }
 
+// Match the editor's Portable Text offsets. Inline objects and marks do
+// not contribute any characters, and a block anchor may name a non-text block.
+function checkAttachment(data: Data, target: Data) {
+  if (target.type !== "block" && target.type !== "text") return;
+  const blocks = data[str(target.field)];
+  const matches = Array.isArray(blocks) ? blocks.filter((b) => b?._key === target.blockKey) : [];
+  if (matches.length !== 1)
+    throw new ActionApplyError(
+      "Cannot identify the anchored block. Reread the entry and choose a unique block key.",
+    );
+  if (target.type === "block") return;
+  const [block] = matches;
+  const text =
+    block._type === "block" && Array.isArray(block.children)
+      ? block.children
+          .map((part: Data) =>
+            part?._type === "span" && typeof part.text === "string" ? part.text : "",
+          )
+          .join("")
+      : "";
+  const { start, end, quote, prefix, suffix } = target;
+  if (
+    typeof start !== "number" ||
+    typeof end !== "number" ||
+    typeof quote !== "string" ||
+    /[\uD800-\uDFFF]/u.test(quote) ||
+    end > text.length ||
+    text.slice(start, end) !== quote ||
+    !text.endsWith(String(prefix), start) ||
+    !text.startsWith(String(suffix), end)
+  )
+    throw new ActionApplyError(
+      "The quoted passage or its context does not match this block. Reread the entry and check the offsets.",
+    );
+}
+
 /** Recheck the saved item, including changes to publication state after submission. */
 export async function checkEdit(
   api: Source,
@@ -2170,6 +2220,19 @@ export async function checkEdit(
   }
   if (a.revision !== undefined && revision !== a.revision)
     throw new ActionApplyError("The entry changed. Read it again before saving.");
+  if (r.kind === "Discussion") {
+    const data = obj(item.data ?? {});
+    if (method === "start")
+      checkAttachment(data, obj(obj(a.options ?? {}).anchor ?? { type: "entry" }));
+    if (method === "updateAnchors") {
+      const changes = rows(a.changes);
+      if (new Set(changes.map((x) => x.threadId)).size !== changes.length)
+        throw new ActionApplyError("Choose each discussion thread just once per anchor update.");
+      for (const change of changes)
+        if (change.state === "attached") checkAttachment(data, obj(change.anchor));
+    }
+    return false;
+  }
   if (!["update", "publish", "schedule", "restoreRevision", "setTerms"].includes(method))
     return false;
   const changes = obj(a.changes ?? {});

@@ -2018,9 +2018,27 @@ export class Actions {
           throw new ActionApplyError(
             "EmDash rate-limited the comment. Wait before resubmitting it.",
           );
-        if (e.code === "USE_SITE_COMMENT_FORM")
+        if (e.status === 403) {
+          if (e.code === "COMMENTS_CLOSED")
+            throw new ActionApplyError("Comments are closed on this entry. Choose another entry.");
+          if (e.code === "COMMENTS_DISABLED")
+            throw new ActionApplyError(
+              "Comments are disabled for this collection. Choose a collection that accepts comments.",
+            );
+          if (e.code === "COMMENT_REJECTED")
+            throw new ActionApplyError(
+              "The site rejected the comment. Check its moderation policy before resubmitting.",
+            );
+          if (e.code === "TURNSTILE_FAILED")
+            throw new ActionApplyError(
+              "The site requires human verification. Use its comment form.",
+            );
+        }
+        if (e.status === 400 && e.code === "VALIDATION_ERROR")
           throw new ActionApplyError(
-            "The site declined this visitor comment. Use its comment form.",
+            obj(x.args.input).parentId !== undefined
+              ? "EmDash rejected this reply. Reread comments() and choose a parent on this entry."
+              : "EmDash rejected the comment. Check the visitor name, email address and text.",
           );
       }
       // Reselection creates a new binding. This queued call cannot acquire
@@ -2052,6 +2070,8 @@ export class Actions {
             failure instanceof ActionApplyError ? failure.message : APPLY_OUTCOME_UNKNOWN_MESSAGE,
         });
       if (failure instanceof ActionApplyError) throw failure;
+      if (x.method === "updateAnchors" && failure instanceof ActionOutcomeUnknownError)
+        throw failure;
       throw new ActionOutcomeUnknownError(APPLY_OUTCOME_UNKNOWN_MESSAGE);
     } finally {
       if (releaseFile || dispatched) this.#files.delete(x.file);
