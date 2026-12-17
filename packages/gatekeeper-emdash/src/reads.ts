@@ -1067,6 +1067,8 @@ function pendingAssignment(
 
 // Term assignments store groups. A translation of any sibling can displace
 // the fallback ID used for optimistic concurrency, or resolve a missing group.
+// The checks only withhold stale results. If they pass, the answer contains
+// exactly the saved assignments, with no catalog or manifest data.
 async function checkAssignmentTranslations(
   api: Source,
   taxonomy: string,
@@ -1075,7 +1077,6 @@ async function checkAssignmentTranslations(
   terms: Data[],
   unresolved: Data[],
   wait: string,
-  add: (kind: string, ...ids: unknown[]) => void,
 ) {
   if (!changes.length || (!terms.length && !unresolved.length)) return;
   const groups = new Map<string, string>();
@@ -1100,7 +1101,6 @@ async function checkAssignmentTranslations(
     if (!group && !temporary(source)) {
       // The source may itself be an unselected sibling.
       inventory ??= await termInventory(api, taxonomy);
-      add("term-list", taxonomy);
       const row = inventory.get(source);
       if (row) group = taxonomyGroup(row);
     }
@@ -1127,7 +1127,6 @@ async function checkAssignmentTranslations(
         (term.locale === local ||
           (translated && translated !== local && translated !== site.fallback))
       ) {
-        add("content-locales");
         continue;
       }
     }
@@ -2927,16 +2926,7 @@ export async function lookup(
           unresolved.some((x) => rows(x.translations).some((t) => deletions.has(t.id))))
       )
         throw new Error(wait);
-      await checkAssignmentTranslations(
-        api,
-        taxonomy,
-        translations,
-        d,
-        terms,
-        unresolved,
-        wait,
-        add,
-      );
+      await checkAssignmentTranslations(api, taxonomy, translations, d, terms, unresolved, wait);
       // The terms response does not attest to publication. Even a resolved
       // selection can have been read after the entry was unpublished.
       add("draft", r.collection, r.id);

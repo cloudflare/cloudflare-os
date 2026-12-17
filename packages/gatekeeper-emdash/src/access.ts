@@ -1,3 +1,4 @@
+import { ActionApplyError } from "@gadgets/gatekeeper-kit/actions";
 import { ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 import {
@@ -130,9 +131,22 @@ async function visibleVariant(
 /** Assignment routes accept slugs and omit the resolved entry ID.
  * Use the exact visible translation without loading the full entry. */
 export async function assignmentEntry(api: Source, ref: Ref) {
-  const item = await visibleVariant(api, str(ref.collection), str(ref.id));
-  if (!item) throw new Error("EmDash returned a different resource. Select it again.");
-  if (ref.locale !== undefined && item.locale !== ref.locale) throw new Error("The entry moved.");
+  const item = await visibleVariant(api, str(ref.collection), str(ref.id)).catch(
+    (error: unknown) => {
+      if (
+        error instanceof ProviderError &&
+        error.status === 404 &&
+        (error.code === "NOT_FOUND" || error.code === "COLLECTION_NOT_FOUND")
+      )
+        throw new ActionApplyError(
+          "The entry is no longer available. Select it again before editing its terms.",
+        );
+      throw error;
+    },
+  );
+  if (!item) throw new ActionApplyError("EmDash returned a different resource. Select it again.");
+  if (ref.locale !== undefined && item.locale !== ref.locale)
+    throw new ActionApplyError("The entry moved. Select it again before editing its terms.");
   return item;
 }
 

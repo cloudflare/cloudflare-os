@@ -11,6 +11,7 @@ import {
   APPLY_OUTCOME_UNKNOWN_MESSAGE,
   defineActions,
   type ActionDefinition,
+  type ActionApplyContext,
   type ActionSession,
   type BoundActionSet,
   type TaggedAction,
@@ -429,8 +430,31 @@ export class Actions {
       maxTotalBytes: 64 * 1024 * 1024,
     });
   }
-  #savePluginResult(x: Change, result: Data, replacedPlugin = false) {
-    const bounded = boundedPluginResult(result);
+  /** Apply the Workshop's decisions and retain plugin refusals that precede dispatch. */
+  async applyList(branch: BranchView, ids: number[], gitCache?: ActionApplyContext["gitCache"]) {
+    const generation = await this.api.epoch();
+    const result = await this.bound.applyList(branch, ids, { generation, gitCache });
+    // The journal can reject the old generation before #execute runs.
+    if (result.failed && !result.failed.retryable) {
+      const failed = this.#journal.get(result.failed.action);
+      if (
+        failed?.state === "failed" &&
+        failed.undispatched &&
+        failed.fence &&
+        failed.fence.generation !== generation
+      ) {
+        const x = failed.action.payload;
+        if (x.method === "call" && !this.storage.kv.get("answer:" + x.key))
+          this.#savePluginResult(x, "replaced");
+      }
+    }
+    return result;
+  }
+  #savePluginResult(x: Change, result: Data | "replaced") {
+    const replacedPlugin = result === "replaced";
+    const bounded = replacedPlugin
+      ? { state: "failed", message: new McpCredentialChangedError("replaced").message }
+      : boundedPluginResult(result);
     this.storage.transactionSync(() => {
       const { kv } = this.storage;
       const history = kv.get<string[]>("pluginResults") ?? [];
@@ -2360,10 +2384,12 @@ export class Actions {
       const changed = x.method === "call" && !dispatched && e instanceof PluginDefinitionError;
       let failure = e;
       const replaced =
-        !dispatched && e instanceof McpCredentialChangedError && e.change === "replaced";
+        !dispatched &&
+        ((e instanceof McpCredentialChangedError && e.change === "replaced") ||
+          // A reconnect may also land between the journal check and MCP setup.
+          (x.method === "call" && (await this.api.epoch().catch(() => x.epoch)) !== x.epoch));
       if (replaced) {
-        // A queued action cannot move to another grant.
-        failure = new ActionApplyError(e.message);
+        failure = new ActionApplyError(new McpCredentialChangedError("replaced").message);
       } else if (changed) {
         failure = new ActionApplyError(
           "The selected plugin changed or is unavailable. Reselect the tool and submit a new call.",
@@ -2385,12 +2411,15 @@ export class Actions {
       if (x.method === "call")
         this.#savePluginResult(
           x,
-          {
-            state: "failed",
-            message:
-              failure instanceof ActionApplyError ? failure.message : APPLY_OUTCOME_UNKNOWN_MESSAGE,
-          },
-          replaced,
+          replaced
+            ? "replaced"
+            : {
+                state: "failed",
+                message:
+                  failure instanceof ActionApplyError
+                    ? failure.message
+                    : APPLY_OUTCOME_UNKNOWN_MESSAGE,
+              },
         );
       if (failure instanceof ActionApplyError) throw failure;
       if (x.method === "updateAnchors" && failure instanceof ActionOutcomeUnknownError)

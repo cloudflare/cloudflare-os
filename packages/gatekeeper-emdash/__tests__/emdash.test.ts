@@ -225,7 +225,7 @@ function setup(binding: Grant = grant) {
   const session = (ref: Ref, branch: string | null = null) =>
     Session.open(host, ref, queue as never, { branch });
   const applyResult = async (id: number, branch: string | null = null) =>
-    host.bound.applyList({ branch }, [id], { generation: await epoch() });
+    host.applyList({ branch }, [id]);
   const actions = {
     applyResult,
     apply: async (id: number, branch: string | null = null) => {
@@ -5798,7 +5798,11 @@ describe("MCP and REST adapters", () => {
     const account = {
       epoch: vi
         .fn()
+        // The identity check succeeds on both attempts. Only the scoped
+        // permission check inside the journal handler fails.
+        .mockResolvedValueOnce("first")
         .mockRejectedValueOnce(new Error("temporary credential failure"))
+        .mockResolvedValueOnce("first")
         .mockResolvedValue({
           denied: "Reconnect with transfer:analyze to submit changes to this resource.",
         }),
@@ -15131,8 +15135,8 @@ describe("domain behavior and observer coverage", () => {
           input: { label: "Nachrichten", locale: "de", translationOf: term.id },
         });
         expect(await entry.read("terms", selection)).toMatchObject(saved);
-        expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toContain(
-          requirements(origin, [["content-locales"]])[0],
+        expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+          requirements(origin, [["draft", "posts", ref.id]]),
         );
       }
     },
@@ -15220,6 +15224,47 @@ describe("domain behavior and observer coverage", () => {
     await expect(actions.apply(id)).rejects.toThrow("translation group changed");
     expect(send).not.toHaveBeenCalled();
   });
+  it.each(["missing", "collection", "moved", "slug", "outage", "unknown"])(
+    "classifies a %s entry preflight before sending a term replacement",
+    async (reason) => {
+      const { session, queue, actions, get, send } = setup();
+      const entry = await session({ ...collectionEntry, locale: "en" });
+      const current = { translationGroup: "g1", translations: [story] };
+      get.mockResolvedValueOnce(current);
+      await entry.write("setTerms", { taxonomy: "topics", termIds: ["2"], expectedTermIds: ["1"] });
+      const [id] = queue.submitAction.mock.calls[0];
+      if (reason === "slug" || reason === "moved")
+        get.mockResolvedValueOnce({
+          ...current,
+          translations: [
+            reason === "slug"
+              ? { ...story, id: "other", slug: story.id }
+              : { ...story, locale: "fr" },
+          ],
+        });
+      else if (reason === "outage") get.mockRejectedValueOnce(new Error("Network unavailable"));
+      else
+        get.mockRejectedValueOnce(
+          new ProviderError(
+            404,
+            reason === "unknown"
+              ? "HTTP_ERROR"
+              : reason === "collection"
+                ? "COLLECTION_NOT_FOUND"
+                : "NOT_FOUND",
+          ),
+        );
+      const { failed } = await actions.applyResult(id);
+      const retryable = reason === "outage" || reason === "unknown";
+      expect(failed?.retryable).toBe(retryable);
+      expect(failed?.outcomeUnknown).toBeFalsy();
+      expect(send).not.toHaveBeenCalled();
+      get.mockResolvedValueOnce(current).mockResolvedValueOnce({ terms: [], unresolved: [] });
+      const read = entry.read("terms", { taxonomy: "topics" });
+      if (retryable) await expect(read).rejects.toThrow("read terms() again");
+      else expect(await read).toMatchObject({ expectedTermIds: [] });
+    },
+  );
   it("marks a rejected term precondition as a definite conflict", async () => {
     const { session, get, queue, send, actions } = setup();
     get.mockResolvedValue({ translationGroup: story.id, translations: [story] });
@@ -17321,6 +17366,34 @@ describe("domain behavior and observer coverage", () => {
       } finally {
         vi.unstubAllGlobals();
       }
+    },
+  );
+  it.each(["before approval", "after the fence"])(
+    "retains a local plugin refusal if a grant changes %s",
+    async (when) => {
+      const name = "plugin__example";
+      const ref = { kind: "PluginTools" } as const;
+      const { session, actions, queue, tool, epoch } = setup({
+        ...grant,
+        ref,
+        tools: { [name]: "hash" },
+      });
+      const plugins = await session(ref);
+      const id = await plugins.write("call", { name, input: {} });
+      const action = queue.submitAction.mock.calls[0][0];
+      if (when === "after the fence") epoch.mockResolvedValueOnce("first");
+      epoch.mockResolvedValue("second");
+      const { failed } = await actions.applyResult(action);
+      expect(failed?.retryable).toBe(false);
+      expect(failed?.outcomeUnknown).toBeFalsy();
+      const poll = (await session(ref)).child("PluginCall", id);
+      const failure = { state: "failed", message: expect.stringContaining("Reopen the resource") };
+      expect(await poll.read("result")).toEqual(failure);
+      await actions.reject(action);
+      expect(await poll.read("result")).toEqual(failure);
+      epoch.mockRejectedValueOnce(new Error("EmDash identity changed"));
+      await expect(poll.read("result")).rejects.toThrow("identity changed");
+      expect(tool).not.toHaveBeenCalled();
     },
   );
   it.each(["replaced", "superseded"] as const)(

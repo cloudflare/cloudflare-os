@@ -233,11 +233,7 @@ export class EmDashGatekeeper extends DurableObject<Env, Props> implements Gatek
     return openSession(ref.kind as Root, await Session.open(this.#actions(), ref, queue, branch));
   }
   async applyActions(branch: BranchView, ids: number[], cache: RpcStub<GitCache>) {
-    const host = this.#actions();
-    return host.bound.applyList(branch, ids, {
-      gitCache: cache,
-      generation: await host.api.epoch(),
-    });
+    return this.#actions().applyList(branch, ids, cache);
   }
   stageActions(branch: BranchView, ids: number[]) {
     return this.#actions().bound.stageList(branch, ids);
