@@ -19,7 +19,7 @@ import {
 import { imageMime, requireReplacementBytes } from "./replacement";
 import { richTextFields } from "./rich-text";
 import { ActionApplyError } from "@gadgets/gatekeeper-kit/actions";
-import { ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
+import { readBytesCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import type { ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
 import {
   asset,
@@ -45,6 +45,7 @@ import {
   collectRows,
   matchesCollectionDeletion,
   mediaFolderName,
+  maxQueuedFileBytes,
   memberTerm,
   currentRow,
   selectedTermRoute,
@@ -60,6 +61,7 @@ import {
 import type { Grant, Ref } from "./resources";
 import {
   digest,
+  sha256Hex,
   filePath,
   ProviderError,
   obj,
@@ -87,6 +89,7 @@ export interface ChangePreview {
   previousBylineSlug?: string;
   previousRedirect?: Data;
   previousImage?: Data;
+  previousImageDigest?: string;
   previousTerm?: { slug: string; locale: string };
   restoreState?: string;
   assignmentGroup?: string;
@@ -189,6 +192,35 @@ function requireReplacementImage(args: Data, mimeType: unknown, status: unknown)
   const { width, height } = obj(args.dimensions);
   if (!imageDimension(width) || !imageDimension(height))
     throw new ActionApplyError("Supply integer pixel dimensions from 1 to 2147483647.");
+}
+
+/** A failed metadata write can leave new bytes under the old contentHash.
+ * Read the storage key directly. EmDash skips its image route cache for
+ * requests with a query string. Never hash a resized delivery URL. */
+async function storedImageDigest(api: Source, saved: Data) {
+  if (typeof saved.storageKey !== "string" || !saved.storageKey)
+    throw new ActionApplyError("The saved image has no storage key. Reopen the asset.");
+  const tooLarge = "The saved image exceeds the 16 MiB replacement verification limit.";
+  if (typeof saved.size === "number" && saved.size > maxQueuedFileBytes)
+    throw new ActionApplyError(tooLarge);
+  const response = await api.binary("media/file/" + filePath(saved.storageKey), {
+    verify: crypto.randomUUID(),
+  });
+  if (response.status !== 200 || response.headers.has("Content-Range")) {
+    await response.body?.cancel();
+    throw new Error("EmDash did not return the whole saved image. Retry the check.");
+  }
+  try {
+    const bytes = await readBytesCapped(response, maxQueuedFileBytes);
+    if (!bytes.length || (typeof saved.size === "number" && bytes.length !== saved.size))
+      throw new ActionApplyError(
+        "The stored image size differs from its metadata. Check the file in EmDash.",
+      );
+    return sha256Hex(bytes);
+  } catch (error) {
+    if (error instanceof ResponseTooLargeError) throw new ActionApplyError(tooLarge);
+    throw error;
+  }
 }
 
 const focalCoordinate = (value: unknown) => typeof value === "number" && value >= 0 && value <= 1;
@@ -812,16 +844,7 @@ export async function sendChange(
         "The taxonomy family changed. Select it again and submit a new change.",
       );
   }
-  if (r.kind === "Asset") {
-    const saved = await asset(api, r);
-    if (method === "replaceImage") {
-      requireReplacementImage(a, saved.mimeType, saved.status);
-      if (!sameImage(saved, change))
-        throw new ActionApplyError(
-          "The saved image, dimensions or crop changed. Review the current image before replacing it.",
-        );
-    }
-  }
+  if (r.kind === "Asset" && method !== "replaceImage") await asset(api, r);
   if (layout && r.kind === "Menu" && !["rename", "delete"].includes(method)) {
     const members = rows(layout.items);
     if (method === "addItem") requireMenuSpace(members, a.parentId);
@@ -1064,6 +1087,19 @@ export async function sendChange(
     case "Asset.replaceImage": {
       const replacement = file();
       requireReplacementBytes(a, replacement);
+      const saved = await asset(api, r);
+      requireReplacementImage(a, saved.mimeType, saved.status);
+      if (!sameImage(saved, change))
+        throw new ActionApplyError(
+          "The saved image, dimensions or crop changed. Review the current image before replacing it.",
+        );
+      if (
+        !change.previousImageDigest ||
+        (await storedImageDigest(api, saved)) !== change.previousImageDigest
+      )
+        throw new ActionApplyError(
+          "The stored image bytes changed. Review the current image before replacing it.",
+        );
       const info = obj(a.file),
         dims = obj(a.dimensions);
       const body = new FormData();
@@ -1617,7 +1653,10 @@ export async function checkEdit(
         throw new ActionApplyError(
           "This asset has no saved content hash. Choose a versioned image before replacing it.",
         );
-      if (preview) preview.previousImage = version;
+      if (preview) {
+        preview.previousImage = version;
+        preview.previousImageDigest = await storedImageDigest(api, saved);
+      }
     }
     if (method !== "update") return false;
     const changes = obj(a.changes);

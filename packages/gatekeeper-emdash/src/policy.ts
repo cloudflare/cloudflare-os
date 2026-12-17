@@ -385,6 +385,7 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
     preview.inline("Plan digest", String(params.planDigest));
   }
   if (x.previousImage) preview.json("Current image", x.previousImage);
+  if (x.previousImageDigest) preview.inline("Stored file SHA-256", x.previousImageDigest);
   if (x.previousRedirect) preview.json("Current redirect", x.previousRedirect);
   if (x.targetFingerprint) preview.inline("Target fingerprint", x.targetFingerprint);
   const scheduledAt = x.restoreScheduledAt ?? x.cancelScheduledAt;

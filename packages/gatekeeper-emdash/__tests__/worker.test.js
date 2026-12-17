@@ -9,7 +9,12 @@ test("checks streamed replacement bytes inside workerd before approval", async (
   await runInDurableObject(account, async (_instance, state) => {
     const ref = { kind: "Asset", id: "a" };
     const origin = "https://site.example.org";
-    const api = { origin, epoch: async () => "epoch", get: vi.fn() };
+    const api = {
+      origin,
+      epoch: async () => "epoch",
+      get: vi.fn(),
+      binary: async () => new Response(pixel.png),
+    };
     const actions = new Actions(state.storage, api, {
       ref,
       origin,
@@ -26,7 +31,13 @@ test("checks streamed replacement bytes inside workerd before approval", async (
       for (const [format, bytes] of Object.entries(pixel)) {
         const contentType = "image/" + format;
         api.get.mockResolvedValue({
-          item: { id: "a", mimeType: contentType, status: "ready", contentHash: "sha1:saved" },
+          item: {
+            id: "a",
+            mimeType: contentType,
+            status: "ready",
+            contentHash: "sha1:saved",
+            storageKey: "photo",
+          },
         });
         const replace = (source) =>
           session.write("replaceImage", {

@@ -513,6 +513,24 @@ export class Actions {
       if (branch === null || branch === view.branch) pending.push(change);
     return pending;
   }
+  #checkPendingImage(view: View, ref: Ref, epoch: string) {
+    for (const prior of this.#pendingAndSubmitting(view)) {
+      if (
+        prior.epoch !== epoch ||
+        prior.ref.kind !== "Asset" ||
+        this.#ref(prior.ref, epoch).id !== ref.id
+      )
+        continue;
+      const changes = obj(prior.args.changes ?? {});
+      if (
+        prior.method !== "update" ||
+        ["width", "height", "focalX", "focalY"].some((key) => changes[key] !== undefined)
+      )
+        throw new ActionApplyError(
+          "An image change is pending. Wait for the decision and read the asset again before replacing it.",
+        );
+    }
+  }
   #checkPendingBlock(view: View, ref: Ref, epoch: string, change?: Change) {
     const metadata: Data = {};
     if (temporary(ref.id))
@@ -916,6 +934,7 @@ export class Actions {
       epoch,
     );
     requireSavedAsset(r, method, input);
+    if (r.kind === "Asset" && method === "replaceImage") this.#checkPendingImage(view, r, epoch);
     if (r.kind === "Byline" || r.kind === "Bylines")
       await checkBylineFields(this.api, r, method, input);
     if (typeof input.revision === "string" && input.revision.startsWith("preview:"))
@@ -1148,7 +1167,7 @@ export class Actions {
           title: "Review EmDash image replacement",
           description:
             "Show the saved file version, dimensions and crop before overwriting the image.",
-          subresources: requirements(this.grant.origin, [["library"]]),
+          subresources: requirements(this.grant.origin, [["library"], ["file", str(r.id)]]),
           containsRestrictedData: false,
         });
       }
@@ -1168,6 +1187,9 @@ export class Actions {
               "The translation source is pending deletion. Choose another byline.",
             );
         }
+        this.#submitting.set(change, view.branch);
+      } else if (r.kind === "Asset") {
+        if (method === "replaceImage") this.#checkPendingImage(view, r, epoch);
         this.#submitting.set(change, view.branch);
       } else if (r.kind === "BlockType") {
         // A preceding patch can introduce metadata without changing the fingerprint.

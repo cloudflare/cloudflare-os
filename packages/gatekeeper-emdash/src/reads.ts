@@ -33,6 +33,7 @@ import {
   matchesMedia,
   mediaMoves,
   previewAsset,
+  sameImage,
   previewCatalog,
   previewTermUpdates,
   setsTermParent,
@@ -2263,7 +2264,8 @@ export async function lookup(
           (change) =>
             change.ref.kind === "Asset" &&
             change.ref.id === r.id &&
-            change.method === "replaceImage",
+            change.method === "replaceImage" &&
+            sameImage(x, change),
         )
       )
         throw new Error("Wait for the image replacement decision before downloading this asset.");
