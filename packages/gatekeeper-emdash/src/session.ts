@@ -56,6 +56,7 @@ import {
   checkTranslationSource,
   removesBlockMetadata,
   collectionClears,
+  removesColumns,
   sectionRemovals,
   sendChange,
   type Change,
@@ -1058,7 +1059,8 @@ export class Actions {
       requiresReview = preview.sectionRemovals.length > 0;
     } else if (r.kind === "CollectionModel" && method === "update" && temporary(r.id)) {
       // Until creation resolves, no saved row can prove this clear is a no-op.
-      requiresReview = collectionClears(obj(input.settings)).length > 0;
+      const settings = obj(input.settings);
+      requiresReview = collectionClears(settings).length > 0 || removesColumns(settings);
     } else if (method === "updateTerm" && (temporary(r.id) || temporary(input.id))) {
       if (obj(input.patch).slug !== undefined)
         throw new ActionApplyError("Wait for the term to be saved before changing its slug.");

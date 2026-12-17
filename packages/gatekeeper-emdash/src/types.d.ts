@@ -620,7 +620,8 @@ export interface EmDashCollectionModel {
   /** Reads the collection settings, field order, and constraints. */
   read(): Promise<EmDashCollectionSchema & EmDashCollectionSettings>;
 
-  /** Changes supplied settings on this collection. */
+  /** Changes supplied settings. Omitted admin properties are retained. An explicit
+   * listColumns replaces the list (up to four field slugs). Removing columns requires review. */
   update(settings: EmDashCollectionSettings): Promise<void>;
 
   /** Lists this collection's field definitions. */

@@ -1,5 +1,6 @@
 import {
   bylineUrlMatches,
+  collectionUpdate,
   sameRedirect,
   fieldMigrationNeeded,
   fieldUpdate,
@@ -565,7 +566,20 @@ export function projectChange(ref: Ref, method: string, args: Data) {
     );
     return { ...args, patch: { ...appearance, ...target } };
   }
-  if (value.admin) value.admin = only(value.admin, "listColumns quickCreate");
+  if (value.admin !== undefined) {
+    const admin = only(value.admin, "listColumns quickCreate");
+    const columns = admin.listColumns;
+    if (
+      columns !== undefined &&
+      (!Array.isArray(columns) ||
+        columns.length > 4 ||
+        columns.some((slug) => typeof slug !== "string" || !/^[a-z][a-z0-9_]{0,62}$/.test(slug)))
+    )
+      throw new ActionApplyError(
+        "Supply at most four valid field slugs for the collection list columns.",
+      );
+    value.admin = admin;
+  }
   if (value.fields)
     value.fields = rows(value.fields).map((field) => {
       const member = only(field, "slug label type required defaultValue validation options");
@@ -620,6 +634,19 @@ function menuItem(x: Data) {
   };
 }
 const fileOptions = "alt caption fieldId blockType blockVersion ensureUniqueFilename";
+// Both REST upload routes check permissions before allocating or storing
+// media. Never classify later storage or confirmation failures this way.
+function uploadPermission(error: unknown) {
+  if (
+    error instanceof ProviderError &&
+    error.status === 403 &&
+    (error.code === "INSUFFICIENT_SCOPE" || error.code === "FORBIDDEN")
+  )
+    throw new ActionApplyError(
+      "EmDash refused the upload. Use a connection with media:write and an account allowed to upload files.",
+    );
+}
+
 async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
   const options = obj(a.options ?? {}),
     file = obj(a.file);
@@ -655,6 +682,7 @@ async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
         deduplicate: false,
       })
       .catch((error: unknown) => {
+        uploadPermission(error);
         // This endpoint validates the request and hook output before creating
         // a pending row. The same error during upload or confirmation is ambiguous.
         if (error instanceof ProviderError && error.status === 400) {
@@ -682,6 +710,7 @@ async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
   for (const [k, v] of Object.entries(metadata)) if (v !== undefined) data.set(k, String(v));
   if (needsNewAsset) data.set("deduplicate", "false");
   const d = await api.send("POST", "media", data).catch((error: unknown) => {
+    uploadPermission(error);
     // EmDash rejects the multipart length or file size before storing any bytes.
     if (
       error instanceof ProviderError &&
@@ -1175,8 +1204,14 @@ export async function sendChange(
       return post("schema/orphans/" + seg(a.slug), options);
     case "Schema.createBlockType":
       return post("schema/block-types", { ...obj(a.definition), slug: a.slug });
-    case "CollectionModel.update":
-      return put(modelPath(r.id), obj(a.settings));
+    case "CollectionModel.update": {
+      const settings = obj(a.settings);
+      if (settings.admin === undefined) return put(modelPath(r.id), settings);
+      const saved = check.savedCollection ?? (await savedCollection(api, r));
+      if (change.auto && removesColumns(settings, saved))
+        throw new ActionApplyError("Removing saved list columns requires manual review.");
+      return put(modelPath(r.id), collectionUpdate(saved, settings));
+    }
     case "Schema.deleteCollection": {
       const current = await collectionDeletion(api, str(a.slug));
       if (!matchesCollectionDeletion(current, a))
@@ -1524,6 +1559,8 @@ export type EditCheck = {
   preview?: ChangePreview;
   contentToolFields?: Data;
   selectedField?: Data;
+  /** Apply-time row, never persisted or copied from the submission preview. */
+  savedCollection?: Data;
 };
 
 /** Check the wire format even when a draft has not been assigned its permanent ID. */
@@ -1712,6 +1749,23 @@ export function collectionClears(settings: Data) {
   ]);
 }
 
+async function savedCollection(api: Source, r: Ref) {
+  const row = await currentRow(api.get(modelPath(r.id)));
+  const saved = row && record(row);
+  if (!saved || saved.slug !== r.id)
+    throw new ActionApplyError("The collection changed. Read the schema again.");
+  return saved;
+}
+
+/** Rule 1. An explicit column list replaces the full selection. */
+export function removesColumns(settings: Data, saved?: Data) {
+  const next = obj(settings.admin ?? {}).listColumns;
+  if (!Array.isArray(next)) return false;
+  if (!saved) return true;
+  const current = obj(saved.admin ?? {}).listColumns;
+  return Array.isArray(current) && current.some((slug) => !next.includes(slug));
+}
+
 /** Recheck the saved item, including changes to publication state after submission. */
 export async function checkEdit(
   api: Source,
@@ -1772,13 +1826,12 @@ export async function checkEdit(
     );
   await ensureParent(api, r);
   if (r.kind === "CollectionModel" && method === "update") {
-    const clears = collectionClears(obj(a.settings));
-    if (!clears.length) return false;
-    const row = await currentRow(api.get(modelPath(r.id)));
-    if (!row || record(row).slug !== r.id)
-      throw new ActionApplyError("The collection changed. Read the schema again.");
-    const saved = record(row);
-    return clears.some((key) => !!saved[key]);
+    const settings = obj(a.settings);
+    const clears = collectionClears(settings);
+    if (!clears.length && settings.admin === undefined) return false;
+    const saved = await savedCollection(api, r);
+    if (!preview) check.savedCollection = saved;
+    return clears.some((key) => !!saved[key]) || removesColumns(settings, saved);
   }
   if (
     preview &&

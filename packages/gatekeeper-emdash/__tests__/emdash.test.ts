@@ -2759,6 +2759,63 @@ describe("queued changes", () => {
       );
     },
   );
+  it("merges partial editor settings in branch order and uses fresh values at dispatch", async () => {
+    const { session, get, actions, queue, send } = setup();
+    const ref = { kind: "CollectionModel", id: "posts" } as const;
+    const schema = await session(ref, "editing");
+    const other = await session(ref, "other");
+    const initial = { listColumns: ["title"], quickCreate: true };
+    get.mockResolvedValue({ item: { ...model, admin: initial } });
+    await schema.write("update", {
+      settings: { admin: { quickCreate: false, listColumns: undefined } },
+    });
+    expect(await schema.read("read")).toMatchObject({ admin: { ...initial, quickCreate: false } });
+    expect(await other.read("read")).toMatchObject({ admin: initial });
+    await schema.write("update", { settings: { admin: { listColumns: ["title", "date"] } } });
+    expect(await schema.read("read")).toMatchObject({
+      admin: { quickCreate: false, listColumns: ["title", "date"] },
+    });
+    const [[first, one], [second, two]] = queue.submitAction.mock.calls;
+    expect([one.autoApprovable, two.autoApprovable]).toEqual([true, true]);
+    const changed = { ...initial, listColumns: ["title", "author"] };
+    get.mockResolvedValue({ item: { ...model, admin: changed } });
+    await actions.apply(first, "editing");
+    expect(send).toHaveBeenCalledWith(
+      "PUT",
+      "schema/collections/posts",
+      { admin: { ...changed, quickCreate: false } },
+      undefined,
+    );
+    await expect(actions.apply(second, "editing")).rejects.toThrow("manual review");
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  it("reviews explicit collection column removals while preserving the saved quick-create setting", async () => {
+    const { session, get, actions, queue, send } = setup();
+    const schema = await session({ kind: "CollectionModel", id: "posts" });
+    get.mockResolvedValue({
+      item: { ...model, admin: { listColumns: ["title", "date"], quickCreate: false } },
+    });
+    const update = (listColumns: string[]) =>
+      schema.write("update", { settings: { admin: { listColumns } } });
+    await expect(update(["a", "b", "c", "d", "e"])).rejects.toThrow("four");
+    await expect(update(["bad slug"])).rejects.toThrow("valid field");
+    await update(["date", "title"]);
+    expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(true);
+    await update(["date"]);
+    expect(queue.submitAction.mock.calls[1][1].autoApprovable).toBe(false);
+    await update([]);
+    expect(queue.submitAction.mock.calls[2][1].autoApprovable).toBe(false);
+    expect(await schema.read("read")).toMatchObject({
+      admin: { quickCreate: false, listColumns: [] },
+    });
+    await actions.apply(queue.submitAction.mock.calls[2][0]);
+    expect(send).toHaveBeenCalledWith(
+      "PUT",
+      "schema/collections/posts",
+      { admin: { quickCreate: false, listColumns: [] } },
+      undefined,
+    );
+  });
   it("allows editorial settings and refuses undeclared properties before submission", async () => {
     const { session, queue } = setup();
     const schema = await session({ kind: "CollectionModel", id: "posts" });
@@ -5235,6 +5292,8 @@ describe("MCP and REST adapters", () => {
     },
   );
   it.each([
+    [403, "INSUFFICIENT_SCOPE", "media:write"],
+    [403, "FORBIDDEN", "media:write"],
     [413, "PAYLOAD_TOO_LARGE", "Use a smaller file"],
     [413, "HTTP_ERROR", "may or may not have taken effect"],
     [503, "PAYLOAD_TOO_LARGE", "may or may not have taken effect"],
@@ -5261,6 +5320,12 @@ describe("MCP and REST adapters", () => {
     },
   );
   it.each([
+    ["request", 403, "INSUFFICIENT_SCOPE", "media:write"],
+    ["request", 403, "FORBIDDEN", "media:write"],
+    ["request", 403, "OTHER", null],
+    ["request", 503, "INSUFFICIENT_SCOPE", null],
+    ["storage", 403, "INSUFFICIENT_SCOPE", null],
+    ["confirm", 403, "INSUFFICIENT_SCOPE", null],
     ["request", 400, "VALIDATION_ERROR", "site's upload limit"],
     ["request", 400, "INVALID_TYPE", "allowed upload types"],
     ["request", 503, "VALIDATION_ERROR", null],

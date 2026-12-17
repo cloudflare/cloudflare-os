@@ -862,6 +862,17 @@ function simulateList(
   }
 }
 
+/** EmDash replaces the entire editor configuration. A Workshop edit only
+ * changes the supplied properties, including an explicit false or empty list. */
+export function collectionUpdate(saved: Data, settings: Data) {
+  if (settings.admin === undefined) return settings;
+  const admin = pick(obj(saved.admin ?? {}), "quickCreate listColumns");
+  const patch = obj(settings.admin);
+  for (const key of ["quickCreate", "listColumns"])
+    if (patch[key] !== undefined) admin[key] = patch[key];
+  return { ...settings, admin };
+}
+
 /** Fold the catalog in queue order. An invalid reorder changes no positions,
  * including on the individual model reads that use the same validation. */
 export function previewCatalog(saved: Data[], changes: Change[], stale: Set<string>) {
@@ -1191,8 +1202,9 @@ export function overlay(
         // EmDash decides whether the fields change in place or become an
         // inactive version. Only preview metadata, never mix schema versions.
         Object.assign(value, pick(obj(x.args.patch), "label description icon category"));
-      } else if (r.kind === "Section" && x.method === "update")
-        editSection(value, obj(x.args.patch));
+      } else if (r.kind === "CollectionModel" && x.method === "update")
+        Object.assign(value, collectionUpdate(value, obj(x.args.settings)));
+      else if (r.kind === "Section" && x.method === "update") editSection(value, obj(x.args.patch));
       else if (r.kind === "Taxonomy" && x.method === "update")
         editTaxonomy(value, obj(x.args.patch));
       else if (x.method === "update" || x.method === "updateSettings")
