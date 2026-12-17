@@ -397,7 +397,8 @@ export interface EmDashTrashedEntry {
   restore(): Promise<EmDashEntry>;
 
   /**
-   * Pass deletedAt from listTrash(). Permanently removes the entry, its revisions,
+   * Requires an EmDash administrator with content:write access. Pass deletedAt
+   * from listTrash(). Permanently removes the entry, its revisions,
    * visitor comments, editorial threads, SEO data and byline credits, and releases
    * the edit lock. Deleting the last translation, counting entries in Trash,
    * also clears the group's term assignments and reference links to and from other entries.

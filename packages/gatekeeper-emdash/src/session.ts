@@ -2015,6 +2015,19 @@ export class Actions {
             "EmDash rejected the collection settings. Reread the schema and check the supplied values.",
           );
       }
+      // EmDash checks token scope and administrator permission before
+      // permanent deletion can remove any reference edges or entry data.
+      if (
+        dispatched &&
+        x.ref.kind === "TrashedEntry" &&
+        x.method === "deletePermanently" &&
+        e instanceof ProviderError &&
+        e.status === 403 &&
+        (e.code === "FORBIDDEN" || e.code === "INSUFFICIENT_SCOPE")
+      )
+        throw new ActionApplyError(
+          "EmDash refused permanent deletion. Use an administrator account with content:write access and review the Trash entry again.",
+        );
       if (dispatched && x.method === "createCollection")
         throw new ActionOutcomeUnknownError(
           "EmDash may have finished a pending deletion at this slug even if creation failed. Check the collection and its deletion jobs before retrying.",

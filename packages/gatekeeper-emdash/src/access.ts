@@ -366,10 +366,26 @@ async function probe(
     // prune that row, but requires the same draft access to read its data.
     case "snapshot":
     case "draft": {
-      const data = await api.get(collectionPath(a) + "/" + seg(b));
+      const draft = kind === "draft" || kind === "snapshot";
+      if (ids.length !== (kind === "snapshot" ? 3 : 2)) return false;
+      let data: Data;
+      try {
+        data = await api.get(collectionPath(a) + "/" + seg(b));
+      } catch (error) {
+        // Live GET omits Trash. Historical working copies and revisions
+        // have the same site-wide content:read_drafts permission as Trash.
+        if (
+          draft &&
+          error instanceof ProviderError &&
+          error.status === 404 &&
+          (error.code === "NOT_FOUND" || error.code === "COLLECTION_NOT_FOUND")
+        )
+          return read(revisionEditors(a, "permission-check"));
+        throw error;
+      }
       const item = obj(data.item);
       if (item.id !== b || item.type !== a) return false;
-      if (kind === "draft" || kind === "snapshot") return !!data._rev;
+      if (draft) return !!data._rev;
       // A past publication can now be a draft. Only draft readers get _rev then.
       return item.status === "published" || !!data._rev;
     }

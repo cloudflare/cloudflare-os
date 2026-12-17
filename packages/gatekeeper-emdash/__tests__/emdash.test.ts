@@ -3597,6 +3597,29 @@ describe("queued changes", () => {
       expect(await editing.read("listTrash")).toMatchObject([{ id: story.id }]);
     },
   );
+  it.each([
+    [403, "FORBIDDEN", false],
+    [403, "INSUFFICIENT_SCOPE", false],
+    [403, "HTTP_ERROR", true],
+    [503, "FORBIDDEN", true],
+    [500, "CONTENT_DELETE_ERROR", true],
+  ] as const)(
+    "distinguishes denied permanent deletion from an interrupted purge for %i %s",
+    async (status, code, unknown) => {
+      const { session, get, queue, actions, send } = setup();
+      const posts = await session({ kind: "Collection", id: "posts" });
+      get.mockResolvedValue({ items: [{ ...story, deletedAt }] });
+      await posts
+        .child("TrashedEntry", story.id)
+        .write("deletePermanently", { expectedDeletedAt: deletedAt });
+      send.mockRejectedValueOnce(new ProviderError(status, code));
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+      expect(failed?.retryable).toBe(false);
+      expect(!!failed?.outcomeUnknown).toBe(unknown);
+      if (!unknown) expect(failed?.message).toContain("administrator");
+      expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
   it("binds permanent deletion and its preview to one trip through Trash", async () => {
     const { session, get, queue, actions, send } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
@@ -12485,6 +12508,50 @@ describe("domain behavior and observer coverage", () => {
       expect(send).not.toHaveBeenCalled();
     },
   );
+  it.each(["NOT_FOUND", "COLLECTION_NOT_FOUND"])(
+    "rechecks historical draft access after %s without reopening a missing entry",
+    async (code) => {
+      const { session, api, get, queue } = setup();
+      const entry = await session(article);
+      await entry.read("read");
+      const ids = [
+        ...queue.authorizeObservation.mock.calls.at(-1)![0].subresources!,
+        ...requirements(origin, [["snapshot", "posts", story.id, "old"]]),
+      ];
+      expect(ids).toEqual(
+        requirements(origin, [
+          ["draft", "posts", story.id],
+          ["snapshot", "posts", story.id, "old"],
+        ]),
+      );
+      let allowed = true;
+      get.mockImplementation(async (path) => {
+        if (path === "content/posts/permission-check/revisions/editors") {
+          if (!allowed) throw new ProviderError(403, "FORBIDDEN");
+          return { items: [] };
+        }
+        throw new ProviderError(404, code);
+      });
+      expect(await canRead(api, ids)).toEqual([true, true]);
+      await expect(entry.read("read")).rejects.toThrow("404");
+      allowed = false;
+      expect(await canRead(api, ids)).toEqual([false, false]);
+    },
+  );
+  it("does not substitute the draft probe for other visibility gates or a mismatched live row", async () => {
+    const { api, get } = setup();
+    const draft = requirements(origin, [["draft", "posts", story.id]]);
+    get
+      .mockRejectedValueOnce(new ProviderError(403, "NOT_FOUND"))
+      .mockRejectedValueOnce(new ProviderError(404, "HTTP_ERROR"))
+      .mockResolvedValueOnce({ item: { ...story, id: "other" }, _rev: "1" });
+    for (let i = 0; i < 3; i++) expect(await canRead(api, draft)).toEqual([false]);
+    get.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
+    expect(await canRead(api, requirements(origin, [["published", "posts", story.id]]))).toEqual([
+      false,
+    ]);
+    expect(get.mock.calls.every(([path]) => path === "content/posts/en1")).toBe(true);
+  });
   it("uses the entry's draft permission after a publication snapshot is pruned", async () => {
     const { api, get } = setup();
     const ids = requirements(origin, [
