@@ -324,6 +324,7 @@ async function probe(
   kind: string,
   ids: string[],
   targets: Map<string, Awaited<ReturnType<typeof menuAccess>>>,
+  inTrash: (collection: string, id: string) => Promise<boolean>,
   inventoryAccess: (path: InventoryPath) => Promise<boolean>,
 ): Promise<boolean> {
   const [a, b, c] = ids;
@@ -389,6 +390,9 @@ async function probe(
           (error.code === "NOT_FOUND" || error.code === "COLLECTION_NOT_FOUND");
         if (draft && (missing || error instanceof ResponseTooLargeError))
           return read(revisionEditors(a, "permission-check"));
+        // Ordinary entry reads exclude Trash. A previously published row
+        // or reference is still readable there by exact ID, never by slug.
+        if (missing && error.code === "NOT_FOUND") return inTrash(a, b);
         if (error instanceof ResponseTooLargeError) {
           const variant = await visibleVariant(api, a, b);
           return (
@@ -539,6 +543,20 @@ export async function canRead(api: Source, ids: string[], generation?: string) {
     }
     return allowed;
   }
+  // A batch of historical observations can refer to the same Trash page.
+  // Keep this scan within one observer and one credential generation.
+  const trash = new Map<string, ReturnType<typeof pagedAccess>>();
+  function inTrash(collection: string, id: string) {
+    let scan = trash.get(collection);
+    if (!scan) {
+      scan = pagedAccess(
+        (cursor) => sizedPage(api, collectionPath(collection) + "/trash", { cursor }, 100),
+        (row) => (row.type === collection ? [str(row.id)] : []),
+      );
+      trash.set(collection, scan);
+    }
+    return scan(id);
+  }
   const targets = new Map<string, Awaited<ReturnType<typeof menuAccess>>>();
   for (const id of ids) {
     let decoded;
@@ -560,6 +578,7 @@ export async function canRead(api: Source, ids: string[], generation?: string) {
           root.name,
           args.map((a) => a.id),
           targets,
+          inTrash,
           inventoryAccess,
         ),
       );

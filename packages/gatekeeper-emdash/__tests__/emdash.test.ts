@@ -7499,6 +7499,32 @@ describe("domain behavior and observer coverage", () => {
     await expect(family.read("termTranslations", { id })).rejects.toThrow("Wait for EmDash");
     expect(queue.authorizeObservation).toHaveBeenCalledTimes(2);
   });
+  it("defers an unavailable primary locale overlay only for reads with a saved answer", async () => {
+    const { session, get, queue } = hierarchicalTerms();
+    const family = await session({ kind: "Taxonomy", id: "topics" });
+    const saved = { id: "one", locale: "en", slug: "news", label: "News" };
+    let available = false;
+    get.mockImplementation(async (path, params) => {
+      if (path === "manifest") throw new ProviderError(403, "FORBIDDEN");
+      if (!available && params?.locale === "fr") throw new ProviderError(503, "HTTP_ERROR");
+      return termRoutes([saved])(path, params);
+    });
+    const id = await family.write("createTerm", {
+      input: { slug: "autre", locale: "fr", label: "Autre", translationOf: saved.id },
+    });
+    expect(await family.read("getTerm", { slug: "news", locale: "en" })).toEqual(saved);
+    expect(await family.read("listTerms", { options: { locale: "en" } })).toEqual([saved]);
+    expect(await family.read("termTranslations", { id: saved.id })).toEqual([saved]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["term-list", "topics"]]),
+    );
+    await expect(family.read("termTranslations", { id })).rejects.toThrow("503");
+    await expect(family.read("listTerms", { options: { locale: "fr" } })).rejects.toThrow("503");
+    await expect(family.write("deleteTerm", { id: saved.id })).rejects.toThrow("503");
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+    available = true;
+    expect(await family.read("termTranslations", { id })).toMatchObject([saved, { id }]);
+  });
   it("retains saved term reads when a filtered probe fails only in the observer comparison", async () => {
     const { session, get, queue } = hierarchicalTerms();
     const family = await session({ kind: "Taxonomy", id: "topics" });
@@ -13214,7 +13240,44 @@ describe("domain behavior and observer coverage", () => {
     expect(await canRead(api, requirements(origin, [["published", "posts", story.id]]))).toEqual([
       false,
     ]);
-    expect(get.mock.calls.every(([path]) => path === "content/posts/en1")).toBe(true);
+    expect(get.mock.calls.map(([path]) => path)).toEqual([
+      ...Array(4).fill("content/posts/en1"),
+      "content/posts/trash",
+    ]);
+  });
+  it("checks exact Trash membership after a confirmed miss on a historical published observation", async () => {
+    const { api, get } = setup();
+    const ids = requirements(origin, [
+      ["published", "posts", story.id],
+      ["published", "posts", "other"],
+      ["published", "posts", "slug-match"],
+      ["published", "posts", "different-collection"],
+      ["reference-target", "posts", story.id],
+    ]);
+    let canSeeTrash = true;
+    get.mockImplementation(async (path, params) => {
+      if (path !== "content/posts/trash") throw new ProviderError(404, "NOT_FOUND");
+      if (!canSeeTrash) throw new ProviderError(403, "FORBIDDEN");
+      if (params?.cursor) return { items: [{ ...story, deletedAt: "2026-02-01" }] };
+      return {
+        items: [
+          { ...story, id: "other", slug: "slug-match" },
+          { ...story, id: "different-collection", type: "pages" },
+        ],
+        nextCursor: "next",
+      };
+    });
+    expect(await canRead(api, ids)).toEqual([true, true, false, false, true]);
+    expect(get.mock.calls.filter(([path]) => path === "content/posts/trash")).toHaveLength(2);
+    canSeeTrash = false;
+    expect(await canRead(api, ids)).toEqual(ids.map(() => false));
+    get.mockClear();
+    get
+      .mockRejectedValueOnce(new ProviderError(404, "HTTP_ERROR"))
+      .mockRejectedValueOnce(new ProviderError(403, "NOT_FOUND"))
+      .mockRejectedValueOnce(new ProviderError(404, "COLLECTION_NOT_FOUND"));
+    expect(await canRead(api, ids.slice(0, 3))).toEqual([false, false, false]);
+    expect(get.mock.calls.some(([path]) => path === "content/posts/trash")).toBe(false);
   });
   it("uses the entry's draft permission after a publication snapshot is pruned", async () => {
     const { api, get } = setup();

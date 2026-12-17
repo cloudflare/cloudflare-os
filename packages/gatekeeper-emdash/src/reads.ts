@@ -3198,17 +3198,29 @@ export async function lookup(
           : needsInventory
             ? await termInventory(api, str(r.id))
             : undefined;
+        const savedRoute = !unsaved && !(method === "termTranslations" && temporary(a.id));
         const preview = candidates.length
-          ? await termPreview(api, inventory ?? new Map(), changes, termLocale, withoutManifest)
+          ? await termPreview(
+              api,
+              inventory ?? new Map(),
+              changes,
+              termLocale,
+              withoutManifest,
+            ).catch((error: unknown) => {
+              // A supplemental locale probe can fail even when the
+              // caller's saved slug or locale remains available. Never
+              // substitute a saved answer for a provisional resource.
+              if (!savedRoute || (error instanceof ProviderError && error.status === 401))
+                throw error;
+              return undefined;
+            })
           : undefined;
-
         const other = await preview?.compare().catch(() => null);
         if (other === null) {
           // A lookup needed only to estimate the observer's view must not
           // take down the saved route. Provisional resources have no saved
           // answer, so retain their preview with the stricter requirement.
-          if (!unsaved && !(method === "termTranslations" && temporary(a.id)))
-            return { inventory, preview: undefined, unsaved, other: undefined };
+          if (savedRoute) return { inventory, preview: undefined, unsaved, other: undefined };
           add("content-locales");
         }
         return { inventory, preview, unsaved, other };
