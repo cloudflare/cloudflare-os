@@ -1140,9 +1140,37 @@ describe("queued changes", () => {
     );
     expect(dispatched).not.toHaveBeenCalled();
   });
+  it("checks that a visitor comment still targets a public entry at submission and dispatch", async () => {
+    const { session, get, actions, queue, send } = setup();
+    const entry = await session(collectionEntry);
+    const comment = {
+      input: { authorName: "Reader", authorEmail: "reader@example.org", body: "Hello" },
+    };
+    const published = { ...story, status: "published" };
+    for (const item of [
+      story,
+      { ...story, status: "scheduled" },
+      { ...published, deletedAt: "yesterday" },
+    ]) {
+      get.mockResolvedValueOnce({ item, _rev: "1" });
+      await expect(entry.write("postComment", comment)).rejects.toThrow("published entry");
+    }
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    get.mockResolvedValue({ item: published, _rev: "1" });
+    await entry.write("unpublish", { revision: "1" });
+    await expect(entry.write("postComment", comment)).rejects.toThrow("pending unpublish");
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    await entry.write("postComment", comment);
+    get.mockResolvedValueOnce({ item: story, _rev: "2" });
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[1][0]);
+    expect(failed?.retryable).toBe(false);
+    expect(failed?.outcomeUnknown).toBeFalsy();
+    expect(send).not.toHaveBeenCalled();
+  });
   it("requires review for visitor comments, even when the name and body look ordinary", async () => {
-    const { session, queue, send } = setup();
+    const { session, queue, send, get } = setup();
     const editor = await session(article);
+    get.mockResolvedValue({ item: { ...story, status: "published" } });
     await editor.write("postComment", {
       input: { authorName: "Reader", authorEmail: "reader@example.org", body: "Hello" },
     });
@@ -1158,14 +1186,18 @@ describe("queued changes", () => {
     expect(send).not.toHaveBeenCalled();
   });
   it.each([
+    [404, "NOT_FOUND", "public entry"],
+    [404, "HTTP_ERROR", "may or may not have taken effect"],
+    [503, "NOT_FOUND", "may or may not have taken effect"],
     [429, "RATE_LIMITED", "Wait before resubmitting"],
     [429, "HTTP_ERROR", "may or may not have taken effect"],
     [503, "RATE_LIMITED", "may or may not have taken effect"],
   ] as const)(
     "classifies a visitor comment refusal of HTTP %i %s without a retry",
     async (status, code, message) => {
-      const { session, actions, queue, send } = setup();
+      const { session, actions, queue, send, get } = setup();
       const editor = await session(article);
+      get.mockResolvedValue({ item: { ...story, status: "published" } });
       await editor.write("postComment", {
         input: { authorName: "Reader", authorEmail: "reader@example.org", body: "Hello" },
       });
@@ -9570,6 +9602,26 @@ describe("domain behavior and observer coverage", () => {
       }
     },
   );
+  it("waits for an entry save before binding a discussion edit to its revision", async () => {
+    const { session, queue, actions } = setup();
+    const entry = await session(collectionEntry, "editing");
+    const notes = entry.child("Discussion");
+    await entry.write("update", { revision: "1", changes: { fields: { title: "New" } } });
+    const start = { body: "Anchored", options: { revision: "1" } };
+    await expect(notes.write("start", start)).rejects.toThrow("change to this revision is pending");
+    await expect(
+      notes.write("updateAnchors", {
+        revision: "1",
+        changes: [{ threadId: "t", anchor: { type: "entry" }, state: "attached" }],
+      }),
+    ).rejects.toThrow("change to this revision is pending");
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+    await notes.write("start", { body: "General" });
+    await notes.child("Thread", "t").write("reply", { body: "Reply" });
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    await notes.write("start", start);
+    expect(queue.submitAction).toHaveBeenCalledTimes(4);
+  });
   it("shows only saved threads once Trash blocks unbound discussion writes", async () => {
     const { session, get } = setup();
     const notes = (await session(collectionEntry)).child("Discussion");

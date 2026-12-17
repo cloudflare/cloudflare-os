@@ -650,6 +650,10 @@ export class Actions {
           "Wait for the pending Trash decision before editing this entry or its discussion.",
         );
       if (ref.kind === "Thread") continue;
+      if (method === "postComment" && change.method === "unpublish")
+        throw new ActionApplyError(
+          "Wait for the pending unpublish decision before posting a visitor comment.",
+        );
       if (kind === "TrashedEntry")
         throw new ActionApplyError("Wait for the pending Trash decision for this entry.");
       if (
@@ -666,7 +670,7 @@ export class Actions {
           "Wait for the revision restore to be decided, then read the entry again.",
         );
       if (
-        ref.kind === "Entry" &&
+        (ref.kind === "Entry" || ref.kind === "Discussion") &&
         revision !== undefined &&
         this.#resolve(change.args.revision, epoch, false) === this.#resolve(revision, epoch, false)
       )
@@ -1038,6 +1042,10 @@ export class Actions {
     const epoch = await this.#writeEpoch(ref.kind, method);
     const r = this.#ref(ref, epoch);
     if (r.kind === "BlockType") this.#checkPendingBlock(view, r, epoch);
+    if (method === "postComment" && (temporary(r.id) || temporary(r.collection)))
+      throw new ActionApplyError(
+        "Wait for EmDash to publish this entry before posting a visitor comment.",
+      );
     if (method === "restoreRevision" && temporary(r.id))
       throw new ActionApplyError("Wait for the entry to be saved before restoring a revision.");
     if (method === "setTerms" && temporary(r.id))
@@ -1985,6 +1993,15 @@ export class Actions {
           x.method === "setTerms"
             ? "The term selection changed. Read terms() again and reconcile the current assignments."
             : "The byline or reference selection changed. Call read() and references() again and reconcile the current selections.",
+        );
+      if (
+        x.method === "postComment" &&
+        e instanceof ProviderError &&
+        e.status === 404 &&
+        e.code === "NOT_FOUND"
+      )
+        throw new ActionApplyError(
+          "EmDash could not find a public entry for this visitor comment. Check that the entry is still published.",
         );
       if (x.method === "postComment" && dispatched && e instanceof ProviderError) {
         if (e.status === 429 && e.code === "RATE_LIMITED")

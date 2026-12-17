@@ -2078,6 +2078,8 @@ export async function checkEdit(
     api,
     r.kind === "Thread" ? { ...r, kind: "Entry", id: r.entry } : r,
   );
+  if (method === "postComment" && (item.status !== "published" || item.deletedAt != null))
+    throw new ActionApplyError("Visitor comments require a published entry outside Trash.");
   if (method === "unschedule" && preview) {
     if (!revision || !item.scheduledAt)
       throw new ActionApplyError(

@@ -738,6 +738,9 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
     };
     if (Object.hasOwn(responses, path))
       return Response.json({ success: true, data: responses[path] });
+    const published = { ...item, id: "public", slug: "public", status: "published" };
+    if (path === "content/posts/public")
+      return Response.json({ success: true, data: { item: published, _rev: title } });
     const data =
       path === "schema/collections/posts"
         ? { item: { id: "posts1", slug: "posts", fields: [], supports: ["revisions"] } }
@@ -745,7 +748,7 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
           ? { item, _rev: subscriber ? undefined : title }
           : path === "content/posts"
             ? {
-                items: [item, ...drafts],
+                items: owner === "writer" ? [published, item, ...drafts] : [item, ...drafts],
                 nextCursor:
                   new URL(req.url).searchParams.get("limit") === "8" &&
                   !new URL(req.url).searchParams.has("q")

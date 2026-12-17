@@ -1101,6 +1101,18 @@ export class Test extends DurableObject {
       const handle = article ?? owner;
       const before = await handle.read();
       if (article) {
+        let refusedDraft = false;
+        try {
+          await article.postComment({
+            authorName: "Reader",
+            authorEmail: "reader@example.org",
+            body: "Hello",
+          });
+        } catch {
+          refusedDraft = true;
+        }
+        if (!refusedDraft || queue.actions.length)
+          throw Error("visitor comment allowed on a draft");
         await article.update(before.revision, { fields: { title: "New title" } });
         if (queue.actions[0].autoApprovable) throw Error("unverified field scope needs review");
       } else {

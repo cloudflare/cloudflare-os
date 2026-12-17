@@ -220,7 +220,7 @@ export interface EmDashEntry {
   /** Lists publicly visible visitor comments and replies to this entry. */
   comments(): Promise<EmDashCursor<EmDashPublicComment>>;
 
-  /** Submits a visitor comment under the supplied name and email. Requires explicit OAuth content:write or admin scope. It can be public immediately. Use the site's comment form if a human challenge is required. */
+  /** Submits a visitor comment on a published entry under the supplied name and email. Requires explicit OAuth content:write or admin scope. It can be public immediately. Use the site's comment form if a human challenge is required. */
   postComment(input: {
     body: string;
     authorName: string;
