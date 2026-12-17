@@ -2038,6 +2038,17 @@ export class Actions {
           throw new ActionApplyError(
             "EmDash refused this import file. Check the path against the import manifest.",
           );
+        if (dispatched && e.status === 413 && e.code === "TRANSFER_LIMIT_EXCEEDED") {
+          // Index chunks within the 4 MiB byte limit can also hit the
+          // line-count limit when EmDash parses them *after* staging.
+          if (str(x.args.path).startsWith("index/") && x.file && x.file.size <= 4 * 1024 * 1024)
+            throw new ActionOutcomeUnknownError(
+              "The index may have been staged before EmDash detected a package limit. Check import status and rebuild the package with smaller index chunks.",
+            );
+          throw new ActionApplyError(
+            "This file exceeds the destination’s upload limit. Raise the destination limit or stage a smaller package.",
+          );
+        }
         // The same mismatch can be detected on either side of the storage
         // write. A concurrent upload can leave a verified row with different bytes.
         if (
@@ -2045,7 +2056,7 @@ export class Actions {
           (e.code === "TRANSFER_FILE_SIZE_MISMATCH" || e.code === "TRANSFER_FILE_DIGEST_MISMATCH")
         )
           throw new ActionOutcomeUnknownError(
-            "EmDash reported a size or SHA-256 mismatch after upload. The staged file may have changed. Verify its size and digest against the manifest before proceeding.",
+            "EmDash reported a size or SHA-256 mismatch after upload. The staged file may have changed. If status() still shows uploading, verify the original bytes against the package manifest and index, then resubmit them for the same path even if missingFiles() omits it.",
           );
       }
       if (

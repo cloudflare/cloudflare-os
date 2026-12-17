@@ -903,7 +903,7 @@ export class Test extends DurableObject {
       if (code !== "analyzer") {
         for (const attempt of [
           () => transfers.createImport(new Uint8Array([1])),
-          () => stagedImport.uploadFile("data/a", new Uint8Array([1])),
+          () => stagedImport.uploadFile("records/entry/000000.ndjson", new Uint8Array([1])),
           () => stagedImport.analyze(),
         ]) {
           let refused = false;

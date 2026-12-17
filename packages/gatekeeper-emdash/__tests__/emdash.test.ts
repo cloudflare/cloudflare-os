@@ -4293,7 +4293,7 @@ describe("queued changes", () => {
     const { session, actions, queue, store, get, send } = setup();
     const imp = await session({ kind: "Import", id: "im1" });
     const bytes = new Uint8Array([1, 2, 3]);
-    await imp.write("uploadFile", { path: "data/a", bytes });
+    await imp.write("uploadFile", { path: "records/entry/000000.ndjson", bytes });
     const [id] = queue.submitAction.mock.calls[0];
     get.mockRejectedValueOnce(new ProviderError(503, "UNAVAILABLE"));
     await expect(actions.apply(id)).rejects.toThrow("503");
@@ -4302,14 +4302,18 @@ describe("queued changes", () => {
     get.mockResolvedValueOnce({
       items: [
         {
-          path: "data/a",
+          path: "records/entry/000000.ndjson",
           bytes: 3,
           sha256: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81",
         },
       ],
     });
     await actions.apply(id);
-    expect(send).toHaveBeenCalledWith("PUT", "admin/transfer/imports/im1/files/data/a", bytes);
+    expect(send).toHaveBeenCalledWith(
+      "PUT",
+      "admin/transfer/imports/im1/files/records/entry/000000.ndjson",
+      bytes,
+    );
     expect(store.get("allocation:totalBytes")).toBe(0);
   });
   it("waits for EmDash to copy the stored row and generate the duplicate's title and slug", async () => {
@@ -5778,10 +5782,67 @@ describe("MCP and REST adapters", () => {
     expect(tool.mock.calls.every(([name]) => name === "site_import_status")).toBe(true);
     expect(send).not.toHaveBeenCalled();
   });
+  it("rejects invalid upload paths before capture and settles malformed legacy uploads", async () => {
+    const { session, actions, queue, get, send, store } = setup();
+    const job = await session({ kind: "Import", id: "staged" });
+    const valid = "index/000000.ndjson";
+    const bytes = new Uint8Array([1, 2]);
+    for (const path of [
+      valid + "/",
+      "",
+      "/" + valid,
+      "index/../a",
+      "media/abc",
+      valid + "?",
+      "records//000000.ndjson",
+    ]) {
+      await expect(job.write("uploadFile", { path, bytes })).rejects.toThrow(
+        "Invalid import file path",
+      );
+    }
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    expect(store.has("allocation:totalBytes")).toBe(false);
+    await job.write("uploadFile", { path: valid, bytes });
+    for (const [key, value] of store) {
+      const text = JSON.stringify(value);
+      if (text.includes(valid)) store.set(key, JSON.parse(text.replaceAll(valid, valid + "/")));
+    }
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(failed?.retryable).toBe(false);
+    expect(failed?.outcomeUnknown).toBeFalsy();
+    expect(failed?.message).toContain("Invalid import file path");
+    expect(store.get("allocation:totalBytes")).toBe(0);
+    expect(get).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["media/" + "a".repeat(64), 413, "TRANSFER_LIMIT_EXCEEDED", false],
+    ["media/" + "b".repeat(64), 500, "TRANSFER_LIMIT_EXCEEDED", true],
+    ["media/" + "c".repeat(64), 413, "HTTP_ERROR", true],
+    ["index/000000.ndjson", 413, "TRANSFER_LIMIT_EXCEEDED", true],
+  ] as const)(
+    "settles only a confirmed destination limit for %s %s %s",
+    async (path, status, code, unknown) => {
+      const { session, actions, queue, get, send, store } = setup();
+      const job = await session({ kind: "Import", id: "staged" });
+      await job.write("uploadFile", { path, bytes: new Uint8Array([1, 2]) });
+      get.mockResolvedValueOnce({ items: [] });
+      send.mockRejectedValueOnce(new ProviderError(status, code));
+      const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+      expect(failed?.retryable).toBe(false);
+      expect(!!failed?.outcomeUnknown).toBe(unknown);
+      if (!unknown) expect(failed?.message).toContain("stage a smaller package");
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(store.get("allocation:totalBytes")).toBe(0);
+    },
+  );
   it("releases queued bytes only on a confirmed missing import before upload", async () => {
     const { session, actions, queue, get, send, store } = setup();
     const job = await session({ kind: "Import", id: "gone" });
-    await job.write("uploadFile", { path: "data/a", bytes: new Uint8Array([1, 2]) });
+    await job.write("uploadFile", {
+      path: "records/entry/000000.ndjson",
+      bytes: new Uint8Array([1, 2]),
+    });
     const id = queue.submitAction.mock.calls[0][0];
     for (const [status, code] of [
       [404, "HTTP_ERROR"],
@@ -5805,7 +5866,10 @@ describe("MCP and REST adapters", () => {
   ] as const)("does not infer an upload refusal from a late %s %s", async (status, code) => {
     const { session, actions, queue, get, send, store } = setup();
     const job = await session({ kind: "Import", id: "gone" });
-    await job.write("uploadFile", { path: "data/a", bytes: new Uint8Array([1]) });
+    await job.write("uploadFile", {
+      path: "records/entry/000000.ndjson",
+      bytes: new Uint8Array([1]),
+    });
     get.mockResolvedValueOnce({ items: [] });
     send.mockRejectedValueOnce(new ProviderError(status, code));
     const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
@@ -5817,7 +5881,10 @@ describe("MCP and REST adapters", () => {
   it("retains import bytes across an outage and releases them on a preflight refusal", async () => {
     const { session, actions, queue, get, send, store } = setup();
     const job = await session({ kind: "Import", id: "staged" });
-    await job.write("uploadFile", { path: "data/a", bytes: new Uint8Array([1, 2]) });
+    await job.write("uploadFile", {
+      path: "records/entry/000000.ndjson",
+      bytes: new Uint8Array([1, 2]),
+    });
     const id = queue.submitAction.mock.calls[0][0];
     get
       .mockRejectedValueOnce(new Error("timeout"))
@@ -5831,7 +5898,10 @@ describe("MCP and REST adapters", () => {
   it("settles an upload after a confirmed scope loss, retaining the bytes on RPC failure", async () => {
     const { session, actions, queue, api, send, get, store } = setup();
     const job = await session({ kind: "Import", id: "job" });
-    await job.write("uploadFile", { path: "data/a", bytes: new Uint8Array([1, 2]) });
+    await job.write("uploadFile", {
+      path: "records/entry/000000.ndjson",
+      bytes: new Uint8Array([1, 2]),
+    });
     const id = queue.submitAction.mock.calls[0][0];
     const account = {
       epoch: vi
@@ -6929,7 +6999,10 @@ describe("MCP and REST adapters", () => {
     const { session, actions, queue, get, send, store } = setup();
     get.mockResolvedValue({ items: [] });
     const imp = await session({ kind: "Import", id: "im1" });
-    await imp.write("uploadFile", { path: "data/a", bytes: new Uint8Array([1]) });
+    await imp.write("uploadFile", {
+      path: "records/entry/000000.ndjson",
+      bytes: new Uint8Array([1]),
+    });
     send.mockRejectedValueOnce(new ProviderError(503, "STORAGE_NOT_CONFIGURED"));
     const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
     expect(failed?.message).toContain("Restore destination storage");
@@ -6941,11 +7014,19 @@ describe("MCP and REST adapters", () => {
     "lets the exact upload confirm a file after one missing page (verified=%s)",
     async (verified) => {
       const { session, actions, queue, get, send, store } = setup();
-      get.mockResolvedValue({ items: [{ path: "data/b" }], nextCursor: "later" });
+      get.mockResolvedValue({
+        items: [{ path: "records/entry/000001.ndjson" }],
+        nextCursor: "later",
+      });
       const imp = await session({ kind: "Import", id: "im1" });
       const bytes = new Uint8Array([1, 2, 3]);
-      await imp.write("uploadFile", { path: "data/a", bytes });
-      if (verified) send.mockResolvedValueOnce({ path: "data/a", bytes: 3, alreadyVerified: true });
+      await imp.write("uploadFile", { path: "records/entry/000000.ndjson", bytes });
+      if (verified)
+        send.mockResolvedValueOnce({
+          path: "records/entry/000000.ndjson",
+          bytes: 3,
+          alreadyVerified: true,
+        });
       else send.mockRejectedValueOnce(new ProviderError(400, "TRANSFER_FILE_NOT_DECLARED"));
       const id = queue.submitAction.mock.calls[0][0];
       if (verified) await actions.apply(id);
@@ -6955,7 +7036,7 @@ describe("MCP and REST adapters", () => {
       });
       expect(send).toHaveBeenCalledExactlyOnceWith(
         "PUT",
-        "admin/transfer/imports/im1/files/data/a",
+        "admin/transfer/imports/im1/files/records/entry/000000.ndjson",
         bytes,
       );
       expect(store.get("allocation:totalBytes")).toBe(0);
@@ -6965,23 +7046,37 @@ describe("MCP and REST adapters", () => {
     "warns about changed staged bytes after a late %s",
     async (code) => {
       const { session, actions, queue, get, send, store } = setup();
-      get.mockResolvedValue({ items: [{ path: "data/b" }], nextCursor: "later" });
+      get.mockResolvedValue({
+        items: [{ path: "records/entry/000001.ndjson" }],
+        nextCursor: "later",
+      });
       const imp = await session({ kind: "Import", id: "im1" });
-      await imp.write("uploadFile", { path: "data/a", bytes: new Uint8Array([1, 2, 3]) });
+      await imp.write("uploadFile", {
+        path: "records/entry/000000.ndjson",
+        bytes: new Uint8Array([1, 2, 3]),
+      });
       send.mockRejectedValueOnce(new ProviderError(422, code));
       const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
       expect(failed?.retryable).toBe(false);
       expect(failed?.outcomeUnknown).toBe(true);
       expect(failed?.message).toContain("The staged file may have changed");
+      expect(failed?.message).toContain(
+        "resubmit them for the same path even if missingFiles() omits it",
+      );
       expect(send).toHaveBeenCalledTimes(1);
       expect(store.get("allocation:totalBytes")).toBe(0);
     },
   );
   it("checks each missing file and matches its digest before sending any bytes", async () => {
     const { session, actions, queue, get, send, store } = setup();
-    get.mockResolvedValue({ items: [{ path: "data/a", bytes: 3, sha256: "incorrect" }] });
+    get.mockResolvedValue({
+      items: [{ path: "records/entry/000000.ndjson", bytes: 3, sha256: "incorrect" }],
+    });
     const imp = await session({ kind: "Import", id: "im1" });
-    await imp.write("uploadFile", { path: "data/a", bytes: new Uint8Array([1, 2, 3]) });
+    await imp.write("uploadFile", {
+      path: "records/entry/000000.ndjson",
+      bytes: new Uint8Array([1, 2, 3]),
+    });
     const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
     expect(failed?.retryable).toBe(false);
     expect(failed?.outcomeUnknown).toBeFalsy();

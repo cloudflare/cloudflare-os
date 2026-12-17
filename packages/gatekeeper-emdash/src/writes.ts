@@ -593,6 +593,17 @@ export function requireFutureSchedule(value: unknown) {
     throw new ActionApplyError("The publication time has passed. Choose a new time in the future.");
 }
 
+// createImport stages the manifest. The remaining package files are index
+// and record chunks or media blobs. EmDash checks the kind and declaration.
+function importFilePath(path: unknown) {
+  if (
+    typeof path !== "string" ||
+    !/^(?:(?:index|records\/[a-z_]{1,512})\/[0-9]{6}\.ndjson|media\/[0-9a-f]{64})$/.test(path)
+  )
+    throw new ActionApplyError("Invalid import file path. Use the exact path from missingFiles().");
+  return filePath(path);
+}
+
 export function projectChange(ref: Ref, method: string, args: Data) {
   requireWriteAccess(ref, method, args);
   checkContentKeys(ref, method, args);
@@ -609,6 +620,10 @@ export function projectChange(ref: Ref, method: string, args: Data) {
     throw new ActionApplyError(
       "Wait for EmDash to save the collection before editing existing fields.",
     );
+  if (op === "Import.uploadFile") {
+    importFilePath(args.path);
+    return { path: args.path };
+  }
   if (op === "Menu.delete") return {};
   if (op === "Menu.addItem") return { item: menuInput(obj(args.item)), parentId: args.parentId };
   if (op === "Menu.deleteItem") return { id: args.id };
@@ -1893,7 +1908,7 @@ export async function sendChange(
         post(transfer + "exports/" + id() + "/advance"),
       );
     case "Import.uploadFile": {
-      const relative = filePath(a.path);
+      const relative = importFilePath(a.path);
       // One page catches common mismatches before sending bytes. Files on
       // later pages and already verified uploads are checked by the exact PUT.
       const page = await api.get(imp() + "/missing", { limit: 100 });
