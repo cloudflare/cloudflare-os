@@ -940,17 +940,6 @@ function simulateList(
       const label = obj(a.patch).label;
       if (row && label) row.label = label;
     }
-    if (
-      x.ref.kind === "Taxonomy" &&
-      (op === "Taxonomies.list" || (op === "Taxonomy.translations" && owned))
-    ) {
-      for (let index = items.length - 1; index >= 0; index--) {
-        const item = items[index];
-        if (item.name !== x.ref.id) continue;
-        if (x.method === "delete") items.splice(index, 1);
-        else if (x.method === "update") editTaxonomy(item, obj(a.patch));
-      }
-    }
     if (owned && ["Redirects.list", "Users.list"].includes(op)) {
       const i = items.findIndex((y) => y.id === a.id);
       if (i < 0) continue;
@@ -1199,6 +1188,9 @@ export async function overlay(
   // Moderation folds decisions during lookup to merge filtered inbox pages.
   if (
     r.kind === "Moderation" ||
+    // Definition reads already replay edits across every handle in the family.
+    (r.kind === "Taxonomy" && (method === "read" || method === "translations")) ||
+    (r.kind === "Taxonomies" && method === "list") ||
     // A sorted cursor can still be scanning all statuses after its
     // final pending action settles. Filter rows and their needs together.
     (!changes.length &&
@@ -1431,8 +1423,6 @@ export async function overlay(
         Object.assign(value, patch);
       } else if (r.kind === "Section" && x.method === "update")
         editSection(value, obj(x.args.patch));
-      else if (r.kind === "Taxonomy" && x.method === "update")
-        editTaxonomy(value, obj(x.args.patch));
       else if (x.method === "update" || x.method === "updateSettings")
         Object.assign(value, obj(x.args.patch ?? x.args.changes ?? x.args.settings ?? {}));
       if (x.method === "rename") Object.assign(value, x.args);

@@ -14783,6 +14783,114 @@ describe("domain behavior and observer coverage", () => {
       { locale: "fr" },
     );
   });
+  it.each(["saved", "pending"])(
+    "shows removals and stops a collection replacement through a %s handle when links change",
+    async (mode) => {
+      const { session, queue, get, send, actions } = setup();
+      const root = await session({ kind: "Taxonomies" });
+      const saved = {
+        id: "en",
+        locale: "en",
+        name: "topics",
+        translationGroup: "group",
+        hierarchical: true,
+        collections: ["posts"],
+      };
+      const translated = { ...saved, id: "fr", locale: "fr" };
+      get.mockImplementation(async (path, options) =>
+        path === "taxonomies"
+          ? { taxonomies: [saved] }
+          : { taxonomy: options?.locale === "fr" ? translated : saved },
+      );
+      const key =
+        mode === "saved"
+          ? saved.name
+          : await root.write("create", {
+              input: { name: saved.name, locale: "fr", label: "Sujets", translationOf: saved.id },
+            });
+      const family = root.child("Taxonomy", key);
+      const locale = mode === "saved" ? "en" : "fr";
+      await family.write("update", { patch: { locale, collections: [] } });
+      const [id, description] = queue.submitAction.mock.calls.at(-1)!;
+      expect(description.autoApprovable).toBe(false);
+      expect(JSON.stringify(description)).toContain("Collection links to remove");
+      expect(JSON.stringify(description)).toContain("posts");
+      expect(JSON.stringify(description)).toContain("hides");
+      expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+        requirements(origin, [["taxonomies"]]),
+      );
+      expect(await family.read("read", { locale })).toMatchObject({ collections: [] });
+      saved.collections.push("pages");
+      expect(await family.read("read", { locale })).toMatchObject({
+        collections: ["posts", "pages"],
+      });
+      if (mode === "pending") {
+        send.mockResolvedValueOnce({ taxonomy: translated });
+        await actions.apply(queue.submitAction.mock.calls[0][0]);
+        send.mockClear();
+      }
+      await expect(actions.apply(id)).rejects.toThrow("visible taxonomy collections changed");
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+  it("compares visible collection sets in order across replacements and authorizes before showing removals", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const root = await session({ kind: "Taxonomies" });
+    const saved = { id: "en", locale: "en", name: "topics", collections: ["posts", "pages"] };
+    get.mockResolvedValue({ taxonomy: saved });
+    const family = root.child("Taxonomy", saved.name);
+    const replace = (collections: string[]) =>
+      family.write("update", { patch: { locale: "en", collections } });
+    queue.authorizeObservation.mockRejectedValueOnce(new Error("Cannot share"));
+    await expect(replace([])).rejects.toThrow("Cannot share");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    await replace(["news"]);
+    await replace([]);
+    const [[first], [second, description]] = queue.submitAction.mock.calls;
+    expect(JSON.stringify(description)).toContain("news");
+    saved.collections = ["pages", "posts", "pages"];
+    await actions.apply(first);
+    saved.collections = ["news"];
+    await actions.apply(second);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+  it("uses pending translations when previewing the named family and checking parent edits", async () => {
+    const { session, get, queue } = setup();
+    const root = await session({ kind: "Taxonomies" }, "editing");
+    const other = await session({ kind: "Taxonomies" }, "other");
+    const saved = {
+      id: "en",
+      locale: "en",
+      name: "topics",
+      label: "Topics",
+      translationGroup: "group",
+      hierarchical: true,
+      collections: ["posts"],
+    };
+    get.mockImplementation(async (path) =>
+      path === "taxonomies" ? { taxonomies: [saved] } : { taxonomy: saved },
+    );
+    const family = root.child("Taxonomy", saved.name);
+    const key = await root.write("create", {
+      input: { name: saved.name, locale: "fr", label: "Sujets", translationOf: saved.id },
+    });
+    const translated = root.child("Taxonomy", key);
+    await translated.write("update", {
+      patch: { locale: "fr", hierarchical: false, collections: ["news"] },
+    });
+    const expected = { hierarchical: false, collections: ["news"], label: "Topics" };
+    expect(await family.read("read")).toMatchObject(expected);
+    expect(await root.read("list")).toMatchObject([expected]);
+    expect(await translated.read("read", { locale: "en" })).toMatchObject(expected);
+    const child = { input: { label: "Child", parentId: "parent" } };
+    const count = queue.submitAction.mock.calls.length;
+    await expect(family.write("createTerm", child)).rejects.toThrow("flat");
+    expect(queue.submitAction.mock.calls.length).toBe(count);
+    await other.child("Taxonomy", saved.name).write("createTerm", child);
+    saved.translationGroup = "replacement";
+    expect(await family.read("read")).toMatchObject({ hierarchical: true, collections: ["posts"] });
+    await family.write("createTerm", child);
+  });
   it("previews local labels on the target definition and shared fields on all locales", async () => {
     const { session, get, queue, actions, send } = setup();
     const directory = await session({ kind: "Taxonomies" });
@@ -14793,6 +14901,7 @@ describe("domain behavior and observer coverage", () => {
       locale: "de",
       label: "Themen",
       labelSingular: "Thema",
+      collections: [],
     };
     const en = {
       id: "en-1",
@@ -14800,6 +14909,7 @@ describe("domain behavior and observer coverage", () => {
       locale: "en",
       label: "Topics",
       labelSingular: "Topic",
+      collections: [],
     };
     get.mockImplementation(async (path, params) => {
       if (path === "taxonomies")

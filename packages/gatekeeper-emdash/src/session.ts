@@ -37,6 +37,7 @@ import {
   pendingByline,
   pendingTaxonomy,
   taxonomyLocaleMatches,
+  taxonomyCollections,
   previewBylineFields,
   checkBylineFields,
   checkAttachments,
@@ -888,8 +889,6 @@ export class Actions {
           }
           if (!(await taxonomyLocaleMatches(this.api, obj(base.value), args.locale)))
             throw new Error(wait);
-          // The named family read already included its pending edits.
-          base = await overlay(base, r, method, args, relevant, true);
         } else {
           if (!input.locale)
             throw new Error(
@@ -1224,11 +1223,18 @@ export class Actions {
       obj(input.patch).slug !== undefined
     )
       throw new ActionApplyError("Wait for the byline to be saved before changing its slug.");
+    const preview: ChangePreview = {};
     if (
       (r.kind === "Layout" && method === "createMenu") ||
       (r.kind === "Taxonomies" && method === "create")
     )
-      await checkTranslationSource(this.api, r, method, input, this.#pending(view, epoch));
+      preview.targetId = await checkTranslationSource(
+        this.api,
+        r,
+        method,
+        input,
+        this.#pending(view, epoch),
+      );
     if (r.kind === "Taxonomy" && (method === "createTerm" || method === "updateTerm"))
       await checkTermParent(this.api, r, method, input, this.#pending(view, epoch));
     if (method === "deleteTerm")
@@ -1270,7 +1276,6 @@ export class Actions {
       Object.assign(input, inventory);
     }
     let requiresReview = false;
-    const preview: ChangePreview = {};
     if (r.kind === "Menu" && method === "replaceItems") {
       await requireMenuTool(this.api);
       if (temporary(r.id)) {
@@ -1357,7 +1362,22 @@ export class Actions {
         );
       requiresReview = collectionClears(settings).length > 0;
     } else if (r.kind === "Taxonomy" && method === "update" && temporary(r.id)) {
-      requiresReview = clearsTaxonomyLabel(obj(input.patch));
+      const patch = obj(input.patch);
+      requiresReview = clearsTaxonomyLabel(patch);
+      if (patch.collections !== undefined) {
+        const pending = this.#pending(view, epoch);
+        const create = pending.find(
+          (x) => x.key === r.id && x.ref.kind === "Taxonomies" && x.method === "create",
+        );
+        if (!create) throw new ActionApplyError("Reopen this taxonomy after creation.");
+        const { value } = await pendingTaxonomy(
+          this.api,
+          obj(create.args.input),
+          pending,
+          create.key,
+        );
+        preview.previousTaxonomyCollections = taxonomyCollections(value);
+      }
     } else if (method === "updateTerm" && (temporary(r.id) || temporary(input.id))) {
       if (obj(input.patch).slug !== undefined)
         throw new ActionApplyError("Wait for the term to be saved before changing its slug.");
@@ -1372,7 +1392,7 @@ export class Actions {
       const check: EditCheck = { preview, threadPages: this.#threadPages(r, epoch) };
       if (r.kind === "Taxonomy" && method === "update") {
         preview.taxonomyRowId = variant?.taxonomyRowId;
-        if (clearsTaxonomyLabel(obj(input.patch))) check.taxonomyEdits = this.#pending(view, epoch);
+        check.taxonomyEdits = this.#pending(view, epoch);
       }
       if (r.kind === "CollectionModel" && method === "update") {
         const settings = obj(input.settings);
@@ -1446,6 +1466,13 @@ export class Actions {
     }
     if (method === "unschedule" && !preview.cancelScheduledAt)
       throw new ActionApplyError("Wait for the schedule to be saved before cancelling it.");
+    if (preview.previousTaxonomyCollections !== undefined)
+      await authorize(view.queue, {
+        title: "Review EmDash taxonomy links",
+        description: "Show visible collection links and which ones this change removes.",
+        subresources: requirements(this.grant.origin, [["taxonomies"]]),
+        containsRestrictedData: false,
+      });
     if (preview.previousColumns !== undefined)
       await authorize(view.queue, {
         title: "Review EmDash collection columns",

@@ -400,6 +400,14 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   }
   if (x.previousImage)
     preview.json("Current image", pick(x.previousImage, "size width height focalX focalY"));
+  if (x.previousTaxonomyCollections !== undefined) {
+    const next = obj(x.args.patch).collections;
+    preview.json("Current visible collections", x.previousTaxonomyCollections);
+    const removed = x.previousTaxonomyCollections.filter(
+      (slug) => !Array.isArray(next) || !next.includes(slug),
+    );
+    if (removed.length) preview.json("Collection links to remove", removed);
+  }
   if (x.previousColumns !== undefined) {
     const next = obj(obj(x.args.settings).admin).listColumns;
     if (x.previousColumns === null) preview.inline("Current columns", "EmDash defaults");

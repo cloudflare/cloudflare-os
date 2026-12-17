@@ -14,7 +14,6 @@ import {
   validMenuPositions,
   nextMenuPosition,
   termUrlMatches,
-  editTaxonomy,
   matchesMenuSubtree,
   changesAllMenuItems,
   type menuSubtree,
@@ -69,6 +68,9 @@ import {
   termPreview,
   effectiveTermChanges,
   pendingTaxonomy,
+  replayTaxonomy,
+  taxonomyCollections,
+  matchesTaxonomyCollections,
   bylineConflict,
   entryModel,
   referenceConflict,
@@ -108,6 +110,7 @@ export interface ChangePreview {
   targetId?: string;
   targetFingerprint?: string;
   taxonomyRowId?: string;
+  previousTaxonomyCollections?: string[];
   previousBylineSlug?: string;
   previousRedirect?: Data;
   previousColumns?: string[] | null;
@@ -1090,6 +1093,7 @@ export async function checkTranslationSource(
   }
   if (explicit)
     await pendingTaxonomy(api, input, pending, undefined, temporary(id) ? undefined : original);
+  return group;
 }
 
 /** Rule 1. Clearing saved copy, keywords or a preview removes content. */
@@ -1307,7 +1311,14 @@ export async function sendChange(
     route(api, "content_" + name, { collection: r.collection, id: r.id, ...params }, rest, true);
   await ensureParent(api, r);
   await checkTermParent(api, r, method, a);
-  await checkTranslationSource(api, r, method, a);
+  const sourceGroup = await checkTranslationSource(api, r, method, a);
+  if (
+    r.kind === "Taxonomies" &&
+    method === "create" &&
+    change.targetId &&
+    change.targetId !== sourceGroup
+  )
+    throw new ActionApplyError("The taxonomy translation source changed. Select the family again.");
   if (r.kind === "Menu" && method === "replaceItems") await requireMenuTool(api);
   let layout: Data | undefined;
   if (layoutChild(r)) {
@@ -1346,6 +1357,14 @@ export async function sendChange(
     if (taxonomyGroup(saved) !== change.targetId)
       throw new ActionApplyError(
         "The taxonomy family changed. Select it again and submit a new change.",
+      );
+    if (
+      method === "update" &&
+      patch.collections !== undefined &&
+      !matchesTaxonomyCollections(saved, change.previousTaxonomyCollections)
+    )
+      throw new ActionApplyError(
+        "The visible taxonomy collections changed. Reread the definition and review the replacement again.",
       );
     if (change.auto && method === "update" && clearsTaxonomyLabel(patch, saved))
       throw new ActionApplyError(
@@ -2221,17 +2240,15 @@ export async function checkEdit(
     preview.targetId = taxonomyGroup(saved);
     if (method === "update") {
       preview.taxonomyRowId = str(saved.id);
-      const effective = { ...saved };
-      for (const prior of check.taxonomyEdits ?? []) {
-        if (
-          prior.ref.kind === "Taxonomy" &&
-          prior.ref.id === r.id &&
-          prior.method === "update" &&
-          prior.targetId === preview.targetId &&
-          (!prior.taxonomyRowId || prior.taxonomyRowId === saved.id)
-        )
-          editTaxonomy(effective, obj(prior.args.patch));
-      }
+      const { value: effective, deleted } = replayTaxonomy(
+        str(r.id),
+        saved,
+        check.taxonomyEdits ?? [],
+      );
+      if (deleted)
+        throw new ActionApplyError("Wait for the taxonomy deletion decision before editing.");
+      if (obj(a.patch).collections !== undefined)
+        preview.previousTaxonomyCollections = taxonomyCollections(effective);
       return clearsTaxonomyLabel(obj(a.patch), effective);
     }
   }

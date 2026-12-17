@@ -1609,117 +1609,157 @@ export async function pendingTaxonomy(
     const data = await currentRow(api.get("taxonomies/" + seg(name)));
     if (data) saved = record(data);
   }
+  if (
+    saved &&
+    (saved.name !== name ||
+      typeof saved.hierarchical !== "boolean" ||
+      !Array.isArray(saved.collections))
+  )
+    throw new Error("Wait for EmDash to save the taxonomy before reading the shared structure.");
+  const preview = replayTaxonomy(name, saved, pending, { input, creationKey });
+  if (preview.deleted)
+    throw new ActionApplyError(
+      "Wait for the taxonomy deletion decision before using this variant.",
+    );
+  return preview;
+}
+
+/** The approval concerns the visible set. Provider order and duplicates do not change it. */
+export function taxonomyCollections(row: Data) {
+  if (!Array.isArray(row.collections))
+    throw new ActionApplyError("Reread the taxonomy before replacing its collections.");
+  return [...new Set(row.collections.map((slug) => str(slug)))].toSorted();
+}
+
+/** Old approvals with no baseline cannot replace the links visible today. */
+export function matchesTaxonomyCollections(row: Data, previous?: string[]) {
+  return !!previous && matchesTaxonomyStructure({ collections: previous }, row);
+}
+
+/** Replay named and provisional handles together in branch order. A saved
+ * name matches only its recorded group. Labels remain local to one row. */
+export function replayTaxonomy(
+  name: string,
+  saved: Data | undefined,
+  pending: Change[],
+  creating?: { input: Data; creationKey?: string },
+) {
   const group = saved && taxonomyGroup(saved);
   const variants = new Set<string>();
-  const value: Data = { ...pick(input, "name label labelSingular locale"), id: creationKey };
-  const blockedParents = new Set<string>();
-  if (saved) {
-    if (
-      saved.name !== name ||
-      typeof saved.hierarchical !== "boolean" ||
-      !Array.isArray(saved.collections)
-    )
-      throw new Error("Wait for EmDash to save the taxonomy before reading the shared structure.");
-    Object.assign(value, pick(saved, "hierarchical collections"));
-  }
-  for (const change of pending) {
-    if (change.ref.kind === "Taxonomies" && change.method === "create") {
-      const definition = obj(change.args.input);
-      if (definition.name !== name) continue;
-      if (saved || variants.size) {
-        if (change.key === creationKey) requireTaxonomyStructure(input, value);
-        else if (!matchesTaxonomyStructure(definition, value)) continue;
-      } else {
-        value.hierarchical = definition.hierarchical ?? false;
-        value.collections = Array.isArray(definition.collections)
-          ? [...new Set(definition.collections)]
-          : [];
+  const changes: Change[] = [];
+  const value: Data = creating
+    ? {
+        ...pick(saved ?? {}, "hierarchical collections"),
+        ...pick(creating.input, "name label labelSingular locale"),
+        id: creating.creationKey,
       }
-      if (change.key === creationKey && temporary(source) && !variants.has(source))
-        throw new Error(
-          "Wait for the translation source to be saved before reading this taxonomy.",
-        );
+    : { ...saved };
+  let deleted = false;
+  for (const change of pending) {
+    const { ref, method, args } = change;
+    if (ref.kind === "Taxonomies" && method === "create") {
+      const input = obj(args.input);
+      if (input.name !== name) continue;
+      if (
+        (change.targetId && change.targetId !== group) ||
+        (temporary(input.translationOf) && !variants.has(input.translationOf))
+      ) {
+        if (change.key === creating?.creationKey)
+          throw new Error(
+            "Wait for the translation source to be saved before reading this taxonomy.",
+          );
+        continue;
+      }
+      if (saved || variants.size) {
+        if (change.key === creating?.creationKey) requireTaxonomyStructure(input, value);
+        else if (!matchesTaxonomyStructure(input, value)) continue;
+      } else {
+        value.hierarchical = input.hierarchical ?? false;
+        value.collections = input.collections === undefined ? [] : taxonomyCollections(input);
+      }
       variants.add(change.key);
       continue;
     }
-    if (change.ref.kind !== "Taxonomy") continue;
-    const key = change.ref.id;
-    if (temporary(key) ? !variants.has(key) : key !== name || !group || change.targetId !== group)
+    if (ref.kind !== "Taxonomy") continue;
+    const key = ref.id;
+    const provisional = temporary(key);
+    if (provisional ? !variants.has(key) : key !== name) continue;
+    if (
+      !provisional &&
+      ["update", "delete", "createTerm"].includes(method) &&
+      (!group || change.targetId !== group)
+    )
       continue;
-    if (change.method === "delete")
-      throw new Error("Wait for the taxonomy deletion decision before using this variant.");
-    if (change.method === "update") editTaxonomy(value, obj(change.args.patch));
-    // Disabling hierarchy does not unlink existing children. Check each
-    // attachment at its own position in the journal, including sibling edits.
-    if (value.hierarchical !== true && setsTermParent(change.method, change.args))
-      blockedParents.add(change.key);
+    if (method === "delete") {
+      deleted = true;
+      break;
+    }
+    if (method === "update") {
+      const patch = obj(args.patch);
+      if (
+        change.taxonomyRowId &&
+        value.locale === patch.locale &&
+        change.taxonomyRowId !== value.id
+      )
+        continue;
+      if (
+        patch.collections !== undefined &&
+        !matchesTaxonomyCollections(value, change.previousTaxonomyCollections)
+      )
+        continue;
+      editTaxonomy(value, patch);
+      continue;
+    }
+    if (!["createTerm", "updateTerm", "reorderTerms", "deleteTerm"].includes(method)) continue;
+    if (method === "createTerm" && termInputIssue(obj(args.input))) continue;
+    if (method === "updateTerm" && termInputIssue(obj(args.patch))) continue;
+    // Turning off hierarchy leaves earlier links intact.
+    if (value.hierarchical !== true && setsTermParent(method, args)) continue;
+    changes.push(provisional && saved ? { ...change, ref: { ...ref, id: name } } : change);
   }
-  if (!creationKey && (saved || variants.size)) requireTaxonomyStructure(input, value);
-  return { value, blockedParents };
+  if (creating && !creating.creationKey && (saved || variants.size))
+    requireTaxonomyStructure(creating.input, value);
+  return { value, changes, deleted };
 }
 
-/** Hierarchy is shared by every locale. Switching it off leaves existing
- * links in place, but EmDash rejects an entire edit that sets a new parent. */
+/** Use the structure in force when each term edit was submitted. */
 export async function effectiveTermChanges(
   api: Source,
   r: Ref,
   pending: Change[],
   checkParent = false,
 ) {
-  const family = pending.filter(
-    (x) =>
-      x.ref.kind === "Taxonomy" &&
-      x.ref.id === r.id &&
-      (x.method !== "createTerm" || !termInputIssue(obj(x.args.input))) &&
-      (x.method !== "updateTerm" || !termInputIssue(obj(x.args.patch))),
-  );
-  let hierarchical = false;
-  let blockedParents: Set<string> | undefined;
-  let definitionId: string | undefined;
-  if (
+  if (temporary(r.id)) {
+    const create = pending.find(
+      (x) => x.ref.kind === "Taxonomies" && x.method === "create" && x.key === r.id,
+    );
+    if (!create) throw new Error("The creating action is no longer pending. Reopen the taxonomy.");
+    const { value, changes } = await pendingTaxonomy(
+      api,
+      obj(create.args.input),
+      pending,
+      create.key,
+    );
+    return { changes, hierarchical: value.hierarchical === true };
+  }
+  const name = str(r.id);
+  const needsDefinition =
     checkParent ||
-    family.some(
-      (x) => x.method === "delete" || x.method === "createTerm" || setsTermParent(x.method, x.args),
-    )
-  ) {
-    if (temporary(r.id)) {
-      const create = pending.find(
-        (x) => x.ref.kind === "Taxonomies" && x.method === "create" && x.key === r.id,
-      );
-      if (!create)
-        throw new Error("The creating action is no longer pending. Reopen the taxonomy.");
-      const preview = await pendingTaxonomy(api, obj(create.args.input), pending, create.key);
-      hierarchical = preview.value.hierarchical === true;
-      blockedParents = preview.blockedParents;
-    } else {
-      const definition = record(await api.get("taxonomies/" + seg(r.id)));
-      hierarchical = definition.hierarchical === true;
-      definitionId = taxonomyGroup(definition);
-      if (definitionId && family.some((x) => x.method === "delete" && x.targetId === definitionId))
-        throw new Error("Wait for the taxonomy deletion decision before using its terms.");
-    }
-  }
-  const changes: Change[] = [];
-  for (const change of family) {
-    const { method, args } = change;
-    if (
-      method === "update" &&
-      !temporary(r.id) &&
-      change.targetId === definitionId &&
-      obj(args.patch).hierarchical !== undefined
-    )
-      hierarchical = obj(args.patch).hierarchical === true;
-    if (!["updateTerm", "createTerm", "reorderTerms", "deleteTerm"].includes(method)) continue;
-    if (method === "createTerm" && change.targetId !== definitionId) continue;
-    if (
-      blockedParents
-        ? blockedParents.has(change.key)
-        : !hierarchical && setsTermParent(method, args)
-    )
-      continue;
-    changes.push(change);
-  }
-  return { changes, hierarchical };
+    pending.some(
+      (x) =>
+        (x.ref.kind === "Taxonomy" &&
+          x.ref.id === name &&
+          (x.method === "delete" ||
+            (x.method === "createTerm" && !termInputIssue(obj(x.args.input))) ||
+            (x.method === "updateTerm" &&
+              !termInputIssue(obj(x.args.patch)) &&
+              setsTermParent(x.method, x.args)))) ||
+        (x.ref.kind === "Taxonomies" && x.method === "create" && obj(x.args.input).name === name),
+    );
+  const definition = needsDefinition ? record(await api.get("taxonomies/" + seg(name))) : undefined;
+  const { value, changes, deleted } = replayTaxonomy(name, definition, pending);
+  if (deleted) throw new Error("Wait for the taxonomy deletion decision before using its terms.");
+  return { changes, hierarchical: value.hierarchical === true };
 }
 
 /** EmDash resolves configured aliases when filtering terms, but does not
@@ -1891,23 +1931,6 @@ export async function lookup(
     if (typeof row.id === "string" && row.createdAt !== undefined)
       fieldCreatedAt.set(row.id, String(row.createdAt));
     return projectField(row);
-  }
-  function checkDefinitionTarget(row: Data) {
-    for (const change of pending) {
-      if (
-        change.ref.kind !== "Taxonomy" ||
-        (change.method !== "update" && change.method !== "delete")
-      )
-        continue;
-      if (change.ref.id !== (row.name ?? r.id)) continue;
-      if (
-        change.targetId !== taxonomyGroup(row) ||
-        (change.taxonomyRowId &&
-          row.locale === obj(change.args.patch).locale &&
-          change.taxonomyRowId !== row.id)
-      )
-        staleActions.add(change.key);
-    }
   }
   function checkBlockTarget(row: Data) {
     for (const change of pending) {
@@ -2849,8 +2872,9 @@ export async function lookup(
             : record(await api.get("taxonomies/" + seg(x.name), { locale: x.locale }));
         if (r.pin && taxonomyGroup(value) !== r.pin)
           throw new Error("The taxonomy changed. Select it again.");
-        checkDefinitionTarget(value);
-        items.push(pick(assertId(value, x.id), taxonomyKeys));
+        assertId(value, x.id);
+        const preview = replayTaxonomy(str(value.name ?? r.id), value, pending);
+        if (!preview.deleted) items.push(pick(preview.value, taxonomyKeys));
       }
       return result(items);
     }
@@ -2858,9 +2882,10 @@ export async function lookup(
       const x = record(await api.get("taxonomies/" + id(), { locale }));
       if (r.pin && taxonomyGroup(x) !== r.pin)
         throw new Error("The taxonomy changed. Select it again.");
-      checkDefinitionTarget(x);
+      const preview = replayTaxonomy(str(r.id), x, pending);
+      if (preview.deleted) throw new Error("This resource was deleted.");
       add("taxonomies", x.locale);
-      return result(pick(x, taxonomyKeys));
+      return result(pick(preview.value, taxonomyKeys));
     }
     case "Taxonomy.listTerms":
     case "Taxonomy.getTerm":

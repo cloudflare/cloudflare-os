@@ -1014,6 +1014,7 @@ export interface EmDashEditableTaxonomy extends EmDashTaxonomy {
    * Clearing it requires approval. Hierarchy and collection
    * assignments apply to every variant. Supplying collections replaces the entire
    * list, including hidden links to deleted collections, and requires approval.
+   * If visible links change before approval, reread the family and submit again.
    */
   update(patch: {
     locale: string;
