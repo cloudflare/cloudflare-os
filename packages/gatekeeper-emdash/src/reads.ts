@@ -2127,15 +2127,6 @@ export async function lookup(
       const path =
         collectionPath(collectionSlug()) +
         (trash ? "/trash" : translations ? "/" + seg(a.entryId) + "/translations" : "");
-      if (translations) {
-        // The provider also resolves slugs. A slug is not a stable observer requirement.
-        const source = await entry(api, {
-          kind: "Entry",
-          collection: collectionSlug(),
-          id: str(a.entryId),
-        });
-        add(draft ? "draft" : "published", collectionSlug(), source.item.id);
-      }
       // Two independent cursors cannot establish a shared sort boundary.
       // For an explicit creation-time sort, scan the ordered provider stream
       // once and apply the status filter after previewing each row.
@@ -2163,6 +2154,10 @@ export async function lookup(
         : resume && !resume.main
           ? { items: [] }
           : await sizedPage(api, path, params, query.limit);
+      // The route accepts slugs too. Verify the stable ID in the variants
+      // before recording any of them, without downloading the working copy.
+      if (translations && !rows(main.items).some((row) => row.id === a.entryId))
+        throw new Error("EmDash returned a different resource. Select it again.");
       // Empty pages and rows containing only a conventional title need no
       // schema lookup. Pending edits and supplemental pages can add other fields.
       if (

@@ -58,6 +58,7 @@ import {
   checkEdit,
   contentTransport,
   termEditNeedsReview,
+  clearsTaxonomyLabel,
   projectChange,
   requireWidgetOrder,
   requireTrashVersion,
@@ -1299,6 +1300,8 @@ export class Actions {
           "Wait for EmDash to save the collection before replacing its list columns.",
         );
       requiresReview = collectionClears(settings).length > 0;
+    } else if (r.kind === "Taxonomy" && method === "update" && temporary(r.id)) {
+      requiresReview = clearsTaxonomyLabel(obj(input.patch));
     } else if (method === "updateTerm" && (temporary(r.id) || temporary(input.id))) {
       if (obj(input.patch).slug !== undefined)
         throw new ActionApplyError("Wait for the term to be saved before changing its slug.");

@@ -973,6 +973,26 @@ function targetsTaxonomy(r: Ref, method: string) {
   return r.kind === "Taxonomy" && ["delete", "update", "createTerm"].includes(method);
 }
 
+// Definition GET falls back to a different locale if the selected one
+// disappears. A PUT addresses the exact locale and must use its labels.
+async function taxonomyTarget(api: Source, r: Ref, method: string, args: Data) {
+  const patch = method === "update" ? obj(args.patch) : undefined;
+  const path = "taxonomies/" + seg(r.id);
+  const data = await currentRow(patch ? api.get(path, { locale: patch.locale }) : api.get(path));
+  if (!data) throw new ActionApplyError("The taxonomy is missing. Select it again.");
+  const saved = record(data);
+  if (patch && saved.locale !== patch.locale)
+    throw new ActionApplyError(
+      "The taxonomy locale is unavailable. Read its translations and select it again.",
+    );
+  return saved;
+}
+
+/** Rule 1. Clearing a localized label removes saved content. */
+export function clearsTaxonomyLabel(patch: Data, saved?: Data) {
+  return clearedKeys(patch, ["label", "labelSingular"]).some((key) => !saved || !!saved[key]);
+}
+
 /** Menu and taxonomy translations share a name. Only their labels vary. */
 export async function checkTranslationSource(
   api: Source,
@@ -1260,10 +1280,14 @@ export async function sendChange(
       throw new ActionApplyError("Removing saved section content requires manual review.");
   }
   if (targetsTaxonomy(r, method)) {
-    const current = await currentRow(api.get(taxonomy()));
-    if (!current || taxonomyGroup(record(current)) !== change.targetId)
+    const saved = await taxonomyTarget(api, r, method, a);
+    if (taxonomyGroup(saved) !== change.targetId)
       throw new ActionApplyError(
         "The taxonomy family changed. Select it again and submit a new change.",
+      );
+    if (change.auto && method === "update" && clearsTaxonomyLabel(patch, saved))
+      throw new ActionApplyError(
+        "Clearing a saved taxonomy label requires manual review. Submit it again.",
       );
   }
   if (r.kind === "Asset" && method !== "replaceImage") await asset(api, r);
@@ -2129,8 +2153,11 @@ export async function checkEdit(
     preview.targetFingerprint = target.targetFingerprint;
     return !!target.removesMetadata;
   }
-  if (preview && targetsTaxonomy(r, method))
-    preview.targetId = taxonomyGroup(record(await api.get("taxonomies/" + seg(r.id))));
+  if (preview && targetsTaxonomy(r, method)) {
+    const saved = await taxonomyTarget(api, r, method, a);
+    preview.targetId = taxonomyGroup(saved);
+    if (method === "update") return clearsTaxonomyLabel(obj(a.patch), saved);
+  }
   if (preview && layoutChild(r)) {
     const layout = await layoutRow(api, r, method);
     preview.targetId = str(layout.id);

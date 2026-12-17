@@ -211,9 +211,10 @@ export function verdict(ref: Ref, method: string, args: Data, requiresReview: bo
     // Rule 1. EmDash saves a blank name verbatim, erasing the old one.
     if (typeof patch.name !== "string" || !patch.name.trim()) return false;
   }
+  // Runtime checks include Rule 1 for clearing a saved localized taxonomy label.
+  if (requiresReview) return false;
   // Rule 5 covers publishing, deployment, live navigation, moderation and import execution.
-  if (requiresReview || ref.kind === "WidgetArea" || (ref.kind === "Menu" && method !== "rename"))
-    return false;
+  if (ref.kind === "WidgetArea" || (ref.kind === "Menu" && method !== "rename")) return false;
   // Rule 5 covers deploying a new route. Only a disabled new rule is inert.
   if (ref.kind === "Redirects" && (method !== "create" || obj(args.rule ?? {}).enabled !== false))
     return false;
@@ -351,6 +352,12 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   )
     summary =
       "Replace the collections linked to this taxonomy in every locale. This can change public term counts and remove links to deleted collections that EmDash hides from the list.";
+  if (
+    x.ref.kind === "Taxonomy" &&
+    x.method === "update" &&
+    obj(x.args.patch).labelSingular === null
+  )
+    summary += " Clear the singular label for the selected locale.";
   if (
     x.ref.kind === "Taxonomy" &&
     x.method === "updateTerm" &&

@@ -418,6 +418,32 @@ describe("observations", () => {
       requirements(origin, [["editorial", "posts"]]),
     ]);
   });
+  it("lists exact translations without loading a large entry, including when the requested ID comes last", async () => {
+    const { session, get, queue } = setup();
+    const posts = await session({ kind: "Collection", id: "posts" });
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/trash")) throw new ProviderError(403, "FORBIDDEN");
+      if (path === "content/posts/en1/translations")
+        return {
+          translations: [
+            { id: "fr1", locale: "fr", status: "published" },
+            { id: story.id, locale: "en", status: "published" },
+          ],
+        };
+      throw new ResponseTooLargeError();
+    });
+    expect(await posts.read("translations", { entryId: story.id })).toMatchObject([
+      { id: "fr1" },
+      { id: story.id },
+    ]);
+    expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+      requirements(origin, [
+        ["list", "posts"],
+        ["published", "posts", "fr1"],
+        ["published", "posts", story.id],
+      ]),
+    );
+  });
   it("rejects slugs before recording translation dependencies and checks stable IDs after a rename", async () => {
     const { api, session, get, queue } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
@@ -431,10 +457,12 @@ describe("observations", () => {
       "different resource",
     );
     expect(queue.authorizeObservation).not.toHaveBeenCalled();
-    expect(get.mock.calls.every(([path]) => !path.endsWith("/translations"))).toBe(true);
     expect(await posts.read("translations", { entryId: story.id })).toMatchObject([
       { id: story.id },
     ]);
+    expect(
+      get.mock.calls.every(([path]) => path.endsWith("/translations") || path.endsWith("/trash")),
+    ).toBe(true);
     const needs = queue.authorizeObservation.mock.calls[0][0].subresources!;
     expect(needs).toEqual(
       requirements(origin, [
@@ -14342,9 +14370,39 @@ describe("domain behavior and observer coverage", () => {
     await actions.apply(queue.submitAction.mock.calls[1][0]);
     expect(send).toHaveBeenCalledWith("DELETE", "taxonomies/topics", undefined, undefined);
   });
+  it("reviews a singular label removal only in its own locale and rechecks before dispatch", async () => {
+    const { session, queue, actions, send, get } = setup();
+    const family = (await session({ kind: "Taxonomies" })).child("Taxonomy", "topics");
+    const french: Data = { id: "fr", locale: "fr", translationGroup: "group" };
+    const english = { id: "en", locale: "en", translationGroup: "group", labelSingular: "Topic" };
+    get.mockImplementation(async (_path, params) => ({
+      taxonomy: params?.locale === "fr" ? french : english,
+    }));
+    const clear = (locale: string) =>
+      family.write("update", { patch: { locale, labelSingular: null } });
+    await expect(clear("de")).rejects.toThrow("taxonomy locale");
+    await clear("fr");
+    const [autoId, auto] = queue.submitAction.mock.calls[0];
+    expect(auto.autoApprovable).toBe(true);
+    french.labelSingular = "Sujet";
+    await expect(actions.apply(autoId)).rejects.toThrow("manual review");
+    expect(send).not.toHaveBeenCalled();
+    await clear("fr");
+    const [manualId, manual] = queue.submitAction.mock.calls[1];
+    expect(manual.autoApprovable).toBe(false);
+    expect(JSON.stringify(manual)).toContain("singular label");
+    await actions.apply(manualId);
+    expect(send).toHaveBeenCalledWith(
+      "PUT",
+      "taxonomies/topics",
+      { labelSingular: null },
+      { locale: "fr" },
+    );
+    expect(send).toHaveBeenCalledTimes(1);
+  });
   it("sends the definition locale only in the query when editing a taxonomy", async () => {
     const { session, queue, actions, send, get } = setup();
-    get.mockResolvedValue({ taxonomy: { id: "def", translationGroup: "family" } });
+    get.mockResolvedValue({ taxonomy: { id: "def", locale: "fr", translationGroup: "family" } });
     const taxonomy = (await session({ kind: "Taxonomies" })).child("Taxonomy", "topics");
     await taxonomy.write("update", { patch: { locale: "fr", label: "Sujets" } });
     expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(true);

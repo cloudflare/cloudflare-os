@@ -1002,7 +1002,8 @@ export interface EmDashTaxonomy {
 /** A taxonomy opened through Taxonomies. Writes target its current name. */
 export interface EmDashEditableTaxonomy extends EmDashTaxonomy {
   /**
-   * Pass the locale returned by read(). Labels are local. Hierarchy and collection
+   * Pass the locale returned by read(). Clearing a saved label requires approval
+   * and affects only that locale. Hierarchy and collection
    * assignments apply to every variant. Supplying collections replaces the entire
    * list, including hidden links to deleted collections, and requires approval.
    */
