@@ -35,6 +35,8 @@ import {
 import {
   prepareEntryRead,
   pendingByline,
+  pendingTaxonomy,
+  taxonomyLocaleMatches,
   previewBylineFields,
   checkBylineFields,
   checkAttachments,
@@ -884,8 +886,20 @@ export class Actions {
               throw new Error(wait, { cause: error });
             throw error;
           }
-          if (obj(base.value).locale !== args.locale) throw new Error(wait);
-        } else base = localRead(r, method, create);
+          if (!(await taxonomyLocaleMatches(this.api, obj(base.value), args.locale)))
+            throw new Error(wait);
+          // The named family read already included its pending edits.
+          base = await overlay(base, r, method, args, relevant, true);
+        } else {
+          if (!input.locale)
+            throw new Error(
+              "Wait for EmDash to choose the default taxonomy locale before reading this definition.",
+            );
+          base = {
+            needs: [["taxonomies"]],
+            value: await pendingTaxonomy(this.api, create, relevant),
+          };
+        }
       } else
         base =
           r.kind === "Byline"
@@ -986,7 +1000,7 @@ export class Actions {
     )
       await checkSectionPreviews(base, r, relevant);
     const result =
-      r.kind === "Byline" && temporary(r.id)
+      (r.kind === "Byline" || r.kind === "Taxonomy") && temporary(r.id)
         ? base
         : await overlay(base, r, method, args, relevant, !cursor);
     if (r.kind === "Menu" && method === "read")

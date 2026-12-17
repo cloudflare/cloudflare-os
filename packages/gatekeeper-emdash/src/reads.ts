@@ -28,6 +28,7 @@ import type { Change } from "./writes";
 import { deletesComments } from "./policy";
 import {
   entryTitle,
+  editTaxonomy,
   bylineUrlMatches,
   unavailableBylines,
   editedRedirectPaths,
@@ -1555,6 +1556,76 @@ async function previewBylinePage(
   );
 }
 
+/** A detail lookup falls back, while the filtered inventory matches
+ * configured locale paths and aliases without substituting another locale. */
+export async function taxonomyLocaleMatches(api: Source, row: Data, locale: unknown) {
+  if (row.locale === locale) return true;
+  const { items } = await collectRows(
+    (cursor) => api.get("taxonomies", { locale, ...(cursor && { cursor }) }),
+    "taxonomies",
+  );
+  return items.some((item) => item.id === row.id && item.name === row.name);
+}
+
+/** All variants with the same name inherit one structure, even when the
+ * caller omitted translationOf. Replay this branch's structural edits in order. */
+export async function pendingTaxonomy(api: Source, create: Change, pending: Change[]) {
+  const input = obj(create.args.input);
+  const name = str(input.name);
+  const source = input.translationOf;
+  let saved: Data | undefined;
+  if (source && !temporary(source)) {
+    const { items } = await collectRows(
+      (cursor) => api.get("taxonomies", cursor ? { cursor } : undefined),
+      "taxonomies",
+    );
+    saved = items.find((row) => row.id === source && row.name === name);
+    if (!saved)
+      throw new Error("The taxonomy translation source is missing. Read the family again.");
+  } else {
+    const data = await currentRow(api.get("taxonomies/" + seg(name)));
+    if (data) saved = record(data);
+  }
+  const group = saved && taxonomyGroup(saved);
+  const variants = new Set<string>();
+  const value: Data = { ...pick(input, "name label labelSingular locale"), id: create.key };
+  if (saved) {
+    if (
+      saved.name !== name ||
+      typeof saved.hierarchical !== "boolean" ||
+      !Array.isArray(saved.collections)
+    )
+      throw new Error("Wait for EmDash to save the taxonomy before reading the shared structure.");
+    Object.assign(value, pick(saved, "hierarchical collections"));
+  }
+  for (const change of pending) {
+    if (change.ref.kind === "Taxonomies" && change.method === "create") {
+      const definition = obj(change.args.input);
+      if (definition.name !== name) continue;
+      if (!saved && !variants.size) {
+        value.hierarchical = definition.hierarchical ?? false;
+        value.collections = Array.isArray(definition.collections)
+          ? [...new Set(definition.collections)]
+          : [];
+      }
+      if (change.key === create.key && temporary(source) && !variants.has(source))
+        throw new Error(
+          "Wait for the translation source to be saved before reading this taxonomy.",
+        );
+      variants.add(change.key);
+      continue;
+    }
+    if (change.ref.kind !== "Taxonomy") continue;
+    const key = change.ref.id;
+    if (temporary(key) ? !variants.has(key) : key !== name || !group || change.targetId !== group)
+      continue;
+    if (change.method === "delete")
+      throw new Error("Wait for the taxonomy deletion decision before using this variant.");
+    if (change.method === "update") editTaxonomy(value, obj(change.args.patch));
+  }
+  return value;
+}
+
 /** Hierarchy is shared by every locale. Switching it off leaves existing
  * links in place, but EmDash rejects an entire edit that sets a new parent. */
 export async function effectiveTermChanges(
@@ -1582,7 +1653,9 @@ export async function effectiveTermChanges(
       const create = pending.find(
         (x) => x.ref.kind === "Taxonomies" && x.method === "create" && x.key === r.id,
       );
-      hierarchical = !!create && obj(create.args.input).hierarchical === true;
+      if (!create)
+        throw new Error("The creating action is no longer pending. Reopen the taxonomy.");
+      hierarchical = (await pendingTaxonomy(api, create, pending)).hierarchical === true;
     } else {
       const definition = record(await api.get("taxonomies/" + seg(r.id)));
       hierarchical = definition.hierarchical === true;
@@ -1596,6 +1669,7 @@ export async function effectiveTermChanges(
     const { method, args } = change;
     if (
       method === "update" &&
+      !temporary(r.id) &&
       change.targetId === definitionId &&
       obj(args.patch).hierarchical !== undefined
     )

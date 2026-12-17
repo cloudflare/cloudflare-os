@@ -140,6 +140,8 @@ function withBlock(text: string) {
 function setup(binding: Grant = grant) {
   const get = vi.fn(async (path: string, _options?: Data): Promise<Data> => {
     if (path === "admin/transfer/imports/staged/plan") return stagedResponse;
+    if (path === "taxonomies/main" || path === "taxonomies/topics")
+      throw new ProviderError(404, "NOT_FOUND");
     if (path === "schema/collections") return { items: [model] };
     if (path === "schema/collections/posts") return { item: model };
     if (path === "revisions/old" || path === "revisions/saved")
@@ -7640,9 +7642,13 @@ describe("domain behavior and observer coverage", () => {
       label: "Topics",
       locale: "en",
       translationGroup: "group",
+      hierarchical: true,
+      collections: ["posts"],
     };
-    get.mockImplementation(async (path) =>
-      path === "taxonomies" ? { taxonomies: [saved] } : { taxonomy: saved },
+    get.mockImplementation(async (path, params) =>
+      path === "taxonomies"
+        ? { taxonomies: params?.locale === "de" ? [{ ...saved, id: "different" }] : [saved] }
+        : { taxonomy: saved },
     );
     const key = await root.write("create", {
       input: { name: "topics", label: "Sujets", locale: "fr", translationOf: saved.id },
@@ -7661,14 +7667,81 @@ describe("domain behavior and observer coverage", () => {
     expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
       requirements(origin, [["taxonomies", "en"]]),
     );
+    for (const locale of ["EN", "en-US"]) {
+      expect(await family.read("read", { locale })).toMatchObject({ id: saved.id, locale: "en" });
+      expect(get).toHaveBeenLastCalledWith("taxonomies", { locale });
+    }
     await expect(family.read("read", { locale: "de" })).rejects.toThrow("Wait for EmDash");
     get.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
     await expect(family.read("read", { locale: "de" })).rejects.toThrow("Wait for EmDash");
-    expect(queue.authorizeObservation).toHaveBeenCalledTimes(2);
+    expect(queue.authorizeObservation).toHaveBeenCalledTimes(4);
     const defaultKey = await root.write("create", { input: { name: "news", label: "News" } });
     await expect(root.child("Taxonomy", defaultKey).read("read")).rejects.toThrow(
       "default taxonomy locale",
     );
+  });
+  it.each(["explicit", "implicit", "pending"])(
+    "shares hierarchy and collections with a translation of an %s source",
+    async (mode) => {
+      const { session, get, queue } = setup();
+      const root = await session({ kind: "Taxonomies" }, "editing");
+      const input = {
+        name: "topics",
+        label: "Topics",
+        locale: "en",
+        hierarchical: true,
+        collections: ["posts"],
+      };
+      const sourceRow = { ...input, id: "en", translationGroup: "family" };
+      if (mode !== "pending")
+        get.mockImplementation(async (path) =>
+          path === "taxonomies" ? { taxonomies: [sourceRow] } : { taxonomy: sourceRow },
+        );
+      const translationOf =
+        mode === "pending"
+          ? await root.write("create", { input })
+          : mode === "explicit"
+            ? sourceRow.id
+            : undefined;
+      const original = root.child(
+        "Taxonomy",
+        mode === "pending" ? String(translationOf) : input.name,
+      );
+      const key = await root.write("create", {
+        input: { name: input.name, locale: "fr", label: "Sujets", translationOf },
+      });
+      const family = root.child("Taxonomy", key);
+      expect(await family.read("read")).toMatchObject({
+        id: key,
+        locale: "fr",
+        label: "Sujets",
+        hierarchical: true,
+        collections: ["posts"],
+      });
+      const child = { input: { label: "News", parentId: "root" } };
+      await family.write("createTerm", child);
+      await original.write("update", {
+        patch: { locale: "en", hierarchical: false, collections: ["pages"] },
+      });
+      expect(await family.read("read")).toMatchObject({
+        hierarchical: false,
+        collections: ["pages"],
+      });
+      const count = queue.submitAction.mock.calls.length;
+      await expect(family.write("createTerm", child)).rejects.toThrow("flat");
+      expect(queue.submitAction.mock.calls.length).toBe(count);
+    },
+  );
+  it("previews the flat default structure of a new family", async () => {
+    const { session } = setup();
+    const root = await session({ kind: "Taxonomies" });
+    const id = await root.write("create", {
+      input: { name: "topics", label: "Topics", locale: "en" },
+    });
+    expect(await root.child("Taxonomy", id).read("read")).toMatchObject({
+      hierarchical: false,
+      collections: [],
+    });
   });
   it("blocks a translation behind deletion of any variant in its family only in the deleting chat", async () => {
     const { session, get, queue, actions } = setup();
