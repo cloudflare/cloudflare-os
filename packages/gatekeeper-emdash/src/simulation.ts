@@ -1336,6 +1336,8 @@ export function overlay(
           "Wait for EmDash to assign the replacement menu item IDs before reading the menu.",
         );
       if (r.kind === "Menu" || r.kind === "WidgetArea") {
+        // A projected list is not the saved destination of a bulk replacement.
+        if (r.kind === "Menu" && x.method !== "rename") delete value.itemsVersion;
         const key = r.kind === "Menu" ? "items" : "widgets";
         const list = rows(value[key] ?? []);
         if (x.method === "addItem") {

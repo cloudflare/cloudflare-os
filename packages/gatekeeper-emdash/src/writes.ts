@@ -41,6 +41,7 @@ import {
 import {
   record,
   sectionFingerprint,
+  menuFingerprint,
   replacementVersion,
   readTransferStatus,
   verifiedImportPlan,
@@ -936,18 +937,6 @@ export async function requireMenuTool(api: Source) {
     throw new ActionApplyError(
       "Replacing all menu items requires the EmDash MCP menu_set_items tool. Enable MCP or edit individual links.",
     );
-}
-
-export function menuFingerprint(items: unknown) {
-  // Compare the persisted rows, including hierarchy and order, not resolved link previews.
-  return digest(
-    rows(items).map((item) =>
-      pick(
-        item,
-        "id menuId parentId sortOrder type referenceCollection referenceId customUrl label titleAttr target cssClasses createdAt locale translationGroup",
-      ),
-    ),
-  );
 }
 
 export function requireMenuSpace(members: Data[], parentId: unknown) {

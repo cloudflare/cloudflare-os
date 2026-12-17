@@ -31,6 +31,8 @@ import {
   checkBylineFields,
   checkSectionPreviews,
   sectionFingerprint,
+  menuFingerprint,
+  menuVersion,
   effectiveBylineChanges,
   collectionDeletion,
   entryModel,
@@ -52,7 +54,6 @@ import {
   requireReplacementGrant,
   requireMenuSpace,
   requireMenuTool,
-  menuFingerprint,
   checkTermDeletion,
   checkTermParent,
   checkTranslationSource,
@@ -1197,6 +1198,16 @@ export class Actions {
         check.selectedField = field;
       }
       requiresReview = await checkEdit(this.api, r, method, input, check);
+      if (
+        r.kind === "Menu" &&
+        method === "replaceItems" &&
+        (!preview.menuBaseline ||
+          args.expectedItemsVersion !==
+            (await menuVersion(this.api, preview.targetId, preview.menuBaseline)))
+      )
+        throw new ActionApplyError(
+          "Read the destination menu again and pass its current itemsVersion as expectedItemsVersion.",
+        );
     } else if (method === "update" && r.kind === "Entry") {
       // Until the prerequisite resolves we cannot compare retained block keys.
       const changes = obj(input.changes);

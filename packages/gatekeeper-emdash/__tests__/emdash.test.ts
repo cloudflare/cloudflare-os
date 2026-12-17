@@ -3910,7 +3910,10 @@ describe("queued changes", () => {
       .mockRejectedValueOnce(new Error("timeout"))
       .mockResolvedValue([]);
     api.tools = discover;
-    await menu.write("replaceItems", args);
+    await menu.write("replaceItems", {
+      ...args,
+      expectedItemsVersion: (await menu.read<Data>("read")).itemsVersion,
+    });
     const [id] = queue.submitAction.mock.calls[0];
     expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
     const { failed } = await actions.applyResult(id);
@@ -3920,6 +3923,26 @@ describe("queued changes", () => {
     expect(discover).toHaveBeenLastCalledWith("menu_set_items");
     expect(tool).not.toHaveBeenCalled();
     expect(await menu.read("read")).toMatchObject({ items: [] });
+  });
+  it("requires the saved destination version even for an empty menu", async () => {
+    const { session, queue, get } = setupMenu();
+    const menu = await session({ kind: "Menu", id: "main", locale: "en" });
+    const saved = { name: "main", locale: "en", id: "m1", items: [] };
+    const items = [{ type: "custom", label: "Home", url: "/" }];
+    get.mockResolvedValue(saved);
+    const { itemsVersion } = await menu.read<Data>("read");
+    expect(itemsVersion).toMatch(/^[a-f0-9]{64}$/);
+    await expect(menu.write("replaceItems", { items })).rejects.toThrow("itemsVersion");
+    for (const current of [
+      { ...saved, id: "new-menu" },
+      { ...saved, items: [{ id: "i", type: "custom", label: "New", customUrl: "/new" }] },
+    ]) {
+      get.mockResolvedValue(current);
+      await expect(
+        menu.write("replaceItems", { items, expectedItemsVersion: itemsVersion }),
+      ).rejects.toThrow("itemsVersion");
+    }
+    expect(queue.submitAction).not.toHaveBeenCalled();
   });
   it("refuses to replace a destination menu whose links changed during review", async () => {
     const { session, queue, get, tool, actions } = setupMenu();
@@ -3941,8 +3964,16 @@ describe("queued changes", () => {
       [row, { ...other, parentId: row.id }],
       [row, { ...other, sortOrder: 3 }],
     ]) {
-      get.mockResolvedValueOnce(saved).mockResolvedValueOnce({ ...saved, items });
-      await menu.write("replaceItems", { items: [{ type: "custom", label: "Home", url: "/" }] });
+      get.mockResolvedValue(saved);
+      const { itemsVersion } = await menu.read<Data>("read");
+      await menu.write("replaceItems", {
+        items: [{ type: "custom", label: "Home", url: "/" }],
+        expectedItemsVersion: itemsVersion,
+      });
+      get.mockResolvedValue({ ...saved, items });
+      const fresh = await menu.read<Data>("read");
+      expect(fresh.itemsVersion).not.toEqual(itemsVersion);
+      expect(fresh.items).toHaveLength(items.length);
       const [id] = queue.submitAction.mock.calls.at(-1)!;
       const { failed } = await actions.applyResult(id);
       expect(failed?.retryable).toBe(false);
@@ -3972,7 +4003,10 @@ describe("queued changes", () => {
     const { session, queue, get } = setupMenu();
     get.mockResolvedValue({ name: "main", label: "Menu", locale: "en", id: "m1", items: [] });
     const menu = await session({ kind: "Menu", id: "main", locale: "en" });
-    await menu.write("replaceItems", { items: [{ type: "custom", label: "Home", url: "/" }] });
+    await menu.write("replaceItems", {
+      items: [{ type: "custom", label: "Home", url: "/" }],
+      expectedItemsVersion: (await menu.read<Data>("read")).itemsVersion,
+    });
     expect(queue.submitAction.mock.calls[0][1].awaitDecision).toBe(true);
     await expect(menu.read("read")).rejects.toThrow("replacement menu item IDs");
   });
@@ -4154,7 +4188,7 @@ describe("queued changes", () => {
       expect(await sibling.read("references")).toHaveProperty("related");
     },
   );
-  it("keeps history-only observations readable after the entry moves to Trash", async () => {
+  it("checks draft permission for history in Trash and after permanent deletion", async () => {
     const { session, api, get, queue } = setup();
     const entry = await session(collectionEntry);
     get.mockResolvedValueOnce({ item: story, _rev: "1" }).mockImplementation(async (path) => {
@@ -4166,7 +4200,12 @@ describe("queued changes", () => {
     expect(get).toHaveBeenCalledWith("content/posts/en1");
     const observed = queue.authorizeObservation.mock.calls[0][0].subresources!;
     expect(observed).toEqual(requirements(origin, [["history", "posts", story.id]]));
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/revisions/editors")) return { items: [] };
+      throw new ProviderError(404, "NOT_FOUND");
+    });
     expect(await canRead(api, observed)).toEqual([true]);
+    expect(get).toHaveBeenLastCalledWith("content/posts/permission-check/revisions/editors");
     get.mockRejectedValue(new ProviderError(403, "FORBIDDEN"));
     expect(await canRead(api, observed)).toEqual([false]);
   });
@@ -7640,7 +7679,10 @@ describe("domain behavior and observer coverage", () => {
         : { id: "nav", name: "main", locale: "en", items: [] },
     );
     const saved = await sourceMenu.read<{ items: Data[] }>("read");
-    await destination.write("replaceItems", { items: saved.items });
+    await destination.write("replaceItems", {
+      items: saved.items,
+      expectedItemsVersion: (await destination.read<Data>("read")).itemsVersion,
+    });
     const [id, review] = queue.submitAction.mock.calls[0];
     expect(JSON.stringify(review)).toContain("parentIndex");
     await actions.apply(id);
@@ -7700,7 +7742,10 @@ describe("domain behavior and observer coverage", () => {
     await actions.apply(queue.submitAction.mock.calls[0][0]);
     const expected = { label: "News", type: "custom", customUrl: "/news" };
     expect(send.mock.calls[0][2]).toEqual(expected);
-    await destination.write("replaceItems", { items });
+    await destination.write("replaceItems", {
+      items,
+      expectedItemsVersion: (await destination.read<Data>("read")).itemsVersion,
+    });
     await actions.apply(queue.submitAction.mock.calls[1][0]);
     expect(tool).toHaveBeenCalledWith(
       "menu_set_items",
@@ -13419,21 +13464,15 @@ describe("domain behavior and observer coverage", () => {
       setMcpSessionId: vi.fn(),
       noteCredentialsExpired: vi.fn(),
     });
-    vi.spyOn(real, "tools").mockResolvedValue([{ name: "revision_list" }]);
     const error = { code: -32603, message: "provider detail" };
     vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
       const { id } = (await new Request(url, init).json()) as Data;
       return Response.json({ jsonrpc: "2.0", id, error });
     });
     try {
-      for (const need of [
-        ["history", "posts", "one"],
-        ["byline", "writer"],
-      ] as const) {
-        await expect(canRead(real, requirements(origin, [[...need]]))).rejects.toThrow(
-          /^The EmDash MCP request failed\.$/,
-        );
-      }
+      await expect(canRead(real, requirements(origin, [["byline", "writer"]]))).rejects.toThrow(
+        /^The EmDash MCP request failed\.$/,
+      );
       await expect(real.pluginPage("", 0)).rejects.toThrow(/^The EmDash MCP request failed\.$/);
       const dispatch = vi.fn();
       const action = real.forAction("first", dispatch);

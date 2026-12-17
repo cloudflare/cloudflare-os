@@ -636,6 +636,23 @@ function canonicalJson(value: unknown, label: string, depth = 0): string {
   return "{" + entries.join(",") + "}";
 }
 
+export function menuFingerprint(items: unknown) {
+  // Compare the persisted rows, including hierarchy and order, not resolved link previews.
+  return digest(
+    rows(items).map((item) =>
+      pick(
+        item,
+        "id menuId parentId sortOrder type referenceCollection referenceId customUrl label titleAttr target cssClasses createdAt locale translationGroup",
+      ),
+    ),
+  );
+}
+
+export function menuVersion(api: Source, menuId: unknown, baseline: string) {
+  // Even two empty menus, or a replacement under the same name, are distinct.
+  return digest([api.origin, str(menuId), baseline]);
+}
+
 export function sectionFingerprint(content: unknown) {
   if (!Array.isArray(content))
     throw new ActionApplyError("The section blocks are unavailable. Read the section again.");
@@ -1627,12 +1644,13 @@ export async function lookup(
         staleActions.add(change.key);
     }
   }
-  function checkLayoutTarget(row: Data) {
+  function checkLayoutTarget(row: Data, menuBaseline?: string) {
     for (const change of pending) {
       if (!sameResource(r, change)) continue;
       if (
         !change.targetId ||
         change.targetId !== row.id ||
+        (change.method === "replaceItems" && change.menuBaseline !== menuBaseline) ||
         (change.method === "delete" && !matchesLayoutDeletion(change, r.kind, row))
       )
         staleActions.add(change.key);
@@ -2646,11 +2664,13 @@ export async function lookup(
       if (r.pin) assertId(d, r.pin);
       if (locale && locale !== d.locale)
         throw new Error("The menu locale changed. Select it again.");
-      checkLayoutTarget(d);
+      const baseline = await menuFingerprint(d.items);
+      checkLayoutTarget(d, baseline);
       const items = rows(d.items);
       needs.push(...menuNeeds(r, d));
       return result({
         ...pick(d, menuKeys),
+        itemsVersion: await menuVersion(api, d.id, baseline),
         items: items.map((x) => {
           // EmDash returns nullable link fields but only accepts strings or
           // omitted properties on creation. Keep a root's parentId null.

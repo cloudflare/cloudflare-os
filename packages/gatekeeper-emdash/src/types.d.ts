@@ -1117,6 +1117,8 @@ export interface EmDashMenuItemChanges {
 
 /** A menu's flat item list in saved order. Use parentId to reconstruct its hierarchy. */
 export interface EmDashMenuDetails extends EmDashMenuInfo {
+  /** Identifies the saved destination and its links. Absent for unsaved menus and pending item edits. */
+  itemsVersion?: string;
   items: (EmDashMenuItem & { id: string; parentId: string | null; sortOrder: number })[];
 }
 
@@ -1143,8 +1145,10 @@ export interface EmDashLayoutMenu extends EmDashMenu {
   /** Sets integer positions from 0 to 2147483647 and parents. Parent IDs must belong to this menu and form no cycles. */
   reorder(items: { id: string; parentId: string | null; sortOrder: number }[]): Promise<void>;
 
-  /** Requires MCP. Pass read().items to copy a menu with its nesting intact. Deletes all destination items. If they change before approval, read again and resubmit. */
-  replaceItems(items: EmDashMenuReplacementItem[]): Promise<void>;
+  /** Requires MCP. Deletes every destination item. To copy a menu with its nesting intact,
+   * pass the source's items and the destination's itemsVersion from read(). Only a new,
+   * unsaved empty menu may omit the version. Reread and reconcile changes before retrying. */
+  replaceItems(items: EmDashMenuReplacementItem[], expectedItemsVersion?: string): Promise<void>;
 
   /** Deletes the menu and its items. */
   delete(): Promise<void>;
