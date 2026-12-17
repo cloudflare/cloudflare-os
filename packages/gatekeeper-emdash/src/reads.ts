@@ -11,8 +11,6 @@ import {
   ensureParent,
   entry,
   entryPath,
-  inTrash,
-  type TrashPage,
   flattenTerms,
   termInventory,
   modelPath,
@@ -1587,7 +1585,6 @@ export async function lookup(
   cursor?: Result["cursor"],
   transitions?: string[],
   pending: Change[] = [],
-  trashPage?: TrashPage,
 ): Promise<Result> {
   // For reads of a pinned row, check the actual response. Names and slugs
   // can be reassigned between a preliminary probe and the read.
@@ -2263,10 +2260,9 @@ export async function lookup(
       try {
         await entry(api, r);
       } catch (error) {
-        if (
-          !(error instanceof ProviderError && error.status === 404 && error.code === "NOT_FOUND") ||
-          !(await inTrash(api, str(r.collection), str(r.id), trashPage))
-        )
+        // History resolves trashed IDs directly. Verify every returned snapshot
+        // below instead of downloading unrelated full entries from Trash.
+        if (!(error instanceof ProviderError && error.status === 404 && error.code === "NOT_FOUND"))
           throw error;
       }
       add("history", r.collection, r.id);

@@ -495,6 +495,7 @@ export function projectChange(ref: Ref, method: string, args: Data) {
     throw new ActionApplyError(
       "Wait for EmDash to save the collection before editing existing fields.",
     );
+  if (op === "Menu.deleteItem") return { id: args.id };
   if (op === "Menu.replaceItems") return { items: replacementItems(rows(args.items)) };
   if (op === "MediaLibrary.upload" || op === "MediaFolder.upload") {
     const file = obj(args.file);

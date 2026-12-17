@@ -382,6 +382,51 @@ export function matchesLayoutDeletion(change: Change, kind: Ref["kind"], row: Da
 
 // EmDash stores sort_order in a PostgreSQL integer, even on sites where
 // the application can represent larger positions.
+function menuLinkFields(item: Data) {
+  return [
+    item.sortOrder,
+    item.type,
+    item.referenceCollection,
+    item.customUrl ?? item.url,
+    item.label,
+    item.titleAttr,
+    item.target,
+    item.cssClasses,
+  ];
+}
+
+/** Compute one digest per link, from leaves to roots. A sibling's edits
+ * must not invalidate an unrelated branch of the menu. */
+export async function versionMenuItems(origin: string, menu: Data) {
+  const items = rows(menu.items);
+  const byId = new Map(items.map((item) => [str(item.id), item]));
+  if (byId.size !== items.length) throw new Error("EmDash returned duplicate menu item IDs.");
+  const children = new Map<unknown, Data[]>();
+  for (const item of items) {
+    const group = children.get(item.parentId) ?? [];
+    group.push(item);
+    children.set(item.parentId, group);
+  }
+  const order = items.filter((item) => item.parentId == null || !byId.has(str(item.parentId)));
+  for (const item of order) {
+    for (const child of children.get(item.id) ?? []) order.push(child);
+  }
+  if (order.length !== items.length)
+    throw new Error("EmDash returned a cycle in the menu hierarchy.");
+  for (const item of order.toReversed()) {
+    const nested = children.get(item.id) ?? [];
+    item.subtreeVersion = await digest([
+      origin,
+      menu.id,
+      item.id,
+      item.parentId,
+      item.referenceId,
+      ...menuLinkFields(item),
+      nested.map((child) => child.subtreeVersion),
+    ]);
+  }
+}
+
 /** Pin only the affected links, including changes already visible on this branch.
  * Keep references separate so newly assigned IDs can resolve before dispatch. */
 export async function menuSubtree(items: Data[], root: unknown) {
@@ -400,16 +445,7 @@ export async function menuSubtree(items: Data[], root: unknown) {
       id: str(item.id),
       parentId: item.parentId == null ? null : str(item.parentId),
       referenceId: item.referenceId == null ? null : str(item.referenceId),
-      fingerprint: await digest([
-        item.sortOrder,
-        item.type,
-        item.referenceCollection,
-        item.customUrl ?? item.url,
-        item.label,
-        item.titleAttr,
-        item.target,
-        item.cssClasses,
-      ]),
+      fingerprint: await digest(menuLinkFields(item)),
     })),
   );
 }

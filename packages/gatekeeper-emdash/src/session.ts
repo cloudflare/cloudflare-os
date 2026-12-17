@@ -86,6 +86,7 @@ import {
   localRead,
   mediaMoves,
   menuSubtree,
+  versionMenuItems,
   collectionColumns,
   overlay,
   redirectConfig,
@@ -801,21 +802,7 @@ export class Actions {
           : undefined;
       const saved = destination !== undefined && r.folder ? { ...r, folder: undefined } : r;
       // Even schema catalogs can lose access on refresh within the same connection.
-      const trashPage =
-        method === "revisions" && r.kind === "Entry"
-          ? this.storage.kv.get<TrashPage>(trashPageKey(r.collection, r.id))
-          : undefined;
-      base = await lookup(
-        this.api,
-        this.grant,
-        saved,
-        method,
-        args,
-        cursor,
-        transitions,
-        relevant,
-        trashPage,
-      );
+      base = await lookup(this.api, this.grant, saved, method, args, cursor, transitions, relevant);
     }
     if (
       !cursor &&
@@ -862,6 +849,8 @@ export class Actions {
       r.kind === "Byline" && temporary(r.id)
         ? base
         : await overlay(base, r, method, args, relevant, !cursor);
+    if (r.kind === "Menu" && method === "read")
+      await versionMenuItems(this.api.origin, obj(result.value));
     // A new or edited provisional rule can enter a search on any page.
     if (redirectList && previous)
       result.value = rows(result.value).filter((item) => !shown.has(str(item.id)));
@@ -1151,9 +1140,17 @@ export class Actions {
       if (!temporary(r.id)) preview.targetId = str(menu.id);
       if (method === "addItem") requireMenuSpace(rows(menu.items), input.parentId);
       else {
-        preview.menuDeletion = await menuSubtree(rows(menu.items), input.id);
-        if (!preview.menuDeletion.length)
-          throw new ActionApplyError("The menu item is missing. Read the menu again.");
+        const items = rows(menu.items);
+        const selected = items.find((item) => item.id === input.id);
+        if (!selected) throw new ActionApplyError("The menu item is missing. Read the menu again.");
+        if (
+          typeof args.expectedSubtreeVersion !== "string" ||
+          args.expectedSubtreeVersion !== selected.subtreeVersion
+        )
+          throw new ActionApplyError(
+            "Read the menu again and pass the selected item's current subtreeVersion before deleting its links.",
+          );
+        preview.menuDeletion = await menuSubtree(items, input.id);
       }
     } else if (r.kind === "Section" && method === "update") {
       // Classify against this chat's view, including any earlier patches

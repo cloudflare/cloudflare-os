@@ -1119,7 +1119,13 @@ export interface EmDashMenuItemChanges {
 export interface EmDashMenuDetails extends EmDashMenuInfo {
   /** Identifies the saved destination and its links. Absent for unsaved menus and pending item edits. */
   itemsVersion?: string;
-  items: (EmDashMenuItem & { id: string; parentId: string | null; sortOrder: number })[];
+  items: (EmDashMenuItem & {
+    id: string;
+    parentId: string | null;
+    sortOrder: number;
+    /** Identifies this link and all its descendants as seen in this read. */
+    subtreeVersion: string;
+  })[];
 }
 
 /** Read-only access to one localized menu and its item hierarchy. */
@@ -1139,8 +1145,8 @@ export interface EmDashLayoutMenu extends EmDashMenu {
   /** Updates one item. Changing link replaces the entire destination. */
   updateItem(id: string, patch: EmDashMenuItemChanges): Promise<void>;
 
-  /** Deletes an item and its descendants. */
-  deleteItem(id: string): Promise<void>;
+  /** Deletes an item and every descendant. Pass the selected item's subtreeVersion from read(). */
+  deleteItem(id: string, expectedSubtreeVersion: string): Promise<void>;
 
   /** Sets integer positions from 0 to 2147483647 and parents. Parent IDs must belong to this menu and form no cycles. */
   reorder(items: { id: string; parentId: string | null; sortOrder: number }[]): Promise<void>;
