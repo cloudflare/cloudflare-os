@@ -15,6 +15,7 @@ import {
   type BoundActionSet,
   type TaggedAction,
 } from "@gadgets/gatekeeper-kit/actions";
+import { McpCredentialChangedError } from "@gadgets/mcp-shared/connection";
 import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import {
   needsImportAnalysis,
@@ -2352,7 +2353,11 @@ export class Actions {
       // its new fingerprint, whereas a catalog outage can still be retried.
       const changed = x.method === "call" && !dispatched && e instanceof PluginDefinitionError;
       let failure = e;
-      if (changed) {
+      if (!dispatched && e instanceof McpCredentialChangedError && e.change === "replaced") {
+        // A queued action cannot move to another grant. Retain the fixed
+        // refusal for plugin polling, with the original binding's fence.
+        failure = new ActionApplyError(e.message);
+      } else if (changed) {
         failure = new ActionApplyError(
           "The selected plugin changed or is unavailable. Reselect the tool and submit a new call.",
         );

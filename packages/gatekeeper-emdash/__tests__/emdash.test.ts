@@ -14694,20 +14694,27 @@ describe("domain behavior and observer coverage", () => {
     expect(send).not.toHaveBeenCalled();
   });
   it.each(["draft", "published"])(
-    "checks an entry's %s access for term assignments without retaining a live-only requirement",
+    "requires draft access for assignments after a %s translation lookup, including after republication or removal",
     async (status) => {
       const { session, get, queue, api } = setup();
       const entry = await session({ ...article, single: false });
       get.mockImplementation(async (path) => {
         if (path === "content/posts/en1/translations")
           return { translationGroup: "g1", translations: [{ id: story.id, status, locale: "en" }] };
-        if (path === "content/posts/en1/terms/topics") return { terms: [], unresolved: [] };
+        if (path === "content/posts/en1/terms/topics")
+          return { terms: [{ id: "local" }], unresolved: [] };
         throw new Error("Do not load the large entry body");
       });
       await entry.read("terms", { taxonomy: "topics" });
       const current = queue.authorizeObservation.mock.calls.at(-1)![0].subresources!;
-      expect(current).toEqual(requirements(origin, [[status, "posts", story.id]]));
+      expect(current).toEqual(requirements(origin, [["draft", "posts", story.id]]));
       const legacy = requirements(origin, [["terms", "posts", story.id, "topics"]]);
+      get.mockImplementation(async (path) => {
+        if (path.endsWith("/revisions/editors")) throw new ProviderError(403, "FORBIDDEN");
+        if (path.endsWith("/terms/topics")) return { terms: [], unresolved: [] };
+        return { item: { ...story, status: "published" } };
+      });
+      expect(await canRead(api, [...current, ...legacy])).toEqual([false, false]);
       let allowed = true;
       get.mockImplementation(async (path) => {
         if (path === "content/posts/permission-check/revisions/editors") {
@@ -15015,6 +15022,51 @@ describe("domain behavior and observer coverage", () => {
       expect(await other.read("terms", selection)).toMatchObject(saved);
       await actions.reject(queue.submitAction.mock.calls.at(-1)![0]);
       expect(await entry.read("terms", selection)).toMatchObject(saved);
+    },
+  );
+  it.each(["local", "first", "second"])(
+    "waits for a pending %s term deletion only for affected assignments",
+    async (id) => {
+      const { session, get, actions, queue } = hierarchicalTerms();
+      const routes = termRoutes([{ id, slug: id, locale: "en" }]);
+      const saved = {
+        terms: [{ id: "local" }],
+        unresolved: [
+          {
+            translationGroup: "group",
+            availableLocales: ["fr", "de"],
+            translations: [{ id: "first" }, { id: "second" }],
+          },
+        ],
+      };
+      get.mockImplementation(async (path, params) => {
+        if (path.endsWith("/translations")) {
+          const entryId = path.split("/")[2];
+          return {
+            translationGroup: entryId,
+            translations: [{ id: entryId, status: "published", locale: "en" }],
+          };
+        }
+        if (path.startsWith("content/"))
+          return path.includes("/en2/") ? { terms: [{ id: "unrelated" }], unresolved: [] } : saved;
+        return routes(path, params);
+      });
+      const family = await session({ kind: "Taxonomy", id: "topics" }, "editing");
+      await family.write("deleteTerm", { id });
+      const entry = await session(collectionEntry, "editing");
+      const other = await session(collectionEntry, "other");
+      const unrelated = await session({ ...collectionEntry, id: "en2" }, "editing");
+      const selection = { taxonomy: "topics" };
+      await expect(entry.read("terms", selection)).rejects.toThrow("read terms() again");
+      expect(queue.authorizeObservation).not.toHaveBeenCalled();
+      const expected = { expectedTermIds: ["local", "first"] };
+      expect(await other.read("terms", selection)).toMatchObject(expected);
+      expect(await entry.read("terms", { taxonomy: "tags" })).toMatchObject(expected);
+      expect(await unrelated.read("terms", selection)).toMatchObject({
+        expectedTermIds: ["unrelated"],
+      });
+      await actions.reject(queue.submitAction.mock.calls[0][0]);
+      expect(await entry.read("terms", selection)).toMatchObject(expected);
     },
   );
   it("withholds stale assignment baselines only in the editing branch and taxonomy", async () => {
@@ -17178,6 +17230,46 @@ describe("domain behavior and observer coverage", () => {
         const [selection] = await real.plugins([name], "pin");
         await expect(real.tool(name, {}, true, selection.hash)).rejects.toThrow("plugin changed");
         expect(calls).toEqual(["tools/list", "tools/list"]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+  it.each(["replaced", "superseded"] as const)(
+    "settles a plugin refusal only on a changed grant (credential %s)",
+    async (change) => {
+      const name = "plugin__example";
+      const ref = { kind: "PluginTools" } as const;
+      const { session, actions, queue, api } = setup({ ...grant, ref, tools: { [name]: "hash" } });
+      const real = new EmDashApi(origin, {
+        epoch: async () => "first",
+        getConnection: async () => ({ authorization: "test", sessionId: "current", generation: 1 }),
+        transferScopes: async () => [],
+        hasPluginScope: async () => true,
+        assertConnectionCurrent: vi.fn(),
+        setMcpSessionId: vi.fn(),
+        noteCredentialsExpired: async () => change,
+      });
+      api.forAction = real.forAction.bind(real);
+      const calls = vi.fn(async () => new Response(null, { status: 401 }));
+      vi.stubGlobal("fetch", calls);
+      try {
+        const tools = await session(ref);
+        const id = await tools.write("call", { name, input: {} });
+        const action = queue.submitAction.mock.calls[0][0];
+        const { failed } = await actions.applyResult(action);
+        expect(failed?.outcomeUnknown).toBeFalsy();
+        expect(failed?.retryable).toBe(change === "superseded");
+        const poll = (await session(ref)).child("PluginCall", id);
+        if (change === "replaced") {
+          expect(failed?.message).toContain("Reopen the resource");
+          expect(await poll.read("result")).toEqual({ state: "failed", message: failed?.message });
+          await expect(actions.apply(action)).rejects.toThrow("Reopen the resource");
+        } else {
+          expect(failed?.message).toContain("Retry");
+          expect(await poll.read("result")).toEqual({ state: "pending" });
+        }
+        expect(calls).toHaveBeenCalledTimes(1);
       } finally {
         vi.unstubAllGlobals();
       }

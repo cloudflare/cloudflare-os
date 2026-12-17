@@ -416,20 +416,9 @@ async function probe(
       // but also require a row that may have been purged since the observation.
       return ids.length === 2 && read(revisionEditors(a, "permission-check"));
     case "terms":
-      // Legacy assignment observations also include their entry visibility
-      // requirement. The assignment endpoint only serves active entries.
-      if (ids.length !== 3) return false;
-      try {
-        return await read(collectionPath(a) + "/" + seg(b) + "/terms/" + seg(c));
-      } catch (error) {
-        if (
-          error instanceof ProviderError &&
-          error.status === 404 &&
-          (error.code === "NOT_FOUND" || error.code === "COLLECTION_NOT_FOUND")
-        )
-          return read(revisionEditors(a, "permission-check"));
-        throw error;
-      }
+      // Legacy assignments have no publication evidence either. A successful
+      // terms lookup today cannot establish the earlier selection was public.
+      return ids.length === 3 && read(revisionEditors(a, "permission-check"));
     case "discussion":
       if (ids.length !== 2) return false;
       try {

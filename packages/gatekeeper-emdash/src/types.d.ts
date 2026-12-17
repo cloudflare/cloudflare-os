@@ -166,7 +166,7 @@ export interface EmDashCollectionEntry extends EmDashEntry {
   /** Releases this chat's lease. Reports a failed action if it has expired or belongs to another chat. */
   releaseLock(): Promise<void>;
 
-  /** Reads local terms and untranslated assignments. After setTerms() or taxonomy deletion, wait for a decision before reading this selection in any locale. */
+  /** Reads local terms and untranslated assignments. Observers need draft access. Wait for pending replacements or deletions affecting this selection before reading it again. */
   terms(taxonomy: string): Promise<{
     terms: EmDashTermSummary[];
     unresolved: { translationGroup: string; availableLocales: string[] }[];

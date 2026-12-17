@@ -2835,28 +2835,31 @@ export async function lookup(
       const taxonomy = str(a.taxonomy);
       // Every locale shares one assignment list. Deleting a family through
       // a pending translation removes the saved assignments too.
-      const deleting = pending.some(
-        ({ ref, method: operation }) =>
-          ref.kind === "Taxonomy" &&
-          operation === "delete" &&
-          (ref.id === taxonomy ||
-            (temporary(ref.id) &&
-              pending.some((x) => x.key === ref.id && createsTaxonomy(x, taxonomy)))),
-      );
-      if (deleting || pending.some((x) => pendingAssignment(x, r, item, "taxonomies", taxonomy)))
-        throw new Error(
-          "Wait for the taxonomy change to be decided, then read terms() again for the current selection.",
-        );
+      const family = new Set([taxonomy]);
+      for (const change of pending) if (createsTaxonomy(change, taxonomy)) family.add(change.key);
+      const deletions = new Set<unknown>();
+      const wait =
+        "Wait for the taxonomy change to be decided, then read terms() again for the current selection.";
+      for (const change of pending) {
+        if (pendingAssignment(change, r, item, "taxonomies", taxonomy)) throw new Error(wait);
+        if (change.ref.kind !== "Taxonomy" || !family.has(str(change.ref.id))) continue;
+        if (change.method === "delete") throw new Error(wait);
+        if (change.method === "deleteTerm") deletions.add(change.args.id);
+      }
       const d = await api.get(current() + "/terms/" + seg(taxonomy));
       const terms = rows(d.terms);
       const unresolved = rows(d.unresolved);
-      // EmDash decides whether to include unpublished sibling assignments
-      // on this request, independently of the earlier visibility lookup.
-      add(
-        item.status === "published" && !unresolved.length ? "published" : "draft",
-        r.collection,
-        r.id,
-      );
+      // Deleting a selected variant changes the ID or removes the assignment.
+      // Even a non-primary unresolved variant contributes an available locale.
+      if (
+        deletions.size &&
+        (terms.some((x) => deletions.has(x.id)) ||
+          unresolved.some((x) => rows(x.translations).some((t) => deletions.has(t.id))))
+      )
+        throw new Error(wait);
+      // The terms response does not attest to publication. Even a resolved
+      // selection can have been read after the entry was unpublished.
+      add("draft", r.collection, r.id);
       // The provider compares assignments by the first variant when the
       // entry locale has no term. Group IDs cannot be used as term IDs.
       const expectedTermIds = [
