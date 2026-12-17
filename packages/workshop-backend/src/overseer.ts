@@ -20,7 +20,7 @@ import {
   type ChatAccessRequirement, type ChatAttachmentInfo, type ChatListOptions, type WaitingAsk, type WorkspaceSummary,
   type AdminGrantRecord, type FeedbackReportContext,
 } from "@gadgets/workshop-shared/api";
-import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeChange,
+import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeChange, composeEpochChanges,
   MAX_CODE_CHANGE_SIZE, transformCodeChange, validateCodeChangeContent, validateCodeChangeSchema,
   isGitlinkRef, requireTextFiles, submoduleMessage, type BytesRef, type FileContent,
   type CodeContent, type CodeChange } from "@gadgets/workshop-shared/code-change";
@@ -10835,20 +10835,65 @@ class OverseerImpl implements AgentHooks {
   // Derives the code state (active pins and composed proposed changes) at `compactedTo` from the
   // chat's durable log instead of persisting a denormalized copy on the checkpoint row, which can
   // exceed DO SQLite's 8 MiB row limit when uncommitted changes accumulate across steps.
+  // Uses `#epochStart(chatId, compactedTo - 1)` so a checkpoint from before a later merge still
+  // reconstructs its own epoch (replay needs it before reaching the merge in the tail), and folds
+  // in two passes so superseded file bodies are not retained in memory simultaneously.
   hydrateCompactedCode(chatId: number, compactedTo: number)
       : Pick<CompactionCheckpoint, "pins" | "proposedChange"> {
-    let epoch = this.storage.chatMeta.get(chatId)?.codeBase?.epoch;
-    if (epoch !== undefined && compactedTo <= epoch) return {};
-    let start = epoch !== undefined ? chatKey(chatId, epoch) : undefined;
-    let codeMessages: AiChatMessage[] = [];
+    if (compactedTo <= 0) return {};
+    let start = this.#epochStart(chatId, compactedTo - 1);
+    // Pass 1: collect only lightweight message metadata to compute merge/revert statuses and find
+    // the last epoch boundary strictly before `compactedTo`, without retaining `change` payloads.
+    let metaMessages: AiChatMessage[] = [];
+    let lastBoundary: number | undefined;
     for (let msg of this.storage.chats.list({prefix: chatKeyPrefix(chatId), start})) {
-      if (msg.type === "changes" || msg.type === "merge" || msg.type === "revert") {
-        codeMessages.push(msg);
+      if (msg.type === "merge") {
+        metaMessages.push(msg);
+        if (msg.epochBoundary && msg.sequence < compactedTo) lastBoundary = msg.sequence;
+      } else if (msg.type === "revert") {
+        metaMessages.push(msg);
+      } else if (msg.type === "changes") {
+        metaMessages.push({...msg, change: undefined});
       }
     }
-    let {pins, proposedChange} = foldCompactedCode(codeMessages, compactedTo, undefined);
+    let statuses = chatChangeStatuses(metaMessages);
+    for (let msg of metaMessages) {
+      if (msg.type === "changes" && msg.conversionBoundary && msg.sequence < compactedTo &&
+          statuses.get(msg.sequence) !== "reverted" &&
+          (lastBoundary === undefined || msg.sequence > lastBoundary)) {
+        lastBoundary = msg.sequence;
+      }
+    }
+    // Pass 2: stream from the last epoch boundary to `compactedTo`, composing one change at a time
+    // so replaced file bodies can be collected as the cursor advances.
+    let foldStart = lastBoundary !== undefined ? chatKey(chatId, lastBoundary) : start;
+    let pins = new Map<WorkpieceId, ChatGadgetPinRecord>();
+    let proposedChange: CodeChange | undefined;
+    for (let msg of this.storage.chats.list({
+      prefix: chatKeyPrefix(chatId),
+      start: foldStart,
+      end: chatKey(chatId, compactedTo),
+    })) {
+      if (msg.type === "merge" && msg.epochBoundary) {
+        pins.clear();
+        proposedChange = undefined;
+        for (let pin of msg.worktreePins ?? []) {
+          pins.set(pin.worktreeId, {gadgetId: pin.worktreeId, baseCommit: pin.baseCommit});
+        }
+      } else if (msg.type === "changes" && statuses.get(msg.sequence) !== "reverted") {
+        if (msg.conversionBoundary) {
+          pins.clear();
+          proposedChange = undefined;
+        }
+        for (let pin of msg.pins ?? []) pins.set(pin.gadgetId, pin);
+        if (msg.pins?.length || msg.change !== undefined) {
+          proposedChange = composeEpochChanges(
+              [{change: msg.change, pins: msg.pins}], proposedChange);
+        }
+      }
+    }
     return {
-      ...(pins !== undefined ? {pins} : {}),
+      ...(pins.size > 0 ? {pins: [...pins.values()]} : {}),
       ...(proposedChange !== undefined ? {proposedChange} : {}),
     };
   }

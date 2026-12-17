@@ -1025,6 +1025,30 @@ describe("client delivery of worktree content", () => {
     expect(page.compacted?.proposedChange?.[id]).toHaveLength(3);
   }));
 
+  it("hydrates a pre-merge checkpoint's epoch so tail edits before the merge still replay",
+      () => withImpl(async impl => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, { "a.txt": "one\n" });
+    let { id } = await createThroughBarrier(impl, 1, c1);
+    // Create a file before compactedTo, edit it after compactedTo, then accept changes (advancing
+    // codeBase.epoch past compactedTo).
+    await barrier(impl, 1, { changes: [
+      { change: { [id]: [["created.txt", { set: "hello\n" }]] } },
+    ]});
+    let compactedTo = chatMessages(impl, 1).at(-1)!.sequence + 1;
+    impl.commitChatCompaction(1, {
+      chatId: 1, compactedTo, summary: "summary",
+      ...buildCompactionState(chatMessages(impl, 1), compactedTo, [], undefined),
+    });
+    await barrier(impl, 1, { changes: [
+      { change: editChange(id, "created.txt", "hello\n", "hello world\n") },
+    ]});
+    await impl.mergeChanges(1, USER_META, "client-user");
+
+    let loaded = impl.loadChatHistory(1);
+    expect(loaded.checkpoint?.proposedChange?.[id]).toEqual([["created.txt", { set: "hello\n" }]]);
+  }));
+
   // A page is one RPC reply, which fails past 32 MiB: ten 2 MiB images would take it most of the
   // way there, in base64.
   it("getChatHistory inlines images up to a page's budget, newest first",
