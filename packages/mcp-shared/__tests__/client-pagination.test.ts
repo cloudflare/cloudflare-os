@@ -99,6 +99,25 @@ describe("McpClient.listTools", () => {
     await expect(client.listToolIndex(1)).rejects.toThrow('invalid "tools/list" result');
   });
 
+  it("reads a first answer with no tools array as an empty catalog", async () => {
+    // `null` is not a page the helper's type admits. Servers send it all the same.
+    for (const result of [{}, { tools: null }]) {
+      stubPages([result as never]);
+      const client = new McpClient("https://mcp.example.com/mcp", async () => null);
+      const { tools, truncated } = await client.listTools(100);
+      expect(tools).toEqual([]);
+      expect(truncated).toBe(false);
+    }
+  });
+
+  it("rejects a first answer whose tools are not a list or that continues without one", async () => {
+    for (const result of [{ tools: "none" }, { nextCursor: "more" }]) {
+      stubPages([result as never, { tools: [] }]);
+      const client = new McpClient("https://mcp.example.com/mcp", async () => null);
+      await expect(client.listTools(100)).rejects.toThrow('invalid "tools/list" result');
+    }
+  });
+
   it("treats an empty cursor as an opaque continuation token", async () => {
     const cursors: unknown[] = [];
     vi.stubGlobal("fetch", async (_input: unknown, init?: RequestInit) => {

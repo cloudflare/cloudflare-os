@@ -1178,8 +1178,12 @@ describe("connect initiation nonce", () => {
   });
 
   it.each(["alarm", "commit"])("disposes an expired independent grant on %s only once", async via => {
+    const discarded: string[] = [];
     class IndependentAccount extends PublicServerAccount {
       protected override readonly independentOAuthGrants = true;
+      protected override stageDiscarded(serverId: string) {
+        discarded.push(serverId);
+      }
     }
     const context = fakeContext();
     const { revoked } = stubOAuthServer();
@@ -1198,6 +1202,8 @@ describe("connect initiation nonce", () => {
     await account.alarm();
     await expect(account.commitReconnect("other")).rejects.toThrow(/No reconnect is awaiting/);
     expect(revoked).toEqual([]);
+    // A stage that can still be committed keeps what its connector stored for it.
+    expect(discarded).toEqual([]);
     const expired = stageCredentials(kv, stage, Date.now() - 1000, 1);
     if (via === "alarm") await account.alarm();
     else await expect(account.commitReconnect(expired)).rejects.toThrow(/No reconnect is awaiting/);
@@ -1207,6 +1213,8 @@ describe("connect initiation nonce", () => {
       "token=staged-refresh&token_type_hint=refresh_token&client_id=client-id",
     ]);
     expect(kv.get("tokens")).toMatchObject({ access_token: "live" });
+    // The connector hears about the dropped stage once, so it can release its own storage.
+    expect(discarded).toEqual(["acme"]);
   });
 
   it("revokes the retired OAuth grant when a reconnect observes a server that takes none", async () => {

@@ -657,10 +657,15 @@ export class McpClient {
       const body = measured.result;
       scannedBytes += measured.responseBytes;
       if (scannedBytes > MAX_SCANNED_TOOL_BYTES) return scanLimit();
-      if (!Array.isArray(body?.tools)) {
+      // A server with nothing to list may answer without a `tools` array at all. Accept that only
+      // as a whole first answer: a continuation page without the array is a malformed page, and
+      // reading it as the end would report a partial catalog as complete.
+      const emptyCatalog = cursor === undefined && body != null && body.tools == null
+        && body.nextCursor === undefined;
+      if (!emptyCatalog && !Array.isArray(body?.tools)) {
         throw new McpProtocolError('MCP server returned an invalid "tools/list" result.');
       }
-      const pageTools = body.tools;
+      const pageTools = body.tools ?? [];
       const remainingTools = Math.max(0, MAX_SCANNED_TOOLS - scannedTools);
       const scanCount = Math.min(pageTools.length, remainingTools);
       scannedTools += scanCount;

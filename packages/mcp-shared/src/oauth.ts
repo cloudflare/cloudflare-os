@@ -7,7 +7,12 @@ import {
   type StoredOAuthTokens,
 } from "@modelcontextprotocol/client";
 
-import { sdkFetch, type FetchOptions } from "./fetch.js";
+import {
+  FetchNotStartedError,
+  ResponseLimitError,
+  sdkFetch,
+  type FetchOptions,
+} from "./fetch.js";
 
 const oauthCodes = new Set<string>(Object.values(OAuthErrorCode));
 
@@ -19,13 +24,17 @@ export function oauthFetch(options: FetchOptions): FetchLike {
   const request = sdkFetch(options);
   return async (url, init) => {
     const response = await request(url, init);
-    if (!response.body) return new Response(null, { status: response.status });
+    if (!response.body) {
+      return new Response(null, { status: response.status, headers: response.headers });
+    }
     const body = await response.text();
     let code: unknown;
     try {
       const data: unknown = JSON.parse(body);
       if (data && typeof data === "object" && "error" in data) code = data.error;
-      else if (response.ok) return new Response(body, response);
+      // Only a named error makes a successful status a failure. Some servers
+      // serialize an empty `error` member beside the tokens they issued.
+      if (response.ok && (typeof code !== "string" || !code)) return new Response(body, response);
     } catch {
       // A malformed error body would also be included in the SDK's diagnostic.
     }
@@ -52,11 +61,49 @@ export function isCredentialRejection(err: unknown): boolean {
   return OAuthError.isInstance(err) && CREDENTIAL_REJECTIONS.has(String(err.code));
 }
 
-/** The SDK can quote an entire response, including values we never sent.
- * Keep only known rejection codes. Never attach the original error as a cause. */
+/** A failure this package raised while driving an OAuth flow. Its message is written here and
+ * quotes nothing the server sent, so it can be shown as it is. */
+export class OAuthAttemptError extends Error {}
+
+// What the SDK says when a server cannot be used, each replaced by a sentence written here. Only an
+// exact match is replaced, so a diagnostic that starts quoting a response stops matching.
+const SDK_REASONS = new Map([
+  ["Incompatible auth server: does not support dynamic client registration",
+    "The authorization server does not support dynamic client registration."],
+  ["Incompatible auth server: does not support response type code",
+    "The authorization server does not support the authorization code flow."],
+  ["Incompatible auth server: does not support code challenge method S256",
+    "The authorization server does not support PKCE with S256."],
+  ["Resource server does not implement OAuth 2.0 Protected Resource Metadata.",
+    "The server does not publish OAuth protected resource metadata."],
+]);
+const SDK_METADATA_STATUS =
+  /^HTTP (\d{3}) trying to load well-known OAuth (?:protected resource )?metadata\.?$/;
+
+/** The SDK can quote an entire response, including values we never sent. Keep what was written
+ * locally: this package's own failures, the error codes the SDK defines, and a fixed sentence for
+ * each incompatibility the SDK reports. Never attach the original error as a cause. */
 export function safeOAuthError(err: unknown): Error {
-  if (OAuthError.isInstance(err) && CREDENTIAL_REJECTIONS.has(err.code)) {
-    return new Error("The authorization server rejected the request (" + err.code + ").");
+  if (err instanceof OAuthAttemptError || err instanceof FetchNotStartedError
+      || err instanceof ResponseLimitError) {
+    return new Error(err.message);
+  }
+  if (OAuthError.isInstance(err)) {
+    const code = String(err.code);
+    if (CREDENTIAL_REJECTIONS.has(code)) {
+      return new Error("The authorization server rejected the request (" + code + ").");
+    }
+    // `server_error` also stands in for every code oauthFetch did not recognize.
+    if (oauthCodes.has(code) && code !== OAuthErrorCode.ServerError) {
+      return new Error("The authorization server returned an error (" + code + ").");
+    }
+  } else if (err instanceof Error) {
+    const reason = SDK_REASONS.get(err.message);
+    if (reason) return new Error(reason);
+    const status = SDK_METADATA_STATUS.exec(err.message)?.[1];
+    if (status) {
+      return new Error("The authorization server's metadata request failed with HTTP " + status + ".");
+    }
   }
   return new Error("The authorization server request failed.");
 }

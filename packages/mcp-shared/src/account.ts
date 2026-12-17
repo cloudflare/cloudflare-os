@@ -42,6 +42,7 @@ import {
 } from "./connect-nonce.js";
 import {
   isCredentialRejection,
+  OAuthAttemptError,
   oauthFetch,
   revokeToken,
   safeOAuthError,
@@ -284,6 +285,19 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
 
   /** Check connector-specific grant constraints synchronously before replacing the live account. */
   protected validateReconnectGrant?(serverId: string, scope: string | undefined): void;
+
+  /**
+   * A staged reconnect was dropped without becoming live: it expired, a newer one replaced it, or
+   * its commit was refused. A connector that keeps its own storage for a staged server releases it
+   * here. Synchronous, so it runs before any revocation is awaited.
+   */
+  protected stageDiscarded?(serverId: string): void;
+
+  private dropped(stage: StagedReconnect | null): StagedReconnect | null {
+    const serverId = stage?.server?.serverId;
+    if (serverId) this.stageDiscarded?.(serverId);
+    return stage;
+  }
 
   /** Scope reported for the live grant, excluding tokens awaiting a reconnect handoff. */
   protected grantedOAuthScope(): string | undefined {
@@ -528,12 +542,13 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     generation: number,
     reconnect: boolean,
     redirect: (url: URL) => void = () => {
-      throw new Error("The authorization server unexpectedly requested a redirect.");
+      throw new OAuthAttemptError("The authorization server unexpectedly requested a redirect.");
     },
   ): OAuthClientProvider {
+    // Thrown from inside the SDK's flow, so typed: `safeOAuthError` keeps what this file wrote.
     const current = () => {
       if (!this.isCurrentConnection(server, generation)) {
-        throw new Error("This authorization attempt was replaced by a newer connection.");
+        throw new OAuthAttemptError("This authorization attempt was replaced by a newer connection.");
       }
     };
     const matchesIssuer = (value: { issuer?: string } | undefined, issuer?: string) =>
@@ -619,7 +634,9 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
       codeVerifier: () => {
         current();
         const verifier = this.ctx.storage.kv.get<string>("oauthVerifier");
-        if (!verifier) throw new Error("This authorization attempt has expired. Please try again.");
+        if (!verifier) {
+          throw new OAuthAttemptError("This authorization attempt has expired. Please try again.");
+        }
         return verifier;
       },
       state: () => {
@@ -880,7 +897,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     const now = Date.now();
     if (this.independentOAuthGrants && !peekStagedCredentials(kv, now)) {
       // The kit drops expired stages on commit. Take one for disposal first.
-      await this.revokeUnusedGrant(discardStagedCredentials<StagedReconnect>(kv));
+      await this.revokeUnusedGrant(this.dropped(discardStagedCredentials<StagedReconnect>(kv)));
       throw new Error("No reconnect is awaiting confirmation. Please try again.");
     }
     const staged = commitStagedCredentials<StagedReconnect>(kv, now, stageId);
@@ -891,7 +908,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
       }
       this.validateReconnectGrant?.(staged.server.serverId, staged.tokens?.scope);
     } catch (error) {
-      await this.revokeUnusedGrant(staged);
+      await this.revokeUnusedGrant(this.dropped(staged));
       throw error;
     }
     // Keep the original discovery and client until the replacement is live.
@@ -974,7 +991,8 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
       const tokens = parked.tokens ?? null;
       const kv = this.ctx.storage.kv;
       const now = Date.now();
-      const displaced = this.independentOAuthGrants ? discardStagedCredentials<StagedReconnect>(kv) : null;
+      const displaced = this.independentOAuthGrants
+        ? this.dropped(discardStagedCredentials<StagedReconnect>(kv)) : null;
       const stageId = stageCredentials<StagedReconnect>(kv, {
         tokens,
         sessionId,
@@ -1259,7 +1277,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     if (this.independentOAuthGrants && kv.get<boolean>("connected")) {
       // A replacement stage has its own expiry. An older alarm must leave it intact.
       if (!peekStagedCredentials(kv, Date.now())) {
-        await this.revokeUnusedGrant(discardStagedCredentials<StagedReconnect>(kv));
+        await this.revokeUnusedGrant(this.dropped(discardStagedCredentials<StagedReconnect>(kv)));
       }
       return;
     }
