@@ -148,7 +148,7 @@ const actionObjects: Record<string, [string, string]> = {
   "Layout.createMenu": ["input", "name label locale translationOf"],
   "Layout.createSection": ["input", sectionKeys + " source themeId"],
   "Layout.createWidgetArea": ["input", "name label description"],
-  "Section.update": ["patch", sectionKeys],
+  "Section.update": ["patch", sectionKeys + " expectedContentFingerprint"],
   "WidgetArea.addWidget": ["widget", widgetKeys],
   "WidgetArea.updateWidget": ["patch", widgetKeys],
   "Administration.updateSettings": [
@@ -243,6 +243,21 @@ const focalCoordinate = (value: unknown) => typeof value === "number" && value >
 export function requireReplacementGrant(grant: Grant) {
   if (grant.ref.kind !== "MediaLibrary" && grant.ref.kind !== "Site")
     throw new ActionApplyError("Replacing a shared image file requires a media library binding.");
+}
+
+// The library grant covers every row, but the connected author may only
+// be allowed to edit their own uploads. EmDash 1.7.1 gives media:edit_any
+// to editors and admins. Re-read the current role before the shared write.
+async function requireMediaEditor(api: Source) {
+  try {
+    const user = await api.get("auth/me");
+    if (user.role === 40 || user.role === 50) return;
+  } catch (error) {
+    if (!(error instanceof ProviderError && [403, 404, 405].includes(error.status))) throw error;
+  }
+  throw new ActionApplyError(
+    "Replacing shared files requires an EmDash editor or administrator whose role can be verified through auth/me.",
+  );
 }
 
 function requireWriteAccess(ref: Ref, method: string, args: Data) {
@@ -421,6 +436,7 @@ export function projectChange(ref: Ref, method: string, args: Data) {
   if (!shape || args[shape[0]] === undefined) return args;
   const [param, keys] = shape;
   const value = only(args[param], keys);
+  if (op === "Section.update") delete value.expectedContentFingerprint;
   if (op === "Layout.createSection" && value.previewMediaId === null) delete value.previewMediaId;
   if ((op === "Taxonomy.updateTerm" || op === "Taxonomy.createTerm") && value.parentId === "")
     delete value.parentId;
@@ -1140,6 +1156,7 @@ export async function sendChange(
       );
       body.set("width", String(dims.width));
       body.set("height", String(dims.height));
+      await requireMediaEditor(api);
       return api.send("PUT", "media/" + id() + "/replace", body);
     }
     case "Asset.delete":
@@ -1684,6 +1701,7 @@ export async function checkEdit(
           "This asset has no saved content hash. Choose a versioned image before replacing it.",
         );
       if (preview) {
+        await requireMediaEditor(api);
         preview.previousImage = version;
         preview.previousImageDigest = await storedImageDigest(api, saved);
       }

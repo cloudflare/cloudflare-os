@@ -802,6 +802,14 @@ export class Actions {
         if (typeof item.folderId === "string" && removedFolders.has(item.folderId))
           item.folderId = null;
     }
+    if (r.kind === "Section" && method === "read") {
+      const section = obj(result.value);
+      if (Array.isArray(section.content))
+        result.value = {
+          ...section,
+          contentFingerprint: await sectionFingerprint(section.content),
+        };
+    }
     if (r.kind === "Byline" || (r.kind === "Bylines" && method === "list"))
       await previewBylineFields(this.api, result, relevant);
     if (r.kind === "Collection" && method === "listEntries")
@@ -1030,8 +1038,14 @@ export class Actions {
       // to the current saved ID. Dispatch independently checks the live row.
       const section = obj((await this.read(view, r, "read", {})).value);
       if (!temporary(r.id)) preview.targetId = str(section.id);
-      if (obj(input.patch).content !== undefined)
-        preview.sectionBaseline = await sectionFingerprint(section.content);
+      if (obj(input.patch).content !== undefined) {
+        const expected = obj(args.patch).expectedContentFingerprint;
+        if (typeof expected !== "string" || expected !== section.contentFingerprint)
+          throw new ActionApplyError(
+            "Read the section again and pass its contentFingerprint as expectedContentFingerprint with the replacement blocks.",
+          );
+        preview.sectionBaseline = expected;
+      }
       preview.sectionRemovals = sectionRemovals(section, obj(input.patch));
       requiresReview = preview.sectionRemovals.length > 0;
     } else if (method === "updateTerm" && (temporary(r.id) || temporary(input.id))) {

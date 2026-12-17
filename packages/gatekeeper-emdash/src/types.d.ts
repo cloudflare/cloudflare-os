@@ -822,7 +822,7 @@ export interface EmDashAsset extends EmDashFolderAsset {
 export interface EmDashLibraryAsset extends EmDashAsset {
   /** Wait for the upload to resolve. Replace a saved JPEG, PNG or WebP with a still image of the same MIME type.
    * Supply displayed pixel dimensions after EXIF rotation, up to 4,194,304 pixels total.
-   * Requires a saved content hash and a stored file of at most 16 MiB.
+   * Requires a verified editor or administrator, a saved content hash and a stored file of at most 16 MiB.
    * Wait for previous crop, dimension or file edits to settle, then read the asset again.
    * Resets the crop everywhere the image is used. Reads, lists and downloads show the saved file until replacement succeeds. */
   replaceImage(file: EmDashFile, dimensions: { width: number; height: number }): Promise<void>;
@@ -1144,6 +1144,8 @@ export interface EmDashSectionInput {
 /** A stored section including theme-defined sections. */
 export interface EmDashSectionInfo extends Omit<EmDashSectionInput, "source"> {
   id: string;
+  /** Returned by read() when the block list is available. Pass this when replacing content. */
+  contentFingerprint?: string;
   /** Site-relative URL of the saved preview image. */
   previewUrl?: string;
   source: "theme" | "user" | "import";
@@ -1155,12 +1157,21 @@ export interface EmDashSection {
   read(): Promise<EmDashSectionInfo>;
 }
 
+/** Use the fingerprint from the same read that supplied the blocks being edited. */
+export type EmDashSectionPatch = Partial<
+  Omit<EmDashSectionInput, "source" | "themeId" | "content">
+> &
+  (
+    | { content: EmDashObject[]; expectedContentFingerprint: string }
+    | { content?: undefined; expectedContentFingerprint?: undefined }
+  );
+
 /** A section opened through Layout. EmDash addresses writes by the current slug. */
 export interface EmDashLayoutSection extends EmDashSection {
   /** Content replaces the entire block list. Reread it if the saved blocks change.
    * Replacing a saved preview requires review. Pass null to clear it. Combine edits with
    * a rename or wait and reopen by the new slug before submitting another change. */
-  update(patch: Partial<Omit<EmDashSectionInput, "source" | "themeId">>): Promise<void>;
+  update(patch: EmDashSectionPatch): Promise<void>;
 
   /** Deletes a saved user or imported section. Theme sections cannot be deleted. */
   delete(): Promise<void>;

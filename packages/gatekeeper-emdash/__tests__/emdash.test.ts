@@ -62,6 +62,19 @@ const stagedDigests = {
   planDigest: "sha256:11067a1346359ebb016f7dc2003df4263ba325c73a6fb7ba65bad00be76bca52",
 };
 const stagedResponse = { plan: stagedPlan, planDigest: stagedDigests.planDigest };
+function setupMediaEditor() {
+  const fixture = setup();
+  const profile = vi.fn(async (): Promise<Data> => ({ role: 40 }));
+  fixture.api.get = (path, args) =>
+    path === "auth/me" ? profile() : args ? fixture.get(path, args) : fixture.get(path);
+  return { ...fixture, profile };
+}
+async function replaceBlocks(section: Session, patch: Data) {
+  const { contentFingerprint } = await section.read<Data>("read");
+  return section.write("update", {
+    patch: { ...patch, expectedContentFingerprint: contentFingerprint },
+  });
+}
 function setup(binding: Grant = grant) {
   const get = vi.fn(async (path: string, _options?: Data): Promise<Data> => {
     if (path === "admin/transfer/imports/staged/plan") return stagedResponse;
@@ -8252,7 +8265,7 @@ describe("domain behavior and observer coverage", () => {
       return query?.cursor ? { items: [hero] } : { items: [first], nextCursor: "next" };
     });
     const patch = { content: [], description: "Intro", previewMediaId: "saved" };
-    await section.write("update", { patch });
+    await replaceBlocks(section, patch);
     const pages = layout.pages("listSections");
     expect(await pages.next()).toEqual([first]);
     const expected = { ...hero, ...patch };
@@ -8262,12 +8275,18 @@ describe("domain behavior and observer coverage", () => {
     );
     expect(await pages.next()).toBeNull();
     pages.close();
-    expect(await section.read("read")).toEqual(expected);
+    expect(await section.read("read")).toEqual({
+      ...expected,
+      contentFingerprint: expect.any(String),
+    });
     const clear = { description: "", previewMediaId: null };
     await section.write("update", { patch: clear });
     expect(queue.submitAction.mock.calls[1][1].autoApprovable).toBe(false);
     const independent = other.child("Section", "hero");
-    expect(await independent.read("read")).toEqual(hero);
+    expect(await independent.read("read")).toEqual({
+      ...hero,
+      contentFingerprint: expect.any(String),
+    });
     await independent.write("update", { patch: clear });
     expect(queue.submitAction.mock.calls[2][1].autoApprovable).toBe(true);
     await actions.apply(queue.submitAction.mock.calls[0][0], "edit");
@@ -8368,10 +8387,14 @@ describe("domain behavior and observer coverage", () => {
       const section = (await session({ kind: "Layout" })).child("Section", "hero");
       const row = { id: "original", slug: "hero", source: "user", content: [] };
       get.mockResolvedValue(row);
-      await section.write("update", { patch });
+      if ("content" in patch) await replaceBlocks(section, patch);
+      else await section.write("update", { patch });
       expect(await section.read("read")).toMatchObject(patch);
       row.id = "replacement";
-      expect(await section.read("read")).toEqual(row);
+      expect(await section.read("read")).toEqual({
+        ...row,
+        contentFingerprint: expect.any(String),
+      });
       await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow(
         "layout resource changed",
       );
@@ -8425,14 +8448,24 @@ describe("domain behavior and observer coverage", () => {
       );
       const hero = layout.child("Section", saved.slug);
       const visible = { ...saved, previewUrl: "/_emdash/api/media/file/uploads/hero%20%231.png" };
-      expect(await hero.read("read")).toEqual(visible);
+      expect(await hero.read("read")).toEqual({
+        ...visible,
+        contentFingerprint: expect.any(String),
+      });
       expect(await layout.read("listSections")).toEqual([visible]);
       saved.previewUrl = visible.previewUrl;
-      expect(await hero.read("read")).toEqual(visible);
+      expect(await hero.read("read")).toEqual({
+        ...visible,
+        contentFingerprint: expect.any(String),
+      });
       expect(await layout.read("listSections")).toEqual([visible]);
       await hero.write("update", { patch: { previewMediaId } });
       const { previewUrl: _old, ...rest } = saved;
-      expect(await hero.read("read")).toEqual({ ...rest, previewMediaId });
+      expect(await hero.read("read")).toEqual({
+        ...rest,
+        previewMediaId,
+        contentFingerprint: expect.any(String),
+      });
       expect(await layout.read("listSections")).toEqual([{ ...rest, previewMediaId }]);
       const review = queue.submitAction.mock.calls[0][1];
       expect(review.autoApprovable).toBe(false);
@@ -8473,6 +8506,24 @@ describe("domain behavior and observer coverage", () => {
       pages.close();
     }
   });
+  it("requires the block fingerprint from the caller's read before staging a replacement", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const saved = { id: "one", slug: "hero", content: [{ text: "Original" }] };
+    get.mockResolvedValue({ item: saved });
+    const section = (await session({ kind: "Layout" })).child("Section", "hero");
+    const { contentFingerprint } = await section.read<Data>("read");
+    expect(contentFingerprint).toMatch(/^[a-f0-9]{64}$/);
+    saved.content.push({ text: "Added before submission" });
+    const patch = { content: [{ text: "New" }] };
+    for (const expectedContentFingerprint of [undefined, contentFingerprint])
+      await expect(
+        section.write("update", { patch: { ...patch, expectedContentFingerprint } }),
+      ).rejects.toThrow("expectedContentFingerprint");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    await replaceBlocks(section, patch);
+    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    expect(send).toHaveBeenCalledWith("PUT", "sections/hero", patch, undefined);
+  });
   it("refuses a section replacement after an editor adds a block to the same row", async () => {
     const { session, queue, get, send, actions } = setup();
     const saved = {
@@ -8488,11 +8539,11 @@ describe("domain behavior and observer coverage", () => {
     const layout = await session({ kind: "Layout" });
     const hero = layout.child("Section", "hero");
     const patch = { title: "Edited", content: [{ text: "B" }] };
-    await hero.write("update", { patch });
-    await hero.write("update", { patch: { content: [{ text: "C" }] } });
+    await replaceBlocks(hero, patch);
+    await replaceBlocks(hero, { content: [{ text: "C" }] });
     expect(await hero.read("read")).toMatchObject({ title: "Edited", content: [{ text: "C" }] });
     saved.content.push({ text: "Added elsewhere" });
-    expect(await hero.read("read")).toEqual(saved);
+    expect(await hero.read("read")).toEqual({ ...saved, contentFingerprint: expect.any(String) });
     expect(await layout.read("listSections")).toEqual([saved]);
     for (const [id] of queue.submitAction.mock.calls)
       expect((await actions.applyResult(id)).failed).toMatchObject({
@@ -8506,8 +8557,8 @@ describe("domain behavior and observer coverage", () => {
     const saved: Data = { id: "section", slug: "hero", source: "user", content: [] };
     get.mockResolvedValue({ item: saved });
     const hero = (await session({ kind: "Layout" })).child("Section", "hero");
-    await hero.write("update", { patch: { content: [{ text: "A", type: "block" }] } });
-    await hero.write("update", { patch: { content: [] } });
+    await replaceBlocks(hero, { content: [{ text: "A", type: "block" }] });
+    await replaceBlocks(hero, { content: [] });
     await actions.apply(queue.submitAction.mock.calls[0][0]);
     saved.content = [{ type: "block", text: "A" }];
     expect(await hero.read("read")).toMatchObject({ content: [] });
@@ -10163,6 +10214,46 @@ describe("domain behavior and observer coverage", () => {
     );
     expect(queue.submitAction).toHaveBeenCalledTimes(2);
   });
+  it("requires media:edit_any at submission and immediately before replacement", async () => {
+    const { session, queue, send, profile, get, actions, store } = setupMediaEditor();
+    const asset = (await session({ kind: "MediaLibrary" })).child("Asset", "photo");
+    get.mockResolvedValue({
+      item: {
+        id: "photo",
+        mimeType: "image/png",
+        contentHash: "sha1:old",
+        storageKey: "fixture/image",
+      },
+    });
+    const replace = () =>
+      asset.write("replaceImage", {
+        file: {
+          filename: "image.png",
+          contentType: "image/png",
+          size: pixel.png.length,
+          bytes: pixel.png,
+        },
+        dimensions: { width: 1, height: 1 },
+      });
+    profile
+      .mockResolvedValueOnce({ role: 30 })
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new ProviderError(403, "INSUFFICIENT_SCOPE"));
+    for (let i = 0; i < 3; i++) await expect(replace()).rejects.toThrow("editor or administrator");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    profile.mockResolvedValueOnce({ role: 50 });
+    await replace();
+    const [id] = queue.submitAction.mock.calls[0];
+    profile.mockRejectedValueOnce(new ProviderError(503, "UNAVAILABLE"));
+    expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+    profile.mockResolvedValueOnce({ role: 30 });
+    expect((await actions.applyResult(id)).failed).toMatchObject({
+      retryable: false,
+      message: expect.stringContaining("editor or administrator"),
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(store.get("allocation:totalBytes")).toBe(0);
+  });
   it("refuses new and previously queued replacements through a single asset grant", async () => {
     const ref = { kind: "Asset", id: "a" } as const;
     const direct = { ...grant, ref };
@@ -10185,7 +10276,7 @@ describe("domain behavior and observer coverage", () => {
     expect(send).not.toHaveBeenCalled();
   });
   it("waits for the saved asset before any mutation of a deduplicated upload", async () => {
-    const { session, queue, get, send, actions } = setup();
+    const { session, queue, get, send, actions } = setupMediaEditor();
     const library = await session({ kind: "MediaLibrary" });
     const file = {
       filename: "image.jpg",
@@ -10228,7 +10319,7 @@ describe("domain behavior and observer coverage", () => {
   it.each(["png", "jpeg", "webp"] as const)(
     "checks captured %s bytes before submission and sends the same bytes",
     async (format) => {
-      const { session, queue, store, get, send, actions } = setup();
+      const { session, queue, store, get, send, actions } = setupMediaEditor();
       const asset = await session({ kind: "Asset", id: "a" });
       const contentType = "image/" + format;
       const original = pixel[format];
@@ -10267,7 +10358,7 @@ describe("domain behavior and observer coverage", () => {
     },
   );
   it("records EXIF display dimensions without rotating or re-encoding the uploaded bytes", async () => {
-    const { session, queue, get, send, actions } = setup();
+    const { session, queue, get, send, actions } = setupMediaEditor();
     const asset = (await session({ kind: "MediaLibrary" })).child("Asset", "photo");
     get.mockResolvedValue({
       item: {
@@ -10296,7 +10387,7 @@ describe("domain behavior and observer coverage", () => {
     expect(new Uint8Array(await received.arrayBuffer())).toEqual(rotatedJpeg);
   });
   it("compares stored bytes before replacing even when the media row is unchanged", async () => {
-    const { session, queue, store, get, send, actions, api } = setup();
+    const { session, queue, store, get, send, actions, api } = setupMediaEditor();
     const asset = await session({ kind: "Asset", id: "a" });
     const original = { width: 500, height: 280, focalX: 0.3, focalY: 0.2 };
     const saved = {
@@ -10363,7 +10454,7 @@ describe("domain behavior and observer coverage", () => {
   it.each(["crop", "dimensions", "replaceImage", "delete"])(
     "waits for the earlier %s in this branch before replacing a file",
     async (change) => {
-      const { session, queue, get, actions } = setup();
+      const { session, queue, get, actions } = setupMediaEditor();
       const ref = { kind: "Asset", id: "a" } as const;
       const asset = await session(ref, "edit");
       const other = await session(ref, "other");
@@ -10403,7 +10494,7 @@ describe("domain behavior and observer coverage", () => {
   it.each(["contentHash", "focalX", "width"] as const)(
     "keeps saved file metadata until the replacement succeeds and drops a stale %s",
     async (field) => {
-      const { session, queue, store, get, send, actions, api } = setup();
+      const { session, queue, store, get, send, actions, api } = setupMediaEditor();
       const library = await session({ kind: "MediaLibrary" }, "editing");
       const asset = library.child("Asset", "a");
       const other = await session({ kind: "Asset", id: "a" }, "other");
@@ -10467,7 +10558,7 @@ describe("domain behavior and observer coverage", () => {
     },
   );
   it("keeps a rejected replacement review readable after the asset is deleted", async () => {
-    const { session, queue, get, api, actions } = setup();
+    const { session, queue, get, api, actions } = setupMediaEditor();
     const asset = await session({ kind: "Asset", id: "a" });
     get.mockResolvedValueOnce({
       item: {
@@ -10499,7 +10590,7 @@ describe("domain behavior and observer coverage", () => {
   it.each(["preflight", "dispatch"])(
     "settles only a confirmed missing replacement asset at %s",
     async (step) => {
-      const { session, queue, get, actions, store, send } = setup();
+      const { session, queue, get, actions, store, send } = setupMediaEditor();
       const asset = await session({ kind: "Asset", id: "a" });
       get.mockResolvedValue({
         item: {
@@ -10539,7 +10630,7 @@ describe("domain behavior and observer coverage", () => {
   it.each(["png", "webp"] as const)(
     "rejects animated %s before accepting even the first frame",
     async (format) => {
-      const { session, queue, get, store } = setup();
+      const { session, queue, get, store } = setupMediaEditor();
       const asset = await session({ kind: "Asset", id: "a" });
       const contentType = "image/" + format;
       get.mockResolvedValue({
@@ -10569,7 +10660,7 @@ describe("domain behavior and observer coverage", () => {
     },
   );
   it("rejects corrupt PNG data and oversized pixel buffers before approval", async () => {
-    const { session, queue, get, store } = setup();
+    const { session, queue, get, store } = setupMediaEditor();
     const asset = await session({ kind: "Asset", id: "a" });
     get.mockResolvedValue({
       item: {
@@ -10598,7 +10689,7 @@ describe("domain behavior and observer coverage", () => {
     expect(queue.submitAction).toHaveBeenCalledTimes(1);
   });
   it("checks the saved and replacement MIME types before staging or sending bytes", async () => {
-    const { session, queue, get, actions, send } = setup();
+    const { session, queue, get, actions, send } = setupMediaEditor();
     const asset = await session({ kind: "Asset", id: "a" });
     const png = {
       id: "a",
@@ -10661,7 +10752,7 @@ describe("domain behavior and observer coverage", () => {
     [500, "INVALID_TYPE", true],
     [500, "MEDIA_REPLACE_METADATA_ERROR", true],
   ] as const)("classifies image replacement refusal %s %s", async (status, code, unknown) => {
-    const { session, queue, get, send, actions } = setup();
+    const { session, queue, get, send, actions } = setupMediaEditor();
     const asset = await session({ kind: "Asset", id: "a" });
     get.mockResolvedValue({
       item: {
@@ -11505,6 +11596,26 @@ describe("domain behavior and observer coverage", () => {
     expect(await other.child("MediaFolder", "news").read("list")).toMatchObject([asset]);
     await actions.reject(queue.submitAction.mock.calls[0][0]);
     expect(await folder.read("list")).toMatchObject([asset]);
+  });
+  it("matches a provisional folder upload using EmDash's filename fallback", async () => {
+    const { session, get } = setup();
+    get.mockResolvedValue({ items: [] });
+    const folder = await session({ kind: "MediaFolder", id: "dest" });
+    const add = (filename: string, contentType: string) =>
+      folder.write("upload", {
+        file: { filename, contentType, bytes: pixel.png, size: pixel.png.length },
+      });
+    const id = await add("cover.PNG", "application/octet-stream");
+    await add("other.png", "application/pdf");
+    expect(await folder.child("Asset", id).read("read")).toMatchObject({
+      contentType: "image/png",
+    });
+    expect(
+      await folder.read("list", { options: { mimeType: "image/jpeg,image/png" } }),
+    ).toMatchObject([{ id }]);
+    expect(await folder.read("list", { options: { mimeType: "application/pdf" } })).toMatchObject([
+      { filename: "other.png" },
+    ]);
   });
   it("matches comma-separated MIME types on pending uploads and moves into a folder", async () => {
     const { get, session } = setup();

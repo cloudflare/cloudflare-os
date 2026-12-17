@@ -46,15 +46,19 @@ test("checks streamed replacement bytes inside workerd before approval", async (
     using asset = await library.getAsset("a");
     for (const [format, bytes] of Object.entries(pixel)) {
       const contentType = "image/" + format;
-      api.get.mockResolvedValue({
-        item: {
-          id: "a",
-          mimeType: contentType,
-          status: "ready",
-          contentHash: "sha1:saved",
-          storageKey: "photo",
-        },
-      });
+      api.get.mockImplementation(async (path) =>
+        path === "auth/me"
+          ? { role: 40 }
+          : {
+              item: {
+                id: "a",
+                mimeType: contentType,
+                status: "ready",
+                contentHash: "sha1:saved",
+                storageKey: "photo",
+              },
+            },
+      );
       const replace = (source) =>
         asset.replaceImage(
           {

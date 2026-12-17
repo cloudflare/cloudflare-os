@@ -301,8 +301,14 @@ export class Test extends DurableObject {
         await menu.rename("New label");
         await approve(facet, queue.actions[0].id);
         using section = await session.getSection("one");
-        if ((await section.read()).title !== "Footer") throw Error("wrong layout section");
-        await section.update({ title: "Replacement" });
+        const detail = await section.read();
+        if (detail.title !== "Footer" || !detail.contentFingerprint)
+          throw Error("wrong layout section");
+        await section.update({
+          title: "Replacement",
+          content: [{ text: "Edited" }],
+          expectedContentFingerprint: detail.contentFingerprint,
+        });
         await facet.rejectAction(queue.actions[1].id);
         let fallback = false;
         try {

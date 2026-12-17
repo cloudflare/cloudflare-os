@@ -1018,7 +1018,7 @@ class LayoutSection extends RpcTarget implements T.EmDashLayoutSection {
     return this.#s.read("read");
   }
 
-  async update(patch: Partial<Omit<T.EmDashSectionInput, "source" | "themeId">>): Promise<void> {
+  async update(patch: T.EmDashSectionPatch): Promise<void> {
     await this.#s.write("update", { patch });
   }
 
