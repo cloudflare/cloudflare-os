@@ -1081,14 +1081,14 @@ export interface AuthenticatedApi extends RpcTarget {
   setOwnCommitEmail(email: string | null): Promise<void>;
 
   /**
-   * Whether the user is emailed when a workspace or gadget is shared with them (see
-   * `setShareEmailsEnabled()`), or null when the deployment sends no share emails.
+   * Whether the user is emailed when someone adds them as a collaborator (see
+   * `setShareEmailsEnabled()`), or null when the deployment sends no such emails.
    */
   getShareEmailsEnabled(): Promise<boolean | null>;
 
   /**
-   * Turn on or off the email the user gets when a workspace or gadget is shared with them. On
-   * until turned off. Turning it off also drops emails about shares not yet sent.
+   * Turn on or off the email the user gets when someone adds them as a collaborator. On until
+   * turned off. Turning it off also drops those not yet sent.
    */
   setShareEmailsEnabled(enabled: boolean): Promise<void>;
 
