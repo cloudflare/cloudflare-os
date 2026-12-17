@@ -1682,9 +1682,9 @@ class OverseerImpl implements AgentHooks {
   // `role` when given (null: removal, which drops what they were owed), bumping the row's `seq`. A
   // new role, or removal, may take away what their account acknowledged, so it forgets that.
   #queueUserUpdate(userId: string, profileId: string | undefined,
-      {parts = [], hookIds = [], hooksFull, role, owner}: {parts?: readonly ListingPart[],
+      {parts = [], hookIds = [], hooksFull, role, owner, formerOwner}: {parts?: readonly ListingPart[],
         hookIds?: readonly number[], hooksFull?: true, role?: CollaboratorRole | null,
-        owner?: AiChatAuthorInfo | null}): void {
+        owner?: AiChatAuthorInfo | null, formerOwner?: true}): void {
     let row = this.storage.pendingUserUpdates.get(userId);
     let update: PendingUserUpdate = {userId, seq: (row?.seq ?? 0) + 1};
     // The latest change of hands stands: one queued before it never reached their account. An
@@ -1692,6 +1692,11 @@ class OverseerImpl implements AgentHooks {
     owner = owner === undefined ? row?.owner : owner;
     if (owner !== undefined) update.owner = owner;
     if (owner === null) row = row && {...row, role: undefined};
+    // Kept across later changes of hands, until the account has taken one: an owner whose own
+    // taking over never reached their account still gets the listing a former owner is owed.
+    else if (owner !== undefined && (formerOwner || row?.formerOwner || row?.owner === null)) {
+      update.formerOwner = true;
+    }
     let owed = role === null ? [] : [...new Set([...row?.parts ?? [], ...parts])];
     let owedHooks = role === null ? [] : [...new Set([...row?.hookIds ?? [], ...hookIds])];
     role = role === undefined ? row?.role : role;
@@ -1905,7 +1910,7 @@ class OverseerImpl implements AgentHooks {
   // as acknowledged: it may still land, having timed out, so what it replaced is no longer known
   // to be there.
   async #sendUserUpdate(workspaceId: string, deleting: boolean,
-      {update: {userId, profileId, role, owner, seq}, listing, sent, acks, readers}: {
+      {update: {userId, profileId, role, owner, formerOwner, seq}, listing, sent, acks, readers}: {
     update: PendingUserUpdate, listing: WorkspaceListing, sent: Map<ListingPart, string>,
     acks: Map<ListingPart, string>, readers: ChatStateReaders | undefined,
   }): Promise<void> {
@@ -1915,7 +1920,7 @@ class OverseerImpl implements AgentHooks {
       let user = this.users.get(this.users.idFromString(userId));
       // First, since it decides which kind of listing the rest lands in.
       if (!deleting && owner !== undefined) {
-        await boundedUserUpdate(user.setWorkspaceOwner(workspaceId, owner));
+        await boundedUserUpdate(user.setWorkspaceOwner(workspaceId, owner, formerOwner === true));
       }
       if (deleting) await boundedUserUpdate(user.workspaceRemoved(workspaceId));
       else if (role === null) await boundedUserUpdate(user.forgetSharedWorkspace(workspaceId));
@@ -14535,8 +14540,9 @@ class OverseerImpl implements AgentHooks {
       }
       this.#queueUserUpdate(userId, undefined, {owner: null, parts: LISTING_PARTS, hooksFull: true});
       this.#queueUserUpdate(previousUserId, from.id, keepPreviousOwner
-          ? {owner: to, parts: ["title", "outputs", "attention", "chatAccess"], hooksFull: true}
-          : {owner: to, role: null});
+          ? {owner: to, formerOwner: true, parts: ["title", "outputs", "attention", "chatAccess"],
+            hooksFull: true}
+          : {owner: to, formerOwner: true, role: null});
       // Everyone else who lists it is told whose it is now; one who never opened it lists nothing.
       for (let {profile} of sharing.listCollaborators()) {
         if (profile.id === from.id) continue;
@@ -15178,6 +15184,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     if (!impl.ownerId) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
     }
+    let owner = impl.ownerId;
 
     let record: AdminWriteRecord = {
       kind: "write",
@@ -15206,6 +15213,10 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     // Deleted while the record was appended.
     if (!impl.ownerId) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
+    }
+    // Or given to a new owner, whom the record does not name: the write is not made under it.
+    if (impl.ownerId !== owner) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.workspaceChanged);
     }
 
     await runAdminWrite(impl, call.action, args);

@@ -2090,6 +2090,9 @@ export type PendingUserUpdate = {
    * profile for the one who owned it. Sent before the role (see
    * UserDurableObject.setWorkspaceOwner()). */
   owner?: AiChatAuthorInfo | null;
+  /** With an `owner` profile: this user owned the workspace until it changed hands, so they are
+   * owed a shared listing whether or not their account holds one. */
+  formerOwner?: true;
   /** The parts of the workspace listing they are owed, each sent as it stands when sent. */
   parts?: ListingPart[];
   /** The hooks they are owed (see WorkspaceListing.hooks), each sent as it stands when sent. */

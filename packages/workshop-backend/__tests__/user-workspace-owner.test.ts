@@ -50,12 +50,26 @@ it("lists a workspace the user owned as shared with them, even one nobody had us
   await user.newWorkspace(WORKSPACE, "Standup notes");
   expect((await listing(user))?.lastActive).toBeUndefined();
 
-  await user.setWorkspaceOwner(WORKSPACE, NEW_OWNER);
+  await user.setWorkspaceOwner(WORKSPACE, NEW_OWNER, true);
   expect(await listing(user)).toMatchObject(
       {title: "Standup notes", owner: NEW_OWNER, role: "build", lastActive: expect.any(Date)});
   // Safe to repeat.
-  await user.setWorkspaceOwner(WORKSPACE, NEW_OWNER);
+  await user.setWorkspaceOwner(WORKSPACE, NEW_OWNER, true);
   expect(await listing(user)).toMatchObject({owner: NEW_OWNER, role: "build"});
+});
+
+it("gives a former owner a shared listing even when their account never took the workspace as theirs",
+    async () => {
+  // They took it over and handed it on before either change reached their account.
+  const stranger = await newUser();
+  await stranger.setWorkspaceOwner(WORKSPACE, NEW_OWNER, true);
+  expect(await listing(stranger)).toMatchObject({id: WORKSPACE, owner: NEW_OWNER, role: "build"});
+
+  // And one who listed it as shared to use, before they owned it, lists it as one who builds.
+  const viewer = await newUser();
+  await viewer.recordSharedWorkspaceOpen(WORKSPACE, "Launch tracker", OLD_OWNER, "use", null);
+  await viewer.setWorkspaceOwner(WORKSPACE, NEW_OWNER, true);
+  expect(await listing(viewer)).toMatchObject({owner: NEW_OWNER, role: "build"});
 });
 
 it("names the new owner on a shared listing, keeping its role, and gives none to a user without one",

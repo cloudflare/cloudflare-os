@@ -1539,18 +1539,22 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * the two users it changed between. With `owner` null this user now owns it: their listing of
    * it becomes an owned one, and is created if they had none. With a profile, `owner` owns it
    * now. A user who lists it as shared with them has that listing name its new owner, and one
-   * who lists none is given none. The user who owned it has their listing become a shared one,
-   * as a "build" collaborator's; whether they keep any access is the workspace's to say, and a
-   * removal follows as for any collaborator (forgetSharedWorkspace()). Either listing is one the user sees, even of a
+   * who lists none is given none. The user who owned it (`formerOwner`) has their listing become
+   * a shared one, as a "build" collaborator's, and is given one if their account never took the
+   * workspace's listing as its owner; whether they keep any access is the workspace's to say,
+   * and a removal follows as for any collaborator (forgetSharedWorkspace()). Either listing is one the user sees, even of a
    * workspace nobody had used yet. Safe to repeat. Presentation only, like the rest of a listing:
    * the workspace alone decides who owns it.
    */
-  async setWorkspaceOwner(workspaceId: string, owner: AiChatAuthorInfo | null): Promise<void> {
+  async setWorkspaceOwner(workspaceId: string, owner: AiChatAuthorInfo | null,
+      formerOwner = false): Promise<void> {
     let record = this.storage.gadgets.get(workspaceId);
     let now = new Date();
     if (owner) {
+      if (formerOwner) record ??= {id: workspaceId, title: "", created: now};
       if (record) {
-        this.storage.gadgets.put({...record, owner, role: record.owner ? record.role : "build",
+        this.storage.gadgets.put({...record, owner,
+            role: formerOwner || !record.owner ? "build" : record.role,
             lastActive: record.lastActive ?? now});
       }
       return;
