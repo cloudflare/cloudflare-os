@@ -7316,6 +7316,79 @@ describe("domain behavior and observer coverage", () => {
       await expect(family.write("deleteTerm", { id: "old" })).rejects.toThrow("child terms");
     },
   );
+  it("uses the locale filter to reject a duplicate case variant before moving a child without manifest access", async () => {
+    const { session, get, queue } = hierarchicalTerms();
+    const family = await session({ kind: "Taxonomy", id: "topics" });
+    const terms = [
+      { id: "old", locale: "fr", slug: "old" },
+      { id: "new", locale: "fr", slug: "new" },
+      { id: "child", locale: "fr", slug: "news", parentId: "old" },
+    ];
+    get.mockImplementation(async (path, params) => {
+      if (path === "manifest") throw new ProviderError(403, "FORBIDDEN");
+      return termRoutes(terms)(path, params);
+    });
+    await family.write("createTerm", {
+      input: {
+        translationOf: "child",
+        locale: "FR",
+        slug: "autre",
+        label: "Autre",
+        parentId: "new",
+      },
+    });
+    expect(await family.read("listTerms")).toMatchObject(terms);
+    expect(get).toHaveBeenCalledWith("taxonomies/topics/terms", { locale: "FR" });
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["term-list", "topics"]]),
+    );
+    await expect(family.write("deleteTerm", { id: "old" })).rejects.toThrow("child terms");
+  });
+  it("compares the filtered term rows after manifest-dependent taxonomy replay", async () => {
+    const { session, get, queue } = setup();
+    const root = await session({ kind: "Taxonomies" });
+    const saved = {
+      name: "topics",
+      id: "definition",
+      locale: "en",
+      hierarchical: true,
+      collections: [],
+      translationGroup: "family",
+    };
+    const term = { id: "saved", locale: "en", slug: "saved", label: "Saved" };
+    get.mockImplementation(async (path, params) => {
+      if (path === "manifest")
+        return { i18n: { defaultLocale: "en", locales: ["en", "fr", "de"] } };
+      if (path === "taxonomies") return taxonomyInventory([saved], params);
+      if (path === "taxonomies/topics") return { taxonomy: saved };
+      return termRoutes([term])(path, params);
+    });
+    const add = (locale: string) =>
+      root.write("create", {
+        input: { name: saved.name, locale, translationOf: saved.id, label: "Topics" },
+      });
+    await add("fr");
+    const handle = root.child("Taxonomy", await add("de"));
+    const id = await handle.write("createTerm", {
+      input: { slug: "neu", label: "Neu", locale: "de" },
+    });
+    const locales = requirements(origin, [["content-locales"]])[0];
+    const observed = () => queue.authorizeObservation.mock.calls.at(-1)![0].subresources;
+    for (const target of [root.child("Taxonomy", saved.name), handle]) {
+      for (const options of [{ search: "Saved" }, { locale: "en" }, { parentId: "unknown" }]) {
+        expect(await target.read("listTerms", { options })).toEqual(
+          "parentId" in options ? [] : [term],
+        );
+        expect(observed()).not.toContain(locales);
+      }
+      expect(await target.read("getTerm", { slug: "saved", locale: "en" })).toEqual(term);
+      expect(observed()).not.toContain(locales);
+      expect(await target.read("listTerms")).toMatchObject([term, { id }]);
+      expect(observed()).toContain(locales);
+      expect(await target.read("getTerm", { slug: "neu", locale: "de" })).toMatchObject({ id });
+      expect(observed()).toContain(locales);
+    }
+  });
   it("checks implicit slugs and records the default locale only when it changes the visible result", async () => {
     const { session, get, queue } = hierarchicalTerms();
     const family = await session({ kind: "Taxonomy", id: "topics" });

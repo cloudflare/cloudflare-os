@@ -879,20 +879,10 @@ export class Actions {
         ["translations", "listTerms", "getTerm", "termTranslations"].includes(method)
       ) {
         const input = obj(create.args.input);
-        const locales = taxonomyChecks(this.api);
-        const { localized } = await locales.observe(
-          (checks) => pendingTaxonomy(this.api, input, relevant, create.key, undefined, checks),
-          () => true,
-        );
-        const result = await this.read(
-          view,
-          { kind: "Taxonomy", id: str(input.name) },
-          method,
-          args,
-          cursor,
-        );
-        if (localized) result.needs.push(["content-locales"]);
-        return result;
+        // Check the handle's continued validity here. The named read
+        // records locale access from the rows it actually returns.
+        await pendingTaxonomy(this.api, input, relevant, create.key);
+        return this.read(view, { kind: "Taxonomy", id: str(input.name) }, method, args, cursor);
       }
       if (r.kind === "Taxonomy" && method === "read") {
         const input = obj(create.args.input);

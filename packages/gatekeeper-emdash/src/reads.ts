@@ -1672,9 +1672,9 @@ export function taxonomyChecks(api: Source, preview = false) {
     if (usedManifest) {
       const other = await render(view(false)).catch(() => undefined);
       if (other === undefined || JSON.stringify(visible(value)) !== JSON.stringify(visible(other)))
-        return { value, localized: true };
+        return { value, localized: true, other };
     }
-    return { value, localized: false };
+    return { value, localized: false, other: undefined };
   }
   return { ...full, observe };
 }
@@ -1945,7 +1945,7 @@ export async function effectiveTermChanges(
       changes,
       hierarchical: value.hierarchical === true,
       unsaved: false,
-      usedManifest: false,
+      withoutManifest: undefined,
     };
   }
   const name = str(r.id);
@@ -1970,6 +1970,7 @@ export async function effectiveTermChanges(
   const {
     value: { value, changes, deleted, hasCreation },
     localized,
+    other,
   } = await locales.observe(
     (checks) => replayTaxonomy(api, name, data && record(data), pending, undefined, checks),
     (state) => [
@@ -1985,7 +1986,9 @@ export async function effectiveTermChanges(
     changes,
     hierarchical: value.hierarchical === true,
     unsaved,
-    usedManifest: localized,
+    // A change can disappear under the caller's search or locale filter.
+    // Carry both histories through the final projection before authorizing.
+    withoutManifest: localized ? (other?.changes ?? []) : undefined,
   };
 }
 
@@ -1996,20 +1999,22 @@ export async function termPreview(
   terms: Map<string, Data>,
   changes: Change[],
   requested?: unknown,
+  withoutManifest?: Change[],
 ) {
   // One slug check per saved row and preview. Ignore the whole operation
   // when it can no longer reach that row, including any effect on parents.
   const selected = new Map<string, boolean>();
-  for (const change of changes) {
+  for (const change of withoutManifest ? [...changes, ...withoutManifest] : changes) {
     if (change.method !== "updateTerm" && change.method !== "deleteTerm") continue;
     const id = str(change.args.id);
     const term = terms.get(id);
     if (term && !selected.has(id))
       selected.set(id, !!(await selectedTermRoute(api, str(change.ref.id), term)));
   }
-  changes = changes.filter(
-    (x) => typeof x.args.id !== "string" || selected.get(x.args.id) !== false,
-  );
+  const reachable = (x: Change) =>
+    typeof x.args.id !== "string" || selected.get(x.args.id) !== false;
+  changes = changes.filter(reachable);
+  withoutManifest = withoutManifest?.filter(reachable);
   const locales = changes.some(
     (x) =>
       x.method === "createTerm" ||
@@ -2057,11 +2062,7 @@ export async function termPreview(
         temporary(taxonomy)
       )
         continue;
-      if (
-        !known.size &&
-        terms.size &&
-        [...terms.values()].every((row) => String(row.locale).toLowerCase() === lower)
-      )
+      if (!known.size && terms.size && [...terms.values()].every((row) => row.locale === code))
         continue;
       const filtered = await probe(code);
       if (!filtered.length) {
@@ -2083,8 +2084,12 @@ export async function termPreview(
           }
         }
       }
-      if (!canonical && !known.size && spellings.size === 1 && spellings.has(code))
-        canonical = code;
+      // A case variant that returns exactly one spelling proves how this
+      // filter resolves even when the grant cannot read the manifest.
+      if (!canonical && !known.size && spellings.size === 1) {
+        const [stored] = spellings;
+        if (stored.toLowerCase() === lower) canonical = stored;
+      }
       if (!canonical) {
         deferred.add(code);
         continue;
@@ -2106,7 +2111,7 @@ export async function termPreview(
           ? code
           : locales.resolve(code)
       : locales.fallback;
-    if (resolved !== code) used = true;
+    if (resolved !== code && (locales.implicit || locales.canonical.size)) used = true;
     return resolved;
   };
   const view = previewTermUpdates(terms, changes, resolve, empty);
@@ -2114,8 +2119,11 @@ export async function termPreview(
   // Compare the final, filtered result with the same branch without admin
   // metadata. This also catches moves, removals and ordering changes.
   const compare = () =>
-    used
-      ? { ...previewTermUpdates(terms, changes, plain, empty), filter: plain(requested) }
+    used || withoutManifest
+      ? {
+          ...previewTermUpdates(terms, withoutManifest ?? changes, plain, empty),
+          filter: plain(requested),
+        }
       : undefined;
   return { ...view, filter, compare };
 }
@@ -3173,11 +3181,11 @@ export async function lookup(
       };
       const path = "taxonomies/" + id() + "/terms";
       add("term-list", r.id, options.locale ?? locale);
-      const { changes, unsaved, usedManifest } = await effectiveTermChanges(api, r, pending);
-      if (usedManifest) add("content-locales");
+      const { changes, unsaved, withoutManifest } = await effectiveTermChanges(api, r, pending);
+      const candidates = withoutManifest ? [...changes, ...withoutManifest] : changes;
       // A saved row must still be addressable by slug and locale.
       // Moves and translations can affect siblings across locales.
-      const needsInventory = changes.some(
+      const needsInventory = candidates.some(
         ({ method: operation, args }) =>
           operation === "deleteTerm" ||
           operation === "reorderTerms" ||
@@ -3191,8 +3199,8 @@ export async function lookup(
           ? await termInventory(api, str(r.id))
           : undefined;
       const termLocale = method === "getTerm" ? locale : options.locale;
-      const preview = changes.length
-        ? await termPreview(api, inventory ?? new Map(), changes, termLocale)
+      const preview = candidates.length
+        ? await termPreview(api, inventory ?? new Map(), changes, termLocale, withoutManifest)
         : undefined;
       type TermView = ReturnType<typeof previewTermUpdates> & { filter?: string };
       function visibleTerms(render: (view: TermView | undefined) => Data[]) {
