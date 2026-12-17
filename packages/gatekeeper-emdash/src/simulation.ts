@@ -746,8 +746,8 @@ export function previewTermUpdates(
   };
 }
 
-// The locale selects a definition. It is never itself a mutable field.
-function editTaxonomy(row: Data, patch: Data) {
+/** The locale selects a definition. It is never itself a mutable field. */
+export function editTaxonomy(row: Data, patch: Data) {
   Object.assign(row, pick(patch, "hierarchical collections"));
   if (row.locale === patch.locale) Object.assign(row, pick(patch, "label labelSingular"));
 }

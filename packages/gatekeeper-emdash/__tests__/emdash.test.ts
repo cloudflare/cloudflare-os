@@ -7587,6 +7587,50 @@ describe("domain behavior and observer coverage", () => {
       );
     },
   );
+  it.each(["same", "fallback", "replaced", "sibling"])(
+    "resolves a pending taxonomy edit against the saved variant after locale normalization (%s)",
+    async (target) => {
+      const { session, queue, actions, send, get } = setup();
+      const directory = await session({ kind: "Taxonomies" });
+      const input = { name: "topics", label: "Sujets", locale: "FR" };
+      const key = await directory.write("create", { input });
+      const family = directory.child("Taxonomy", key);
+      const provisional = await family.read<Data>("read");
+      expect(provisional.locale).toBe("FR");
+      const locale = target === "sibling" ? "en" : provisional.locale;
+      await family.write("update", { patch: { locale, label: "News" } });
+      const taxonomy = { ...input, id: "definition-fr", locale: "fr", translationGroup: "group" };
+      send.mockResolvedValueOnce({ taxonomy });
+      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      const selected = target === "sibling" ? "en" : "fr";
+      const row =
+        target === "fallback" || target === "sibling"
+          ? { ...taxonomy, locale: "en", id: "definition-en", label: "Topics" }
+          : target === "replaced"
+            ? { ...taxonomy, id: "replacement" }
+            : taxonomy;
+      get.mockResolvedValue({ taxonomy: row });
+      const [id] = queue.submitAction.mock.calls[1];
+      if (target === "fallback" || target === "replaced") {
+        expect(await family.read("read", { locale: selected })).toMatchObject({ label: row.label });
+        await expect(actions.apply(id)).rejects.toThrow("taxonomy definition changed");
+        expect(send).toHaveBeenCalledTimes(1);
+      } else {
+        expect(await family.read("read", { locale: selected })).toMatchObject({
+          locale: selected,
+          label: "News",
+        });
+        await actions.apply(id);
+        expect(send).toHaveBeenLastCalledWith(
+          "PUT",
+          "taxonomies/topics",
+          { label: "News" },
+          { locale: selected },
+        );
+      }
+      expect(get).toHaveBeenLastCalledWith("taxonomies/topics", { locale: selected });
+    },
+  );
   it("creates a taxonomy through REST and resolves follow-up edits to the saved name", async () => {
     const { session, queue, actions, send, tool, get } = setup();
     get.mockResolvedValue({ taxonomy: { id: "definition-id" } });
@@ -14369,6 +14413,40 @@ describe("domain behavior and observer coverage", () => {
     row.locale = "fr";
     await actions.apply(queue.submitAction.mock.calls[1][0]);
     expect(send).toHaveBeenCalledWith("DELETE", "taxonomies/topics", undefined, undefined);
+  });
+  it("classifies overlapping label edits against the same branch, definition and locale", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const root = await session({ kind: "Taxonomies" }, "here");
+    const family = root.child("Taxonomy", "topics");
+    const other = (await session({ kind: "Taxonomies" }, "elsewhere")).child("Taxonomy", "topics");
+    const french: Data = { id: "fr", locale: "fr", translationGroup: "group" };
+    const english = { id: "en", locale: "en", translationGroup: "group" };
+    get.mockImplementation(async (_path, params) => ({
+      taxonomy: params?.locale === "fr" ? french : english,
+    }));
+    const addLabel = { patch: { locale: "fr", labelSingular: "Sujet" } };
+    const clearLabel = { patch: { locale: "fr", labelSingular: null } };
+    await Promise.all([family.write("update", addLabel), family.write("update", clearLabel)]);
+    await family.write("update", addLabel);
+    await family.write("update", { patch: { locale: "en", labelSingular: null } });
+    await other.write("update", clearLabel);
+    expect(queue.submitAction.mock.calls.map(([, d]) => d.autoApprovable)).toEqual([
+      true,
+      false,
+      true,
+      true,
+      true,
+    ]);
+    const [[add], [clear]] = queue.submitAction.mock.calls;
+    await actions.apply(add, "here");
+    french.labelSingular = "Sujet";
+    await actions.apply(clear, "here");
+    expect(send).toHaveBeenLastCalledWith(
+      "PUT",
+      "taxonomies/topics",
+      { labelSingular: null },
+      { locale: "fr" },
+    );
   });
   it("reviews a singular label removal only in its own locale and rechecks before dispatch", async () => {
     const { session, queue, actions, send, get } = setup();

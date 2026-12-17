@@ -1785,7 +1785,13 @@ export async function lookup(
         (change.method !== "update" && change.method !== "delete")
       )
         continue;
-      if (change.ref.id === (row.name ?? r.id) && change.targetId !== taxonomyGroup(row))
+      if (change.ref.id !== (row.name ?? r.id)) continue;
+      if (
+        change.targetId !== taxonomyGroup(row) ||
+        (change.taxonomyRowId &&
+          row.locale === obj(change.args.patch).locale &&
+          change.taxonomyRowId !== row.id)
+      )
         staleActions.add(change.key);
     }
   }

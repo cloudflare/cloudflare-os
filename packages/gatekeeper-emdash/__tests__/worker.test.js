@@ -709,7 +709,12 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
       "taxonomies/one": {
         taxonomy: {
           ...resource,
-          id: crypto.randomUUID(),
+          // The default can change within the family. An explicit locale
+          // addresses the same definition throughout an edit.
+          id:
+            new URL(req.url).searchParams.get("locale") === "en"
+              ? "definition-en"
+              : crypto.randomUUID(),
           translationGroup: "group-one",
           hierarchical: false,
           collections: [],

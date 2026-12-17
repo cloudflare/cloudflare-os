@@ -14,6 +14,7 @@ import {
   validMenuPositions,
   nextMenuPosition,
   termUrlMatches,
+  editTaxonomy,
   matchesMenuSubtree,
   changesAllMenuItems,
   type menuSubtree,
@@ -105,6 +106,7 @@ export interface ChangePreview {
   cancelScheduledAt?: string;
   targetId?: string;
   targetFingerprint?: string;
+  taxonomyRowId?: string;
   previousBylineSlug?: string;
   previousRedirect?: Data;
   previousColumns?: string[] | null;
@@ -975,12 +977,16 @@ function targetsTaxonomy(r: Ref, method: string) {
 
 // Definition GET falls back to a different locale if the selected one
 // disappears. A PUT addresses the exact locale and must use its labels.
-async function taxonomyTarget(api: Source, r: Ref, method: string, args: Data) {
+async function taxonomyTarget(api: Source, r: Ref, method: string, args: Data, rowId?: string) {
   const patch = method === "update" ? obj(args.patch) : undefined;
   const path = "taxonomies/" + seg(r.id);
   const data = await currentRow(patch ? api.get(path, { locale: patch.locale }) : api.get(path));
   if (!data) throw new ActionApplyError("The taxonomy is missing. Select it again.");
   const saved = record(data);
+  if (rowId && rowId !== saved.id)
+    throw new ActionApplyError(
+      "The taxonomy definition changed. Read its translations and select it again.",
+    );
   if (patch && saved.locale !== patch.locale)
     throw new ActionApplyError(
       "The taxonomy locale is unavailable. Read its translations and select it again.",
@@ -1280,7 +1286,7 @@ export async function sendChange(
       throw new ActionApplyError("Removing saved section content requires manual review.");
   }
   if (targetsTaxonomy(r, method)) {
-    const saved = await taxonomyTarget(api, r, method, a);
+    const saved = await taxonomyTarget(api, r, method, a, change.taxonomyRowId);
     if (taxonomyGroup(saved) !== change.targetId)
       throw new ActionApplyError(
         "The taxonomy family changed. Select it again and submit a new change.",
@@ -1858,6 +1864,7 @@ export type EditCheck = {
   savedCollection?: Data;
   /** The same branch-local model the caller sees, only at submission. */
   effectiveCollection?: Data;
+  taxonomyEdits?: Change[];
 };
 
 /** Check the wire format even when a draft has not been assigned its permanent ID. */
@@ -2154,9 +2161,23 @@ export async function checkEdit(
     return !!target.removesMetadata;
   }
   if (preview && targetsTaxonomy(r, method)) {
-    const saved = await taxonomyTarget(api, r, method, a);
+    const saved = await taxonomyTarget(api, r, method, a, preview.taxonomyRowId);
     preview.targetId = taxonomyGroup(saved);
-    if (method === "update") return clearsTaxonomyLabel(obj(a.patch), saved);
+    if (method === "update") {
+      preview.taxonomyRowId = str(saved.id);
+      const effective = { ...saved };
+      for (const prior of check.taxonomyEdits ?? []) {
+        if (
+          prior.ref.kind === "Taxonomy" &&
+          prior.ref.id === r.id &&
+          prior.method === "update" &&
+          prior.targetId === preview.targetId &&
+          (!prior.taxonomyRowId || prior.taxonomyRowId === saved.id)
+        )
+          editTaxonomy(effective, obj(prior.args.patch));
+      }
+      return clearsTaxonomyLabel(obj(a.patch), effective);
+    }
   }
   if (preview && layoutChild(r)) {
     const layout = await layoutRow(api, r, method);

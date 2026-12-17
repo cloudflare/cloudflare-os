@@ -122,6 +122,7 @@ type Answer = {
   /** Named resources use id for handle routing and rowId for references. */
   rowId?: string;
   menuLocale?: string;
+  taxonomyLocale?: { requested?: string; saved: string };
   targetId?: string;
   revision?: string | null;
   result?: Data;
@@ -740,18 +741,41 @@ export class Actions {
       referenceId: link.referenceId && resolve(link.referenceId),
     }));
   }
+  // A provisional taxonomy read returns the input locale. Only map that
+  // variant to the saved spelling. An explicit sibling edit keeps its locale.
+  #taxonomyVariant(ref: Ref, method: string, args: Data, epoch: string) {
+    if (ref.kind !== "Taxonomy" || method !== "update" || !temporary(ref.id)) return;
+    const answer = this.#answer(ref.id, epoch);
+    const locale = answer?.taxonomyLocale;
+    const patch = obj(args.patch);
+    if (
+      !locale ||
+      typeof patch.locale !== "string" ||
+      (patch.locale !== locale.requested && patch.locale !== locale.saved)
+    )
+      return;
+    return {
+      args: { ...args, patch: { ...patch, locale: locale.saved } },
+      taxonomyRowId: answer.rowId,
+    };
+  }
+  #resolvedChange(x: Change, required = false): Change {
+    const args = this.#arguments(x.ref, x.method, x.args, x.epoch, required);
+    return {
+      ...x,
+      ref: this.#ref(x.ref, x.epoch, required && x.method !== "resumeAfterReview"),
+      args,
+      targetId: this.#targetId(x, x.epoch),
+      menuDeletion: this.#menuDeletion(x),
+      ...this.#taxonomyVariant(x.ref, x.method, args, x.epoch),
+    };
+  }
   #pending(view: View, epoch: string) {
     return view.handle
       .pending()
       .map((x) => x.action.payload)
       .filter((x) => x.epoch === epoch && !this.#answer(x.key, epoch)?.id)
-      .map((x) => ({
-        ...x,
-        ref: this.#ref(x.ref, epoch),
-        targetId: this.#targetId(x, epoch),
-        menuDeletion: this.#menuDeletion(x),
-        args: this.#arguments(x.ref, x.method, x.args, epoch),
-      }));
+      .map((x) => this.#resolvedChange(x));
   }
   async read(
     view: View,
@@ -1062,13 +1086,14 @@ export class Actions {
     if (method === "postComment") return this.api.epoch("visitor");
     return this.api.epoch(optionalWritePermission(this.grant.ref.kind));
   }
-  // The journal serializes submission after classification. Schema edits,
-  // menu moves and widget orders also need earlier submissions during validation.
+  // The journal serializes submission after classification. These edits
+  // also need earlier submissions during validation and approval checks.
   readonly #orderedSubmissions = new Map<View["branch"], Promise<void>>();
   async stage(view: View, ref: Ref, method: string, args: Data) {
     if (
       ref.kind !== "CollectionModel" &&
       ref.kind !== "Schema" &&
+      !(ref.kind === "Taxonomy" && method === "update") &&
       !(ref.kind === "Menu" && method === "reorder") &&
       !(ref.kind === "WidgetArea" && ["addWidget", "deleteWidget", "reorder"].includes(method))
     )
@@ -1144,12 +1169,9 @@ export class Actions {
     if (file) a.file = pick(file, "filename contentType size");
     delete a.bytes;
     delete a.manifest;
-    const input = this.#arguments(
-      r,
-      method,
-      method === "call" ? a : projectChange(r, method, a),
-      epoch,
-    );
+    const projected = method === "call" ? a : projectChange(r, method, a);
+    const variant = this.#taxonomyVariant(ref, method, projected, epoch);
+    const input: Data = variant?.args ?? this.#arguments(r, method, projected, epoch);
     requireSavedAsset(r, method, input);
     if (r.kind === "Asset" && method === "replaceImage") this.#checkPendingImage(view, r, epoch);
     if (r.kind === "Byline" || r.kind === "Bylines")
@@ -1314,6 +1336,10 @@ export class Actions {
       !temporary(String(input.revision).replace(/^revision:/, ""))
     ) {
       const check: EditCheck = { preview, threadPages: this.#threadPages(r, epoch) };
+      if (r.kind === "Taxonomy" && method === "update") {
+        preview.taxonomyRowId = variant?.taxonomyRowId;
+        if (clearsTaxonomyLabel(obj(input.patch))) check.taxonomyEdits = this.#pending(view, epoch);
+      }
       if (r.kind === "CollectionModel" && method === "update") {
         const settings = obj(input.settings);
         if (
@@ -1596,10 +1622,10 @@ export class Actions {
         throw new Error("EmDash reconnected. Review this change again.");
       requireSavedAsset(x.ref, x.method, x.args);
       const resume = x.method === "resumeAfterReview";
-      const ref = this.#ref(x.ref, x.epoch, !resume);
+      const change = this.#resolvedChange(x, true);
+      const { ref, args } = change;
       if (resume && (!x.review || !this.#sameReview(ref, x.review)))
         throw new ActionApplyError("This approval request has changed. Read status() again.");
-      const args = this.#arguments(ref, x.method, x.args, x.epoch, true);
       const api = this.api.forAction(x.epoch, () => {
         dispatched = true;
       });
@@ -1611,19 +1637,7 @@ export class Actions {
         throw new ActionApplyError("This change now requires manual review. Submit it again.");
       const bytes = x.file ? await this.#files.read(x.file) : undefined;
       if (x.epoch !== (await this.api.epoch())) throw new Error("EmDash account changed.");
-      const d = await sendChange(
-        api,
-        this.grant,
-        {
-          ...x,
-          ref,
-          args,
-          targetId: this.#targetId(x, x.epoch),
-          menuDeletion: this.#menuDeletion(x),
-        },
-        bytes,
-        check,
-      );
+      const d = await sendChange(api, this.grant, change, bytes, check);
       releaseFile = true;
       if (x.method === "call") {
         this.#savePluginResult(x, { ...d, state: "complete" });
@@ -1641,7 +1655,15 @@ export class Actions {
       if (x.ref.kind === "Taxonomies" && x.method === "create") {
         const taxonomy = record(d);
         answer.targetId = taxonomyGroup(taxonomy);
-        if (typeof taxonomy.id === "string" && taxonomy.id) answer.rowId = taxonomy.id;
+        if (typeof taxonomy.id === "string" && taxonomy.id) {
+          answer.rowId = taxonomy.id;
+          const requested = obj(args.input).locale;
+          if (typeof taxonomy.locale === "string" && taxonomy.locale)
+            answer.taxonomyLocale = {
+              requested: typeof requested === "string" ? requested : undefined,
+              saved: taxonomy.locale,
+            };
+        }
       }
       if (x.method === "createMenu") {
         const locale = record(d).locale;
