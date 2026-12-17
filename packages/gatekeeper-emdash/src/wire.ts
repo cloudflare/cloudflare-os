@@ -346,6 +346,11 @@ export function endpoint(origin: string) {
   return origin + "/_emdash/api/mcp";
 }
 
+/** The one MCP setting a site session takes from the Worker: the name it introduces itself by. */
+export type SessionEnv = { MCP_CLIENT_NAME?: string };
+/** Copies only that name, so no other deployment setting reaches a request to a site. */
+export const sessionEnv = (env: SessionEnv): SessionEnv => ({ MCP_CLIENT_NAME: env.MCP_CLIENT_NAME });
+
 export class EmDashApi implements Source {
   constructor(
     readonly origin: string,
@@ -356,6 +361,7 @@ export class EmDashApi implements Source {
     },
     private readonly identity?: string,
     private readonly onDispatch?: () => void,
+    private readonly env: SessionEnv = {},
   ) {}
   async epoch(permission?: WritePermission) {
     const result = await this.account.epoch(this.identity, permission);
@@ -402,6 +408,7 @@ export class EmDashApi implements Source {
       },
       this.identity,
       onDispatch,
+      this.env,
     );
   }
   async #request(
@@ -539,7 +546,7 @@ export class EmDashApi implements Source {
   // Initialization, catalog pages, session recovery and the final call
   // share one deadline, including a plugin's definition check before a write.
   #withClient<T>(operation: (client: McpClient) => Promise<T>, retryOnExpiry = true) {
-    return withClient({}, this.account, endpoint(this.origin), operation, {
+    return withClient(this.env, this.account, endpoint(this.origin), operation, {
       deadline: Date.now() + DEFAULT_REQUEST_TIMEOUT_MS,
       retryOnExpiry,
     });

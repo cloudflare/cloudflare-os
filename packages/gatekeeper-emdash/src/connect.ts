@@ -19,7 +19,7 @@ import { readTextCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/r
 import { McpAuthRequiredError, McpClient } from "@gadgets/mcp-shared/client";
 import { resources, site, requestedScopes, type Root } from "./resources";
 import { bylineProbe, canRead } from "./access";
-import { EmDashApi, endpoint, parseJson, obj, type WritePermission } from "./wire";
+import { EmDashApi, endpoint, parseJson, obj, sessionEnv, type WritePermission } from "./wire";
 
 export const baseUrl = (env: Env) =>
   stripTrailingSlashes(env.BASE_URL ?? "http://localhost:8787/gatekeeper/emdash");
@@ -105,7 +105,10 @@ export class EmDashAccount extends McpAccountBase<Env> {
   protected override fetchOptions() {
     // The initial handshake and the byline permission probe create MCP
     // clients directly. Each client converts this to an absolute deadline.
-    return { ...super.fetchOptions(), timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS };
+    // A site is always a public HTTPS origin (see `site()` and the Worker's
+    // `global_fetch_strictly_public` flag), so the MCP connectors' local-development
+    // switch is ignored here.
+    return { ...super.fetchOptions(), allowInsecure: false, timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS };
   }
   /** EmDash issues an independent refresh grant for each authorization code. */
   protected override readonly independentOAuthGrants = true;
@@ -206,7 +209,8 @@ export class EmDashAccount extends McpAccountBase<Env> {
    * credentials without a round trip to a second Worker. */
   async checkObserverBatch(ids: string[]) {
     const { endpoint: siteEndpoint, serverId } = this.requireServer();
-    const api = new EmDashApi(new URL(siteEndpoint).origin, this);
+    const api = new EmDashApi(
+      new URL(siteEndpoint).origin, this, undefined, undefined, sessionEnv(this.env));
     // A refresh can narrow consent without changing the server ID.
     const scope = this.grantedOAuthScope();
     const allowed = await canRead(api, ids, serverId);
@@ -403,6 +407,11 @@ export class EmDashAccount extends McpAccountBase<Env> {
     const old = this.requireServer().serverId;
     await super.commitReconnect(stageId);
     if (this.server()?.serverId !== old) this.#forget(old);
+  }
+  /** A dropped stage never becomes live. Release its personal token, selection and identity
+   * here, since no later step would: the next reconnect may never come. */
+  protected override stageDiscarded(serverId: string) {
+    if (serverId !== this.server()?.serverId) this.#forget(serverId);
   }
   protected override async probe(server: ConnectedServer, accessToken: string | null) {
     const expansion = this.ctx.storage.kv.get("expansion:" + server.serverId);

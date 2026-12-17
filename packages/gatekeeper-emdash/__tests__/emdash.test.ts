@@ -747,8 +747,9 @@ describe("observations", () => {
     expect(check.mock.calls.flatMap(([batch]) => batch)).toEqual(ids);
     expect(check.mock.calls.every(([batch]) => batch.length <= 32)).toBe(true);
 
+    // A reconnect between batches is no verdict on the observer. Fail the check.
     check.mockResolvedValueOnce({ generation: "previous", allowed: Array<boolean>(32).fill(true) });
-    expect(await checkObserverBatches(ids, check)).toEqual(ids.map(() => false));
+    await expect(checkObserverBatches(ids, check)).rejects.toThrow("reconnected during the access");
     check.mockResolvedValueOnce({ generation: "first", allowed: [true] });
     await expect(checkObserverBatches(ids, check)).rejects.toThrow("Incomplete");
   });
@@ -769,7 +770,9 @@ describe("observations", () => {
       expect(await checkObserverBatches(ids, check)).toEqual(ids.map((id) => id !== "1"));
       expect(check.mock.calls.map(([batch]) => batch[0])).toEqual(["0", "32", "0", "32", "64"]);
       const unstable = vi.fn(async () => null);
-      expect(await checkObserverBatches(ids, unstable)).toEqual(ids.map(() => false));
+      await expect(checkObserverBatches(ids, unstable)).rejects.toThrow(
+        "permissions changed during the access check",
+      );
       expect(unstable).toHaveBeenCalledTimes(2);
     },
   );
@@ -807,14 +810,14 @@ describe("observations", () => {
       "Draft access",
     );
   });
-  it("discards observer checks split across two connections to the same site", async () => {
+  it("fails observer checks split across two connections to the same site", async () => {
     const { api, get, epoch } = setup();
     const ids = requirements(origin, [["catalog"], ["library"]]);
     get.mockResolvedValueOnce({}).mockImplementationOnce(async () => {
       epoch.mockResolvedValue("new-connection");
       return {};
     });
-    expect(await canRead(api, ids)).toEqual([false, false]);
+    await expect(canRead(api, ids)).rejects.toThrow("reconnected during the access check");
     expect(get).toHaveBeenCalledTimes(2);
   });
   it("distinguishes published, draft, private, unknown and wrong-site reads", async () => {
@@ -3922,6 +3925,33 @@ describe("queued changes", () => {
       }
     },
   );
+  it("introduces site sessions by the deployment's client name, in an action too", async () => {
+    const account = {
+      epoch: async () => "first",
+      getConnection: async () => ({ authorization: "test", sessionId: null, generation: 1 }),
+      transferScopes: async () => [],
+      hasPluginScope: async () => true,
+      assertConnectionCurrent: vi.fn(),
+      setMcpSessionId: vi.fn(async () => true),
+      noteCredentialsExpired: vi.fn(),
+    };
+    const names: unknown[] = [];
+    vi.stubGlobal("fetch", async (_url: unknown, init?: RequestInit) => {
+      const request = JSON.parse(String(init?.body));
+      if (request.method === "initialize") names.push(request.params.clientInfo.name);
+      return new Response(null, { status: 503 });
+    });
+    try {
+      const env = { MCP_CLIENT_NAME: "Acme Workshop" };
+      const named = new EmDashApi(origin, account, undefined, undefined, env);
+      await expect(named.tool("content_get", {})).rejects.toThrow();
+      await expect(named.forAction("first", vi.fn()).tool("content_get", {})).rejects.toThrow();
+      await expect(new EmDashApi(origin, account).tool("content_get", {})).rejects.toThrow();
+      expect(names).toEqual(["Acme Workshop", "Acme Workshop", "Gadgets"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it("keeps a queued draft retryable when MCP refuses it before dispatch", async () => {
     const { api, session, queue, actions, send } = setup();
     const account = {
@@ -10760,7 +10790,28 @@ describe("domain behavior and observer coverage", () => {
       .mockResolvedValueOnce({ items: [person] });
     expect(await discussion.read("findPeople", { query: "Sam" })).toEqual([person]);
     expect(get).toHaveBeenLastCalledWith("content/posts/en1/threads/mentionable", { q: "Sam" });
-    expect(queue.authorizeObservation.mock.calls[0][0].containsRestrictedData).toBe(true);
+    expect(queue.authorizeObservation.mock.calls[0][0].containsRestrictedData).toBe(false);
+  });
+  it("keeps lock status and mention lookups private without restricting the chat", async () => {
+    const { api, session, get, queue } = setup();
+    const entry = await session(collectionEntry);
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/lock")) return { enabled: true, heldByCaller: false, holder: null };
+      if (path.endsWith("/mentionable")) return { items: [{ name: "Sam", id: "writer" }] };
+      return { item: story, _rev: "1" };
+    });
+    await entry.read("lockStatus");
+    await entry.child("Discussion").read("findPeople", { query: "Sam" });
+    const observations = queue.authorizeObservation.mock.calls.map(([description]) => description);
+    expect(observations).toHaveLength(2);
+    for (const [index, kind] of ["private-Entry", "private-Discussion"].entries()) {
+      // One such read must not suspend auto-approval and web fetches for the whole chat.
+      expect(observations[index].containsRestrictedData).toBe(false);
+      const owner = requirements(origin, [[kind, "posts", story.id]]);
+      expect(observations[index].subresources).toEqual(expect.arrayContaining(owner));
+      // No oracle exists for either answer, so no collaborator passes.
+      expect(await canRead(api, owner)).toEqual([false]);
+    }
   });
   it("checks all returned thread parents and requires the collection to create one", async () => {
     const { session, queue, get } = setup();

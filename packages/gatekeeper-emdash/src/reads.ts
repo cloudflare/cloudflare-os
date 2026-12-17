@@ -23,6 +23,7 @@ import {
   bylinePage,
   taxonomyGroup,
   privateNeed,
+  ownerOnlyNeed,
   type Need,
 } from "./access";
 import type { Grant, Ref } from "./resources";
@@ -2337,6 +2338,7 @@ export async function lookup(
   const add = (kind: string, ...ids: unknown[]) =>
     needs.push([kind, ...ids.filter((x) => x !== undefined && x !== null).map(str)]);
   const protect = () => needs.push(privateNeed(r));
+  const ownerOnly = () => needs.push(ownerOnlyNeed(r));
   const staleActions = new Set<string>();
   function checkCollectionTarget(row: Data) {
     for (const change of pending) {
@@ -2620,7 +2622,7 @@ export async function lookup(
       return page(await all(path + "/fields"), schemaField);
     }
     case "Schema.listOrphans": {
-      protect();
+      ownerOnly();
       const d = await all("schema/orphans", undefined, "tables");
       return result(d.items.map((x) => x.slug ?? x.name));
     }
@@ -3043,7 +3045,7 @@ export async function lookup(
       });
     }
     case "Entry.lockStatus": {
-      protect();
+      ownerOnly();
       const d = await api.get(current() + "/lock");
       // EmDash lock routes also accept slugs. Recheck a direct binding
       // before disclosing a status response that lacks the entry ID.
@@ -3057,7 +3059,7 @@ export async function lookup(
       });
     }
     case "Discussion.findPeople":
-      protect();
+      ownerOnly();
       return page(await all(current() + "/threads/mentionable", { q: a.query }), person);
     case "Discussion.list": {
       add("discussion", r.collection, r.id);
@@ -3688,7 +3690,7 @@ export async function lookup(
     }
     case "PluginTools.list":
     case "PluginTools.getTool": {
-      protect();
+      ownerOnly();
       const selected = grant.tools ?? {};
       const name = method === "getTool" ? str(a.name) : undefined;
       if (name && !Object.hasOwn(selected, name)) throw new Error("Choose a granted plugin tool.");

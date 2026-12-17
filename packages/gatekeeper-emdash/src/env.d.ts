@@ -3,7 +3,7 @@
 declare namespace Cloudflare {
   interface Env {
     BASE_URL?: string;
-    MCP_ALLOW_INSECURE?: string;
+    /** Client name sent in `initialize` and dynamic client registration. */
     MCP_CLIENT_NAME?: string;
   }
 

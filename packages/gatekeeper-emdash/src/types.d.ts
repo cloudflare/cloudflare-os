@@ -39,7 +39,7 @@ export interface EmDashCollection {
    * Omit locale to include drafts awaiting the site's default locale when the account
    * cannot read that setting. New drafts appear at the newest end of a creation-time
    * sort. Backdated drafts, custom sorts and unavailable supplemental reads may defer
-   * new rows until approval. Read the individual entry for its current preview.
+   * new rows until EmDash saves them. Read the individual entry for its current preview.
    */
   listEntries(options?: {
     status?: EmDashStatus;
@@ -47,7 +47,7 @@ export interface EmDashCollection {
     /** Defaults to createdAt, including when only order is supplied. */
     orderBy?: string;
     order?: "asc" | "desc";
-    /** Uses the site's search index or substring filter. New drafts appear after approval. */
+    /** Uses the site's search index or substring filter. New drafts appear once EmDash has saved them. */
     query?: string;
     authorId?: string;
     bylines?: string[] | "none";
@@ -69,14 +69,14 @@ export interface EmDashCollection {
   /** Lists distinct authors of entries in this collection. */
   listAuthors(): Promise<EmDashPerson[]>;
 
-  /** Copies the stored entry to a draft. Keep the returned entry's getId() to reopen the copy after approval. */
+  /** Copies the stored entry to a draft. Keep the returned entry's getId() to reopen the copy once it is saved. */
   duplicate(entryId: string): Promise<EmDashCollectionEntry>;
 
   /** Lists the locale variants of a member by stable entry ID. Slugs are rejected. Open a result with getEntry(). */
   translations(entryId: string): Promise<EmDashEntrySummary[]>;
 
   /**
-   * Creates a draft locale variant. Keep its getId() to reopen it after approval.
+   * Creates a draft locale variant. Keep its getId() to reopen it once it is saved.
    * Wait for EmDash to save it before reading or listing
    * the translation, since EmDash copies stored shared fields from the source entry.
    * Shared terms and references are inherited. To change them, read the saved
@@ -100,7 +100,7 @@ export interface EmDashCollection {
 export interface EmDashCollectionEntry extends EmDashEntry {
   /**
    * Returns the ID used to open this handle, including a provisional ID for a new
-   * draft, duplicate or translation. Save it before yielding for approval. In a later
+   * draft, duplicate or translation. Save it before ending the turn. In a later
    * session, use getEntry(id) on the same collection binding, then read() for the saved ID.
    */
   getId(): Promise<string>;
@@ -111,11 +111,11 @@ export interface EmDashCollectionEntry extends EmDashEntry {
   /**
    * Saves the supplied field values or slug. Omitted values keep their current contents.
    * Submit one change per revision from read(). Combine compatible edits in one call.
-   * Wait for a decision and read the saved entry again before submitting another change.
+   * Wait until EmDash has saved it and read the saved entry again before submitting another change.
    * By default the edit must stay in draft. Set allowLiveChanges to edit a published entry
    * in a collection without revisions, or to edit content already scheduled for publication.
-   * Without schema access only unscheduled drafts are editable. Field edits then require
-   * approval and a draft that has no other translations, including in trash.
+   * Without schema access only unscheduled drafts are editable, and field edits then need
+   * a draft that has no other translations, including in trash.
    * On a revisioned collection, save bylines and SEO separately from changes to fields,
    * references or the slug when editing a byline or reference list.
    */
@@ -124,7 +124,7 @@ export interface EmDashCollectionEntry extends EmDashEntry {
   /**
    * Makes the working copy live. Pass its revision from read() or compare(). Publishing can
    * also update shared fields on other translations.
-   * After an update, wait for approval and review the saved entry before publishing.
+   * After an update, wait until EmDash has saved it and review the saved entry before publishing.
    */
   publish(revision: string, options?: { publishedAt?: string }): Promise<void>;
 
@@ -132,21 +132,21 @@ export interface EmDashCollectionEntry extends EmDashEntry {
   unpublish(revision: string): Promise<void>;
 
   /**
-   * Schedules publication for a future ISO 8601 time with Z or an offset. Reject expired schedules in this branch or staging before submitting more changes on this binding. EmDash
+   * Schedules publication for a future ISO 8601 time with Z or an offset. A schedule still pending when its time passes blocks further changes on this binding until the user discards it. EmDash
    * checks the revision when setting the schedule. Later edits can go live
    * when the scheduled publication runs.
    */
   schedule(revision: string, at: string): Promise<void>;
 
-  /** Drops unpublished edits. Use compare() for the preview and wait for approval before reading fields or references again. */
+  /** Drops unpublished edits. Use compare() for the preview and wait until EmDash has applied it before reading fields or references again. */
   discardDraft(revision: string): Promise<void>;
 
   /**
    * Restores a saved revision returned by revisions(). Requires schema read
    * access to check whether this restores a draft or replaces live content.
    * If EmDash cannot show every affected live link, restore in EmDash.
-   * An existing schedule can publish the restored draft without further approval.
-   * Wait for the restore decision, then read or compare the saved entry before editing.
+   * An existing schedule can publish the restored draft at its scheduled time.
+   * Wait until the restore has been applied, then read or compare the saved entry before editing.
    */
   restoreRevision(revisionId: string): Promise<void>;
 
@@ -154,16 +154,16 @@ export interface EmDashCollectionEntry extends EmDashEntry {
   trash(): Promise<EmDashTrashedEntry>;
 
   /**
-   * Cancels the saved publication time shown for approval. Wait for a new schedule to apply first.
+   * Cancels the saved publication time. Wait for a pending schedule to be saved first.
    * After cancellation, read the entry again before submitting any revision-based changes.
    */
   unschedule(): Promise<void>;
 
-  /** Requires approval. Can replace another chat's or browser's lease on this account.
+  /** Can replace a lease held by another conversation or browser on this account.
    * With takeover, it can also replace a different user's lease. */
   acquireLock(options?: { takeover?: boolean }): Promise<void>;
 
-  /** Releases this chat's lease. Reports a failed action if it has expired or belongs to another chat. */
+  /** Releases this conversation's lease. Fails if it has expired or belongs to another conversation. */
   releaseLock(): Promise<void>;
 
   /** Reads local terms and untranslated assignments. Observers need draft access. Wait for pending replacements, translations or deletions affecting this selection before reading it again. */
@@ -173,7 +173,7 @@ export interface EmDashCollectionEntry extends EmDashEntry {
     expectedTermIds: string[];
   }>;
 
-  /** Requires approval. Replaces terms across the translation group, including published and scheduled entries. On a saved entry, pass expectedTermIds from terms() and retain the IDs to keep in termIds. */
+  /** Replaces terms across the translation group, including published and scheduled entries. On a saved entry, pass expectedTermIds from terms() and retain the IDs to keep in termIds. */
   setTerms(taxonomy: string, termIds: string[], expectedTermIds: string[]): Promise<void>;
 }
 
@@ -220,7 +220,7 @@ export interface EmDashEntry {
   /** Lists publicly visible visitor comments and replies to this entry. */
   comments(): Promise<EmDashCursor<EmDashPublicComment>>;
 
-  /** Submits a visitor comment on a published entry under the supplied name and email. Requires explicit OAuth content:write or admin scope. It can be public immediately. Use the site's comment form if a human challenge is required. */
+  /** Submits a visitor comment on a published entry under the supplied name and email. Requires a connection that was granted content:write or admin. It can be public immediately. Use the site's comment form if a human challenge is required. */
   postComment(input: {
     /** 1 to 5,000 characters. */
     body: string;
@@ -417,7 +417,7 @@ export interface EmDashRevision {
 /** Current lock information. */
 export interface EmDashLock {
   enabled: boolean;
-  /** The connected user holds the lock. A different chat or browser may own the lease. */
+  /** The connected user holds the lock. A different conversation or browser may own the lease. */
   heldByAccount: boolean;
   room: boolean;
   holder: { userId: string; name: string | null; acquiredAt: string; expiresAt: string } | null;
@@ -453,8 +453,8 @@ export interface EmDashDiscussion {
   /**
    * Lists open threads by default. Pending threads and replies show their text
    * before EmDash assigns authors and resolves mentions. A preview: comment ID is
-   * for display only. List again after approval to edit or remove that comment.
-   * Restart the list if a decision changes which saved threads match while paging.
+   * for display only. List again once EmDash has saved it to edit or remove that comment.
+   * Restart the list if a pending change settles and alters which saved threads match while paging.
    */
   list(status?: "open" | "resolved" | "all"): Promise<EmDashCursor<EmDashThreadDetails>>;
 }
@@ -504,7 +504,7 @@ export interface EmDashThread {
   /** Keep this ID to reopen a pending or saved thread with getThread() on this discussion. */
   getId(): Promise<string>;
 
-  /** Adds a reply and reopens a resolved thread after approval. EmDash can email an excerpt to previous participants. */
+  /** Adds a reply and reopens a resolved thread. EmDash can email an excerpt to previous participants. */
   reply(body: string): Promise<void>;
 
   /** Edits a reply the connected account may edit. */
@@ -525,12 +525,12 @@ export interface EmDashSchema {
   /** Lists the site's collections in display order. */
   listCollections(): Promise<EmDashCollectionSummary[]>;
 
-  /** Opens the saved model or, if the slug is missing, this chat's read-only creation preview. */
+  /** Opens the saved model or, if the slug is missing, a read-only preview of its pending creation. */
   getCollection(slug: string): Promise<EmDashCollectionModel>;
 
-  /** Creates an empty collection after review. EmDash may first finish a pending deletion at the
+  /** Creates an empty collection. EmDash may first finish a pending deletion at the
    * same slug and permanently drop the old content table, even if creating the new collection fails.
-   * The returned model is read-only. After approval, reopen it with getCollection(slug) to edit it. */
+   * The returned model is read-only. Once EmDash has saved the collection, reopen it with getCollection(slug) to edit it. */
   createCollection(slug: string, options: EmDashNewCollection): Promise<EmDashCollectionModel>;
 
   /** Deletes a collection with no active or trashed entries, its relations and the related reference fields in other collections. Requires review, draft access and access to EmDash's relation inventory. */
@@ -660,13 +660,13 @@ export interface EmDashCollectionModel {
 
   /** Changes field settings. Changing required or unique, disabling translation, or changing
    * type outside the string, text and slug aliases requires a manual content migration.
-   * Binding a legacy reference requires approval. It combines translations, can drop live links
-   * and disables indexing. Wait for the binding before editing validation. Wired targets cannot
-   * change. Leave relation and relationSide to EmDash. Removing a field from search requires
-   * approval and can disable collection search. */
+   * Binding a legacy reference combines translations, can drop live links and disables
+   * indexing. Wait for the binding to be saved before editing validation. Wired targets cannot
+   * change. Leave relation and relationSide to EmDash. Removing a field from search can
+   * disable collection search. */
   updateField(slug: string, patch: Partial<Omit<EmDashFieldDefinition, "slug">>): Promise<void>;
 
-  /** Deletes the selected field and its stored values. A replacement under the same slug requires a new decision. */
+  /** Deletes the selected field and its stored values. It does not carry over to a replacement created under the same slug. */
   deleteField(slug: string): Promise<void>;
 
   /** Sets positions for the named fields in the editor. Unlisted fields keep their positions. */
@@ -702,10 +702,10 @@ export interface EmDashBlockTypeDetails extends EmDashBlockDefinition {
 }
 
 /** One reusable block type. Both writes require the active fingerprint from read().
- * After changing fields or activating a version, wait for the decision and read again before editing. */
+ * After changing fields or activating a version, wait until EmDash has saved it and read again before editing. */
 export interface EmDashBlockType {
   /** Returns saved fields and fingerprints for the active and retained versions.
-   * Pending edits only preview metadata. Read again after approval to see new versions. */
+   * Pending edits only preview metadata. Read again once they are saved to see new versions. */
   read(): Promise<EmDashBlockTypeDetails>;
 
   /** Set breaking to allow incompatible fields. EmDash creates an inactive version for
@@ -715,7 +715,7 @@ export interface EmDashBlockType {
     patch: Partial<EmDashBlockDefinition> & { breaking?: boolean },
   ): Promise<void>;
 
-  /** Selects a retained version for newly created blocks. Approval includes the target fingerprint. */
+  /** Selects a retained version for newly created blocks. */
   activate(version: number, expectedFingerprint: string): Promise<void>;
 }
 
@@ -826,7 +826,7 @@ export interface EmDashMediaFolder {
   rename(name: string): Promise<void>;
 
   /** Removes the folder and returns its assets to the main library.
-   * Wait for approval or rejection before reading the folder or the unfiled-only list. */
+   * While the removal is pending, the folder and the unfiled-only list cannot be read. */
   delete(): Promise<void>;
 }
 
@@ -844,7 +844,7 @@ export interface EmDashAsset extends EmDashFolderAsset {
   /** Edits a saved asset's caption, alt text, dimensions or focal point. */
   update(changes: EmDashMediaChanges): Promise<void>;
 
-  /** Deletes a saved asset. Wait for upload approval and check the saved ID first. EmDash may refuse when it is in use. */
+  /** Deletes a saved asset. Wait until a new upload is saved and check its saved ID first. EmDash may refuse when it is in use. */
   delete(): Promise<void>;
 }
 
@@ -905,9 +905,9 @@ export interface EmDashBylines {
   /** Deletes one variant. Deleting the last removes its credits and clears primary bylines across the site, including published entries. */
   delete(id: string): Promise<void>;
 
-  /** Lists saved and pending variants in this chat. New translations wait for a
-   * confirmed source and an available locale. Custom changes wait for approval
-   * when the connection cannot read the byline field definitions. */
+  /** Lists saved and pending variants. New translations wait for a saved source and an
+   * available locale. Custom field changes appear only once saved when the connection
+   * cannot read the byline field definitions. */
   translations(id: string): Promise<EmDashBylineInfo[]>;
 }
 
@@ -963,7 +963,7 @@ export interface EmDashTermSummary {
 
 /** All site taxonomies and their translations. */
 export interface EmDashTaxonomies {
-  /** Lists saved definitions and this branch's pending definitions with explicit locales. */
+  /** Lists saved definitions and pending definitions with explicit locales. */
   list(locale?: string): Promise<EmDashTaxonomyInfo[]>;
 
   /** Opens a family by name. Read a listed variant with read(row.locale).
@@ -1018,10 +1018,9 @@ export interface EmDashEditableTaxonomy extends EmDashTaxonomy {
   /**
    * Pass the locale returned by read(). Labels must contain 1 to 200 characters.
    * Use labelSingular: null to clear the saved singular label in this locale.
-   * Clearing it requires approval. Hierarchy and collection
-   * assignments apply to every variant. Supplying collections replaces the entire
-   * list, including hidden links to deleted collections, and requires approval.
-   * If visible links change before approval, reread the family and submit again.
+   * Hierarchy and collection assignments apply to every variant. Supplying collections
+   * replaces the entire list, including hidden links to deleted collections.
+   * If visible links change before the replacement is saved, reread the family and submit again.
    */
   update(patch: {
     locale: string;
@@ -1047,8 +1046,8 @@ export interface EmDashEditableTaxonomy extends EmDashTaxonomy {
 
   /** Updates a term's label, slug, parent or description. The parent must belong to this taxonomy. Pass null to detach it.
    * Use a single URL path component as the slug. Wait for creation to finish before renaming.
-   * Changing the slug requires approval because
-   * links to the previous archive URL can break. Reopen the term if its saved URL changes. */
+   * Changing the slug can break links to the previous archive URL. Reopen the term if its
+   * saved URL changes. */
   updateTerm(
     id: string,
     patch: { label?: string; slug?: string; parentId?: string | null; description?: string },
@@ -1313,7 +1312,7 @@ export interface EmDashModeratedComment {
 
 /**
  * Site-wide visitor comment moderation. Permanent deletion removes all replies across
- * statuses. Wait for the deletion decision before reading comments, inboxes or counts.
+ * statuses. While a deletion is pending, comments, inboxes and counts cannot be read.
  */
 export interface EmDashModeration {
   /** Lists the pending inbox by default. Filter by status, collection and text. Continue until next() returns null. */
@@ -1391,7 +1390,7 @@ export interface EmDashRedirectRule {
 /** Routing rules and private 404 logs. */
 export interface EmDashRedirects {
   /** Searches saved sources and destinations using the site's matching rules.
-   * Unsaved path changes must match literally. Search again after approval for site-specific case matching. */
+   * Unsaved path changes must match literally. Search again once they are saved for site-specific case matching. */
   list(options?: {
     search?: string;
     group?: string;
@@ -1405,7 +1404,7 @@ export interface EmDashRedirects {
   /** Creates a rule and returns its ID. */
   create(rule: EmDashRedirectRule): Promise<string>;
 
-  /** Changes one rule. Submit a fresh decision if its configuration changes before approval. */
+  /** Changes one rule. Submit the change again if the rule's configuration changes before it is saved. */
   update(id: string, patch: Partial<EmDashRedirectRule>): Promise<void>;
 
   /** Removes a rule. */
@@ -1456,15 +1455,15 @@ export interface EmDashUsers {
   update(id: string, patch: { name?: string; email?: string; role?: EmDashRole }): Promise<void>;
 
   /**
-   * Disabling an account revokes all its OAuth grants, including those outside Workshop.
-   * Re-enabling it does not restore the grants. Affected integrations must reconnect.
+   * Disabling an account revokes every app authorization that user gave on the site.
+   * Re-enabling it does not restore them. Affected integrations must reconnect.
    */
   setEnabled(id: string, enabled: boolean): Promise<void>;
 
-  /** Lists signup domains and default roles, including pending changes on this branch. */
+  /** Lists signup domains and default roles, including pending changes. */
   listDomains(): Promise<{ domain: string; defaultRole: EmDashRole; enabled: boolean }[]>;
 
-  /** Adds an enabled signup domain. Wait for approval and reread listDomains() before editing or deleting it. */
+  /** Adds an enabled signup domain. Wait until EmDash has saved it and reread listDomains() before editing or deleting it. */
   addDomain(domain: string, defaultRole: EmDashRole): Promise<void>;
 
   /** Updates a domain's signup policy. */
@@ -1510,7 +1509,7 @@ export interface EmDashMaintenance {
     },
   ): Promise<void>;
 
-  /** Requires approval. Rebuilding drops the collection’s search index. Public results may be missing until it succeeds. */
+  /** Rebuilding drops the collection’s search index. Public results may be missing until it succeeds. */
   rebuildSearch(collection: string): Promise<void>;
 
   /** Repairs the media index across the site or within one collection. */
@@ -1519,9 +1518,9 @@ export interface EmDashMaintenance {
   /** Reads media index coverage and progress. */
   mediaProgress(): Promise<{ status: string; readyCollections: number; totalCollections: number }>;
 
-  /** Requires approval. This site-wide step can advance pending collection deletions and
+  /** This site-wide step can advance pending collection deletions and
    * permanently drop their content tables before indexing media. Stop after one step.
-   * Read mediaProgress() and collectionDeletions(state) after approval. */
+   * Read mediaProgress() and collectionDeletions(state) once it has run. */
   advanceMediaIndex(): Promise<void>;
 
   /** Reads the index's activation state. */
@@ -1554,7 +1553,7 @@ export interface EmDashMaintenance {
  * then upload the requested files to the destination, analyze, review the plan and execute it.
  */
 export interface EmDashTransfers {
-  /** Reads supported package features and import blockers. Check limits.maxBlobBytes before staging an import. It includes Workshop’s 16 MiB file limit. */
+  /** Reads supported package features and import blockers. Check limits.maxBlobBytes before staging an import. The limits already allow for this binding's 16 MiB cap on each file. */
   capabilities(): Promise<{
     formatVersions: string[];
     features: string[];
@@ -1585,8 +1584,8 @@ export interface EmDashTransfers {
 /**
  * Progress of one site transfer. If EmDash requires a decision in its admin panel,
  * follow the supplied link and call resumeAfterReview() on the same operation afterwards.
- * expiresAt is the initial deadline for approval. EmDash can extend it when an admin approves.
- * Without a transfer scope, EmDash may withhold status until the grant has been consumed.
+ * expiresAt is the initial deadline for that decision. EmDash can extend it when an administrator accepts.
+ * Without a transfer permission, EmDash may withhold status until the accepted request has been used.
  */
 export type EmDashTransferStatus =
   | { state: "awaitingReview"; id: string; adminUrl: string; expiresAt: string }
@@ -1618,7 +1617,7 @@ export type EmDashTransferStatus =
 
 /** One export. Reading progress leaves the operation at its current step. */
 export interface EmDashExport {
-  /** Save this ID before yielding. Use getExport(id) on this binding to resume on the next turn. */
+  /** Save this ID before ending the turn. Use getExport(id) on this binding to resume on the next turn. */
   getId(): Promise<string>;
 
   /** Checks the current export state. */
@@ -1668,13 +1667,13 @@ export interface EmDashImportPlan {
 
 /** One import. Analysis and execution use separate steps. */
 export interface EmDashImport {
-  /** Save this ID before yielding. Use getImport(id) on this binding to resume on the next turn. */
+  /** Save this ID before ending the turn. Use getImport(id) on this binding to resume on the next turn. */
   getId(): Promise<string>;
 
   /** Checks the saved plan when EmDash allows a status read. Otherwise a pending review is
    * verified on resume. If planned with stage reserve, execution has already been
-   * requested. Continue with advance(). Otherwise read plan() and request fresh
-   * approval with execute() using its current digests. */
+   * requested. Continue with advance(). Otherwise read plan() and call execute() again
+   * with its current digests. */
   status(): Promise<EmDashTransferStatus>;
 
   /** Lists declared files awaiting upload, with expected lengths and SHA-256 digests. It does not recheck stored bytes. */
@@ -1683,10 +1682,10 @@ export interface EmDashImport {
   /**
    * Requires transfer:analyze. Uploads the exact path returned by missingFiles(). If EmDash
    * reports a mismatch after upload, check status(). While still uploading, verify the original
-   * bytes against the package manifest and index. Ask the user to reject the failed Workshop
-   * action before resubmitting those bytes for the same path, even if missingFiles() omits it.
+   * bytes against the package manifest and index. Ask the user to discard the failed upload
+   * before resubmitting those bytes for the same path, even if missingFiles() omits it.
    * EmDash verifies an intact file or repairs a damaged one.
-   * Workshop queues at most 16 MiB per file, including streams. Check capabilities().limits.maxBlobBytes
+   * A file can be at most 16 MiB, including streams. Check capabilities().limits.maxBlobBytes
    * before creating an import because the destination may allow less.
    */
   uploadFile(path: string, bytes: Uint8Array | ReadableStream<Uint8Array>): Promise<void>;
@@ -1696,35 +1695,35 @@ export interface EmDashImport {
    * status() reports planned. Read plan() and compare settings and author mappings.
    * Submit analyze({ planDigest, choices }) separately using the digest from that read.
    * Include all choices to keep before execution. EmDash resets omitted values to
-   * defaults. Reread plan() after approval for the new digest before executing.
+   * defaults. Reread plan() once the choices are saved for the new digest before executing.
    */
   analyze(edit?: { planDigest: string; choices: EmDashImportChoices }): Promise<void>;
 
   /** Reads the analyzed plan, including blockers and both digests needed to execute it.
-   * Workshop verifies the complete plan before returning its summary. Reread on a digest mismatch. */
+   * The complete plan is checked against its digest before its summary is returned. Reread on a digest mismatch. */
   plan(): Promise<EmDashImportPlan>;
 
   /**
    * Reads the full private plan as verified canonical UTF-8 bytes, up to 8 MiB.
-   * Requires plan read access on this import, even after one-time execution approval.
+   * Requires plan read access on this import, even after an administrator accepted a one-time execution.
    * Call plan() to review the choices and digests. If a separate execution binding
    * lacks plan access, pass these bytes unchanged as the third argument to execute().
    */
   canonicalPlan(): Promise<Uint8Array>;
 
-  /** Starts the reviewed import. With only transfer:analyze, use MCP to request one-time approval
-   * and check status() after Workshop approves. If the token cannot read the plan, supply
-   * the bytes from canonicalPlan() on a plan-authorized binding so Workshop can verify the size
-   * and SHA-256 digest locally. EmDash suspends ordinary content writes during execution. */
+  /** Starts the reviewed import. With only transfer:analyze, EmDash asks an administrator for
+   * a one-time decision: check status() for it. If the connection cannot read the plan, supply
+   * the bytes from canonicalPlan() on a binding that can, so their size and SHA-256 digest
+   * are verified first. EmDash suspends ordinary content writes during execution. */
   execute(packageDigest: string, planDigest: string, canonicalPlan?: Uint8Array): Promise<void>;
 
   /** Continues the same import request following review in EmDash. */
   resumeAfterReview(): Promise<void>;
 
   /**
-   * Runs one step with the package and plan approved at execution on this binding.
+   * Runs one step with the package and plan that execute() started on this binding.
    * For an import started elsewhere or a changed plan, first read plan() and review its
-   * mappings and settings. Supply both digests for fresh approval. Stop after one step
+   * mappings and settings, then supply both digests. Stop after one step
    * and read status() on the next turn before advancing again.
    */
   advance(reviewed?: { packageDigest: string; planDigest: string }): Promise<void>;
@@ -1767,7 +1766,7 @@ export interface EmDashPluginTools {
 
 /** The result of one plugin call. If pending, stop here and read the result on the next turn. */
 export interface EmDashPluginCall {
-  /** Save this ID before yielding. On the next turn use getCall(id).result(). */
+  /** Save this ID before ending the turn. On the next turn use getCall(id).result(). */
   getId(): Promise<string>;
 
   /** The binding retains its last 100 settled calls. Outputs over 128 KiB are omitted.

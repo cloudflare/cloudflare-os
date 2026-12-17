@@ -7,6 +7,7 @@ import { pixel, pixelHash } from "./image-fixtures";
 import { digest } from "../src/wire";
 import { Picker, pinGrant } from "../src/picker";
 import { parseGrant, resources } from "../src/resources";
+import { stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
 
 test("reselecting the same plugin names refreshes changed definitions and checks the URL at binding", async () => {
   const origin = "https://site.example.org";
@@ -302,6 +303,42 @@ test("REST-only connect skips an oversized catalog but still needs a valid authe
       assert.fail("accepted an oversized response as proof of access");
     } catch (error) {
       assert.equal(error.message, "Cannot validate EmDash access.");
+    }
+  });
+});
+
+test("an abandoned reconnect's personal token is released when its stage expires", async () => {
+  const account = env.ACCOUNT.get(env.ACCOUNT.newUniqueId());
+  await runInDurableObject(account, async (instance, state) => {
+    const kv = state.storage.kv;
+    const endpoint = "https://site.example.org/_emdash/api/mcp";
+    const record = (serverId) => ({
+      endpoint,
+      serverId,
+      serverName: "site.example.org",
+      provenance: "user",
+      auth: "token",
+    });
+    kv.put("server", record("live"));
+    kv.put("connected", true);
+    for (const id of ["live", "abandoned", "inflight"]) {
+      kv.put("pat:" + id, "ec_pat_" + id);
+      kv.put("types:" + id, ["asset"]);
+      kv.put("actor:" + id, "user-" + id);
+    }
+    const stage = { tokens: null, sessionId: null, server: record("abandoned") };
+    // A stage that can still be committed keeps its token.
+    stageCredentials(kv, stage, Date.now());
+    await instance.alarm();
+    assert.equal(kv.get("pat:abandoned"), "ec_pat_abandoned");
+    // Nobody redeemed the handoff. Only that reconnect's slots go: the live
+    // connection and a popup that has not staged yet keep theirs.
+    stageCredentials(kv, stage, Date.now() - 1000, 1);
+    await instance.alarm();
+    for (const prefix of ["pat:", "types:", "actor:"]) {
+      assert.equal(kv.get(prefix + "abandoned"), undefined);
+      assert.notEqual(kv.get(prefix + "live"), undefined);
+      assert.notEqual(kv.get(prefix + "inflight"), undefined);
     }
   });
 });

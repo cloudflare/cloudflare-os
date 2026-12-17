@@ -32,7 +32,7 @@ import {
   type Grant,
   type Root,
 } from "./resources";
-import { digest, EmDashApi } from "./wire";
+import { digest, EmDashApi, sessionEnv } from "./wire";
 import { Picker, pinGrant } from "./picker";
 import { openSession } from "./capabilities";
 import { Session, Actions, allowedKinds } from "./session";
@@ -139,7 +139,13 @@ export class GatekeeperUserImpl extends McpGatekeeperUserBase<Env> implements Ga
   }
   async #api() {
     const account = this.#account();
-    return new EmDashApi(new URL((await account.getServer()).endpoint).origin, account);
+    return new EmDashApi(
+      new URL((await account.getServer()).endpoint).origin,
+      account,
+      undefined,
+      undefined,
+      sessionEnv(this.env),
+    );
   }
   async getGatekeeperClassFor(
     url: string,
@@ -199,7 +205,7 @@ export class EmDashGatekeeper extends DurableObject<Env, Props> implements Gatek
     const { grant, identity } = this.ctx.props;
     return (this.#host = new Actions(
       this.ctx.storage,
-      new EmDashApi(grant.origin, this.#account(), identity),
+      new EmDashApi(grant.origin, this.#account(), identity, undefined, sessionEnv(this.env)),
       grant,
     ));
   }

@@ -179,7 +179,14 @@ export class Test extends DurableObject {
           last.inputSchema.properties.title.description.length !== 21000 ||
           last.description !== "Last extension" ||
           fullQueue.observations.length !== 2 ||
-          !fullQueue.observations.every((item) => item.containsRestrictedData)
+          // The selection is private to the account but is not restricted
+          // data. Only a completed call's output is (checked below).
+          !fullQueue.observations.every(
+            (item) =>
+              !item.containsRestrictedData &&
+              item.subresources.length === 1 &&
+              item.subresources[0].includes("private-PluginTools"),
+          )
         )
           throw Error("missing selected tool schema or read approval");
       }

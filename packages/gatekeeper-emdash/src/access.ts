@@ -14,10 +14,15 @@ import {
 import type { Ref } from "./resources";
 
 export type Need = [kind: string, ...ids: string[]];
-export const privateNeed = (r: Ref): Need => [
-  "restricted-" + r.kind,
-  ...[r.collection, r.entry, r.id].filter((x): x is string => !!x && !x.startsWith("pending:")),
-];
+const savedIds = (r: Ref) =>
+  [r.collection, r.entry, r.id].filter((x): x is string => !!x && !x.startsWith("pending:"));
+/** Sensitive answers with no observer check: users, moderation, logs, settings, transfers and
+ * plugin output. No collaborator passes, and Workshop treats the answer as restricted data. */
+export const privateNeed = (r: Ref): Need => ["restricted-" + r.kind, ...savedIds(r)];
+/** Answers with no observer check that hold nothing sensitive, such as a lock holder or the
+ * names of the granted tools. No collaborator passes, but reading one must not put the
+ * reader's chat or gadget into restricted mode. */
+export const ownerOnlyNeed = (r: Ref): Need => ["private-" + r.kind, ...savedIds(r)];
 export function requirements(origin: string, needs: Need[]) {
   return [
     ...new Set(
@@ -541,8 +546,10 @@ export async function checkObserverBatches(
   ) => Promise<{ generation: string; scope?: string; allowed: boolean[] } | null>,
 ) {
   const batchSize = 32;
-  // Discard every earlier result on a scope change. Retry once under the
-  // refreshed grant, then deny if the account still cannot give a stable view.
+  // Discard every earlier result on a scope change and retry once under the
+  // refreshed grant. An account that reconnects or keeps changing during the
+  // check has given no answer: fail the check, since a denial would be recorded
+  // as a verdict on the observer's access.
   let generation: string | undefined;
   for (let attempt = 0; attempt < 2; attempt++) {
     const results: boolean[] = [];
@@ -554,14 +561,15 @@ export async function checkObserverBatches(
       if (answer.allowed.length !== batch.length)
         throw new Error("Incomplete EmDash observer check.");
       generation ??= answer.generation;
-      if (!generation || answer.generation !== generation) return ids.map(() => false);
+      if (!generation || answer.generation !== generation)
+        throw new Error("The EmDash account reconnected during the access check. Try again.");
       if (i === 0) scope = answer.scope;
       else if (scope !== answer.scope) break;
       results.push(...answer.allowed);
     }
     if (results.length === ids.length) return results;
   }
-  return ids.map(() => false);
+  throw new Error("EmDash permissions changed during the access check. Try again.");
 }
 
 export async function canRead(api: Source, ids: string[], generation?: string) {
@@ -608,5 +616,8 @@ export async function canRead(api: Source, ids: string[], generation?: string) {
       else throw e;
     }
   }
-  return (await api.epoch()) === epoch ? results : ids.map(() => false);
+  // Results gathered across a reconnect describe neither account.
+  if ((await api.epoch()) !== epoch)
+    throw new Error("The EmDash account reconnected during the access check. Try again.");
+  return results;
 }
