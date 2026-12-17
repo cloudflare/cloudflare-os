@@ -2061,6 +2061,8 @@ export type EditCheck = {
   savedCollection?: Data;
   /** The same branch-local model the caller sees, only at submission. */
   effectiveCollection?: Data;
+  /** Only submission sees pending metadata. Apply always checks the saved asset. */
+  assetMetadata?: Data;
   taxonomyEdits?: Change[];
 };
 
@@ -2406,14 +2408,19 @@ export async function checkEdit(
     }
     if (method !== "update") return false;
     const changes = obj(a.changes);
-    // Rule 1. Both nulls remove the saved crop, including an edge at zero.
+    // Protect both saved and projected values. An earlier edit may be
+    // rejected before this one applies. Zero is a valid crop coordinate.
+    const projected = check.assetMetadata ?? {};
     if (
       changes.focalX === null &&
       changes.focalY === null &&
-      (saved.focalX != null || saved.focalY != null)
+      (saved.focalX != null ||
+        saved.focalY != null ||
+        projected.focalX != null ||
+        projected.focalY != null)
     )
       return true;
-    return clearedKeys(changes, ["alt", "caption"]).some((key) => !!saved[key]);
+    return clearedKeys(changes, ["alt", "caption"]).some((key) => !!saved[key] || !!projected[key]);
   }
   if (r.kind === "Byline" && method === "update") {
     const patch = obj(a.patch);

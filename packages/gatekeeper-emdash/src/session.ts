@@ -1270,6 +1270,7 @@ export class Actions {
       ref.kind !== "CollectionModel" &&
       ref.kind !== "Schema" &&
       ref.kind !== "Taxonomy" &&
+      !(ref.kind === "Asset" && method === "update") &&
       !(ref.kind === "Users" && method.endsWith("Domain")) &&
       !(ref.kind === "Taxonomies" && method === "create") &&
       !(ref.kind === "Menu" && method === "reorder") &&
@@ -1575,6 +1576,14 @@ export class Actions {
       !temporary(String(input.revision).replace(/^revision:/, ""))
     ) {
       const check: EditCheck = { preview, threadPages: this.#threadPages(r, epoch) };
+      if (r.kind === "Asset" && method === "update") {
+        const metadata: Data = {};
+        for (const prior of this.#pending(view, epoch)) {
+          if (prior.ref.kind === "Asset" && prior.ref.id === r.id && prior.method === "update")
+            Object.assign(metadata, obj(prior.args.changes));
+        }
+        check.assetMetadata = metadata;
+      }
       if (r.kind === "Taxonomy" && method === "update") {
         preview.taxonomyRowId = variant?.taxonomyRowId;
         check.taxonomyEdits = this.#pending(view, epoch);

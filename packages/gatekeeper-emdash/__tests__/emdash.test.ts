@@ -14889,9 +14889,36 @@ describe("domain behavior and observer coverage", () => {
     if (status === 403 && code === "FORBIDDEN") expect(failed?.message).toContain("ownership");
     expect(send).toHaveBeenCalledTimes(1);
   });
+  it.each([
+    [{ caption: "Credit" }, { caption: "" }],
+    [{ alt: "Editorial photo" }, { alt: "  " }],
+    [
+      { focalX: 0, focalY: 1 },
+      { focalX: null, focalY: null },
+    ],
+  ])("reviews removal of pending media metadata %j", async (added, cleared) => {
+    const { session, queue, get, actions } = setup();
+    get.mockResolvedValue({ item: { id: "photo" } });
+    const photo = await session({ kind: "Asset", id: "photo" }, "editor");
+    const other = await session({ kind: "Asset", id: "photo" }, "other");
+    await Promise.all([
+      photo.write("update", { changes: added }),
+      photo.write("update", { changes: cleared }),
+    ]);
+    await other.write("update", { changes: cleared });
+    expect(queue.submitAction.mock.calls.map(([, d]) => d.autoApprovable)).toEqual([
+      true,
+      false,
+      true,
+    ]);
+    await actions.reject(queue.submitAction.mock.calls[1][0]);
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    await photo.write("update", { changes: cleared });
+    expect(queue.submitAction.mock.calls.at(-1)![1].autoApprovable).toBe(true);
+  });
   it("requires review to remove a saved focal point, including zero coordinates", async () => {
     const { session, queue, get, actions, send } = setup();
-    const asset = await session({ kind: "Asset", id: "a" });
+    const asset = await session({ kind: "Asset", id: "a" }, "editor");
     const saved = { id: "a", focalX: 0, focalY: 0 };
     const changes = { focalX: null, focalY: null };
     get.mockResolvedValue({ item: saved });
@@ -14900,39 +14927,47 @@ describe("domain behavior and observer coverage", () => {
     await asset.write("update", { changes: { focalX: 0.5, focalY: 0.5 } });
     get.mockResolvedValueOnce({ item: { id: "a", ...changes } });
     await asset.write("update", { changes });
+    const separate = await session({ kind: "Asset", id: "a" }, "other");
+    get.mockResolvedValueOnce({ item: { id: "a", ...changes } });
+    await separate.write("update", { changes });
     expect(queue.submitAction.mock.calls.map(([, d]) => d.autoApprovable)).toEqual([
       false,
       true,
+      false,
       true,
     ]);
-    await expect(actions.apply(queue.submitAction.mock.calls[2][0])).rejects.toThrow(
+    await expect(actions.apply(queue.submitAction.mock.calls[3][0], "other")).rejects.toThrow(
       "manual review",
     );
     expect(send).not.toHaveBeenCalled();
-    await actions.apply(queue.submitAction.mock.calls[0][0]);
+    await actions.apply(queue.submitAction.mock.calls[0][0], "editor");
     expect(send).toHaveBeenCalledWith("PUT", "media/a", changes, undefined);
   });
   it.each(["alt", "caption"])(
     "reviews removal of saved %s at submission and apply",
     async (key) => {
       const { session, queue, get, actions, send } = setup();
-      const asset = await session({ kind: "Asset", id: "a" });
+      const asset = await session({ kind: "Asset", id: "a" }, "editor");
       get.mockResolvedValue({ item: { id: "a", [key]: "Credit" } });
       for (const value of ["", "  ", "Updated"])
         await asset.write("update", { changes: { [key]: value } });
       get.mockResolvedValueOnce({ item: { id: "a", [key]: null } });
       await asset.write("update", { changes: { [key]: "" } });
+      const separate = await session({ kind: "Asset", id: "a" }, "other");
+      get.mockResolvedValueOnce({ item: { id: "a", [key]: null } });
+      await separate.write("update", { changes: { [key]: "" } });
       expect(queue.submitAction.mock.calls.map(([, d]) => d.autoApprovable)).toEqual([
         false,
         false,
         true,
+        false,
         true,
       ]);
-      await expect(actions.apply(queue.submitAction.mock.calls[3][0])).rejects.toThrow(
+      await expect(actions.apply(queue.submitAction.mock.calls[4][0], "other")).rejects.toThrow(
         "manual review",
       );
       expect(send).not.toHaveBeenCalled();
-      await actions.apply(queue.submitAction.mock.calls[0][0]);
+      await actions.apply(queue.submitAction.mock.calls[0][0], "editor");
       expect(send).toHaveBeenCalledWith("PUT", "media/a", { [key]: "" }, undefined);
     },
   );
@@ -17423,7 +17458,8 @@ describe("domain behavior and observer coverage", () => {
       if (path === "media/folders/dest") throw failure;
       if (path === "media/folders/source") return { item: { id: "source" } };
       if (path === "media/photo") return { item: saved };
-      if (path === "media") return { items: params?.folderId === "dest" ? [] : [saved] };
+      if (path === "media")
+        return { items: !params?.folderId || params.folderId === "source" ? [saved] : [] };
       throw Error(path);
     });
     await library.write("move", { id: "photo", folderId: "dest" });
@@ -17443,23 +17479,54 @@ describe("domain behavior and observer coverage", () => {
       await expect(from.read("list")).rejects.toThrow(failure);
       await expect(photo.read("read")).rejects.toThrow(failure);
     }
+    failure = new ProviderError(404, "NOT_FOUND");
     await library.write("move", { id: "photo", folderId: null });
-    expect(await photo.read("read")).toMatchObject({ folderId: null });
+    expect(await photo.read("read")).toMatchObject(saved);
+    expect(await library.read("list", { options: { unfiledOnly: true } })).toEqual([]);
   });
-  it("checks a shared destination once and skips superseded and off-page moves", async () => {
+  it("previews only moves that can run before the first failure for an asset", async () => {
+    const { session, queue, get, actions, send } = setup();
+    const library = await session({ kind: "MediaLibrary" });
+    const saved = { id: "photo", filename: "photo.jpg", folderId: "source", caption: "Saved" };
+    get.mockImplementation(async (path, params) => {
+      if (path === "media/folders/gone") throw new ProviderError(404, "NOT_FOUND");
+      if (path === "media/folders/next") return { item: { id: "next" } };
+      if (path === "media/photo") return { item: saved };
+      if (path === "media") return { items: params?.folderId === "next" ? [] : [saved] };
+      throw Error(path);
+    });
+    for (const folderId of ["gone", "next"]) await library.write("move", { id: "photo", folderId });
+    const photo = library.child("Asset", "photo");
+    await photo.write("update", { changes: { caption: "Later" } });
+    expect(await photo.read("read")).toMatchObject(saved);
+    expect(await library.read("list")).toMatchObject([saved]);
+    expect(await library.child("MediaFolder", "next").read("list")).toEqual([]);
+    send.mockRejectedValueOnce(new ProviderError(404, "NOT_FOUND"));
+    const ids = queue.submitAction.mock.calls.map(([id]) => id);
+    const outcome = await actions.applyList(ids);
+    expect(outcome.failed?.message).toContain("Select the asset and folder again");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await photo.read("read")).toMatchObject({ folderId: "next", caption: "Later" });
+  });
+  it("checks moves in order, shares destination reads and skips off-page assets", async () => {
     const { session, get } = setup();
     const library = await session({ kind: "MediaLibrary" });
     const items = ["one", "two"].map((id) => ({ id, filename: id + ".png" }));
     get.mockImplementation(async (path) => {
       if (path === "media") return { items };
       if (path === "media/folders/dest") return { item: { id: "dest" } };
+      if (path === "media/folders/old") return { item: { id: "old" } };
       throw Error(path);
     });
     await library.write("move", { id: "other", folderId: "unrelated" });
     await library.write("move", { id: "one", folderId: "old" });
     for (const { id } of items) await library.write("move", { id, folderId: "dest" });
     expect(await library.read("list")).toMatchObject([{ folderId: "dest" }, { folderId: "dest" }]);
-    expect(get.mock.calls.map(([path]) => path)).toEqual(["media", "media/folders/dest"]);
+    expect(get.mock.calls.map(([path]) => path)).toEqual([
+      "media",
+      "media/folders/old",
+      "media/folders/dest",
+    ]);
   });
   it("moves an existing asset into a provisional folder and returns it to its original page", async () => {
     const { session, get, queue } = setup();

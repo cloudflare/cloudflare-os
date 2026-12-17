@@ -160,8 +160,8 @@ function media(x: Data, api: Source) {
     url: publicMediaUrl(api, x),
   };
 }
-/** Ignore moves that can no longer land. Walk back only as far as the
- * last viable move for each asset on this page or moving into this view. */
+/** Replay each asset in approval order. A missing destination stops the
+ * batch before any later moves or edits to that asset can take effect. */
 export async function effectiveMediaChanges(
   api: Source,
   pending: Change[],
@@ -169,21 +169,15 @@ export async function effectiveMediaChanges(
   incoming?: string | null,
 ) {
   const targets = new Set(visible);
-  const created = new Map<string, number>();
-  const deleted = new Map<string, number>();
-  for (const [i, x] of pending.entries()) {
-    if (x.ref.kind === "MediaFolder" && x.method === "delete") deleted.set(str(x.ref.id), i);
-    if (x.ref.kind !== "MediaLibrary") continue;
-    if (x.method === "createFolder") created.set(x.key, i);
-    if (incoming !== undefined && x.method === "move" && x.args.folderId === incoming)
-      targets.add(x.args.id);
-  }
+  if (incoming !== undefined)
+    for (const x of pending)
+      if (x.ref.kind === "MediaLibrary" && x.method === "move" && x.args.folderId === incoming)
+        targets.add(x.args.id);
 
   const folders = new Map<string, boolean>();
-  async function available(id: string, index: number) {
-    if ((deleted.get(id) ?? Infinity) < index) return false;
-    if (temporary(id)) return (created.get(id) ?? Infinity) < index;
+  async function available(id: string) {
     if (!folders.has(id)) {
+      if (temporary(id)) return false;
       try {
         await ensureParent(api, { kind: "Asset", folder: id });
         folders.set(id, true);
@@ -196,14 +190,19 @@ export async function effectiveMediaChanges(
     return folders.get(id);
   }
 
+  const blocked = new Set<unknown>();
   const ignored = new Set<Change>();
-  for (let i = pending.length - 1; i >= 0 && targets.size; i--) {
-    const x = pending[i];
-    if (x.ref.kind === "Asset" && x.method === "delete") targets.delete(x.ref.id);
-    if (x.ref.kind !== "MediaLibrary" || x.method !== "move" || !targets.has(x.args.id)) continue;
-    if (x.args.folderId === null || (await available(str(x.args.folderId), i)))
-      targets.delete(x.args.id);
-    else ignored.add(x);
+  for (const x of pending) {
+    if (x.ref.kind === "MediaFolder" && x.method === "delete") folders.set(str(x.ref.id), false);
+    if (x.ref.kind === "Asset" && blocked.has(x.ref.id)) ignored.add(x);
+    if (x.ref.kind !== "MediaLibrary") continue;
+    if (x.method === "createFolder") folders.set(x.key, true);
+    if (x.method !== "move" || !targets.has(x.args.id)) continue;
+    const { id, folderId } = x.args;
+    if (blocked.has(id) || (folderId !== null && !(await available(str(folderId))))) {
+      blocked.add(id);
+      ignored.add(x);
+    }
   }
   return ignored.size ? pending.filter((change) => !ignored.has(change)) : pending;
 }
