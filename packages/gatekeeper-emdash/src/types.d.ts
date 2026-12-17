@@ -571,7 +571,9 @@ export interface EmDashCollectionSettings extends Partial<Omit<EmDashNewCollecti
   commentsModeration?: "all" | "first_time" | "none";
   commentsClosedAfterDays?: number;
   commentsAutoApproveUsers?: boolean;
+  /** Slug of a string, text or slug field. Pass null to clear. */
   titleField?: string | null;
+  /** Slug of a datetime field or publishedAt, createdAt or updatedAt. Pass null to clear. */
   dateField?: string | null;
 }
 

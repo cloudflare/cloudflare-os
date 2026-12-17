@@ -891,11 +891,55 @@ export function collectionColumns(settings: Data): string[] | undefined {
   return columns;
 }
 
+/** EmDash validates both assignments before saving any part of a collection update. */
+export function assignmentIssue(settings: Data, fields: Data[]) {
+  const accepts = (slug: unknown, types: string[]) =>
+    typeof slug === "string" &&
+    /^[a-z][a-z0-9_]{0,62}$/.test(slug) &&
+    fields.some(
+      (field) =>
+        field.slug === slug && typeof field.type === "string" && types.includes(field.type),
+    );
+  if (settings.titleField != null && !accepts(settings.titleField, ["string", "text", "slug"]))
+    return "Choose an existing string, text or slug field for titleField, or pass null to clear it.";
+  const date = settings.dateField;
+  if (
+    date != null &&
+    date !== "publishedAt" &&
+    date !== "createdAt" &&
+    date !== "updatedAt" &&
+    !accepts(date, ["datetime"])
+  )
+    return "Choose an existing datetime field or publishedAt, createdAt or updatedAt for dateField, or pass null to clear it.";
+}
+
 /** Follow the branch in order. If a prior change was rejected or the
  * collection changed, later replacements must still match their own base. */
-export function previewColumns(saved: Data, changes: Change[], stale?: Set<string>) {
+export function previewCollectionSettings(saved: Data, changes: Change[], stale?: Set<string>) {
   let columns = collectionColumns(saved) ?? null;
+  // The detail route supplies the complete field inventory. Apply changes
+  // in queue order so a stale assignment cannot preview unrelated settings.
+  const needsFields =
+    Array.isArray(saved.fields) &&
+    changes.some((change) => {
+      if (
+        change.ref.kind !== "CollectionModel" ||
+        change.ref.id !== saved.slug ||
+        change.method !== "update"
+      )
+        return false;
+      const settings = obj(change.args.settings);
+      return settings.titleField != null || settings.dateField != null;
+    });
+  const fields = needsFields ? structuredClone(rows(saved.fields)) : undefined;
   for (const change of changes) {
+    if (
+      fields &&
+      !stale?.has(change.key) &&
+      (change.method === "deleteCollection" ||
+        (change.ref.kind === "CollectionModel" && change.method !== "update"))
+    )
+      previewFields(fields, { kind: "CollectionModel", id: str(saved.slug) }, [change], true);
     if (
       change.ref.kind !== "CollectionModel" ||
       change.method !== "update" ||
@@ -904,6 +948,10 @@ export function previewColumns(saved: Data, changes: Change[], stale?: Set<strin
     )
       continue;
     const settings = obj(change.args.settings);
+    if (fields && assignmentIssue(settings, fields)) {
+      stale?.add(change.key);
+      continue;
+    }
     if (settings.admin === undefined) continue;
     const next = collectionColumns(settings);
     if (!next) {
@@ -939,7 +987,7 @@ export function previewCatalog(saved: Data[], changes: Change[], stale: Set<stri
       const settings = obj(change.args.settings);
       if (item) {
         if (settings.admin !== undefined) {
-          const columns = previewColumns(item, [change], stale);
+          const columns = previewCollectionSettings(item, [change], stale);
           if (stale.has(change.key)) continue;
           if (columns !== null) item.admin = { listColumns: columns };
         }

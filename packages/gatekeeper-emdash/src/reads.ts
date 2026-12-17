@@ -33,7 +33,7 @@ import {
   matchesMedia,
   mediaMoves,
   previewCatalog,
-  previewColumns,
+  previewCollectionSettings,
   previewTermUpdates,
   setsTermParent,
   termInputIssue,
@@ -93,6 +93,8 @@ export type Result = {
   staleActions?: Set<string>;
   /** EmDash breaks field position ties by creation time. Keep it out of the public field projection. */
   fieldCreatedAt?: Map<string, string>;
+  /** Identity for an editor precondition, kept outside the public field projection. */
+  modelId?: string;
   titleField?: string;
   /** Keep fallback values for pending edits separate from the RPC summary. */
   titleSources?: Map<string, Data>;
@@ -1719,13 +1721,13 @@ export async function lookup(
       if (r.collectionId) assertId(x, r.collectionId);
       checkCollectionTarget(x);
       add("model", collectionSlug(), x.id);
-      if (r.kind === "CollectionModel") previewColumns(x, pending, staleActions);
       if (
         r.kind === "CollectionModel" &&
         pending.some((change) => change.method === "reorderCollections")
       )
         await catalog();
       else await checkDeletions();
+      if (r.kind === "CollectionModel") previewCollectionSettings(x, pending, staleActions);
       const model =
         r.kind === "CollectionModel"
           ? pick(
@@ -1733,12 +1735,14 @@ export async function lookup(
               "labelSingular description icon group supports urlPattern routable hasSeo hidden admin sortOrder editLocking commentsEnabled commentsModeration commentsClosedAfterDays commentsAutoApproveUsers titleField dateField",
             )
           : {};
-      return result({
+      const detail = result({
         ...model,
         ...pick(x, "slug label"),
         supportsRevisions: Array.isArray(x.supports) && x.supports.includes("revisions"),
         fields: rows(x.fields).map(schemaField),
       });
+      if (r.kind === "CollectionModel") detail.modelId = str(x.id);
+      return detail;
     }
     case "CollectionModel.listFields":
     case "CollectionModel.getField": {

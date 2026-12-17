@@ -2700,6 +2700,85 @@ describe("queued changes", () => {
     );
     expect(send).not.toHaveBeenCalled();
   });
+  it("reviews collection removals against the same branch's pending metadata", async () => {
+    const { session, actions, queue, send } = setup();
+    const ref = { kind: "CollectionModel", id: "posts" } as const;
+    const edit = await session(ref, "editing");
+    const other = await session(ref, "other");
+    await edit.write("update", { settings: { description: "New copy" } });
+    await other.write("update", { settings: { description: "" } });
+    await edit.write("update", { settings: { description: "" } });
+    expect(queue.submitAction.mock.calls.map(([, review]) => review.autoApprovable)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    expect(await edit.read("read")).toMatchObject({ description: "" });
+    await actions.apply(queue.submitAction.mock.calls[2][0], "editing");
+    expect(send).toHaveBeenCalledWith(
+      "PUT",
+      "schema/collections/posts",
+      { description: "" },
+      undefined,
+    );
+  });
+  it.each([
+    ["titleField", "missing", "string, text or slug"],
+    ["titleField", "event", "string, text or slug"],
+    ["dateField", "headline", "datetime"],
+    ["dateField", "missing", "datetime"],
+    ["dateField", "", "datetime"],
+  ])("rejects %s=%s against the effective field inventory", async (key, slug, message) => {
+    const { session, queue, get } = setup();
+    const schema = await session({ kind: "CollectionModel", id: "posts" });
+    const fields = [
+      { id: "t", slug: "headline", type: "string" },
+      { id: "d", slug: "event", type: "datetime" },
+    ];
+    get.mockResolvedValue({ item: { ...model, fields } });
+    await expect(schema.write("update", { settings: { [key]: slug } })).rejects.toThrow(message);
+    expect(queue.submitAction).not.toHaveBeenCalled();
+  });
+  it.each(["publishedAt", "createdAt", "updatedAt"])(
+    "accepts %s and text-like title fields",
+    async (dateField) => {
+      const { session, queue, get } = setup();
+      const schema = await session({ kind: "CollectionModel", id: "posts" });
+      const fields = ["string", "text", "slug"].map((type) => ({ id: type, slug: type, type }));
+      get.mockResolvedValue({ item: { ...model, fields } });
+      for (const field of fields)
+        await schema.write("update", { settings: { titleField: field.slug, dateField } });
+      expect(queue.submitAction).toHaveBeenCalledTimes(3);
+    },
+  );
+  it("keeps field assignments consistent with additions, deletions, rejections and saved type changes", async () => {
+    const { session, queue, get, actions, send } = setup();
+    const schema = await session({ kind: "CollectionModel", id: "posts" });
+    const title = { id: "t", slug: "headline", type: "text" };
+    const current = { ...model, fields: [title] };
+    get.mockImplementation(async (path) =>
+      path.endsWith("/headline") ? { item: title } : { item: current },
+    );
+    await schema.write("deleteField", { slug: title.slug });
+    const assign = () =>
+      schema.write("update", { settings: { titleField: title.slug, label: "Changed" } });
+    await expect(assign()).rejects.toThrow("titleField");
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    await assign();
+    title.type = "datetime";
+    expect(await schema.read("read")).toMatchObject({ label: model.label });
+    await expect(actions.apply(queue.submitAction.mock.calls[1][0])).rejects.toThrow("titleField");
+    expect(send).not.toHaveBeenCalled();
+    await schema.write("addField", {
+      field: { slug: "other", label: "New field", type: "datetime" },
+    });
+    await schema.write("update", { settings: { dateField: "other", description: "Pending" } });
+    expect(await schema.read("read")).toMatchObject({ dateField: "other", description: "Pending" });
+    await actions.reject(queue.submitAction.mock.calls[2][0]);
+    expect(await schema.read("read")).not.toHaveProperty("description");
+    await expect(actions.apply(queue.submitAction.mock.calls[3][0])).rejects.toThrow("datetime");
+    expect(send).not.toHaveBeenCalled();
+  });
   it.each(["titleField", "dateField"])(
     "clears %s only for a matching pending deletion",
     async (key) => {
@@ -5398,7 +5477,7 @@ describe("MCP and REST adapters", () => {
     [403, "INSUFFICIENT_SCOPE", "media:write"],
     [403, "FORBIDDEN", "media:write"],
     [400, "INVALID_TYPE", "allowed upload types"],
-    [400, "VALIDATION_ERROR", "site's upload limit"],
+    [400, "VALIDATION_ERROR", "may or may not have taken effect"],
     [503, "INVALID_TYPE", "may or may not have taken effect"],
     [400, "OTHER", "may or may not have taken effect"],
     [413, "PAYLOAD_TOO_LARGE", "Use a smaller file"],

@@ -3,7 +3,7 @@ import {
   collectionUpdate,
   collectionColumns,
   validColumns,
-  previewColumns,
+  assignmentIssue,
   sameRedirect,
   fieldMigrationNeeded,
   fieldUpdate,
@@ -639,10 +639,6 @@ const fileOptions = "alt caption fieldId blockType blockVersion ensureUniqueFile
 // media. Never classify later storage or confirmation failures this way.
 function uploadRefusal(error: unknown): never {
   if (error instanceof ProviderError && error.status === 400) {
-    if (error.code === "VALIDATION_ERROR")
-      throw new ActionApplyError(
-        "EmDash rejected the upload request. Check the site's upload limit, filename and MIME type.",
-      );
     if (error.code === "INVALID_TYPE")
       throw new ActionApplyError(
         "EmDash rejected this file type. Check the site's allowed upload types.",
@@ -688,7 +684,19 @@ async function upload(api: Source, r: Ref, a: Data, bytes: Uint8Array) {
         ...metadata,
         deduplicate: false,
       })
-      .catch(uploadRefusal);
+      .catch((error: unknown) => {
+        // Only this endpoint finishes validation before allocation. A
+        // multipart hook can fail validation after the file was stored.
+        if (
+          error instanceof ProviderError &&
+          error.status === 400 &&
+          error.code === "VALIDATION_ERROR"
+        )
+          throw new ActionApplyError(
+            "EmDash rejected the upload request. Check the site's upload limit, filename and MIME type.",
+          );
+        uploadRefusal(error);
+      });
     const id = seg(target.mediaId);
     await api.uploadTarget(target, bytes);
     const confirmed = await api.send("POST", "media/" + id + "/confirm", { size: bytes.length });
@@ -1561,7 +1569,8 @@ export type EditCheck = {
   selectedField?: Data;
   /** Apply-time row, never persisted or copied from the submission preview. */
   savedCollection?: Data;
-  pendingCollectionEdits?: Change[];
+  /** The same branch-local model the caller sees, only at submission. */
+  effectiveCollection?: Data;
 };
 
 /** Check the wire format even when a draft has not been assigned its permanent ID. */
@@ -1750,8 +1759,9 @@ export function collectionClears(settings: Data) {
   ]);
 }
 
-async function savedCollection(api: Source, r: Ref) {
-  const row = await currentRow(api.get(modelPath(r.id)));
+async function savedCollection(api: Source, r: Ref, fields = false) {
+  const path = modelPath(r.id);
+  const row = await currentRow(fields ? api.get(path, { includeFields: true }) : api.get(path));
   const saved = row && record(row);
   if (!saved || saved.slug !== r.id)
     throw new ActionApplyError("The collection changed. Read the schema again.");
@@ -1820,11 +1830,16 @@ export async function checkEdit(
   if (r.kind === "CollectionModel" && method === "update") {
     const settings = obj(a.settings);
     const clears = collectionClears(settings);
-    if (!clears.length && settings.admin === undefined) return false;
-    const saved = await savedCollection(api, r);
+    const assigning = settings.titleField != null || settings.dateField != null;
+    if (!clears.length && settings.admin === undefined && !assigning) return false;
+    const saved = check.effectiveCollection ?? (await savedCollection(api, r, assigning));
+    if (assigning) {
+      const issue = assignmentIssue(settings, rows(saved.fields ?? []));
+      if (issue) throw new ActionApplyError(issue);
+    }
     if (!preview) check.savedCollection = saved;
     const next = collectionColumns(settings);
-    const previous = previewColumns(saved, check.pendingCollectionEdits ?? []);
+    const previous = collectionColumns(saved) ?? null;
     if (settings.admin !== undefined) validateColumns(next ?? previous ?? undefined);
     if (next) {
       if (preview) {

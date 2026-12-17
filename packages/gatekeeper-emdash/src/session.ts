@@ -1060,6 +1060,10 @@ export class Actions {
     } else if (r.kind === "CollectionModel" && method === "update" && temporary(r.id)) {
       // Until creation resolves, no saved row can prove this clear is a no-op.
       const settings = obj(input.settings);
+      if (settings.titleField != null || settings.dateField != null)
+        throw new ActionApplyError(
+          "Wait for EmDash to save the collection before assigning its title or date field.",
+        );
       if (collectionColumns(settings))
         throw new ActionApplyError(
           "Wait for EmDash to save the collection before replacing its list columns.",
@@ -1077,12 +1081,25 @@ export class Actions {
       !temporary(String(input.revision).replace(/^revision:/, ""))
     ) {
       const check: EditCheck = { preview };
-      if (
-        r.kind === "CollectionModel" &&
-        method === "update" &&
-        obj(input.settings).admin !== undefined
-      )
-        check.pendingCollectionEdits = this.#pending(view, epoch);
+      if (r.kind === "CollectionModel" && method === "update") {
+        const settings = obj(input.settings);
+        if (
+          (settings.admin !== undefined ||
+            settings.titleField != null ||
+            settings.dateField != null ||
+            collectionClears(settings).length) &&
+          this.#pending(view, epoch).some(
+            (change) =>
+              change.method === "deleteCollection" ||
+              (change.ref.kind === "CollectionModel" && change.ref.id === r.id),
+          )
+        ) {
+          // Reuse read's ordered simulation, including rejected column edits,
+          // added fields, and reference fields removed with another collection.
+          const detail = await this.read(view, r, "read", {});
+          check.effectiveCollection = { ...obj(detail.value), id: detail.modelId };
+        }
+      }
       if (
         r.kind === "CollectionModel" &&
         (method === "updateField" || method === "deleteField") &&
