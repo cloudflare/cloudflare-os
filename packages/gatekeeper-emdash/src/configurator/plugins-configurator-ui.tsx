@@ -7,6 +7,7 @@ import {
   type ConfiguratorUISpec,
 } from "@gadgets/configurator-ui";
 import type { PickerApi } from "./picker-types";
+
 function prefill(resourceUrl: string) {
   const params = new URLSearchParams(new URL(resourceUrl).hash.slice(1));
   const version = params.get("version");
@@ -27,12 +28,15 @@ export default {
     return { tools: prefill(resourceUrl), original: resourceUrl };
   },
   isReady({ values }) {
-    const tools = values.tools?.split(",").map(toolName) ?? [];
+    const ids = values.tools?.split(",") ?? [];
+    const tools = ids.map(toolName);
     return (
       tools.length > 0 &&
       tools.length <= 50 &&
       tools.every(Boolean) &&
-      new Set(tools).size === tools.length
+      new Set(tools).size === tools.length &&
+      ((!!values.original && values.tools === prefill(values.original)) ||
+        ids.every((id) => /^[^:]+:[a-f0-9]{64}$/.test(id)))
     );
   },
   resourceUrl({ values, ui }) {
@@ -49,7 +53,7 @@ export default {
           label="Add a plugin tool"
           description={
             selected.some((id) => !id.includes(":"))
-              ? "To edit this older selection, remove all tools and choose them again. Renaming keeps your existing selection."
+              ? "To connect or edit this selection, remove all tools and choose them again. You can rename an existing connection without reselecting."
               : full
                 ? "You selected 50 tools. Remove one to add another."
                 : "Choose up to 50 tools. Each call needs your approval. Newly installed or changed tools require reselection."

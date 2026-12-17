@@ -93,20 +93,19 @@ export async function pinGrant(api: Source, parsed: ReturnType<typeof parseGrant
       break;
     }
     case "PluginTools": {
+      // An unchanged rename skips binding. A new grant, including one
+      // requested through an agent-provided URL, must pin its definitions.
+      if (!parsed.version) throw new Error("Reselect the plugin tools to connect this resource.");
       const tools = Object.fromEntries(
         (await api.plugins(names, "pin")).map((x) => [x.name, x.hash]),
       );
-      // Verify in URL order even if the catalog was reordered. Legacy
-      // name-only URLs still pin the live definitions at bind time.
+      // Verify in URL order even if the catalog was reordered.
       if (parsed.pins) {
         for (const [i, name] of names.entries()) {
           if (parsed.pins[i] !== tools[name])
             throw new Error("The plugin definition changed. Reselect " + name + ".");
         }
-      } else if (
-        parsed.version !== undefined &&
-        parsed.version !== (await digest(names.map((name) => [name, tools[name]])))
-      ) {
+      } else if (parsed.version !== (await digest(names.map((name) => [name, tools[name]])))) {
         throw new Error("The selected plugin definitions changed. Reselect the plugin tools.");
       }
       grant.tools = tools;

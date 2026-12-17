@@ -28,6 +28,7 @@ test("reselecting the same plugin names refreshes changed definitions and checks
   assert.deepEqual((await pinGrant(api, parseGrant(both, origin))).tools, hashes);
   assert.equal(await picker.selected(first.id), before);
   const legacy = before.split("&version=")[0];
+  await expect(pinGrant(api, parseGrant(legacy, origin))).rejects.toThrow("Reselect");
   const aggregate = legacy + "&version=" + (await digest([[name, hashes[name]]]));
   assert.deepEqual((await pinGrant(api, parseGrant(aggregate, origin))).tools, {
     [name]: hashes[name],

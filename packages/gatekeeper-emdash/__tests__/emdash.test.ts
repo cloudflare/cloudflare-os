@@ -378,9 +378,9 @@ describe("resource grants", () => {
   });
   it("enables the plugin picker for one to fifty distinct tools", () => {
     const names = Array.from({ length: 51 }, (_, i) => "editor__tool" + i);
-    for (const tools of [null, "", "same,same", "one,"])
+    for (const tools of [null, "", "same,same", "one", "one,", "one:bad"])
       expect(pluginPicker.isReady({ values: { tools } })).toBe(false);
-    expect(pluginPicker.isReady({ values: { tools: "one" } })).toBe(true);
+    expect(pluginPicker.isReady({ values: { tools: "one:" + "a".repeat(64) } })).toBe(true);
     for (const count of [50, 51]) {
       const params = new URLSearchParams();
       for (const name of names.slice(0, count)) params.append("tool", name);
@@ -407,11 +407,20 @@ describe("resource grants", () => {
         resourceUrlPattern,
         ui,
       });
+      expect(pluginPicker.isReady({ values })).toBe(true);
       expect(await pluginPicker.resourceUrl({ values, ui })).toBe(resourceUrl);
       if (resourceUrl.includes("v2.")) {
         expect(values.tools).toBe("example__one:" + a + ",example__two:" + b);
         values.tools = values.tools.split(",")[1];
+        expect(pluginPicker.isReady({ values })).toBe(true);
         expect(await pluginPicker.resourceUrl({ values, ui })).toBe("example__two:" + b);
+      } else {
+        values.tools = "example__two";
+        expect(pluginPicker.isReady({ values })).toBe(false);
+        values.tools += ",example__one:" + a;
+        expect(pluginPicker.isReady({ values })).toBe(false);
+        values.tools = "example__one:" + a;
+        expect(pluginPicker.isReady({ values })).toBe(true);
       }
     }
     expect(pluginPicker.isReady({ values: { tools: "name:" + a + ",name:" + b } })).toBe(false);

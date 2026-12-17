@@ -108,6 +108,15 @@ export class Test extends DurableObject {
           .replace(":id", "one") + (spec.id === "plugin-tools" ? "#tool=extra__check" : "");
       if (spec.id === "plugin-tools") {
         const legacy = link;
+        if ((await _picker.selected(legacy)) !== legacy)
+          throw Error("renaming changed a legacy URL");
+        let refused = false;
+        try {
+          await user.getGatekeeperClassFor(legacy);
+        } catch (error) {
+          refused = String(error).includes("Reselect");
+        }
+        if (!refused) throw Error("name-only prefill created a new plugin binding");
         const request = { parentId: "root", query: "", cursor: null };
         const extra = (await _picker.browse({ ...request, query: "extra__check" })).items[0].id;
         link = await _picker.selected(extra);
