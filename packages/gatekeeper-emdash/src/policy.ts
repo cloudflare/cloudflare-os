@@ -391,7 +391,8 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   if (collection) preview.inline("Collection", collection);
   if (entry) preview.inline("Entry", entry);
   if (folder) preview.inline("Media folder", folder);
-  if (id) preview.inline(words(x.ref.kind) + " ID", id);
+  if (x.taxonomyName) preview.inline("Taxonomy", x.taxonomyName);
+  else if (id) preview.inline(words(x.ref.kind) + " ID", id);
   if (locale) preview.inline("Locale", locale);
   if (x.ref.kind === "Import" && x.method === "resumeAfterReview" && x.review) {
     const params = obj(x.review.params);

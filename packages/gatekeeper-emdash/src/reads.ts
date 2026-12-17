@@ -1560,11 +1560,56 @@ async function previewBylinePage(
  * configured locale paths and aliases without substituting another locale. */
 export async function taxonomyLocaleMatches(api: Source, row: Data, locale: unknown) {
   if (row.locale === locale) return true;
-  const { items } = await collectRows(
-    (cursor) => api.get("taxonomies", { locale, ...(cursor && { cursor }) }),
-    "taxonomies",
+  return !!(await taxonomyLocales(api).variant(str(row.name), str(locale), str(row.id)));
+}
+
+/** Share locale-filtered inventories within a single observation or write. */
+export function taxonomyLocales(api: Source) {
+  const inventories = new Map<string, Promise<Data[]>>();
+  let manifest: ReturnType<typeof siteLocales> | undefined;
+  async function key(input: Data, resolveAlias: boolean) {
+    if (input.locale && !resolveAlias) return str(input.locale).toLowerCase();
+    const site = await (manifest ??= siteLocales(api));
+    const locale = input.locale ?? site.fallback;
+    return locale ? site.resolve(str(locale)).toLowerCase() : undefined;
+  }
+  async function variant(name: string, locale: string, id?: string) {
+    let inventory = inventories.get(locale);
+    if (!inventory) {
+      inventory = collectRows(
+        (cursor) => api.get("taxonomies", { locale, ...(cursor && { cursor }) }),
+        "taxonomies",
+      ).then((page) => page.items);
+      inventories.set(locale, inventory);
+    }
+    return (await inventory).find((item) => item.name === name && (!id || item.id === id));
+  }
+  return { key, variant };
+}
+
+function createsTaxonomy(change: Change, name: string) {
+  return (
+    change.ref.kind === "Taxonomies" &&
+    change.method === "create" &&
+    obj(change.args.input).name === name
   );
-  return items.some((item) => item.id === row.id && item.name === row.name);
+}
+
+const occupiedLocale =
+  "That taxonomy locale already exists or is pending. Read its translations before creating another variant.";
+
+/** Check an explicitly selected or configured default locale before submission and delivery. */
+export async function requireFreeTaxonomyLocale(api: Source, input: Data, pending: Change[]) {
+  const name = str(input.name);
+  const earlier = pending.filter((x) => createsTaxonomy(x, name));
+  const locales = taxonomyLocales(api);
+  const key = await locales.key(input, !!earlier.length);
+  if (key && (await locales.variant(name, str(input.locale ?? key))))
+    throw new ActionApplyError(occupiedLocale);
+  for (const prior of earlier) {
+    const previous = await locales.key(obj(prior.args.input), true);
+    if (!key || !previous || key === previous) throw new ActionApplyError(occupiedLocale);
+  }
 }
 
 // Match EmDash's comparison with visible collections, ignoring order
@@ -1616,7 +1661,7 @@ export async function pendingTaxonomy(
       !Array.isArray(saved.collections))
   )
     throw new Error("Wait for EmDash to save the taxonomy before reading the shared structure.");
-  const preview = replayTaxonomy(name, saved, pending, { input, creationKey });
+  const preview = await replayTaxonomy(api, name, saved, pending, { input, creationKey });
   if (preview.deleted)
     throw new ActionApplyError(
       "Wait for the taxonomy deletion decision before using this variant.",
@@ -1638,14 +1683,18 @@ export function matchesTaxonomyCollections(row: Data, previous?: string[]) {
 
 /** Replay named and provisional handles together in branch order. A saved
  * name matches only its recorded group. Labels remain local to one row. */
-export function replayTaxonomy(
+export async function replayTaxonomy(
+  api: Source,
   name: string,
   saved: Data | undefined,
   pending: Change[],
   creating?: { input: Data; creationKey?: string },
+  locales = taxonomyLocales(api),
 ) {
   const group = saved && taxonomyGroup(saved);
-  const variants = new Set<string>();
+  const variants = new Map<string, unknown>();
+  const occupied = new Set<string>();
+  const resolveAliases = pending.filter((x) => createsTaxonomy(x, name)).length > 1;
   const changes: Change[] = [];
   const value: Data = creating
     ? {
@@ -1670,6 +1719,15 @@ export function replayTaxonomy(
           );
         continue;
       }
+      const locale = await locales.key(input, resolveAliases);
+      if (
+        !locale ||
+        occupied.has(locale) ||
+        (await locales.variant(name, str(input.locale ?? locale)))
+      ) {
+        if (change.key === creating?.creationKey) throw new ActionApplyError(occupiedLocale);
+        continue;
+      }
       if (saved || variants.size) {
         if (change.key === creating?.creationKey) requireTaxonomyStructure(input, value);
         else if (!matchesTaxonomyStructure(input, value)) continue;
@@ -1677,7 +1735,8 @@ export function replayTaxonomy(
         value.hierarchical = input.hierarchical ?? false;
         value.collections = input.collections === undefined ? [] : taxonomyCollections(input);
       }
-      variants.add(change.key);
+      occupied.add(locale);
+      variants.set(change.key, input.locale);
       continue;
     }
     if (ref.kind !== "Taxonomy") continue;
@@ -1696,6 +1755,11 @@ export function replayTaxonomy(
     }
     if (method === "update") {
       const patch = obj(args.patch);
+      if (provisional && patch.locale !== variants.get(key)) {
+        const sibling = await locales.variant(name, str(patch.locale));
+        if (!sibling || sibling.id !== change.taxonomyRowId || taxonomyGroup(sibling) !== group)
+          continue;
+      }
       if (
         change.taxonomyRowId &&
         value.locale === patch.locale &&
@@ -1757,7 +1821,7 @@ export async function effectiveTermChanges(
         (x.ref.kind === "Taxonomies" && x.method === "create" && obj(x.args.input).name === name),
     );
   const definition = needsDefinition ? record(await api.get("taxonomies/" + seg(name))) : undefined;
-  const { value, changes, deleted } = replayTaxonomy(name, definition, pending);
+  const { value, changes, deleted } = await replayTaxonomy(api, name, definition, pending);
   if (deleted) throw new Error("Wait for the taxonomy deletion decision before using its terms.");
   return { changes, hierarchical: value.hierarchical === true };
 }
@@ -2865,6 +2929,7 @@ export async function lookup(
         method === "list" ? "taxonomies" : "translations",
       );
       const items = [];
+      const locales = taxonomyLocales(api);
       for (const x of variants) {
         const value =
           method === "list"
@@ -2873,7 +2938,14 @@ export async function lookup(
         if (r.pin && taxonomyGroup(value) !== r.pin)
           throw new Error("The taxonomy changed. Select it again.");
         assertId(value, x.id);
-        const preview = replayTaxonomy(str(value.name ?? r.id), value, pending);
+        const preview = await replayTaxonomy(
+          api,
+          str(value.name ?? r.id),
+          value,
+          pending,
+          undefined,
+          locales,
+        );
         if (!preview.deleted) items.push(pick(preview.value, taxonomyKeys));
       }
       return result(items);
@@ -2882,7 +2954,7 @@ export async function lookup(
       const x = record(await api.get("taxonomies/" + id(), { locale }));
       if (r.pin && taxonomyGroup(x) !== r.pin)
         throw new Error("The taxonomy changed. Select it again.");
-      const preview = replayTaxonomy(str(r.id), x, pending);
+      const preview = await replayTaxonomy(api, str(r.id), x, pending);
       if (preview.deleted) throw new Error("This resource was deleted.");
       add("taxonomies", x.locale);
       return result(pick(preview.value, taxonomyKeys));

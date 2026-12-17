@@ -68,6 +68,7 @@ import {
   termPreview,
   effectiveTermChanges,
   pendingTaxonomy,
+  requireFreeTaxonomyLocale,
   replayTaxonomy,
   taxonomyCollections,
   matchesTaxonomyCollections,
@@ -110,6 +111,7 @@ export interface ChangePreview {
   targetId?: string;
   targetFingerprint?: string;
   taxonomyRowId?: string;
+  taxonomyName?: string;
   previousTaxonomyCollections?: string[];
   previousBylineSlug?: string;
   previousRedirect?: Data;
@@ -1046,6 +1048,7 @@ export async function checkTranslationSource(
   const id = input.translationOf;
   const explicit = !menu && (input.hierarchical !== undefined || input.collections !== undefined);
   if (id === undefined) {
+    if (!menu) await requireFreeTaxonomyLocale(api, input, pending);
     if (explicit) await pendingTaxonomy(api, input, pending);
     return;
   }
@@ -1091,6 +1094,7 @@ export async function checkTranslationSource(
         "The translation source has a pending taxonomy deletion. Wait for the decision before translating it.",
       );
   }
+  await requireFreeTaxonomyLocale(api, input, pending);
   if (explicit)
     await pendingTaxonomy(api, input, pending, undefined, temporary(id) ? undefined : original);
   return group;
@@ -2240,7 +2244,8 @@ export async function checkEdit(
     preview.targetId = taxonomyGroup(saved);
     if (method === "update") {
       preview.taxonomyRowId = str(saved.id);
-      const { value: effective, deleted } = replayTaxonomy(
+      const { value: effective, deleted } = await replayTaxonomy(
+        api,
         str(r.id),
         saved,
         check.taxonomyEdits ?? [],

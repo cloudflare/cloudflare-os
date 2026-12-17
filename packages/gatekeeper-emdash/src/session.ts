@@ -37,6 +37,7 @@ import {
   pendingByline,
   pendingTaxonomy,
   taxonomyLocaleMatches,
+  taxonomyLocales,
   taxonomyCollections,
   previewBylineFields,
   checkBylineFields,
@@ -1363,19 +1364,27 @@ export class Actions {
       requiresReview = collectionClears(settings).length > 0;
     } else if (r.kind === "Taxonomy" && method === "update" && temporary(r.id)) {
       const patch = obj(input.patch);
+      const pending = this.#pending(view, epoch);
+      const create = pending.find(
+        (x) => x.key === r.id && x.ref.kind === "Taxonomies" && x.method === "create",
+      );
+      if (!create) throw new ActionApplyError("Reopen this taxonomy after creation.");
+      const definition = obj(create.args.input);
+      const name = str(definition.name);
+      preview.taxonomyName = name;
+      if (patch.locale !== definition.locale) {
+        const sibling = await taxonomyLocales(this.api).variant(name, str(patch.locale));
+        if (!sibling || (create.targetId && taxonomyGroup(sibling) !== create.targetId))
+          throw new ActionApplyError(
+            "Choose the pending taxonomy locale or a saved sibling from translations().",
+          );
+        preview.taxonomyRowId = str(sibling.id);
+        preview.targetId = taxonomyGroup(sibling);
+        patch.locale = str(sibling.locale);
+      }
       requiresReview = clearsTaxonomyLabel(patch);
       if (patch.collections !== undefined) {
-        const pending = this.#pending(view, epoch);
-        const create = pending.find(
-          (x) => x.key === r.id && x.ref.kind === "Taxonomies" && x.method === "create",
-        );
-        if (!create) throw new ActionApplyError("Reopen this taxonomy after creation.");
-        const { value } = await pendingTaxonomy(
-          this.api,
-          obj(create.args.input),
-          pending,
-          create.key,
-        );
+        const { value } = await pendingTaxonomy(this.api, definition, pending, create.key);
         preview.previousTaxonomyCollections = taxonomyCollections(value);
       }
     } else if (method === "updateTerm" && (temporary(r.id) || temporary(input.id))) {
