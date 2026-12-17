@@ -14421,6 +14421,10 @@ class OverseerImpl implements AgentHooks {
       opts: PreflightConnectOptions | undefined,
       clientUser: Pick<DurableObjectStub<UserDurableObject>, "describeResourceAccessFor">)
       : Promise<PreflightConnectResult> {
+    // Bounded as preflightShare() bounds its recipients: parsed and matched in two Workers.
+    if (opts?.resource && opts.resource.resourceUrl.length > 4096) {
+      throw new Error("Preflight resource URLs may be at most 4096 characters.");
+    }
     let sharing = await this.getSharingManager();
     let collaborators = sharing.listCollaborators();
     let reaching = opts?.gadgetId !== undefined && collaborators.some(({ access }) => access.role === "use")
