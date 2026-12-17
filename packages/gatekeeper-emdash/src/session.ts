@@ -1165,9 +1165,8 @@ export class Actions {
         requireReplacementBytes(input, await this.#files.read(change.file));
         await authorize(view.queue, {
           title: "Review EmDash image replacement",
-          description:
-            "Show the saved file version, dimensions and crop before overwriting the image.",
-          subresources: requirements(this.grant.origin, [["library"], ["file", str(r.id)]]),
+          description: "Show the saved size, dimensions and crop before overwriting the image.",
+          subresources: requirements(this.grant.origin, [["library"]]),
           containsRestrictedData: false,
         });
       }

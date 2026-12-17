@@ -1,7 +1,7 @@
 import { buildDescription } from "@gadgets/gatekeeper-kit/action-description";
 import type { ActionPresentation } from "@gadgets/gatekeeper-kit/actions";
 import type { ActionKind } from "@gadgets/workshop-shared/gatekeeper";
-import { obj, type Data } from "./wire";
+import { obj, pick, type Data } from "./wire";
 import { needsImportAnalysis, type Grant, type Kind, type Ref } from "./resources";
 import type { Change } from "./writes";
 
@@ -384,8 +384,8 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
     preview.inline("Package digest", String(params.packageDigest));
     preview.inline("Plan digest", String(params.planDigest));
   }
-  if (x.previousImage) preview.json("Current image", x.previousImage);
-  if (x.previousImageDigest) preview.inline("Stored file SHA-256", x.previousImageDigest);
+  if (x.previousImage)
+    preview.json("Current image", pick(x.previousImage, "size width height focalX focalY"));
   if (x.previousRedirect) preview.json("Current redirect", x.previousRedirect);
   if (x.targetFingerprint) preview.inline("Target fingerprint", x.targetFingerprint);
   const scheduledAt = x.restoreScheduledAt ?? x.cancelScheduledAt;

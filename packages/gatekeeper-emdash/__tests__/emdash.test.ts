@@ -10207,7 +10207,9 @@ describe("domain behavior and observer coverage", () => {
   it("compares stored bytes before replacing even when the media row is unchanged", async () => {
     const { session, queue, store, get, send, actions, api } = setup();
     const asset = await session({ kind: "Asset", id: "a" });
+    const original = { width: 500, height: 280, focalX: 0.3, focalY: 0.2 };
     const saved = {
+      ...original,
       id: "a",
       status: "ready",
       contentHash: "sha1:saved",
@@ -10236,19 +10238,34 @@ describe("domain behavior and observer coverage", () => {
     binary.mockResolvedValueOnce(new Response(pixel.png));
     await replace();
     const [id, review] = queue.submitAction.mock.calls[0];
-    expect(JSON.stringify(review)).toContain("Stored file SHA-256");
+    expect(JSON.stringify(review)).not.toContain("Stored file SHA-256");
     binary.mockRejectedValueOnce(new ProviderError(503, "UNAVAILABLE"));
     expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
     expect(store.get("allocation:totalBytes")).toBe(pixel.png.length);
     const changed = pixel.png.slice();
     changed[44] ^= 1;
+    get
+      .mockResolvedValueOnce({ item: saved })
+      .mockResolvedValueOnce({ items: [saved] })
+      .mockResolvedValueOnce({ item: saved });
+    expect(await asset.read("read")).toMatchObject({ ...original, url: saved.url });
+    expect(await (await session({ kind: "MediaLibrary" })).read("list")).toMatchObject([original]);
+    expect(binary).toHaveBeenCalledTimes(3);
+    binary.mockResolvedValueOnce(new Response(changed));
+    const stream = await asset.read("download");
+    expect(await new Response(stream as ReadableStream).bytes()).toEqual(changed);
+    expect(binary).toHaveBeenLastCalledWith(saved.url);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["library"], ["file", "a"]]),
+    );
     binary.mockResolvedValueOnce(new Response(changed));
     expect((await actions.applyResult(id)).failed).toMatchObject({
       retryable: false,
       message: expect.stringContaining("stored image bytes changed"),
     });
-    for (const [path] of binary.mock.calls) expect(path).toBe("media/file/images/my%20image.png");
-    expect(new Set(binary.mock.calls.map(([, params]) => params?.verify)).size).toBe(4);
+    const checks = binary.mock.calls.filter(([path]) => path !== saved.url);
+    for (const [path] of checks) expect(path).toBe("media/file/images/my%20image.png");
+    expect(new Set(checks.map(([, params]) => params?.verify)).size).toBe(4);
     expect(send).not.toHaveBeenCalled();
     expect(store.get("allocation:totalBytes")).toBe(0);
   });
@@ -10293,7 +10310,7 @@ describe("domain behavior and observer coverage", () => {
     },
   );
   it.each(["contentHash", "focalX", "width"] as const)(
-    "previews replacement metadata only in the editing branch and drops a stale %s",
+    "keeps saved file metadata until the replacement succeeds and drops a stale %s",
     async (field) => {
       const { session, queue, store, get, send, actions, api } = setup();
       const library = await session({ kind: "MediaLibrary" }, "editing");
@@ -10333,24 +10350,15 @@ describe("domain behavior and observer coverage", () => {
       await replace();
       const [id, review] = queue.submitAction.mock.calls[0];
       expect(JSON.stringify(review)).toContain("resets the crop");
-      expect(JSON.stringify(review)).toContain("sha1:original");
+      expect(JSON.stringify(review)).not.toContain("sha1:original");
       expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
-        requirements(origin, [["library"], ["file", "a"]]),
+        requirements(origin, [["library"]]),
       );
-      const preview = {
-        width: 1,
-        height: 1,
-        focalX: null,
-        focalY: null,
-        size: pixel.png.length,
-        url: null,
-      };
       const current = { width: 800, height: 600, focalX: 0, focalY: 0.7, size: 5000 };
-      expect(await asset.read("read")).toMatchObject(preview);
-      expect(await library.read("list")).toMatchObject([preview]);
-      expect(await library.child("MediaFolder", "f").read("list")).toMatchObject([preview]);
+      expect(await asset.read("read")).toMatchObject(current);
+      expect(await library.read("list")).toMatchObject([current]);
+      expect(await library.child("MediaFolder", "f").read("list")).toMatchObject([current]);
       expect(await other.read("read")).toMatchObject(current);
-      await expect(asset.read("download")).rejects.toThrow("replacement decision");
       expect(api.binary).toHaveBeenCalledTimes(1);
       saved[field] = field === "contentHash" ? "sha1:changed" : field === "width" ? 820 : 0.25;
       expect(await asset.read("read")).toMatchObject({ height: 600, size: 5000 });
@@ -10367,6 +10375,36 @@ describe("domain behavior and observer coverage", () => {
       expect(store.get("allocation:totalBytes")).toBe(0);
     },
   );
+  it("keeps a rejected replacement review readable after the asset is deleted", async () => {
+    const { session, queue, get, api, actions } = setup();
+    const asset = await session({ kind: "Asset", id: "a" });
+    get.mockResolvedValueOnce({
+      item: {
+        id: "a",
+        mimeType: "image/png",
+        contentHash: "sha1:saved",
+        storageKey: "fixture/image",
+        size: 5000,
+      },
+    });
+    await asset.write("replaceImage", {
+      file: {
+        filename: "new.png",
+        contentType: "image/png",
+        bytes: pixel.png,
+        size: pixel.png.length,
+      },
+      dimensions: { width: 1, height: 1 },
+    });
+    await actions.reject(queue.submitAction.mock.calls[0][0]);
+    const review = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    expect(review).toEqual(requirements(origin, [["library"]]));
+    get.mockRejectedValue(new ProviderError(404, "NOT_FOUND"));
+    vi.mocked(api.binary).mockResolvedValueOnce(new Response());
+    expect(await canRead(api, review)).toEqual([true]);
+    expect(api.binary).toHaveBeenLastCalledWith("media", { limit: 1 });
+    expect(await canRead(api, requirements(origin, [["file", "a"]]))).toEqual([false]);
+  });
   it.each(["preflight", "dispatch"])(
     "settles only a confirmed missing replacement asset at %s",
     async (step) => {

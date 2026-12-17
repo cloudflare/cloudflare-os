@@ -32,8 +32,6 @@ import {
   menuNeeds,
   matchesMedia,
   mediaMoves,
-  previewAsset,
-  sameImage,
   previewCatalog,
   previewTermUpdates,
   setsTermParent,
@@ -118,18 +116,14 @@ function publicMediaUrl(api: Source, item: Data) {
   }
 }
 
-function media(x: Data, api: Source, pending: Change[]) {
-  return previewAsset(
-    x,
-    {
-      ...pick(x, assetKeys),
-      contentType: x.mimeType,
-      width: x.width ?? undefined,
-      height: x.height ?? undefined,
-      url: publicMediaUrl(api, x),
-    },
-    pending,
-  );
+function media(x: Data, api: Source) {
+  return {
+    ...pick(x, assetKeys),
+    contentType: x.mimeType,
+    width: x.width ?? undefined,
+    height: x.height ?? undefined,
+    url: publicMediaUrl(api, x),
+  };
 }
 /** A filtered folder page omits assets moving in from another container.
  * Fetch only the incoming rows. Existing members stay on their provider page. */
@@ -157,7 +151,7 @@ export async function includeIncomingMedia(
     }
     if ((saved.folderId ?? null) === target || !matchesMedia(saved, options)) continue;
     if (saved.status && saved.status !== "ready") continue;
-    items.unshift(media(saved, api, pending));
+    items.unshift(media(saved, api));
   }
   base.value = items;
 }
@@ -2193,7 +2187,7 @@ export async function lookup(
       });
       return page(d, (x) => {
         if (folder && x.folderId !== folder) throw new Error("Asset has moved.");
-        return media(x, api, pending);
+        return media(x, api);
       });
     }
     case "MediaLibrary.listFolders": {
@@ -2258,17 +2252,7 @@ export async function lookup(
       if (r.folder) add("folder", r.folder);
       else add("library");
       const x = await asset(api, r);
-      if (method === "read") return result(media(x, api, pending));
-      if (
-        pending.some(
-          (change) =>
-            change.ref.kind === "Asset" &&
-            change.ref.id === r.id &&
-            change.method === "replaceImage" &&
-            sameImage(x, change),
-        )
-      )
-        throw new Error("Wait for the image replacement decision before downloading this asset.");
+      if (method === "read") return result(media(x, api));
       add("file", r.id);
       return result((await api.binary(deliveryUrl(api, x))).body);
     }

@@ -1,8 +1,6 @@
 import {
   bylineUrlMatches,
   sameRedirect,
-  imageVersion,
-  sameImage,
   fieldMigrationNeeded,
   fieldUpdate,
   bindsReference,
@@ -192,6 +190,20 @@ function requireReplacementImage(args: Data, mimeType: unknown, status: unknown)
   const { width, height } = obj(args.dimensions);
   if (!imageDimension(width) || !imageDimension(height))
     throw new ActionApplyError("Supply integer pixel dimensions from 1 to 2147483647.");
+}
+
+/** Saved values that replacing the file will overwrite. Keep the provider's
+ * version token internal to the action and out of agent-visible media rows. */
+function imageVersion(item: Data) {
+  if (typeof item.contentHash !== "string" || !item.contentHash.trim()) return;
+  return pick(item, "contentHash size width height focalX focalY");
+}
+
+function sameImage(saved: Data, change: Change) {
+  return (
+    !!change.previousImage &&
+    JSON.stringify(imageVersion(saved)) === JSON.stringify(change.previousImage)
+  );
 }
 
 /** A failed metadata write can leave new bytes under the old contentHash.
