@@ -2213,28 +2213,52 @@ export class Actions {
         throw new ActionOutcomeUnknownError(
           "EmDash may have removed relations and linked fields even if the collection remains. Check the collection and its relations in EmDash before trying again.",
         );
+      const taxonomyEdit =
+        (x.ref.kind === "Taxonomies" && x.method === "create") ||
+        (x.ref.kind === "Taxonomy" && x.method === "update");
+      const assignmentEdit = x.ref.kind === "Entry" && x.method === "setTerms";
       if (
+        (taxonomyEdit || assignmentEdit) &&
         e instanceof ProviderError &&
-        ((x.ref.kind === "Taxonomies" && x.method === "create") ||
-          (x.ref.kind === "Taxonomy" && x.method === "update"))
+        e.status === 401 &&
+        e.code === "INVALID_TOKEN"
       ) {
-        // Reconnection retires this action's credential generation, even
-        // if the rejection came from a read before the mutation.
-        if (e.status === 401 && e.code === "INVALID_TOKEN") {
-          // This exact refusal precedes the route, so even a dispatched
-          // request is safe to retry after rotation within the same grant.
-          if (e.credentialChange === "replaced")
-            throw new ActionApplyError(
-              "The EmDash connection was replaced. Reopen the resource and submit the taxonomy change again.",
-            );
-          if (e.credentialChange === "superseded")
-            throw new Error("The EmDash credential is being renewed. Retry this taxonomy change.", {
-              cause: e,
-            });
+        // Authentication precedes both routes. A rotated access token
+        // permits retry, while a different grant requires a new action.
+        if (e.credentialChange === "replaced")
           throw new ActionApplyError(
-            "EmDash rejected the credential before editing the taxonomy. Reconnect and submit the change again.",
+            "The EmDash connection was replaced. Reopen the resource and submit the change again.",
           );
-        }
+        if (e.credentialChange === "superseded")
+          throw new Error("The EmDash credential is being renewed. Retry this change.", {
+            cause: e,
+          });
+        throw new ActionApplyError(
+          "EmDash rejected the credential before making the change. Reconnect and submit the change again.",
+        );
+      }
+      if (assignmentEdit && e instanceof ProviderError) {
+        if (e.status === 403 && (e.code === "FORBIDDEN" || e.code === "INSUFFICIENT_SCOPE"))
+          throw new ActionApplyError(
+            "EmDash refused the term change. Check content:read, content:write and permission to edit this entry.",
+          );
+        // EmDash validates the entry and all supplied term IDs before
+        // writing. A generic CONFLICT, unlike LIST_CONFLICT, can occur
+        // after the write if the caller lost draft-only edit access.
+        if (
+          dispatched &&
+          e.status === 404 &&
+          (e.code === "NOT_FOUND" || e.code === "COLLECTION_NOT_FOUND")
+        )
+          throw new ActionApplyError(
+            "EmDash could not find the entry or a selected term. Reread the available terms and the entry's assignments before resubmitting.",
+          );
+        if (dispatched && e.status === 400 && e.code === "VALIDATION_ERROR")
+          throw new ActionApplyError(
+            "EmDash rejected the term selection. Check that each term belongs to this taxonomy and resubmit.",
+          );
+      }
+      if (taxonomyEdit && e instanceof ProviderError) {
         if (!dispatched) throw e;
         if (e.status === 400 && e.code === "VALIDATION_ERROR")
           throw new ActionApplyError(

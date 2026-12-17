@@ -15265,18 +15265,39 @@ describe("domain behavior and observer coverage", () => {
       else expect(await read).toMatchObject({ expectedTermIds: [] });
     },
   );
-  it("marks a rejected term precondition as a definite conflict", async () => {
-    const { session, get, queue, send, actions } = setup();
-    get.mockResolvedValue({ translationGroup: story.id, translations: [story] });
-    const entry = await session({ ...article, single: false });
-    await entry.write("setTerms", {
-      taxonomy: "topics",
-      termIds: ["1", "2"],
-      expectedTermIds: ["1"],
-    });
-    send.mockRejectedValueOnce(new ProviderError(409, "LIST_CONFLICT"));
-    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow("reconcile");
-  });
+  it.each([
+    [409, "LIST_CONFLICT", "reconcile"],
+    [404, "NOT_FOUND", "Reread the available terms"],
+    [404, "COLLECTION_NOT_FOUND", "Reread the available terms"],
+    [400, "VALIDATION_ERROR", "belongs to this taxonomy"],
+    [403, "FORBIDDEN", "permission to edit"],
+    [403, "INSUFFICIENT_SCOPE", "content:write"],
+    [401, "INVALID_TOKEN", "Reconnect"],
+    [404, "HTTP_ERROR", null],
+    [500, "NOT_FOUND", null],
+    [500, "TERMS_SET_ERROR", null],
+    [409, "CONFLICT", null],
+  ] as const)(
+    "distinguishes a term refusal from an uncertain assignment POST (%s %s)",
+    async (status, code, message) => {
+      const { session, get, queue, send, actions } = setup();
+      get.mockResolvedValue({ translationGroup: story.id, translations: [story] });
+      const entry = await session(collectionEntry);
+      await entry.write("setTerms", {
+        taxonomy: "topics",
+        termIds: ["1", "2"],
+        expectedTermIds: ["1"],
+      });
+      send.mockRejectedValueOnce(new ProviderError(status, code));
+      const id = queue.submitAction.mock.calls[0][0];
+      const { failed } = await actions.applyResult(id);
+      expect(failed?.retryable).toBe(false);
+      expect(!!failed?.outcomeUnknown).toBe(message === null);
+      expect(failed?.message).toContain(message ?? "may or may not have taken effect");
+      await expect(actions.apply(id)).rejects.toThrow(failed!.message);
+      expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
   it("preserves the original term selection when replacing assignments", async () => {
     const { session, send, queue, actions, get } = setup();
     get.mockImplementation(async (path) => {
