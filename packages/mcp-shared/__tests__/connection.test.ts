@@ -26,7 +26,31 @@ it("keeps a direct credential rejection classified as not dispatched", async () 
 
   expect(error).toBeInstanceOf(McpCallNotDispatchedError);
   expect(callMayHaveTakenEffect(error)).toBe(false);
+  expect(error.message).toMatch(/reconnect/i);
   expect(expired).toHaveBeenCalledExactlyOnceWith("https://mcp.example.com", 1, 7);
+});
+
+it.each([null, "session"])("offers a retry without replay after rotation (session %s)", async (sessionId) => {
+  const request = vi.fn(async () => new Response(null, { status: 401 }));
+  vi.stubGlobal("fetch", request);
+  const expired = vi.fn(async () => "superseded" as const);
+  const account: ConnectionAccount = {
+    async getConnection() {
+      return { authorization: "token", sessionId, generation: 1, credentialRevision: 7 };
+    },
+    async assertConnectionCurrent() {},
+    async setMcpSessionId() { return true; },
+    noteCredentialsExpired: expired,
+  };
+  const error = await withClient({}, account, "https://mcp.example.com",
+    client => client.callTool("send", {}), { retryOnExpiry: false }).catch(err => err);
+
+  expect(error).toBeInstanceOf(McpCallNotDispatchedError);
+  expect(callMayHaveTakenEffect(error)).toBe(false);
+  expect(error.message).toMatch(/retry/i);
+  expect(error.message).not.toMatch(/reconnect/i);
+  expect(expired).toHaveBeenCalledExactlyOnceWith("https://mcp.example.com", 1, 7);
+  expect(request).toHaveBeenCalledTimes(1);
 });
 
 it("keeps credential rejection classified when expiry notification fails", async () => {

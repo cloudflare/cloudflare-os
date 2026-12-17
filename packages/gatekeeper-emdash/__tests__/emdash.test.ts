@@ -3540,6 +3540,34 @@ describe("queued changes", () => {
     await expect(entry.write("publish", { revision })).rejects.toThrow("read the entry again");
     expect(queue.submitAction).toHaveBeenCalledTimes(1);
   });
+  it("preserves the safe MCP rotation instruction without replaying the requested tool", async () => {
+    const api = new EmDashApi(origin, {
+      epoch: async () => "first",
+      getConnection: async () => ({
+        authorization: "test",
+        sessionId: "current",
+        generation: 1,
+        credentialRevision: 4,
+      }),
+      transferScopes: async () => [],
+      hasPluginScope: async () => true,
+      assertConnectionCurrent: vi.fn(),
+      setMcpSessionId: vi.fn(),
+      noteCredentialsExpired: async () => "superseded" as const,
+    });
+    const send = vi.fn(async () => new Response(null, { status: 401 }));
+    const dispatched = vi.fn();
+    vi.stubGlobal("fetch", send);
+    try {
+      await expect(
+        api.forAction("first", dispatched).tool("content_create", {}, true),
+      ).rejects.toThrow("Retry with the current connection");
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(dispatched).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it("keeps a queued draft retryable when MCP refuses it before dispatch", async () => {
     const { api, session, queue, actions, send } = setup();
     const account = {
@@ -14651,6 +14679,42 @@ describe("domain behavior and observer coverage", () => {
     await expect(actions.apply(id)).rejects.toThrow("allowLiveChanges");
     expect(send).not.toHaveBeenCalled();
   });
+  it.each(["draft", "published"])(
+    "checks an entry's %s access for term assignments without retaining a live-only requirement",
+    async (status) => {
+      const { session, get, queue, api } = setup();
+      const entry = await session({ ...article, single: false });
+      get
+        .mockResolvedValueOnce({
+          item: { ...story, status },
+          ...(status === "draft" ? { _rev: "1" } : {}),
+        })
+        .mockResolvedValueOnce({ terms: [], unresolved: [] });
+      await entry.read("terms", { taxonomy: "topics" });
+      const current = queue.authorizeObservation.mock.calls.at(-1)![0].subresources!;
+      expect(current).toEqual(requirements(origin, [[status, "posts", story.id]]));
+      const legacy = requirements(origin, [["terms", "posts", story.id, "topics"]]);
+      let allowed = true;
+      get.mockImplementation(async (path) => {
+        if (path === "content/posts/permission-check/revisions/editors") {
+          if (!allowed) throw new ProviderError(403, "FORBIDDEN");
+          return { items: [] };
+        }
+        throw new ProviderError(404, "NOT_FOUND");
+      });
+      expect(await canRead(api, [...current, ...legacy])).toEqual([true, true]);
+      allowed = false;
+      expect(await canRead(api, [...current, ...legacy])).toEqual([false, false]);
+      allowed = true;
+      get.mockRejectedValueOnce(new ProviderError(404, "HTTP_ERROR"));
+      expect(await canRead(api, legacy)).toEqual([false]);
+      get.mockRejectedValueOnce(new ProviderError(403, "NOT_FOUND"));
+      expect(await canRead(api, legacy)).toEqual([false]);
+      expect(await canRead(api, requirements(origin, [["terms", "posts", story.id]]))).toEqual([
+        false,
+      ]);
+    },
+  );
   it("returns the term IDs required for unresolved assignments, including the first available translation", async () => {
     const { session, get } = setup();
     get.mockResolvedValueOnce({ item: story, _rev: "1" }).mockResolvedValueOnce({

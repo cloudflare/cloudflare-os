@@ -8,7 +8,11 @@ import {
   type McpClient,
   type McpTool,
 } from "@gadgets/mcp-shared/client";
-import { withClient, type ConnectionAccount } from "@gadgets/mcp-shared/connection";
+import {
+  McpCredentialSupersededError,
+  withClient,
+  type ConnectionAccount,
+} from "@gadgets/mcp-shared/connection";
 import { ActionApplyError } from "@gadgets/gatekeeper-kit/actions";
 import { readTextCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import { guardedFetch, MAX_RESPONSE_BYTES, isAllowedUrl } from "@gadgets/mcp-shared/fetch";
@@ -171,6 +175,7 @@ function mcpFailure(error: unknown): never {
       "tools/list",
       "The site's MCP tool catalog exceeds 2 MiB. Ask the site administrator to reduce the enabled tools or their schemas. Search runs after the catalog loads.",
     );
+  if (error instanceof McpCredentialSupersededError) throw error;
   if (error instanceof McpCallNotDispatchedError)
     throw new McpCallNotDispatchedError("The EmDash MCP request could not be sent.");
   throw new Error("The EmDash MCP request failed.");

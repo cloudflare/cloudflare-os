@@ -411,7 +411,20 @@ async function probe(
       // but also require a row that may have been purged since the observation.
       return ids.length === 2 && read(revisionEditors(a, "permission-check"));
     case "terms":
-      return read(collectionPath(a) + "/" + seg(b) + "/terms/" + seg(c));
+      // Legacy assignment observations also include their entry visibility
+      // requirement. The assignment endpoint only serves active entries.
+      if (ids.length !== 3) return false;
+      try {
+        return await read(collectionPath(a) + "/" + seg(b) + "/terms/" + seg(c));
+      } catch (error) {
+        if (
+          error instanceof ProviderError &&
+          error.status === 404 &&
+          (error.code === "NOT_FOUND" || error.code === "COLLECTION_NOT_FOUND")
+        )
+          return read(revisionEditors(a, "permission-check"));
+        throw error;
+      }
     case "discussion":
       if (ids.length !== 2) return false;
       try {

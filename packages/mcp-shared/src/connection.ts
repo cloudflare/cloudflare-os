@@ -25,6 +25,13 @@ export type ConnectionEnv = InsecureEnv & {
   MCP_CLIENT_NAME?: string;
 };
 
+/** A token rotated within the same grant. Let the caller decide when to retry. */
+export class McpCredentialSupersededError extends McpCallNotDispatchedError {
+  constructor() {
+    super("The MCP access token changed during this request. Retry with the current connection.");
+  }
+}
+
 export type WithClientOptions = {
   /** False for a call that may have taken effect, so a dropped session is not retried. See above. */
   retryOnExpiry?: boolean;
@@ -139,14 +146,19 @@ export async function withClient<T>(
       "The MCP server rejected this connection's credentials. Please reconnect the account.",
       { cause: err });
     let cause: unknown = rejected;
+    let superseded = false;
     try {
-      await account.noteCredentialsExpired(endpoint, generation, connection.credentialRevision);
+      const state = await account.noteCredentialsExpired(
+        endpoint, generation, connection.credentialRevision,
+      );
+      superseded = state === "superseded";
     } catch (notificationError) {
       cause = new AggregateError(
         [rejected, notificationError],
         "The credentials were rejected and their expiry notification failed.",
       );
     }
+    if (superseded) throw new McpCredentialSupersededError();
     throw new McpCallNotDispatchedError(rejected.message, cause);
   };
 

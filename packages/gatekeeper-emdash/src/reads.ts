@@ -2839,7 +2839,8 @@ export async function lookup(
       );
     }
     case "Entry.terms": {
-      add("terms", r.collection, r.id, a.taxonomy);
+      // The entry requirement above covers assignments. EmDash shows
+      // unresolved translations only to readers with the same draft access.
       const d = await api.get(current() + "/terms/" + seg(a.taxonomy));
       const terms = rows(d.terms);
       const unresolved = rows(d.unresolved);
