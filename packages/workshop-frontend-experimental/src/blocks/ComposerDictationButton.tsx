@@ -1,6 +1,6 @@
 import { Loader } from '@cloudflare/kumo'
 import { Button } from '@gadgets/ui'
-import { Mic01Icon } from '@/components/icons'
+import { Mic01Icon, StopIcon } from '@/components/icons'
 import type { DictationStatus } from './dictation'
 import './ComposerDictation.css'
 
@@ -9,45 +9,50 @@ const ANNOUNCEMENTS: Record<DictationStatus, string> = {
   idle: '',
   starting: 'Starting voice typing…',
   downloading: 'Downloading the language pack for voice typing…',
-  listening: 'Listening. Stop adds what you said to your message, and Escape discards it.',
+  listening: 'Listening. What you say is typed into your message. Stop, or Escape, when you are done.',
   finishing: 'Finishing voice typing…',
 }
 
 /**
- * The microphone in a composer: starts and stops dictating into the draft. It is filled, in the
- * colour of something under way, while it listens, and turns while the browser gets ready or
- * finishes. What pressing it does next is its name. Escape on it puts away what was said, as
- * from the draft.
+ * The microphone in a composer: starts and stops dictating into the draft. While it listens it is
+ * the way to stop: the primary button, with a stop square in place of the microphone, as the words
+ * coming into the draft and the waveform say it hears. It turns while the browser gets ready or
+ * finishes. What pressing it does next is its name. Escape on it stops, as from the draft.
+ * `ghost`, it is quiet until pointed at; `secondary`, it has a button's surface.
  */
-export const ComposerDictationButton = ({ status, disabled, onToggle, onCancel, className = '' }: {
+export const ComposerDictationButton = ({ status, disabled, onToggle, onStop, variant = 'ghost', className = '' }: {
   status: DictationStatus
   disabled: boolean
   onToggle: () => void
-  onCancel: () => void
+  onStop: () => void
+  variant?: 'ghost' | 'secondary'
   className?: string
 }) => {
   const listening = status === 'listening'
-  const label = status === 'idle' ? 'Start voice typing' : status === 'finishing' ? 'Add what you said now' : 'Stop voice typing'
+  const label = status === 'idle' ? 'Start voice typing' : status === 'finishing' ? 'Finish voice typing now' : 'Stop voice typing'
   return (
     <>
       <span role="status" className="sr-only">{ANNOUNCEMENTS[status]}</span>
       <Button
-        variant="ghost"
-        icon={status === 'idle' || listening
-          ? <Mic01Icon weight={listening ? 'fill' : 'regular'} />
-          : <span aria-hidden="true" className="flex"><Loader size="sm" /></span>}
+        variant={listening ? 'primary' : variant}
+        icon={status === 'idle'
+          ? <Mic01Icon weight="bold" />
+          : listening
+            ? <StopIcon weight="fill" />
+            : <span aria-hidden="true" className="flex"><Loader size="sm" /></span>}
         aria-label={label}
         title={label}
         disabled={disabled}
+        data-dictation-button=""
         data-listening={listening || undefined}
         onClick={onToggle}
         onKeyDown={(event) => {
-          // Pressing the microphone leaves the focus on it, so Escape discards from here too.
+          // Pressing the microphone leaves the focus on it, so Escape stops from here too.
           if (event.key !== 'Escape' || status === 'idle') return
           event.preventDefault()
-          onCancel()
+          onStop()
         }}
-        className={`composer-mic relative text-kumo-subtle not-data-disabled:hover:text-kumo-default data-listening:text-kumo-danger not-data-disabled:data-listening:hover:text-kumo-danger ${className}`}
+        className={`relative ${variant === 'ghost' && !listening ? 'text-kumo-subtle not-data-disabled:hover:text-kumo-default' : ''} ${className}`}
       />
     </>
   )

@@ -65,9 +65,14 @@
   max-height: calc(6 * var(--composer-line-height));
 }
 
-/* Its placeholder, in the quiet colour of any other. */
+/* Its placeholder, in the quiet colour of any other. While dictating, overridden in CSS rather
+   than through the editor's placeholder prop, which re-renders its selection and steals focus. */
 .composer .composer-draft > [data-billow-caret][data-billow-placeholder]::before {
   color: var(--text-color-kumo-subtle);
+}
+
+.composer .composer-draft[data-dictating] > [data-billow-caret][data-billow-placeholder]::before {
+  content: var(--composer-placeholder, '');
 }
 
 /* A pill's place at the start of the draft (`Chip.css`), in the draft and in the copies that
