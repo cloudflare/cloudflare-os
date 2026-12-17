@@ -72,6 +72,16 @@ export function supportsResourceKey(value: unknown): value is string {
     return false;
   }
 }
+/** Media keys can contain literal URL punctuation, including percent signs. */
+export function storagePath(value: unknown) {
+  return str(value)
+    .split("/")
+    .map((part) => {
+      if (!part || part === "." || part === "..") throw new Error("Invalid EmDash media key.");
+      return encodeURIComponent(part);
+    })
+    .join("/");
+}
 export function filePath(value: unknown) {
   return str(value).split("/").map(segment).join("/");
 }

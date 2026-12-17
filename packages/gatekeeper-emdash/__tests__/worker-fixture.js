@@ -674,6 +674,28 @@ export class Test extends DurableObject {
     using newSession = await rebound.startSession(new Queue());
     using current = await newSession.getEntry("one");
     await current.read();
+    // A generic MCP handshake or media list cannot grant the Users card.
+    // A rejected first attempt must leave this popup available for retry.
+    const initial = await vendor.connectAccount(this.ctx.exports.Callback({}), {
+      resourceTypeIds: ["users"],
+    });
+    const tryUsers = async (token) => {
+      const response = await worker.fetch(
+        new Request(initial.url, {
+          method: "POST",
+          headers: { Origin: new URL(initial.url).origin },
+          body: new URLSearchParams({ site: "https://site.example.org:8443", token }),
+        }),
+        this.env,
+        this.ctx,
+      );
+      return response.text();
+    };
+    const deniedUsers = await tryUsers("ec_pat_viewer");
+    if (!deniedUsers.includes("read the selected card") || deniedUsers.includes("/connect/handoff"))
+      throw Error("accepted a media token for Users on first connect");
+    if (!(await tryUsers("ec_pat_example")).includes("/connect/handoff"))
+      throw Error("could not retry a rejected Users token");
     const { user: mediaOnly } = await connect("ec_pat_viewer", ["asset"]);
     const photoUrl = "https://site.example.org:8443/_emdash/admin/media/assets/one";
     const pinned = await mediaOnly.getGatekeeperClassFor(photoUrl);

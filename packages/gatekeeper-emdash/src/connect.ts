@@ -26,8 +26,8 @@ const logger = createLogger<McpLogFields>({ component: "gatekeeper.emdash", vend
 
 const slots = ["pat:", "extra:", "scopes:", "actor:", "types:", "expansion:"];
 
-// Personal tokens have no scope introspection. Verify reads with the
-// proposed token before a permission expansion can displace the live grant.
+// Personal tokens have no scope introspection. Verify the selected card's
+// reads on first connect and the whole proposed grant on expansion.
 // Plugin calls have no side-effect-free scope check, so use OAuth or a
 // separate connection for those. The provider still checks every write.
 const tokenReads: Record<Root, string[]> = {
@@ -125,7 +125,13 @@ export class EmDashAccount extends McpAccountBase<Env> {
       props: { accountObjectId: this.ctx.id.toString() },
     });
   }
-  async beginSite(callback: Fetcher<GatekeeperConnectCallback>, nonce: string, ids: string[]) {
+  async beginSite(
+    callback: Fetcher<GatekeeperConnectCallback>,
+    nonce: string,
+    ids: string[],
+    selected: boolean,
+  ) {
+    this.ctx.storage.kv.put("selectedCards", selected);
     this.ctx.storage.kv.put("requestedTypes", ids);
     await this.setCallback(callback, nonce);
   }
@@ -159,6 +165,7 @@ export class EmDashAccount extends McpAccountBase<Env> {
     await this.#prepare(nonce, this.#types());
   }
   async #prepare(nonce: string, ids: string[], additions: string[] = []) {
+    this.ctx.storage.kv.delete("selectedCards");
     this.ctx.storage.kv.put("requestedExpansion", additions);
     const live = this.requireServer().serverId;
     const staged = this.stagedServerId();
@@ -376,30 +383,31 @@ export class EmDashAccount extends McpAccountBase<Env> {
     if (this.server()?.serverId !== old) this.#forget(old);
   }
   protected override async probe(server: ConnectedServer, accessToken: string | null) {
-    const result = await this.#probeAccess(server, accessToken);
-    const token = accessToken ?? this.staticToken(server);
-    if (!token) throw new Error("EmDash requires authentication.");
-    if (server.auth === "token" && this.ctx.storage.kv.get("expansion:" + server.serverId)) {
-      const paths = new Set<string>();
+    const expansion = this.ctx.storage.kv.get("expansion:" + server.serverId);
+    const paths = new Set<string>();
+    if (server.auth === "token" && (expansion || this.ctx.storage.kv.get("selectedCards"))) {
       for (const id of this.#types(server.serverId)) {
         const spec = resources.find(({ resource }) => resource.id === id);
-        if (!spec || !tokenReads[spec.kind].length)
+        if (!spec || (expansion && !tokenReads[spec.kind].length))
           throw new Error("Cannot verify this permission with a personal token.");
         for (const path of tokenReads[spec.kind]) paths.add(path);
       }
-      for (const path of paths) {
-        if (path === "byline_list") {
-          const client = new McpClient(
-            server.endpoint,
-            async () => token,
-            result.sessionId,
-            this.fetchOptions(),
-          );
-          if ((await probeMcp(client.callTool(path, bylineProbe()))).isError)
-            throw new Error("Cannot verify EmDash byline access.");
-        } else if (!(await this.#tokenRead(server, token, path, "expand")))
-          throw new Error("Cannot verify EmDash access for this permission expansion.");
-      }
+    }
+    const result = await this.#probeAccess(server, accessToken, paths);
+    const token = accessToken ?? this.staticToken(server);
+    if (!token) throw new Error("EmDash requires authentication.");
+    for (const path of paths) {
+      if (path === "byline_list") {
+        const client = new McpClient(
+          server.endpoint,
+          async () => token,
+          result.sessionId,
+          this.fetchOptions(),
+        );
+        if ((await probeMcp(client.callTool(path, bylineProbe()))).isError)
+          throw new Error("Cannot verify EmDash byline access.");
+      } else if (!(await this.#tokenRead(server, token, path, "permission")))
+        throw new Error("Cannot verify EmDash access to the selected resources.");
     }
     const profile = await fetch(new URL("/_emdash/api/auth/me", server.endpoint), {
       headers: { Authorization: "Bearer " + token },
@@ -421,7 +429,7 @@ export class EmDashAccount extends McpAccountBase<Env> {
     server: ConnectedServer,
     token: string,
     path: string,
-    mode: "connect" | "expand",
+    mode: "connect" | "permission",
   ) {
     const url = new URL("/_emdash/api/" + path, server.endpoint);
     url.searchParams.set("limit", "1");
@@ -437,13 +445,13 @@ export class EmDashAccount extends McpAccountBase<Env> {
     }
     // The initial probe establishes that this is EmDash. An additional
     // permission only needs the status. Widget inventories ignore limit.
-    if (mode === "expand") {
+    if (mode === "permission") {
       await response.body?.cancel();
       return true;
     }
     return obj(parseJson(await readTextCapped(response))).success === true;
   }
-  async #probeAccess(server: ConnectedServer, accessToken: string | null) {
+  async #probeAccess(server: ConnectedServer, accessToken: string | null, paths: Set<string>) {
     try {
       const result = await probeMcp(
         super.probe(server, accessToken),
@@ -458,16 +466,21 @@ export class EmDashAccount extends McpAccountBase<Env> {
       // authenticated read before accepting a REST-only personal token.
       const token = this.staticToken(server);
       if (!token) throw error;
-      for (const path of [
+      // A scoped token may only be able to read its selected card.
+      for (const path of new Set([
+        ...paths,
         "schema/collections",
         "media",
         "menus",
         "settings",
         "admin/transfer/capabilities",
-      ]) {
+      ])) {
+        if (path === "byline_list") continue;
         try {
-          if (await this.#tokenRead(server, token, path, "connect"))
+          if (await this.#tokenRead(server, token, path, "connect")) {
+            paths.delete(path);
             return { info: {}, sessionId: null };
+          }
         } catch (probeError) {
           // Some authenticated inventories ignore limit. Try another
           // endpoint, still requiring a complete EmDash success envelope.
@@ -526,7 +539,7 @@ function form(
         ? "Sign in with OAuth to add permissions. Workshop cannot verify that a personal token preserves existing permissions. To switch to one, reconnect explicitly or connect a separate account."
         : "Sign in on your EmDash site or use a personal access token from your profile. Only connect sites you trust."
     }</p>
-    ${failed ? '<p class="err" role="alert">Could not connect. Check the HTTPS site address and account access.' + (selection.oauthOnly ? "" : " To add permissions, use a token that can read both the existing and requested resources, sign in with OAuth, or connect a separate account.") + "</p>" : ""}
+    ${failed ? '<p class="err" role="alert">Could not connect. Check the HTTPS site address and account access.' + (selection.oauthOnly ? "" : " Use a token that can read the selected card. To add permissions, use a token that can read both the existing and requested resources, sign in with OAuth, or connect a separate account.") + "</p>" : ""}
     <form method="post" action="${escapeHtml(path)}">
     <label for="site">EmDash site</label><input type="url" id="site" name="site" placeholder="https://example.com" required value="${escapeHtml(origin)}" ${origin ? "readonly" : "autofocus"}>
     ${selection.oauthOnly ? "" : '<label for="token">Personal access token (optional)</label><input id="token" name="token" type="password" autocomplete="off" placeholder="Leave blank to sign in">'}

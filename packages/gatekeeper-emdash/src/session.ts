@@ -2021,6 +2021,21 @@ export class Actions {
             "EmDash could not apply this analysis step. Check status() and wait for any active step before resubmitting. Choices require a planned import before execution.",
           );
       }
+      // The missing-files lookup precedes transfer. After the PUT starts
+      // EmDash can also lose the operation while verifying stored bytes.
+      if (
+        x.ref.kind === "Import" &&
+        x.method === "uploadFile" &&
+        !dispatched &&
+        e instanceof ProviderError &&
+        e.status === 404 &&
+        e.code === "TRANSFER_OPERATION_NOT_FOUND"
+      ) {
+        releaseFile = true;
+        throw new ActionApplyError(
+          "This import no longer exists. Select an existing import and check missingFiles() before uploading.",
+        );
+      }
       if (
         x.ref.kind === "Import" &&
         x.method === "uploadFile" &&
@@ -2031,7 +2046,6 @@ export class Actions {
           "TRANSFER_FILE_SIZE_MISMATCH",
           "TRANSFER_FILE_DIGEST_MISMATCH",
           "TRANSFER_PATH_INVALID",
-          "TRANSFER_INVALID_STATE",
         ].includes(e.code)
       )
         throw new ActionApplyError(

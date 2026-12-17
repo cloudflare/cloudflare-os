@@ -2,7 +2,7 @@ import { ActionApplyError } from "@gadgets/gatekeeper-kit/actions";
 import { ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 import {
-  filePath,
+  storagePath,
   obj,
   ProviderError,
   segment as seg,
@@ -73,7 +73,14 @@ export async function drafts(api: Source, collection: string) {
   }
 }
 export function deliveryUrl(api: Source, item: Data) {
-  const href = item.url ?? "/_emdash/api/media/file/" + filePath(item.storageKey);
+  // EmDash interpolates the raw key on lists and omits the URL on detail.
+  // Rebuild only that exact route. Explicit signed or CDN URLs are opaque.
+  const base = "/_emdash/api/media/file/";
+  const raw = typeof item.storageKey === "string" ? base + item.storageKey : undefined;
+  const href =
+    item.url == null || (raw && (item.url === raw || item.url === api.origin + raw))
+      ? base + storagePath(item.storageKey)
+      : item.url;
   const url = new URL(str(href), api.origin);
   if (url.protocol !== "https:") throw new Error("Expected an HTTPS delivery URL.");
   return url.href;

@@ -87,6 +87,7 @@ import {
   digest,
   sha256Hex,
   filePath,
+  storagePath,
   ProviderError,
   obj,
   pick,
@@ -245,7 +246,7 @@ async function storedImageDigest(api: Source, saved: Data) {
   const tooLarge = "The saved image exceeds the 16 MiB replacement verification limit.";
   if (typeof saved.size === "number" && saved.size > maxQueuedFileBytes)
     throw new ActionApplyError(tooLarge);
-  const response = await api.binary("media/file/" + filePath(saved.storageKey), {
+  const response = await api.binary("media/file/" + storagePath(saved.storageKey), {
     verify: crypto.randomUUID(),
   });
   if (response.status !== 200 || response.headers.has("Content-Range")) {

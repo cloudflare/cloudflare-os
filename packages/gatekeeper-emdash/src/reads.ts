@@ -54,6 +54,7 @@ import {
 import {
   digest,
   filePath,
+  storagePath,
   maxManifestBytes,
   obj,
   pick,
@@ -422,8 +423,7 @@ function sectionInfo(row: Data) {
   const legacy = "/_emdash/media/";
   if (typeof section.previewUrl === "string" && section.previewUrl.startsWith(legacy)) {
     const key = section.previewUrl.slice(legacy.length);
-    section.previewUrl =
-      "/_emdash/api/media/file/" + key.split("/").map(encodeURIComponent).join("/");
+    section.previewUrl = "/_emdash/api/media/file/" + storagePath(key);
   }
   return section;
 }

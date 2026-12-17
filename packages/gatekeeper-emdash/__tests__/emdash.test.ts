@@ -5778,6 +5778,42 @@ describe("MCP and REST adapters", () => {
     expect(tool.mock.calls.every(([name]) => name === "site_import_status")).toBe(true);
     expect(send).not.toHaveBeenCalled();
   });
+  it("releases queued bytes only on a confirmed missing import before upload", async () => {
+    const { session, actions, queue, get, send, store } = setup();
+    const job = await session({ kind: "Import", id: "gone" });
+    await job.write("uploadFile", { path: "data/a", bytes: new Uint8Array([1, 2]) });
+    const id = queue.submitAction.mock.calls[0][0];
+    for (const [status, code] of [
+      [404, "HTTP_ERROR"],
+      [500, "TRANSFER_OPERATION_NOT_FOUND"],
+    ] as const) {
+      get.mockRejectedValueOnce(new ProviderError(status, code));
+      expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+      expect(store.get("allocation:totalBytes")).toBe(2);
+    }
+    get.mockRejectedValueOnce(new ProviderError(404, "TRANSFER_OPERATION_NOT_FOUND"));
+    const { failed } = await actions.applyResult(id);
+    expect(failed?.retryable).toBe(false);
+    expect(failed?.outcomeUnknown).toBeFalsy();
+    expect(failed?.message).toContain("Select an existing import");
+    expect(store.get("allocation:totalBytes")).toBe(0);
+    expect(send).not.toHaveBeenCalled();
+  });
+  it.each([
+    [404, "TRANSFER_OPERATION_NOT_FOUND"],
+    [409, "TRANSFER_INVALID_STATE"],
+  ] as const)("does not infer an upload refusal from a late %s %s", async (status, code) => {
+    const { session, actions, queue, get, send, store } = setup();
+    const job = await session({ kind: "Import", id: "gone" });
+    await job.write("uploadFile", { path: "data/a", bytes: new Uint8Array([1]) });
+    get.mockResolvedValueOnce({ items: [] });
+    send.mockRejectedValueOnce(new ProviderError(status, code));
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(failed?.retryable).toBe(false);
+    expect(failed?.outcomeUnknown).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(store.get("allocation:totalBytes")).toBe(0);
+  });
   it("retains import bytes across an outage and releases them on a preflight refusal", async () => {
     const { session, actions, queue, get, send, store } = setup();
     const job = await session({ kind: "Import", id: "staged" });
@@ -13252,6 +13288,33 @@ describe("domain behavior and observer coverage", () => {
         "Save bylines and SEO separately",
       );
     expect(queue.submitAction).not.toHaveBeenCalled();
+  });
+  it("encodes literal media key punctuation once for list, detail, download and observer reads", async () => {
+    const { session, api, get } = setup();
+    const file = { id: "a", storageKey: "bilder/cover 1.png#final?x%20" };
+    const raw = "/_emdash/api/media/file/" + file.storageKey;
+    const url = origin + "/_emdash/api/media/file/bilder/cover%201.png%23final%3Fx%2520";
+    get.mockImplementation(async (path) =>
+      path === "media" ? { items: [{ ...file, url: raw }] } : { item: file },
+    );
+    const library = await session({ kind: "MediaLibrary" });
+    const asset = library.child("Asset", file.id);
+    expect(await library.read("list")).toMatchObject([{ url }]);
+    expect(await asset.read("read")).toMatchObject({ url });
+    vi.mocked(api.binary).mockImplementation(async () => new Response("image"));
+    await asset.read("download");
+    expect(api.binary).toHaveBeenCalledWith(url);
+    expect(await canRead(api, requirements(origin, [["file", file.id]]))).toEqual([true]);
+    expect(api.binary).toHaveBeenLastCalledWith(url);
+    const cdn = "https://static.example.org/asset.png";
+    get.mockResolvedValueOnce({ item: { ...file, url: cdn } });
+    expect(await asset.read("read")).toMatchObject({ url: cdn });
+    get.mockResolvedValueOnce({ item: { ...file, url: cdn + "?sig=private" } });
+    expect(await asset.read("read")).toMatchObject({ url: null });
+    for (const key of ["../admin", "x/../secret", "x/./test"]) {
+      get.mockResolvedValueOnce({ item: { id: file.id, storageKey: key } });
+      await expect(asset.read("download")).rejects.toThrow("media key");
+    }
   });
   it("builds metadata URLs from stored keys, resolves list URLs and withholds signed links", async () => {
     const { session, get } = setup();

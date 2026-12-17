@@ -84,7 +84,9 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Vendor {
     const nonce = generateNonce();
     const ids = requestedIds(options);
     if (!ids.length) throw new Error("Select an EmDash resource to connect.");
-    await this.ctx.exports.EmDashAccount.get(id).beginSite(callback, nonce, ids);
+    const selected =
+      options?.resourceTypeIds !== undefined || options?.resourceUrlPatterns !== undefined;
+    await this.ctx.exports.EmDashAccount.get(id).beginSite(callback, nonce, ids, selected);
     return { url: baseUrl(this.env) + "/" + id.toString() + "/" + nonce };
   }
   async getSupportedResources(): Promise<SupportedResource[]> {
