@@ -91,6 +91,14 @@ const field = <T extends HTMLInputElement | HTMLTextAreaElement>(label: string) 
   return element
 }
 
+// The card headed `heading`.
+const card = (heading: string) => {
+  const element = [...document.body.querySelectorAll('section')]
+    .find((section) => section.querySelector('h3')?.textContent?.trim() === heading)
+  if (!element) throw new Error(`no card ${heading}`)
+  return element
+}
+
 const checkbox = (name: string) => {
   const element = [...document.body.querySelectorAll<HTMLElement>('[role="checkbox"]')]
     .find((box) => named(box) === name)
@@ -155,8 +163,16 @@ describe('AdminWorkspacesPanel', () => {
     expect(document.body.querySelector('[role="dialog"]')).toBeNull()
     expect(admin.listWorkspaces).toHaveBeenCalledTimes(2)
     expect(addToast).toHaveBeenLastCalledWith(expect.objectContaining({
-      title: 'Transferred 2 workspaces', description: '2 owned by alice@example.test now.', variant: 'success',
+      title: 'Transferred 2 workspaces', variant: 'success',
     }))
+    // Each workspace's result stays on the page, and the directory catching up is said on its row.
+    const last = card('Last transfer')
+    expect(last.textContent).toContain('Launch tracker')
+    expect(last.textContent).toContain('alice@example.test now owns it.')
+    expect(container.textContent).toContain('Transferred to alice@example.test')
+    expect(buttons('Transfer Launch tracker')).toEqual([])
+    await click(button('Dismiss'))
+    expect(container.textContent).not.toContain('Last transfer')
   })
 
   it('asks for nothing until a new owner and a reason are given', async () => {
@@ -194,9 +210,10 @@ describe('AdminWorkspacesPanel', () => {
     await click(button('Transfer Launch tracker'))
     await ask('alice@example.test', 'Request transfer')
 
-    expect(addToast).toHaveBeenLastCalledWith(expect.objectContaining({
-      title: 'Requested the transfer of Launch tracker', variant: 'success',
-    }))
+    expect(addToast).toHaveBeenLastCalledWith({
+      title: 'Asked to transfer Launch tracker', description: 'Waiting for a super admin to approve it.',
+      variant: 'success',
+    })
   })
 
   it('marks a workspace whose transfer is under way, and takes no other while one waits', async () => {
@@ -317,7 +334,8 @@ describe('AdminWorkspacesPanel', () => {
 
     // Not "not transferred": an answer that never came leaves that unknown.
     expect(addToast.mock.calls).toEqual([[{
-      title: 'Transfer not confirmed: Launch tracker', description: 'This workspace changed owner.', variant: 'error',
+      title: 'Transfer needs attention: Launch tracker',
+      description: 'Not confirmed: This workspace changed owner.', variant: 'error',
     }]])
   })
 
@@ -331,7 +349,81 @@ describe('AdminWorkspacesPanel', () => {
     await ask('alice@example.test')
 
     expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(1)
-    expect(addToast).toHaveBeenCalledTimes(1)
+    expect(addToast).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ title: '2 of 2 transfers need attention', variant: 'error' }))
+    // A reply that never came is not a refusal, and the workspace not reached is said too.
+    const [first, second] = [...card('Last transfer').querySelectorAll('li')].map((li) => li.textContent)
+    expect(first).toContain('Not confirmed: the reply never came, so it may have gone through.')
+    expect(second).toContain('Not attempted.')
+  })
+
+  it('says a request another admin denied before it was approved was not transferred', async () => {
+    const admin = fakeAdmin()
+    admin.requestOwnershipTransfer.mockImplementation(
+      async (workspaceId) => transferRequest({ id: 'request-denied', workspaceId, state: 'denied' }))
+    await render(admin)
+    await click(button('Transfer Launch tracker'))
+    await ask('alice@example.test')
+
+    expect(addToast).toHaveBeenLastCalledWith({
+      title: 'Transfer needs attention: Launch tracker',
+      description: 'Not transferred: another admin denied the request.', variant: 'error',
+    })
+  })
+
+  it('offers no transfer until the requests waiting on workspaces have answered', async () => {
+    const admin = fakeAdmin()
+    let answer!: (requests: AdminContentRequest[]) => void
+    admin.listContentAccessRequests.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    await render(admin)
+
+    expect(container.textContent).toContain('Launch tracker')
+    expect(buttons('Transfer Launch tracker')).toEqual([])
+    expect(button('Transfer ownership').disabled).toBe(true)
+    expect(checkbox('Select Launch tracker').getAttribute('aria-disabled')).toBe('true')
+
+    await act(async () => answer([transferRequest()]))
+    expect(buttons('Transfer Launch tracker')).toEqual([])
+    expect(buttons('Transfer Standup notes')).toHaveLength(1)
+  })
+
+  it('keeps what was asked for as it was asked while the answer is on its way', async () => {
+    const admin = fakeAdmin()
+    let refuse!: (err: unknown) => void
+    admin.requestOwnershipTransfer.mockReturnValue(new Promise((_resolve, reject) => { refuse = reject }))
+    await render(admin)
+    await click(button('Transfer Launch tracker'))
+    await ask('nobody@example.test')
+
+    expect(field('New owner').disabled).toBe(true)
+    expect(field<HTMLTextAreaElement>('Reason').disabled).toBe(true)
+    await act(async () => refuse(createAdminGrantError(ADMIN_GRANT_ERROR_CODES.newOwnerNotFound)))
+    expect(field('New owner').disabled).toBe(false)
+    expect(field('New owner').value).toBe('nobody@example.test')
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('No user has that id')
+  })
+
+  it('names no recipient for a held transfer a later approval may have replaced', async () => {
+    await render(fakeAdmin([STANDUP], [
+      transferRequest({
+        id: 'request-2', workspaceId: STANDUP.id, state: 'approved', requestedAt: new Date('2026-10-21T10:00:00Z'),
+        transfer: { newOwner: 'alice@example.test', keepPreviousOwner: false, completed: false },
+      }),
+      transferRequest({
+        id: 'request-3', workspaceId: STANDUP.id, state: 'failed', requestedAt: new Date('2026-10-21T11:00:00Z'),
+        transfer: { newOwner: 'bob@example.test', keepPreviousOwner: false },
+      }),
+    ]))
+
+    expect(container.textContent).toContain('Last transfer not confirmed')
+    expect(container.textContent).not.toContain('Waiting for alice@example.test')
+  })
+
+  it('lists again, with the requests, on Refresh', async () => {
+    const admin = await render()
+    await click(button('Refresh'))
+    expect(admin.listWorkspaces).toHaveBeenCalledTimes(2)
+    expect(admin.listContentAccessRequests).toHaveBeenCalledTimes(2)
   })
 
   it('offers a pending transfer’s approval to a super admin, its new owner included', async () => {

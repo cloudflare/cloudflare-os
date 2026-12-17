@@ -943,7 +943,11 @@ with Approve, offered to a super admin, beside Deny, or Withdraw on the
 admin's own. A workspace whose transfer waits for approval says so and cannot be put in another;
 one held for a new owner to open says that, and a new transfer of it, once approved, replaces
 the held one. A workspace with a content access request waiting says that too, and is held out of
-a transfer for as long, as the server would refuse it. The
+a transfer for as long, as the server would refuse it. After a
+transfer is asked for, the tab keeps a result for each workspace until it is dismissed: whether it
+changed hands, waits, was refused, was not confirmed because the reply never came, or was not
+attempted. No row can be selected until the requests waiting on workspaces have been listed, and
+Refresh lists both again. The
 Audit tab decides a pending transfer from its record too, and marks each step of one **Ownership
 transfer**. Whether admin writes are on is not sent to the page, so a transfer asked for while they
 are off is refused there.

@@ -101,12 +101,15 @@ export const TransferOwnershipDialog = ({ workspaces, superAdmin, onCancel, onRe
             label="New owner"
             placeholder="name@company.com"
             value={to}
+            // What was asked for stays as it was asked while the answer is on its way.
+            disabled={busy}
             onChange={(event) => { setTo(event.target.value); setRefused(undefined) }}
             error={submitted ? toError : undefined}
           />
 
           <Radio.Group
             legend="Previous owner"
+            disabled={busy}
             value={previousOwner}
             onValueChange={(value) => setPreviousOwner(value)}
           >
@@ -117,6 +120,7 @@ export const TransferOwnershipDialog = ({ workspaces, superAdmin, onCancel, onRe
           <Textarea
             label="Reason"
             rows={2}
+            disabled={busy}
             value={reason}
             onChange={(event) => setReason(event.target.value)}
             error={submitted ? reasonError : undefined}
@@ -140,7 +144,9 @@ export const TransferOwnershipDialog = ({ workspaces, superAdmin, onCancel, onRe
               <li>
                 Connections people added keep running on the accounts that created them until
                 replaced. Built-in ones are removed and set up again from the new owner&rsquo;s
-                accounts, so a gadget bound to one has to be bound again.
+                accounts when they open the workspace. The admin connection is removed too, and
+                only a new owner who is an admin can add it again. A gadget bound to either has to
+                be bound again.
               </li>
               <li>
                 A workspace whose connections ask the new owner to choose an account changes hands
