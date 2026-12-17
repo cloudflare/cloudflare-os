@@ -41,6 +41,7 @@ import {
   sameResource,
 } from "./simulation";
 import {
+  digest,
   filePath,
   maxManifestBytes,
   obj,
@@ -114,6 +115,23 @@ function publicMediaUrl(api: Source, item: Data) {
     // Invalid delivery locations do not prevent reading the metadata.
     return null;
   }
+}
+
+/** The optimistic precondition includes the identity of the storage object
+ * and all the saved metadata a file replacement overwrites. */
+export async function replacementVersion(api: Source, item: Data) {
+  if (
+    typeof item.contentHash !== "string" ||
+    !item.contentHash.trim() ||
+    typeof item.storageKey !== "string" ||
+    !item.storageKey ||
+    (item.status !== undefined && item.status !== "ready")
+  )
+    return;
+  return digest([
+    api.origin,
+    pick(item, "id storageKey mimeType contentHash size width height focalX focalY"),
+  ]);
 }
 
 function media(x: Data, api: Source) {
@@ -2282,7 +2300,14 @@ export async function lookup(
       if (r.folder) add("folder", r.folder);
       else add("library");
       const x = await asset(api, r);
-      if (method === "read") return result(media(x, api));
+      if (method === "read") {
+        const info = media(x, api);
+        if (!r.folder && (grant.ref.kind === "MediaLibrary" || grant.ref.kind === "Site")) {
+          const version = await replacementVersion(api, x);
+          if (version) return result({ ...info, replacementVersion: version });
+        }
+        return result(info);
+      }
       add("file", r.id);
       return result((await api.binary(deliveryUrl(api, x))).body);
     }

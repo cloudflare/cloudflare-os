@@ -714,6 +714,8 @@ export interface EmDashUploadOptions {
 /** One stored media item's identity and display metadata. */
 export interface EmDashMediaDetails {
   id: string;
+  /** Opaque precondition for replaceImage. Only available from read() on a saved, versioned library asset. */
+  replacementVersion?: string;
   filename: string;
   contentType: string;
   size: number | null;
@@ -823,9 +825,14 @@ export interface EmDashLibraryAsset extends EmDashAsset {
   /** Wait for the upload to resolve. Replace a saved JPEG, PNG or WebP with a still image of the same MIME type.
    * Supply displayed pixel dimensions after EXIF rotation, up to 4,194,304 pixels total.
    * Requires an editor or administrator with settings:read, a saved content hash and an unshared file of at most 16 MiB.
-   * Wait for previous crop, dimension or file edits to settle, then read the asset again.
+   * Wait for previous crop, dimension or file edits to settle, then pass the replacementVersion
+   * from this asset's read() as expectedVersion. If absent, upload a separate file instead.
    * Resets the crop everywhere the image is used. Reads, lists and downloads show the saved file until replacement succeeds. */
-  replaceImage(file: EmDashFile, dimensions: { width: number; height: number }): Promise<void>;
+  replaceImage(
+    file: EmDashFile,
+    dimensions: { width: number; height: number },
+    expectedVersion: string,
+  ): Promise<void>;
 }
 
 /** Each page includes site settings and index coverage, even when there are no matching entries. */

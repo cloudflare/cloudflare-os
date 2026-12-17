@@ -1,3 +1,6 @@
+/** EmDash content hash of pixel.png. */
+export const pixelHash = "sha1:aa9e23f255ee311e4ffa9a7cb21892fc90f123fc";
+
 /** Single blue pixel encoded with Photon in each supported format. */
 export const pixel = {
   png: Uint8Array.from(

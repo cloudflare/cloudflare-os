@@ -3,7 +3,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { assert, expect, test, vi } from "vitest";
 import { Actions, Session } from "../src/session";
 import { openSession } from "../src/capabilities";
-import { pixel } from "./image-fixtures";
+import { pixel, pixelHash } from "./image-fixtures";
 
 test("checks streamed replacement bytes inside workerd before approval", async () => {
   const account = env.ACCOUNT.get(env.ACCOUNT.newUniqueId());
@@ -50,7 +50,7 @@ test("checks streamed replacement bytes inside workerd before approval", async (
         id: "a",
         mimeType: contentType,
         status: "ready",
-        contentHash: "sha1:saved",
+        contentHash: pixelHash,
         storageKey: "photo",
       };
       api.get.mockImplementation(async (path) => {
@@ -59,6 +59,8 @@ test("checks streamed replacement bytes inside workerd before approval", async (
         if (path === "media/a") return { item };
         throw Error("Unexpected route for scoped editor");
       });
+      const { replacementVersion } = await asset.read();
+      assert.match(replacementVersion, /^[0-9a-f]{64}$/);
       const replace = (source) =>
         asset.replaceImage(
           {
@@ -74,6 +76,7 @@ test("checks streamed replacement bytes inside workerd before approval", async (
             }),
           },
           { width: 1, height: 1 },
+          replacementVersion,
         );
       if (format === "png") {
         // Exercise repeated decoder traps and then a good decode in the same Worker.

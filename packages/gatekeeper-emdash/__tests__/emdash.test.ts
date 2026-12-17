@@ -25,7 +25,7 @@ import pluginPicker from "../src/configurator/plugins-configurator-ui";
 import picker from "../src/configurator/resource-configurator-ui";
 import { lookup } from "../src/reads";
 import { overlay } from "../src/simulation";
-import { animated, pixel, rotatedJpeg } from "./image-fixtures";
+import { animated, pixel, pixelHash, rotatedJpeg } from "./image-fixtures";
 import { canRead, checkObserverBatches, requirements } from "../src/access";
 import { allowedKinds, verdict } from "../src/policy";
 import { checkEdit, sendChange, type Change } from "../src/writes";
@@ -62,6 +62,12 @@ const stagedDigests = {
   planDigest: "sha256:11067a1346359ebb016f7dc2003df4263ba325c73a6fb7ba65bad00be76bca52",
 };
 const stagedResponse = { plan: stagedPlan, planDigest: stagedDigests.planDigest };
+// EmDash content hash of the 5000-byte fixture returned by setup().
+const fixtureHash = "sha1:044ef48af264fd3e304ab9e64f9656f37af763a6";
+async function replaceImage(asset: Session, input: Data) {
+  const { replacementVersion } = await asset.read<Data>("read");
+  return asset.write("replaceImage", { ...input, expectedVersion: replacementVersion });
+}
 function setupMediaEditor() {
   const fixture = setup();
   const settings = vi.fn(async (): Promise<Data> => ({}));
@@ -10276,13 +10282,13 @@ describe("domain behavior and observer coverage", () => {
       id: "a",
       status: "ready",
       storageKey: "images/cover.png",
-      contentHash: "sha1:old",
+      contentHash: pixelHash,
       mimeType: "image/png",
     };
     const alias = { ...saved, id: "b" };
     get.mockResolvedValue({ item: saved });
     const replace = () =>
-      asset.write("replaceImage", {
+      replaceImage(asset, {
         file: {
           filename: "photo.png",
           contentType: "image/png",
@@ -10322,12 +10328,12 @@ describe("domain behavior and observer coverage", () => {
       item: {
         id: "photo",
         mimeType: "image/png",
-        contentHash: "sha1:old",
+        contentHash: fixtureHash,
         storageKey: "fixture/image",
       },
     });
     const replace = () =>
-      asset.write("replaceImage", {
+      replaceImage(asset, {
         file: {
           filename: "image.png",
           contentType: "image/png",
@@ -10397,7 +10403,7 @@ describe("domain behavior and observer coverage", () => {
     const saved = {
       id: "existing",
       status: "ready",
-      contentHash: "sha1:saved",
+      contentHash: fixtureHash,
       storageKey: "fixture/image",
       size: 5000,
       mimeType: file.contentType,
@@ -10405,7 +10411,7 @@ describe("domain behavior and observer coverage", () => {
     send.mockResolvedValueOnce({ item: saved });
     await actions.apply(queue.submitAction.mock.calls[0][0]);
     get.mockResolvedValue({ item: saved });
-    await asset.write("replaceImage", args);
+    await replaceImage(asset, args);
     expect(get).toHaveBeenCalledWith("media/existing");
     await asset.write("update", update);
     await library.write("move", move);
@@ -10428,13 +10434,13 @@ describe("domain behavior and observer coverage", () => {
           id: "a",
           mimeType: contentType,
           status: "ready",
-          contentHash: "sha1:saved",
+          contentHash: fixtureHash,
           storageKey: "fixture/image",
           size: 5000,
         },
       });
       const replace = (bytes: Uint8Array, width = 1) =>
-        asset.write("replaceImage", {
+        replaceImage(asset, {
           file: { filename: "photo." + format, contentType, size: bytes.length, bytes },
           dimensions: { width, height: 1 },
         });
@@ -10464,7 +10470,7 @@ describe("domain behavior and observer coverage", () => {
       item: {
         id: "photo",
         mimeType: "image/jpeg",
-        contentHash: "sha1:saved",
+        contentHash: fixtureHash,
         storageKey: "fixture/image",
       },
     });
@@ -10475,9 +10481,9 @@ describe("domain behavior and observer coverage", () => {
       size: rotatedJpeg.length,
     };
     await expect(
-      asset.write("replaceImage", { file, dimensions: { width: 2, height: 1 } }),
+      replaceImage(asset, { file, dimensions: { width: 2, height: 1 } }),
     ).rejects.toThrow("dimensions");
-    await asset.write("replaceImage", { file, dimensions: { width: 1, height: 2 } });
+    await replaceImage(asset, { file, dimensions: { width: 1, height: 2 } });
     await actions.apply(queue.submitAction.mock.calls[0][0]);
     const form = send.mock.calls[0][2] as FormData;
     expect(form.get("width")).toBe("1");
@@ -10485,6 +10491,62 @@ describe("domain behavior and observer coverage", () => {
     const received = form.get("file");
     if (!received || typeof received === "string") throw new Error("Missing JPEG");
     expect(new Uint8Array(await received.arrayBuffer())).toEqual(rotatedJpeg);
+  });
+  it("binds a replacement to the exact library asset and file the caller read", async () => {
+    const { session, queue, get, api, store, send } = setupMediaEditor();
+    const library = await session({ kind: "MediaLibrary" });
+    const asset = library.child("Asset", "a");
+    const saved = {
+      id: "a",
+      mimeType: "image/png",
+      contentHash: fixtureHash,
+      storageKey: "fixture/image",
+      size: 5000,
+      width: 1,
+      height: 1,
+      focalX: 0,
+      focalY: 0,
+    };
+    get.mockResolvedValue({ item: saved });
+    const info = await asset.read<Data>("read");
+    const { replacementVersion } = info;
+    expect(replacementVersion).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(info)).not.toContain(fixtureHash);
+    expect(api.binary).not.toHaveBeenCalled();
+    const replace = (expectedVersion?: unknown) =>
+      asset.write("replaceImage", {
+        expectedVersion,
+        file: {
+          filename: "new.png",
+          contentType: "image/png",
+          size: pixel.png.length,
+          bytes: pixel.png,
+        },
+        dimensions: { width: 1, height: 1 },
+      });
+    await expect(replace()).rejects.toThrow("replacementVersion");
+    for (const changed of [
+      { contentHash: pixelHash },
+      { storageKey: "other" },
+      { focalY: 0.25 },
+      { width: 2 },
+    ]) {
+      get.mockResolvedValueOnce({ item: { ...saved, ...changed } });
+      await expect(replace(replacementVersion)).rejects.toThrow("replacementVersion");
+    }
+    get.mockResolvedValueOnce({ item: { ...saved, id: "b" } });
+    const other = await library.child("Asset", "b").read<Data>("read");
+    await expect(replace(other.replacementVersion)).rejects.toThrow("replacementVersion");
+    expect(api.binary).not.toHaveBeenCalled();
+    const changed = new Uint8Array(5000);
+    changed[0] = 1;
+    vi.mocked(api.binary).mockResolvedValueOnce(new Response(changed));
+    await expect(replace(replacementVersion)).rejects.toThrow("stored image bytes changed");
+    expect(queue.submitAction).not.toHaveBeenCalled();
+    expect(store.get("allocation:totalBytes") ?? 0).toBe(0);
+    expect(send).not.toHaveBeenCalled();
+    await replace(replacementVersion);
+    expect(JSON.stringify(queue.submitAction.mock.calls[0][1])).not.toContain(replacementVersion);
   });
   it("compares stored bytes before replacing even when the media row is unchanged", async () => {
     const { session, queue, store, get, send, actions, api } = setupMediaEditor();
@@ -10494,7 +10556,7 @@ describe("domain behavior and observer coverage", () => {
       ...original,
       id: "a",
       status: "ready",
-      contentHash: "sha1:saved",
+      contentHash: pixelHash,
       mimeType: "image/png",
       size: pixel.png.length,
       storageKey: "images/my image.png",
@@ -10502,7 +10564,7 @@ describe("domain behavior and observer coverage", () => {
     };
     get.mockResolvedValue({ item: saved });
     const replace = () =>
-      asset.write("replaceImage", {
+      replaceImage(asset, {
         file: {
           filename: "new.png",
           contentType: "image/png",
@@ -10563,12 +10625,13 @@ describe("domain behavior and observer coverage", () => {
           id: "a",
           status: "ready",
           mimeType: "image/png",
-          contentHash: "sha1:saved",
+          contentHash: fixtureHash,
           storageKey: "fixture/image",
           size: 5000,
         },
       });
       const input = {
+        expectedVersion: (await asset.read<Data>("read")).replacementVersion,
         file: {
           filename: "new.png",
           contentType: "image/png",
@@ -10606,7 +10669,7 @@ describe("domain behavior and observer coverage", () => {
         width: 800,
         height: 600,
         size: 5000,
-        contentHash: "sha1:original",
+        contentHash: fixtureHash,
         storageKey: "fixture/image",
         focalX: 0,
         focalY: 0.7,
@@ -10614,7 +10677,7 @@ describe("domain behavior and observer coverage", () => {
         folderId: "f",
       };
       const replace = () =>
-        asset.write("replaceImage", {
+        replaceImage(asset, {
           file: {
             filename: "new.png",
             contentType: "image/png",
@@ -10623,7 +10686,7 @@ describe("domain behavior and observer coverage", () => {
           },
           dimensions: { width: 1, height: 1 },
         });
-      get.mockResolvedValueOnce({ item: { ...saved, contentHash: null } });
+      get.mockResolvedValue({ item: { ...saved, contentHash: null } });
       await expect(replace()).rejects.toThrow("content hash");
       expect(queue.submitAction).not.toHaveBeenCalled();
       get.mockImplementation(async (path) =>
@@ -10632,8 +10695,8 @@ describe("domain behavior and observer coverage", () => {
       await replace();
       const [id, review] = queue.submitAction.mock.calls[0];
       expect(JSON.stringify(review)).toContain("resets the crop");
-      expect(JSON.stringify(review)).not.toContain("sha1:original");
-      expect(queue.authorizeObservation.mock.calls[0][0].subresources).toEqual(
+      expect(JSON.stringify(review)).not.toContain(fixtureHash);
+      expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
         requirements(origin, [["library"]]),
       );
       const current = { width: 800, height: 600, focalX: 0, focalY: 0.7, size: 5000 };
@@ -10660,16 +10723,16 @@ describe("domain behavior and observer coverage", () => {
   it("keeps a rejected replacement review readable after the asset is deleted", async () => {
     const { session, queue, get, api, actions } = setupMediaEditor();
     const asset = await session({ kind: "Asset", id: "a" });
-    get.mockResolvedValueOnce({
+    get.mockResolvedValue({
       item: {
         id: "a",
         mimeType: "image/png",
-        contentHash: "sha1:saved",
+        contentHash: fixtureHash,
         storageKey: "fixture/image",
         size: 5000,
       },
     });
-    await asset.write("replaceImage", {
+    await replaceImage(asset, {
       file: {
         filename: "new.png",
         contentType: "image/png",
@@ -10679,7 +10742,7 @@ describe("domain behavior and observer coverage", () => {
       dimensions: { width: 1, height: 1 },
     });
     await actions.reject(queue.submitAction.mock.calls[0][0]);
-    const review = queue.authorizeObservation.mock.calls[0][0].subresources!;
+    const review = queue.authorizeObservation.mock.calls.at(-1)![0].subresources!;
     expect(review).toEqual(requirements(origin, [["library"]]));
     get.mockRejectedValue(new ProviderError(404, "NOT_FOUND"));
     vi.mocked(api.binary).mockResolvedValueOnce(new Response());
@@ -10697,12 +10760,12 @@ describe("domain behavior and observer coverage", () => {
           id: "a",
           mimeType: "image/png",
           status: "ready",
-          contentHash: "sha1:saved",
+          contentHash: fixtureHash,
           storageKey: "fixture/image",
           size: 5000,
         },
       });
-      await asset.write("replaceImage", {
+      await replaceImage(asset, {
         file: {
           filename: "a.png",
           contentType: "image/png",
@@ -10738,13 +10801,13 @@ describe("domain behavior and observer coverage", () => {
           id: "a",
           mimeType: contentType,
           status: "ready",
-          contentHash: "sha1:saved",
+          contentHash: fixtureHash,
           storageKey: "fixture/image",
           size: 5000,
         },
       });
       const replace = (bytes: Uint8Array) =>
-        asset.write("replaceImage", {
+        replaceImage(asset, {
           file: { filename: "photo." + format, contentType, bytes, size: bytes.length },
           dimensions: { width: 1, height: 1 },
         });
@@ -10767,13 +10830,13 @@ describe("domain behavior and observer coverage", () => {
         id: "a",
         mimeType: "image/png",
         status: "ready",
-        contentHash: "sha1:saved",
+        contentHash: fixtureHash,
         storageKey: "fixture/image",
         size: 5000,
       },
     });
     const replace = (bytes: Uint8Array, width: number) =>
-      asset.write("replaceImage", {
+      replaceImage(asset, {
         file: { filename: "a.png", contentType: "image/png", bytes, size: bytes.length },
         dimensions: { width, height: 1 },
       });
@@ -10795,7 +10858,7 @@ describe("domain behavior and observer coverage", () => {
       id: "a",
       mimeType: "image/PNG; name=test",
       status: "ready",
-      contentHash: "sha1:saved",
+      contentHash: fixtureHash,
       storageKey: "fixture/image",
       size: 5000,
     };
@@ -10806,20 +10869,21 @@ describe("domain behavior and observer coverage", () => {
       size: pixel.png.length,
     };
     const dimensions = { width: 1, height: 1 };
-    const replace = (contentType: string) =>
-      asset.write("replaceImage", { file: { ...file, contentType }, dimensions });
     get.mockResolvedValue({ item: png });
+    const { replacementVersion: expectedVersion } = await asset.read<Data>("read");
+    const replace = (contentType: string) =>
+      asset.write("replaceImage", { file: { ...file, contentType }, dimensions, expectedVersion });
     await expect(replace("image/webp")).rejects.toThrow("same MIME");
     get.mockResolvedValueOnce({ item: { ...png, mimeType: "image/gif" } });
     await expect(replace("image/gif")).rejects.toThrow("same MIME");
     get.mockResolvedValueOnce({ item: { ...png, status: "pending" } });
     await expect(replace("image/png")).rejects.toThrow("ready");
     for (const width of [0, 1.2, 2_147_483_648])
-      await expect(
-        asset.write("replaceImage", { file, dimensions: { width, height: 1 } }),
-      ).rejects.toThrow("dimensions");
+      await expect(replaceImage(asset, { file, dimensions: { width, height: 1 } })).rejects.toThrow(
+        "dimensions",
+      );
     await expect(
-      asset.write("replaceImage", {
+      replaceImage(asset, {
         file: { ...file, size: 0, bytes: new Uint8Array() },
         dimensions,
       }),
@@ -10859,12 +10923,12 @@ describe("domain behavior and observer coverage", () => {
         id: "a",
         mimeType: "image/webp",
         status: "ready",
-        contentHash: "sha1:saved",
+        contentHash: fixtureHash,
         storageKey: "fixture/image",
         size: 5000,
       },
     });
-    await asset.write("replaceImage", {
+    await replaceImage(asset, {
       file: {
         filename: "a.webp",
         contentType: "image/webp",
@@ -11697,6 +11761,33 @@ describe("domain behavior and observer coverage", () => {
     await actions.reject(queue.submitAction.mock.calls[0][0]);
     expect(await folder.read("list")).toMatchObject([asset]);
   });
+  it.each(["MediaFolder", "MediaLibrary"] as const)(
+    "rejects invalid explicit %s upload types before staging",
+    async (kind) => {
+      const { session, queue, api, store, send } = setup();
+      const uploader = await session(kind === "MediaFolder" ? { kind, id: "dest" } : { kind });
+      for (const contentType of [
+        "image/pñg",
+        "image/",
+        "/png",
+        "image/png/foo",
+        "image /png",
+        "image/png\r\n",
+        ";foo=bar",
+        "image/K",
+      ]) {
+        await expect(
+          uploader.write("upload", {
+            file: { filename: "cover.png", contentType, bytes: pixel.png, size: pixel.png.length },
+          }),
+        ).rejects.toThrow("valid MIME");
+      }
+      expect(queue.submitAction).not.toHaveBeenCalled();
+      expect(store.get("allocation:totalBytes") ?? 0).toBe(0);
+      expect(api.tool).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
   it("resolves an empty upload type before approval, preview and multipart dispatch", async () => {
     const { session, queue, actions, send } = setup();
     const folder = await session({ kind: "MediaFolder", id: "dest" });

@@ -37,6 +37,7 @@ import {
 import {
   record,
   sectionFingerprint,
+  replacementVersion,
   readTransferStatus,
   verifiedImportPlan,
   blockDetails,
@@ -194,18 +195,16 @@ function requireReplacementImage(args: Data, mimeType: unknown, status: unknown)
     throw new ActionApplyError("Supply integer pixel dimensions from 1 to 2147483647.");
 }
 
-/** Saved values that replacing the file will overwrite. Keep the provider's
- * version token internal to the action and out of agent-visible media rows. */
-function imageVersion(item: Data) {
-  if (typeof item.contentHash !== "string" || !item.contentHash.trim()) return;
-  return pick(item, "contentHash size width height focalX focalY");
-}
-
-function sameImage(saved: Data, change: Change) {
-  return (
-    !!change.previousImage &&
-    JSON.stringify(imageVersion(saved)) === JSON.stringify(change.previousImage)
-  );
+async function requireCurrentImage(api: Source, saved: Data, expected: unknown) {
+  const version = await replacementVersion(api, saved);
+  if (!version)
+    throw new ActionApplyError(
+      "This asset has no saved content hash or storage key. Choose a versioned image before replacing it.",
+    );
+  if (version !== expected)
+    throw new ActionApplyError(
+      "The saved image, dimensions or crop changed. Read the asset again and pass its replacementVersion as expectedVersion.",
+    );
 }
 
 /** A failed metadata write can leave new bytes under the old contentHash.
@@ -229,6 +228,14 @@ async function storedImageDigest(api: Source, saved: Data) {
     if (!bytes.length || (typeof saved.size === "number" && bytes.length !== saved.size))
       throw new ActionApplyError(
         "The stored image size differs from its metadata. Check the file in EmDash.",
+      );
+    // EmDash 1.7.1 uses SHA-1 for deduplication. Check that the saved
+    // metadata still describes the bytes, then pin SHA-256 for approval.
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-1", bytes));
+    const contentHash = "sha1:" + Array.from(hash, (n) => n.toString(16).padStart(2, "0")).join("");
+    if (contentHash !== saved.contentHash)
+      throw new ActionApplyError(
+        "The stored image bytes changed without a matching content hash. Check the file in EmDash.",
       );
     return sha256Hex(bytes);
   } catch (error) {
@@ -436,11 +443,16 @@ const uploadTypes: Record<string, string> = {
   woff2: "font/woff2",
 };
 function uploadType(file: Data) {
-  const type = String(file.contentType ?? "")
-    .split(";", 1)[0]
-    .trim()
-    .toLowerCase();
-  if (type && type !== "application/octet-stream") return type;
+  const supplied = String(file.contentType ?? "");
+  const type = supplied.split(";", 1)[0].trim();
+  // Validate the original characters before case folding. A Blob silently
+  // loses a non-ASCII type, while signed uploads reject invalid syntax.
+  if (
+    /[\r\n]/.test(supplied) ||
+    (supplied.trim() && !/^[a-z0-9][a-z0-9!#$&^_+.-]*\/[a-z0-9!#$&^_+.-]+$/i.test(type))
+  )
+    throw new ActionApplyError("Supply a valid MIME type for the upload.");
+  if (type && type.toLowerCase() !== "application/octet-stream") return type.toLowerCase();
   const name = String(file.filename).split("/").at(-1)!;
   const dot = name.lastIndexOf(".");
   const extension = name.slice(dot + 1).toLowerCase();
@@ -1212,10 +1224,7 @@ export async function sendChange(
       requireReplacementBytes(a, replacement);
       const saved = await asset(api, r);
       requireReplacementImage(a, saved.mimeType, saved.status);
-      if (!sameImage(saved, change))
-        throw new ActionApplyError(
-          "The saved image, dimensions or crop changed. Review the current image before replacing it.",
-        );
+      await requireCurrentImage(api, saved, a.expectedVersion);
       if (
         !change.previousImageDigest ||
         (await storedImageDigest(api, saved)) !== change.previousImageDigest
@@ -1773,14 +1782,10 @@ export async function checkEdit(
     const saved = await asset(api, r);
     if (method === "replaceImage") {
       requireReplacementImage(a, saved.mimeType, saved.status);
-      const version = imageVersion(saved);
-      if (!version)
-        throw new ActionApplyError(
-          "This asset has no saved content hash. Choose a versioned image before replacing it.",
-        );
       if (preview) {
+        await requireCurrentImage(api, saved, a.expectedVersion);
         await requireMediaEditor(api);
-        preview.previousImage = version;
+        preview.previousImage = pick(saved, "size width height focalX focalY");
         preview.previousImageDigest = await storedImageDigest(api, saved);
         await requireExclusiveImage(api, saved);
       }

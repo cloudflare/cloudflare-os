@@ -406,6 +406,7 @@ export function describeAction(grant: Grant, x: Change): ActionPresentation {
   } else {
     const values = Object.entries(x.args).filter(([, value]) => value !== undefined);
     for (const [key, value] of values) {
+      if (x.method === "replaceImage" && key === "expectedVersion") continue;
       const label = words(key);
       const heading = label[0].toUpperCase() + label.slice(1);
       if (typeof value === "string") preview.verbatim(heading, value);

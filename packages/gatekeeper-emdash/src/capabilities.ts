@@ -648,8 +648,9 @@ class LibraryAsset extends Asset implements T.EmDashLibraryAsset {
   async replaceImage(
     file: T.EmDashFile,
     dimensions: { width: number; height: number },
+    expectedVersion: string,
   ): Promise<void> {
-    await this.#libraryAsset.write("replaceImage", { file, dimensions });
+    await this.#libraryAsset.write("replaceImage", { file, dimensions, expectedVersion });
   }
 }
 
