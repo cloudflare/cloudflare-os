@@ -9683,7 +9683,19 @@ describe("domain behavior and observer coverage", () => {
         new ProviderError(409, "UNKNOWN"),
         new Error("lost response"),
       ]) {
-        const { session, queue, send, actions } = setup();
+        const { session, queue, send, actions, get } = setup();
+        if (method === "delete" || method === "deleteComment")
+          get.mockResolvedValue({
+            items: [
+              {
+                id: "t",
+                collection: "posts",
+                entryId: story.id,
+                can: { delete: true },
+                comments: [{ id: "comment", can: { delete: true } }],
+              },
+            ],
+          });
         const thread = (await session(collectionEntry)).child("Discussion").child("Thread", "t");
         await thread.write(method, { body: "Text", id: "comment", status: "resolved" });
         send.mockRejectedValueOnce(error);
@@ -9833,13 +9845,25 @@ describe("domain behavior and observer coverage", () => {
       expect(lookupBodyField).toHaveBeenCalledTimes(5);
     },
   );
-  it("checks mixed anchor fields together and skips orphaned fields", async () => {
+  it("checks mixed anchor fields together and matches orphans to their original field", async () => {
     const { session, queue, get } = setup();
     const notes = (await session(collectionEntry)).child("Discussion");
     get.mockImplementation(async (path) =>
       path === "content/posts/en1"
         ? withBlock("News")
-        : { item: { ...model, fields: [bodyField.item, titleField.item] } },
+        : path.endsWith("/threads")
+          ? {
+              items: [
+                {
+                  id: "three",
+                  collection: "posts",
+                  entryId: story.id,
+                  anchor: { type: "field", field: "old" },
+                  comments: [],
+                },
+              ],
+            }
+          : { item: { ...model, fields: [bodyField.item, titleField.item] } },
     );
     await notes.write("updateAnchors", {
       revision: "1",
@@ -9915,7 +9939,9 @@ describe("domain behavior and observer coverage", () => {
     for (const [id] of queue.submitAction.mock.calls)
       expect((await actions.applyResult(id)).failed?.message).toContain("quoted passage");
     expect(send).not.toHaveBeenCalled();
-    get.mockResolvedValue({ item: story, _rev: "1" });
+    get.mockImplementation(async (path) =>
+      path.endsWith("/fields/body") ? bodyField : { item: story, _rev: "1" },
+    );
     await update("orphaned");
     send.mockResolvedValueOnce({ updated: 1 });
     expect((await actions.applyResult(queue.submitAction.mock.calls[2][0])).failed).toBeUndefined();
@@ -10081,7 +10107,10 @@ describe("domain behavior and observer coverage", () => {
       return { item: { ...bodyField.item, type } };
     });
     get.mockImplementation(async (path) => {
-      if (path.endsWith("/threads")) return { items: [saved, { ...saved, id: "orphan" }] };
+      if (path.endsWith("/threads"))
+        return {
+          items: [saved, { ...saved, id: "orphan", anchor: { type: "field", field: "body" } }],
+        };
       if (path.endsWith("/fields/body")) return lookupField();
       return withBlock("News");
     });
@@ -10107,7 +10136,7 @@ describe("domain behavior and observer coverage", () => {
       { id: first },
       { id: second },
     ]);
-    expect(lookupField).toHaveBeenCalledTimes(2);
+    expect(lookupField).toHaveBeenCalledTimes(1);
     type = "blocks";
     expect(await notes.read("list")).toMatchObject([
       { id: "t", anchor: saved.anchor },
@@ -10135,16 +10164,17 @@ describe("domain behavior and observer coverage", () => {
         collection: "posts",
         entryId: story.id,
         status: "open",
-        comments: [{ id: "c", body: "Note" }],
+        comments: [{ id: "c", body: "Note", can: { delete: true } }],
+        can: { delete: true },
         mentions: [],
       };
       let present = true;
       get.mockImplementation(async (path, params) => {
-        if (path.endsWith("/threads")) return { items: [saved] };
-        if (path === "content/posts/trash")
-          return params?.cursor
-            ? { items: present ? [story] : [] }
-            : { items: [{ ...story, id: "other", slug: story.id }], nextCursor: "more" };
+        if (path === "content/posts/en1/threads") {
+          if (params?.status === "all" && !params.cursor) return { items: [], nextCursor: "more" };
+          return { items: present ? [saved] : [] };
+        }
+        if (path.endsWith("/trash")) throw new ResponseTooLargeError();
         throw new ProviderError(404, "NOT_FOUND");
       });
       const notes = (await session(collectionEntry)).child("Discussion");
@@ -10159,13 +10189,18 @@ describe("domain behavior and observer coverage", () => {
       expect(queue.submitAction.mock.calls[0][1].autoApprovable).toBe(false);
       expect(await notes.read("list")).toEqual([]);
       present = false;
-      expect(await notes.read("list")).toMatchObject([{ id: "t" }]);
+      expect(await notes.read("list")).toEqual([]);
       const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
       expect(failed?.retryable).toBe(false);
       expect(failed?.outcomeUnknown).toBeFalsy();
       expect(send).not.toHaveBeenCalled();
       await expect(remove()).rejects.toThrow();
       present = true;
+      get.mockResolvedValueOnce({ items: [{ ...saved, entryId: "other" }] });
+      await expect(remove()).rejects.toThrow("not found on this entry");
+      get.mockResolvedValueOnce({ items: [{ ...saved, collection: "other" }] });
+      await expect(remove()).rejects.toThrow("not found on this entry");
+      expect(get.mock.calls.some(([path]) => path.endsWith("/trash"))).toBe(false);
       await remove();
       await actions.apply(queue.submitAction.mock.calls[1][0]);
       expect(send).toHaveBeenCalledExactlyOnceWith(
@@ -10176,6 +10211,74 @@ describe("domain behavior and observer coverage", () => {
       );
     },
   );
+  it("keeps another editor's reply visible when it prevents a pending thread deletion", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const notes = (await session(collectionEntry)).child("Discussion");
+    const saved = {
+      id: "t",
+      collection: "posts",
+      entryId: story.id,
+      status: "open",
+      can: { delete: true },
+      comments: [{ id: "a", body: "First" }],
+      mentions: [],
+    };
+    get.mockImplementation(async () => ({ items: [saved] }));
+    const thread = notes.child("Thread", "t");
+    await thread.write("delete");
+    expect(await notes.read("list")).toEqual([]);
+    saved.can.delete = false;
+    saved.comments.push({ id: "b", body: "Keep this" });
+    expect(await notes.read("list")).toMatchObject([{ id: "t", comments: saved.comments }]);
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(failed?.retryable).toBe(false);
+    expect(failed?.message).toContain("permission");
+    expect(send).not.toHaveBeenCalled();
+    await expect(thread.write("delete")).rejects.toThrow("permission");
+  });
+  it("suppresses a whole anchor batch if orphaning would switch to a missing field", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const notes = (await session(collectionEntry)).child("Discussion");
+    const saved = {
+      id: "t",
+      collection: "posts",
+      entryId: story.id,
+      status: "open",
+      anchor: { type: "entry" },
+      comments: [],
+      mentions: [],
+    };
+    let missing = false;
+    get.mockImplementation(async (path) => {
+      if (path.endsWith("/threads")) return { items: [saved, { ...saved, id: "other" }] };
+      if (path.endsWith("/fields/body")) {
+        if (missing) throw new ProviderError(404, "NOT_FOUND");
+        return bodyField;
+      }
+      return { item: story, _rev: "1" };
+    });
+    const update = () =>
+      notes.write("updateAnchors", {
+        revision: "1",
+        changes: [
+          { threadId: "t", anchor: { type: "field", field: "body" }, state: "orphaned" },
+          { threadId: "other", anchor: { type: "entry" }, state: "attached" },
+        ],
+      });
+    await update();
+    expect(await notes.read("list")).toMatchObject([
+      { anchorState: "orphaned" },
+      { anchorState: "attached" },
+    ]);
+    missing = true;
+    const list = await notes.read<Data[]>("list");
+    expect(list[0].anchor).toEqual({ type: "entry" });
+    expect(list[1].anchorState).toBeUndefined();
+    await expect(update()).rejects.toThrow("original field");
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(failed?.message).toContain("original field");
+    expect(send).not.toHaveBeenCalled();
+  });
   it("shows only saved threads once Trash blocks unbound discussion writes", async () => {
     const { session, get } = setup();
     const notes = (await session(collectionEntry)).child("Discussion");
@@ -10223,8 +10326,8 @@ describe("domain behavior and observer coverage", () => {
       status: "open",
       mentions: [],
       comments: [
-        { id: "a", body: "First" },
-        { id: "b", body: "Second" },
+        { id: "a", body: "First", can: { delete: true, edit: true } },
+        { id: "b", body: "Second", can: { delete: true } },
       ],
     };
     get.mockImplementation(async (path, params) =>

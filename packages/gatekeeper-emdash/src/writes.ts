@@ -31,7 +31,7 @@ import {
   assertId,
   collectionPath,
   draftSnapshot,
-  discussionEntry,
+  discussionThreads,
   deletesNote,
   ensureParent,
   entry,
@@ -2166,7 +2166,17 @@ export async function checkEdit(
   if (r.kind !== "Entry" && r.kind !== "Discussion" && r.kind !== "Thread") return false;
   if (method === "unschedule" && !preview) return false;
   if (r.kind === "Thread") {
-    await discussionEntry(api, r, deletesNote(r, method));
+    if (deletesNote(r, method)) {
+      const thread = await discussionThreads(api, r)(str(r.id));
+      if (!thread)
+        throw new ActionApplyError(
+          "The thread was not found on this entry. Reread the discussion before deleting.",
+        );
+      if (!(method === "delete" ? thread.removable : thread.removableComments.has(str(a.id))))
+        throw new ActionApplyError(
+          "The note is missing or you no longer have permission to delete it. Reread the discussion.",
+        );
+    } else await entry(api, { ...r, kind: "Entry", id: r.entry });
     return false;
   }
   const { item, revision } = await entry(api, r);

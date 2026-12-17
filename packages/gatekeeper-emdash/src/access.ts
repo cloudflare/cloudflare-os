@@ -223,22 +223,36 @@ export function deletesNote(ref: Ref, method: string) {
   return ref.kind === "Thread" && (method === "delete" || method === "deleteComment");
 }
 
-/** A missing live entry is insufficient proof of Trash membership. */
-export async function discussionEntry(api: Source, r: Ref, allowTrash: boolean) {
-  const target = r.kind === "Thread" ? { ...r, id: r.entry } : r;
-  try {
-    return await entry(api, target);
-  } catch (e) {
-    if (
-      allowTrash &&
-      e instanceof ProviderError &&
-      e.status === 404 &&
-      e.code === "NOT_FOUND" &&
-      (await inTrash(api, str(r.collection), str(target.id)))
-    )
-      return null;
-    throw e;
-  }
+/** The editorial list resolves live and trashed entries without loading
+ * their bodies. Keep only the metadata needed to verify pending writes. */
+export function discussionThreads(api: Source, ref: Ref) {
+  const threads = new Map<
+    string,
+    {
+      field: unknown;
+      removable: boolean;
+      removableComments: Set<string>;
+    }
+  >();
+  const find = pagedAccess(
+    (cursor) => sizedPage(api, entryPath(ref) + "/threads", { cursor, status: "all" }, 40),
+    (row) => {
+      if (row.entryId !== (ref.entry ?? ref.id) || row.collection !== ref.collection) return [];
+      const id = str(row.id);
+      const anchor = obj(row.anchor ?? {});
+      threads.set(id, {
+        field: anchor.type === "entry" ? undefined : anchor.field,
+        removable: obj(row.can ?? {}).delete === true,
+        removableComments: new Set(
+          rows(row.comments)
+            .filter((c) => c.deletedAt == null && obj(c.can ?? {}).delete === true)
+            .map((c) => str(c.id)),
+        ),
+      });
+      return [id];
+    },
+  );
+  return async (id: string) => ((await find(id)) ? threads.get(id) : undefined);
 }
 
 /** Flatten EmDash's localized term tree, including all descendants. */

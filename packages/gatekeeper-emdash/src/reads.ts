@@ -7,7 +7,7 @@ import {
   assertId,
   collectionPath,
   draftSnapshot,
-  discussionEntry,
+  discussionThreads,
   deletesNote,
   drafts,
   ensureParent,
@@ -562,55 +562,50 @@ export async function fieldTarget(api: Source, collection: unknown, slug: unknow
 
 /** Without a saved entry the provider may still generate or change block keys. */
 export function checkAttachments(method: string, a: Data, data?: Data) {
-  const fields = new Map<string, "any" | "portableText">();
-  function attach(target: Data) {
+  const fields: { slug: string; portable: boolean; orphan?: string }[] = [];
+  function include(target: Data, orphan?: string) {
     if (target.type === "entry") return;
-    const name = str(target.field);
-    if (target.type === "field") {
-      if (!fields.has(name)) fields.set(name, "any");
-    } else {
-      checkAttachment(data, target);
-      fields.set(name, "portableText");
-    }
+    const portable = target.type === "text" || target.type === "block";
+    if (portable && !orphan) checkAttachment(data, target);
+    fields.push({ slug: str(target.field), portable, orphan });
   }
-  if (method === "start") attach(obj(obj(a.options ?? {}).anchor ?? { type: "entry" }));
+  if (method === "start") include(obj(obj(a.options ?? {}).anchor ?? { type: "entry" }));
   if (method === "updateAnchors") {
     const changes = rows(a.changes);
     if (new Set(changes.map((x) => x.threadId)).size !== changes.length)
       throw new ActionApplyError("Choose each discussion thread just once per anchor update.");
-    for (const change of changes) if (change.state === "attached") attach(obj(change.anchor));
+    for (const change of changes)
+      include(obj(change.anchor), change.state === "orphaned" ? str(change.threadId) : undefined);
   }
   return fields;
 }
 
-// Reusable blocks also have keys. Only portableText fields support attached
-// passages. A content-only token must leave the schema check to EmDash.
-async function checkAnchorFields(api: Source, r: Ref, fields: ReturnType<typeof checkAttachments>) {
-  if (!fields.size) return;
+// Reusable blocks also have keys. A content-only token leaves schema checks
+// to EmDash. An absent field and an inaccessible schema are different.
+async function anchorFieldTypes(api: Source, r: Ref, names: string[]) {
+  const types = new Map<string, unknown>();
   try {
-    // An anchor batch may refer to 100 fields. Prefer one schema read for
-    // mixed batches, falling back to selected fields for oversized schemas.
-    let catalog: Data[] | undefined;
-    if (fields.size > 1) {
+    if (names.length > 1) {
       try {
         const model = await entryModel(api, r, true);
         if (!model) return;
         if (model.slug !== r.collection)
           throw new ActionApplyError("The discussion collection changed. Read the entry again.");
-        catalog = rows(model.fields);
+        for (const field of rows(model.fields)) types.set(str(field.slug), field.type);
+        return types;
       } catch (e) {
         if (!(e instanceof ResponseTooLargeError)) throw e;
       }
     }
-    for (const [slug, required] of fields) {
-      const field = catalog
-        ? catalog.find((f) => f.slug === slug)
-        : (await fieldTarget(api, r.collection, slug)).field;
-      if (!field)
-        throw new ActionApplyError("The field is missing. Read the collection fields again.");
-      if (required === "portableText" && field.type !== required)
-        throw new ActionApplyError("Choose a Portable Text field for a block or text anchor.");
+    for (const slug of names) {
+      const data = await currentRow(api.get(modelPath(r.collection) + "/fields/" + seg(slug)));
+      if (!data) continue;
+      const field = record(data);
+      if (field.slug !== slug)
+        throw new ActionApplyError("The selected field changed. Reread the schema.");
+      types.set(slug, field.type);
     }
+    return types;
   } catch (error) {
     if (
       error instanceof ProviderError &&
@@ -666,6 +661,15 @@ function checkAttachment(data: Data | undefined, target: Data) {
     );
 }
 
+// A fresh cache per preview or preflight. Thread and field permissions can
+// change independently of the entry revision.
+function discussionChecks(api: Source, r: Ref) {
+  return {
+    thread: discussionThreads(api, r),
+    types: new Map<string, ReturnType<typeof anchorFieldTypes>>(),
+  };
+}
+
 /** Previews and writes must agree even if the schema changed without a revision bump. */
 export async function checkSavedAttachments(
   api: Source,
@@ -673,14 +677,27 @@ export async function checkSavedAttachments(
   method: string,
   args: Data,
   item: Data,
-  checks?: Map<string, Promise<void>>,
+  checks = discussionChecks(api, r),
 ) {
   const fields = checkAttachments(method, args, obj(item.data ?? {}));
-  if (!fields.size) return;
-  const key = JSON.stringify([...fields]);
-  const checked = checks?.get(key) ?? checkAnchorFields(api, r, fields);
-  checks?.set(key, checked);
-  await checked;
+  if (!fields.length) return;
+  const names = [...new Set(fields.map((f) => f.slug))].toSorted();
+  const key = JSON.stringify(names);
+  const request = checks.types.get(key) ?? anchorFieldTypes(api, r, names);
+  checks.types.set(key, request);
+  const types = await request;
+  if (!types) return;
+  for (const { slug, portable, orphan } of fields) {
+    if (types.has(slug) && (!portable || types.get(slug) === "portableText")) continue;
+    if (orphan) {
+      // Invalid anchors can remain orphaned only on their existing field.
+      if (!temporary(orphan) && (await checks.thread(orphan))?.field === slug) continue;
+      throw new ActionApplyError("Orphan the thread on its original field. Reread the discussion.");
+    }
+    if (!types.has(slug))
+      throw new ActionApplyError("The field is missing. Read the collection fields again.");
+    throw new ActionApplyError("Choose a Portable Text field for a block or text anchor.");
+  }
 }
 
 /** An editor check only needs the selected fields. Requesting every field
@@ -2469,16 +2486,25 @@ export async function lookup(
         }
       }
       if (edits.length) {
-        const snapshot = await discussionEntry(
-          api,
-          r,
-          edits.some((x) => deletesNote(x.ref, x.method)),
-        ).catch(() => undefined);
-        const fields = new Map<string, Promise<void>>();
+        const snapshot = edits.some((x) => !deletesNote(x.ref, x.method))
+          ? await entry(api, r).catch(() => undefined)
+          : undefined;
+        const checks = discussionChecks(api, r);
         for (const change of edits) {
+          if (deletesNote(change.ref, change.method)) {
+            if (!temporary(change.ref.id)) {
+              const thread = await checks.thread(str(change.ref.id)).catch(() => undefined);
+              if (
+                !(change.method === "delete"
+                  ? thread?.removable
+                  : thread?.removableComments.has(str(change.args.id)))
+              )
+                staleActions.add(change.key);
+            }
+            continue;
+          }
           if (!snapshot) {
-            if (snapshot !== null || !deletesNote(change.ref, change.method))
-              staleActions.add(change.key);
+            staleActions.add(change.key);
             continue;
           }
           if (change.args.revision !== undefined && change.args.revision !== snapshot.revision) {
@@ -2493,7 +2519,7 @@ export async function lookup(
                 change.method,
                 change.args,
                 snapshot.item,
-                fields,
+                checks,
               );
             } catch {
               // A missing field or failed schema read hides only the preview.
@@ -2518,6 +2544,27 @@ export async function lookup(
         (x) => {
           if (x.entryId !== r.id || x.collection !== r.collection)
             throw new Error("EmDash returned a thread outside the selected entry.");
+          // Recheck the page's own permissions too. A reply between the
+          // lookup and this page can revoke the author's right to delete.
+          for (const change of edits) {
+            if (change.ref.kind !== "Thread" || change.ref.id !== x.id) continue;
+            const operation = change.method;
+            if (
+              (operation === "delete" && obj(x.can ?? {}).delete !== true) ||
+              (operation === "setStatus" && obj(x.can ?? {}).resolve === false)
+            )
+              staleActions.add(change.key);
+            if (operation === "deleteComment" || operation === "editComment") {
+              const reply = rows(x.comments).find((c) => c.id === change.args.id);
+              const allowed = obj(reply?.can ?? {});
+              if (
+                !reply ||
+                reply.deletedAt != null ||
+                (operation === "deleteComment" ? allowed.delete !== true : allowed.edit === false)
+              )
+                staleActions.add(change.key);
+            }
+          }
           return {
             ...pick(x, "id status anchor anchorState"),
             mentions: rows(x.mentions).map(person),
