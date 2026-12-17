@@ -451,6 +451,9 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                       ) : cleared ? (
                         <div className="flex items-center gap-2 px-1 [&>button]:h-8 [&>button]:px-3 [&>button]:text-xs">
                           <Button variant="primary" disabled={!checkReady} onClick={() => confirmInvite('use')}>{gadget ? 'Share' : 'Invite'}</Button>
+                          {preflightSummary.canRecheck && (
+                            <Button variant="secondary" disabled={preflightChecking} onClick={() => void runPreflight(confirmation.userId)}>Check again</Button>
+                          )}
                         </div>
                       ) : null}
                     </section>
@@ -550,6 +553,9 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                         {upgradeBlocked && cleared && (
                           <div className="appears flex items-center gap-2 px-1.5 pt-1 pb-2 [&>button]:h-8 [&>button]:px-3 [&>button]:text-xs">
                             <Button variant="primary" onClick={() => changeAccess(person, 'use', true)}>Allow live use</Button>
+                            {preflightSummary.canRecheck && (
+                              <Button variant="secondary" disabled={preflightChecking} onClick={() => void runPreflight(id)}>Check again</Button>
+                            )}
                             <Button variant="ghost" onClick={() => setConfirmation(undefined)}>Cancel</Button>
                           </div>
                         )}
@@ -758,9 +764,10 @@ const ProtectedResources = ({ session, target, resources, entries, people, backR
     if (!recipients) return resource
     const denied = recipients.denied.map(nameOf)
     const unknown = recipients.unknown.map(nameOf)
+    const statusDetail = denied.length > 0 ? `${formatNames(denied)} can’t open it` : `Couldn’t verify ${formatNames(unknown)}`
     return {
       ...resource,
-      detail: denied.length > 0 ? `${formatNames(denied)} can’t open it` : `Couldn’t verify ${formatNames(unknown)}`,
+      detail: resource.detail ? `${resource.detail} · ${statusDetail}` : statusDetail,
       detailInFull: [
         denied.length > 0 && `Can’t open: ${denied.join(', ')}`,
         unknown.length > 0 && `Couldn’t verify: ${unknown.join(', ')}`,

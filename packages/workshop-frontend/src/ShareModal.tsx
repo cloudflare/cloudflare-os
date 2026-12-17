@@ -1675,12 +1675,12 @@ export default function ShareModal({
           </div>
           )}
 
-          {canInvite && staged.length > 0 && inviteAccess === 'use' && preflightChecking && !hasWarnings && (
+          {canInvite && pendingRecipients.length > 0 && inviteAccess === 'use' && preflightChecking && !hasWarnings && (
             <p role="status" className="mt-2 px-1 text-[12px] text-kumo-subtle">
               Checking access to {preflightSummary.checkedCount} protected {preflightSummary.checkedCount === 1 ? 'resource' : 'resources'}…
             </p>
           )}
-          {canInvite && staged.length > 0 && inviteAccess === 'use' && !preflightChecking && preflightSummary.allAllowed && (
+          {canInvite && pendingRecipients.length > 0 && inviteAccess === 'use' && !preflightChecking && preflightSummary.allAllowed && (
             <p role="status" className="mt-2 flex items-center gap-1.5 px-1 text-[12px] text-kumo-success">
               <Check size={14} weight="bold" className="shrink-0" />
               <span>Can open all {preflightSummary.checkedCount} protected {preflightSummary.checkedCount === 1 ? 'resource' : 'resources'}</span>
