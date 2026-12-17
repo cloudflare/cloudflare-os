@@ -7957,6 +7957,7 @@ describe("domain behavior and observer coverage", () => {
     const { session, queue, actions, send, tool, get } = setup();
     get.mockImplementation(async (path) => {
       if (path === "taxonomies") return { taxonomies: [] };
+      if (path === "content/posts") return { items: [] };
       if (!send.mock.calls.length) throw new ProviderError(404, "NOT_FOUND");
       return { taxonomy: { id: "definition-id" } };
     });
@@ -14966,22 +14967,102 @@ describe("domain behavior and observer coverage", () => {
       hierarchical: true,
     };
     const legacy = { ...canonical, id: "older", locale: "fr-FR", label: "Anciens sujets" };
-    const translations = [canonical, legacy].map(({ id, name, locale }) => ({ id, name, locale }));
+    const upper = { ...canonical, id: "upper", locale: "FR", label: "Ancienne casse" };
+    const translations = [canonical, legacy, upper].map(({ id, name, locale }) => ({
+      id,
+      name,
+      locale,
+    }));
     get.mockImplementation(async (path, params) => {
       if (path.endsWith("/translations")) return { translations };
       if (path === "taxonomies") {
-        expect(["fr", "fr-FR"]).toContain(params?.locale);
-        return { taxonomies: [canonical, legacy] };
+        expect(params?.locale).toBeUndefined();
+        return params?.cursor
+          ? { taxonomies: [upper, legacy] }
+          : { taxonomies: [canonical], nextCursor: "legacy" };
       }
       return { taxonomy: canonical };
     });
     expect(await family.read("translations")).toMatchObject([
       { id: "canonical", label: "Sujets" },
       { id: "older", label: "Anciens sujets" },
+      { id: "upper", label: "Ancienne casse" },
     ]);
     legacy.translationGroup = "other";
     await expect(family.read("translations")).rejects.toThrow("taxonomy changed");
     expect(queue.authorizeObservation).toHaveBeenCalledTimes(1);
+  });
+  it("drops a pending creation and its dependent edits after a destination disappears", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const root = await session({ kind: "Taxonomies" });
+    let missing = false;
+    get.mockImplementation(async (path) => {
+      if (path === "taxonomies") return { taxonomies: [] };
+      if (path === "content/news") {
+        if (missing) throw new ProviderError(404, "COLLECTION_NOT_FOUND");
+        return { items: [] };
+      }
+      throw new ProviderError(404, "NOT_FOUND");
+    });
+    const input = { name: "tags", locale: "en", label: "Tags", collections: ["news"] };
+    const key = await root.write("create", { input });
+    const family = root.child("Taxonomy", key);
+    await family.write("update", { patch: { locale: "en", hierarchical: true } });
+    expect(await family.read("read")).toMatchObject({ hierarchical: true, collections: ["news"] });
+    missing = true;
+    await expect(family.read("read")).rejects.toThrow("Refresh the collection selection");
+    await expect(family.write("update", { patch: { locale: "en", label: "Tag" } })).rejects.toThrow(
+      "Refresh",
+    );
+    await expect(family.write("createTerm", { input: { label: "New" } })).rejects.toThrow(
+      "Refresh",
+    );
+    await expect(
+      root.write("create", {
+        input: { name: "tags", locale: "fr", label: "Tags", translationOf: key },
+      }),
+    ).rejects.toThrow("Refresh");
+    await expect(root.write("create", { input: { ...input, name: "fresh" } })).rejects.toThrow(
+      "Refresh",
+    );
+    await expect(actions.apply(queue.submitAction.mock.calls[0][0])).rejects.toThrow("Refresh");
+    expect(queue.submitAction).toHaveBeenCalledTimes(2);
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("keeps saved definitions and independent edits readable on a transient destination failure", async () => {
+    const { session, get, queue, actions, send } = setup();
+    const root = await session({ kind: "Taxonomies" });
+    const family = root.child("Taxonomy", "topics");
+    const saved = {
+      name: "topics",
+      locale: "en",
+      id: "en",
+      label: "Topics",
+      hierarchical: false,
+      collections: ["posts"],
+    };
+    let available = true;
+    get.mockImplementation(async (path) => {
+      if (path === "content/news" && !available) throw new ProviderError(503, "HTTP_ERROR");
+      if (path === "taxonomies") return { taxonomies: [saved] };
+      if (path.endsWith("/translations")) return { translations: [saved] };
+      return { taxonomy: saved };
+    });
+    await family.write("update", { patch: { locale: "en", label: "Edited" } });
+    const patch = { locale: "en", collections: ["news"], hierarchical: true };
+    await family.write("update", { patch });
+    available = false;
+    const expected = { ...saved, label: "Edited" };
+    expect(await root.read("list")).toMatchObject([expected]);
+    expect(await family.read("read")).toMatchObject(expected);
+    expect(await family.read("translations")).toMatchObject([expected]);
+    await expect(family.write("update", { patch })).rejects.toThrow("503");
+    const id = queue.submitAction.mock.calls[1][0];
+    expect((await actions.applyResult(id)).failed?.retryable).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+    available = true;
+    await actions.apply(id);
+    expect(send).toHaveBeenCalledTimes(1);
   });
   it("invalidates a whole taxonomy patch when a destination collection disappears", async () => {
     const { session, queue, actions, get, send } = setup();

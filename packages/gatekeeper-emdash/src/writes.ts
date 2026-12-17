@@ -965,7 +965,7 @@ export async function checkTermParent(
   pending: Change[] = [],
 ) {
   if (r.kind !== "Taxonomy" || !setsTermParent(method, args)) return;
-  if (!(await effectiveTermChanges(api, r, pending, true)).hierarchical)
+  if (!(await effectiveTermChanges(api, r, pending, "parent")).hierarchical)
     throw new ActionApplyError(
       "This taxonomy is flat. Enable hierarchy before assigning a parent, or pass null to detach a term.",
     );
@@ -982,7 +982,7 @@ async function requireTermRoute(api: Source, r: Ref, term: Data) {
 
 export async function checkTermDeletion(api: Source, r: Ref, id: unknown, pending: Change[] = []) {
   const terms = temporary(r.id) ? new Map<string, Data>() : await termInventory(api, str(r.id));
-  const { changes } = await effectiveTermChanges(api, r, pending);
+  const { changes } = await effectiveTermChanges(api, r, pending, "delete");
   const preview = await termPreview(api, terms, changes);
   const issue = preview.deletionIssue(str(id));
   if (issue === "children")
@@ -1047,6 +1047,7 @@ export async function checkTranslationSource(
   if (!menu && !(r.kind === "Taxonomies" && method === "create")) return;
   const input = obj(a.input);
   const id = input.translationOf;
+  if (!menu) await requireTaxonomyDestinations(api, input);
   const explicit = !menu && (input.hierarchical !== undefined || input.collections !== undefined);
   if (id === undefined) {
     if (!menu) await requireFreeTaxonomyLocale(api, input, pending);
@@ -1058,7 +1059,10 @@ export async function checkTranslationSource(
     const create = pending.find(
       (change) => change.key === id && change.ref.kind === r.kind && change.method === method,
     );
-    if (create) original = obj(create.args.input);
+    if (create) {
+      original = obj(create.args.input);
+      if (!menu) await requireTaxonomyDestinations(api, original);
+    }
   } else {
     const path = menu ? "menus" : "taxonomies";
     const { items } = await collectRows(

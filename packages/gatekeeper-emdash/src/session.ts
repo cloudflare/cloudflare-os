@@ -1208,8 +1208,17 @@ export class Actions {
     const variant = this.#taxonomyVariant(ref, method, projected, epoch);
     const input: Data = variant?.args ?? this.#arguments(r, method, projected, epoch);
     requireSavedAsset(r, method, input);
-    if (r.kind === "Taxonomy" && method === "update")
-      await requireTaxonomyDestinations(this.api, obj(input.patch));
+    let taxonomyCreation: Change | undefined;
+    if (r.kind === "Taxonomy") {
+      if (temporary(r.id)) {
+        taxonomyCreation = this.#pending(view, epoch).find(
+          (x) => x.key === r.id && x.ref.kind === "Taxonomies" && x.method === "create",
+        );
+        if (!taxonomyCreation) throw new ActionApplyError("Reopen this taxonomy after creation.");
+        await requireTaxonomyDestinations(this.api, obj(taxonomyCreation.args.input));
+      }
+      if (method === "update") await requireTaxonomyDestinations(this.api, obj(input.patch));
+    }
     if (r.kind === "Asset" && method === "replaceImage") this.#checkPendingImage(view, r, epoch);
     if (r.kind === "Byline" || r.kind === "Bylines")
       await checkBylineFields(this.api, r, method, input);
@@ -1365,13 +1374,9 @@ export class Actions {
           "Wait for EmDash to save the collection before replacing its list columns.",
         );
       requiresReview = collectionClears(settings).length > 0;
-    } else if (r.kind === "Taxonomy" && method === "update" && temporary(r.id)) {
+    } else if (taxonomyCreation && method === "update") {
       const patch = obj(input.patch);
-      const pending = this.#pending(view, epoch);
-      const create = pending.find(
-        (x) => x.key === r.id && x.ref.kind === "Taxonomies" && x.method === "create",
-      );
-      if (!create) throw new ActionApplyError("Reopen this taxonomy after creation.");
+      const create = taxonomyCreation;
       const definition = obj(create.args.input);
       const name = str(definition.name);
       preview.taxonomyName = name;
@@ -1387,7 +1392,12 @@ export class Actions {
       }
       requiresReview = clearsTaxonomyLabel(patch);
       if (patch.collections !== undefined) {
-        const { value } = await pendingTaxonomy(this.api, definition, pending, create.key);
+        const { value } = await pendingTaxonomy(
+          this.api,
+          definition,
+          this.#pending(view, epoch),
+          create.key,
+        );
         preview.previousTaxonomyCollections = taxonomyCollections(value);
       }
     } else if (method === "updateTerm" && (temporary(r.id) || temporary(input.id))) {

@@ -1565,7 +1565,7 @@ export async function taxonomyLocaleMatches(api: Source, row: Data, locale: unkn
 }
 
 /** Share locale-filtered inventories within a single observation or write. */
-export function taxonomyChecks(api: Source) {
+export function taxonomyChecks(api: Source, preview = false) {
   const inventories = new Map<string, Promise<Data[]>>();
   let manifest: ReturnType<typeof siteLocales> | undefined;
   async function key(input: Data, resolveAlias: boolean) {
@@ -1595,11 +1595,17 @@ export function taxonomyChecks(api: Source) {
         try {
           checked.set(slug, await canGet(api, collectionPath(slug), { limit: 1 }));
         } catch (error) {
-          if (!(
-            error instanceof ProviderError &&
-            error.status === 404 &&
-            error.code === "COLLECTION_NOT_FOUND"
-          ))
+          // Only a supplemental preview can omit the edit on a transient
+          // failure. Submission and delivery must distinguish a missing
+          // collection from an interrupted permission check.
+          if (
+            !preview &&
+            !(
+              error instanceof ProviderError &&
+              error.status === 404 &&
+              error.code === "COLLECTION_NOT_FOUND"
+            )
+          )
             throw error;
           checked.set(slug, false);
         }
@@ -1611,12 +1617,13 @@ export function taxonomyChecks(api: Source) {
   return { key, variant, destinations };
 }
 
+const missingDestination =
+  "A destination collection is missing. Refresh the collection selection and submit again.";
+
 /** Check target slugs independently of the links that will be replaced. */
 export async function requireTaxonomyDestinations(api: Source, input: Data) {
   if (input.collections !== undefined && !(await taxonomyChecks(api).destinations(input)))
-    throw new ActionApplyError(
-      "A destination collection is missing. Refresh the collection selection and submit again.",
-    );
+    throw new ActionApplyError(missingDestination);
 }
 
 function createsTaxonomy(change: Change, name: string) {
@@ -1767,6 +1774,10 @@ export async function replayTaxonomy(
         if (change.key === creating?.creationKey) throw new ActionApplyError(occupiedLocale);
         continue;
       }
+      if (!(await locales.destinations(input))) {
+        if (change.key === creating?.creationKey) throw new ActionApplyError(missingDestination);
+        continue;
+      }
       if (saved || variants.size) {
         if (change.key === creating?.creationKey) requireTaxonomyStructure(input, value);
         else if (!matchesTaxonomyStructure(input, value)) continue;
@@ -1832,7 +1843,7 @@ export async function effectiveTermChanges(
   api: Source,
   r: Ref,
   pending: Change[],
-  checkParent = false,
+  mode: "read" | "parent" | "delete" = "read",
 ) {
   if (temporary(r.id)) {
     const create = pending.find(
@@ -1849,7 +1860,7 @@ export async function effectiveTermChanges(
   }
   const name = str(r.id);
   const needsDefinition =
-    checkParent ||
+    mode === "parent" ||
     pending.some(
       (x) =>
         (x.ref.kind === "Taxonomy" &&
@@ -1862,7 +1873,14 @@ export async function effectiveTermChanges(
         (x.ref.kind === "Taxonomies" && x.method === "create" && obj(x.args.input).name === name),
     );
   const definition = needsDefinition ? record(await api.get("taxonomies/" + seg(name))) : undefined;
-  const { value, changes, deleted } = await replayTaxonomy(api, name, definition, pending);
+  const { value, changes, deleted } = await replayTaxonomy(
+    api,
+    name,
+    definition,
+    pending,
+    undefined,
+    taxonomyChecks(api, mode === "read"),
+  );
   if (deleted) throw new Error("Wait for the taxonomy deletion decision before using its terms.");
   return { changes, hierarchical: value.hierarchical === true };
 }
@@ -2970,10 +2988,20 @@ export async function lookup(
         method === "list" ? "taxonomies" : "translations",
       );
       const items = [];
-      const locales = taxonomyChecks(api);
+      const locales = taxonomyChecks(api, true);
+      // A locale filter can normalize an old spelling away. Hydrate the
+      // exact IDs in translation order from a single unfiltered inventory.
+      const definitions =
+        method === "translations" && variants.length
+          ? new Map(
+              (await all("taxonomies", undefined, "taxonomies")).items.map((row) => [
+                str(row.id),
+                row,
+              ]),
+            )
+          : undefined;
       for (const x of variants) {
-        const value =
-          method === "list" ? x : await locales.variant(str(x.name), str(x.locale), str(x.id));
+        const value = method === "list" ? x : definitions?.get(str(x.id));
         if (!value || (method === "translations" && value.name !== r.id))
           throw new Error("The taxonomy translation changed. Read the family again.");
         if (r.pin && taxonomyGroup(value) !== r.pin)
@@ -2995,7 +3023,14 @@ export async function lookup(
       const x = record(await api.get("taxonomies/" + id(), { locale }));
       if (r.pin && taxonomyGroup(x) !== r.pin)
         throw new Error("The taxonomy changed. Select it again.");
-      const preview = await replayTaxonomy(api, str(r.id), x, pending);
+      const preview = await replayTaxonomy(
+        api,
+        str(r.id),
+        x,
+        pending,
+        undefined,
+        taxonomyChecks(api, true),
+      );
       if (preview.deleted) throw new Error("This resource was deleted.");
       add("taxonomies", x.locale);
       return result(pick(preview.value, taxonomyKeys));
