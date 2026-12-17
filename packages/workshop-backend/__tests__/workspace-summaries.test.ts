@@ -149,7 +149,8 @@ class UnreadUpdates extends RpcTarget implements UnreadStateSubscriber {
   async chatUpdated() {}
 }
 
-// The workspace's chats on `user`'s recent feed, by id.
+// The workspace's chats on `user`'s recent feed, by id. The run (chat 2) is never on it: it lists
+// the chats people have.
 const recentChats = async (user: DurableObjectStub<UserDurableObject>, workspaceId: string) => {
   const updates = new UnreadUpdates();
   using callback = new RpcStub(updates);
@@ -697,7 +698,7 @@ describe("background reads of an offline builder", () => {
     });
     expect(state.checks).toEqual([["doc:1"]]);
     expect(state.previews).toContain(readerId);
-    await vi.waitFor(async () => expect(await recentChatIds(reader, fixture.workspaceId)).toEqual([1, 2]));
+    await vi.waitFor(async () => expect(await recentChatIds(reader, fixture.workspaceId)).toEqual([1]));
     await vi.waitFor(async () => expect(await attentionActions(reader, fixture.workspaceId)).toBe(1));
 
     // Denied what is new: no previews, and their account keeps the chats it holds of the
@@ -715,7 +716,7 @@ describe("background reads of an offline builder", () => {
     expect(state.checks).toEqual([["doc:1"], ["doc:2"]]);
     expect(state.previews.every(id => id === fixture.user.id.toString())).toBe(true);
     expect(await watermark()).toBe(checkedThrough);
-    expect(await recentChatIds(reader, fixture.workspaceId)).toEqual([1, 2]);
+    expect(await recentChatIds(reader, fixture.workspaceId)).toEqual([1]);
     expect(await reader.getWorkspace(fixture.workspaceId)).toMatchObject(
       {chatAccessRequired: [expect.objectContaining({gatekeeperId: 7, reason: "denied"})]});
     expect(await chatSeedPending(reader, fixture.workspaceId)).toBe(true);
@@ -731,7 +732,7 @@ describe("background reads of an offline builder", () => {
     await vi.waitFor(async () => expect(await attentionActions(reader, fixture.workspaceId)).toBe(3));
     expect(state.checks).toHaveLength(2);
     expect(state.previews.every(id => id === fixture.user.id.toString())).toBe(true);
-    expect(await recentChatIds(reader, fixture.workspaceId)).toEqual([1, 2]);
+    expect(await recentChatIds(reader, fixture.workspaceId)).toEqual([1]);
   });
 
   it("retries previews when the check fails, without counting it as a denial, and sends attention regardless", async () => {
@@ -881,7 +882,7 @@ describe("background reads of an offline builder", () => {
         expect.objectContaining({chatId: 2, head: expect.objectContaining({chatTitle: "Run"})}),
       ]);
       expect(await reader.getWorkspace(fixture.workspaceId)).toMatchObject({role: "build"});
-      expect(await recentChatIds(reader, fixture.workspaceId)).toEqual(denied ? [] : [1, 2]);
+      expect(await recentChatIds(reader, fixture.workspaceId)).toEqual(denied ? [] : [1]);
     });
 
     it("hands none over to a builder found denied while the owner's profile is fetched, asking nothing more", async () => {
@@ -941,13 +942,13 @@ describe("background reads of an offline builder", () => {
       // Allowed now: the next admission verifies them again.
       state.denied.delete("doc:2");
       await openAcross(fixture, reader, profile, state);
-      expect(await recentChatIds(reader, fixture.workspaceId)).toEqual([1, 2]);
+      expect(await recentChatIds(reader, fixture.workspaceId)).toEqual([1]);
     });
 
     it("tells them an open is required on a denial, keeping their chats, and clears it at the next admitted open, seeding chats begun meanwhile", async () => {
       const {fixture, reader, profile, state} = await admitReader();
       await withImpl(fixture.workspace, impl => publish(impl));
-      await vi.waitFor(async () => expect(await recentChatIds(reader, fixture.workspaceId)).toEqual([1, 2]));
+      await vi.waitFor(async () => expect(await recentChatIds(reader, fixture.workspaceId)).toEqual([1]));
 
       state.denied.add("doc:2");
       await withImpl(fixture.workspace, async impl => {
@@ -959,13 +960,13 @@ describe("background reads of an offline builder", () => {
         impl.addChatMessages(3, AGENT, [{type: "message", message: "New."}]);
         await impl.deliverDirtyChats();
       });
-      expect(await recentChatIds(reader, fixture.workspaceId)).toEqual([1, 2]);
+      expect(await recentChatIds(reader, fixture.workspaceId)).toEqual([1]);
       expect((await reader.getWorkspace(fixture.workspaceId))?.chatAccessRequired).toEqual(
         [{gatekeeperId: 7, vendorId: "testvendor", reason: "denied"}]);
 
       state.denied.delete("doc:2");
       await openAcross(fixture, reader, profile, state);
-      expect(await recentChatIds(reader, fixture.workspaceId)).toEqual([1, 2, 3]);
+      expect(await recentChatIds(reader, fixture.workspaceId)).toEqual([1, 3]);
       await withImpl(fixture.workspace, impl => impl.userUpdateAttempt(reader.id.toString()));
       await vi.waitFor(async () =>
         expect(await reader.getWorkspace(fixture.workspaceId)).not.toHaveProperty("chatAccessRequired"));

@@ -17,8 +17,10 @@ import { PaneNotice } from '@/blocks/PaneNotice'
 import { PaneStatus, type PaneStatusProps } from '@/blocks/PaneStatus'
 import { WorkspaceCrumb } from '@/blocks/WorkspaceCrumb'
 import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
+import { agentEditRows } from '@/automations/agentEdit'
+import type { WorkspaceConnection } from '@/connections/workspaceConnections'
 import type { WorkspaceLook } from '@/prefs/preferenceFields'
-import { agentEnvProblem, bindingNameProblem, buildAgentEnvRows, freeBindingName, groupBindings, MODEL_BINDING_NAMES, type GadgetBinding, type Listed } from './GadgetSettings'
+import { agentEnvProblem, bindingNameProblem, freeBindingName, groupBindings, MODEL_BINDING_NAMES, type GadgetBinding, type Listed } from './GadgetSettings'
 import type { BindingService } from './useGadgetSettings'
 
 /** What a gadget's settings page shows beneath its name. */
@@ -130,6 +132,11 @@ export type GadgetSettingsViewProps = {
   onEditService?: (binding: GadgetBinding) => void
   /** Updates an agent spawner in place, rejecting with why it could not; `false` where it was not tried. */
   onUpdateAgent?: (spawnerId: number, setup: AgentEditSetup) => Promise<boolean | void>
+  /**
+   * The workspace's connections, for an agent the gadget starts to be given any of them as on its
+   * own page, this gadget's first; until they are read, its edit waits.
+   */
+  agentConnections?: readonly WorkspaceConnection[]
   /** Deletes it, for everyone it is shared with, asked for twice. */
   onDelete: () => void
   /** Back to the gadget itself. */
@@ -158,7 +165,7 @@ export type GadgetSettingsViewProps = {
  * gets here: anyone it was shared with to use is told that its settings are not theirs.
  */
 export const GadgetSettingsView = ({
-  state, gadgetId, title, icon, description, templateUpdate, templateSwitch, template, exports, status: exported, workspace, tab, onTabChange, onRename, problem, bindings, services, onConnect, onAdd, onUnbind, onRenameBinding, models, onChangeModel, onEditService, onUpdateAgent, onDelete, onBack, onOpenWorkspace, onOpenAgent, agentHref, agentAttention, ids = [], showsCodeNames = false,
+  state, gadgetId, title, icon, description, templateUpdate, templateSwitch, template, exports, status: exported, workspace, tab, onTabChange, onRename, problem, bindings, services, onConnect, onAdd, onUnbind, onRenameBinding, models, onChangeModel, onEditService, onUpdateAgent, agentConnections, onDelete, onBack, onOpenWorkspace, onOpenAgent, agentHref, agentAttention, ids = [], showsCodeNames = false,
 }: GadgetSettingsViewProps) => {
   const made = template?.made ?? []
   const offersCreate = template !== undefined && made.length === 0
@@ -418,7 +425,7 @@ export const GadgetSettingsView = ({
         nameProblem={(name) => bindingNameProblem(name, taken)}
         onSubmit={({ modelId }) => onChangeModel(modelDialog.changing!, modelId, modelDialog.target)}
       />
-      {editingAgent && editingAgentConfig && onUpdateAgent && (
+      {editingAgent && editingAgentConfig && onUpdateAgent && agentConnections && (
         <EditAgentDialog
           key={editingAgent.target}
           open={agentDialog.open}
@@ -427,11 +434,11 @@ export const GadgetSettingsView = ({
           initialModelId={editingAgentConfig.modelId}
           initialModelName={editingAgent.model}
           models={agentModels}
-          initialEnv={buildAgentEnvRows(
-            gadgetId !== undefined ? { id: gadgetId, title: title || 'Gadget' } : undefined,
-            listed,
-            editingAgent.target,
-            editingAgentConfig.env,
+          initialEnv={agentEditRows(
+            { id: editingAgent.target, env: editingAgentConfig.env },
+            [],
+            agentConnections,
+            gadgetId !== undefined ? { gadget: { id: gadgetId, title: title || 'Gadget' }, bindings: listed } : undefined,
           )}
           validateEnv={agentEnvProblem}
           onSave={(setup) => onUpdateAgent(editingAgent.target, setup)}

@@ -3,7 +3,7 @@ import type { ActionKind } from '@gadgets/workshop-shared/gatekeeper'
 import { GadgetAsk, type GadgetAskGroup } from '@/blocks/GadgetAsk'
 import { useApproveCreation } from '@/connections/ApproveCreation'
 import { useConnections } from '@/connections/useConnections'
-import { askDetail, askGroups, askTitle, type Ask, type AskGroup } from '@/gadgets/askGroups'
+import { askDetail, askerOf, askGroups, askTitle, type Ask, type AskGroup } from '@/gadgets/askGroups'
 import type { GadgetAsks } from '@/gadgets/GadgetAsks'
 import { useGadgetAsks } from '@/gadgets/useGadgetAsks'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
@@ -14,6 +14,8 @@ const NOTICE_MS = 8000
 
 // Folded away for the visit, by gadget, so that it stays put away from one placement to another.
 const foldedGadgets = new Set<string>()
+
+const NO_AGENTS: ReadonlyMap<number, string | undefined> = new Map()
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -70,6 +72,8 @@ const Dock = ({ gadget, title, restricted, raised, asks, asked, agents, vendors 
   }, [notice])
 
   const groups = askGroups(asked, { restricted })
+  // One of its agents asking all of it is put as that agent's, which each row need not say again.
+  const asker = askerOf(asked, agents)
   const serviceOf = (gatekeeperId?: number) => {
     const vendorId = gatekeeperId === undefined ? undefined : vendors.get(gatekeeperId)
     const vendor = vendorId && connections.status === 'ready' ? connections.connections.find((each) => each.vendorId === vendorId)?.vendor : undefined
@@ -78,7 +82,7 @@ const Dock = ({ gadget, title, restricted, raised, asks, asked, agents, vendors 
   const shown: GadgetAskGroup[] = groups.map((group) => ({
     key: group.key,
     title: askTitle(group),
-    detail: askDetail(group, agents),
+    detail: askDetail(group, asker === undefined ? agents : NO_AGENTS),
     service: serviceOf(group.gatekeeperId),
     allowable: group.allowable !== undefined,
     creation: group.creation,
@@ -101,10 +105,12 @@ const Dock = ({ gadget, title, restricted, raised, asks, asked, agents, vendors 
   }
   const always = async ({ gatekeeperId, allowable, asks: kind }: AskGroup) => {
     if (gatekeeperId === undefined || !allowable) return asks.approve(kind)
-    // The workspace applies those waiting in order, and each leaves the dock as it lands.
+    // The rule covers what is asked from now on; those already waiting are approved here, after
+    // it is said, so that it can be taken back even if approving them fails.
     await asks.allow(gatekeeperId, allowable)
     const where = kind[0].resourceTitle ? ` in ${kind[0].resourceTitle}` : ''
     setNotice({ text: `${allowable.label}${where} won’t be asked about again in this workspace.`, gatekeeperId, actionKind: allowable })
+    await asks.approve(kind)
   }
   const undo = notice && (async () => {
     if (connection?.blocked()) return
@@ -124,7 +130,8 @@ const Dock = ({ gadget, title, restricted, raised, asks, asked, agents, vendors 
       >
         <div className="flex max-h-full w-full max-w-xl">
           <GadgetAsk
-            gadgetTitle={title}
+            asker={asker ?? title}
+            workingFor={asker === undefined ? undefined : title}
             groups={shown}
             restricted={restricted !== false}
             folded={folded}

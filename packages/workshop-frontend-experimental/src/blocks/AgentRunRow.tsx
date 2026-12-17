@@ -1,4 +1,5 @@
 import { LinkButton } from '@gadgets/ui'
+import { ShimmerSwitchText } from '@/components/ShimmerSwitchText'
 import { RunStatusMark, type AgentRunStatus } from './RunStatusMark'
 
 /** The colour of how a run stands in words, for those that want the user: waiting on them, failed. */
@@ -15,6 +16,8 @@ export type AgentRunRowProps = {
   status: AgentRunStatus
   /** How it stands, in a word or two: "Waiting on you". */
   statusWords: string
+  /** What it is doing now, in its conversation's words ("Reading the thread"), while it is at work and watched: said in place of how it stands. */
+  live?: string
   /** When it was last active, as the list it is in puts it. */
   time?: string
   /** The agent it is a run of, where the list is not one agent's. */
@@ -30,7 +33,7 @@ export type AgentRunRowProps = {
  * (and whose run it is, where the list is not one agent's), and when it was last active at the end.
  * What wants the user (waiting on them, failed) is in its colour. The row opens its conversation.
  */
-export const AgentRunRow = ({ title, status, statusWords, time, agent, href, onSelect }: AgentRunRowProps) => (
+export const AgentRunRow = ({ title, status, statusWords, live, time, agent, href, onSelect }: AgentRunRowProps) => (
   <LinkButton
     href={href}
     onClick={onSelect}
@@ -41,7 +44,7 @@ export const AgentRunRow = ({ title, status, statusWords, time, agent, href, onS
       <span className="truncate font-medium text-kumo-default">{title}</span>
       <span className="truncate text-kumo-subtle">
         {agent && <>{agent} · </>}
-        <span className={WORDS_COLOUR[status]}>{statusWords}</span>
+        {live ? <ShimmerSwitchText truncate className="text-kumo-subtle">{live}</ShimmerSwitchText> : <span className={WORDS_COLOUR[status]}>{statusWords}</span>}
       </span>
     </span>
     {time && <span className="shrink-0 self-start text-kumo-subtle">{time}</span>}

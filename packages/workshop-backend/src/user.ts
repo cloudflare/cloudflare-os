@@ -357,6 +357,12 @@ async function checkGatekeeperVendorFilter(
 }
 
 /** Durable Object that stores information about a user. */
+// Whether a chat's head is in the "recent" scope: a person's chat, or an agent's run while it
+// waits on someone, so that what needs the user is counted wherever it is.
+function recentHead(head: ChatTimelineHead | undefined): boolean {
+  return head !== undefined && (!head.agentRun || head.waiting !== undefined);
+}
+
 export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   private storage: UserStorage;
   private vendors: Map<string, Service<GatekeeperVendor>>;
@@ -882,10 +888,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   #unreadSnapshot(scope: UnreadStateScope, summary = this.#unreadSummary()): UserUnreadState {
-    // The tracked chats with a head, newest latest message first.
+    // The tracked chats with a head, newest latest message first: people's, and runs while they wait.
     if (scope === "recent") {
       return {...summary, chats: [...this.#readCursors.values()]
-        .filter(cursor => cursor.head && this.#hasWorkspace(cursor.workspaceId) && !cursor.deleted)
+        .filter(cursor => recentHead(cursor.head) && this.#hasWorkspace(cursor.workspaceId) && !cursor.deleted)
         .toSorted((a, b) => (b.head?.latestActivityAt?.getTime() ?? 0) - (a.head?.latestActivityAt?.getTime() ?? 0))
         .slice(0, RECENT_THREADS_LIMIT)
         .map(cursor => this.#unreadThread(cursor))};
@@ -920,6 +926,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       latestActivityAt: cursor.head?.latestActivityAt,
       latestAuthor: cursor.head?.latestAuthor,
       ...(cursor.head?.working ? {working: true as const} : {}),
+      ...(cursor.head?.agentRun ? {agentRun: true as const} : {}),
       ...(cursor.head?.waiting ? {waiting: cursor.head.waiting} : {})};
   }
 
@@ -1114,7 +1121,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         return listener.summaryUpdated(change.summary);
       }
       if (scope === "recent") {
-        return listener.chatUpdated(change.workspaceId, change.chatId, live?.head ? this.#unreadThread(live) : null, change.summary);
+        return listener.chatUpdated(change.workspaceId, change.chatId,
+          live && recentHead(live.head) ? this.#unreadThread(live) : null, change.summary);
       }
       return listener.chatUpdated(change.workspaceId, change.chatId,
         scope === "unread" && (!chat?.unreadMessageCount || !chat.notificationsEnabled) ? null : chat, change.summary);

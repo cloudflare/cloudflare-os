@@ -56,7 +56,8 @@ function Workspace() {
         })
       }
       chatHref={(id) => router.buildLocation({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId, chatId: id } }).href}
-      onOpenAgent={({ key }) => navigate({ to: '/workspace/$workspaceId/agent/$agentKey', params: { workspaceId, agentKey: key } })}
+      // What is shown beside the workspace stays beside its agent, as beside its chats.
+      onOpenAgent={({ key }) => navigate({ to: '/workspace/$workspaceId/agent/$agentKey', params: { workspaceId, agentKey: key }, search: { open: carryAside(preferences, open, { workspaceId }) } })}
       agentHref={({ key }) => router.buildLocation({ to: '/workspace/$workspaceId/agent/$agentKey', params: { workspaceId, agentKey: key } }).href}
       onOpenItem={(item) => aside.show(item.key, { workspaceId })}
       itemHref={(item) => router.buildLocation({ to: '/workspace/$workspaceId', params: { workspaceId }, search: { tab: 'library', open: item.key } }).href}

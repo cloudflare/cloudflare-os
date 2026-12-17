@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { AiChatMetadata, ChatListOptions } from '@gadgets/workshop-shared/api'
+import { chatTitleMatches, type AiChatMetadata, type ChatListOptions } from '@gadgets/workshop-shared/api'
 import { AgentRunList, FIRST_RUNS, MORE_RUNS, type AgentRunsOverseer } from './AgentRunList'
 
 const at = (minutes: number) => new Date(Date.UTC(2026, 10, 14, 12, minutes))
@@ -10,9 +10,9 @@ const run = (id: number, more: Partial<AiChatMetadata> = {}): AiChatMetadata =>
 const fake = (runs: AiChatMetadata[]) => {
   const events: { chat?: { metadata(chat: AiChatMetadata): void; deleted(id: number): void } } = {}
   const calls: string[] = []
-  const listChats = vi.fn<(options?: ChatListOptions) => Promise<AiChatMetadata[]>>(async ({ spawnerId, beforeId, limit } = {}) => {
+  const listChats = vi.fn<(options?: ChatListOptions) => Promise<AiChatMetadata[]>>(async ({ spawnerId, search, beforeId, limit } = {}) => {
     calls.push('list')
-    const listed = runs.filter((chat) => chat.spawnerId === spawnerId && (beforeId === undefined || chat.id < beforeId)).toSorted((a, b) => b.id - a.id)
+    const listed = runs.filter((chat) => chat.spawnerId === spawnerId && (beforeId === undefined || chat.id < beforeId) && (search === undefined || chatTitleMatches(chat.title ?? '', search))).toSorted((a, b) => b.id - a.id)
     return limit === undefined ? listed : listed.slice(0, limit)
   })
   const overseer = {
@@ -85,6 +85,19 @@ describe('AgentRunList', () => {
     events.chat!.metadata({ ...run(2), title: 'Renamed' })
     events.chat!.deleted(7)
     expect(ready(list).runs.map(({ id, title }) => [id, title])).toEqual([[8, 'Run 8'], [2, 'Renamed']])
+  })
+
+  it('reads only the runs that match its search, and keeps up with those alone', async () => {
+    const { overseer, events, listChats } = fake([run(1, { title: 'Digest for Dana' }), run(2, { title: 'Weekly digest' }), run(3, { title: 'Reply to Sam' })])
+    const list = new AgentRunList(() => overseer, 40, { search: 'digest' })
+    list.start()
+    await vi.waitFor(() => expect(ready(list).runs.map(({ id }) => id)).toEqual([2, 1]))
+    expect(listChats).toHaveBeenCalledWith({ spawnerId: 40, search: 'digest', limit: FIRST_RUNS })
+    events.chat!.metadata(run(4, { title: 'Monthly digest' }))
+    events.chat!.metadata(run(5, { title: 'Reply to Kim' }))
+    // Renamed so that it no longer matches, it goes.
+    events.chat!.metadata(run(1, { title: 'Note for Dana' }))
+    expect(ready(list).runs.map(({ id }) => id)).toEqual([4, 2])
   })
 
   it('says why more could not be read, keeping what was', async () => {

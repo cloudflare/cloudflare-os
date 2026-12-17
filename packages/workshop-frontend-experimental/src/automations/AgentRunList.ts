@@ -1,5 +1,5 @@
 import type { RpcStub } from 'capnweb'
-import { getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES, type AiChatMetadata, type Overseer } from '@gadgets/workshop-shared/api'
+import { chatTitleMatches, getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES, type AiChatMetadata, type Overseer } from '@gadgets/workshop-shared/api'
 import { ChatSubscriber } from '@/chat/ChatSubscriber'
 
 export type AgentRunListSnapshot =
@@ -27,6 +27,8 @@ export type AgentRunsOverseer = Pick<Overseer, 'listChats'> & {
 export type AgentRunListOptions = {
   /** The app's connection, which may be `down`: what fails meanwhile is not said, as `restart()` follows. */
   connection?: { readonly down: boolean }
+  /** Only the runs whose title matches this, as the server matches them (`chatTitleMatches`, `listChats`'s `search`). */
+  search?: string
 }
 
 /** How many runs are read at first, and how many more each time more are asked for. */
@@ -45,7 +47,8 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
  * is read): a run of the agent that starts or changes is taken in, wherever it falls, and one
  * deleted is left out. Observable through `subscribe`/`getSnapshot`. Nothing happens until
  * `start()`; `stop()` lets the workspace go, and `restart()` reads again on a new connection, as
- * many as were read, keeping what is shown meanwhile.
+ * many as were read, keeping what is shown meanwhile. Given a `search`, it is the runs that match
+ * it, read and kept up alike.
  */
 export class AgentRunList {
   #snapshot: AgentRunListSnapshot = LOADING
@@ -106,7 +109,7 @@ export class AgentRunList {
     }))
     this.#lease.catch((error: unknown) => live(() => this.#fail(error)))
 
-    overseer.listChats({ spawnerId: this.spawnerId, limit }).then(
+    overseer.listChats({ ...this.#searched(), limit }).then(
       (chats) => live(() => {
         this.#chats = new Map(chats.map((chat) => [chat.id, chat]))
         this.#paged(chats, limit)
@@ -152,7 +155,7 @@ export class AgentRunList {
     this.#reading = true
     this.#problem = undefined
     this.#publishReady()
-    overseer.listChats({ spawnerId: this.spawnerId, beforeId: this.#before, limit: MORE_RUNS }).then(
+    overseer.listChats({ ...this.#searched(), beforeId: this.#before, limit: MORE_RUNS }).then(
       (chats) => {
         if (run !== this.#run) return
         for (const chat of chats) if (!this.#chats!.has(chat.id)) this.#chats!.set(chat.id, chat)
@@ -168,6 +171,12 @@ export class AgentRunList {
     })
   }
 
+  // Which runs are read: the agent's, and only those matching its search where it has one.
+  #searched() {
+    const { search } = this.options
+    return search === undefined ? { spawnerId: this.spawnerId } : { spawnerId: this.spawnerId, search }
+  }
+
   // Where the pages have reached: a page shorter than asked for is the last.
   #paged(page: readonly AiChatMetadata[], limit: number) {
     this.#all = page.length < limit
@@ -177,6 +186,11 @@ export class AgentRunList {
 
   #updated(chat: AiChatMetadata) {
     if (chat.spawnerId !== this.spawnerId) return
+    // One that no longer matches, as its title changed, goes as a deleted one does.
+    if (this.options.search !== undefined && !chatTitleMatches(chat.title ?? '', this.options.search)) {
+      this.#deleted(chat.id)
+      return
+    }
     if (!this.#chats) {
       this.#early.set(chat.id, chat)
       return

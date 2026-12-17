@@ -151,7 +151,7 @@ describe('GadgetAsks', () => {
     expect(calls).toEqual(['approve 1', 'approve 2', 'reject 3', 'reject 1'])
   })
 
-  it('allows a kind for good and leaves what waits of it to the workspace, which applies them in order', async () => {
+  it('allows a kind for good without applying what waits of it', async () => {
     const { overseer, calls } = fakeWorkspace({ pending: [ask(1), ask(2)] })
     const asks = new GadgetAsks(() => overseer, 7)
     asks.start()

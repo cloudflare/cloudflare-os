@@ -68,7 +68,7 @@ export const GadgetAskPreview = () => {
   const ask = (narrow?: boolean) => (
     <FakeGadget narrow={narrow}>
       <GadgetAsk
-        gadgetTitle="Q3 platform review"
+        asker="Q3 platform review"
         groups={[]}
         folded={folded}
         onFoldedChange={setFolded}

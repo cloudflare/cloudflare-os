@@ -272,6 +272,11 @@ export class WorkspaceAgents {
     this.#compose()
   }
 
+  /** Reads what the agents are again, as after one was edited from here, which nothing else may say. */
+  readSetUp() {
+    this.#readSpawners(this.#run)
+  }
+
   // One read at a time: what changes meanwhile is read once, after it.
   #readSpawners(run: number) {
     const overseer = this.#overseer

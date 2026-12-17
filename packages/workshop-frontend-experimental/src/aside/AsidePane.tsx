@@ -17,6 +17,7 @@ import { useEscapeBack } from '@/hooks/useEscapeBack'
 import { usePointerNearTop } from '@/hooks/usePointerNearTop'
 import { useAccessQuestion, useAskAccessAgain } from '@/connections/ObserverAccessProvider'
 import type { CodeLines } from '@/components/CodeEditor'
+import { GadgetAgents } from '@/automations/GadgetAgents'
 import { historyEntry } from '@/gadgets/codeHistory'
 import { GadgetCodeView } from '@/gadgets/GadgetCodeView'
 import { GadgetSettingsPane } from '@/gadgets/GadgetSettingsPane'
@@ -136,17 +137,18 @@ export const AsidePane = (props: AsidePaneProps) => {
   // Whether the gadget is in sight, not hidden behind its code or settings, and whether the pane
   // fills a narrow screen, as they are when its page asks to show a run.
   const inSight = useRef({ gadget: false, narrow: false })
+  // A run's chat, with the gadget kept beside it, but where that would cover the chat. Full screen
+  // is left on the way, as it is on going anywhere else.
+  const openRun = ({ workspaceId, workpieceId, chatId }: { workspaceId: string; workpieceId: number; chatId: number }) => void navigate({
+    to: '/workspace/$workspaceId/chat/$chatId',
+    params: { workspaceId, chatId },
+    search: { open: inSight.current.narrow ? undefined : carryAside(preferenceStore, formatAsideRef({ kind: 'output', workpieceId }), { workspaceId, chatId }) },
+  })
   const { connection, snapshot } = useGadgetConnection(item.kind === 'output' ? item.output : undefined, {
     onEscape: () => onFullScreenChange(false),
     onPointerAt: (y) => pointer.report((frame.current?.getBoundingClientRect().top ?? 0) + y),
     shown: () => inSight.current.gadget,
-    // The run's chat, with the gadget kept beside it, but where that would cover the chat. Full
-    // screen is left on the way, as it is on going anywhere else.
-    onOpenAgentChat: ({ workspaceId, workpieceId, chatId }) => void navigate({
-      to: '/workspace/$workspaceId/chat/$chatId',
-      params: { workspaceId, chatId },
-      search: { open: inSight.current.narrow ? undefined : carryAside(preferenceStore, formatAsideRef({ kind: 'output', workpieceId }), { workspaceId, chatId }) },
-    }),
+    onOpenAgentChat: openRun,
   })
   useEffect(() => connection?.showIn(() => frame.current?.contentWindow), [connection])
   // What a connection reaches, as its service's own code draws it, read-only, its waiting changes marked.
@@ -364,6 +366,29 @@ export const AsidePane = (props: AsidePaneProps) => {
   const shared = {
     active: paneItem(item, title),
     people: snapshot.people,
+    // Those its workspace's builders set up, so theirs to see at work; a snapshot starts none.
+    agents: gadget && readsCode && !snapshot.viewOnly && (
+      <GadgetAgents
+        key={`${gadget.workspaceId}:${gadget.workpieceId}`}
+        workspaceId={gadget.workspaceId}
+        gadgetId={gadget.workpieceId}
+        // An app, which is what agents are given to: a document starts none. Asked for in a new
+        // chat about it, beside it, with the ask begun; on a narrow screen, the chat alone, which
+        // the gadget would cover. Not one a chat made and nobody has kept, which is that chat's
+        // alone, so a new chat could not see it.
+        onAddAgent={isApp(gadget) && snapshot.pendingChatId === undefined ? () => void navigate({
+          to: '/',
+          search: { workspace: gadget.workspaceId, open: inSight.current.narrow ? undefined : formatAsideRef({ kind: 'output', workpieceId: gadget.workpieceId }) },
+          state: { gadgetTitle: title, draft: title ? `Give “${title}” an agent that ` : 'Give this gadget an agent that ' },
+        }) : undefined}
+        // The agent's page, with the gadget kept beside it as beside a run.
+        onOpenAgent={(agentKey) => void navigate({
+          to: '/workspace/$workspaceId/agent/$agentKey',
+          params: { workspaceId: gadget.workspaceId, agentKey },
+          search: { open: inSight.current.narrow ? undefined : carryAside(preferenceStore, formatAsideRef({ kind: 'output', workpieceId: gadget.workpieceId }), { workspaceId: gadget.workspaceId }) },
+        })}
+      />
+    ),
     link,
     onReload: connection?.reload ?? preview?.reload,
     snapshot: connection && snapshot.viewOnly && {

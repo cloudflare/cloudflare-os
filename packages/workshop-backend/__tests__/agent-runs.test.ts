@@ -195,6 +195,15 @@ describe("listChats", () => {
     expect(ids(await client.listChats({ spawnerId: 10, beforeId: 5, limit: 2 }))).toEqual([2]);
     expect(ids(await client.listChats({ spawnerId: 11 }))).toEqual([4]);
     expect(await client.listChats({ spawnerId: 12 })).toEqual([]);
+    // A search reads on past runs that do not match, until enough do.
+    storage.chatMeta.put(chat(7, { title: "Résumé for Dana", spawnerName: "Triage", spawnerId: 10 }));
+    storage.chatMeta.put(chat(8, { title: "Weekly digest", spawnerName: "Triage", spawnerId: 10 }));
+    expect(ids(await client.listChats({ spawnerId: 10, search: "dana resume", limit: 1 }))).toEqual([7]);
+    expect(ids(await client.listChats({ spawnerId: 10, search: "chat", limit: 1 }))).toEqual([5]);
+    expect(ids(await client.listChats({ spawnerId: 10, search: "chat", beforeId: 5 }))).toEqual([2]);
+    expect(ids(await client.listChats({ spawnerId: 10, search: "  " }))).toEqual([8, 7, 5, 2]);
+    expect(await client.listChats({ spawnerId: 10, search: "invoice" })).toEqual([]);
+    await expect(client.listChats({ search: "x".repeat(201) })).rejects.toThrow(/at most 200/);
     await expect(client.listChats({ limit: 0 })).rejects.toThrow(/positive integer/);
     // A negative key would sort past every real one, outside the exclusive bound.
     await expect(client.listChats({ beforeId: -1 })).rejects.toThrow(TypeError);

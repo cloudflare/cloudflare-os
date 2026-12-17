@@ -1,4 +1,3 @@
-import { isAgentRun } from '@gadgets/workshop-shared/api'
 import { useChatNotifications } from '@/chat/useChatNotifications'
 import { useDevMode } from '@/hooks/useDevMode'
 import { useChatFavorites } from '@/prefs/chatFavorites'
@@ -7,7 +6,7 @@ import { attentionOf, reviewsOf, workingOf } from './activity/overview'
 import { useUnreadPreviews } from './activity/useUnreadPreviews'
 import type { useWorkspaceActivity } from './activity/useWorkspaceActivity'
 import { ChatListView } from './ChatListView'
-import { chatStatesOf, type FailedRun } from './chatStates'
+import { chatStatesOf } from './chatStates'
 import type { WorkspaceChatsState } from './useWorkspaceChats'
 
 export type WorkspaceChatListProps = {
@@ -23,8 +22,6 @@ export type WorkspaceChatListProps = {
   waiting?: ReadonlySet<number>
   /** The workspace's activity, which its page holds: what waits on a decision, and who wrote what in each chat. */
   activity?: ReturnType<typeof useWorkspaceActivity>
-  /** The agents whose latest run failed, as the page reads its agents. */
-  failed?: readonly FailedRun[]
   /** Marks everything in the workspace read, while anything is. */
   onMarkRead?: () => Promise<void>
   /** Starts a chat in the workspace. */
@@ -33,21 +30,21 @@ export type WorkspaceChatListProps = {
 
 /**
  * A workspace's Chats tab (`ChatListView`), from the chats people have in it (`chats`), its
- * agents' runs and its activity (what waits, and who wrote what in each), its agents' failed runs,
- * the viewer's read state and the chats they starred.
+ * activity (what waits, and who wrote what in each), the viewer's read state and the chats they
+ * starred. Its agents' runs are not listed, nor what waits in them: they are their agents', and
+ * found on the Agents tab.
  */
-export const WorkspaceChatList = ({ workspaceId, chats, onOpenChat, chatHref, builds = false, waiting, activity, failed = [], onMarkRead, onNewChat }: WorkspaceChatListProps) => {
+export const WorkspaceChatList = ({ workspaceId, chats, onOpenChat, chatHref, builds = false, waiting, activity, onMarkRead, onNewChat }: WorkspaceChatListProps) => {
   const { user } = useApi()
   const devMode = useDevMode()
   const notifications = useChatNotifications(workspaceId, builds)
   const favorites = useChatFavorites(workspaceId)
   const ready = activity?.state.status === 'ready' ? activity.state : undefined
-  // People's chats as `chats` keeps them, and the agents' runs as the activity reads them.
-  const all = chats.status === 'ready' ? [...chats.chats, ...(ready?.chats.filter(isAgentRun) ?? [])] : []
+  const all = chats.status === 'ready' ? chats.chats : []
 
-  const attention = builds && ready ? attentionOf(ready) : []
+  const attention = builds && ready ? attentionOf(ready).filter(({ place }) => place.kind !== 'run') : []
   const reviews = builds ? reviewsOf(all) : []
-  const states = chatStatesOf({ attention, failed: builds ? failed : [], reviews, working: workingOf(all) })
+  const states = chatStatesOf({ attention, failed: [], reviews, working: workingOf(all) })
   const unreadOf = (id: number) => (builds ? notifications.rows.get(id)?.unreadMessageCount ?? 0 : 0)
   const unread = all.filter(({ id }) => unreadOf(id) > 0).map(({ id }) => `${id}:${unreadOf(id)}`).join(',')
   const previews = useUnreadPreviews(workspaceId, unread)

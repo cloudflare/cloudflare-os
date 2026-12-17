@@ -2437,6 +2437,43 @@ describe("unread counts property", () => {
 });
 
 describe("recent chats", () => {
+  it("leaves an agent's run out of the recent chats, and removes it on its updates, though it stays tracked, unless it waits", async () => {
+    const fixture = await setup(undefined, false);
+    await withImpl(fixture.workspace, async impl => {
+      impl.storage.chatMeta.put({id: 2, title: "Run", mode: "auto", started: new Date(2), lastActive: new Date(2), spawnerId: 9, spawnerName: "Digest"});
+      impl.storage.nextChatSequences.put({chatId: 2, nextSequence: 0, notificationParticipants: [fixture.profile.id]});
+      write(impl, 0, "Hello");
+      write(impl, 5, "Digest ready", 2);
+      await impl.deliverDirtyChats();
+    });
+    // Opened, both are tracked.
+    await setRead(fixture, 0);
+    await setRead(fixture, 5, false, 2);
+
+    const updates = new UnreadUpdates();
+    using callback = new RpcStub(updates);
+    using _subscription = await fixture.user.subscribeToUnreadState("recent", callback);
+    await vi.waitFor(() => expect(updates.snapshots).toHaveLength(1));
+    expect(updates.snapshots[0].chats.map(({chatId}) => chatId)).toEqual([1]);
+
+    await withImpl(fixture.workspace, async impl => {
+      write(impl, 6, "And more", 2);
+      await impl.deliverDirtyChats();
+    });
+    await vi.waitFor(() => expect(updates.deltas.at(-1)).toEqual([fixture.workspaceId, 2, null, expect.anything()]));
+    // It is still tracked, as a run: only the list of people's chats leaves it out.
+    expect(await runInDurableObject(fixture.user, (_instance, ctx) => makeUserStorage(ctx.storage).chatReadCursors.get(`${fixture.workspaceId}:2`)))
+      .toMatchObject({unreadCount: 1, head: {chatTitle: "Run", agentRun: true}});
+    // Waiting on someone, it is sent, marked as a run, so that what needs the user is counted.
+    await withImpl(fixture.workspace, async impl => {
+      impl.storage.nextChatSequences.put({...impl.storage.nextChatSequences.get(2)!, waiting: {kind: "approval"}});
+      write(impl, 7, "May I send it?", 2);
+      await impl.deliverDirtyChats();
+    });
+    await vi.waitFor(() => expect(updates.deltas.at(-1)).toEqual([fixture.workspaceId, 2,
+      expect.objectContaining({agentRun: true, waiting: {kind: "approval"}}), expect.anything()]));
+  });
+
   it("lists tracked chats read or unread with who last spoke and whether the user took part, and follows new messages", async () => {
     const fixture = await setup(undefined, false);
     const author = {type: "user" as const, id: fixture.profile.id, name: fixture.profile.name};

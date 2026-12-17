@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { UnreadThread } from '@gadgets/workshop-shared/api'
-import { RECENT_FOR, recentChatsOf } from './recentChats'
+import { chatsWaitingOf, RECENT_FOR, recentChatsOf } from './recentChats'
 
 const NOW = 10 * RECENT_FOR
 const ago = (minutes: number) => new Date(NOW - minutes * 60_000)
@@ -15,6 +15,20 @@ const listed = (threads: UnreadThread[], hidden: Record<string, number> = {}, pi
   recentChatsOf(threads, new Map(Object.entries(hidden)), NOW, pinned.map((key) => ({ key, title: `Pinned ${key}` })))
 
 describe('recentChatsOf', () => {
+  it('never lists an agent’s run, read, waiting or pinned, as far as its chat is known to be one', () => {
+    const threads = [thread(1, 30), thread(2, 5), thread(3, 1, WAITS)]
+    const pinned = ['w:2', 'w:9'].map((key) => ({ key, title: `Pinned ${key}` }))
+    expect(recentChatsOf(threads, new Map(), NOW, pinned, new Set(['w:2', 'w:3', 'w:9'])).map(({ key }) => key)).toEqual(['w:1'])
+  })
+
+  it('leaves out a run the account marks as one, which waits, but counts it among what waits', () => {
+    const threads = [thread(1, 30), thread(4, 1, { ...WAITS, agentRun: true })]
+    expect(listed(threads).map(({ key }) => key)).toEqual(['w:1'])
+    expect(chatsWaitingOf(threads)).toEqual(new Map([['w', { chats: 0, runs: 1 }]]))
+    // Nor is it drawn back from a pin this browser has not yet learned is a run's.
+    expect(recentChatsOf(threads, new Map(), NOW, [{ key: 'w:4', title: 'Pinned' }]).map(({ key }) => key)).toEqual(['w:1'])
+  })
+
   it('lists the chats the viewer has read, asked to hear of, or wrote in, the latest first', () => {
     const threads = [
       thread(1, 30),

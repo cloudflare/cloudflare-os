@@ -33,6 +33,8 @@ export const recentChatKey = (workspaceId: string, chatId: number) => `${workspa
 const askWords = (ask: WaitingAsk) =>
   ask.type === 'connection' ? `Connect ${ask.vendorName} · ${plainLine(ask.reason)}` : ask.type === 'action' ? plainLine(ask.title) : `Fetch ${ask.url}`
 
+const NO_RUNS: ReadonlySet<string> = new Set()
+
 /**
  * The viewer's recent chats, across their workspaces, from the account's tracked chats (`threads`,
  * each with its head: its latest message, and whether it works or waits): what waits on someone,
@@ -44,9 +46,19 @@ const askWords = (ask: WaitingAsk) =>
  * nothing to be listed by. The chats the viewer pinned (`pinned`, the latest pinned first) come
  * first, in that order, however long ago they were active, and the bound leaves them out; one the
  * threads do not have, such as one long left, which the account's snapshot leaves out, is drawn
- * from its pin, with its title as it was pinned and nothing of what happened in it.
+ * from its pin, with its title as it was pinned and nothing of what happened in it. An agent's
+ * run is never listed, however it stands: it is its agent's, and found there. The account sends
+ * a run only while it waits on someone, marked (`ChatTimelineHead.agentRun`), to be counted by
+ * `chatsWaitingOf`, and leaves the rest out; one it recorded before it marked them,
+ * and one pinned, is left out by `runs` (by key, as far as they are known: `useAgentRuns`).
  */
-export const recentChatsOf = (threads: Iterable<UnreadThread>, hidden: ReadonlyMap<string, number>, now: number, pinned: readonly PinnedChat[] = []): RecentChat[] => {
+export const recentChatsOf = (
+  threads: Iterable<UnreadThread>,
+  hidden: ReadonlyMap<string, number>,
+  now: number,
+  pinned: readonly PinnedChat[] = [],
+  runs: ReadonlySet<string> = NO_RUNS,
+): RecentChat[] => {
   const pinPlace = new Map(pinned.map(({ key }, index) => [key, index]))
   const found: RecentChat[] = []
   const seen = new Set<string>()
@@ -55,7 +67,9 @@ export const recentChatsOf = (threads: Iterable<UnreadThread>, hidden: ReadonlyM
     const key = recentChatKey(thread.workspaceId, thread.chatId)
     const isPinned = pinPlace.has(key)
     if (!lastActive) continue
+    // Seen either way, so that a run's pin does not draw it back.
     seen.add(key)
+    if (thread.agentRun || runs.has(key)) continue
     const takesPart = thread.participated === true || thread.readThroughSequence >= 0 || thread.notificationsEnabledOverride === true
     if (!isPinned && !thread.waiting && !(takesPart && lastActive.getTime() >= now - RECENT_FOR)) continue
     const hiddenAt = hidden.get(key)
@@ -78,7 +92,7 @@ export const recentChatsOf = (threads: Iterable<UnreadThread>, hidden: ReadonlyM
     })
   }
   for (const pin of pinned) {
-    if (seen.has(pin.key) || hidden.has(pin.key)) continue
+    if (seen.has(pin.key) || hidden.has(pin.key) || runs.has(pin.key)) continue
     const at = pin.key.lastIndexOf(':')
     const chatId = Number(pin.key.slice(at + 1))
     if (at <= 0 || !Number.isInteger(chatId)) continue
@@ -92,9 +106,16 @@ export const recentChatsOf = (threads: Iterable<UnreadThread>, hidden: ReadonlyM
   return [...pinnedFirst, ...rest]
 }
 
-/** How many of the viewer's tracked chats (`threads`) wait on someone, by workspace id. */
-export const chatsWaitingOf = (threads: Iterable<UnreadThread>): ReadonlyMap<string, number> => {
-  const counts = new Map<string, number>()
-  for (const { workspaceId, waiting } of threads) if (waiting) counts.set(workspaceId, (counts.get(workspaceId) ?? 0) + 1)
+/**
+ * How many of the viewer's tracked chats (`threads`) wait on someone, by workspace id: those people
+ * had, and agents' runs (`UnreadThread.agentRun`), apart.
+ */
+export const chatsWaitingOf = (threads: Iterable<UnreadThread>): ReadonlyMap<string, { chats: number; runs: number }> => {
+  const counts = new Map<string, { chats: number; runs: number }>()
+  for (const { workspaceId, waiting, agentRun } of threads) {
+    if (!waiting) continue
+    const was = counts.get(workspaceId) ?? { chats: 0, runs: 0 }
+    counts.set(workspaceId, agentRun ? { ...was, runs: was.runs + 1 } : { ...was, chats: was.chats + 1 })
+  }
   return counts
 }

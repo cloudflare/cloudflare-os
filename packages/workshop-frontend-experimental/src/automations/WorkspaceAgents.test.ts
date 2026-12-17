@@ -105,6 +105,17 @@ describe('WorkspaceAgents', () => {
     expect(ready(agents).agents[0].gadgets).toEqual([])
   })
 
+  it('reads what the agents are again when asked, as after one was edited, keeping what is shown meanwhile', async () => {
+    const { overseer, listAgentSpawners } = fake({ runs: [], gadgets: [{ id: 7, type: 'gadget', title: 'Inbox', commitId: 'c' }], spawners: [spawner(40, 'Helper', [{ gadgetId: 7, name: 'HELPER' }])] })
+    const agents = new WorkspaceAgents(() => overseer)
+    agents.start()
+    await vi.waitFor(() => expect(ready(agents).setUpRead).toBe(true))
+    listAgentSpawners.mockResolvedValue([spawner(40, 'Drafter', [{ gadgetId: 7, name: 'HELPER' }])])
+    agents.readSetUp()
+    expect(ready(agents).agents[0].name).toBe('Helper')
+    await vi.waitFor(() => expect(ready(agents).agents[0].name).toBe('Drafter'))
+  })
+
   it('says a run waits on an action of its own, as listed and as it changes', async () => {
     const pending = { id: 3, chatId: 1, state: 'pending', type: 'action' } as ActionLogEntry
     const { overseer, events } = fake({ runs: [chat(1, 5, { spawnerId: 40 })], pending: [pending] })

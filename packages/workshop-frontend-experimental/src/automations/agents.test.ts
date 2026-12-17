@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentSpawnerInfo, AiChatMetadata } from '@gadgets/workshop-shared/api'
-import { agentsOf, type AgentRun, type AgentSetup, attentionWords, foldRuns, gadgetsOf, gadgetTitles, runFilterCounts, runsMatching, runStatus, runsWantingAttention, runsWords, setupsOf } from './agents'
+import { agentsOf, type AgentSetup, attentionWords, gadgetsOf, gadgetTitles, runStatus, runsWantingAttention, runsWords, setupsOf } from './agents'
 
 const at = (minutes: number) => new Date(Date.UTC(2026, 10, 14, 12, minutes))
 const chat = (id: number, minutes: number, more: Partial<AiChatMetadata> = {}): AiChatMetadata =>
@@ -47,6 +47,11 @@ describe('setupsOf', () => {
 })
 
 describe('agentsOf', () => {
+  it('says which are set up, and which are known only by their runs, as one deleted is', () => {
+    const agents = agentsOf([chat(1, 5, { spawnerId: 4, spawnerName: 'Inbox helper' }), chat(2, 9, { spawnerId: 6, spawnerName: 'Deleted' })], undefined, [{ spawnerId: 4, name: 'Inbox helper', gadgets: [] }])
+    expect(agents.map(({ key, setUp }) => [key, setUp])).toEqual([['6', false], ['4', true]])
+  })
+
   it('gives each agent its runs, latest first, keyed by its spawner, and leaves people’s chats out', () => {
     const chats = [
       chat(1, 5, { spawnerId: 4, spawnerName: 'Inbox helper' }),
@@ -111,21 +116,5 @@ describe('agentsOf', () => {
     const [many] = agentsOf([chat(1, 0, { spawnerId: 1 }), chat(2, 0, { spawnerId: 1 })])
     expect(runsWords(many, true, new Date(at(0).getTime() + 2 * 3_600_000))).toBe('2 runs · latest 2 hours ago')
     expect(runsWords(many, false, new Date(at(0).getTime() + 2 * 3_600_000))).toBe('At least 2 runs · latest 2 hours ago')
-  })
-})
-
-const agentRun = (chatId: number, title: string, status: AgentRun['status']): AgentRun => ({ chatId, title, status, started: at(chatId), lastActive: at(chatId) })
-
-describe('the runs an agent page lists', () => {
-  const runs = [agentRun(6, 'Digest', 'failed'), agentRun(5, 'Digest', 'done'), agentRun(4, 'Digest', 'done'), agentRun(3, 'Other', 'waiting'), agentRun(2, 'Digest', 'done'), agentRun(1, 'Digest', 'changes')]
-
-  it('folds the runs after one that finished the same way, with the same title, under it', () => {
-    expect(foldRuns(runs).map(({ run: { chatId }, folded }) => [chatId, folded.map(({ chatId: id }) => id)])).toEqual([[6, []], [5, [4]], [3, []], [2, []], [1, []]])
-  })
-
-  it('keeps for each filter what it says, and counts them', () => {
-    expect(runsMatching(runs, 'attention').map(({ chatId }) => chatId)).toEqual([6, 3])
-    expect(runsMatching(runs, 'failed').map(({ chatId }) => chatId)).toEqual([6])
-    expect(runFilterCounts(runs)).toEqual({ all: 6, attention: 2, failed: 1, changes: 1 })
   })
 })

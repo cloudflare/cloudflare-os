@@ -35,6 +35,7 @@ import { AdminSettingsPreview } from '@/gallery/AdminSettingsPreview'
 import { AdminUpdatesPreview } from '@/gallery/AdminUpdatesPreview'
 import { AssistantPresencePreview } from '@/gallery/AssistantPresencePreview'
 import { AgentsPreview } from '@/gallery/AgentsPreview'
+import { AgentCrewPreview } from '@/gallery/AgentCrewPreview'
 import { HistoryPreview, WorkspaceChatsPreview } from '@/gallery/WorkspaceChatsPreview'
 import { AutomationsPreview } from '@/gallery/AutomationsPreview'
 import { CardBlocksPreview } from '@/gallery/CardBlocksPreview'
@@ -769,6 +770,7 @@ const PAGES: GalleryPage[] = [
   { id: 'workspace-chats', group: 'Workspace', name: 'Chats', Page: WorkspaceChatsPreview },
   { id: 'history', group: 'Workspace', name: 'Activity log', Page: HistoryPreview },
   { id: 'agents', group: 'Workspace', name: 'Agents', Page: AgentsPreview },
+  { id: 'agent-crew', group: 'Workspace', name: 'Agents on a gadget', Page: AgentCrewPreview },
   { id: 'automations', group: 'Workspace', name: 'Automations', Page: AutomationsPreview },
   { id: 'sharing', group: 'Workspace', name: 'Sharing', Page: SharingPreview },
   { id: 'user-picker', group: 'Workspace', name: 'User picker', Page: UserPickerPreview },

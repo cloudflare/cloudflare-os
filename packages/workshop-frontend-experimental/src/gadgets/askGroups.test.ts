@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ActionLogEntry } from '@gadgets/workshop-shared/api'
-import { agentsOf, askDetail, askGroups, askTitle, isAskOf, targetsOf, type Ask } from './askGroups'
+import { agentsOf, askDetail, askerOf, askGroups, askTitle, isAskOf, targetsOf, type Ask } from './askGroups'
 
 const NOW = new Date('2026-11-17T15:00:00Z')
 
@@ -121,5 +121,15 @@ describe('askTitle and askDetail', () => {
     const [group] = askGroups([ask(1, { chatId: 12 })], open)
     expect(askDetail(group, new Map([[12, 'Researcher']]), NOW)).toBe('From Researcher · Q3 notes')
     expect(askDetail(group, new Map([[12, undefined]]), NOW)).toBe('From its agent · Q3 notes')
+  })
+})
+
+describe('askerOf', () => {
+  it('names the agent where one named agent asks it all, and nobody otherwise', () => {
+    const agents = new Map([[12, 'Researcher'], [13, 'Triage'], [14, undefined]])
+    expect(askerOf([ask(1, { chatId: 12 }), ask(2, { chatId: 12 })], agents)).toBe('Researcher')
+    expect(askerOf([ask(1, { chatId: 12 }), ask(2, { chatId: 13 })], agents)).toBeUndefined()
+    expect(askerOf([ask(1, { chatId: 12 }), ask(2)], agents)).toBeUndefined()
+    expect(askerOf([ask(1, { chatId: 14 })], agents)).toBeUndefined()
   })
 })

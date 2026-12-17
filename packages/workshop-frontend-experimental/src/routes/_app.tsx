@@ -53,6 +53,7 @@ import { useOwnAvatar } from '@/settings/useOwnAvatar'
 import { ShareLinkGate } from '@/workspaces/ShareLinkGate'
 import { useSetWorkspaceMuted, useSetWorkspacePinned, useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { WorkspacesProvider } from '@/workspaces/WorkspacesProvider'
+import { useAgentRuns } from '@/prefs/agentRuns'
 import { recentChatKey } from '@/workspaces/recentChats'
 import { orderStarred } from '@/workspaces/starredOrder'
 import { useRecentChats } from '@/workspaces/useRecentChats'
@@ -176,6 +177,7 @@ const AppFrame = () => {
   const homePage = useMatch({ from: '/_app/', shouldThrow: false })
   const workspacePage = useMatch({ from: '/_app/workspace/$workspaceId/', shouldThrow: false })
   const chatPage = useMatch({ from: '/_app/workspace/$workspaceId/chat/$chatId', shouldThrow: false })
+  const agentPage = useMatch({ from: '/_app/workspace/$workspaceId/agent/$agentKey', shouldThrow: false })
   // A new chat in a workspace is home, with the workspace chosen.
   const newChatIn = homePage?.search.workspace
   const workspaceId = pathWorkspaceId ?? newChatIn
@@ -198,12 +200,13 @@ const AppFrame = () => {
   // The workspace that is open, whose title and the viewer's role in it are kept live.
   useLiveWorkspace(workspaceId ?? pageItem?.workspaceId)
 
-  // Beside a chat, a chat that is still to be made, or a workspace's own page: which is named.
+  // Beside a chat, a chat that is still to be made, a workspace's own page, or one of its agents': which is named.
+  const workspaceOwnPage = workspacePage ?? agentPage
   const besideOf: { workspaceId: string; open: string | undefined } | undefined = chatPage
     ? { workspaceId: chatPage.params.workspaceId, open: chatPage.search.open }
     : newChatIn !== undefined
       ? { workspaceId: newChatIn, open: homePage?.search.open }
-      : workspacePage && { workspaceId: workspacePage.params.workspaceId, open: workspacePage.search.open }
+      : workspaceOwnPage && { workspaceId: workspaceOwnPage.params.workspaceId, open: workspaceOwnPage.search.open }
   const chatId = chatPage?.params.chatId
   const chatRef = chatPage && { workspaceId: chatPage.params.workspaceId, chatId: chatPage.params.chatId }
   // The page that has its workspace's library to show beside it: a chat, or the workspace's own or
@@ -349,8 +352,8 @@ const AppFrame = () => {
         expanded={expanded}
         onShrink={() => setExpanded(false)}
         onExpand={() => setExpanded(true)}
-        // A chat, or one about to be: a workspace's own page is not.
-        besideChat={workspacePage === undefined}
+        // A chat, or one about to be: a workspace's own page, or an agent's, is not.
+        besideChat={workspaceOwnPage === undefined}
         // Its page names the chat, which it goes back to, and a file is fetched through.
         onOpenPage={page && (() => navigate({ ...page, search: { chat: chatId }, state: { fromChat: true } }))}
       />
@@ -374,7 +377,7 @@ const AppFrame = () => {
       workspaceLabel: workspaceLabel(title),
       workspaceLook: looks[id],
       subtitle: formatActivity(lastActive),
-      attention: waitingWords(waitingCountsOf(summaries.workspaces.get(id), recentChats.waiting.get(id) ?? 0)),
+      attention: waitingWords(waitingCountsOf(summaries.workspaces.get(id), recentChats.waiting.get(id))),
       unread: unread?.totals.workspaces.has(id),
       chatsPaused: chatsPaused(workspace),
       href: workspaceHref(id),
@@ -384,11 +387,13 @@ const AppFrame = () => {
   }
   const recentById = new Map(recentChats.chats.map((chat) => [chat.key, chat]))
   const chatHref = (inWorkspace: string, chat: number) => router.buildLocation({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId: inWorkspace, chatId: chat } }).href
-  // A chat open that is not among them is listed first while it is, faintly until something is said in it.
+  // A chat open that is not among them is listed first while it is, faintly until something is
+  // said in it. Not an agent's run, which is never among them.
   const openedTitle = useLocation({ select: (location) => location.state.chatTitle })
+  const agentRuns = useAgentRuns()
   const ghosts = useGhostChats(
     chatPage && { workspaceId: chatPage.params.workspaceId, chatId: chatPage.params.chatId, title: openedTitle },
-    (key) => recentById.has(key),
+    (key) => recentById.has(key) || agentRuns.has(key),
   )
   const ghostById = new Map(ghosts.map((ghost) => [ghost.key, ghost]))
   const ghostChatOf = (ghost: GhostChat): SidebarChat[] => {

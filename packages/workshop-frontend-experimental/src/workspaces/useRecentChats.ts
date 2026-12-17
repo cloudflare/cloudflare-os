@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { PinnedChat } from '@/prefs/preferenceFields'
+import { useAgentRuns } from '@/prefs/agentRuns'
 import { setSidebarHidden, useSidebarHidden } from '@/prefs/sidebarHidden'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { useApi } from '@/rpc/ApiContext'
@@ -13,7 +14,7 @@ const EMPTY = new RecentChats()
 export type RecentChatsValue = {
   chats: RecentChat[]
   /** How many of the viewer's chats wait on someone, by workspace id (`chatsWaitingOf`). */
-  waiting: ReadonlyMap<string, number>
+  waiting: ReadonlyMap<string, { chats: number; runs: number }>
   /** The account has said: with none listed, there are none. */
   known: boolean
   /** Mutes a chat for the viewer, or unmutes it, shown at once and put back if refused. Rejects with why. */
@@ -38,11 +39,12 @@ export const useRecentChats = (): RecentChatsValue => {
   const store = useRecentChatsContext() ?? EMPTY
   const { threads, known } = useSyncExternalStore(store.subscribe, store.snapshot)
   const hidden = useSidebarHidden()
+  const runs = useAgentRuns()
   const preferences = usePreferences()
   const { pinnedChats } = usePreferencesSnapshot()
 
   return {
-    chats: recentChatsOf(threads.values(), hidden, Date.now(), pinnedChats),
+    chats: recentChatsOf(threads.values(), hidden, Date.now(), pinnedChats, runs),
     waiting: chatsWaitingOf(threads.values()),
     known,
     setMuted: async (chat, muted) => {

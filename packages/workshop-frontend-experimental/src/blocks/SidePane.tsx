@@ -74,6 +74,8 @@ export type SidePaneProps = Placement & {
   active?: SidePaneItem
   /** Who else is looking at the one shown. */
   people?: AvatarStackProps['people']
+  /** The agents the one shown starts, as its header has them (`AgentCrew`), in a bubble of their own. */
+  agents?: ReactNode
   /** An address for the one shown, to copy. */
   link?: string
   /** Loads the one shown again. */
@@ -196,7 +198,7 @@ const AWAY_AFTER = 1000
  * pull. Filling the window, the corners square off as the header goes.
  */
 export const SidePane = (props: SidePaneProps) => {
-  const { active, people = [], link, onReload, snapshot, onDownload, exports, onOpenSettings, onViewCode, viewingCode = false, onInvite, template, onFullScreenChange, narrow = false, children } = props
+  const { active, people = [], agents, link, onReload, snapshot, onDownload, exports, onOpenSettings, onViewCode, viewingCode = false, onInvite, template, onFullScreenChange, narrow = false, children } = props
   const fullScreen = !narrow && props.fullScreen === true
   const reduceMotion = useReducedMotion() ?? false
 
@@ -335,6 +337,7 @@ export const SidePane = (props: SidePaneProps) => {
                 <AvatarStack people={people} aria-label="Also here" />
               </HeaderBubble>
             )}
+            {agents}
             {active && snapshot && (
               <HeaderBubble origin="end" className="me-1.5">
                 <span title={snapshot.takenAt ? `Snapshot taken: ${snapshot.takenAt}` : undefined} className="inline-flex">

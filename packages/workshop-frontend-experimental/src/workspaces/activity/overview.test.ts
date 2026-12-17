@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AiChatAuthorInfo, AiChatMetadata } from '@gadgets/workshop-shared/api'
 import type { ActionEntry } from './activityEntries'
-import { attentionCount, attentionOf, reviewsOf, workingOf } from './overview'
+import { attentionCount, attentionOf, gadgetsAskingOf, reviewsOf, workingOf } from './overview'
 
 const at = (minutes: number) => new Date(Date.UTC(2026, 10, 20, 12, minutes))
 const chat = (id: number, minutes: number, more: Partial<AiChatMetadata> = {}): AiChatMetadata =>
@@ -69,3 +69,16 @@ describe('workingOf', () => {
   })
 })
 
+
+describe('gadgetsAskingOf', () => {
+  it('counts a gadget for what it asked outside any chat, not for what its agents’ runs ask', () => {
+    const run = chat(5, 0, { spawnerId: 9, spawnedByGadgetId: 100 } as Partial<AiChatMetadata>)
+    const own = { ...ask(3, undefined, 3), from: 'gadget' as const, gadgetId: 200 }
+    const attention = attentionOf({ chats: [run], pending: [ask(1, 5, 1), own], ...none })
+    expect(gadgetsAskingOf([{ gadgetId: 100, actions: 1 }, { gadgetId: 200, actions: 1 }], attention)).toEqual([{ gadgetId: 200, actions: 1 }])
+  })
+
+  it('counts nothing the activity has not yet heard of', () => {
+    expect(gadgetsAskingOf([{ gadgetId: 200, actions: 1 }], [])).toEqual([])
+  })
+})

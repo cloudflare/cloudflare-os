@@ -170,10 +170,9 @@ export class GadgetAsks {
 
   /**
    * Lets anything in the workspace do this kind of thing through this connection from now on
-   * without asking. The workspace applies those of the kind waiting itself, one after another in
-   * the order they were asked, and none held behind something else waiting on the connection
-   * until that is decided: approving them here could apply one before an earlier one it builds on
-   * has landed.
+   * without asking. It applies nothing waiting: the workspace reads its rules only as an action
+   * is asked or a turn ends, and a waiting agent's turn holds until its ask is decided, so the
+   * caller approves those it was asked about (`approve`).
    */
   allow = async (gatekeeperId: number, actionKind: ActionKind) => {
     await this.#ready().setAutoApprovedActionKind(gatekeeperId, actionKind)
