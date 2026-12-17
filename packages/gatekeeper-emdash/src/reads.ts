@@ -1660,13 +1660,34 @@ export async function lookup(
     await checkDeletions(saved);
     // The catalog alone cannot validate a field assignment. Check each
     // affected collection once, including earlier edits in this branch.
-    const affected = new Set(pending.filter(assignsCollectionField).map((change) => change.ref.id));
+    const affected = new Set<string>();
+    for (const change of pending) {
+      if (!assignsCollectionField(change) || !change.ref.id || staleActions.has(change.key))
+        continue;
+      const settings = obj(change.args.settings);
+      // A list replacement can be the precondition of a later catalog edit.
+      if (
+        settings.label !== undefined ||
+        settings.sortOrder !== undefined ||
+        obj(settings.admin ?? {}).listColumns !== undefined
+      )
+        affected.add(change.ref.id);
+    }
     for (const row of saved) {
       if (typeof row.slug !== "string" || !affected.has(row.slug)) continue;
       let detail = known?.slug === row.slug ? known : row;
       if (!Array.isArray(detail.fields)) {
-        const data = await currentRow(api.get(modelPath(row.slug), { includeFields: true }));
-        if (data) detail = record(data);
+        try {
+          detail = record(await api.get(modelPath(row.slug), { includeFields: true }));
+        } catch (error) {
+          // This read only refines a pending summary. The saved catalog is
+          // still usable if the expanded schema is too large or unavailable.
+          if (!(
+            error instanceof ResponseTooLargeError ||
+            (error instanceof ProviderError && [403, 404].includes(error.status))
+          ))
+            throw error;
+        }
       }
       if (
         !row.id ||

@@ -2832,6 +2832,70 @@ describe("queued changes", () => {
       });
     },
   );
+  it("keeps catalog summaries and other previews available when an expanded model is too large", async () => {
+    const { session, get, queue } = setup();
+    const schema = await session({ kind: "Schema" });
+    const posts = schema.child("CollectionModel", "posts");
+    const pages = schema.child("CollectionModel", "pages");
+    const title = { slug: "headline", id: "text", type: "string" };
+    const summary = { slug: model.slug, id: model.id, label: model.label, sortOrder: 1 };
+    const collection = { slug: "pages", id: "p", label: "Pages", sortOrder: 2 };
+    const read = () => schema.read("listCollections");
+    let oversized = false;
+    get.mockImplementation(async (path) => {
+      if (path === "schema/collections") return { items: [summary, collection] };
+      if (oversized && path === "schema/collections/posts") throw new ResponseTooLargeError();
+      return {
+        item: { ...(path === "schema/collections/posts" ? summary : collection), fields: [title] },
+      };
+    });
+    await posts.write("update", { settings: { titleField: title.slug } });
+    oversized = true;
+    get.mockClear();
+    expect(await read()).toMatchObject([{ label: model.label }, { label: collection.label }]);
+    expect(get).toHaveBeenCalledTimes(1);
+    oversized = false;
+    await posts.write("update", {
+      settings: { titleField: title.slug, label: "Stale", sortOrder: 4 },
+    });
+    await pages.write("update", { settings: { titleField: title.slug, label: "Visible" } });
+    oversized = true;
+    expect(await read()).toMatchObject([{ label: model.label }, { label: "Visible" }]);
+    expect(queue.authorizeObservation.mock.calls.at(-1)![0].subresources).toEqual(
+      requirements(origin, [["catalog"], ["model", "pages", collection.id]]),
+    );
+    await expect(posts.read("read")).rejects.toThrow(ResponseTooLargeError);
+    oversized = false;
+    expect(await read()).toMatchObject([{ label: "Visible" }, { label: "Stale" }]);
+  });
+  it.each([
+    [400, "INVALID_TITLE_FIELD", "string, text or slug"],
+    [400, "INVALID_DATE_FIELD", "datetime"],
+    [404, "COLLECTION_NOT_FOUND", "collection"],
+    [400, "VALIDATION_ERROR", "settings"],
+    [503, "INVALID_TITLE_FIELD", null],
+    [500, "INVALID_DATE_FIELD", null],
+    [400, "UNEXPECTED", null],
+  ] as const)("classifies collection update refusal %i %s", async (status, code, message) => {
+    const { session, get, send, queue, actions } = setup();
+    const schema = await session({ kind: "CollectionModel", id: "posts" });
+    get.mockResolvedValue({
+      item: {
+        ...model,
+        fields: [
+          { id: "t", slug: "headline", type: "string" },
+          { id: "d", slug: "event", type: "datetime" },
+        ],
+      },
+    });
+    await schema.write("update", { settings: { titleField: "headline", dateField: "event" } });
+    send.mockRejectedValueOnce(new ProviderError(status, code));
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(failed?.retryable).toBe(false);
+    expect(!!failed?.outcomeUnknown).toBe(!message);
+    if (message) expect(failed?.message).toContain(message);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
   it("previews a label and order in the catalog only while the associated field assignment is valid", async () => {
     const { session, get, queue } = setup();
     const schema = await session({ kind: "Schema" });

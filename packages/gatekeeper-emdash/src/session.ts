@@ -1713,6 +1713,30 @@ export class Actions {
             "The collection deletion changed or is no longer available. Read the job state again before retrying.",
           );
       }
+      if (
+        dispatched &&
+        x.ref.kind === "CollectionModel" &&
+        x.method === "update" &&
+        e instanceof ProviderError
+      ) {
+        // The registry validates both pointers before writing any settings.
+        if (e.status === 400 && e.code === "INVALID_TITLE_FIELD")
+          throw new ActionApplyError(
+            "EmDash rejected titleField. Reread the schema and choose a string, text or slug field.",
+          );
+        if (e.status === 400 && e.code === "INVALID_DATE_FIELD")
+          throw new ActionApplyError(
+            "EmDash rejected dateField. Reread the schema and choose a datetime field or publishedAt, createdAt or updatedAt.",
+          );
+        if (e.status === 404 && e.code === "COLLECTION_NOT_FOUND")
+          throw new ActionApplyError(
+            "EmDash could not find the collection. Reread the schema before editing its settings.",
+          );
+        if (e.status === 400 && e.code === "VALIDATION_ERROR")
+          throw new ActionApplyError(
+            "EmDash rejected the collection settings. Reread the schema and check the supplied values.",
+          );
+      }
       if (dispatched && x.method === "createCollection")
         throw new ActionOutcomeUnknownError(
           "EmDash may have finished a pending deletion at this slug even if creation failed. Check the collection and its deletion jobs before retrying.",
