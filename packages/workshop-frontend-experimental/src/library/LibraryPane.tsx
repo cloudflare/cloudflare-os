@@ -6,8 +6,10 @@ import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useListView } from '@gadgets/ui'
 import { useLibrary } from './OutputsFeedContext'
+import { appPinKey } from '@/prefs/pinKeys'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { useOwnAvatar } from '@/settings/useOwnAvatar'
+import { setShortcutStarred } from '@/workspaces/shortcutOrder'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { withEdits } from './libraryEdits'
 import { libraryList, outputKey } from './libraryList'
@@ -69,9 +71,9 @@ export const LibraryPane = ({ tab, onTabChange, onOpenOutput, outputHref, onOpen
   const looks = useWorkspaceLooks()
   const { user } = useApi()
   const avatarUrl = useOwnAvatar()
-  const list = useListView('library', libraryList(all, offers.map(({ output }) => output), new Set(stars), looks))
-  const changeStars = (next: string[]) => {
-    if (!connection?.blocked()) keepStars(preferences, next)
+  const list = useListView('library', libraryList(all, offers.map(({ output }) => output), looks))
+  const setStarred = (output: OutputSummary, starred: boolean) => {
+    if (!connection?.blocked()) setShortcutStarred(preferences, appPinKey(output), starred, undefined, undefined, { dismiss: !starred })
   }
   const sidebarOf = useSidebarPinning()
 
@@ -84,7 +86,7 @@ export const LibraryPane = ({ tab, onTabChange, onOpenOutput, outputHref, onOpen
         list={list}
         formats={startableFormats(offers)}
         stars={stars}
-        onStarsChange={changeStars}
+        onStarredChange={setStarred}
         onOpenOutput={onOpenOutput}
         outputHref={outputHref}
         onOpenWorkspace={onOpenWorkspace}

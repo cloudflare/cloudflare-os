@@ -60,6 +60,7 @@ import { useGhostChats, type GhostChat } from '@/workspaces/useGhostChats'
 import { isWorkspaceMuted } from '@/workspaces/workspaceMute'
 import { RecentChatsProvider } from '@/workspaces/RecentChatsProvider'
 import { useLiveWorkspace } from '@/workspaces/useLiveWorkspace'
+import { useRecordVisit } from '@/workspaces/useFrequentVisits'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { chatTitle } from '@/workspaces/chatList'
@@ -197,6 +198,13 @@ const AppFrame = () => {
   const pageItem = itemPage && parseItemPageId(itemPage.params.itemId)
   // The workspace that is open, whose title and the viewer's role in it are kept live.
   useLiveWorkspace(workspaceId ?? pageItem?.workspaceId)
+  useRecordVisit(
+    pageItem?.ref.kind === 'output'
+      ? { kind: 'output', workspaceId: pageItem.workspaceId, workpieceId: pageItem.ref.workpieceId }
+      : workspaceId !== undefined
+        ? { kind: 'workspace', workspaceId }
+        : undefined,
+  )
 
   // Beside a chat, a chat that is still to be made, or a workspace's own page: which is named.
   const besideOf: { workspaceId: string; open: string | undefined } | undefined = chatPage
@@ -214,6 +222,13 @@ const AppFrame = () => {
   const pageChatId = itemPage?.search.chat
   const shownFrom = besideRef ?? (pageItem && pageChatId !== undefined ? { workspaceId: pageItem.workspaceId, chatId: pageChatId } : undefined)
   const named = besideOf && parseAsideRef(besideOf.open)
+  // Record outputs opened beside a chat or workspace (`?open=`) too so apps, docs, sheets, and
+  // slides build visit frecency alongside workspaces rather than only on standalone `/app/<id>`.
+  useRecordVisit(
+    besideOf && named?.kind === 'output'
+      ? { kind: 'output', workspaceId: besideOf.workspaceId, workpieceId: named.workpieceId }
+      : undefined,
+  )
   const library = useChatLibrary(shownFrom)
   const { items, known } = library
   const sharedLibrary = useMemo(

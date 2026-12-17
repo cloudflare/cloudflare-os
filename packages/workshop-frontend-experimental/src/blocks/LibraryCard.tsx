@@ -1,16 +1,13 @@
 import { useState, type ReactNode } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
-import { Avatar, CardAction, EditableTitle, LinkButton, Tooltip } from '@gadgets/ui'
+import { EditableTitle, LinkButton } from '@gadgets/ui'
 import { ContextMenu } from '@/components/ContextMenu'
-import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
-import { WorkspaceIcon } from '@/components/WorkspaceIcon'
+import type { FormatIconName } from '@/components/FormatIcon'
 import type { WorkspaceLook } from '@/prefs/preferenceFields'
+import { AppPinIcon } from './AppPinIcon'
 import { LibraryMoreItems, type LibraryMoreActions } from './LibraryMoreMenu'
 import { PinTrigger, type PinSource } from './pinDrag'
-import { SidebarPinMark, type SidebarPinning } from './SidebarPinning'
-import { StarButton } from './StarButton'
-import { TemplatePreview } from './TemplatePreview'
-import { WaitingBadge } from './WaitingBadge'
+import type { SidebarPinning } from './SidebarPinning'
 
 export type LibraryCardProps = {
   title: string
@@ -42,63 +39,43 @@ export type LibraryCardProps = {
   pin?: Omit<PinSource, 'from'>
 }
 
-const CARD = 'flex flex-1 flex-col rounded-3xl p-1.5 text-left text-base group-hover:bg-kumo-contrast/5 group-has-focus-visible:bg-kumo-contrast/5 group-data-popup-open:bg-kumo-contrast/5'
-
-// A picture says nothing until its tooltip does, so it is not kept waiting.
-const TOOLTIP_DELAY = 150
+const TILE = 'flex flex-1 flex-col items-center gap-2.5 rounded-2xl px-2 pt-4 pb-3 text-center transition-colors'
 
 /**
- * One output on the Library page, as a card, as a template is one (`TemplateCard`): a picture of
- * what it is (`TemplatePreview`), with the icon of the workspace it is in in its corner, which goes
- * there, and its type's beside that, then its title, and at its end whose it is, as their picture,
- * and when it was, and a mark while it is pinned to the sidebar. Each of those says what it is
- * when pointed at. Pointed at, its star shows in its corner; a starred one keeps its star.
- * Right-clicked, or pressed and held on a touch screen, it has its more menu (`LibraryMoreItems`).
- * Renamed from there, its title is typed where it is, and the card opens nothing until that is done.
+ * One output on the Library page, as a tile matching the sidebar's pinned apps (`AppPinIcon`): its
+ * icon (with a corner dot while asks wait on the viewer) over its title (two lines at most) and a
+ * compact workspace caption so same-named outputs stay distinguishable. Right-clicked, or pressed
+ * and held on a touch screen, it has its more menu (`LibraryMoreItems`).
  */
-export const LibraryCard = ({ title, kind, icon, workspace, owner, time, starred, onStarredChange, href, onSelect, more, waiting = 0, sidebar, pin }: LibraryCardProps) => {
-  const whose = owner && (owner.you ? 'Yours' : `Shared by ${owner.name}`)
+export const LibraryCard = ({ title, kind, icon, workspace, starred, onStarredChange, href, onSelect, more, waiting = 0, sidebar, pin }: LibraryCardProps) => {
   const [renaming, setRenaming] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const { onRename } = more ?? {}
   const editing = renaming && onRename !== undefined
   const content = (name: ReactNode) => (
     <>
-      <span className="relative block">
-        {/* As round as the card is, less the room around it. */}
-        <TemplatePreview icon={icon} className="rounded-[1.125rem]" />
-        {/* After the workspace's, which is over it, outside the link. */}
-        <Tooltip delay={TOOLTIP_DELAY} content={kind}>
-          <span role="img" aria-label={kind} data-pin-icon className="absolute bottom-2 left-[2.625rem] grid size-7 place-items-center rounded-lg bg-kumo-base text-kumo-subtle ring-1 ring-kumo-line">
-            <FormatIcon name={icon} className="size-4" />
-          </span>
-        </Tooltip>
+      <span data-pin-icon className="relative flex shrink-0">
+        <AppPinIcon icon={icon} />
+        {waiting > 0 && (
+          <span aria-hidden="true" className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-kumo-warning ring-2 ring-kumo-tint" />
+        )}
       </span>
-      <span className="flex min-w-0 flex-1 flex-col gap-1 px-2.5 pt-3 pb-2.5 leading-snug">
+      <span className="flex w-full min-w-0 flex-col items-center gap-0.5 leading-snug">
         {name}
-        {/* At the card's end, so that they line up along a line of cards that say more or less. */}
-        <span className="mt-auto flex min-h-6 min-w-0 items-center gap-2 pt-2 text-sm text-kumo-subtle">
-          {owner && (
-            <Tooltip delay={TOOLTIP_DELAY} content={whose}>
-              <span role="img" aria-label={whose} className="flex shrink-0 rounded-full">
-                <Avatar name={owner.name} src={owner.avatarUrl} className="size-6 bg-kumo-base text-[0.625rem]" />
-              </span>
-            </Tooltip>
-          )}
-          {time && <span className="truncate">{time}</span>}
-          {sidebar?.pinned && <SidebarPinMark />}
-          {waiting > 0 && <WaitingBadge count={waiting} className="ms-auto" />}
-        </span>
+        {workspace.title && (
+          <span className="w-full truncate text-xs text-kumo-subtle">{workspace.title}</span>
+        )}
       </span>
     </>
   )
+  const accessibleName = [title, kind, workspace.title, waiting > 0 ? `${waiting} waiting` : undefined].filter(Boolean).join(', ')
+  const menuItems = { href, ...more, onRename: onRename && (() => setRenaming(true)), sidebar, star: { starred, onStarredChange } }
   const card = (
-    <div className="group relative flex flex-col rounded-3xl bg-kumo-tint [-webkit-touch-callout:none]">
+    <div className="group relative flex flex-col rounded-2xl [-webkit-touch-callout:none] hover:bg-kumo-contrast/5 has-focus-visible:bg-kumo-contrast/5 data-popup-open:bg-kumo-contrast/5 has-data-popup-open:bg-kumo-contrast/5">
       {editing ? (
-        <div className={CARD}>
+        <div className={TILE}>
           {content(
-            // Where the title was, as wide as the card: the field's own room is taken from its sides.
-            <EditableTitle value={title} onRename={onRename} onEnd={() => setRenaming(false)} autoFocus aria-label="Title" className="-mx-2.5 -my-1 block w-[calc(100%+1.25rem)] max-w-none font-medium text-kumo-default" />,
+            <EditableTitle value={title} onRename={onRename} onEnd={() => setRenaming(false)} autoFocus aria-label="Title" className="w-full max-w-none text-center text-sm/snug font-medium text-kumo-default" />,
           )}
         </div>
       ) : (
@@ -106,45 +83,21 @@ export const LibraryCard = ({ title, kind, icon, workspace, owner, time, starred
           <LinkButton
             href={href}
             onClick={onSelect}
+            aria-label={accessibleName}
+            title={workspace.title ? `${title} — ${workspace.title}` : title}
             data-result
-            // The whole card opens the output, apart from the buttons over it.
-            // Focused, it is drawn as pointed at, all of it, rather than ringed short of its star.
-            className={cn(CARD, 'cursor-pointer outline-none')}
+            className={cn(TILE, 'cursor-pointer outline-none')}
           >
-            {content(<span className="line-clamp-2 font-medium wrap-anywhere text-kumo-default">{title}</span>)}
+            {content(<span className="line-clamp-2 w-full text-sm/snug font-medium wrap-anywhere text-kumo-default">{title}</span>)}
           </LinkButton>
         </PinTrigger>
       )}
-      {/*
-        Over the picture's corner, as large as the picture is, and outside the card's link, as a
-        link in a link cannot be: the workspace it is in, which goes there. Only it takes the
-        pointer; past it, the card's link has it.
-      */}
-      <span className="pointer-events-none absolute inset-x-1.5 top-1.5 aspect-16/10">
-        <Tooltip delay={TOOLTIP_DELAY} content={workspace.title}>
-          <LinkButton
-            href={workspace.href}
-            onClick={workspace.onSelect}
-            aria-label={`Open ${workspace.title}`}
-            // Darkened when pointed at, icon and all, as the icon leaves little of the tile to shade.
-            className="pointer-events-auto absolute bottom-2 left-2 grid size-7 cursor-pointer place-items-center rounded-lg bg-kumo-base ring-1 ring-kumo-line transition-[filter] duration-75 hover:brightness-90 focus-visible:brightness-90"
-          >
-            <WorkspaceIcon label={workspace.label} shape={workspace.shape} color={workspace.color} small />
-          </LinkButton>
-        </Tooltip>
-      </span>
-      {/* Each on a surface of its own, as they are over a picture. */}
-      <span className="absolute top-3 right-3 flex gap-1">
-        <CardAction shown={starred}>
-          <StarButton title={title} starred={starred} onStarredChange={onStarredChange} className="bg-kumo-base ring-1 ring-kumo-line not-data-disabled:hover:bg-kumo-tint" />
-        </CardAction>
-      </span>
     </div>
   )
   return (
     // Not while it is being renamed, when a right-click is the field's own.
-    <ContextMenu trigger={card} aria-label={`${title}, options`} open={menuOpen} onOpenChange={(open) => setMenuOpen(open && !editing)}>
-      <LibraryMoreItems href={href} onOpen={onSelect} {...more} onRename={onRename && (() => setRenaming(true))} sidebar={sidebar} />
+    <ContextMenu trigger={card} aria-label={workspace.title ? `${title} (${workspace.title}), options` : `${title}, options`} open={menuOpen} onOpenChange={(open) => setMenuOpen(open && !editing)}>
+      <LibraryMoreItems {...menuItems} />
     </ContextMenu>
   )
 }

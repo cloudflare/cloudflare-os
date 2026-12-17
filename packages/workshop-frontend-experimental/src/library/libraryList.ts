@@ -119,14 +119,12 @@ const workspaceFilters = (outputs: OutputSummary[], looks: WorkspaceLooksById): 
 
 /**
  * How the Library page can be ordered, narrowed and searched: by when, by title, by what an output
- * is (see `libraryTypes`, which `formats` are for), by whether it is starred (`starred`, the keys
- * of those that are), by whose it is, and by the workspace it is in, each under its own icon
- * (`looks`).
+ * is (see `libraryTypes`, which `formats` are for), by whose it is, and by the workspace it is in,
+ * each under its own icon (`looks`).
  */
 export const libraryList = (
   outputs: OutputSummary[],
   formats: BlueprintOutput[],
-  starred: ReadonlySet<string>,
   looks: WorkspaceLooksById = {},
 ): ListViewSpec<OutputSummary, LibraryOrder> => {
   const types = libraryTypes(outputs, formats)
@@ -138,13 +136,13 @@ export const libraryList = (
       byType(types),
     ],
     filters: [
-      { id: 'starred', label: 'Starred', test: (output) => starred.has(outputKey(output)) },
       ...OWNER_FILTERS,
       ...typeFilters(types),
       ...workspaceFilters(outputs, looks),
     ],
     // Both are as many as the deployment and the user have made them, so each has a menu of its own.
     facetMenus: { type: 'Type', workspace: 'Workspace' },
+    startsAs: 'cards',
     searchText: (output) => {
       const { noun, plural } = outputType(output)
       return [outputTitle(output), noun, plural, outputWorkspaceTitle(output), output.owner?.name].filter(Boolean).join(' ')

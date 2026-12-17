@@ -171,6 +171,7 @@ const WorkspaceNavList = ({
   // A chat swiped leftward is pinned or unpinned, a ghost included, which is then listed as the pinned are.
   const swipes = !rail && actions?.onPinChat !== undefined
 
+  const SIDEBAR_ZONE = 'sidebar'
   // What dragging a row pins: its workspace, which the area does not take where that is pinned
   // already. A tile is moved, or unpinned.
   const tileKeys = pinned.map(tileKey)
@@ -179,9 +180,9 @@ const WorkspaceNavList = ({
     const from = element.closest('[data-pin-key], [data-chat-key], [data-workspace-id]')?.querySelector('[data-pin-icon]')
     const key = element.closest('[data-pin-drop] [data-pin-key]')?.getAttribute('data-pin-key')
     const tile = key ? pinned.find((pin) => tileKey(pin) === key) : undefined
-    if (tile?.kind === 'app') return actions?.onPinApp && { key: tileKey(tile), ghost: <AppPinIcon icon={tile.app.icon} />, pinned: true, from, app: tile.app }
+    if (tile?.kind === 'app') return actions?.onPinApp && { key: tileKey(tile), ghost: <AppPinIcon icon={tile.app.icon} />, pinned: true, sourceZone: SIDEBAR_ZONE, from, app: tile.app }
     if (!actions?.onPinWorkspace) return undefined
-    if (tile) return { key: tileKey(tile), ghost: <WorkspaceIcon label={tile.workspace.workspaceLabel} {...tile.workspace.workspaceLook} large />, pinned: true, from }
+    if (tile) return { key: tileKey(tile), ghost: <WorkspaceIcon label={tile.workspace.workspaceLabel} {...tile.workspace.workspaceLook} large />, pinned: true, sourceZone: SIDEBAR_ZONE, from }
     const chatId = element.closest('[data-chat-key]')?.getAttribute('data-chat-key')
     const chat = chatId ? byId.get(chatId) : undefined
     const workspaceId = chat?.workspaceId ?? element.closest('[data-workspace-id]')?.getAttribute('data-workspace-id')
@@ -193,6 +194,7 @@ const WorkspaceNavList = ({
   const pinTrigger = usePinTrigger(pinSourceOf)
   const dropRef = useRef<HTMLDivElement>(null)
   usePinZone({
+    id: SIDEBAR_ZONE,
     has: (key) => tileKeys.includes(key),
     // Among the tiles as they are laid out without the one being dragged, whatever each is.
     place: (_, x, y) => {
@@ -204,7 +206,7 @@ const WorkspaceNavList = ({
       return rail || at === undefined ? { over: false, at: 0 } : { over: true, at }
     },
     drop: (source, at) => {
-      if (source.pinned) {
+      if (source.sourceZone === SIDEBAR_ZONE) {
         const moved = tileKeys.filter((key) => key !== source.key)
         moved.splice(at, 0, source.key)
         return onReorderPinned?.(moved)
@@ -221,6 +223,9 @@ const WorkspaceNavList = ({
     tileIcon: (key) => tileIconIn(dropRef.current, key),
   })
   const drag = usePinDrag()
+  const sidebarDrag = drag && (drag.sourceZone === SIDEBAR_ZONE || drag.landedZone === SIDEBAR_ZONE || (!tileKeys.includes(drag.key) && !drag.result))
+    ? { ...drag, over: drag.overZone === SIDEBAR_ZONE, pinned: drag.sourceZone === SIDEBAR_ZONE }
+    : undefined
 
   // Taller than half the sidebar's list, the tiles would leave little room under them, or none, and
   // push what is pinned out of reach: they scroll with the list then, rather than over it.
@@ -344,7 +349,7 @@ const WorkspaceNavList = ({
           onSelect={(tile) => (tile.kind === 'workspace' ? onSelectWorkspace(tile.workspace.id) : onSelectApp?.(tile.app.id))}
           onReorder={onReorderPinned}
           // The area does not open for what it has already.
-          drag={drag?.alreadyPinned ? undefined : drag}
+          drag={sidebarDrag}
           dropRef={dropRef}
         />
       )}

@@ -9,6 +9,7 @@ import { ConnectButton, expiredConnectionsSummary } from '@/components/ConnectBu
 import { LogoIcon } from '@/components/LogoIcon'
 import { ServiceLogo } from '@/components/ServiceLogo'
 import { FOCUS_RING } from '@/components/focusRing'
+import { usePinHover } from './pinDrag'
 import { useWorkspaceUnderlay } from './useWorkspaceUnderlay'
 import type { SidebarChat } from './SidebarChatItem'
 import type { SidebarActions } from './SidebarMenus'
@@ -206,13 +207,17 @@ export const Sidebar = ({
 }: SidebarProps) => {
   const narrow = useNarrowScreen()
   const rows = layout === 'rows'
+  // Hovering a dragged workspace or gadget over the Home button navigates home so it can be dropped into StartShortcuts.
+  const homeHover = usePinHover(onGoHome)
   const home = (
-    <Button
-      icon={logoUrl ? <img src={logoUrl} alt="" className="size-[1.5em] object-contain" /> : <LogoIcon />}
-      aria-label="Home"
-      onClick={onGoHome}
-      className="[&>svg]:size-[1.5em]"
-    />
+    <span ref={homeHover.ref} className="inline-flex">
+      <Button
+        icon={logoUrl ? <img src={logoUrl} alt="" className="size-[1.5em] object-contain" /> : <LogoIcon />}
+        aria-label="Home"
+        onClick={onGoHome}
+        className={cn('[&>svg]:size-[1.5em]', homeHover.hovering && 'bg-kumo-tint ring-2 ring-kumo-brand/50')}
+      />
+    </span>
   )
   // In from the edge as a workspace's title is, and quiet, as it is said to everyone all along.
   const said = announcement && (

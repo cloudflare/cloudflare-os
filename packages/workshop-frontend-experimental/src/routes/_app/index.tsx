@@ -1,22 +1,36 @@
 import { useCallback, useRef, useState } from 'react'
-import { createFileRoute, useNavigate, useRouterState } from '@tanstack/react-router'
-import { spotFor, validateAsideParam } from '@/aside/asideItems'
+import { createFileRoute, useNavigate, useRouter, useRouterState } from '@tanstack/react-router'
+import { outputPage, spotFor, validateAsideParam } from '@/aside/asideItems'
 import { rememberShown } from '@/aside/lastShown'
 import { carryAside } from '@/aside/useAsideNavigation'
-import { greeting } from '@/chat/greeting'
 import { ChatHeader } from '@/blocks/ChatHeader'
+import { shortcutKey, type StartShortcutChoice, type StartShortcutsProps } from '@/blocks/StartShortcuts'
+import { greeting } from '@/chat/greeting'
 import { NEW_CHAT_TITLE, NewChatPane } from '@/chat/NewChatPane'
 import { promptFromSearch } from '@/chat/promptLink'
 import { startConversation } from '@/chat/startConversation'
+import { outputKey, outputTitle } from '@/library/libraryList'
+import { useLibrary } from '@/library/OutputsFeedContext'
+import { useSidebarPinning } from '@/library/pinnedApps'
 import { startableFormats, useOutputFormats } from '@/library/useOutputFormats'
+import { useUnread } from '@/notifications/UnreadContext'
 import { newChatDraftKey } from '@/prefs/keptDrafts'
-import { usePreferences } from '@/prefs/UserPreferencesContext'
+import { appPinKey, workspacePinKey } from '@/prefs/pinKeys'
+import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { useApi } from '@/rpc/ApiContext'
+import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { UpdateNotice } from '@/settings/admin/UpdateNotice'
-import { useWorkspaces } from '@/workspaces/WorkspacesContext'
+import { leavePinOrder } from '@/workspaces/pinOrder'
+import { AUTO_SHORTCUT_SLOTS, addHybridShortcut, dismissAutoShortcut, fillHybridShortcuts, orderShortcuts, reorderHybridShortcuts, setShortcutStarred } from '@/workspaces/shortcutOrder'
+import { useFrequentVisits } from '@/workspaces/useFrequentVisits'
+import { useRecentChats } from '@/workspaces/useRecentChats'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
+import { waitingCountsOf, waitingWords } from '@/workspaces/waitingWords'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
-import { workspaceTitle } from '@/workspaces/workspaceList'
+import { chatsPaused, joinedWorkspaces, workspaceTitle } from '@/workspaces/workspaceList'
+import { useSetWorkspacePinned, useWorkspaces } from '@/workspaces/WorkspacesContext'
+import { gadgetAsks } from '@/workspaces/WorkspaceSummaries'
+import { useWorkspaceSummaries } from '@/workspaces/WorkspaceSummariesContext'
 import { useOpeningDraft } from '../-useOpeningDraft'
 
 /**
@@ -54,7 +68,10 @@ export const Route = createFileRoute('/_app/')({
 function Home() {
   const { api, user } = useApi()
   const navigate = useNavigate()
+  const router = useRouter()
   const preferences = usePreferences()
+  const { workspaceStars, starredOutputs, starOrder, dismissedAutoShortcuts } = usePreferencesSnapshot()
+  const connection = useConnectionNotice()
   const { format: formatId, workspace: namedId, open, prompt } = Route.useSearch()
   // Written in the composer as the page opens, where the page before had something to ask for,
   // or the link that was followed here does.
@@ -64,13 +81,21 @@ function Home() {
   // One the deployment does not offer starts nothing.
   const format = startableFormats(useOutputFormats(formatId !== undefined)).find(({ id }) => id === formatId)
   const workspaces = useWorkspaces()
+  const setWorkspacePinned = useSetWorkspacePinned()
+  const library = useLibrary()
+  const sidebarOf = useSidebarPinning()
+  const unread = useUnread()
+  const summaries = useWorkspaceSummaries()
+  const recentChats = useRecentChats()
   const looks = useWorkspaceLooks()
   // Those a chat can be started in, which one the user may only use is not.
-  const startable = workspaces.status === 'ready' ? workspaces.workspaces.filter(({ role }) => role !== 'use') : []
+  const startable = workspaces.status === 'ready' ? joinedWorkspaces(workspaces.workspaces) : []
+  const outputs = library.status === 'ready' ? library.outputs : []
   // One that is not listed is not chosen, so what the page says is what sending does. Until the
   // list is read, the one named is taken at its word, so that a message sent meanwhile goes there.
   const startsIn = workspaces.status === 'loading' || startable.some(({ id }) => id === namedId) ? namedId : undefined
   const chosen = startable.find(({ id }) => id === startsIn)
+  const frequentVisits = useFrequentVisits(startsIn === undefined)
   // The new workspace it starts in, made before it is sent where its commands are looked for or
   // a connection is added to it first, either of which needs a workspace. Until it has a chat the
   // backend leaves it out of the list (a provisional workspace), so one that is never sent leaves
@@ -103,10 +128,6 @@ function Home() {
       overseer[Symbol.dispose]()
     }
   }, [api, startIn])
-  // With none to choose, there is nothing to pick but a new workspace, so it is left out. Kept
-  // while the list loads, so that it does not pop in under the composer for whoever has some,
-  // unless one is named, which it could not say the title of until then.
-  const offersChoice = workspaces.status === 'loading' ? namedId === undefined : startable.length > 0
   // As the chat's will be, in the workspace it starts in; a new one is named once it is listed.
   const chatHeader = (
     <ChatHeader
@@ -121,6 +142,155 @@ function Home() {
       title={NEW_CHAT_TITLE}
     />
   )
+  // Starred workspaces and library items as shortcuts under the composer on the bare start page,
+  // with remaining slots (up to AUTO_SHORTCUT_SLOTS) filled by backend visit frecency.
+  // Left out once a workspace is chosen (`/?workspace=`), which is starting a chat there.
+  let shortcuts: StartShortcutsProps | undefined
+  if (startsIn === undefined) {
+    const workspaceById = new Map(startable.map((workspace) => [workspace.id, workspace]))
+    const outputByKey = new Map(outputs.map((output) => [outputKey(output), output]))
+    const starredWorkspaceIds = new Set(workspaceStars)
+    const starredOutputKeys = new Set(starredOutputs.map(outputKey))
+
+    const workspaceEntry = (workspace: typeof startable[number]) => {
+      const title = workspaceTitle(workspace)
+      const key = workspacePinKey(workspace.id)
+      return {
+        key,
+        lastActive: workspace.lastActive.getTime(),
+        shortcut: {
+          kind: 'workspace' as const,
+          workspace: {
+            id: workspace.id,
+            title,
+            workspaceLabel: workspaceLabel(title),
+            workspaceLook: looks[workspace.id],
+            unread: unread?.totals.workspaces.has(workspace.id),
+            attention: waitingWords(waitingCountsOf(summaries.workspaces.get(workspace.id), recentChats.waiting.get(workspace.id) ?? 0)),
+            chatsPaused: chatsPaused(workspace),
+            href: router.buildLocation({ to: '/workspace/$workspaceId', params: { workspaceId: workspace.id } }).href,
+            pinned: workspace.pinned === true,
+          },
+        },
+      }
+    }
+
+    const outputEntry = (output: typeof outputs[number]) => {
+      const key = appPinKey(output)
+      const page = outputPage(output)
+      return {
+        key,
+        lastActive: output.lastActive.getTime(),
+        shortcut: {
+          kind: 'app' as const,
+          app: {
+            id: key,
+            title: outputTitle(output),
+            icon: output.output?.icon,
+            waiting: gadgetAsks(summaries, output.workspaceId, output.workpieceId),
+            href: router.buildLocation(page).href,
+            pinned: sidebarOf(output).pinned,
+          },
+        },
+      }
+    }
+
+    // Unplaced stars keep their saved order (from before `starOrder` existed), while newly starred
+    // items always append via `setShortcutStarred`.
+    const starredItems = [
+      ...workspaceStars.flatMap((id) => {
+        const workspace = workspaceById.get(id)
+        return workspace ? [workspaceEntry(workspace)] : []
+      }),
+      ...starredOutputs.flatMap((ref) => {
+        const output = outputByKey.get(outputKey(ref))
+        return output ? [outputEntry(output)] : []
+      }),
+    ]
+    const ordered = orderShortcuts(starredItems, starOrder)
+    const customKeys = ordered.map(({ key }) => key)
+    const candidates = [
+      ...startable.map(workspaceEntry),
+      ...outputs.map(outputEntry),
+    ]
+    const hybrid = fillHybridShortcuts({
+      starred: ordered,
+      candidates,
+      frequentVisits,
+      dismissed: dismissedAutoShortcuts,
+    })
+    const hybridKeys = hybrid.map(({ key }) => key)
+
+    // Unstarred workspaces and outputs offered by "+ Add shortcut", latest active first.
+    const addable: StartShortcutChoice[] = [
+      ...startable
+        .filter(({ id }) => !starredWorkspaceIds.has(id))
+        .map((workspace) => ({
+          at: workspace.lastActive.getTime(),
+          choice: {
+            kind: 'workspace' as const,
+            key: workspacePinKey(workspace.id),
+            label: workspaceTitle(workspace),
+            workspaceLabel: workspaceLabel(workspaceTitle(workspace)),
+            workspaceLook: looks[workspace.id],
+          },
+        })),
+      ...outputs
+        .filter((output) => !starredOutputKeys.has(outputKey(output)))
+        .map((output) => ({
+          at: output.lastActive.getTime(),
+          choice: {
+            kind: 'app' as const,
+            key: appPinKey(output),
+            label: outputTitle(output),
+            icon: output.output?.icon,
+            category: output.output ? ('other' as const) : ('app' as const),
+          },
+        })),
+    ]
+      .toSorted((a, b) => b.at - a.at)
+      .map(({ choice }) => choice)
+
+    shortcuts = {
+      shortcuts: hybrid.map(({ shortcut, suggested }) => ({ ...shortcut, ...(suggested ? { suggested: true } : {}) })),
+      addable,
+      autoSlots: AUTO_SHORTCUT_SLOTS,
+      onSelect: (shortcut) => {
+        if (shortcut.kind === 'workspace') {
+          void navigate({ to: '/workspace/$workspaceId', params: { workspaceId: shortcut.workspace.id } })
+          return
+        }
+        const output = outputs.find((each) => appPinKey(each) === shortcut.app.id)
+        if (output) void navigate(outputPage(output))
+      },
+      onAdd: (key, at) => {
+        if (!connection?.blocked()) addHybridShortcut(preferences, hybridKeys, customKeys, key, at)
+      },
+      onKeep: (shortcut) => {
+        if (!connection?.blocked()) setShortcutStarred(preferences, shortcutKey(shortcut), true)
+      },
+      onRemove: (shortcut) => {
+        if (connection?.blocked()) return
+        const key = shortcutKey(shortcut)
+        if (shortcut.suggested) dismissAutoShortcut(preferences, key)
+        else setShortcutStarred(preferences, key, false, undefined, undefined, { dismiss: true })
+      },
+      onReorder: (keys, movedKey) => {
+        if (!connection?.blocked()) reorderHybridShortcuts(preferences, hybridKeys, customKeys, keys, movedKey)
+      },
+      onPinChange: (shortcut, pinned) => {
+        if (connection?.blocked()) return
+        if (shortcut.kind === 'workspace') {
+          leavePinOrder(preferences, workspacePinKey(shortcut.workspace.id))
+          void setWorkspacePinned(shortcut.workspace.id, pinned).catch(() => undefined)
+          return
+        }
+        const output = outputs.find((each) => appPinKey(each) === shortcut.app.id)
+        if (output) sidebarOf(output).onPinnedChange(pinned)
+      },
+    }
+  }
+
   return (
     <NewChatPane
       // In a workspace, under it, as its chats are; otherwise a newer release of the deployment,
@@ -128,14 +298,14 @@ function Home() {
       header={chosen ? chatHeader : <UpdateNotice onOpen={() => navigate({ to: '/settings', search: { section: 'admin-updates' } })} />}
       sendingHeader={chatHeader}
       greeting={greeting(user.name, about)}
+      workspaceHero={chosen && {
+        id: chosen.id,
+        title: workspaceTitle(chosen),
+        label: workspaceLabel(chosen.title),
+        look: looks[chosen.id],
+      }}
       format={format && { noun: format.noun, icon: format.icon, onRemove: () => navigate({ to: '/', search: (previous: NewChatSearch) => ({ ...previous, format: undefined }), replace: true }) }}
-      // In place, so that the draft stays and going back does not step through each choice.
-      // What was shown beside one workspace is not another's.
-      workspace={offersChoice ? {
-        workspaces: startable.map((workspace) => ({ id: workspace.id, title: workspaceTitle(workspace), label: workspaceLabel(workspace.title), look: looks[workspace.id] })),
-        value: startsIn,
-        onValueChange: (id) => navigate({ to: '/', search: (previous: NewChatSearch) => ({ ...previous, workspace: id, open: undefined }), replace: true }),
-      } : undefined}
+      shortcuts={shortcuts}
       initialText={draft}
       draftKey={newChatDraftKey(user.id)}
       startIn={startIn}
