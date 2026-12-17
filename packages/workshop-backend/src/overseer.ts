@@ -526,8 +526,6 @@ type CreationChoice = {
 type ApplyingGatekeeperFacet = Fetcher<Gatekeeper<any> &
     Required<Pick<Gatekeeper<any>, "applyActions" | "applyAction" | "stageActions">>>;
 
-// Whether `error` is how Workers RPC refuses a member the gatekeeper does not implement, such as an
-// optional one of Gatekeeper's.
 function defaultBlueprintBindingTitle(record: GatekeeperRecord, bindingName?: string): string {
   return record.resourceTitle || bindingName || "Connection";
 }
