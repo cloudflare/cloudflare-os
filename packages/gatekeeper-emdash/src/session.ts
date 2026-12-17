@@ -2176,6 +2176,17 @@ export class Actions {
       }
       if (
         dispatched &&
+        x.ref.kind === "MediaLibrary" &&
+        x.method === "move" &&
+        e instanceof ProviderError &&
+        e.status === 404 &&
+        e.code === "NOT_FOUND"
+      )
+        throw new ActionApplyError(
+          "EmDash could not find the asset or destination folder. Select the asset and folder again.",
+        );
+      if (
+        dispatched &&
         ((x.ref.kind === "MediaLibrary" && x.method === "createFolder") ||
           (x.ref.kind === "MediaFolder" && x.method === "rename")) &&
         e instanceof ProviderError &&

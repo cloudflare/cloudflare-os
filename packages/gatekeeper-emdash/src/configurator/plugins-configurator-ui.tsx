@@ -18,6 +18,14 @@ function prefill(resourceUrl: string) {
     .join(",");
 }
 
+// The URL identifies a Workshop binding and its retained call results.
+// Reordering identical name/definition pairs must not replace it.
+function unchanged(tools: string | null, original: string) {
+  return (
+    tools?.split(",").toSorted().join(",") === prefill(original).split(",").toSorted().join(",")
+  );
+}
+
 function toolName(id: string) {
   return id.split(":")[0];
 }
@@ -35,12 +43,12 @@ export default {
       tools.length <= 50 &&
       tools.every(Boolean) &&
       new Set(tools).size === tools.length &&
-      ((!!values.original && values.tools === prefill(values.original)) ||
+      ((!!values.original && unchanged(values.tools, values.original)) ||
         ids.every((id) => /^[^:]+:[a-f0-9]{64}$/.test(id)))
     );
   },
   resourceUrl({ values, ui }) {
-    if (values.original && values.tools === prefill(values.original))
+    if (values.original && unchanged(values.tools, values.original))
       return ui.selected(values.original);
     return ui.selected(values.tools ?? "");
   },

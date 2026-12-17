@@ -411,7 +411,12 @@ describe("resource grants", () => {
       expect(await pluginPicker.resourceUrl({ values, ui })).toBe(resourceUrl);
       if (resourceUrl.includes("v2.")) {
         expect(values.tools).toBe("example__one:" + a + ",example__two:" + b);
-        values.tools = values.tools.split(",")[1];
+        const [one, two] = values.tools.split(",");
+        values.tools = two + "," + one;
+        expect(await pluginPicker.resourceUrl({ values, ui })).toBe(resourceUrl);
+        values.tools = two + ",example__one:" + b;
+        expect(await pluginPicker.resourceUrl({ values, ui })).toBe(values.tools);
+        values.tools = two;
         expect(pluginPicker.isReady({ values })).toBe(true);
         expect(await pluginPicker.resourceUrl({ values, ui })).toBe("example__two:" + b);
       } else {
@@ -17069,6 +17074,24 @@ describe("domain behavior and observer coverage", () => {
     expect(await list("text/plain, image/")).toHaveLength(2);
     expect(await list("audio/, video/")).toEqual([]);
     expect(await list("image/png, application/pdf")).toMatchObject([{ id: "moved" }]);
+  });
+  it.each([
+    [404, "NOT_FOUND", false],
+    [404, "MEDIA_UPDATE_ERROR", true],
+    [500, "NOT_FOUND", true],
+    [500, "MEDIA_UPDATE_ERROR", true],
+  ] as const)("classifies media move response %s %s", async (status, code, unknown) => {
+    const { session, actions, queue, send } = setup();
+    const library = await session({ kind: "MediaLibrary" });
+    await library.write("move", { id: "photo", folderId: "dest" });
+    send.mockRejectedValueOnce(new ProviderError(status, code));
+    const { failed } = await actions.applyResult(queue.submitAction.mock.calls[0][0]);
+    expect(send).toHaveBeenCalledWith("PUT", "media/photo", { folderId: "dest" }, undefined);
+    expect(!!failed?.outcomeUnknown).toBe(unknown);
+    if (!unknown) {
+      expect(failed?.retryable).toBe(false);
+      expect(failed?.message).toContain("Select the asset and folder again");
+    }
   });
   it("retains media metadata history after deletion without implying access to file bytes", async () => {
     const { api, session, get, queue } = setup();

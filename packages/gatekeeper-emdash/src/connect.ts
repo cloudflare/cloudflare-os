@@ -421,7 +421,8 @@ export class EmDashAccount extends McpAccountBase<Env> {
     // Read the profile once. The same response verifies the Administration
     // card and pins a verified actor to this connection.
     const needsProfile = paths.delete("auth/me");
-    const result = await this.#probeAccess(server, accessToken, paths, discover);
+    const requireMcp = !discover && types.includes("plugin-tools");
+    const result = await this.#probeAccess(server, accessToken, paths, discover, requireMcp);
     const token = accessToken ?? this.staticToken(server);
     if (!token) throw new Error("EmDash requires authentication.");
     // Onboarding does not select a card. Retain only the types with a
@@ -531,6 +532,7 @@ export class EmDashAccount extends McpAccountBase<Env> {
     accessToken: string | null,
     paths: Set<string>,
     discover: boolean,
+    requireMcp: boolean,
   ) {
     try {
       const result = await probeMcp(
@@ -541,7 +543,7 @@ export class EmDashAccount extends McpAccountBase<Env> {
         throw new Error("This site did not require authentication.");
       return { ...result, info: {} };
     } catch (error) {
-      if (server.auth !== "token") throw error;
+      if (server.auth !== "token" || requireMcp) throw error;
       // EmDash can disable MCP independently of the REST API. Require a real
       // authenticated read before accepting a REST-only personal token.
       const token = this.staticToken(server);
@@ -619,6 +621,7 @@ function form(
         ? "Sign in with OAuth to add permissions. Workshop cannot verify that a personal token preserves existing permissions. To switch to one, reconnect explicitly or connect a separate account."
         : "Sign in on your EmDash site or use a personal access token from your profile. Only connect sites you trust."
     }</p>
+    ${scopes.includes("mcp:tools") ? "<p>Plugin tools require MCP. Enable MCP on the site before connecting or replacing a personal token for this card.</p>" : ""}
     ${failed ? '<p class="err" role="alert">Could not connect. Check the HTTPS site address and account access.' + (selection.oauthOnly ? "" : " Use a token that can read the selected card. To add permissions, use a token that can read both the existing and requested resources, sign in with OAuth, or connect a separate account.") + "</p>" : ""}
     <form method="post" action="${escapeHtml(path)}">
     <label for="site">EmDash site</label><input type="url" id="site" name="site" placeholder="https://example.com" required value="${escapeHtml(origin)}" ${origin ? "readonly" : "autofocus"}>

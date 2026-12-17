@@ -399,6 +399,37 @@ export class Test extends DurableObject {
         throw new Error("bad handoff " + handoff.status);
       return { user: this.ctx.exports.GatekeeperUserImpl({ props: { accountObjectId } }), url };
     };
+    if (mode === "MCP") {
+      const resourceTypeIds = ["plugin-tools", "asset"];
+      const first = await vendor.connectAccount(this.ctx.exports.Callback({}), { resourceTypeIds });
+      const { user: plugins } = await connect("ec_pat_example", resourceTypeIds);
+      const rotation = await plugins.reconnect();
+      for (const link of [first.url, rotation.url]) {
+        const form = await worker.fetch(new Request(link), this.env, this.ctx);
+        if (!(await form.text()).includes("Plugin tools require MCP"))
+          throw Error("missing plugin requirement on the connect form");
+        const result = await worker.fetch(
+          new Request(link, {
+            method: "POST",
+            headers: { Origin: new URL(link).origin },
+            body: new URLSearchParams({
+              site: "https://site.example.org:8443",
+              token: "ec_pat_rest",
+              replace: "yes",
+            }),
+          }),
+          this.env,
+          this.ctx,
+        );
+        if (result.status !== 400 || !(await result.text()).includes("Plugin tools require MCP"))
+          throw Error("accepted a REST-only plugin connection");
+      }
+      const config = await plugins.startResourceConfigurator("plugin-tools");
+      using active = config.ui;
+      const page = await active.browse({ parentId: "root", query: "extra__check", cursor: null });
+      if (page.items.length !== 1) throw Error("token rotation lost the old plugin connection");
+      await connect("ec_pat_rest", ["asset"]);
+    }
     const { user: pickerUser, url } = await connect(
       "ec_pat_example",
       mode === "MCP" ? specs.map((spec) => spec.id) : undefined,

@@ -442,12 +442,15 @@ test.each(["MCP", "REST"])("connect, edit, verify and reconnect through %s", asy
         "Bearer ec_pat_analyzer",
         "Bearer ec_pat_media",
         "Bearer ec_pat_rotated",
+        "Bearer ec_pat_rest",
         "Bearer ec_pat_example",
         "Bearer ec_pat_staged",
         "Bearer ec_pat_another",
       ].includes(req.headers.get("Authorization"))
     )
       return new Response(null, { status: 401 });
+    if (req.headers.get("Authorization") === "Bearer ec_pat_rest" && path === "mcp")
+      return new Response(null, { status: 404 });
     if (
       ["Bearer ec_pat_media", "Bearer ec_pat_rotated"].includes(req.headers.get("Authorization"))
     ) {
