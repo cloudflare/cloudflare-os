@@ -20,6 +20,7 @@ type Decision = 'approve' | 'deny'
 export const transferConsequences = (transfer: NonNullable<AdminContentRequest['transfer']>): string =>
   `${transfer.newOwner} becomes the owner at once, or once they open it and confirm their accounts. ` +
   'Built-in connections and the admin connection are removed, so a gadget bound to one has to be bound again. ' +
+  'A transfer of it still waiting for another new owner to open it is replaced. ' +
   (transfer.keepPreviousOwner
     ? 'The previous owner stays as a collaborator who can edit.'
     : 'The previous owner loses access, and the share links they made and every copy of anyone’s link stop working.')

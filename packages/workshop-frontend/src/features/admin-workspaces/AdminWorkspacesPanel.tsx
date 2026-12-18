@@ -47,6 +47,19 @@ const queryFor = ({ owner, query }: Filter, cursor?: string): AdminWorkspaceQuer
 const namesOwner = (request: AdminContentRequest, { owner }: AdminWorkspaceRecord) =>
   request.workspaceOwner === owner.id || owner.id.length > MAX_ADMIN_AUDIT_ARG_LENGTH
 
+// The workspace with this id, as the directory lists it. Its search matches titles and owners as
+// well as ids, in id order, so the pages are followed until the id is found or passed.
+const findWorkspace = async (admin: RpcStub<AdminApi>, id: string): Promise<AdminWorkspaceRecord | undefined> => {
+  let cursor: string | undefined
+  do {
+    const page = await admin.listWorkspaces(queryFor({ owner: '', query: id }, cursor))
+    const found = page.workspaces.find((workspace) => workspace.id === id)
+    if (found || page.workspaces.some((workspace) => workspace.id > id)) return found
+    cursor = page.nextCursor
+  } while (cursor !== undefined)
+  return undefined
+}
+
 type RequestsUnderWay = {
   waiting?: AdminContentRequest
   held?: AdminContentRequest
@@ -106,6 +119,20 @@ export type TransferOutcomes = {
 
 /** Before any transfer has been asked for. */
 export const NO_TRANSFER_OUTCOMES: TransferOutcomes = { results: null, moved: {}, inFlight: 0, settled: 0 }
+
+/**
+ * What the tab remembers once a decision on a request has settled, wherever on the admin page it
+ * was made: the workspaces are to be listed again, and one that changed hands as it was approved
+ * is held out of another transfer while the directory still lists it under `from`, the owner it
+ * left, which is the request's unless the caller has the directory's.
+ */
+export const transferDecided = (
+  held: TransferOutcomes, approved?: AdminContentRequest, from = approved?.workspaceOwner,
+): TransferOutcomes => {
+  const settled = { ...held, settled: held.settled + 1 }
+  if (!approved?.transfer?.completed || from === undefined) return settled
+  return { ...settled, moved: { ...held.moved, [approved.workspaceId]: { from, to: approved.transfer.newOwner } } }
+}
 
 const LOST_REPLY = 'Not confirmed: the reply never came, so it may have gone through. Check this ' +
   'workspace here or in the Audit tab before trying again.'
@@ -235,8 +262,8 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
         // listed here, and would keep its guard for a later transfer back to find.
         for (const id of Object.keys(moved)) {
           if (page.workspaces.some((workspace) => workspace.id === id)) continue
-          admin.listWorkspaces({ query: id, limit: 1 }).then(
-            (found) => { if (!stale) retireMoved(found.workspaces.filter((workspace) => workspace.id === id)) },
+          findWorkspace(admin, id).then(
+            (found) => { if (!stale && found) retireMoved([found]) },
             (err: unknown) => logRpcFailure('Failed to look up a transferred workspace:', err),
           )
         }
@@ -331,6 +358,11 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
   const selectable = shown.filter((workspace) => !blocked(workspace))
   const selected = selectable.filter((workspace) => selectedIds.has(workspace.id))
   const pending = requests.filter((request) => request.transfer !== undefined && request.state === 'pending')
+  // Who the workspace a pending request is for is already held for, as its row says.
+  const heldFor = ({ workspaceId }: AdminContentRequest) => {
+    const workspace = shown.find(({ id }) => id === workspaceId)
+    return workspace && requestsOf(workspace, requests).held?.transfer?.newOwner
+  }
 
   const toggle = (id: string) => {
     setHint(false)
@@ -487,20 +519,14 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
                   request={request}
                   userId={userId}
                   approvable
+                  replaces={heldFor(request)}
                   superAdmin={superAdmin}
                   onDecided={(approved) => {
                     refocus.current = true
                     // Through what the admin page keeps, so that the tab lists again if it was
                     // left and come back to while the decision was on its way.
-                    onOutcomesChange((held) => {
-                      const settledNow = { ...held, settled: held.settled + 1 }
-                      // One that changed hands as it was approved may still be listed under the
-                      // owner it left, as after a transfer asked for here.
-                      if (!approved?.transfer?.completed) return settledNow
-                      const { workspaceId, workspaceOwner, transfer: { newOwner } } = approved
-                      const from = shown.find((workspace) => workspace.id === workspaceId)?.owner.id ?? workspaceOwner
-                      return { ...settledNow, moved: { ...held.moved, [workspaceId]: { from, to: newOwner } } }
-                    })
+                    const listedOwner = shown.find((workspace) => workspace.id === request.workspaceId)?.owner.id
+                    onOutcomesChange((held) => transferDecided(held, approved, listedOwner))
                     reload()
                   }}
                 />

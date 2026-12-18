@@ -16,7 +16,7 @@ import { AdminModelsPanel } from './features/ai-models/AdminModelsPanel'
 import { AdminUpdatesPanel } from './features/deployment-updates/AdminUpdatesPanel'
 import { AdminAuditPanel } from './features/admin-audit/AdminAuditPanel'
 import {
-  AdminWorkspacesPanel, NO_TRANSFER_OUTCOMES, type TransferOutcomes,
+  AdminWorkspacesPanel, NO_TRANSFER_OUTCOMES, transferDecided, type TransferOutcomes,
 } from './features/admin-workspaces/AdminWorkspacesPanel'
 import { auditFilterOf } from './features/admin-audit/auditFilter'
 import { auditSettingsOf, type AuditSettings } from './features/admin-audit/auditSettings'
@@ -586,6 +586,7 @@ export default function AdminPage() {
           onSettingsChanged={() => reloadAuditSettings(() => admin.api.getSettings())}
           filter={auditFilter}
           onFilterChange={(filter) => void navigate({ to: '/admin', search: { tab: 'audit', ...filter }, replace: true })}
+          onRequestDecided={(approved) => setTransferOutcomes((held) => transferDecided(held, approved))}
         />
       )}
 

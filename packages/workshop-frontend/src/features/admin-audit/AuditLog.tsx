@@ -73,7 +73,8 @@ export const AuditLog = ({
   filter: AuditFilter
   onFilterChange: (filter: AuditFilter) => void
   /** Called once a decision on a request has settled, to load the log again. */
-  onDecided: () => void
+  /** Called once a decision on a request settles, with the request as an approval left it. */
+  onDecided: (approved?: AdminContentRequest) => void
   /** Whether the level in force is Content, at which requests are made and approved: the Pending
    * filter is offered, and a pending request's Approve (see AuditFilters, RequestDecision). */
   contentLevel: boolean
@@ -210,9 +211,9 @@ export const AuditLog = ({
   // listing, and a page that did not load lists nothing.
   const decided = useRef(false)
   const pageRetry = useRef<HTMLButtonElement>(null)
-  const decide = () => {
+  const decide = (approved?: AdminContentRequest) => {
     decided.current = true
-    onDecided()
+    onDecided(approved)
   }
   useEffect(() => {
     if (!decided.current || busy || (listing && !failed)) return

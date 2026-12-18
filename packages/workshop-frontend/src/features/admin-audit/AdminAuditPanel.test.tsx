@@ -293,11 +293,13 @@ describe('AdminAuditPanel', () => {
     userId: string | null = 'admin',
   ) => {
     const onSettingsChanged = vi.fn<() => Promise<void>>(async () => {})
+    const onRequestDecided = vi.fn<(approved?: AdminContentRequest) => void>()
     let filter = initialFilter
     let reported = settings
     const draw = () => root.render(
       <AdminAuditPanel
         admin={admin as unknown as RpcStub<AdminApi>}
+        onRequestDecided={onRequestDecided}
         userId={userId ?? undefined}
         settings={reported}
         onSettingsChanged={onSettingsChanged}
@@ -314,7 +316,7 @@ describe('AdminAuditPanel', () => {
       draw()
     })
     await show(settings)
-    return { ...admin, onSettingsChanged, onFilterChange, show }
+    return { ...admin, onSettingsChanged, onFilterChange, onRequestDecided, show }
   }
 
   const hasButton = (name: string) =>
@@ -1581,7 +1583,7 @@ describe('AdminAuditPanel', () => {
         grantRecord({ method: 'requestOwnershipTransfer', transfer }),
       ]))
       admin.listContentAccessRequests.mockResolvedValue([contentRequest({ transfer })])
-      await render(settingsWith({ superAdmin: true }), admin, {}, 'second-admin')
+      const { onRequestDecided } = await render(settingsWith({ superAdmin: true }), admin, {}, 'second-admin')
 
       expect(admin.listContentAccessRequests).toHaveBeenLastCalledWith({ pending: true, ids: ['request-1'] })
       expect(kindCell(0).textContent).toContain('Ownership transfer')
@@ -1590,8 +1592,12 @@ describe('AdminAuditPanel', () => {
       expect(detail(details, 'New owner')).toBe('new-owner@example.test')
       expect(detail(details, 'Previous owner')).toBe('To lose access')
 
-      await click(within(details, 'Approve'))
+      // Each control says which transfer it decides.
+      await click(within(details, 'Approve the transfer of Quarterly report (ws-titled) to new-owner@example.test'))
       expect(admin.approveOwnershipTransfer).toHaveBeenCalledExactlyOnceWith('request-1')
+      // The admin page hears what the approval came to, for its other tabs.
+      expect(onRequestDecided).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ id: 'request-1', state: 'approved' }))
       expect(admin.approveContentAccess).not.toHaveBeenCalled()
       expect(addToast).toHaveBeenCalledWith(expect.objectContaining({
         title: 'Approved: Quarterly report', description: 'new-owner@example.test now owns it.',

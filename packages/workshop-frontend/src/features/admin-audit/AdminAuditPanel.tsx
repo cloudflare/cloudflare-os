@@ -3,7 +3,7 @@ import { Button, Loader, Select, Table, useKumoToastManager } from '@cloudflare/
 import { ArrowsClockwise } from '@phosphor-icons/react'
 import type { RpcStub } from 'capnweb'
 import { ADMIN_WORKSPACE_ACCESS_LEVELS, MAX_ADMIN_AUDIT_RETENTION_DAYS } from '@gadgets/workshop-shared/api'
-import type { AdminApi, AdminAuditStats, AdminWorkspaceAccess } from '@gadgets/workshop-shared/api'
+import type { AdminApi, AdminAuditStats, AdminContentRequest, AdminWorkspaceAccess } from '@gadgets/workshop-shared/api'
 import { DurationSetting } from '../../components/DurationSetting'
 import { logRpcFailure, rpcFailureDescription } from '../../rpcErrors'
 import { ACCESS_LEVEL_NAMES, CONTENT_ABOVE_MAX_HELP, CONTENT_ACCESS_HELP } from './accessNames'
@@ -27,6 +27,9 @@ type AdminAuditPanelProps = {
   /** The log's filters, which the admin page keeps in its URL. */
   filter: AuditFilter
   onFilterChange: (filter: AuditFilter) => void
+  /** Called once a decision on a request settles, with the request as an approval left it: the
+   * admin page's other tabs show requests too. */
+  onRequestDecided: (approved?: AdminContentRequest) => void
 }
 
 const CARD = 'bg-kumo-elevated border border-kumo-line rounded-xl p-6'
@@ -181,7 +184,7 @@ const accessRank = (level: AdminWorkspaceAccess) => ADMIN_WORKSPACE_ACCESS_LEVEL
  * itself, filtered and a page at a time, and the settings that bound admin access to workspaces and
  * users' accounts, and the log's retention.
  */
-export const AdminAuditPanel = ({ admin, userId, settings, onSettingsChanged, filter, onFilterChange }: AdminAuditPanelProps) => {
+export const AdminAuditPanel = ({ admin, userId, settings, onSettingsChanged, filter, onFilterChange, onRequestDecided }: AdminAuditPanelProps) => {
   const toasts = useKumoToastManager()
   // Each load is one value of this; a new one supersedes those before it.
   const [loads, setLoads] = useState(0)
@@ -326,7 +329,10 @@ export const AdminAuditPanel = ({ admin, userId, settings, onSettingsChanged, fi
             userId={userId}
             filter={filter}
             onFilterChange={onFilterChange}
-            onDecided={reload}
+            onDecided={(approved) => {
+              reload()
+              onRequestDecided(approved)
+            }}
             // Below Content a request and an approval are refused.
             contentLevel={access.effective === 'content'}
             superAdmin={settings.superAdmin}

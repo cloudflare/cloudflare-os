@@ -29,6 +29,7 @@ type Decision = 'approve' | 'deny'
 export const transferConsequences = (transfer: NonNullable<AdminContentRequest['transfer']>): string =>
   `${transfer.newOwner} becomes the owner at once, or once they open it and confirm their accounts. ` +
   'Built-in connections and the admin connection are removed, so a gadget bound to one has to be bound again. ' +
+  'A transfer of it still waiting for another new owner to open it is replaced. ' +
   (transfer.keepPreviousOwner
     ? 'The previous owner stays as a collaborator who can edit.'
     : 'The previous owner loses access, and the share links they made and every copy of anyone’s link stop working.')
@@ -67,9 +68,12 @@ export const transferOutcome = ({ state, transfer, workspaceId }: AdminContentRe
  * so that the log loads again with the decision's record and without the request as pending. It
  * is given the request as an approval the server answered left it.
  */
-export const RequestDecision = ({ admin, request, userId, approvable, superAdmin, onDecided }: {
+export const RequestDecision = ({ admin, request, userId, approvable, superAdmin, replaces, onDecided }: {
   admin: RpcStub<AdminApi>
   request: AdminContentRequest
+  /** Who an approved transfer of the workspace already waits for, where the caller knows: said
+   * beside Approve, which replaces it. */
+  replaces?: string
   /** The signed-in admin, by canonical user id, once confirmed. */
   userId: string | undefined
   /** Whether the level in force is Content, below which an approval is refused. */
@@ -87,6 +91,8 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
   const title = request.workspaceTitle || 'Untitled'
   const denial = own ? 'Withdraw' : 'Deny'
   const { transfer } = request
+  // Several transfers wait side by side, so each control says which it decides.
+  const which = transfer && `the transfer of ${title} (${request.workspaceId}) to ${transfer.newOwner}`
   const mayApprove = approvable && (superAdmin ?? (!own && userId !== undefined))
 
   const decide = async (decision: Decision) => {
@@ -156,6 +162,11 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
       {transfer && mayApprove && (
         <p className="text-sm text-kumo-subtle break-words">Approving it: {transferConsequences(transfer)}</p>
       )}
+      {transfer && mayApprove && replaces !== undefined && (
+        <p className="text-sm text-kumo-warning break-words">
+          It replaces the transfer waiting for {replaces} to open it.
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         {mayApprove && (
           <Button
@@ -163,6 +174,7 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
             size="sm"
             loading={deciding === 'approve'}
             disabled={busy}
+            aria-label={which && `Approve ${which}`}
             onClick={() => void decide('approve')}
           >
             Approve
@@ -173,6 +185,7 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
           size="sm"
           loading={deciding === 'deny'}
           disabled={busy}
+          aria-label={which && `${denial} ${which}`}
           onClick={() => void decide('deny')}
         >
           {denial}
