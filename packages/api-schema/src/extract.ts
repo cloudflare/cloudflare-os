@@ -23,7 +23,7 @@ import {
 } from "typescript/ast";
 import {
   type BooleanLiteralType, type Checker, type Diagnostic, ElementFlags, formatDiagnostics, IndexKind,
-  type FormatDiagnosticsHost, type IntersectionType, type NodeHandle, type NumberLiteralType, type Program, type Project,
+  type FormatDiagnosticsHost, type IntersectionType, type JSDocTagInfo, type NodeHandle, type NumberLiteralType, type Program, type Project,
   type RawCompilerOptions, type Signature, type StringLiteralType, type Symbol, SymbolFlags,
   type TupleTypeReference, type Type, TypeFlags, TypeFormatFlags, type UnionType, API,
 } from "typescript/sync";
@@ -238,14 +238,20 @@ function compare(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+/** A symbol's JSDoc as the checker gives it: the comment, and its tags. */
+interface SymbolDocs {
+  comment: string;
+  tags: readonly JSDocTagInfo[];
+}
+
 /**
  * Normalized JSDoc: the comment, then (unless `withTags` is false) its tags as text, trimmed, with
  * `\n` newlines. A parameter's comment is its `@param` text.
  */
-function docOf(checker: Checker, symbol: Symbol | undefined, withTags = true): string {
-  if (!symbol) return "";
-  const parts = [symbol.getDocumentationComment(checker)];
-  for (const tag of withTags ? symbol.getJsDocTags(checker) : []) {
+function docOf(docs: SymbolDocs | undefined, withTags = true): string {
+  if (!docs) return "";
+  const parts = [docs.comment];
+  for (const tag of withTags ? docs.tags : []) {
     const text = tag.text ?? "";
     parts.push(text ? `@${tag.name} ${text}` : `@${tag.name}`);
   }
@@ -253,15 +259,15 @@ function docOf(checker: Checker, symbol: Symbol | undefined, withTags = true): s
 }
 
 /** The text of the symbol's first `@name` JSDoc tag, normalized (`""` when bare), or undefined. */
-function tagOf(checker: Checker, symbol: Symbol | undefined, name: string): string | undefined {
-  const tag = symbol?.getJsDocTags(checker).find((t) => t.name === name);
+function tagOf(docs: SymbolDocs | undefined, name: string): string | undefined {
+  const tag = docs?.tags.find((t) => t.name === name);
   return tag && normalizeDoc(tag.text ?? "");
 }
 
 /** The symbol's {@link Tags}, or undefined when it has none left once {@link EXCLUDED_TAGS} are. */
-function tagsOf(checker: Checker, symbol: Symbol | undefined): Tags | undefined {
+function tagsOf(docs: SymbolDocs | undefined): Tags | undefined {
   const texts = new Map<string, string[]>();
-  for (const tag of symbol?.getJsDocTags(checker) ?? []) {
+  for (const tag of docs?.tags ?? []) {
     if (EXCLUDED_TAGS.includes(tag.name)) continue;
     const text = normalizeDoc(tag.text ?? "");
     texts.set(tag.name, [...texts.get(tag.name) ?? [], ...text ? [text] : []]);
@@ -333,6 +339,8 @@ class Extractor {
   /** The name each service or named shape type was given, by type id, so a revisit is a reference. */
   readonly #names = new Map<number, string>();
   readonly #taken = new Set<string>();
+  /** What {@link #once} was told, by query. */
+  readonly #answers = new Map<string, unknown>();
   /** The first service recorded, the entry: a value position may hold it (`self: Entry`) as a stub. */
   #entry: string | undefined;
 
@@ -353,11 +361,11 @@ class Extractor {
     this.#entry ??= name;
     const symbol = type.getAliasSymbol() ?? type.getSymbol();
     const service: WalkedService = {
-      doc: docOf(this.#checker, symbol),
+      doc: docOf(this.#docs(symbol)),
       methods: [],
       properties: [],
-      deprecated: tagOf(this.#checker, symbol, "deprecated"),
-      tags: tagsOf(this.#checker, symbol),
+      deprecated: tagOf(this.#docs(symbol), "deprecated"),
+      tags: tagsOf(this.#docs(symbol)),
     };
     this.services.set(name, service);
     for (const prop of this.#members(type)) {
@@ -374,7 +382,7 @@ class Extractor {
    * are reachable.
    */
   #members(type: Type): Symbol[] {
-    return this.#checker.getPropertiesOfType(type).filter((prop) => {
+    return this.#propertiesOf(type).filter((prop) => {
       const name = prop.name;
       if (name.startsWith("__@") || BRANDS.has(name) || name === "constructor" || name.startsWith("#")) return false;
       const declaration = prop.valueDeclaration ?? prop.declarations[0];
@@ -388,7 +396,7 @@ class Extractor {
 
   /** A member's type, `undefined` removed when it is optional (`x?: T` is `T | undefined`). */
   #memberType(prop: Symbol): Type {
-    const type = this.#checker.getTypeOfSymbol(prop);
+    const type = this.#typeOf(prop);
     return prop.flags & SymbolFlags.Optional ? this.#checker.getNonNullableType(type) : type;
   }
 
@@ -398,17 +406,17 @@ class Extractor {
     const signature = signatures[0]!;
     const params = signature.getParameters().map((param): SchemaParam => {
       const { name, type: shape, optional } = this.#param(param, where);
-      return { name, type: shape, optional, doc: docOf(this.#checker, param, false) };
+      return { name, type: shape, optional, doc: docOf(this.#docs(param), false) };
     });
-    const deprecated = tagOf(this.#checker, prop, "deprecated");
-    const tags = tagsOf(this.#checker, prop);
+    const deprecated = tagOf(this.#docs(prop), "deprecated");
+    const tags = tagsOf(this.#docs(prop));
     return {
       name: prop.name,
-      doc: docOf(this.#checker, prop),
+      doc: docOf(this.#docs(prop)),
       params,
       returns: this.#shape(this.#awaited(signature.getReturnType()), 0),
       ...(deprecated === undefined ? {} : { deprecated }),
-      ...(tagOf(this.#checker, prop, "mutates") === undefined ? {} : { mutates: true as const }),
+      ...(tagOf(this.#docs(prop), "mutates") === undefined ? {} : { mutates: true as const }),
       ...(tags ? { tags } : {}),
     };
   }
@@ -416,12 +424,12 @@ class Extractor {
   /** A non-method member, which a stub reads by pipelining. */
   #property(prop: Symbol): SchemaProperty {
     const optional = (prop.flags & SymbolFlags.Optional) !== 0;
-    const shape = this.#shape(this.#checker.getTypeOfSymbol(prop), 0);
-    const deprecated = tagOf(this.#checker, prop, "deprecated");
-    const tags = tagsOf(this.#checker, prop);
+    const shape = this.#shape(this.#typeOf(prop), 0);
+    const deprecated = tagOf(this.#docs(prop), "deprecated");
+    const tags = tagsOf(this.#docs(prop));
     return {
       name: prop.name,
-      doc: docOf(this.#checker, prop),
+      doc: docOf(this.#docs(prop)),
       type: optional ? withoutUndefined(shape) : shape,
       optional,
       ...(deprecated === undefined ? {} : { deprecated }),
@@ -436,7 +444,7 @@ class Extractor {
     }
     const optional = !!declaration && isParameterDeclaration(declaration)
       && (!!declaration.questionToken || !!declaration.initializer);
-    const shape = this.#shape(this.#checker.getTypeOfSymbol(param), 0);
+    const shape = this.#shape(this.#typeOf(param), 0);
     // `x?: T` is `T | undefined`; `optional` says so already.
     return { name: param.name, type: optional ? withoutUndefined(shape) : shape, optional };
   }
@@ -452,10 +460,10 @@ class Extractor {
       if (args.length === 1) return this.#awaited(args[0]!, depth + 1);
     }
     // An `RpcPromise<T>` is a `Promise` intersected with a stub, whose brand is typed `T`.
-    const brand = this.#checker.getPropertyOfType(type, "__RPC_STUB_BRAND");
+    const brand = this.#propertyOf(type, "__RPC_STUB_BRAND");
     if (brand && type.flags & TypeFlags.Intersection
       && (type as IntersectionType).getTypes().some((t) => this.#isPromise(t))) {
-      return this.#awaited(this.#checker.getTypeOfSymbol(brand), depth + 1);
+      return this.#awaited(this.#typeOf(brand), depth + 1);
     }
     return type;
   }
@@ -504,15 +512,15 @@ class Extractor {
       if (primitive) return this.#shape(primitive, depth + 1);
       return this.#named(type, () => this.#object(type, depth));
     }
-    if (this.#checker.isTupleType(type)) return this.#tuple(type as TupleTypeReference, depth);
-    if (this.#checker.isArrayType(type)) {
+    if (this.#isTuple(type)) return this.#tuple(type as TupleTypeReference, depth);
+    if (this.#isArray(type)) {
       const [element] = this.#typeArguments(type);
       return { kind: "array", element: element ? this.#shape(element, depth + 1) : { kind: "any" } };
     }
     if (flags & F.Object) {
       const builtin = this.#builtin(type, depth);
       if (builtin) return builtin;
-      if (type.getCallSignatures().length > 0 && this.#checker.getPropertiesOfType(type).length === 0) {
+      if (type.getCallSignatures().length > 0 && this.#propertiesOf(type).length === 0) {
         return this.#function(type, depth);
       }
       return this.#named(type, () => this.#object(type, depth));
@@ -528,28 +536,28 @@ class Extractor {
   #stub(type: Type, depth: number): ApiShape | undefined {
     const flags = type.flags;
     if (!(flags & (TypeFlags.Object | TypeFlags.Intersection))) return undefined;
-    const brand = this.#checker.getPropertyOfType(type, "__RPC_STUB_BRAND");
+    const brand = this.#propertyOf(type, "__RPC_STUB_BRAND");
     if (brand) {
-      const target = this.#checker.getTypeOfSymbol(brand);
+      const target = this.#typeOf(brand);
       if (target.flags & (TypeFlags.Any | TypeFlags.Unknown | TypeFlags.TypeParameter)
         || this.#isBareRpcBase(target)) {
         return { kind: "stub" };
       }
-      if (target.getCallSignatures().length > 0 && this.#checker.getPropertiesOfType(target).length === 0) {
+      if (target.getCallSignatures().length > 0 && this.#propertiesOf(target).length === 0) {
         return this.#function(target, depth);
       }
       return { kind: "stub", service: this.service(target) };
     }
-    if (this.#checker.getPropertyOfType(type, "__RPC_TARGET_BRAND")) {
+    if (this.#propertyOf(type, "__RPC_TARGET_BRAND")) {
       return { kind: "stub", service: this.service(type) };
     }
-    if (!(flags & TypeFlags.Object) || this.#checker.isArrayType(type) || this.#checker.isTupleType(type)) {
+    if (!(flags & TypeFlags.Object) || this.#isArray(type) || this.#isTuple(type)) {
       return undefined;
     }
     if (this.#builtinName(type) || this.#checker.getIndexInfosOfType(type).length > 0) return undefined;
-    const props = this.#checker.getPropertiesOfType(type);
+    const props = this.#propertiesOf(type);
     const methodOnly = props.length > 0
-      && props.every((prop) => this.#checker.getTypeOfSymbol(prop).getCallSignatures().length > 0);
+      && props.every((prop) => this.#typeOf(prop).getCallSignatures().length > 0);
     return methodOnly ? { kind: "stub", service: this.service(type) } : undefined;
   }
 
@@ -622,13 +630,13 @@ class Extractor {
 
   #object(type: Type, depth: number): ApiShape {
     const properties: Record<string, ApiShape> = {};
-    const props = this.#checker.getPropertiesOfType(type).filter((prop) => {
+    const props = this.#propertiesOf(type).filter((prop) => {
       const name = prop.name;
       return !name.startsWith("__@") && !BRANDS.has(name);
     }).toSorted((a, b) => compare(a.name, b.name));
     const docs: [string, ShapeDoc][] = [];
     for (const prop of props) {
-      let shape = this.#shape(this.#checker.getTypeOfSymbol(prop), depth + 1);
+      let shape = this.#shape(this.#typeOf(prop), depth + 1);
       if (prop.flags & SymbolFlags.Optional) shape = union([shape, { kind: "undefined" }]);
       properties[prop.name] = shape;
       const doc = this.#shapeDoc(prop);
@@ -646,9 +654,9 @@ class Extractor {
 
   /** A named shape's or an object property's JSDoc, each field omitted when absent. */
   #shapeDoc(symbol: Symbol | undefined): ShapeDoc {
-    const doc = docOf(this.#checker, symbol);
-    const deprecated = tagOf(this.#checker, symbol, "deprecated");
-    const tags = tagsOf(this.#checker, symbol);
+    const doc = docOf(this.#docs(symbol));
+    const deprecated = tagOf(this.#docs(symbol), "deprecated");
+    const tags = tagsOf(this.#docs(symbol));
     return { ...(doc ? { doc } : {}), ...(deprecated === undefined ? {} : { deprecated }), ...(tags ? { tags } : {}) };
   }
 
@@ -716,7 +724,54 @@ class Extractor {
    * itself named `global`, is not taken for the built-in.
    */
   #isGlobal(symbol: Symbol): boolean {
-    return this.#checker.resolveName(symbol.name, SymbolFlags.Type)?.id === symbol.id;
+    return this.#once(`global:${symbol.id}`,
+      () => this.#checker.resolveName(symbol.name, SymbolFlags.Type)?.id === symbol.id);
+  }
+
+  /**
+   * `ask`'s answer, asked once per `key`: every query is a round trip to the compiler, and the walk
+   * asks of the same symbols and types again and again (a symbol's tags for its doc, its
+   * `@deprecated` and its other tags; a type's brands at each of its uses). The program does not
+   * change under the walk, so neither does an answer.
+   */
+  #once<T>(key: string, ask: () => T): T {
+    if (this.#answers.has(key)) return this.#answers.get(key) as T;
+    const answer = ask();
+    this.#answers.set(key, answer);
+    return answer;
+  }
+
+  #docs(symbol: Symbol | undefined): SymbolDocs | undefined {
+    return symbol && this.#once(`docs:${symbol.id}`, () => ({
+      comment: symbol.getDocumentationComment(this.#checker),
+      tags: symbol.getJsDocTags(this.#checker),
+    }));
+  }
+
+  #typeOf(symbol: Symbol): Type {
+    return this.#once(`type:${symbol.id}`, () => this.#checker.getTypeOfSymbol(symbol));
+  }
+
+  /** A type's properties, their types asked in the same round trip: the walk asks for most of them. */
+  #propertiesOf(type: Type): readonly Symbol[] {
+    return this.#once(`properties:${type.id}`, () => {
+      const properties = this.#checker.getPropertiesOfType(type);
+      const types = properties.length ? this.#checker.getTypeOfSymbol(properties) : [];
+      properties.forEach((property, i) => this.#answers.set(`type:${property.id}`, types[i]));
+      return properties;
+    });
+  }
+
+  #propertyOf(type: Type, name: string): Symbol | undefined {
+    return this.#once(`property:${type.id}:${name}`, () => this.#checker.getPropertyOfType(type, name));
+  }
+
+  #isArray(type: Type): boolean {
+    return this.#once(`array:${type.id}`, () => this.#checker.isArrayType(type));
+  }
+
+  #isTuple(type: Type): boolean {
+    return this.#once(`tuple:${type.id}`, () => this.#checker.isTupleType(type));
   }
 
   /** The global `Promise<T>` or `PromiseLike<T>`. */
