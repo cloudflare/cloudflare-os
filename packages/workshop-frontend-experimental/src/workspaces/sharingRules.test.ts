@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
-import { summarizeSharePreflight } from '@gadgets/workshop-shared/share-preflight-ui'
+import { failedPreflightReport, summarizeSharePreflight } from '@gadgets/workshop-shared/share-preflight-ui'
 import type {
   AffectedCollaborator,
   AiChatAuthorInfo,
@@ -360,5 +360,24 @@ describe('summarizeSharePreflight', () => {
     expect(summary.allAllowed).toBe(true)
     expect(summary.canRecheck).toBe(false)
     expect(summary.checkedCount).toBe(2)
+  })
+
+  it('drops non-http(s) shareUrl values and turns failedPreflightReport into unknown warnings', () => {
+    const unsafe = summarizeSharePreflight([entries[0]!], {
+      connections: [{
+        gatekeeperId: 1,
+        recipients: [{ recipient: 'bob@example.com', result: { status: 'denied', resources: [{ url: 'javascript:alert(1)' }] } }],
+      }],
+    })
+    expect(unsafe.warnings[0]?.shareUrl).toBeUndefined()
+
+    const failed = summarizeSharePreflight(entries, failedPreflightReport(entries, ['Bob@Example.com']))
+    expect(failed.warnings.map(({ key, status }) => [key, status])).toEqual([
+      ['2', 'private'],
+      ['1', 'unknown'],
+      ['3', 'unknown'],
+    ])
+    expect(failed.warnings[1]?.recipients).toEqual({ denied: [], unknown: ['bob@example.com'] })
+    expect(failed.blockingCount).toBe(1)
   })
 })

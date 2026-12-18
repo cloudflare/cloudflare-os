@@ -48,6 +48,16 @@ const STATUS_ORDER: Record<PreflightResourceStatus, number> = {
   unknown: 2,
 }
 
+const safeShareUrl = (url: string | undefined): string | undefined => {
+  if (!url) return undefined
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Combines deduplicated protected resources with an optional `Overseer.preflightShare()` report
  * into warning rows ordered `private` -> `denied` -> `unknown`.
@@ -82,7 +92,7 @@ export function summarizeSharePreflight<T>(
       for (const { recipient, result } of conn.recipients) {
         if (result.status === 'denied') {
           deniedFor.add(recipient)
-          shareUrl ??= result.resources?.[0]?.url
+          shareUrl ??= safeShareUrl(result.resources?.[0]?.url)
         } else if (result.status === 'unknown' && !entry.ambient) {
           unknownFor.add(recipient)
         }

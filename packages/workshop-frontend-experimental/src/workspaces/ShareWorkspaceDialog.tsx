@@ -438,6 +438,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                       </div>
                       {blockingCount > 0 ? (
                         <ShareWarning
+                          key={confirmation.userId}
                           resources={preflightSummary.warnings}
                           checking={preflightChecking}
                           onRecheck={preflightSummary.canRecheck ? () => void runPreflight(confirmation.userId) : undefined}
@@ -540,6 +541,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                         {upgradeBlocked && blockingCount > 0 && (
                           <div className="appears px-1.5 pt-1 pb-2">
                             <ShareWarning
+                              key={id}
                               resources={preflightSummary.warnings}
                               checking={preflightChecking}
                               onRecheck={preflightSummary.canRecheck ? () => void runPreflight(id) : undefined}
@@ -740,19 +742,20 @@ const ProtectedResources = ({ session, target, resources, entries, people, backR
   const idsKey = ids.join('\n')
   const grant = grantOf(target)
   const grantKey = JSON.stringify(grant)
+  const checkKey = `${idsKey}\0${grantKey}`
   const [check, setCheck] = useState<{ key: string; report: PreflightShareResult }>()
   useEffect(() => {
     if (!idsKey) return
     let current = true
-    const settle = (report: PreflightShareResult) => { if (current) setCheck({ key: idsKey, report }) }
+    const settle = (report: PreflightShareResult) => { if (current) setCheck({ key: checkKey, report }) }
     // A check that fails verified nothing, which is what its rows then say.
     session.preflightShare(ids, grant).then(settle, () => settle(failedPreflightReport(entries, ids)))
     return () => { current = false }
-    // `idsKey` and `grantKey` stand for `ids` and `grant`; `entries` only shapes a failure.
+    // `checkKey` stands for `ids` and `grant`; `entries` only shapes a failure.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, idsKey, grantKey])
-  const checking = idsKey !== '' && check?.key !== idsKey
-  const report = check?.key === idsKey ? check.report : undefined
+  }, [session, checkKey])
+  const checking = idsKey !== '' && check?.key !== checkKey
+  const report = check?.key === checkKey ? check.report : undefined
 
   const names = new Map(people.map(({ id, name }) => [id.trim().toLowerCase(), name]))
   const nameOf = (recipient: string) => names.get(recipient) ?? recipient

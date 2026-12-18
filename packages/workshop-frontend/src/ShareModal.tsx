@@ -20,7 +20,7 @@ import {
   WorkpieceId,
 } from '@gadgets/workshop-shared/api'
 import { resolveBindingResource } from '@gadgets/workshop-shared/gatekeeper'
-import { failedPreflightReport, summarizeSharePreflight } from '@gadgets/workshop-shared/share-preflight-ui'
+import { failedPreflightReport, summarizeSharePreflight, type PreflightResourceStatus } from '@gadgets/workshop-shared/share-preflight-ui'
 import { WorkshopButton, WorkshopIconButton } from './components/WorkshopControls'
 import { PersonAvatar } from './components/PersonAvatar'
 import { ComposerChip } from './components/ComposerChip'
@@ -268,8 +268,8 @@ export default function ShareModal({
   const [shareLinks, setShareLinks] = useState<ShareLinkInfo[]>([])
   const [addUsername, setAddUsername] = useState('')
   const [staged, setStaged] = useState<StagedRecipient[]>([])
-  // How many resources an invite that went ahead could not check for those it added.
-  const [unverifiedAfterInvite, setUnverifiedAfterInvite] = useState(0)
+  // Resources an invite that went ahead could not verify for those it added (keyed for Review).
+  const [unverifiedAfterInvite, setUnverifiedAfterInvite] = useState<ReadonlyMap<string, PreflightResourceStatus>>(() => new Map())
   // Focus stays in the field when a chip is added or removed, so the change is announced here.
   const [composerNotice, setComposerNotice] = useState('')
   const [activeDirectoryIndex, setActiveDirectoryIndex] = useState(0)
@@ -555,7 +555,7 @@ export default function ShareModal({
         // or has failed: their chip is the only record of the outcome.
         const inFlight = addingRef.current
         setStaged(current => inFlight ? current : current.filter(recipient => recipient.error))
-        setUnverifiedAfterInvite(0)
+        setUnverifiedAfterInvite(new Map())
         setNewLinkNote('')
         setNewLinkAccess('use')
         setInviteAccess('use')
@@ -715,7 +715,7 @@ export default function ShareModal({
   // Queue a person in the composer and clear the field for the next name. Focus stays in the
   // input so a run of names can be entered without reaching for the mouse.
   const stageRecipient = (recipient: StagedRecipient) => {
-    setUnverifiedAfterInvite(0)
+    setUnverifiedAfterInvite(new Map())
     if (confirmationTarget?.kind === 'upgrade') setConfirmationTarget(null)
     const label = recipientLabel(recipient)
     setComposerNotice(staged.some(entry => entry.id === recipient.id)
@@ -888,7 +888,7 @@ export default function ShareModal({
     if (recipients.length === 0 || addingRef.current || (effectiveAccess === 'view' ? !snapshotSharingEnabled : !checkReady)) return
     if (extra) stageRecipient(extra)
     const unverified = effectiveAccess === 'use' ? preflightSummary.warnings.filter(item => item.status === 'unknown') : []
-    setUnverifiedAfterInvite(0)
+    setUnverifiedAfterInvite(new Map())
 
     addingRef.current = true
     setAdding(true)
@@ -929,7 +929,8 @@ export default function ShareModal({
       if (added.length > 0) {
         // Only what couldn't be checked for someone who was added, by the name the check knew them by.
         const addedIds = new Set(recipients.filter(({ id }) => !failure.has(id)).map(({ id }) => id.trim().toLowerCase()))
-        setUnverifiedAfterInvite(unverified.filter(item => item.recipients?.unknown.some(id => addedIds.has(id))).length)
+        const kept = unverified.filter(item => item.recipients?.unknown.some(id => addedIds.has(id)))
+        setUnverifiedAfterInvite(new Map(kept.map(item => [item.key, item.status])))
         const names = added.map(profile => profile.name)
         await loadData()
         showLandedRow('person', added.map(profile => profile.id))
@@ -1319,6 +1320,7 @@ export default function ShareModal({
             </p>
           ) : hasWarnings ? (
             <ShareWarning
+              key={preflightKey}
               resources={preflightSummary.warnings}
               checking={preflightChecking}
               onRecheck={preflightSummary.canRecheck ? () => setPreflightNonce(n => n + 1) : undefined}
@@ -1331,12 +1333,19 @@ export default function ShareModal({
               }}>Upgrade anyway</WorkshopButton>
             </ShareWarning>
           ) : (
-            <div className="mt-2 flex items-center gap-2 px-1 text-[12px]">
-              {preflightSummary.allAllowed && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 px-1 text-[12px]">
+              {preflightSummary.allAllowed ? (
                 <>
                   <Check size={14} weight="bold" className="shrink-0 text-kumo-success" />
                   <span className="text-kumo-success">
                     Can open all {preflightSummary.checkedCount} protected {preflightSummary.checkedCount === 1 ? 'resource' : 'resources'}
+                  </span>
+                </>
+              ) : preflightSummary.warnings.length > 0 && (
+                <>
+                  <Info size={14} className="shrink-0 text-kumo-subtle" />
+                  <span className="text-kumo-subtle">
+                    Couldn’t verify access to {preflightSummary.warnings.length} protected {preflightSummary.warnings.length === 1 ? 'resource' : 'resources'}
                   </span>
                 </>
               )}
@@ -1414,7 +1423,7 @@ export default function ShareModal({
                 requirements={requirements ?? []}
                 failed={requirementsFailed}
                 vendorBranding={vendorBranding}
-                statusByKey={statusByKey}
+                statusByKey={statusByKey.size > 0 ? statusByKey : unverifiedAfterInvite}
                 gadget={gadgetId !== undefined}
                 deletion={gadgetId === undefined ? {
                   overseer,
@@ -1687,17 +1696,18 @@ export default function ShareModal({
             </p>
           )}
 
-          {unverifiedAfterInvite > 0 && (
+          {unverifiedAfterInvite.size > 0 && (
             <p role="status" className="mt-2 flex items-center gap-1.5 px-1 text-[12px] text-kumo-subtle">
               <Info size={14} className="shrink-0" />
               <span>
-                Couldn’t verify their access to {unverifiedAfterInvite} protected {unverifiedAfterInvite === 1 ? 'resource' : 'resources'}.
+                Couldn’t verify their access to {unverifiedAfterInvite.size} protected {unverifiedAfterInvite.size === 1 ? 'resource' : 'resources'}.
               </span>
               <button type="button" onClick={() => openSubpage('resources')} className="cursor-pointer font-medium text-kumo-default hover:underline">Review</button>
             </p>
           )}
           {confirmation?.kind === 'invite' && (
             <ShareWarning
+              key={preflightKey}
               resources={preflightSummary.warnings}
               checking={preflightChecking}
               onRecheck={preflightSummary.canRecheck ? () => setPreflightNonce(n => n + 1) : undefined}
