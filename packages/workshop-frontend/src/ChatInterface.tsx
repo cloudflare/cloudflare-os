@@ -3198,11 +3198,16 @@ function ChatInterface({
   const onChatCountChangeRef = useRef(onChatCountChange);
   onChatCountChangeRef.current = onChatCountChange;
   const hasChatZero = cacheRef.current.chats.has(0);
+  // Exclude chat-spawned lanes from the workspace layout's conversation count so spawning a lane
+  // in an initial single-chat workspace does not drop implicit chat 0 selection, while keeping
+  // `chatList` complete for overlay navigation (`onChatListChange`).
+  const topLevelChatCount = chatList.filter((chat) => chat.parentChatId === undefined).length;
   useEffect(() => {
     if (chatListReady) {
-      onChatCountChangeRef.current?.(chatList.length, hasChatZero);
+      onChatCountChangeRef.current?.(topLevelChatCount, hasChatZero);
     }
-  }, [chatList.length, chatListReady, hasChatZero]);
+  }, [topLevelChatCount, chatListReady, hasChatZero]);
+
 
   const onChatListChangeRef = useRef(onChatListChange);
   onChatListChangeRef.current = onChatListChange;

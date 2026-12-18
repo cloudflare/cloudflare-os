@@ -1227,6 +1227,73 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
         impl.unmarkChatDeleting(fencedSib2Id);
       }
 
+      // steerRunningTurn must reject steers on a chat already fenced for deletion.
+      const fencedSteerChatId = 86;
+      const fencedTs = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: fencedSteerChatId, title: "Fenced Lane", created: fencedTs, lastActive: fencedTs,
+      });
+      impl.markChatDeleting(fencedSteerChatId);
+      try {
+        expect(() => impl.steerRunningTurn(fencedSteerChatId, USER.id, USER, "too late"))
+            .toThrow(/being deleted/i);
+      } finally {
+        impl.unmarkChatDeleting(fencedSteerChatId);
+      }
+
+      // Legacy pre-upgrade spawner chat without human takeover: a failed 2nd callback must not
+      // attach the 1st callback's reply.
+      const legacyTwoCallbackId = 87;
+      const legacyMultiCbTs = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: legacyTwoCallbackId, title: "Legacy Multi-Callback",
+        created: legacyMultiCbTs, lastActive: legacyMultiCbTs,
+      });
+      impl.storage.chatContext.put({
+        chatId: legacyTwoCallbackId,
+        spawnerConfig: {
+          spawnerId: 10, spawnerName: "Legacy", creatorUserId: impl.ownerId!, modelId: "m",
+          bindings: {},
+        },
+        bindings: {},
+      });
+      impl.storage.chats.put({
+        chatId: legacyTwoCallbackId, sequence: impl.nextChatSequence(legacyTwoCallbackId),
+        timestamp: impl.getChatTimestamp(), author: { type: "gadget", id: "g", name: "App" },
+        type: "agentCallback", methodName: "task1", bindingName: "task1_ARGS", argsSummary: "{}",
+      });
+      impl.storage.chats.put({
+        chatId: legacyTwoCallbackId, sequence: impl.nextChatSequence(legacyTwoCallbackId),
+        timestamp: impl.getChatTimestamp(), author: { type: "agent", id: "a", name: "Bot" },
+        type: "message", message: "First callback answer.",
+      });
+      impl.storage.chats.put({
+        chatId: legacyTwoCallbackId, sequence: impl.nextChatSequence(legacyTwoCallbackId),
+        timestamp: impl.getChatTimestamp(), author: { type: "gadget", id: "g", name: "App" },
+        type: "agentCallback", methodName: "task2", bindingName: "task2_ARGS", argsSummary: "{}",
+      });
+      impl.storage.chats.put({
+        chatId: legacyTwoCallbackId, sequence: impl.nextChatSequence(legacyTwoCallbackId),
+        timestamp: impl.getChatTimestamp(), author: { type: "agent", id: "a", name: "Bot" },
+        type: "error", message: "Second callback failed.",
+      });
+      const legacyTwoOutcome = impl.getSpawnedAgentOutcome(legacyTwoCallbackId).outcome;
+      expect(legacyTwoOutcome).toEqual({ status: "failed", error: "Second callback failed." });
+
+      // SpawnedAgent.getOutcome() and stop() must fail immediately once workspace deletion clears ownerId.
+      const savedOwner = impl.ownerId;
+      const deletedWsHandle = impl.restore({
+        type: "spawnedAgent", chatId: legacyTwoCallbackId, chatToken: "tok-deleted-ws",
+        initiatorUserId: savedOwner!, initiatorModelId: null,
+      }) as { getOutcome: () => Promise<unknown>; stop: () => Promise<void> };
+      impl.ownerId = undefined;
+      try {
+        await expect(deletedWsHandle.getOutcome()).rejects.toThrow(/deleted/i);
+        await expect(deletedWsHandle.stop()).rejects.toThrow(/deleted/i);
+      } finally {
+        impl.ownerId = savedOwner;
+      }
+
       // Deleting an individual child lane removes its stale entry from parent's pendingSpawnedTasks.
       await fakeDelClient.deleteChat(fencedSib1Id);
       expect(impl.storage.chatMeta.get(fencedSib1Id)).toBeUndefined();

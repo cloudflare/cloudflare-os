@@ -11116,20 +11116,24 @@ class OverseerImpl implements AgentHooks {
   steerRunningTurn(chatId: number, userId: string, author: AiChatAuthorInfo,
                    message: string | SlashCommandRequest,
                    {capsules, attachments, formats, focus}: ChatMessageOptions = {}): boolean {
+    if (this.#deletingChats.has(chatId)) {
+      throw new Error("Chat is being deleted.");
+    }
     const isPlainTextMessage = typeof message === "string" && message.trim() !== "" &&
         !capsules?.length && !attachments?.length && !formats?.length;
     const turnTakesSteers = this.#runningAgents.has(chatId) &&
         !this.#liveChats.get(chatId)?.cancelController.signal.aborted;
     if (!isPlainTextMessage || !turnTakesSteers) return false;
     let stampedFocus = this.#stampFocus(chatId, focus);
-    let meta = this.getChatMetaOrThrow(chatId);
-    // Freeze any persistent SpawnedAgent.getOutcome() handle permanently on the first human steer
-    // so the subsequent reply incorporating human guidance never leaks back to a Gadget handle.
-    this.freezeOutcomeForHumanTakeover(chatId);
-
-    meta.queuedSteers = [...meta.queuedSteers ?? [], {text: message, author, focus: stampedFocus}];
-    meta.lastActive = this.getChatTimestamp();
-    this.storage.chatMeta.put(meta);
+    this.ctx.storage.transactionSync(() => {
+      let meta = this.getChatMetaOrThrow(chatId);
+      // Freeze any persistent SpawnedAgent.getOutcome() handle and commit the queued steer in the
+      // same transaction so a failed metadata write never leaves the lane cut off from peers.
+      this.freezeOutcomeForHumanTakeover(chatId);
+      meta.queuedSteers = [...meta.queuedSteers ?? [], {text: message, author, focus: stampedFocus}];
+      meta.lastActive = this.getChatTimestamp();
+      this.storage.chatMeta.put(meta);
+    });
     this.#notifySubagentWaiters(chatId);
     this.recordGadgetAnalytics({
       event_name: "gadget_interaction",
@@ -21146,21 +21150,31 @@ class SpawnedAgentImpl extends NativeRpcTarget implements SpawnedAgent {
   // Workers RPC cannot persist (matches AgentSpawnerQueueImpl.spawnAgentHandle).
   @skipRpcValidation()
   async getMessageSender(): Promise<NativeRpcStub<AgentMessageSender>> {
+    if (!this.impl.ownerId) {
+      throw new Error("Workspace has been deleted.");
+    }
     this.impl.getChatMetaOrThrow(this.agent.chatId);
     return await this.impl.ctx.restore(
         { type: "agentMessageSender", ...this.agent } satisfies OverseerRestoreParams);
   }
 
   async getOutcome(): Promise<SpawnedAgentOutcome> {
+    if (!this.impl.ownerId) {
+      throw new Error("Workspace has been deleted.");
+    }
     this.impl.getChatMetaOrThrow(this.agent.chatId);
     return this.impl.getSpawnedAgentOutcome(this.agent.chatId).outcome;
   }
 
   async stop(): Promise<void> {
+    if (!this.impl.ownerId) {
+      throw new Error("Workspace has been deleted.");
+    }
     this.impl.getChatMetaOrThrow(this.agent.chatId);
     if (this.impl.isHumanProtectedFromRemoteStop(this.agent.chatId)) return;
     this.impl.cancelAgent(this.agent.chatId);
   }
+
 
 
 

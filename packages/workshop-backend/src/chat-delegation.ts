@@ -173,14 +173,15 @@ export function deriveSpawnedAgentOutcome(
       // On delegated workers, human Retry freezes humanTakeoverOutcome before writing a nudge,
       // so any nudge reached here is an approval resumption that must preserve earlier findings.
       if (!isDelegatedWorker && (sawNewerSuccess || terminalError !== undefined)) break;
-    } else if (firstHumanSeq !== undefined && (
-
+    } else if (context?.lastAutomatedTaskSeq === undefined && !isDelegatedWorker && (
         msg.type === "agentCallback" ||
         (msg.type === "message" && !msg.steered && msg.author.type === "gadget"))) {
-      // Stop at the most recent automated task boundary before the legacy human takeover so an
-      // earlier task's reply is never returned for a newer interrupted automated task.
+      // On legacy pre-upgrade spawner chats (no lastAutomatedTaskSeq), stop at the most recent
+      // automated task boundary so an earlier task's reply is never attached to a newer callback
+      // that failed or was interrupted before producing text.
       break;
     }
+
   }
 
   const lastReply = repliesReverse.length > 0
