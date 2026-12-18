@@ -41,7 +41,13 @@ const GADGET_ID = 1;
 const SERVER_JS = `
 import { DurableObject, RpcTarget, restore } from "cloudflare:workers";
 
+let counter = 0;
+
 export class Gadget extends DurableObject {
+  nextCount() {
+    return ++counter;
+  }
+
   async read(key) {
     return (await this.ctx.storage.get(key)) ?? null;
   }
@@ -336,6 +342,23 @@ describe("gadget snapshots", () => {
     using reopened = await viewer.getGadgetSnapshot(GADGET_ID);
     using copy = await reopened.connectToGadget();
     expect(await copy.read("note")).toBe("later");
+  }));
+
+  // The runtime limits how many distinct dynamic workers a Durable Object may have requests in
+  // flight to, so snapshots must not each load their own. Local workerd doesn't enforce that
+  // limit, so module state, shared only within one worker, shows which snapshots share one.
+  it("share a worker with their gadget's other snapshots, not with another gadget's", () =>
+      withImpl(workspace(), async impl => {
+    // seedGadget gives both gadgets the same commit.
+    await seedGadget(impl, GADGET_ID);
+    await seedGadget(impl, 2);
+    using first = impl.getSnapshotFacet(impl.createGadgetSnapshot(GADGET_ID));
+    using second = impl.getSnapshotFacet(impl.createGadgetSnapshot(GADGET_ID));
+    using other = impl.getSnapshotFacet(impl.createGadgetSnapshot(2));
+
+    expect(await first.nextCount()).toBe(1);
+    expect(await second.nextCount()).toBe(2);
+    expect(await other.nextCount()).toBe(1);
   }));
 
   it("are deleted when disposed, and with their gadget", () => withImpl(workspace(), async impl => {
