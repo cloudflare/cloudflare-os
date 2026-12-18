@@ -6,6 +6,7 @@
 import { act, createRef, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { provideMotionLevel, systemMotionLevel } from '@gadgets/ui'
 import { LiveRows } from './LiveRows'
 import { MessageList, type MessageListHandle } from './MessageList'
 import '@/styles.css'
@@ -201,6 +202,61 @@ it('takes a reader at the end down with a card that joins it, as the one to keep
   ))
   await new Promise((resolve) => setTimeout(resolve, 700))
   expect(fromEnd()).toBeLessThanOrEqual(1)
+})
+
+it('takes a reader at the end down with a card that joins it with motion off, where it opens at once', async () => {
+  provideMotionLevel({ read: () => 'off', subscribe: () => () => {} })
+  try {
+    act(() => root.render(<MessageList messages={long}><LiveRows>{null}</LiveRows></MessageList>))
+    await vi.waitFor(() => expect(fromEnd()).toBeLessThanOrEqual(1))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    act(() => root.render(
+      <MessageList messages={long}>
+        <LiveRows>
+          <LiveRows.Row key="keep">{card}</LiveRows.Row>
+        </LiveRows>
+      </MessageList>,
+    ))
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(fromEnd()).toBeLessThanOrEqual(1)
+  } finally {
+    provideMotionLevel(systemMotionLevel)
+  }
+})
+
+it('follows a card that joins no further than it opens, while the reply above it goes on growing', async () => {
+  const live = (reply: number, joined: boolean) => (
+    <>
+      <div style={{ height: reply }}>reply</div>
+      <LiveRows>{joined && <LiveRows.Row key="output">{card}</LiveRows.Row>}</LiveRows>
+    </>
+  )
+  act(() => root.render(<MessageList messages={long}>{live(100, false)}</MessageList>))
+  await vi.waitFor(() => expect(fromEnd()).toBeLessThanOrEqual(1))
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  const top = scroller().scrollTop
+  act(() => root.render(<MessageList messages={long}>{live(100, true)}</MessageList>))
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  act(() => root.render(<MessageList messages={long}>{live(600, true)}</MessageList>))
+  await new Promise((resolve) => setTimeout(resolve, 600))
+  // The card's 80 px and the gap above it, and none of the reply's 500.
+  expect(scroller().scrollTop - top).toBeLessThanOrEqual(80 + 8 + 1)
+})
+
+it('takes a reader at the end down with a message someone else sends, and leaves one further up', async () => {
+  act(() => root.render(<MessageList messages={long} />))
+  await vi.waitFor(() => expect(fromEnd()).toBeLessThanOrEqual(1))
+  act(() => root.render(<MessageList messages={[...long, userRow('user:theirs', 30)]} />))
+  await new Promise((resolve) => setTimeout(resolve, 700))
+  expect(fromEnd()).toBeLessThanOrEqual(1)
+
+  scroller().dispatchEvent(new WheelEvent('wheel', { deltaY: -300, bubbles: true }))
+  scroller().scrollTop -= 300
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  const top = scroller().scrollTop
+  act(() => root.render(<MessageList messages={[...long, userRow('user:theirs', 30), userRow('user:again', 31)]} />))
+  await new Promise((resolve) => setTimeout(resolve, 700))
+  expect(Math.abs(scroller().scrollTop - top)).toBeLessThanOrEqual(1)
 })
 
 it('scrolls a newly sent user message to the top and does not auto-follow streaming growth', async () => {

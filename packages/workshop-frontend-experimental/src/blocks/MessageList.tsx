@@ -160,6 +160,8 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
         if (tookOver) gaveUp = undefined
         const sent = pendingPin.current !== undefined && performance.now() - pendingPin.current < SEND_WINDOW_MS
         if (sent && row.querySelector('[data-role="user"]')) pinId = String(id)
+        // What took over from the live output was on screen already, and the viewer's own message is pinned.
+        else if (!tookOver) followArrival(row)
       }
     }
     if (pinId !== undefined) {
@@ -167,7 +169,7 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
       pinnedOnStart.current = pinId
       pinTurnTop(pinId)
     }
-  }, [messages, contentRef, pinTurnTop])
+  }, [messages, contentRef, pinTurnTop, followArrival])
   // When a live turn begins right after an already-loaded user prompt (such as opening a scenario
   // or refreshing mid-turn), scroll that prompt to the top of the viewport so the reply streams
   // cleanly beneath it without auto-following.
@@ -189,7 +191,7 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
         for (const node of addedNodes) {
           if (!(node instanceof Element)) continue
           markArriving(node)
-          followArrival()
+          followArrival(node)
         }
       }
     })

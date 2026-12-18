@@ -29,6 +29,15 @@ const restTop = (element: HTMLElement) =>
 
 // The `scrollTop` that shows the end of what is in the conversation. Not `scrollHeight`: the room a
 // pinned prompt is given below the reply (`syncMinHeight`) is empty, and is not "the latest".
+// How much a row adds to the conversation as laid out now: nothing while it is still shut, as an
+// arriving row starts, and its height and the gap above it once it is open.
+const openedBy = (row: Element) => {
+  if (!row.isConnected) return 0
+  const { height } = row.getBoundingClientRect()
+  const gap = row.parentElement ? Number.parseFloat(getComputedStyle(row.parentElement).rowGap) || 0 : 0
+  return height > 0 ? height + gap : 0
+}
+
 const endTop = (scroll: HTMLElement, content: HTMLElement) => {
   const max = scroll.scrollHeight - scroll.clientHeight
   const last = content.lastElementChild
@@ -65,6 +74,9 @@ export const useMessageScroll = () => {
   const followDisclosureUntil = useRef(0)
   // What opened it: the follow stops short of taking that out of view, as what it opened is read from there.
   const followFrom = useRef<Element | undefined>(undefined)
+  // What arrived at the end for a reader there, and where the view was then: the follow goes no further
+  // than they have opened by, so the reply above them growing does not take the view along.
+  const followRows = useRef<{ rows: Element[]; from: number } | undefined>(undefined)
   // How far a follow goes: to the end, but never so far that what was clicked leaves the top of the view.
   const followTop = (scroll: HTMLElement, content: HTMLElement) => {
     let top = endTop(scroll, content)
@@ -73,6 +85,8 @@ export const useMessageScroll = () => {
       const limit = scroll.scrollTop + from.getBoundingClientRect().top - scroll.getBoundingClientRect().top - headerInset(scroll) - 8
       top = Math.min(top, limit)
     }
+    const arrived = followRows.current
+    if (arrived) top = Math.min(top, arrived.from + arrived.rows.reduce((sum, row) => sum + openedBy(row), 0))
     return Math.max(scroll.scrollTop, top)
   }
 
@@ -255,6 +269,7 @@ export const useMessageScroll = () => {
     if (endTop(scroll, content) - scroll.scrollTop > REJOIN_THRESHOLD) return
     holdPin.current = false
     followFrom.current = trigger
+    followRows.current = undefined
     followDisclosureUntil.current = performance.now() + 500
     requestAnimationFrame(() => {
       const el = scrollRef.current
@@ -268,18 +283,23 @@ export const useMessageScroll = () => {
   }, [reducedMotion])
 
   /**
-   * Something joined the end of the conversation (a card to keep changes, one an answer produced): a
-   * reader at the end is taken down with it as it opens, so it does not open under the composer. One
-   * reading further up is left there, and a sent prompt held at the top moves only as far as it must.
+   * `row` joined the end of the conversation (a card to keep changes, someone else's message): a reader
+   * who was at the end is taken down by as much as it opens, so it does not open under the composer. One
+   * reading further up is left there, and so is a sent prompt held at the top: what comes under it is read
+   * from there.
    */
-  const followArrival = useCallback(() => {
+  const followArrival = useCallback((row: Element) => {
     const scroll = scrollRef.current
     const content = contentRef.current
-    if (!scroll || !content) return
-    if (endTop(scroll, content) - scroll.scrollTop > AT_BOTTOM_THRESHOLD) return
+    if (!scroll || !content || holdPin.current) return
+    // Where the reader was before it came: it may have its height already, with motion off.
+    if (endTop(scroll, content) - openedBy(row) - scroll.scrollTop > AT_BOTTOM_THRESHOLD) return
+    const following = performance.now() < followDisclosureUntil.current ? followRows.current : undefined
+    followRows.current = following ? { ...following, rows: [...following.rows, row] } : { rows: [row], from: scroll.scrollTop }
     followFrom.current = undefined
     followDisclosureUntil.current = performance.now() + 500
-  }, [])
+    reconcile()
+  }, [reconcile])
 
   /** `MessageScroll.keepPlace`: what the reader sees stays where it is as something above it changes height. */
   const keepPlace = useCallback((change: number, at: Element) => {
