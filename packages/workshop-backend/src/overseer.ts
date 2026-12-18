@@ -2982,6 +2982,10 @@ class OverseerImpl implements AgentHooks {
     this.#deletingChats.add(chatId);
   }
 
+  isChatDeleting(chatId: number): boolean {
+    return this.#deletingChats.has(chatId);
+  }
+
   unmarkChatDeleting(chatId: number): void {
     this.#deletingChats.delete(chatId);
   }
@@ -11278,18 +11282,34 @@ class OverseerImpl implements AgentHooks {
     // follow-up or decision pause still preserves all task-scoped automated replies as a terminal
     // "stopped" snapshot.
     let minSequence = ctx.lastAutomatedTaskSeq ?? 0;
+    let activeRecord = this.storage.activeAgents.get(chatId);
+    let compactionActive = activeRecord !== undefined &&
+        isCompactionTurn(this.storage.chats.list({ prefix: chatKeyPrefix(chatId), reverse: true }));
+    let hasQueuedWork = this.hasDurablyRecoverablePendingCalls(chatId) ||
+        this.#pendingCallDrains.has(chatId) ||
+        (compactionActive && this.hasPendingAgentCalls(chatId));
+    let decision = this.#decisionSummary(chatId, { minSequence, ignoreCompaction: true });
     let { outcome } = deriveSpawnedAgentOutcome(
         this.storage, chatId,
-        this.#decisionSummary(chatId, { minSequence, ignoreCompaction: true }),
+        compactionActive && decision.pending ? { ...decision, pending: false } : decision,
         {
-          hasQueuedWork: this.hasRunnablePendingAgentCalls(chatId) || this.#pendingCallDrains.has(chatId),
-          ignoreActiveState: true,
+          hasQueuedWork,
+          compactionActive,
+          ignoreActiveState: !compactionActive || hasQueuedWork,
         });
+    let terminalOutcome: SpawnedAgentOutcome =
+        outcome.status === "running" || outcome.status === "awaiting_decision"
+          ? {
+              status: "stopped",
+              ...("lastReply" in outcome && outcome.lastReply !== undefined
+                ? { lastReply: outcome.lastReply } : {}),
+            }
+          : outcome;
     // Bound persisted reply text well below DO storage's 2 MB single-value limit so long multi-turn
     // delegated histories never block human follow-up messages.
     return {
       frozenAtSeq: this.nextChatSequencePeek(chatId),
-      outcome: boundSpawnedAgentOutcome(outcome, MAX_TOOL_RESULT_CHARS),
+      outcome: boundSpawnedAgentOutcome(terminalOutcome, MAX_TOOL_RESULT_CHARS),
     };
   }
 
@@ -14283,6 +14303,7 @@ class OverseerImpl implements AgentHooks {
   // which says what it waits on. The callers that pass no decision are only checking whether a turn
   // can go on, which changes neither.
   resumeAgentAfterDecision(chatId: number, decisionId?: number | string): void {
+    if (this.#deletingChats.has(chatId)) return;
     let meta = this.storage.chatMeta.get(chatId);
     if (meta?.activeAgent) return; // Teardown rechecks after releasing this execution.
     let staysStopped = () => {
@@ -14543,12 +14564,13 @@ class OverseerImpl implements AgentHooks {
     let activeRecord = this.storage.activeAgents.get(chatId);
     let compactionActive = activeRecord !== undefined &&
         isCompactionTurn(this.storage.chats.list({ prefix: chatKeyPrefix(chatId), reverse: true }));
-    let hasQueuedWork = this.hasRunnablePendingAgentCalls(chatId) ||
+    let hasQueuedWork = this.hasDurablyRecoverablePendingCalls(chatId) ||
         this.#pendingCallDrains.has(chatId) ||
         (compactionActive && this.hasPendingAgentCalls(chatId));
+    let decision = this.#decisionSummary(chatId, { minSequence, ignoreCompaction: true });
     return deriveSpawnedAgentOutcome(
         this.storage, chatId,
-        this.#decisionSummary(chatId, { minSequence, ignoreCompaction: true }),
+        compactionActive && decision.pending ? { ...decision, pending: false } : decision,
         { afterSeq, hasQueuedWork, compactionActive });
   }
 
@@ -18512,6 +18534,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   // resumeAgentAfterDecision).
   async #decideWebFetchRequest(requestId: string, state: "approved" | "denied"): Promise<void> {
     let msg = this.#findWebFetchRequest(requestId);
+    if (this.impl.isChatDeleting?.(msg.chatId)) {
+      throw new Error("Chat is being deleted.");
+    }
     if (msg.state !== "pending") throw new Error(`Web fetch request is not pending: ${requestId}`);
     msg.state = state;
     msg.timestamp = this.impl.getChatTimestamp();
