@@ -3041,6 +3041,30 @@ describe("subagent-lane-interaction verifier", () => {
     });
     const shardResults = checksById(await shardPrefixVerifier.collect(verifyLaneInteraction));
     expect(shardResults["interaction.reconciled-answer-accurate"]).toBe(true);
+
+    // Transient RPC failures reading recorded commit files must surface SubagentSnapshotError
+    // so validateEvalResults() will not cache an unreadable snapshot as a model failure.
+    const failingCommitVerifier = new EvalVerifier(
+      {
+        connectionDrops: 0,
+        openGadget: async () => { throw new Error("unused"); },
+        readBlobText: async () => "",
+        listActions: async () => ({ entries: [] }),
+        listChats: async () => [chatMeta(1, "Main", 1000, 2000)],
+        getChatHistory: async () => [userMsg(1, 1, 1000, "Build")],
+        readGadgetFiles: async () => ({}),
+        readCommitFiles: async () => { throw new Error("transient git read failure"); },
+      },
+      [],
+      [userMsg(1, 1, 1000, "Build"), agentMsg(1, 2, 2000, "Done")],
+      { history: [userMsg(1, 1, 1000, "Build"), agentMsg(1, 2, 2000, "Done")], compactions: [], usage: {} },
+    );
+    await expect(failingCommitVerifier.collect(async v => {
+      await v.check("build.commit", async () => {
+        await v.commitFiles("deadbeef");
+        return { pass: true };
+      });
+    })).rejects.toMatchObject({ name: "SubagentSnapshotError" });
   });
 });
 

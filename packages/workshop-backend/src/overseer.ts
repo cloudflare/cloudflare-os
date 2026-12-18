@@ -12537,20 +12537,60 @@ class OverseerImpl implements AgentHooks {
         if (attempt < AGENT_RESUME_MAX_ATTEMPTS) {
           this.#scheduleDelegatedRetry(chatId, attempt);
         } else {
-          // Budget exhausted: discard queued text calls and record a terminal error so any
-          // waiting parent settles cleanly instead of deadlocking forever.
+          // Budget exhausted: materialize the pending text call(s) into the chat log before
+          // recording the terminal error so the failed wake is visible as a task event (even if a
+          // human ran `/compact` beforehand) and any waiting parent settles cleanly.
           this.#delegatedDrainAttempts.delete(chatId);
-          this.#discardPendingTextCalls(chatId);
-          let delegation = this.storage.chatContext.get(chatId)?.delegation;
-          let fallbackAuthor: AiChatAuthorInfo = {
-            type: "gadget",
-            id: delegation?.initiatorProfileId ?? "agent",
-            name: "Workspace",
-          };
-          this.postAgentErrorMessage(
-              chatId, fallbackAuthor,
-              `Failed to wake delegated agent after ${AGENT_RESUME_MAX_ATTEMPTS} attempts: ${stringifyError(err)}`,
-              "resume_exhausted");
+          let currentMeta = this.storage.chatMeta.get(chatId);
+          let ctx = this.storage.chatContext.get(chatId);
+          let delegation = ctx?.delegation;
+          if (!currentMeta || this.#deletingChats.has(chatId) ||
+              ctx?.delegationClosed === true || ctx?.humanTakeoverOutcome !== undefined) {
+            this.#discardPendingTextCalls(chatId);
+          } else if (currentMeta.activeAgent !== undefined ||
+              this.storage.activeAgents.get(chatId) !== undefined ||
+              this.waitForChatMessagePreparation(chatId) !== undefined) {
+            // A turn (such as live human `/compact`) or message preparation became active while
+            // the final lookup was in flight: leave queued calls for post-turn draining instead of
+            // appending a peer prompt and error inside the active turn.
+          } else {
+            let fallbackAuthor: AiChatAuthorInfo = {
+              type: "gadget",
+              id: delegation?.initiatorProfileId ?? "agent",
+              name: "Workspace",
+            };
+            let pendingTextCalls = Array.from(
+                this.storage.pendingAgentCalls.list({ prefix: chatKeyPrefix(chatId) }))
+                .filter(isTextPendingCall);
+            this.ctx.storage.transactionSync(() => {
+              for (let call of pendingTextCalls) {
+                let fromAgent: AgentMessageOrigin = {
+                  ...(call.senderChatId !== undefined ? { chatId: call.senderChatId } : {}),
+                  label: call.senderLabel,
+                  ...(call.sentAt !== undefined ? { sentAt: call.sentAt } : {}),
+                };
+                this.storage.chats.put({
+                  chatId,
+                  sequence: this.nextChatSequence(chatId),
+                  timestamp: this.getChatTimestamp(),
+                  author: {
+                    type: "gadget",
+                    id: fallbackAuthor.id,
+                    name: call.senderLabel,
+                  },
+                  type: "message",
+                  message: call.text,
+                  fromAgent,
+                });
+                this.storage.pendingAgentCalls.deleteRecord(call);
+              }
+              this.postAgentErrorMessage(
+                  chatId, fallbackAuthor,
+                  `Failed to wake delegated agent after ${AGENT_RESUME_MAX_ATTEMPTS} attempts: ${stringifyError(err)}`,
+                  "resume_exhausted");
+            });
+            this.#notifySubagentWaiters(chatId);
+          }
         }
       }
     } finally {

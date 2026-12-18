@@ -1,4 +1,4 @@
-import { MAX_FOCUS_ANCHOR_LENGTH, type OutputSummary } from '@gadgets/workshop-shared/api'
+import { MAX_FOCUS_ANCHOR_LENGTH, type OutputSummary, type WorktreeSummary } from '@gadgets/workshop-shared/api'
 import type { ChatSnapshot } from '@/chat/ChatSession'
 import type { ChatAttachment, OutputFormat } from '@/chat/chatItems'
 
@@ -179,6 +179,25 @@ export const chatAsideItems = (workspaceId: string, chatId: number, chat: ChatSn
   }
   return [...found.values()].toSorted((a, b) => (b.at?.getTime() ?? 0) - (a.at?.getTime() ?? 0))
 }
+
+/**
+ * Read-only code snapshots granted to a chat (`WorktreeSummary` with `snapshotOfGadgetId`): these
+ * have no `createWorktree` tool call in the transcript, so they are listed directly from the
+ * workspace's workpieces and open through `WorktreeView`.
+ */
+export const chatSnapshotAsideItems = (
+  workspaceId: string,
+  chatId: number,
+  worktrees: readonly WorktreeSummary[],
+): AsideItem[] =>
+  worktrees
+    .filter((summary) => summary.chatId === chatId && summary.snapshotOfGadgetId !== undefined)
+    .map((summary) => ({
+      key: formatAsideRef({ kind: 'output', workpieceId: summary.id }),
+      title: summary.title || 'Untitled',
+      kind: 'output',
+      output: { workspaceId, workpieceId: summary.id, type: 'worktree', chatId },
+    }))
 
 /**
  * What a workspace has made, to list beside one of its chats, most recent first: its outputs as

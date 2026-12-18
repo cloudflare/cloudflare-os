@@ -2091,6 +2091,78 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
         },
         sequence: peerFailSeq,
       });
+
+      // When a delegated peer wake exhausts lookup retries AFTER `/compact`, drain exhaustion must
+      // materialize the queued peer prompt before posting `resume_exhausted` so the failure stays
+      // visible past `/compact` instead of falling back to the pre-compact `idle` reply.
+      const wakeExhaustId = impl.nextChatId();
+      const tExhaust = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: wakeExhaustId, title: "Post-Compact Exhaust", started: tExhaust, lastActive: tExhaust,
+        parentChatId: parentId, mode: "auto",
+      });
+      impl.storage.chatContext.put({
+        chatId: wakeExhaustId, bindings: {}, alwaysAvailableCapsuleIds: [],
+        delegation: {
+          parentChatId: parentId, delegationId: "del-post-compact-exhaust",
+          initiatorUserId: impl.ownerId!, initiatorModelId: "m",
+        },
+        lastAutomatedTaskSeq: 0,
+      });
+      impl.storage.chats.put({
+        chatId: wakeExhaustId, sequence: impl.nextChatSequence(wakeExhaustId),
+        timestamp: impl.getChatTimestamp(),
+        author: { type: "gadget", id: USER.id, name: "Parent" },
+        type: "message", message: "First pass", fromAgent: { label: "Parent" },
+      });
+      impl.storage.chats.put({
+        chatId: wakeExhaustId, sequence: impl.nextChatSequence(wakeExhaustId),
+        timestamp: impl.getChatTimestamp(), author: AGENT, type: "message",
+        message: "First pass done.",
+      });
+      impl.storage.chats.put({
+        chatId: wakeExhaustId, sequence: impl.nextChatSequence(wakeExhaustId),
+        timestamp: impl.getChatTimestamp(), author: USER, type: "slashCommand",
+        request: { id: { builtin: true, commandId: "compact" }, args: "" },
+      });
+      // Queue a peer message and force getChatContext() to fail past AGENT_RESUME_MAX_ATTEMPTS.
+      impl.storage.pendingAgentCalls.put({
+        chatId: wakeExhaustId,
+        callId: 1,
+        kind: "text",
+        text: "Follow-up after compact",
+        senderKind: "agent",
+        senderChatId: 999,
+        senderLabel: "Sibling",
+        sentAt: impl.getChatTimestamp(),
+        initiatorUserId: impl.ownerId!,
+        initiatorModelId: "m",
+      });
+      const origGetUserStub = (impl as unknown as {
+        users: { idFromString: (id: string) => unknown; get: (id: unknown) => unknown };
+      }).users.get;
+      (impl as unknown as {
+        users: { get: (id: unknown) => unknown };
+      }).users.get = () => ({
+        getChatContext: async () => { throw new Error("User DO unavailable"); },
+      });
+      try {
+        for (let attempt = 0; attempt < 4; attempt++) {
+          await impl.drainPendingAgentCalls(wakeExhaustId);
+        }
+      } finally {
+        (impl as unknown as { users: { get: typeof origGetUserStub } }).users.get = origGetUserStub;
+      }
+      const afterExhaust = impl.getSpawnedAgentOutcome(wakeExhaustId);
+      expect(afterExhaust.outcome).toEqual({
+        status: "failed",
+        error: expect.stringContaining("Failed to wake delegated agent after 4 attempts"),
+        lastReply: "First pass done.",
+      });
+      const exhaustMessages = Array.from(
+          impl.storage.chats.list({ prefix: chatKeyPrefix(wakeExhaustId) }));
+      expect(exhaustMessages.some(
+          m => m.type === "message" && m.message === "Follow-up after compact")).toBe(true);
     });
   });
 

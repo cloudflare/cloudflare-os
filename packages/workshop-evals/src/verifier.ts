@@ -164,7 +164,15 @@ export class EvalVerifier {
   /** UTF-8 text files stored in a specific workspace git commit OID, if supported by the session. */
   async commitFiles(commitId: string): Promise<Record<string, string> | undefined> {
     if (!this.#session.readCommitFiles) return undefined;
-    return await this.#session.readCommitFiles(commitId);
+    try {
+      return await this.#session.readCommitFiles(commitId);
+    } catch (error) {
+      throw error instanceof SubagentSnapshotError
+        ? error
+        : new SubagentSnapshotError(
+            `Failed to read commit ${commitId}: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error });
+    }
   }
 
 
