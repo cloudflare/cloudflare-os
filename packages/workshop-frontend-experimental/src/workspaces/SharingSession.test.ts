@@ -24,7 +24,6 @@ const fakeOverseer = ({ collaborators = [] as CollaboratorInfo[], own = undefine
     listObserverRequirements: vi.fn<Overseer['listObserverRequirements']>(async () => []),
     preflightShare: vi.fn<Overseer['preflightShare']>(async () => ({ connections: [] })),
     getGatekeeperById: vi.fn<SharingOverseer['getGatekeeperById']>((id) => fakeGatekeeper(id)),
-    deleteChat: vi.fn<Overseer['deleteChat']>(async () => {}),
     addCollaborator: vi.fn<Overseer['addCollaborator']>(async (username) => {
       if (username !== 'grace') return null
       people = [...people, grace]
@@ -290,12 +289,11 @@ describe('SharingSession', () => {
     expect(disposed).toEqual([10, 11])
   })
 
-  it('deletes listed chats before removing connections and refreshes requirements', async () => {
+  it('removes connections without deleting chats and refreshes requirements', async () => {
     const { overseer } = fakeOverseer()
     const calls: string[] = []
     let remaining = [{ gatekeeperId: 10, vendorId: 'google', resourceTitle: 'Inbox' }]
     overseer.listObserverRequirements.mockImplementation(async () => remaining)
-    overseer.deleteChat.mockImplementation(async (id) => { calls.push(`chat:${id}`) })
     overseer.getGatekeeperById.mockImplementation((id) => fakeGatekeeper(id, {
       getId: async () => { calls.push(`id:${id}`); return id },
       remove: async () => { calls.push(`remove:${id}`); remaining = [] },
@@ -303,20 +301,22 @@ describe('SharingSession', () => {
     const session = new SharingSession(sharing(overseer))
     session.start()
     await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ requirements: remaining }))
-    await session.removeResource([10], [42])
-    expect(calls).toEqual(['id:10', 'chat:42', 'remove:10'])
+    await session.removeResource([10])
+    expect(calls).toEqual(['id:10', 'remove:10'])
     expect(session.getSnapshot()).toMatchObject({ requirements: [], requirementsSettled: true })
   })
 
-  it('keeps the connection when a chat fails to delete', async () => {
+  it('removes none of the connections when one can’t be found', async () => {
     const { overseer } = fakeOverseer()
     const remove = vi.fn<SharingGatekeeper['remove']>(async () => {})
-    overseer.deleteChat.mockRejectedValueOnce(new Error('busy'))
-    overseer.getGatekeeperById.mockImplementation((id) => fakeGatekeeper(id, { remove }))
+    overseer.getGatekeeperById.mockImplementation((id) => fakeGatekeeper(id, {
+      getId: async () => { if (id === 11) throw new Error('gone'); return id },
+      remove,
+    }))
     const session = new SharingSession(sharing(overseer))
     session.start()
     await ready(session)
-    await expect(session.removeResource([10], [42])).rejects.toThrow('Resource kept because one chat could not be deleted.')
+    await expect(session.removeResource([10, 11])).rejects.toThrow('gone')
     expect(remove).not.toHaveBeenCalled()
   })
 })

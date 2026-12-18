@@ -16,6 +16,8 @@ import { RemovalDialog } from '@/blocks/RemovalDialog'
 import { RemoveResourceDialog } from '@/blocks/RemoveResourceDialog'
 import { SnapshotPreview } from '@/blocks/SnapshotPreview'
 import { formatAsideRef } from '@/aside/asideItems'
+import { useReadChatDeletion } from '@/chat/chatDeletion'
+import { useDeleteChat } from '@/chat/useDeleteChat'
 import { describeModelProblem, useDefaultModel } from '@/chat/useDefaultModel'
 import { ShareWarning } from './ShareWarning'
 import type { SharingSession } from './SharingSession'
@@ -151,6 +153,10 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     () => session.chatsUsingResource(nonAmbientIds(removingResource)),
     [session, removingResource],
   )
+  // A chat in the way of removing a resource is deleted from there, asked about on its own.
+  const readChatDeletion = useReadChatDeletion(workspaceId)
+  const loadChatLosses = useCallback((chat: { id: number }) => readChatDeletion(chat.id), [readChatDeletion])
+  const deleteChat = useDeleteChat(workspaceId)
 
   const setLink = (access: GadgetAccess | 'off') => {
     if (linkPending || connection?.blocked()) return
@@ -620,9 +626,14 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
         onOpenChange={(open) => { if (!open) setRemovingResource(undefined) }}
         title={removingResource?.title ?? ''}
         loadChats={loadRemovingChats}
-        onConfirm={async (chatIds) => {
+        loadChatLosses={loadChatLosses}
+        onDeleteChat={async (chat) => {
           if (connection?.blocked()) throw new Error('Not connected. Try again once it’s back.')
-          await session.removeResource(nonAmbientIds(removingResource), chatIds)
+          await deleteChat(chat.id)
+        }}
+        onConfirm={async () => {
+          if (connection?.blocked()) throw new Error('Not connected. Try again once it’s back.')
+          await session.removeResource(nonAmbientIds(removingResource))
           const next = session.getSnapshot()
           const empty = next.status === 'ready' && protectedResources(next.requirements ?? [], next.vendors)?.length === 0
           setRemovingResource(undefined)
