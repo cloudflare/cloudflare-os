@@ -1,7 +1,7 @@
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
 import type { ChatTimelineHead, GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
-import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
+import { Overseer, WorkspaceMetadata, WorkspaceLook, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetLook, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_LOOK_NAME_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
 import {
   ACCESS_CONFIRMATION_ERROR_CODES, ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_ACCOUNT_CACHE_SECONDS,
   ADMIN_GRANT_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, FEEDBACK_REPORT_ERROR_CODES,
@@ -841,6 +841,9 @@ function workpieceSummary(record: WorkpieceRecord, includeUpstream: boolean): Wo
   if (record.output) {
     summary.output = record.output;
   }
+  if (record.look) {
+    summary.look = record.look;
+  }
   if (record.upstream && includeUpstream) {
     summary.upstream = record.upstream;
   }
@@ -1125,6 +1128,16 @@ function narrowContent(content: CodeContent, only: ContentPath): CodeContent {
 type ChatStateReaders = {
   sharing: SharingManager, throughActionId: number, gatekeepers(): GatekeeperRecord[],
 };
+
+
+// A name a look gives (WorkspaceLook, GadgetLook), as kept: the client draws it, so only its length
+// is the server's to check.
+function lookName(name: string | undefined): string | undefined {
+  if (name !== undefined && name.length > MAX_LOOK_NAME_LENGTH) {
+    throw new Error(`An icon's name may be at most ${MAX_LOOK_NAME_LENGTH} characters.`);
+  }
+  return name;
+}
 
 class OverseerImpl implements AgentHooks {
   public storage: OverseerStorage;
@@ -1934,7 +1947,7 @@ class OverseerImpl implements AgentHooks {
         }
       }
       // Re-scoped after the awaits above, as access may have narrowed meanwhile: outputs to
-      // current effective access (see docs/observers.md §10), the title dropped once none is
+      // current effective access (see docs/observers.md §10), the title and look dropped once none is
       // left, and what only "build" is sent (attention, chat access and hooks) dropped unless the
       // collaborator still builds. A narrowing during the send queues a pass under a later
       // listing revision, which corrects it. (`readers` is absent only while deleting, when
@@ -1942,8 +1955,10 @@ class OverseerImpl implements AgentHooks {
       if (profileId !== undefined && readers && userId !== this.ownerId) {
         let now = readers.sharing.getEffectiveAccess(profileId);
         if (!now) {
-          delete listing.title;
-          sent.delete("title");
+          for (let part of ["title", "look"] as const) {
+            delete listing[part];
+            sent.delete(part);
+          }
         }
         if (listing.outputs) {
           listing.outputs = now ? listing.outputs.filter(output => accessIncludesGadget(now, output.workpieceId)) : [];
@@ -2775,6 +2790,7 @@ class OverseerImpl implements AgentHooks {
         this.markListingDirty("title");
       },
     });
+    this.storage.look.subscribe({update: () => this.markListingDirty("look")});
 
     this.ctx.blockConcurrencyWhile(async () => {
       // A snapshot dies with the instance whose sessions used it (see createGadgetSnapshot). They
@@ -3006,8 +3022,8 @@ class OverseerImpl implements AgentHooks {
   // analytics only; a permanent creation's caller records its own workpiece_created, naming its
   // source.
   createGadget(title: string, bindingName: string, chatId?: number,
-               blueprint?: {output?: BlueprintOutput}, initialCommitId?: string,
-               actorUserId?: string): GadgetRecord {
+               blueprint?: {output?: BlueprintOutput}, look?: GadgetLook,
+               initialCommitId?: string, actorUserId?: string): GadgetRecord {
     title = title.trim();
     if (!title) {
       throw new Error("A gadget requires a non-empty title.");
@@ -3034,6 +3050,9 @@ class OverseerImpl implements AgentHooks {
     };
     if (blueprint?.output) {
       record.output = blueprint.output;
+    }
+    if (look) {
+      record.look = look;
     }
     if (!blueprint) {
       record.upstream = {};
@@ -9451,6 +9470,7 @@ class OverseerImpl implements AgentHooks {
         title: gadget.title,
         created: gadget.created,
         ...(gadget.output ? {output: gadget.output} : {}),
+        ...(gadget.look ? {look: gadget.look} : {}),
       });
     }
     return entries;
@@ -9613,7 +9633,7 @@ class OverseerImpl implements AgentHooks {
   }
 
   // Turn the parts and hooks marked since the last pass into what each recipient is owed, in one
-  // transaction: the owner every part and hook but chat access, each collaborator the title, each
+  // transaction: the owner every part and hook but chat access, each collaborator the title and look, each
   // "build" one the attention, chat access and hooks, and each with a session open here the outputs.
   #queueDirtyListingParts(collaborators: readonly CollaboratorInfo[]): void {
     let dirty = this.storage.listingDirty.get();
@@ -9625,7 +9645,8 @@ class OverseerImpl implements AgentHooks {
       for (let {profile, access} of collaborators) {
         let userId = this.users.idFromName(profile.id).toString();
         let build = access.role === "build";
-        let parts = dirty.filter(part => part === "title" || ((part === "attention" || part === "chatAccess") && build) ||
+        let parts = dirty.filter(part => part === "title" || part === "look" ||
+            ((part === "attention" || part === "chatAccess") && build) ||
             (part === "outputs" && this.#connectedIndexes.has(userId)));
         if (parts.length || (build && hookIds.length)) {
           this.#queueUserUpdate(userId, profile.id, {parts, hookIds: build ? hookIds : []});
@@ -9643,6 +9664,7 @@ class OverseerImpl implements AgentHooks {
     if (parts.has("outputs")) listing.outputs = this.outputsSnapshot();
     if (parts.has("attention")) listing.attention = this.#attention();
     if (parts.has("title")) listing.title = this.storage.title.get();
+    if (parts.has("look")) listing.look = this.storage.look.get();
     let lastActive = this.storage.lastActiveListed.get();
     if (parts.has("activity") && lastActive) {
       listing.activity = {lastActive, totalCost: this.storage.totalCost.get()};
@@ -16221,6 +16243,16 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     await this.impl.userUpdateAttempt(ownerId);
   }
 
+  async setLook(look: WorkspaceLook): Promise<void> {
+    let ownerId = this.impl.ownerId;
+    if (!ownerId) throw new Error("Workspace has been deleted.");
+    // The validator lets through properties the type does not declare, so only its own are kept.
+    let shape = lookName(look.shape), color = lookName(look.color);
+    this.impl.storage.look.put({...(shape ? {shape} : {}), ...(color ? {color} : {})});
+    // Awaited for the owner as setTitle() awaits the title.
+    await this.impl.userUpdateAttempt(ownerId);
+  }
+
   async subscribeToWorkpieces(subscriber: RpcStub<WorkpiecesSubscriber>): Promise<RpcStub<{}>> {
     return this.#subscriptionLease(this.impl.subscribeToWorkpieces(subscriber, true));
   }
@@ -16272,7 +16304,8 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         timestamp: new Date(),
       });
       // (createGadget validates the title and name.)
-      record = this.impl.createGadget(title, bindingName, undefined, undefined, initialCommitId);
+      record = this.impl.createGadget(
+          title, bindingName, undefined, undefined, undefined, initialCommitId);
       this.impl.recordGadgetAnalytics({
         event_name: "workpiece_created",
         user_id: this.clientUserId,
@@ -16291,7 +16324,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         // the awaits above, and a pending record for a deleted chat would never be reaped.
         throw new Error(`No such chat: ${chatId}`);
       }
-      record = this.impl.createGadget(title, bindingName, chatId, undefined, undefined,
+      record = this.impl.createGadget(title, bindingName, chatId, undefined, undefined, undefined,
                                      this.clientUserId);
       this.impl.addChatMessages(chatId, author, [{
         type: "changes",
@@ -18034,6 +18067,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   // --- Denied methods (build-only) ---
 
   async setTitle(_title: string): Promise<void> { this.#deny(); }
+  async setLook(_look: WorkspaceLook): Promise<void> { this.#deny(); }
   async deleteSelf(): Promise<void> { this.#deny(); }
   async getAdminGrant(): Promise<AdminAccessGrant | null> { this.#deny(); }
   async grantAdminAccess(_options?: { reportId?: string }): Promise<AdminAccessGrant> {
@@ -18832,6 +18866,14 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
     this.impl.storage.gadgets.put(record);
   }
 
+  async setLook(look: GadgetLook): Promise<void> {
+    let record = this.impl.getGadgetRecord(this.id);
+    // Only its declared properties, as Overseer.setLook() keeps.
+    let icon = lookName(look.icon), color = lookName(look.color);
+    record.look = {...(icon ? {icon} : {}), ...(color ? {color} : {})};
+    this.impl.storage.gadgets.put(record);
+  }
+
   async remove(): Promise<void> {
     return this.impl.removeWorkpiece(this.id);
   }
@@ -19199,6 +19241,7 @@ class UseGadgetClientInterface extends RpcTarget implements GadgetClient {
   // --- Denied methods (build-only) ---
 
   async setTitle(_title: string): Promise<void> { this.#deny(); }
+  async setLook(_look: GadgetLook): Promise<void> { this.#deny(); }
   async remove(): Promise<void> { this.#deny(); }
   async listBindings(): Promise<GadgetBindingInfo[]> { this.#deny(); }
   async getBinding(_name: string): Promise<GatekeeperClient<any> | null> { this.#deny(); }

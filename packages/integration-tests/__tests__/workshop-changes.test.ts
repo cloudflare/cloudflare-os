@@ -198,6 +198,31 @@ it.concurrent("accepting agent changes makes the gadget, its code and its bindin
   });
 });
 
+it.concurrent("a gadget is listed with the icon the agent creating it asked for", async () => {
+  const model = models.script([
+    toolCall("createGadget", { title: "Budget", bindingName: "BUDGET", icon: "wallet" }),
+    toolCall("writeFile", { workpiece: "BUDGET", filename: "server.js", content: APP_SERVER }),
+    { text: "Done." },
+  ]);
+  await using session = await openAgentSession(harness.url, {
+    modelId: SCRIPTED_MODEL_ID, mode: "review", userModel: model.userModel,
+  });
+  const { outcome, history } = await session.runTurn("Build a budget app.");
+  expect(outcome).toEqual({ status: "completed" });
+  const chatId = history[0]!.chatId;
+  const [{ gadgetId }] = history.flatMap(
+      message => message.type === "changes" ? message.createdGadgets ?? [] : []);
+  const look = { icon: "wallet" };
+
+  await reopen(session.username, async ({ ws, workpieces }, api) => {
+    expect(workpieces.summaries.get(gadgetId)).toMatchObject({ look });
+    expect(await ws.mergeChanges(chatId)).toEqual({ outcome: "merged" });
+    const listed = await waitFor("the accepted gadget in the library", async () =>
+      (await api.listOutputs()).outputs.find(output => output.workpieceId === gadgetId) ?? null);
+    expect(listed).toMatchObject({ title: "Budget", look });
+  });
+});
+
 it.concurrent("one accept commits both gadgets a chat built, each with only its own code",
     async () => {
   const built = [{ name: "A", path: "a.txt", text: "made for A\n" },

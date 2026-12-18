@@ -7,6 +7,10 @@
       "types": "./src/api.ts",
       "import": "./src/api.ts"
     },
+    "./icons": {
+      "types": "./src/icons.ts",
+      "import": "./src/icons.ts"
+    },
     "./connect-preflight": {
       "types": "./src/connect-preflight.ts",
       "import": "./src/connect-preflight.ts"

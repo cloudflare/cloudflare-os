@@ -180,7 +180,7 @@ const WorkspaceNavList = ({
     const from = element.closest('[data-pin-key], [data-chat-key], [data-workspace-id]')?.querySelector('[data-pin-icon]')
     const key = element.closest('[data-pin-drop] [data-pin-key]')?.getAttribute('data-pin-key')
     const tile = key ? pinned.find((pin) => tileKey(pin) === key) : undefined
-    if (tile?.kind === 'app') return actions?.onPinApp && { key: tileKey(tile), ghost: <AppPinIcon icon={tile.app.icon} />, pinned: true, sourceZone: SIDEBAR_ZONE, from, app: tile.app }
+    if (tile?.kind === 'app') return actions?.onPinApp && { key: tileKey(tile), ghost: <AppPinIcon icon={tile.app.icon} look={tile.app.look} />, pinned: true, sourceZone: SIDEBAR_ZONE, from, app: tile.app }
     if (!actions?.onPinWorkspace) return undefined
     if (tile) return { key: tileKey(tile), ghost: <WorkspaceIcon label={tile.workspace.workspaceLabel} {...tile.workspace.workspaceLook} large />, pinned: true, sourceZone: SIDEBAR_ZONE, from }
     const chatId = element.closest('[data-chat-key]')?.getAttribute('data-chat-key')

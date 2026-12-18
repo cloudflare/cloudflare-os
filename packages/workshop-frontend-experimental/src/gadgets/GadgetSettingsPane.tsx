@@ -15,6 +15,7 @@ import { useTemplateOwner } from '@/library/useTemplateOwner'
 import { templateStore } from '@/library/useTemplates'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
+import type { GadgetLook } from '@/prefs/preferenceFields'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { GadgetSettingsView, type GadgetSettingsState, type GadgetSettingsTab } from './GadgetSettingsView'
@@ -30,6 +31,8 @@ export type GadgetSettingsPaneProps = {
   workpieceId: number
   /** The title to show until the gadget's own arrives, e.g. from the gadget it was opened from. */
   initialTitle?: string
+  /** It was opened to change its icon (`HistoryState.pickingIcon`): what the icon can be drawn as starts open, and opens again for each time it is asked. */
+  pickingIcon?: number
   tab: GadgetSettingsTab
   onTabChange: (tab: GadgetSettingsTab) => void
   /** Back to the gadget itself. */
@@ -58,7 +61,7 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
  * bound to, with the way to add to it (`AddConnection`), the user's models its code can be given, its code as it was last kept, read once the Code tab is shown, and what its template
  * says of it, with whether it has a newer version to update it from, or another template to update it from (`UpdateFromTemplate`).
  */
-export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab, onTabChange, onBack, onDeleted, onOpenWorkspace, namesTab = true, chatId, onUpdateProposed, onConnect, onOpenAgent, agentHref }: GadgetSettingsPaneProps) => {
+export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, pickingIcon, tab, onTabChange, onBack, onDeleted, onOpenWorkspace, namesTab = true, chatId, onUpdateProposed, onConnect, onOpenAgent, agentHref }: GadgetSettingsPaneProps) => {
   const { settings, snapshot } = useGadgetSettings(workspaceId, workpieceId)
   const workspaces = useWorkspaces()
   const workspace = workspaces.status === 'ready' ? workspaces.workspaces.find(({ id }) => id === workspaceId) : undefined
@@ -110,6 +113,11 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
   useDocumentTitle(namesTab ? (title ? `Settings · ${title}` : 'Gadget settings') : undefined)
   // Why the last thing asked for was not done.
   const [problem, setProblem] = useState<string>()
+  // The look just chosen here, until the gadget itself says it: what it says from then on, as
+  // when someone else changes its icon, is what is shown.
+  const [chosenLook, setChosenLook] = useState<GadgetLook>()
+  const saidLook = gadget?.look
+  if (chosenLook && saidLook?.icon === chosenLook.icon && saidLook?.color === chosenLook.color) setChosenLook(undefined)
   // The service connection currently being edited, kept while closing so the dialog doesn't blank.
   const [serviceEdit, setServiceEdit] = useState<{ open: boolean; info?: ServiceBindingEditInfo }>({ open: false })
   // Sequence counter to ignore superseded readServiceEditInfo() responses if the user clicks Edit again or closes.
@@ -143,6 +151,18 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
         gadgetId={workpieceId}
         title={title}
         icon={gadget?.output?.icon}
+        look={chosenLook ?? gadget?.look}
+        pickingIcon={pickingIcon}
+        // Shown at once, as it is chosen, and put back if the server refuses.
+        onLookChange={gadget && ((next) => {
+          if (connection?.blocked()) return
+          setChosenLook(next)
+          attempt('change the gadget’s icon', () => settings.setLook(next).catch((error: unknown) => {
+            // Only this choice is put back: one made since stands.
+            setChosenLook((chosen) => (chosen === next ? undefined : chosen))
+            throw error
+          }))
+        })}
         description={blueprint?.description}
         // The template gone, there is nothing to update it from.
         templateUpdate={follows && blueprint !== null ? { status: templateUpdateStatus(follows, blueprint), onUpdate: () => update(false) } : undefined}

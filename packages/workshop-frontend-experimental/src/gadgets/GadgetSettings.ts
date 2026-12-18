@@ -10,6 +10,7 @@ import {
   type AgentSpawnerInfo,
   type BoundHookInfo,
   type GadgetBindingInfo,
+  type GadgetLook,
   type GadgetClient,
   type GadgetSummary,
   type GatekeeperCreationSpec,
@@ -72,7 +73,7 @@ export type GadgetSettingsSnapshot =
     }
 
 /** The part of a gadget the settings use, and the lease that must be disposed. */
-export type SettingsGadget = Pick<GadgetClient, 'setTitle' | 'remove' | 'listBindings' | 'bindWithSuggestedName' | 'unbind' | 'renameBinding' | 'rebind' | 'rebindToGatekeeper'> & Disposable
+export type SettingsGadget = Pick<GadgetClient, 'setTitle' | 'setLook' | 'remove' | 'listBindings' | 'bindWithSuggestedName' | 'unbind' | 'renameBinding' | 'rebind' | 'rebindToGatekeeper'> & Disposable
 
 /** The part of a connection the settings use, to inspect its creation spec and creator account. */
 export type SettingsGatekeeper = {
@@ -375,6 +376,9 @@ export class GadgetSettings {
   }
 
   rename = (title: string) => this.#with((gadget) => gadget.setTitle(title))
+
+  /** Has its icon drawn another way, for everyone. */
+  setLook = (look: GadgetLook) => this.#with((gadget) => gadget.setLook(look))
 
   /** Deletes it, for everyone. */
   remove = () => this.#with((gadget) => gadget.remove())

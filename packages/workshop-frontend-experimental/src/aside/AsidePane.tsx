@@ -23,14 +23,16 @@ import { GadgetSettingsPane } from '@/gadgets/GadgetSettingsPane'
 import { useGadgetExports } from '@/gadgets/useGadgetExports'
 import { DEFAULT_GADGET_SETTINGS_TAB, type GadgetSettingsTab } from '@/gadgets/GadgetSettingsView'
 import { CreateTemplate } from '@/library/CreateTemplate'
+import { useGadgetLooks } from '@/library/useGadgetLooks'
 import { useMadeTemplates } from '@/library/useMadeTemplates'
+import type { GadgetLook, OutputRef } from '@/prefs/preferenceFields'
 import { ShareWorkspaceDialog } from '@/workspaces/ShareWorkspaceDialog'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
 import { formatActivity, webUrl } from '@gadgets/ui'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { useWorkspaceChats } from '@/workspaces/useWorkspaceChats'
-import { asideItemIcon } from './asideItemIcon'
+import { asideGadgetLook, asideItemIcon } from './asideItemIcon'
 import { formatAsideRef, isApp, type AsideFile, type AsideItem, type AsideOutput } from './asideItems'
 import type { GadgetUi } from './GadgetConnection'
 import { GadgetAskDock } from './GadgetAskDock'
@@ -106,13 +108,13 @@ export type AsidePaneProps = {
     }
 )
 
-const paneItem = (item: AsideItem, title = item.title): SidePaneItem => ({
+const paneItem = (item: AsideItem, lookOf: (gadget: OutputRef) => GadgetLook | undefined, title = item.title): SidePaneItem => ({
   key: item.key,
   title,
-  icon: asideItemIcon(item),
+  icon: asideItemIcon(item, lookOf),
   // A gadget, which the library has, is pinned to the sidebar by its title; a worktree is not.
   pin: item.kind === 'output' && item.output.type === 'gadget'
-    ? appPinSource({ workspaceId: item.output.workspaceId, workpieceId: item.output.workpieceId, title, icon: item.output.format?.icon })
+    ? appPinSource({ workspaceId: item.output.workspaceId, workpieceId: item.output.workpieceId, title, icon: item.output.format?.icon, look: lookOf(item.output) })
     : undefined,
 })
 
@@ -158,11 +160,16 @@ export const AsidePane = (props: AsidePaneProps) => {
   const fileState = useFilePreview(item.kind === 'file' ? item.file : undefined)
   // A gadget's, which a worktree, with no settings of its own, is not.
   const gadget = item.kind === 'output' && item.output.type === 'gadget' ? item.output : undefined
+  const listedLook = useGadgetLooks()
+  // The gadget shown says its own look, which the library does not have of one still to be kept.
+  const shownLook = snapshot.look
+  const gadgetLook = (ref: OutputRef) =>
+    (shownLook && gadget && ref.workspaceId === gadget.workspaceId && ref.workpieceId === gadget.workpieceId ? shownLook : listedLook(ref))
   // Where the user is in it, for the address and for the composer to offer a message. Titled only
   // once its workspace has said it is one of its gadgets, which is when a message can name it.
   useGadgetFocus({
     connection,
-    gadget: gadget && { workspaceId: gadget.workspaceId, gadgetId: gadget.workpieceId, title: snapshot.title, pendingChatId: snapshot.pendingChatId, icon: gadget.format?.icon },
+    gadget: gadget && { workspaceId: gadget.workspaceId, gadgetId: gadget.workpieceId, title: snapshot.title, pendingChatId: snapshot.pendingChatId, look: asideGadgetLook(gadget, gadgetLook) },
     spot: props.spot,
     frame,
     narrow: narrow === true,
@@ -364,7 +371,7 @@ export const AsidePane = (props: AsidePaneProps) => {
     ? (readsCode ? () => setSettings({ key: item.key, open: true, tab: settingsHere?.tab ?? DEFAULT_GADGET_SETTINGS_TAB }) : undefined)
     : onOpenSettingsPage && (() => onOpenSettingsPage(gadget, title)))
   const shared = {
-    active: paneItem(item, title),
+    active: paneItem(item, gadgetLook, title),
     people: snapshot.people,
     link,
     onReload: connection?.reload ?? preview?.reload,
@@ -406,7 +413,7 @@ export const AsidePane = (props: AsidePaneProps) => {
       {...shared}
       placement="beside"
       onHide={props.onHide}
-      choices={props.choices && { items: props.choices.items.map((choice) => paneItem(choice)), onSelect: props.choices.onSelect }}
+      choices={props.choices && { items: props.choices.items.map((choice) => paneItem(choice, gadgetLook)), onSelect: props.choices.onSelect }}
       expanded={props.expanded}
       onShrink={props.onShrink}
       onExpand={props.onExpand}

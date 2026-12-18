@@ -25,8 +25,8 @@ import {
   type AiChatMessage,
   type AlwaysAvailableResource,
   type AiChatMetadata, type BlueprintBindingAnnotation, type BlueprintMetadata,
-  type BlueprintOutput, type ChatGadgetPinRecord, type ChatTimelineHead, type CollaboratorRole, type GadgetUpstream,
-  type GatekeeperCreationSpec, type PermissionEdge, type WorkpieceId,
+  type BlueprintOutput, type ChatGadgetPinRecord, type ChatTimelineHead, type CollaboratorRole, type GadgetLook,
+  type GadgetUpstream, type GatekeeperCreationSpec, type PermissionEdge, type WorkpieceId, type WorkspaceLook,
 } from "@gadgets/workshop-shared/api";
 import type { CodeChange } from "@gadgets/workshop-shared/code-change";
 import type {
@@ -236,6 +236,12 @@ export type GadgetRecord = {
    * a generic app. Purely descriptive: it names and draws the gadget, and confers nothing.
    */
   output?: BlueprintOutput;
+
+  /**
+   * How to draw the gadget's icon (GadgetSummary.look): as the agent that created it guessed, or
+   * as someone set it since. Purely descriptive, like `output`.
+   */
+  look?: GadgetLook;
 
   /**
    * Name of the gadget to use in the workspace's default binding list for new chats. That is, when
@@ -1558,6 +1564,10 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
 
       // The workspace title. (Each chat, gatekeeper, and gadget has its own title, elsewhere.)
       title: "Untitled Workspace",
+
+      // How to draw the workspace's icon (WorkspaceMetadata.look), as someone set it. Absent until
+      // someone does.
+      look: <WorkspaceLook | undefined>undefined,
 
       // If present, this gadget was migrated from version zero, when a workspace had only one
       // gadget. Many stored records that normally contain a `gadgetId` might be missing it; they

@@ -83,6 +83,15 @@ describe('StartShortcuts', () => {
     expect(onRemove).toHaveBeenCalledWith(SHORTCUTS[1])
   })
 
+  it("draws a gadget's own icon, in its colour, instead of what it was made as", async () => {
+    const { container } = mount({
+      shortcuts: [{ kind: 'app', app: { id: 'app:notes/1', title: 'Q3 Plan', icon: 'fileText', look: { icon: 'chart', color: 'red' }, href: '/app/notes-1' } }],
+    })
+    await vi.waitFor(() => {
+      const link = container.querySelector('a[aria-label="Q3 Plan"]')
+      expect(link?.querySelector('svg')?.getAttribute('class')).toContain('--color-gadget-red')
+    })
+  })
   it('filters addable choices by category and adds a shortcut from the picker', async () => {
     const { container, onAdd } = mount()
     const addButton = await vi.waitFor(() => {

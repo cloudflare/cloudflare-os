@@ -5594,6 +5594,14 @@ export type WorkspaceMetadata = {
   /** Total cost of AI inference in dollars, if known. */
   totalCost?: number;
 
+  /**
+   * How to draw the workspace's icon (see `WorkspaceLook`), the same for everyone who sees it.
+   * Anyone who may rename the workspace may change it (`Overseer.setLook()`). Absent until someone
+   * gives it one, drawn until then as the first shape in the first colour. Carried by the user's
+   * list of workspaces, as `pinned` is, and not by what an open workspace says of itself.
+   */
+  look?: WorkspaceLook;
+
   /** Whether the user has pinned this workspace to the top of their list. */
   pinned?: boolean;
 
@@ -5666,7 +5674,7 @@ export type WorkspaceMetadata = {
 
   // TODO:
   // - created / modified / activity times
-  // - icon? thumbnail?
+  // - thumbnail?
 }
 
 /**
@@ -5752,6 +5760,24 @@ export function isOutputIcon(value: unknown): value is OutputIcon {
   return typeof value === "string" && (OUTPUT_ICONS as readonly string[]).includes(value);
 }
 
+/** The longest name a look may give a picture or a colour (`WorkspaceLook`, `GadgetLook`). */
+export const MAX_LOOK_NAME_LENGTH = 64;
+
+/**
+ * How a workspace's icon is drawn: the name of a shape and of a colour, which the client draws
+ * (the Workshop's are listed in `@gadgets/workshop-shared/icons`). One left out, or one the client
+ * does not have, is drawn as its first. Each is at most `MAX_LOOK_NAME_LENGTH` long.
+ */
+export type WorkspaceLook = {shape?: string; color?: string};
+
+/**
+ * How a gadget's icon is drawn: the name of a picture and of a colour, which the client draws (the
+ * Workshop's are listed in `@gadgets/workshop-shared/icons`). A picture left out, or one the client
+ * does not have, is the gadget's format's own, or else the first; a colour, the first. Each is at
+ * most `MAX_LOOK_NAME_LENGTH` long.
+ */
+export type GadgetLook = {icon?: string; color?: string};
+
 /**
  * What instantiating a blueprint produces: a Document, a Spreadsheet, a Workflow, etc. Declared
  * by the blueprint's author (see `BlueprintMetadata.output`), inherited by every gadget instantiated
@@ -5832,6 +5858,9 @@ export type OutputSummary = {
    * gadget built from scratch, which displays as a generic app.
    */
   output?: BlueprintOutput;
+
+  /** How to draw its icon, if it has been said (see `GadgetSummary.look`). */
+  look?: GadgetLook;
 
   title: string;
   workspaceTitle: string;
@@ -6345,6 +6374,12 @@ export interface Overseer extends RpcTarget {
 
   /** Rename the workspace: change its title. */
   setTitle(title: string): Promise<void>;
+
+  /**
+   * Change how the workspace's icon is drawn, for everyone who sees it (see
+   * `WorkspaceMetadata.look`). `look` replaces the one it has, whole.
+   */
+  setLook(look: WorkspaceLook): Promise<void>;
 
   /**
    * Instruct the workspace to delete itself, removing it from the User's workspace list and
@@ -8694,6 +8729,9 @@ export type AiToolCall = {
      * proposed changes) instead of empty.
      */
     blueprintId?: string;
+
+    /** What the agent has the gadget's icon drawn as, if it says (see `GadgetSummary.look`). */
+    icon?: string;
   };
 
   /**
@@ -9283,6 +9321,14 @@ export type GadgetSummary = {
    * from. Absent means a generic app. The UI names and draws the workpiece from this.
    */
   output?: BlueprintOutput;
+
+  /**
+   * How to draw the gadget's icon (see `GadgetLook`), the same for everyone who sees it. The
+   * agent that creates the gadget guesses its picture from what it is, leaving the colour as it
+   * starts, and anyone who may rename the gadget may change either (`GadgetClient.setLook()`).
+   * Absent for a gadget created without one and not given one since.
+   */
+  look?: GadgetLook;
 
   /**
    * The gadget's head commit (40-hex hash) in the workspace's git object store -- i.e. its
@@ -10040,6 +10086,12 @@ export type GadgetExportFormat = {
  * sharing, actions, blueprint listing) stay on Overseer; this covers the per-gadget surface.
  */
 export interface GadgetClient extends WorkpieceClient {
+  /**
+   * Change how the gadget's icon is drawn, for everyone who sees it (see `GadgetSummary.look`).
+   * `look` replaces the one it has, whole.
+   */
+  setLook(look: GadgetLook): Promise<void>;
+
   /**
    * Lists the Gadget's supported file export formats. If `chatId` is specified,
    * the formats are read from the code currently proposed in that chat.

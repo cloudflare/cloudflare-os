@@ -24,7 +24,10 @@ beforeEach(async () => {
   away.style.height = '2rem'
 })
 
-afterEach(() => {
+afterEach(async () => {
+  // Off the line, so that the next one is come to anew: a pointer left where it will be drawn
+  // does not always go into it.
+  await userEvent.unhover(container)
   root.unmount()
   container.remove()
   away.remove()

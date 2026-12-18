@@ -116,12 +116,12 @@ export const MessageBlocksPreview = () => {
           />
           <UserMessage
             parts={[{ type: 'text', text: 'Why is this so low?' }]}
-            focus={{ title: 'Budget', spot: { label: 'Q3 › cell B7', context: 'Net revenue: 1,204,331\nLast quarter: 1,872,004' } }}
+            focus={{ title: 'Budget', look: { icon: 'wallet', color: 'green' }, spot: { label: 'Q3 › cell B7', context: 'Net revenue: 1,204,331\nLast quarter: 1,872,004' } }}
             onOpenFocus={() => say('show Budget at Q3 › cell B7')}
           />
           <UserMessage
             parts={[{ type: 'text', text: 'Make this paragraph shorter, and say who signs it off.' }]}
-            focus={{ title: 'Quarterly platform review for the leadership offsite', spot: { label: 'Section 4 › Hiring plan for the fourth quarter › second paragraph', context: 'We plan to open six roles across the platform teams, two of them senior, and to backfill the on-call rota before the end of the year.' } }}
+            focus={{ title: 'Quarterly platform review for the leadership offsite', look: { icon: 'document' }, spot: { label: 'Section 4 › Hiring plan for the fourth quarter › second paragraph', context: 'We plan to open six roles across the platform teams, two of them senior, and to backfill the on-call rota before the end of the year.' } }}
             onOpenFocus={() => say('show the review at its paragraph')}
           />
           <UserMessage
@@ -144,7 +144,7 @@ export const MessageBlocksPreview = () => {
             onOpenFocus={() => say('show Budget at Q3 › cell C1')}
             unread
           />
-          <UserMessage parts={[{ type: 'text', text: 'What should we do with this?' }]} focus={{ title: 'Slides', spot: { label: 'Slide 3' } }} />
+          <UserMessage parts={[{ type: 'text', text: 'What should we do with this?' }]} focus={{ title: 'Slides', look: { icon: 'slides', color: 'purple' }, spot: { label: 'Slide 3' } }} />
         </Column>
       </Section>
       <Section title="Message details (assistant replies show inline prose with direct footer action buttons, tooltips, and an outlined details panel; user bubbles open details on click; steps appear above a reply when thinking is shown)">

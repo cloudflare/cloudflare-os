@@ -2106,6 +2106,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     if (listing.title !== undefined && newer && record.title !== listing.title) {
       updated = {...updated, title: listing.title};
     }
+    if (listing.look && newer &&
+        (record.look?.shape !== listing.look.shape || record.look?.color !== listing.look.color)) {
+      updated = {...updated, look: listing.look};
+    }
     if (listing.activity && newer && !record.owner) {
       let {lastActive, totalCost} = listing.activity;
       updated = {...updated, lastActive, ...(totalCost ? {totalCost} : {})};
@@ -2322,6 +2326,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         workspaceId: output.workspaceId,
         workpieceId: output.workpieceId,
         ...(output.output ? {output: output.output} : {}),
+        ...(output.look ? {look: output.look} : {}),
         title: output.title,
         workspaceTitle: workspace.title,
         created: output.created,

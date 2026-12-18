@@ -21,6 +21,7 @@ import { OutputsFeedProvider } from '@/library/OutputsFeedProvider'
 import { useLibrarySnapshot } from '@/library/OutputsFeedContext'
 import { outputTitle } from '@/library/libraryList'
 import { setAppPinned } from '@/library/pinnedApps'
+import { useGadgetLooks } from '@/library/useGadgetLooks'
 import { appOfPinKey, appPinKey, workspacePinKey } from '@/prefs/pinKeys'
 import { keepPinOrder, withPinAt } from '@/workspaces/pinOrder'
 import { formatActivity, useNarrowScreen } from '@gadgets/ui'
@@ -291,13 +292,19 @@ const AppFrame = () => {
   // its workspace, which they are about; the server checks again.
   const builds = (inWorkspace: string) =>
     workspacesState.status === 'ready' && workspacesState.workspaces.some(({ id, role }) => id === inWorkspace && role !== 'use')
-  const openSettings = (output: AsideOutput, title: string) =>
-    navigate({
-      to: '/app/$itemId/settings',
-      params: { itemId: itemPageId(output.workspaceId, { kind: 'output', workpieceId: output.workpieceId }) },
-      search: {},
-      state: { fromItem: true, gadgetTitle: title },
-    })
+  const openSettings = (output: AsideOutput, title: string, pickingIcon = false) => {
+    const page = { to: '/app/$itemId/settings', params: { itemId: itemPageId(output.workspaceId, { kind: 'output', workpieceId: output.workpieceId }) } } as const
+    const asked = pickingIcon ? Date.now() : undefined
+    // Asked for where they are already shown, as to change its icon again, it is the same step of
+    // the history: where it was come to from, and its tab, stay as they are.
+    if (router.state.location.pathname === router.buildLocation(page).pathname) {
+      return navigate({ to: '.', search: (search: Record<string, unknown>) => search, state: (state) => ({ ...state, pickingIcon: asked }), replace: true })
+    }
+    // To change its icon is asked from the sidebar, wherever the user is, so the way back from
+    // there is to the gadget, not a step back, unless the gadget is where they are.
+    const onItem = itemPage?.params.itemId === page.params.itemId
+    return navigate({ ...page, search: {}, state: { fromItem: !pickingIcon || onItem, gadgetTitle: title, pickingIcon: asked } })
+  }
   // The chat an update from a gadget's template was proposed in, with the gadget beside it, showing it.
   const openUpdate = (output: AsideOutput, chatId: number) =>
     navigate({
@@ -463,6 +470,8 @@ const AppFrame = () => {
   const pinnedWorkspaces = joined.filter(({ pinned }) => pinned).map(sidebarWorkspaceOf)
   // The apps pinned, as the library has them, or as they were pinned until it has read them; one
   // it no longer has is not shown. Only what was made as a format has an icon: an app has none.
+  // Each is drawn as the gadget has it, or until the library says, as it was pinned.
+  const gadgetLook = useGadgetLooks()
   const { library: outputs, catchingUp: libraryCatchingUp } = useLibrarySnapshot()
   const readOutputs = outputs.status === 'ready' ? outputs.outputs : undefined
   const listedOutputs = !libraryCatchingUp ? readOutputs : undefined
@@ -470,7 +479,7 @@ const AppFrame = () => {
     const found = readOutputs?.find((output) => output.workspaceId === ref.workspaceId && output.workpieceId === ref.workpieceId)
     if (readOutputs && !found) return []
     const page = found ? outputPage(found) : itemPageTo(ref.workspaceId, { kind: 'output', workpieceId: ref.workpieceId }, ref.icon === undefined)
-    const app: PinnedApp = { id: appPinKey(ref), title: found ? outputTitle(found) : ref.title || 'Untitled', icon: found ? found.output?.icon : ref.icon, href: router.buildLocation(page).href }
+    const app: PinnedApp = { id: appPinKey(ref), title: found ? outputTitle(found) : ref.title || 'Untitled', icon: found ? found.output?.icon : ref.icon, look: gadgetLook(ref) ?? ref.look, href: router.buildLocation(page).href }
     return [{ app, page }]
   })
   // Everything pinned, workspaces and apps among each other, in the user's order: what it does not
@@ -565,11 +574,19 @@ const AppFrame = () => {
       const recent = recentOf(chat)
       if (recent) recentChats.hide(recent)
     },
-    onPinApp: ({ id, title, icon }, pinned, at = 0) => {
+    onPinApp: ({ id, title, icon, look }, pinned, at = 0) => {
       const ref = appOfPinKey(id)
       if (!ref) return
-      if (setAppPinned(preferences, { ...ref, title, icon }, pinned, listedOutputs)) {
+      if (setAppPinned(preferences, { ...ref, title, icon, look }, pinned, listedOutputs)) {
         keepPinOrder(preferences, withPinAt(pinKeys, id, pinned, at))
+      }
+    },
+    changeAppIcon: ({ id, title }) => {
+      const ref = appOfPinKey(id)
+      if (!ref || !builds(ref.workspaceId)) return undefined
+      return () => {
+        leaveSidebar()
+        void openSettings({ ...ref, type: 'gadget' }, title, true)
       }
     },
   }
@@ -750,7 +767,7 @@ const AppFrame = () => {
   // picking one shows it.
   const asideChoices = besideRef && !named
     ? {
-        items: items.map((item) => ({ key: item.key, title: item.title, icon: asideItemIcon(item) })),
+        items: items.map((item) => ({ key: item.key, title: item.title, icon: asideItemIcon(item, gadgetLook) })),
         onSelect: (key: string) => aside.show(key, besideRef),
       }
     : undefined

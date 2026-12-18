@@ -85,6 +85,7 @@ type UseSurface = "getMetadata" | "subscribeToMetadata" | "subscribeToPresence" 
 const DENIED_OVERSEER: Record<Exclude<keyof Overseer, keyof RpcTarget | UseSurface>,
     (ws: RpcStub<Overseer>) => unknown> = {
   setTitle: ws => ws.setTitle("Title"),
+  setLook: ws => ws.setLook({ shape: "rocket" }),
   deleteSelf: ws => ws.deleteSelf(),
   getAdminGrant: ws => ws.getAdminGrant(),
   grantAdminAccess: ws => ws.grantAdminAccess(),
@@ -178,6 +179,7 @@ const deniedGadget = (chatId: number): Record<
     Exclude<keyof GadgetClient, keyof RpcTarget | "getId" | "getTitle">,
     (gadget: RpcStub<GadgetClient>) => unknown> => ({
   setTitle: g => g.setTitle("Title"),
+  setLook: g => g.setLook({ icon: "wallet" }),
   remove: g => g.remove(),
   getUiBundle: g => g.getUiBundle(chatId),
   connectToGadget: g => g.connectToGadget(chatId),

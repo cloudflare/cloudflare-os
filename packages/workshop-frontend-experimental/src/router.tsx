@@ -57,6 +57,12 @@ declare module '@tanstack/react-router' {
     /** This gadget's settings were opened from the gadget, so the way back to it goes back. */
     fromItem?: boolean
     /**
+     * This gadget's settings were opened to change its icon, so what it can be drawn as starts
+     * open: when it was asked, which tells one time from the last, so that asking again where the
+     * settings are already shown opens it again.
+     */
+    pickingIcon?: number
+    /**
      * The title of the gadget whose settings are being opened, when the page that opened them knew
      * it, or of the gadget a new chat is started beside, which greets the user by it.
      */

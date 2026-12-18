@@ -846,7 +846,7 @@ to a new composer, which is told the offer it had turned down (`initialDraft.dec
 that it does not take it up again. What the spot's page said is there (`spot.context`) is sent
 with it and not said on the line: it is what is on screen at the spot. A sent message says its
 focus the same way, a line over its words (`SentFocus`), whose card has what the agent was told
-was there, and with the icon of what its gadget was made as (`focusIconsOf`). The same gadget
+was there, and with its gadget's icon (`focusLooksOf`). The same gadget
 through another connection, as in another chat, is another version of it: what the last one's
 page said of the spot is dropped (`useGadgetFocus`), and its link is copied with the spot it is
 shown at (`?at=`). The same spot said again, or the gadget's page starting over where it was, is
@@ -1828,8 +1828,8 @@ are one order, by their keys (`prefs/pinKeys.ts`), the preferences' `pinOrder`
 (`workspaces/pinOrder.ts`), what it does not have coming first, as what is pinned from a more
 menu does. Whether a workspace is pinned is the account's; an app is pinned in the preferences (`pinnedApps`, `library/pinnedApps.ts`), with its
 title and icon to draw its tile by until the library has it, and one the library no longer has is
-not shown. An app's tile opens its own page, and its menu has Open in new tab and Unpin from
-sidebar. On the rail it is its icon among the pinned workspaces', in their order (`AppRailItem`).
+not shown. An app's tile opens its own page, and its menu has Open in new tab, Change icon (its
+settings, for one whose settings the user can change) and Unpin from sidebar. On the rail it is its icon among the pinned workspaces', in their order (`AppRailItem`).
 
 Which chats are recent is `workspaces/recentChats.ts` (plain and tested): what waits on
 the viewer and the chats people had that they take part in, all by when they were last active, the
@@ -2218,14 +2218,17 @@ cannot be undone. Once done, the account drops it from the list (`WorkspacesProv
 its page goes home. The `shared-workspace` scenario's page offers the removal, and
 any other's the deletion: its Settings tab opens it there.
 
-A workspace's icon is a folder with its initials until the user gives it a look: one of the shapes
-and colours in `prefs/preferenceFields.ts` (`WorkspaceLook`), named and filled by
-`components/workspaceLook.ts`. On its page the icon is a button, as its title is a field
+A workspace's icon is a folder with its initials until it has a look: one of the shapes
+and colours of the shared API (`WorkspaceLook`), named and filled by
+`components/workspaceLook.ts`. The look is the workspace's (`WorkspaceMetadata.look`), the same
+for everyone who sees it, as its title is. Nothing guesses one: every workspace starts as the
+folder in the page's opposite, so that a list of them is not a mix of shapes and colours nobody
+chose. On its page the icon is a button, as its title is a field
 (`WorkspaceIconPicker`): it opens a menu of the shapes and, under them, the colours
 (`DropdownMenu.SwatchGroup`), which stays open beside the icon so that each choice is seen on it.
-Each look is the user's own, kept in their preferences (`workspaceLooks`, `setWorkspaceLook` in
-`workspaces/useWorkspaceLooks.ts`) and seen by no one else, so it follows them to another
-browser; a shape or colour the app no longer has is read as the first. Whatever draws a
+A choice is sent to the workspace (`useSetWorkspaceLook`, `Overseer.setLook()`), shown at once and
+put back if it is refused. A shape or colour the app does not have is drawn as the first.
+Whatever draws a
 workspace's icon is given its look with its initials (`useWorkspaceLooks`), so that it is the same
 in the sidebar, the lists, a header and a filter.
 
@@ -2234,6 +2237,26 @@ middle of the layer they are on: say where that is for a new shape (`label`), an
 what the others do. The letters are on its lightest layer and what is behind that is darker, in
 both themes and in every colour. `workspace-icons/` has each as an SVG, beside the folder's
 `workspace.svg`.
+
+A gadget has an icon of its own, of another kind, so that the two are told apart where they are
+pinned side by side: a workspace's is a solid shape with letters on it, a gadget's is a glyph in
+line (`GadgetIcon`), on a tile of its own where it is pinned (`AppPinIcon`). It is one of fifty
+pictures (`GADGET_ICONS`), each of them one of the Hugeicons the rest of the app is drawn with
+(`components/GadgetIcon.tsx` says which, and draws the two the set has none good enough for, in
+its manner), in the colour of the text it is in or, once one is chosen, in one of a workspace's
+colours as a line (`--color-gadget-*`, each deeper than the fill on light and lighter on dark, as
+a thin line of the fill's own colour is faint on a tile). The
+look is the gadget's (`GadgetSummary.look`), the same for everyone who sees it: the agent that
+creates a gadget says which picture, and no colour (`createGadget`'s `icon`), whoever may rename
+it may change either (`GadgetClient.setLook()`), and one with none is drawn as its format, or as
+an app (`gadgetLookOf`). Whatever draws a gadget from something other than its own summary takes
+its look from `useGadgetLooks`, which has it as the library does now: a pinned tile, a card in a
+chat, search, the tab beside a page. It is changed where a workspace's is, on the icon at the top
+of the gadget's settings (`GadgetIconPicker`), which Change icon
+goes to with the picker already open (`pickingIcon` in the route's state), from a pinned
+gadget's menu and from an output's more menu in the Library. A new picture is a glyph of that set
+that is still itself at the size of the rail's tile (14px) and weighs what the others do, and a
+format's own glyph where it pictures one; check it beside the rest in the gallery (Workspace icons).
 
 Pages other than a chat (`PageLayout`) float their header over the content, unfilled, with the
 content fading under it as a conversation's does (`.chat-fade`).

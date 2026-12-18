@@ -265,7 +265,7 @@ async function seed(ws: Workspace): Promise<void> {
       { parents: [ws.parentCommitId], message: WITHHELD.headMessage });
   ws.orphanCommitId = await commitFiles(ws, { "checkout.txt": "checked out\n" },
       { parents: [MISSING_PARENT], message: "checked out" });
-  let gadget = impl.createGadget("Notes", "NOTES", undefined, undefined, ws.commitId);
+  let gadget = impl.createGadget("Notes", "NOTES", undefined, undefined, undefined, ws.commitId);
   ws.gadgetId = gadget.id;
   impl.storage.gadgets.put({
     ...gadget,
@@ -1985,7 +1985,7 @@ describe("sharing reads", () => {
       () => withWorkspace(async ws => {
     let impl = ws.impl;
     let storage = impl.storage;
-    let board = impl.createGadget("Board", "BOARD", undefined, undefined, ws.commitId);
+    let board = impl.createGadget("Board", "BOARD", undefined, undefined, undefined, ws.commitId);
     // Two gadgets the link cannot grant: one still provisional to a chat, and one removed.
     let pending = impl.createGadget("Sketch", "SKETCH", IDLE_CHAT_ID);
     let removedId = impl.allocateWorkpieceId();
@@ -3066,7 +3066,7 @@ describe("content reads under a grant", () => {
       ["large.bin", largeRef], ["small.bin", impl.gitCache.writeBlob(binary)],
       ["small.txt", "ten bytes\n"],
     ]), { parents: [], author: COMMITTER, message: "files", timestamp: new Date(1700000000_000) });
-    let gadget = impl.createGadget("Files", "FILES", undefined, undefined, commitId);
+    let gadget = impl.createGadget("Files", "FILES", undefined, undefined, undefined, commitId);
     impl.storage.chatAttachmentContent.put({
       fileId: LARGE_ATTACHMENT_ID,
       state: { type: "committed", chatId: CHAT_ID, oid: largeRef.oid },
@@ -3365,7 +3365,7 @@ describe("a chat's pending files", () => {
       "kept.txt": large, "set.txt": large, "gone.txt": large, "small.txt": "small\n",
       "edited.txt": "one\n",
     });
-    let { id } = ws.impl.createGadget("Big", "BIG", undefined, undefined, base);
+    let { id } = ws.impl.createGadget("Big", "BIG", undefined, undefined, undefined, base);
     const chatId = 5;
     ws.impl.storage.chatMeta.put(
         { id: chatId, title: "Big", started: new Date(0), lastActive: new Date(3000) });

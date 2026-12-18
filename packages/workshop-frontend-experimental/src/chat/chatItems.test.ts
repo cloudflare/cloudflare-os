@@ -305,6 +305,15 @@ describe('toChatFeed', () => {
       expect(kinds(result)).toEqual(['user', 'assistant', 'assistant', 'assistant', 'output', 'hook', 'user', 'assistant'])
     })
 
+    it('carries the icon the agent asked for with what it made, when it asked for one', () => {
+      const made = call('createGadget', { title: 'Budget', bindingName: 'BUDGET', icon: 'wallet' }, { output: { gadgetId: 2 } })
+      const result = feed(user('make them'), agent({ toolCalls: [made, createGadget(1)] }), agent({ text: 'Done' }), user('thanks'))
+      expect(result.items.filter(({ kind }) => kind === 'output')).toMatchObject([
+        { workpieceId: 2, look: { icon: 'wallet' } },
+        { workpieceId: 1, look: undefined },
+      ])
+    })
+
     it('keeps the open turn’s artefacts apart, to go under whatever is still streaming', () => {
       const result = feed(user('make a report'), agent({ text: 'Creating it', toolCalls: [createGadget(1)] }), agent({ toolCalls: [edit('report.md')] }))
       expect(result.items.map(({ kind }) => kind)).toEqual(['user', 'assistant'])

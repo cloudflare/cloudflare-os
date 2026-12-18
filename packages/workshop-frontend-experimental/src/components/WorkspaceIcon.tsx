@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
 import type { WorkspaceIconShape, WorkspaceLook } from '@/prefs/preferenceFields'
-import { WORKSPACE_COLORS } from './workspaceLook'
+import { WORKSPACE_COLORS, knownName } from './workspaceLook'
 
 export type WorkspaceIconProps = WorkspaceLook & {
   /** Two letters shown on the icon, e.g. a language code. */
@@ -154,7 +154,9 @@ const FRONT_SHADE = 0.16
  * ones. The dark letters of a white icon would darken those, so there they are over the others.
  */
 export const WorkspaceIcon = ({ label, small, large, shape = 'folder', color = 'contrast' }: WorkspaceIconProps) => {
-  const { layers, shades, marks, label: at = LABEL, smallLetters = 12 } = SHAPES[shape]
+  // A shape or a colour this build does not have, as a newer server may guess one, is drawn as the first.
+  const { layers, shades, marks, label: at = LABEL, smallLetters = 12 } = SHAPES[knownName(SHAPES, shape) ?? 'folder']
+  const { fill } = WORKSPACE_COLORS[knownName(WORKSPACE_COLORS, color) ?? 'contrast']
   const size = small ? smallLetters : 9.5
   return (
     <svg
@@ -169,7 +171,7 @@ export const WorkspaceIcon = ({ label, small, large, shape = 'folder', color = '
         const shade = shades?.[index] ?? index / (layers.length - 1)
         return (
           <g key={layer}>
-            <path d={layer} className={WORKSPACE_COLORS[color].fill} />
+            <path d={layer} className={fill} />
             <path
               d={layer}
               fill="currentColor"
