@@ -445,6 +445,43 @@ export type Config = {
     });
   });
 
+  test("links in docs as written, and a doc inherited from a base type as the checker gives it", () => {
+    const { services, shapes } = extract(`interface Base {
+  /** Closes; see {@link Api.open}. */
+  close(): void;
+}
+/** Reached from {@link Config}. */
+export interface Api extends Base {
+  /**
+   * Opens {@link Config.token}, {@link Config.name | its name} or {@linkcode Base}.
+   * Also {@link https://example.com the site}.
+   * @param id Which {@linkplain Config | config}.
+   * @deprecated use {@link Api.close | close}
+   */
+  open(id: string): Config;
+  close(): void;
+}
+/** Holds a {@link Config.token}. */
+export type Config = {
+  /** Matches {@link Config.name}. */
+  token: string;
+  name: string;
+};
+`);
+    const [close, open] = services.Api!.methods;
+    expect(services.Api!.doc).toBe("Reached from {@link Config}.");
+    expect(open!.doc).toBe("Opens {@link Config.token}, {@link Config.name | its name} or {@linkcode Base}.\n"
+      + "Also {@link https://example.com the site}.\n@param id Which {@linkplain Config | config}.\n"
+      + "@deprecated use {@link Api.close | close}");
+    expect(open!.params[0]!.doc).toBe("Which {@linkplain Config | config}.");
+    expect(open!.deprecated).toBe("use {@link Api.close | close}");
+    // Inherited, so the checker's: it gives a link as plain text.
+    expect(close!.doc).toBe("Closes; see Api.open.");
+    expect(shapes.Config).toMatchObject({ doc: "Holds a {@link Config.token}." });
+    expect((shapes.Config as Extract<ApiShape, { kind: "object" }>).propertyDocs).toEqual({
+      token: { doc: "Matches {@link Config.name}." },
+    });
+  });
 });
 
 describe("which side implements each service", () => {

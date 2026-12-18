@@ -19,8 +19,9 @@
 import { dirname, resolve } from "node:path";
 import { serverFS } from "typescript/fs";
 import {
-  canHaveModifiers, isArrayLiteralExpression, isNewExpression, isNumericLiteral, isParameterDeclaration,
-  isVariableDeclaration, type Node, type NumericLiteral, SyntaxKind,
+  canHaveModifiers, isArrayLiteralExpression, isIdentifier, isJSDocParameterTag, isJSDocText, isNewExpression,
+  isNumericLiteral, isParameterDeclaration, isVariableDeclaration, type JSDocComment, type Node, type NodeArray,
+  type NumericLiteral, SyntaxKind,
 } from "typescript/ast";
 import {
   all, type APIRequestGenerator, type BooleanLiteralType, type Checker, defer, type Diagnostic, ElementFlags,
@@ -940,10 +941,46 @@ class Facts {
     yield* all(...wanted.map((symbol) => this.#fetchDoc(symbol)));
   }
 
+  /**
+   * The symbol's docs. The checker gives a link as plain text (`{@link Result.id | the id}` as `the
+   * id`), so a comment the API's own declarations carry is read from their syntax, where it holds its
+   * links as written.
+   */
   *#fetchDoc(symbol: Symbol): APIRequestGenerator<void> {
     const [comment, tags] = yield* all(symbol.getDocumentationComment.gen(this.#checker), symbol.getJsDocTags.gen(this.#checker));
-    this.#docs.set(symbol.id, { comment, tags });
+    const own = comment ? symbol.declarations.filter((d) => !LIB_FILE.test(d.path) && !this.#isRuntime(d)) : [];
+    const declarations = yield* all(...own.map((declaration) => declaration.resolve.gen(this.#project)));
+    this.#docs.set(symbol.id, { comment: linkedComment(declarations) ?? comment, tags });
   }
+}
+
+/**
+ * The comment the declarations carry, its links (`{@link}`, `{@linkcode}`, `{@linkplain}`) as written,
+ * or undefined when it has none: the checker's then reads the same, and covers a comment inherited
+ * from a base type, which the declarations do not carry.
+ */
+function linkedComment(declarations: readonly (Node | undefined)[]): string | undefined {
+  const parts: string[] = [];
+  let linked = false;
+  for (const comment of declarations.flatMap((declaration) => declaration ? ownComments(declaration) : [])) {
+    linked ||= !comment.every(isJSDocText);
+    const text = comment.map((part) => isJSDocText(part) ? part.text : part.getText()).join("");
+    if (text && !parts.includes(text)) parts.push(text);
+  }
+  return linked ? parts.join("\n") : undefined;
+}
+
+/** A declaration's JSDoc comments, a parameter's own and its `@param` tags' in its signature's JSDoc. */
+function ownComments(declaration: Node): NodeArray<JSDocComment>[] {
+  const comments = (declaration.jsDoc ?? []).flatMap((doc) => doc.comment ? [doc.comment] : []);
+  if (!isParameterDeclaration(declaration) || !isIdentifier(declaration.name)) return comments;
+  const name = declaration.name.text;
+  for (const doc of declaration.parent.jsDoc ?? []) {
+    for (const tag of doc.tags ?? []) {
+      if (isJSDocParameterTag(tag) && tag.comment && isIdentifier(tag.name) && tag.name.text === name) comments.push(tag.comment);
+    }
+  }
+  return comments;
 }
 
 /** A step that asks nothing and answers `value`. */
