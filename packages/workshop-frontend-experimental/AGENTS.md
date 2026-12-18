@@ -2157,7 +2157,8 @@ says only the owner may let anyone in (`ownerInvitesOnly`). Someone who can only
 told who else can. `SharingSession` (plain, tested, like `ChatSession`) holds the workspace while
 the dialog is open: people are invited one at a time, a name that would change nothing says why
 without asking, and access is taken away from a person's row, the server first saying what that
-does to whom (`RemovalDialog`); from a gadget, they lose that gadget alone. The viewer's own link
+does to whom (`RemovalDialog`); from a gadget, they lose that gadget alone. Removing someone takes
+away what was last said of them (`useInvite`'s `forget`), so it never still says they were let in. The viewer's own link
 (each sharer has one default link for what they share) lets anyone in the deployment get it from
 the page it was copied on (from a gadget, its gadget link, `/gadget/<urlId>`, whose url id
 `SharingSession` reads from the listing of the workspace it already holds, and which only Copy
