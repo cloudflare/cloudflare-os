@@ -3,7 +3,7 @@ import { useIsPresent } from 'motion/react'
 import { Collapsible } from '@cloudflare/kumo/primitives/collapsible'
 import { Loader } from '@cloudflare/kumo'
 import { cn } from '@cloudflare/kumo/utils'
-import { ArrowDown01Icon, ArrowUpRight01Icon, FlashIcon, GitMergeIcon, SecurityCheckIcon } from '@/components/icons'
+import { ArrowDown01Icon, ArrowUpRight01Icon, GitMergeIcon, SecurityCheckIcon } from '@/components/icons'
 import { Button, ConfirmMenu } from '@gadgets/ui'
 import { Card } from '@/components/Card'
 import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
@@ -293,12 +293,11 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
                   // ahead in this chat (the composer's Changes: Auto), said as what the agent does.
                   <Button
                     variant="ghost"
-                    className="mt-1.5 h-7 w-fit gap-1.5 rounded-full px-2.5 text-sm font-normal text-kumo-subtle ring-1 ring-kumo-line not-data-disabled:hover:bg-kumo-tint not-data-disabled:hover:text-kumo-default"
+                    className="mt-1.5 h-7 w-fit rounded-full px-3 text-sm font-normal text-kumo-subtle ring-1 ring-kumo-line not-data-disabled:hover:bg-kumo-tint not-data-disabled:hover:text-kumo-default"
                     title={waits ?? 'Turns on Auto for this chat: the agent changes gadgets and acts for you without asking, except where your organization requires it. Switch back under Changes in the composer.'}
                     disabled={pending || waits !== undefined}
                     onClick={() => answer('keep', onKeepAlways)}
                   >
-                    <FlashIcon aria-hidden="true" weight="bold" className="size-3.5 shrink-0" />
                     {onDeny ? 'Approve, and let the agent go ahead without asking' : 'Keep, and let the agent go ahead without asking'}
                   </Button>
                 )}

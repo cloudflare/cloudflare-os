@@ -373,7 +373,7 @@ and what its answer takes off its card (the buttons, the notes) folds shut.
 
 In Review, the question has "Keep, and let the agent go ahead without asking" under it ("Approve,
 and let the agent go ahead without asking" where it asks about actions), a button of its own on its
-own line (an outlined pill with Auto's flash), quieter than the answers, which does both at once,
+own line (an outlined pill, its words alone: an icon on it read as decoration), quieter than the answers, which does both at once,
 with no second question. It says what changes as what the agent will do, not as a mode's name: "switch
 to Auto" was read as the model, and "auto-keep" left a business user to work out what goes ahead; its
 tooltip names Auto and where to switch back. As part of the line of notes it was not seen as a button
