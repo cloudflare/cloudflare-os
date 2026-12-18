@@ -20,7 +20,7 @@ import {
   type ChatAccessRequirement, type ChatAttachmentInfo, type ChatListOptions, type WaitingAsk, type WorkspaceSummary,
   type AdminGrantRecord, type FeedbackReportContext,
 } from "@gadgets/workshop-shared/api";
-import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeChange,
+import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeChange, composeEpochChanges,
   MAX_CODE_CHANGE_SIZE, transformCodeChange, validateCodeChangeContent, validateCodeChangeSchema,
   isGitlinkRef, requireTextFiles, submoduleMessage, type BytesRef, type FileContent,
   type CodeContent, type CodeChange } from "@gadgets/workshop-shared/code-change";
@@ -10843,12 +10843,27 @@ class OverseerImpl implements AgentHooks {
     return this.getChatCompactionBelow(chatId, sequence + 1);
   }
 
+  // The changes still proposed before a checkpoint's boundary, as one change over its pins: the
+  // batches it names, read from the log one at a time so that a batch a later one replaces is
+  // let go. A checkpoint from before batches were named holds the composition itself.
+  compactedChange(checkpoint: CompactionCheckpoint): CodeChange | undefined {
+    return checkpoint.proposedChange ?? composeEpochChanges(this.#compactedBatches(checkpoint));
+  }
+
+  *#compactedBatches(checkpoint: CompactionCheckpoint) {
+    for (let sequence of checkpoint.proposedSequences ?? []) {
+      let message = this.storage.chats.get(chatKey(checkpoint.chatId, sequence));
+      if (message?.type === "changes") yield message;
+    }
+  }
+
   // AgentHooks implementation: the history a pass replays. Messages before the checkpoint boundary
   // stay in storage for history paging.
   loadChatHistory(chatId: number): ChatHistory {
     let checkpoint = this.getActiveChatCompaction(chatId);
     return {
       checkpoint,
+      compactedChange: checkpoint && this.compactedChange(checkpoint),
       chatMessages: [...this.storage.chats.list({
         prefix: chatKeyPrefix(chatId),
         start: checkpoint && chatKey(chatId, checkpoint.compactedTo),
@@ -10868,6 +10883,28 @@ class OverseerImpl implements AgentHooks {
     this.ctx.storage.transactionSync(() => {
       let meta = this.storage.chatMeta.get(chatId);
       if (!meta) return;  // Chat deleted while the summary was being written.
+      // The checkpoint was folded from the one before it. One from before batches were named
+      // has none to carry forward, so this one is folded from the log instead: from the start
+      // of that one's epoch, and from the messages that decide the code state alone.
+      let previous = this.getActiveChatCompaction(chatId);
+      if (previous?.proposedChange !== undefined) {
+        let messages: StoredChatMessage[] = [];
+        for (let message of this.storage.chats.list({
+          prefix: chatKeyPrefix(chatId),
+          start: previous.epoch === undefined ? undefined : chatKey(chatId, previous.epoch),
+        })) {
+          if (message.type === "changes" || message.type === "merge" ||
+              message.type === "revert") {
+            messages.push(message);
+          }
+        }
+        checkpoint = {
+          ...checkpoint, ...foldCompactedCode(messages, checkpoint.compactedTo, undefined),
+        };
+      }
+      // Batches that don't compose must fail the compaction, which leaves the chat at its last
+      // boundary, not every later read of the checkpoint.
+      this.compactedChange(checkpoint);
       this.storage.chatCompactions.put(checkpoint);
       meta.compactedTo = checkpoint.compactedTo;
       // The prompt is about to shrink, so the recorded total no longer describes it. Without this
@@ -10881,7 +10918,9 @@ class OverseerImpl implements AgentHooks {
   // Refolds each checkpoint a revert reaches into, oldest first, from the one before it. A revert
   // changes what the chat proposes, not what was said, so a checkpoint keeps its boundary and
   // summary and only the code state foldCompactedCode derives from the log changes. `messages` is
-  // the chat's whole log, the revert included.
+  // the chat's whole log, the revert included. A checkpoint from before batches were named has
+  // none to carry forward: the one after it is folded from the log's start, and one that is
+  // refolded names its own in place of the composition it held.
   refoldChatCompactions(chatId: number, revertFrom: number, messages: AiChatMessage[]): void {
     let previous = this.#getChatCompactionAtOrBefore(chatId, revertFrom);
     // Buffer the checkpoints first: rewriting them while listing would disturb the cursor.
@@ -10890,11 +10929,13 @@ class OverseerImpl implements AgentHooks {
       start: chatKey(chatId, revertFrom + 1),
     }));
     for (let checkpoint of affected) {
-      let spanStart = previous?.compactedTo ?? 0;
+      let seed = previous?.proposedChange === undefined ? previous : undefined;
+      let spanStart = seed?.compactedTo ?? 0;
       previous = {
         ...checkpoint,
+        proposedChange: undefined,
         ...foldCompactedCode(messages.filter(message => message.sequence >= spanStart),
-                             checkpoint.compactedTo, previous),
+                             checkpoint.compactedTo, seed),
       };
       this.storage.chatCompactions.put(previous);
     }
@@ -15945,7 +15986,7 @@ function chatHistoryPage(impl: OverseerImpl, chatId: number, beforeSequence?: nu
     compacted: checkpoint && {
       to: checkpoint.compactedTo,
       summary: checkpoint.summary,
-      proposedChange: checkpoint.proposedChange,
+      proposedChange: impl.compactedChange(checkpoint),
     },
   };
 }

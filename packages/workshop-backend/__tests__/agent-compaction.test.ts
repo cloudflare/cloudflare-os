@@ -6,9 +6,10 @@ import {
   foldProposedChanges, getModelTokenLimits, isCompactionTurn,
   shouldCompactChat, startsAgentTurn,
 } from "../src/agent-compaction";
-import {applyCodeChange, type CodeChange} from "@gadgets/workshop-shared/code-change";
+import {applyCodeChange, composeEpochChanges, type CodeChange}
+  from "@gadgets/workshop-shared/code-change";
 import type {Api, AssistantMessage, Message, Model} from "@earendil-works/pi-ai";
-import type {ChatBindingEntry} from "../src/storage-schema/overseer-storage";
+import type {ChatBindingEntry, CompactionCheckpoint} from "../src/storage-schema/overseer-storage";
 
 const user: AiChatAuthorInfo = {type: "user", id: "user", name: "User"};
 const agent: AiChatAuthorInfo = {type: "agent", id: "model", name: "Agent"};
@@ -83,6 +84,17 @@ const initialBindings: [string, ChatBindingEntry][] = [
 
 function buildState(messages: AiChatMessage[], compactedTo: number) {
   return buildCompactionState(messages, compactedTo, initialBindings, undefined);
+}
+
+// The change a checkpoint's state composes to, as the Overseer reads it: the batches of `log`
+// that it names, after the prefix it carries.
+function proposedIn(
+    state: Pick<CompactionCheckpoint, "proposedChange" | "proposedSequences">,
+    log: AiChatMessage[]): CodeChange | undefined {
+  return composeEpochChanges((state.proposedSequences ?? []).flatMap(sequence => {
+    let batch = log.find(msg => msg.sequence === sequence);
+    return batch?.type === "changes" ? [batch] : [];
+  }), state.proposedChange);
 }
 
 describe("compaction trigger", () => {
@@ -459,11 +471,11 @@ describe("compaction checkpoint state", () => {
       ["VIEWED", {type: "workpiece", id: 8}],
     ]);
     expect(state.nextChangeId).toBe(1);
-    expect(state.proposedChange).toBeDefined();
+    expect(state.proposedSequences).toEqual([2]);
   });
 
   // Accepted changes live in commits from their epoch-closing merge on, so the checkpoint
-  // carries only the still-proposed composition.
+  // names only the still-proposed batches.
   it("drops accepted changes, composing only still-proposed ones", () => {
     let messages: AiChatMessage[] = [
       record(0, agent, {type: "changes", change: codeChange("a", "accepted.js")}),
@@ -472,7 +484,7 @@ describe("compaction checkpoint state", () => {
     ];
 
     let state = buildState(messages, 3);
-    expect(filesIn(state.proposedChange)).toEqual(["proposed.js"]);
+    expect(filesIn(proposedIn(state, messages))).toEqual(["proposed.js"]);
   });
 
   it("keeps a change merged at the boundary sequence when a later revert lands", () => {
@@ -483,23 +495,24 @@ describe("compaction checkpoint state", () => {
     ];
 
     let state = buildState(messages, 3);
-    expect(state.proposedChange).toBeUndefined();
+    expect(state.proposedSequences).toEqual([]);
   });
 
   // A creation-only batch leaves no Y.Doc update, so the checkpoint has nothing to carry for it --
   // the registry row it created is what records it. The binding name still has to reach replay,
   // since retained messages refer to it as `env.NEW`.
   it("keeps a provisional creation's binding name without inventing an update", () => {
-    let state = buildState([
+    let messages = [
       record(0, agent, {
         type: "changes",
         createdGadgets: [{gadgetId: 2, title: "New", bindingName: "NEW"}],
         addedBindings: [{gadgetId: 2, name: "DB", target: 9}],
       }),
-    ], 1);
+    ];
+    let state = buildState(messages, 1);
 
     expect(state.chatBindings).toContainEqual(["NEW", {type: "workpiece", id: 2}]);
-    expect(state.proposedChange).toBeUndefined();
+    expect(proposedIn(state, messages)).toBeUndefined();
     // It still counts as a batch, so change IDs stay sequential across the boundary.
     expect(state.nextChangeId).toBe(1);
   });
@@ -530,12 +543,12 @@ describe("compaction checkpoint state", () => {
     let next = buildCompactionState(
         [message(3, user, "more"), record(4, agent, {type: "changes", change: codeChange("b")})],
         5, initialBindings, previous);
-    expect(next.proposedChange).toBeDefined();
+    expect(next.proposedSequences).toEqual([0, 4]);
     expect(next.nextChangeId).toBe(2);
   });
 
-  // A merge in the new span must accept the carried-forward prefix too, not just this span's own
-  // batches, since the prefix sits below every sequence here.
+  // A merge in the new span must accept the carried-forward batches too, not just this span's
+  // own.
   it("accepts a carried-forward prefix when a later merge covers it", () => {
     let previous = {
       chatId: 1, compactedTo: 2, summary: "earlier",
@@ -545,7 +558,7 @@ describe("compaction checkpoint state", () => {
     let next = buildCompactionState(
         [record(2, user, {type: "merge", mergeThrough: 2, commits: [], epochBoundary: true})],
         3, initialBindings, previous);
-    expect(next.proposedChange).toBeUndefined();
+    expect(next.proposedSequences).toEqual([]);
   });
 
   const pin7 = {gadgetId: 7, baseCommit: "a".repeat(40)};
@@ -565,48 +578,48 @@ describe("compaction checkpoint state", () => {
   // A revert recorded after the boundary reaches the changes before it: compaction cuts between
   // the two, and a revert refolds the checkpoints it reaches.
   it("drops the changes and pins a revert after the boundary discarded", () => {
-    let state = buildState([
+    let messages = [
       record(0, agent, {type: "changes", change: codeChange("a", "kept.js"), pins: [pin7]}),
       record(1, agent, {type: "changes", change: codeChange("b", "reverted.js"), pins: [pin9]}),
       message(2, user, "Undo that."),
       record(3, user, {type: "revert", revertFrom: 1}),
-    ], 2);
+    ];
+    let state = buildState(messages, 2);
 
-    expect(filesIn(state.proposedChange)).toEqual(["kept.js"]);
+    expect(filesIn(proposedIn(state, messages))).toEqual(["kept.js"]);
     expect(state.pins).toEqual([pin7]);
   });
 
   // Replay applies a later merge to the whole checkpoint; until it does, retained messages still
   // see the proposed changes.
   it("leaves a merge after the boundary to replay", () => {
-    let state = buildState([
+    let messages = [
       record(0, agent, {type: "changes", change: codeChange("a")}),
       message(1, user, "Ship it."),
       record(2, user, {type: "merge", mergeThrough: 1, commits: [], epochBoundary: true}),
-    ], 1);
+    ];
+    let state = buildState(messages, 1);
 
-    expect(filesIn(state.proposedChange)).toEqual(["file.js"]);
+    expect(filesIn(proposedIn(state, messages))).toEqual(["file.js"]);
   });
 
   it("resets pins at an epoch boundary, recording the epoch", () => {
-    let previous = {
-      chatId: 1, compactedTo: 1, summary: "earlier",
-      ...buildState(
-          [record(0, agent, {type: "changes", change: codeChange("a"), pins: [pin7]})], 1),
-    };
+    let first = [record(0, agent, {type: "changes", change: codeChange("a"), pins: [pin7]})];
+    let previous = {chatId: 1, compactedTo: 1, summary: "earlier", ...buildState(first, 1)};
     expect(previous.pins).toEqual([pin7]);
 
-    let next = buildCompactionState([
+    let span = [
       record(1, user, {
         type: "merge", mergeThrough: 1, commits: [{gadgetId: 7, commitId: "c".repeat(40)}],
         epochBoundary: true,
       }),
       record(2, agent, {type: "changes", change: codeChange("b"), pins: [pin9]}),
-    ], 3, initialBindings, previous);
+    ];
+    let next = buildCompactionState(span, 3, initialBindings, previous);
 
     expect(next.pins).toEqual([pin9]);
     expect(next.epoch).toBe(1);
-    expect(filesIn(next.proposedChange)).toEqual(["file.js"]);
+    expect(next.proposedSequences).toEqual([2]);
   });
 
   it("an empty conversion boundary proposes nothing; one with a change is a normal batch", () => {
@@ -627,42 +640,42 @@ describe("compaction checkpoint state", () => {
     // commit; gadget 2's edit is untouched by the re-root. The re-root's declaration keeps the
     // head it merged.
     let other: CodeChange = {2: [["other.js", {set: "other"}]]};
-    let previous = {
-      chatId: 1, compactedTo: 1, summary: "earlier",
-      ...buildState([record(0, agent, {
-        type: "changes", change: {...codeChange("a", "first.js"), ...other}, pins: [pin7],
-      })], 1),
-    };
+    let first = [record(0, agent, {
+      type: "changes", change: {...codeChange("a", "first.js"), ...other}, pins: [pin7],
+    })];
+    let previous = {chatId: 1, compactedTo: 1, summary: "earlier", ...buildState(first, 1)};
     let reroot = {gadgetId: 1, baseCommit: "c".repeat(40), mergedCommit: "d".repeat(40)};
 
-    let next = buildCompactionState([
+    let span = [
       record(1, agent, {type: "changes", change: codeChange("b", "second.js")}),
       record(2, user, {type: "changes", pins: [reroot], mainlineMerge: {conflictPaths: []}}),
       record(3, agent, {type: "changes", change: codeChange("c", "third.js")}),
-    ], 4, initialBindings, previous);
+    ];
+    let next = buildCompactionState(span, 4, initialBindings, previous);
+    let proposed = proposedIn(next, [...first, ...span]);
 
     expect(next.pins).toEqual([pin7, reroot]);
-    expect(filesIn(next.proposedChange)).toEqual(["third.js"]);
-    expect(next.proposedChange![2]).toEqual(other[2]);
+    expect(filesIn(proposed)).toEqual(["third.js"]);
+    expect(proposed![2]).toEqual(other[2]);
 
     // With nothing recorded since, the re-root leaves no change at all, never an empty one.
-    let rootedOnly = buildCompactionState([
+    let alone = [record(0, agent, {type: "changes", change: codeChange("a"), pins: [pin7]})];
+    let rooted = [
       record(1, user, {type: "changes", pins: [reroot], mainlineMerge: {conflictPaths: []}}),
-    ], 2, initialBindings, {
-      chatId: 1, compactedTo: 1, summary: "earlier",
-      ...buildState([record(0, agent, {type: "changes", change: codeChange("a"), pins: [pin7]})],
-                    1),
-    });
-    expect(rootedOnly.proposedChange).toBeUndefined();
+    ];
+    let rootedOnly = buildCompactionState(rooted, 2, initialBindings,
+        {chatId: 1, compactedTo: 1, summary: "earlier", ...buildState(alone, 1)});
+    expect(proposedIn(rootedOnly, [...alone, ...rooted])).toBeUndefined();
 
     // A reverted re-root declares nothing, so the changes before it survive.
-    let reverted = buildState([
+    let undone = [
       record(0, agent, {type: "changes", change: codeChange("a", "first.js"), pins: [pin7]}),
       record(1, user, {type: "changes", pins: [reroot], mainlineMerge: {conflictPaths: []}}),
       record(2, user, {type: "revert", revertFrom: 1}),
-    ], 3);
+    ];
+    let reverted = buildState(undone, 3);
     expect(reverted.pins).toEqual([pin7]);
-    expect(filesIn(reverted.proposedChange)).toEqual(["first.js"]);
+    expect(filesIn(proposedIn(reverted, undone))).toEqual(["first.js"]);
   });
 
   it("treats a conversion boundary as an epoch boundary for pins and the epoch", () => {
