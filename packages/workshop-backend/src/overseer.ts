@@ -13733,6 +13733,12 @@ class OverseerImpl implements AgentHooks {
     return record?.type === "gadget" && !record.pending;
   }
 
+  // Whether `gadgetId` exists only as a provisional chat draft, not yet kept in the workspace.
+  isPendingGadget(gadgetId: WorkpieceId): boolean {
+    let record = this.storage.gadgets.get(gadgetId);
+    return record?.type === "gadget" && record.pending !== undefined;
+  }
+
   // Selects the gatekeepers a non-owner observer holding `grant` must be verified against:
   //   - "workspace" (a "build" collaborator, full access): every account-requiring gatekeeper.
   //   - a "use" collaborator's gadget: only account-requiring gatekeepers the gadget reaches (see
@@ -13767,7 +13773,12 @@ class OverseerImpl implements AgentHooks {
   listObserverRequirements(grant: CollaboratorGrant): ObserverBindingNeed[] {
     if (grant === "workspace") return this.#inScopeGatekeepers(grant).map(observerBindingNeed);
     let {gadgetId} = grant;
-    if (!this.isShareableGadget(gadgetId)) throw new Error(`No such gadget: ${gadgetId}`);
+    if (!this.isShareableGadget(gadgetId)) {
+      if (this.isPendingGadget(gadgetId)) {
+        throw new Error("Keep this gadget's pending changes before sharing it.");
+      }
+      throw new Error(`No such gadget: ${gadgetId}`);
+    }
     if (grant.mode === "view") return [];
 
     let edges = new Map<WorkpieceId, ObserverReachEdge[]>();
@@ -14528,7 +14539,8 @@ class OverseerImpl implements AgentHooks {
     if (!this.#sharingManager) {
       this.#sharingManager = new SharingManager(
           this.storage, await this.getOwnerProfileId(), () => this.storage.ownerInvitesOnly.get(),
-          gadgetId => this.isShareableGadget(gadgetId));
+          gadgetId => this.isShareableGadget(gadgetId),
+          gadgetId => this.isPendingGadget(gadgetId));
     }
     return this.#sharingManager;
   }
