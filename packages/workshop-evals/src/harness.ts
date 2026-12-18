@@ -153,6 +153,7 @@ export function createWorkshopHarness(
               // turn deadline governs all remaining passes.
               const fixedIdleCheckDeadline = Math.max(continuationDeadline, Date.now() + 10_000);
               const innerTimeoutPaddingMs = 5_000;
+              let continuationSettled = false;
               try {
                 let tracked = initialChats;
                 let sawContinuationWork = tracked.some(chat => chat.activeAgent !== undefined);
@@ -184,7 +185,10 @@ export function createWorkshopHarness(
                   const afterSig = chatQuiescenceSignature(next);
                   const stillActive = next.some(chat => chat.activeAgent !== undefined);
                   tracked = next;
-                  if (stillActive || afterSig !== beforeSig) sawContinuationWork = true;
+                  // Gateway cost charges advance lastActive on an idle chat without starting an
+                  // agent turn; only switch to the strict agent deadline when an agent is actually
+                  // active, while still repeating the idle check under fixedIdleCheckDeadline.
+                  if (stillActive) sawContinuationWork = true;
                   if (stillActive && afterSig === beforeSig) {
                     throw new EvalDeadlineError(
                         "Delegated chats remained active without progress while settling");
@@ -193,86 +197,7 @@ export function createWorkshopHarness(
                     quiescent = true;
                   }
                 }
-                const refreshDeadline = Math.max(continuationDeadline, Date.now() + 10_000);
-                // Always refresh canonical parent state once children settle so a continuation
-                // that already finished between runTurn() and the first listChats() is captured.
-                const refreshed = typeof settleSession.refreshTurnSnapshot === "function"
-                  ? await beforeDeadline(
-                      () => settleSession.refreshTurnSnapshot!(
-                          previousSequence,
-                          Math.max(1, refreshDeadline - Date.now()) + innerTimeoutPaddingMs),
-                      refreshDeadline,
-                      "Refreshing delegated turn snapshot exceeded its time budget", signal)
-                  : null;
-                const previousHistoryLen = result.history.length;
-                if (refreshed !== null) {
-                  result = {
-                    ...refreshed,
-                    usage: { ...result.usage, ...refreshed.usage },
-                  };
-                } else {
-                  const refreshedHistory = await beforeDeadline(
-                      () => settleSession.getChatHistory(turnParentChatId), refreshDeadline,
-                      "Refreshing delegated parent history exceeded its time budget", signal);
-                  if (refreshedHistory.length > result.history.length) {
-                    const newErr = refreshedHistory
-                        .filter(m => m.sequence > previousSequence)
-                        .find(m => m.type === "error");
-                    result = {
-                      ...result,
-                      history: refreshedHistory,
-                      ...(newErr !== undefined
-                        ? {
-                            outcome: {
-                              status: "error" as const,
-                              message: newErr.message,
-                              ...(newErr.code !== undefined ? { code: newErr.code } : {}),
-                            },
-                          }
-                        : {}),
-                    };
-                  }
-                }
-                const parentModelSteps = result.history.filter(
-                    m => m.type === "message" && m.author.type === "agent").length;
-                if (parentModelSteps > 0 && result.history.length > previousHistoryLen &&
-                    typeof settleSession.waitForChatCostAccounting === "function") {
-                  const costDeadline = Math.min(continuationDeadline, Date.now() + 10_000);
-                  if (costDeadline <= Date.now()) {
-                    parentContinuationCostSettled = false;
-                  } else {
-                    try {
-                      const costResult = await beforeDeadline(
-                          () => settleSession.waitForChatCostAccounting!(
-                              turnParentChatId, parentModelSteps),
-                          costDeadline,
-                          "Parent continuation cost accounting timed out", signal);
-                      parentContinuationCostSettled = costResult.settled;
-                      if (costResult.settled && costResult.metadata !== undefined) {
-                        result = {
-                          ...result,
-                          usage: {
-                            ...result.usage,
-                            ...(costResult.metadata.totalCost !== undefined
-                              ? { observedCumulativeChatCostUsd: costResult.metadata.totalCost } : {}),
-                            ...(costResult.metadata.promptTokens !== undefined
-                              ? { cumulativePromptTokens: costResult.metadata.promptTokens } : {}),
-                            ...(costResult.metadata.cacheReadTokens !== undefined
-                              ? { cumulativeCacheReadTokens: costResult.metadata.cacheReadTokens } : {}),
-                            ...(costResult.metadata.cacheWriteTokens !== undefined
-                              ? { cumulativeCacheWriteTokens: costResult.metadata.cacheWriteTokens } : {}),
-                          },
-                        };
-                      }
-                    } catch {
-                      parentContinuationCostSettled = false;
-                    }
-                  }
-                }
-                if (!parentContinuationCostSettled) {
-                  const { observedCumulativeChatCostUsd: _omitted, ...restUsage } = result.usage;
-                  result = { ...result, usage: restUsage };
-                }
+                continuationSettled = true;
               } catch (error) {
                 if (error instanceof EvalDeadlineError && !signal?.aborted) {
                   const timedOutOutcome = {
@@ -303,7 +228,96 @@ export function createWorkshopHarness(
                   throw error;
                 }
               }
+
+              // Post-settle canonical snapshot refresh runs outside the AgentTimeout catch so a
+              // stalled snapshot RPC after all chats settled becomes SubagentSnapshotError (infra),
+              // never a cacheable AgentTimeout.
+              if (continuationSettled) {
+                const refreshDeadline = Date.now() + 10_000;
+                try {
+                  const refreshed = typeof settleSession.refreshTurnSnapshot === "function"
+                    ? await beforeDeadline(
+                        () => settleSession.refreshTurnSnapshot!(
+                            previousSequence,
+                            Math.max(1, refreshDeadline - Date.now()) + innerTimeoutPaddingMs),
+                        refreshDeadline,
+                        "Refreshing delegated turn snapshot exceeded its time budget", signal)
+                    : null;
+                  const previousHistoryLen = result.history.length;
+                  if (refreshed !== null) {
+                    result = {
+                      ...refreshed,
+                      usage: { ...result.usage, ...refreshed.usage },
+                    };
+                  } else {
+                    const refreshedHistory = await beforeDeadline(
+                        () => settleSession.getChatHistory(turnParentChatId), refreshDeadline,
+                        "Refreshing delegated parent history exceeded its time budget", signal);
+                    if (refreshedHistory.length > result.history.length) {
+                      const newErr = refreshedHistory
+                          .filter(m => m.sequence > previousSequence)
+                          .find(m => m.type === "error");
+                      result = {
+                        ...result,
+                        history: refreshedHistory,
+                        ...(newErr !== undefined
+                          ? {
+                              outcome: {
+                                status: "error" as const,
+                                message: newErr.message,
+                                ...(newErr.code !== undefined ? { code: newErr.code } : {}),
+                              },
+                            }
+                          : {}),
+                      };
+                    }
+                  }
+                  const parentModelSteps = result.history.filter(
+                      m => m.type === "message" && m.author.type === "agent").length;
+                  if (parentModelSteps > 0 && result.history.length > previousHistoryLen &&
+                      typeof settleSession.waitForChatCostAccounting === "function") {
+                    const costDeadline = Date.now() + 10_000;
+                    try {
+                      const costResult = await beforeDeadline(
+                          () => settleSession.waitForChatCostAccounting!(
+                              turnParentChatId, parentModelSteps),
+                          costDeadline,
+                          "Parent continuation cost accounting timed out", signal);
+                      parentContinuationCostSettled = costResult.settled;
+                      if (costResult.settled && costResult.metadata !== undefined) {
+                        result = {
+                          ...result,
+                          usage: {
+                            ...result.usage,
+                            ...(costResult.metadata.totalCost !== undefined
+                              ? { observedCumulativeChatCostUsd: costResult.metadata.totalCost } : {}),
+                            ...(costResult.metadata.promptTokens !== undefined
+                              ? { cumulativePromptTokens: costResult.metadata.promptTokens } : {}),
+                            ...(costResult.metadata.cacheReadTokens !== undefined
+                              ? { cumulativeCacheReadTokens: costResult.metadata.cacheReadTokens } : {}),
+                            ...(costResult.metadata.cacheWriteTokens !== undefined
+                              ? { cumulativeCacheWriteTokens: costResult.metadata.cacheWriteTokens } : {}),
+                          },
+                        };
+                      }
+                    } catch {
+                      parentContinuationCostSettled = false;
+                    }
+                  }
+                  if (!parentContinuationCostSettled) {
+                    const { observedCumulativeChatCostUsd: _omitted, ...restUsage } = result.usage;
+                    result = { ...result, usage: restUsage };
+                  }
+                } catch (snapshotErr) {
+                  subagentSnapshotError = snapshotErr instanceof Error
+                    ? snapshotErr
+                    : new Error(String(snapshotErr));
+                }
+              }
             }
+          }
+          if (subagentSnapshotError !== undefined) {
+            break;
           }
 
           const turnWallMs = Date.now() - turnStartedAt;
@@ -475,7 +489,8 @@ export function createWorkshopHarness(
                 } else if (parentTimedOut) {
                   // When runTurn() itself timed out, stop and settle both parent and children
                   // together and refresh the parent history so late callbacks into the parent are
-                  // captured while preserving the timedOut outcome.
+                  // captured while preserving the timedOut outcome. Parent cost accounting runs
+                  // in Phase 2 (best-effort) so a slow Gateway charge cannot fail Phase 1.
                   const allSettled = await stopAndSettleAllChats(
                       session, parentChatId, Date.now() + 10_000, runError, signal);
                   childChats = allSettled
@@ -484,36 +499,17 @@ export function createWorkshopHarness(
                   const refreshedParentHistory = await session.getChatHistory(parentChatId);
                   if (refreshedParentHistory.length > history.length) {
                     history = refreshedParentHistory;
-                    const settledParent = allSettled.find(chat => chat.id === parentChatId);
-                    const refreshedSteps = measureHistory(refreshedParentHistory).modelTurns;
-                    let settledParentCost: AiChatMetadata | undefined = settledParent;
-                    let parentCostSettled = false;
-                    if (refreshedSteps > 0 &&
-                        typeof session.waitForChatCostAccounting === "function") {
-                      try {
-                        const costResult = await beforeDeadline(
-                            () => session.waitForChatCostAccounting!(parentChatId, refreshedSteps),
-                            Date.now() + 5_000,
-                            "Timed-out parent cost accounting timed out", signal);
-                        parentCostSettled = costResult.settled;
-                        if (costResult.metadata !== undefined) {
-                          settledParentCost = costResult.metadata;
-                        }
-                      } catch {
-                        parentCostSettled = false;
-                      }
-                    }
-                    const { observedCumulativeChatCostUsd: _staleCost, ...baseUsage } = usage;
+                  }
+                  const settledParent = allSettled.find(chat => chat.id === parentChatId);
+                  if (settledParent !== undefined) {
                     usage = {
-                      ...baseUsage,
-                      ...(parentCostSettled && settledParentCost?.totalCost !== undefined
-                        ? { observedCumulativeChatCostUsd: settledParentCost.totalCost } : {}),
-                      ...(settledParentCost?.promptTokens !== undefined
-                        ? { cumulativePromptTokens: settledParentCost.promptTokens } : {}),
-                      ...(settledParentCost?.cacheReadTokens !== undefined
-                        ? { cumulativeCacheReadTokens: settledParentCost.cacheReadTokens } : {}),
-                      ...(settledParentCost?.cacheWriteTokens !== undefined
-                        ? { cumulativeCacheWriteTokens: settledParentCost.cacheWriteTokens } : {}),
+                      ...usage,
+                      ...(settledParent.promptTokens !== undefined
+                        ? { cumulativePromptTokens: settledParent.promptTokens } : {}),
+                      ...(settledParent.cacheReadTokens !== undefined
+                        ? { cumulativeCacheReadTokens: settledParent.cacheReadTokens } : {}),
+                      ...(settledParent.cacheWriteTokens !== undefined
+                        ? { cumulativeCacheWriteTokens: settledParent.cacheWriteTokens } : {}),
                     };
                   }
                 } else {
