@@ -151,9 +151,21 @@ if (attempt === null) return null;
 
 ### Reconnect and `ensureResources`
 
-A reconnect or resource expansion must not write the new grant live. Stage the complete canonical
-grant together with the generation under which the flow started, report that exact stage, and wait
-for Workshop to call `commitReconnect(stageId)`:
+For standard OAuth `UserAccount` flows, `completeOAuthAttempt()` and `commitOAuthReconnect()` in
+`@gadgets/gatekeeper-kit/connect-completion` run the core of the sequence below (nonce claim,
+rechecks of the callback and the claimed attempt, fencing on the connection generation each attempt
+must record as `startedUnder`, reconnect staging, first-connect rollback on `complete()` failure,
+and exact-stage commit) while letting each
+provider supply its own exchange, pinning, stage shape, and disposal policy;
+`handlePreviewOAuthCallback()` in `@gadgets/gatekeeper-kit/preview-oauth` pairs with it on the
+`/oauth` HTTP route. They do not run all of it: they pass no refreshability expiry to
+`reconnectComplete()`, a new stage overwrites a displaced one without handing its grant to
+`dispose`, and a commit does not hand over the live grant it retires. A provider that needs any of
+those drives the primitives below.
+
+When driving the lower-level primitives directly, a reconnect or resource expansion must not write
+the new grant live. Stage the complete canonical grant together with the generation under which the
+flow started, report that exact stage, and wait for Workshop to call `commitReconnect(stageId)`:
 
 ```ts
 type ReconnectStage = { grant: Grant; startedUnder: string };

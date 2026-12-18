@@ -29,22 +29,19 @@ import {
 import {
   connectHandoffPageHtml, errorPageHtml, htmlResponse, INVALID_LINK_HTML,
 } from "@gadgets/gatekeeper-kit/connect-pages";
-import {
-  advanceToOAuth, claimOAuth, isCurrentConnectAttempt, putInitiation,
-} from "@gadgets/gatekeeper-kit/connect-handshake";
+import { commitOAuthReconnect, completeOAuthAttempt } from "@gadgets/gatekeeper-kit/connect-completion";
+import { advanceToOAuth, claimOAuth, putInitiation } from "@gadgets/gatekeeper-kit/connect-handshake";
 import { CONNECT_TIMEOUT_MS, NONCE_BYTES, generateNonce } from "@gadgets/gatekeeper-kit/connect-nonce";
 import {
   CredentialCoordinator,
   CredentialsExpiredError,
-  isConnectionSuperseded,
   isCredentialsExpired,
   type RejectionVerdict,
 } from "@gadgets/gatekeeper-kit/credentials";
 import { notifyCredentialsExpiredOnce } from "@gadgets/gatekeeper-kit/credential-expiry";
 import { CacheAuthorityChangedError, KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
-import { commitStagedCredentials, stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
 import { createPkce } from "@gadgets/gatekeeper-kit/oauth-client";
-import { PreviewOAuth, PreviewOAuthConfigurationError } from "@gadgets/gatekeeper-kit/preview-oauth";
+import { handlePreviewOAuthCallback, PreviewOAuth } from "@gadgets/gatekeeper-kit/preview-oauth";
 import { mapLimit } from "@gadgets/gatekeeper-kit/observers";
 import {
   buildAuthorizeUrl,
@@ -188,41 +185,17 @@ export default {
     }
 
     if (relPath === "/oauth") {
-      // The kit decides whose callback this is: a preview's, arriving at the stable Worker, is
-      // relayed there with GitLab's parameters (an `error` included) and the state untouched.
       const previewOAuth = previewOAuthFor(env);
       if (previewOAuth instanceof Response) return previewOAuth;
-      let doId: string;
-      let oauthNonce: string;
-      try {
-        const result = await previewOAuth.handleCallback(url);
-        if (result.kind === "relay") return result.response;
-        ({ userObjectId: doId, oauthNonce } = result.state);
-      } catch (error) {
-        if (error instanceof PreviewOAuthConfigurationError) {
-          return new Response(error.message, { status: 500 });
-        }
-        return new Response("Error: malformed state", { status: 400 });
-      }
-
-      const stub = accountFor(ctx, doId);
-      if (stub === null) return new Response("Error: malformed state", { status: 400 });
-
-      if (url.searchParams.get("error")) {
-        // The refusal ends the attempt: its nonce is consumed so a replayed callback cannot resume it.
-        if (!await stub.consumeOAuthNonce(oauthNonce)) return htmlResponse(INVALID_LINK_HTML);
-        return htmlResponse(errorPageHtml(
-          "GitLab authorization failed", "Please restart the connection flow from Cloudflare OS."), 400);
-      }
-      const code = url.searchParams.get("code");
-      if (!code) return new Response("Error: no 'code' provided", { status: 400 });
-
-      const handoff = await stub.acceptAuthCode(code, oauthNonce);
-      if (!handoff) {
-        return htmlResponse(INVALID_LINK_HTML);
-      }
-
-      return htmlResponse(connectHandoffPageHtml(handoff));
+      return await handlePreviewOAuthCallback({
+        url,
+        previewOAuth,
+        accountFor: doId => accountFor(ctx, doId),
+        invalidLinkHtml: INVALID_LINK_HTML,
+        onProviderError: () => htmlResponse(errorPageHtml(
+          "GitLab authorization failed", "Please restart the connection flow from Cloudflare OS."), 400),
+        renderResult: handoff => htmlResponse(connectHandoffPageHtml(handoff)),
+      });
     }
 
     return new Response("Not Found", { status: 404 });
@@ -403,79 +376,49 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
    */
   async acceptAuthCode(code: string, oauthNonce: string): Promise<ConnectHandoff | null> {
     const kv = this.ctx.storage.kv;
-    const attempt = claimOAuth<ConnectAttempt>(kv, oauthNonce, Date.now());
-    if (attempt === null) return null;
-
-    const callback = kv.get<Fetcher<GatekeeperConnectCallback>>("callback");
-    if (!callback) {
-      throw new Error("Took too long to complete authorization. Please try again.");
-    }
-
-    const scopes = kv.get<string[]>("requestedScopes") ?? OAUTH_SCOPES;
-    const grant: GitLabGrant = {
-      ...await exchangeAuthCode(gitlabInstance(this.env), {
-        code, ...oauthApp(this.env), codeVerifier: attempt.codeVerifier,
-        // The exchange must repeat the authorize request's redirect_uri exactly (RFC 6749 §4.1.3).
-        redirectUri: attempt.redirectUri,
-      }),
-      scopes,
-    };
-
-    // A disconnect may have landed during the exchange: a finished one wiped the account and its
-    // callback, one still running has moved the connection generation `connect` fences on. The
-    // new tokens are revoked rather than left live where nobody knows about them.
-    const disconnected = async (cause?: unknown) => {
-      await this.#revokeTokens(grant.refreshToken, grant.accessToken);
-      return new Error("The GitLab account was disconnected while it was being authorized. Please connect it again.",
-        { cause });
-    };
-    if (kv.get("callback") === undefined) throw await disconnected();
-
-    let handoff: ConnectHandoff;
-    if (!attempt.firstConnect) {
-      if (!isCurrentConnectAttempt(kv, oauthNonce)
-        || !this.#creds.isCurrentConnection(attempt.startedUnder)) {
-        // Follow discardMint's policy: revoke only when the account was disconnected (nothing live
-        // to harm). Older self-hosted GitLab (Doorkeeper token reuse) can return the live pair on
-        // a reconnect, so revoking while a live grant remains could kill the working connection.
-        if (this.#creds.stored() === undefined) {
-          await this.#revokeTokens(grant.refreshToken, grant.accessToken);
-        }
-        throw new Error("This GitLab account was reconnected again while this reconnect was finishing, so this one was discarded.");
-      }
-      // The reconnect URL is a bearer capability, so the new grant is only staged until the
-      // Workshop has confirmed the browser that finished the flow is the owner's (see
-      // commitReconnect). Bound gadgets keep reading the current token meanwhile.
-      const stageId = stageCredentials<ReconnectStage>(kv, { grant, startedUnder: attempt.startedUnder }, Date.now());
-      handoff = await callback.reconnectComplete(stageId);
-    } else {
-      try {
-        this.#creds.connect(grant, { ifGeneration: attempt.startedUnder });
-      } catch (error) {
-        if (!isConnectionSuperseded(error)) throw error;
-        throw await disconnected(error);
-      }
-      try {
-        const props = { userObjectId: this.ctx.id.toString() };
-        handoff = await callback.complete(this.ctx.exports.GatekeeperUserImpl({ props }));
-      } catch (error) {
-        // A connection the Workshop never took leaves its tokens with nobody: revoke them, as a
-        // disconnect would -- the pair stored now, since describing the account may have rotated it.
-        const abandoned = this.#creds.stored() ?? grant;
-        this.#creds.clear();
-        await this.#revokeTokens(abandoned.refreshToken, abandoned.accessToken);
-        throw error;
-      }
-      // Auth-only sign-in grants are transient: the caller read the email via complete(), so
-      // schedule a prompt self-destruct (the alarm revokes the tokens too).
-      if (kv.get<boolean>("ephemeral")) {
-        await this.ctx.storage.setAlarm(Date.now() + EPHEMERAL_GRANT_LIFETIME_MS);
-        return handoff;
-      }
-    }
-
-    await this.ctx.storage.deleteAlarm();
-    return handoff;
+    const result = await completeOAuthAttempt<ConnectAttempt, GitLabGrant, ReconnectStage>({
+      kv,
+      storage: this.ctx.storage,
+      creds: this.#creds,
+      oauthNonce,
+      exchange: async (attempt, { startedUnder }) => {
+        const scopes = kv.get<string[]>("requestedScopes") ?? OAUTH_SCOPES;
+        const grant: GitLabGrant = {
+          ...await exchangeAuthCode(gitlabInstance(this.env), {
+            code, ...oauthApp(this.env), codeVerifier: attempt.codeVerifier,
+            // The exchange must repeat the authorize request's redirect_uri exactly (RFC 6749 §4.1.3).
+            redirectUri: attempt.redirectUri,
+          }),
+          scopes,
+        };
+        return {
+          kind: "authorized",
+          grant,
+          stage: { grant, startedUnder },
+          // Auth-only sign-in grants are transient: the caller read the email via complete(), so
+          // schedule a prompt self-destruct (the alarm revokes the tokens too).
+          afterFirstConnect: async () => {
+            if (!kv.get<boolean>("ephemeral")) return false;
+            await this.ctx.storage.setAlarm(Date.now() + EPHEMERAL_GRANT_LIFETIME_MS);
+            return true;
+          },
+        };
+      },
+      createUser: () => this.ctx.exports.GatekeeperUserImpl({ props: { userObjectId: this.ctx.id.toString() } }),
+      dispose: async (grant, reason) => {
+        // Follow discardMint's policy on overtaken reconnects: revoke only when the account was
+        // disconnected (nothing live to harm), since older self-hosted GitLab (Doorkeeper token
+        // reuse) can return the live pair on a reconnect.
+        if (reason === "superseded" && this.#creds.stored() !== undefined) return;
+        await this.#revokeTokens(grant.refreshToken, grant.accessToken);
+      },
+      messages: {
+        missingCallback: "Took too long to complete authorization. Please try again.",
+        disconnected: "The GitLab account was disconnected while it was being authorized. Please connect it again.",
+        superseded: "This GitLab account was reconnected again while this reconnect was finishing, so this one was discarded.",
+      },
+    });
+    return result.kind === "handoff" ? result.handoff : null;
   }
 
   /**
@@ -485,18 +428,20 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
    * committed over the newer grant.
    */
   async commitReconnect(stageId: string): Promise<void> {
-    const staged = commitStagedCredentials<ReconnectStage>(this.ctx.storage.kv, Date.now(), stageId);
-    if (!staged) throw new Error("No reconnect is awaiting confirmation. Please try again.");
-    try {
-      this.#creds.connect(staged.grant, { ifGeneration: staged.startedUnder });
-    } catch (error) {
-      if (!isConnectionSuperseded(error)) throw error;
-      if (this.#creds.stored() === undefined) {
-        await this.#revokeTokens(staged.grant.refreshToken, staged.grant.accessToken);
-      }
-      throw new Error("This GitLab account was reconnected again while this reconnect was finishing, so this one was discarded.",
-        { cause: error });
-    }
+    await commitOAuthReconnect<GitLabGrant, ReconnectStage>({
+      kv: this.ctx.storage.kv,
+      creds: this.#creds,
+      stageId,
+      extract: staged => ({ grant: staged.grant, startedUnder: staged.startedUnder }),
+      dispose: async grant => {
+        if (this.#creds.stored() === undefined) {
+          await this.#revokeTokens(grant.refreshToken, grant.accessToken);
+        }
+      },
+      messages: {
+        superseded: "This GitLab account was reconnected again while this reconnect was finishing, so this one was discarded.",
+      },
+    });
   }
 
   /**

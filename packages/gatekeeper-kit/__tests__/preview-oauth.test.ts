@@ -1,6 +1,7 @@
 import { decodeJwt, SignJWT } from "jose";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  handlePreviewOAuthCallback,
   PreviewOAuth,
   PreviewOAuthConfigurationError,
   type PreviewOAuthEnv,
@@ -307,5 +308,186 @@ describe("PreviewOAuth", () => {
     expect(location.origin + location.pathname).toBe(previewCallback);
     expect(location.searchParams.get("code")).toBe("authorization-code");
     expect(location.searchParams.get("state")).toBe(encoded);
+  });
+});
+
+describe("handlePreviewOAuthCallback", () => {
+  function makeAccount(overrides: {
+    consumeOAuthNonce?: (oauthNonce: string) => Promise<boolean>;
+    acceptAuthCode?: (code: string, oauthNonce: string) => Promise<string | null>;
+  } = {}) {
+    return {
+      consumeOAuthNonce: vi.fn(async (_oauthNonce: string) => true),
+      acceptAuthCode: vi.fn(async (_code: string, _oauthNonce: string): Promise<string | null> => "ok"),
+      ...overrides,
+    };
+  }
+
+  it("relays preview callbacks without resolving a local account", async () => {
+    const preview = new PreviewOAuth({ callbackUri: PREVIEW_CALLBACK, env: PREVIEW_ENV });
+    const encoded = await preview.createAuthorizationState(STATE);
+    const stable = new PreviewOAuth({ callbackUri: STABLE_CALLBACK, env: STABLE_ENV });
+    const accountFor = vi.fn<() => ReturnType<typeof makeAccount> | null>();
+
+    const response = await handlePreviewOAuthCallback({
+      url: new URL(`${STABLE_CALLBACK}?code=abc&state=${encodeURIComponent(encoded)}`),
+      previewOAuth: stable,
+      accountFor,
+      invalidLinkHtml: "<p>invalid</p>",
+      onProviderError: () => new Response("refused", { status: 400 }),
+      renderResult: value => new Response(value),
+    });
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toContain(PREVIEW_CALLBACK);
+    expect(accountFor).not.toHaveBeenCalled();
+  });
+
+  it("returns 400 on malformed state or unknown account, and 500 on missing signing secret", async () => {
+    const direct = new PreviewOAuth({ callbackUri: STABLE_CALLBACK, env: {} });
+    const account = makeAccount();
+    const malformed = await handlePreviewOAuthCallback({
+      url: new URL(`${STABLE_CALLBACK}?state=not-valid&code=abc`),
+      previewOAuth: direct,
+      accountFor: () => account,
+      invalidLinkHtml: "<p>invalid</p>",
+      onProviderError: () => new Response("refused", { status: 400 }),
+      renderResult: value => new Response(value),
+    });
+    expect(malformed.status).toBe(400);
+    expect(await malformed.text()).toBe("Error: malformed state");
+
+    const encoded = await direct.createAuthorizationState(STATE);
+    const unknownAccount = await handlePreviewOAuthCallback<ReturnType<typeof makeAccount>>({
+      url: new URL(`${STABLE_CALLBACK}?state=${encoded}&code=abc`),
+      previewOAuth: direct,
+      accountFor: () => null,
+      invalidLinkHtml: "<p>invalid</p>",
+      onProviderError: () => new Response("refused", { status: 400 }),
+      renderResult: value => new Response(value),
+    });
+    expect(unknownAccount.status).toBe(400);
+
+    const signed = await signedState(PREVIEW_CALLBACK);
+    const unconfigured = await handlePreviewOAuthCallback({
+      url: new URL(`${STABLE_CALLBACK}?state=${encodeURIComponent(signed)}&code=abc`),
+      previewOAuth: direct,
+      accountFor: () => account,
+      invalidLinkHtml: "<p>invalid</p>",
+      onProviderError: () => new Response("refused", { status: 400 }),
+      renderResult: value => new Response(value),
+    });
+    expect(unconfigured.status).toBe(500);
+  });
+
+  it("consumes the OAuth nonce on provider refusal and renders invalidLinkHtml on replay", async () => {
+    const oauth = new PreviewOAuth({ callbackUri: STABLE_CALLBACK, env: {} });
+    const encoded = await oauth.createAuthorizationState(STATE);
+    const account = makeAccount({
+      consumeOAuthNonce: vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false),
+    });
+    const onProviderError = vi.fn((err: string) => new Response(`denied:${err}`, { status: 400 }));
+    const url = new URL(`${STABLE_CALLBACK}?state=${encoded}&error=access_denied`);
+
+    const first = await handlePreviewOAuthCallback({
+      url,
+      previewOAuth: oauth,
+      accountFor: () => account,
+      invalidLinkHtml: "<p>invalid</p>",
+      onProviderError,
+      renderResult: value => new Response(value),
+    });
+    expect(first.status).toBe(400);
+    expect(await first.text()).toBe("denied:access_denied");
+    expect(account.consumeOAuthNonce).toHaveBeenCalledWith(STATE.oauthNonce);
+    expect(account.acceptAuthCode).not.toHaveBeenCalled();
+
+    const replay = await handlePreviewOAuthCallback({
+      url,
+      previewOAuth: oauth,
+      accountFor: () => account,
+      invalidLinkHtml: "<p>invalid</p>",
+      onProviderError,
+      renderResult: value => new Response(value),
+    });
+    expect(replay.status).toBe(200);
+    expect(await replay.text()).toBe("<p>invalid</p>");
+    expect(replay.headers.get("cache-control")).toBe("no-store");
+    expect(onProviderError).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires code, renders invalidLinkHtml on null acceptAuthCode, and renders results", async () => {
+    const oauth = new PreviewOAuth({ callbackUri: STABLE_CALLBACK, env: {} });
+    const encoded = await oauth.createAuthorizationState(STATE);
+    const account = makeAccount({
+      acceptAuthCode: vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce("handoff-ok"),
+    });
+
+    const missingCode = await handlePreviewOAuthCallback({
+      url: new URL(`${STABLE_CALLBACK}?state=${encoded}`),
+      previewOAuth: oauth,
+      accountFor: () => account,
+      invalidLinkHtml: "<p>invalid</p>",
+      onProviderError: () => new Response("refused", { status: 400 }),
+      renderResult: value => new Response(value),
+    });
+    expect(missingCode.status).toBe(400);
+    expect(await missingCode.text()).toBe("Error: no 'code' provided");
+
+    const stale = await handlePreviewOAuthCallback({
+      url: new URL(`${STABLE_CALLBACK}?state=${encoded}&code=c1`),
+      previewOAuth: oauth,
+      accountFor: () => account,
+      invalidLinkHtml: "<p>invalid</p>",
+      onProviderError: () => new Response("refused", { status: 400 }),
+      renderResult: value => new Response(value),
+    });
+    expect(stale.status).toBe(200);
+    expect(await stale.text()).toBe("<p>invalid</p>");
+
+    const ok = await handlePreviewOAuthCallback({
+      url: new URL(`${STABLE_CALLBACK}?state=${encoded}&code=c2`),
+      previewOAuth: oauth,
+      accountFor: () => account,
+      invalidLinkHtml: "<p>invalid</p>",
+      onProviderError: () => new Response("refused", { status: 400 }),
+      renderResult: value => new Response(`rendered:${value}`),
+    });
+    expect(ok.status).toBe(200);
+    expect(await ok.text()).toBe("rendered:handoff-ok");
+    expect(account.acceptAuthCode).toHaveBeenLastCalledWith("c2", STATE.oauthNonce);
+  });
+
+  it("treats empty error= as absent and rejects empty code= without touching the account", async () => {
+    const oauth = new PreviewOAuth({ callbackUri: STABLE_CALLBACK, env: {} });
+    const encoded = await oauth.createAuthorizationState(STATE);
+
+    const emptyErrorAccount = makeAccount();
+    const withEmptyError = await handlePreviewOAuthCallback({
+      url: new URL(`${STABLE_CALLBACK}?state=${encoded}&error=&code=c3`),
+      previewOAuth: oauth,
+      accountFor: () => emptyErrorAccount,
+      invalidLinkHtml: "<p>invalid</p>",
+      onProviderError: () => new Response("refused", { status: 400 }),
+      renderResult: value => new Response(`rendered:${value}`),
+    });
+    expect(withEmptyError.status).toBe(200);
+    expect(await withEmptyError.text()).toBe("rendered:ok");
+    expect(emptyErrorAccount.consumeOAuthNonce).not.toHaveBeenCalled();
+    expect(emptyErrorAccount.acceptAuthCode).toHaveBeenCalledWith("c3", STATE.oauthNonce);
+
+    const emptyCodeAccount = makeAccount();
+    const withEmptyCode = await handlePreviewOAuthCallback({
+      url: new URL(`${STABLE_CALLBACK}?state=${encoded}&code=`),
+      previewOAuth: oauth,
+      accountFor: () => emptyCodeAccount,
+      invalidLinkHtml: "<p>invalid</p>",
+      onProviderError: () => new Response("refused", { status: 400 }),
+      renderResult: value => new Response(value),
+    });
+    expect(withEmptyCode.status).toBe(400);
+    expect(await withEmptyCode.text()).toBe("Error: no 'code' provided");
+    expect(emptyCodeAccount.consumeOAuthNonce).not.toHaveBeenCalled();
+    expect(emptyCodeAccount.acceptAuthCode).not.toHaveBeenCalled();
   });
 });
