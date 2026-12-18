@@ -1423,7 +1423,7 @@ export default function ShareModal({
                 requirements={requirements ?? []}
                 failed={requirementsFailed}
                 vendorBranding={vendorBranding}
-                statusByKey={statusByKey.size > 0 ? statusByKey : unverifiedAfterInvite}
+                statusByKey={unverifiedAfterInvite.size > 0 ? new Map([...unverifiedAfterInvite, ...statusByKey]) : statusByKey}
                 gadget={gadgetId !== undefined}
                 deletion={gadgetId === undefined ? {
                   overseer,
