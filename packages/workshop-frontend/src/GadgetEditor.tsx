@@ -78,7 +78,6 @@ import { ConnectionPreviewPane } from './features/connection-preview/ConnectionP
 import {
   itemFocusOf, previewAt, previewKey, previewOffers, type ConnectionPreview,
 } from './features/connection-preview/connectionPreview'
-import { ClosedPreviewsMenu } from './features/connection-preview/ClosedPreviewsMenu'
 import { useAutoOpenConnectionPreview } from './features/connection-preview/useAutoOpenConnectionPreview'
 import { usePendingConnectionPreviews } from './features/connection-preview/usePendingConnectionPreviews'
 import { usePreviewFocus } from './features/connection-preview/usePreviewFocus'
@@ -1072,10 +1071,9 @@ export default function GadgetEditor() {
       connectionGoneRef.current(id, discarded)
     }, workingChatId)
 
-  // A preview that is closed while its connection has changes waiting can be opened again.
-  const shownPreview = showingLog && connectionPreview ? previewKey(connectionPreview) : undefined
+  // What has changes waiting in the chat, listed on the rail's Gatekeepers card, from where a view
+  // closed while they wait is opened again.
   const pendingPreviews = usePendingConnectionPreviews(overseerStub, offersPreview, workingChatId)
-  const closedPreviews = pendingPreviews.filter(preview => previewKey(preview) !== shownPreview)
 
   // The workpieces' tabs, in order, then the log's, then a background agent's. A worktree has only
   // its code, its own tab.
@@ -2112,7 +2110,6 @@ export default function GadgetEditor() {
   const workspaceStatus = (
     <>
       {showWorkspaceReconnecting && <ReconnectingChip />}
-      <ClosedPreviewsMenu previews={closedPreviews} onOpen={pickConnectionPreview} />
       <ExpiredGatekeepersButton />
       <TitlePresence
         others={others}
@@ -2213,7 +2210,14 @@ export default function GadgetEditor() {
         chatId={workingChatId}
         isWorkpiece={workpieceId => workpieces.has(workpieceId)}
         version={bindingsVersion}
-        currentId={panePreview?.gatekeeperId ?? null}
+        waiting={pendingPreviews}
+        currentView={panePreview ? previewKey(panePreview) : null}
+        onOpenView={view => {
+          setRailOverlayOpen(false)
+          // The latest row picked: a gatekeeper picked before it, still being asked about, stays closed.
+          ++gatekeeperOpens.current
+          pickConnectionPreview(view)
+        }}
         onOpen={gatekeeper => {
           setRailOverlayOpen(false)
           // A gatekeeper with no UI of its own (a model, say) opens where it is bound instead.

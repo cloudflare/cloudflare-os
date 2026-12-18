@@ -221,7 +221,7 @@ collapse, and a card with nothing in it is not drawn. Every row opens something 
 | **Project** | Owner and the user's role; who is here now; collaborators and share links (opens sharing); restricted-data and owner-invites-only marks; storage and total cost. Pin, which for a chat outside a project makes it one. | `WorkspaceMetadata`, `subscribeToPresence()`, `listCollaborators()` |
 | **Branch** | Mode; each workpiece with proposed changes (opens its Code tab); pending action count; which gadgets run on the branch; whether mainline has moved past a pin; whether the last turn failed or waits on a decision. | `AiChatMetadata`, `ChatCodeBase` against each gadget's head |
 | **Gadgets** | Title, head commit, a draft mark for one still pending in this chat, a mark when its blueprint has a newer release, its count of waiting actions. Opens the UI; a second action opens the code. | `subscribeToWorkpieces()`, `WorkspaceSummary` |
-| **Gatekeepers** | Vendor, resource title, kind (vendor resource, model, ambient), and the binding names it has in each gadget. Opens the gatekeeper's own UI. Background agents are gatekeepers too, but are listed on their own card, not here. | `GadgetClient.listBindings(chatId)` |
+| **Gatekeepers** | Vendor, resource title, kind (vendor resource, model, ambient), and the binding names it has in each gadget. Opens the gatekeeper's own UI. One with changes waiting in the chat is marked and opens the view they show in; a change to one item of it (a file of a folder) adds a row for that item under it; these stay shown while the card is collapsed, and are the way back to a view closed while they wait. Background agents are gatekeepers too, but are listed on their own card, not here. | `GadgetClient.listBindings(chatId)`, the actions waiting |
 | **Worktrees** | This chat's: title and head commit. Opens its code. | `subscribeToWorkpieces()` |
 | **Actions** | Waiting on the user, staged, and a link to the log and the auto-approval rules. | `subscribeToActions()`, `stagedActions` |
 | **Hooks** | Each bound hook with its gadget and an enable switch. | `subscribeToWorkspaceHooks()` |
@@ -395,7 +395,7 @@ None of these needs fixing to try the idea. Each would need a kernel change to s
   tracked chats, so an old workspace can lose it.
 - **No workspace-level list of gatekeepers.** `subscribeToWorkpieces()` delivers gadgets and
   worktrees only, so the Gatekeepers card is assembled per gadget and misses one that no visible
-  gadget binds.
+  gadget binds, unless changes to it are waiting.
 - **A gadget's or worktree's own binding name** (what an agent calls it) is not on
   `WorkpieceSummary`, only on the messages that created it, so the rail cannot show it.
 - **Chats per project come from the recent-chats snapshot**: only chats the user has opened or

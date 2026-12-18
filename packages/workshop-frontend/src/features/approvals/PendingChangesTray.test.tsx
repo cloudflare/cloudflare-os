@@ -227,8 +227,8 @@ describe('PendingChangesTray', () => {
         gatekeeperId === 1 ? { title: 'Draft notes', onOpen: () => opened.push(gatekeeperId) } : undefined,
     })
 
-    const previews = buttons().filter(b => b.textContent === 'Preview')
-    expect(previews.map(b => b.getAttribute('aria-label'))).toEqual(['Preview Draft notes'])
+    const previews = buttons().filter(b => b.textContent === 'Open')
+    expect(previews.map(b => b.getAttribute('aria-label'))).toEqual(['Open Draft notes'])
     // A button inside the row's button would be invalid, and pressing it would toggle the group.
     expect(previews[0].closest('[aria-expanded]')).toBeNull()
 

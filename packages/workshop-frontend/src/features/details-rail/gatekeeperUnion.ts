@@ -1,4 +1,5 @@
 import type { GadgetBindingInfo, WorkpieceId } from '@gadgets/workshop-shared/api'
+import type { ConnectionPreview } from '../connection-preview/connectionPreview'
 
 /** One name a gatekeeper is bound under, in one gadget. */
 export type GatekeeperBinding = {
@@ -60,4 +61,35 @@ export const gatekeeperKindLabel = (gatekeeper: Pick<RailGatekeeper, 'kind' | 'v
     case 'agentSpawner': return 'agent'
     case undefined: return 'gone'
   }
+}
+
+/**
+ * One gatekeeper's place on the card: a gatekeeper the gadgets bind, or one they don't that has a
+ * view waiting (`gatekeeper` absent), with the views of it that changes wait on in the chat.
+ */
+export type GatekeeperGroup = {
+  gatekeeperId: WorkpieceId
+  gatekeeper?: RailGatekeeper
+  /** The view of the whole gatekeeper, when changes to it wait. */
+  view?: ConnectionPreview
+  /** Views of single items of it that changes wait on, oldest change first. */
+  items: ConnectionPreview[]
+}
+
+/**
+ * The card's groups: each listed gatekeeper carrying its waiting views, then each gatekeeper with
+ * views waiting that no visible gadget binds, in the order its changes came.
+ */
+export const gatekeeperGroups = (
+  gatekeepers: readonly RailGatekeeper[], waiting: readonly ConnectionPreview[],
+): GatekeeperGroup[] => {
+  const groups = new Map<WorkpieceId, GatekeeperGroup>(
+    gatekeepers.map(gatekeeper => [gatekeeper.id, { gatekeeperId: gatekeeper.id, gatekeeper, items: [] }]))
+  for (const view of waiting) {
+    let group = groups.get(view.gatekeeperId)
+    if (!group) groups.set(view.gatekeeperId, group = { gatekeeperId: view.gatekeeperId, items: [] })
+    if (view.item === undefined) group.view = view
+    else group.items.push(view)
+  }
+  return [...groups.values()]
 }

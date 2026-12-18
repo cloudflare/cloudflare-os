@@ -633,7 +633,7 @@ describe("a resource the agent created", () => {
     const older = { gatekeeperId: 1, item: 'file-1', title: 'File 1' }
     const newer = { gatekeeperId: 1, item: 'file-2', title: 'File 2' }
     const onOpen = vi.fn<(preview: unknown) => void>()
-    const preview = () => [...document.querySelectorAll('button')].find(b => b.textContent === 'Preview')
+    const preview = () => [...document.querySelectorAll('button')].find(b => b.textContent === 'Open')
 
     const server = makeOverseer()
     withChatApi(server)

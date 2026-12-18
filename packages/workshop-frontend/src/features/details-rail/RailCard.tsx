@@ -6,7 +6,7 @@ import { useRailCardCollapsed } from './detailsRailPrefs'
  * One card of the details rail: a small muted label that collapses it, then its rows. The caller
  * leaves out a card with nothing in it. Cards are separated by a hairline.
  */
-const RailCard = ({ id, label, count, defaultCollapsed = false, revealSignal = 0, children }: {
+const RailCard = ({ id, label, count, defaultCollapsed = false, revealSignal = 0, collapsedChildren, children }: {
   /** Stable across workspaces, for the remembered collapsed state. */
   id: string
   label: string
@@ -16,6 +16,8 @@ const RailCard = ({ id, label, count, defaultCollapsed = false, revealSignal = 0
   defaultCollapsed?: boolean
   /** Each change expands the card and scrolls it into view (the title bar's branch chip, say). */
   revealSignal?: number
+  /** The rows still shown while the card is collapsed: what waits on the user. */
+  collapsedChildren?: ReactNode
   children: ReactNode
 }) => {
   const { collapsed, onCollapsedChange } = useRailCardCollapsed(id, defaultCollapsed)
@@ -43,7 +45,9 @@ const RailCard = ({ id, label, count, defaultCollapsed = false, revealSignal = 0
         {collapsed && count !== undefined && <span className="tabular-nums">{count}</span>}
         <Caret size={10} className="shrink-0 opacity-0 group-hover/card:opacity-100 group-focus-visible/card:opacity-100" />
       </button>
-      {!collapsed && <div className="flex flex-col">{children}</div>}
+      {collapsed
+        ? collapsedChildren && <div className="flex flex-col">{collapsedChildren}</div>
+        : <div className="flex flex-col">{children}</div>}
     </section>
   )
 }

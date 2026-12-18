@@ -72,7 +72,7 @@ export const PendingChangeGroupRow = ({
   const allElsewhere = isFromElsewhere(group)
   // Said on the row too, since its requests are hidden until it is opened.
   const flagged = group.entries.some(needsReview)
-  // The preview button does not shrink, so in a narrow pane the badges leave the row to it: there
+  // The Open button does not shrink, so in a narrow pane the badges leave the row to it: there
   // they had no room for more than their icons, and those ran under the button.
   const badgeClass = `flex min-w-0 shrink items-center gap-1 text-[11.5px] leading-4 text-kumo-inactive ${preview ? '@max-xs:hidden' : ''}`
 
@@ -127,10 +127,10 @@ export const PendingChangeGroupRow = ({
             variant="secondary"
             size="sm"
             onClick={preview.onOpen}
-            aria-label={`Preview ${preview.title}`}
+            aria-label={`Open ${preview.title}`}
             className="relative flex-shrink-0"
           >
-            Preview
+            Open
           </Button>
         )}
         <CaretRight

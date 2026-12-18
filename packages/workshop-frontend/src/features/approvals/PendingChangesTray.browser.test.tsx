@@ -217,7 +217,7 @@ it('keeps the connection name readable beside its preview link', async () => {
     .find(span => span.textContent === 'Road trip 2026')!
   expect(title.getBoundingClientRect().width).toBeGreaterThanOrEqual(56)
 
-  const link = [...host!.querySelectorAll('button')].find(b => b.textContent === 'Preview')!
+  const link = [...host!.querySelectorAll('button')].find(b => b.textContent === 'Open')!
   const row = host!.querySelector('button[aria-expanded]')!
   // Whole, inside the tray, and clear of the row's own button.
   expect(link.getBoundingClientRect().left).toBeGreaterThanOrEqual(row.getBoundingClientRect().right)
