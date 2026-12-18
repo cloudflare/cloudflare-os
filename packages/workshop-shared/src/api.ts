@@ -6894,12 +6894,12 @@ export interface Overseer extends RpcTarget {
   viewChat(chatId: number): Promise<RpcStub<{}>>;
 
   /**
-   * Return short human-readable titles for the requested settled work phases and turn rollups in
-   * `chatId`, keyed by `activityTitleKey()`. Already-persisted spans are served from storage
-   * without a model call; missing spans are named in one batched request on the caller's quick
-   * model (or the deployment's quick model in AI Gateway mode) while the chat is idle, then
-   * persisted for later reads. Spans that cannot be named (chat still active, no quick model
-   * configured, or model failure) are omitted from the result.
+   * Return short human-readable titles for the requested work spans in `chatId`, keyed by
+   * `activityTitleKey()`. Already-persisted `"phase"` and `"rollup"` spans are served from storage
+   * without a model call; missing closed spans are named in one batched request on the caller's
+   * quick model (or the deployment's quick model in AI Gateway mode) and persisted. `"live"` spans
+   * are named ephemerally in present participle while the chat is active without persisting. Spans
+   * that cannot be named are omitted from the result.
    */
   nameChatActivity(chatId: number, spans: ChatActivitySpan[]): Promise<Record<string, string>>;
 
@@ -7864,12 +7864,15 @@ export type AiChatHistoryPage = {
 };
 
 /**
- * Identifies one settled collapsed work phase or multi-phase turn rollup in a chat by its
- * inclusive message sequence span.
+ * Identifies one collapsed work phase, multi-phase turn rollup, or active live work stretch in a
+ * chat by its inclusive message sequence span.
  */
 export type ChatActivitySpan = {
-  /** Whether this span is a single collapsed work phase or a multi-phase turn rollup. */
-  kind: "phase" | "rollup";
+  /**
+   * `"phase"` for one settled collapsed work phase, `"rollup"` for a settled multi-phase turn
+   * rollup, or `"live"` for an in-progress work stretch during an active turn (never persisted).
+   */
+  kind: "phase" | "rollup" | "live";
 
   /** First message sequence (inclusive) contained in the span. */
   firstSequence: number;

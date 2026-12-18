@@ -34,11 +34,12 @@ export function containsCredentialPattern(text: string): boolean {
 }
 
 /**
- * Canonical wire key identifying one settled work phase or multi-phase turn rollup by its
- * inclusive message sequence span.
+ * Canonical wire key identifying one work phase, multi-phase turn rollup, or live work stretch by
+ * its inclusive message sequence span.
  */
 export function activityTitleKey(span: ChatActivitySpan): string {
-  return `${span.kind === "rollup" ? "r" : "p"}:${span.firstSequence}:${span.lastSequence}`;
+  const prefix = span.kind === "rollup" ? "r" : span.kind === "live" ? "l" : "p";
+  return `${prefix}:${span.firstSequence}:${span.lastSequence}`;
 }
 
 function trimTrailingChars(text: string, chars: string): string {

@@ -25,7 +25,7 @@ import {
   type AiChatMessage,
   type AlwaysAvailableResource,
   type AiChatMetadata, type BlueprintBindingAnnotation, type BlueprintMetadata,
-  type BlueprintOutput, type ChatActivitySpan, type ChatGadgetPinRecord, type ChatTimelineHead, type CollaboratorRole, type GadgetUpstream,
+  type BlueprintOutput, type ChatGadgetPinRecord, type ChatTimelineHead, type CollaboratorRole, type GadgetUpstream,
   type GatekeeperCreationSpec, type PermissionEdge, type WorkpieceId,
 } from "@gadgets/workshop-shared/api";
 import type { CodeChange } from "@gadgets/workshop-shared/code-change";
@@ -722,8 +722,11 @@ export function chatKeyPrefix(chatId: number, ...leading: number[]): string {
  * `(chatId, firstSequence, kindCode)` with `lastSequence` inside so regrouping with the same
  * start sequence overwrites in place, bounding storage to at most two rows per message.
  */
-export interface ChatActivityTitleRecord extends ChatActivitySpan {
+export interface ChatActivityTitleRecord {
   chatId: number;
+  kind: "phase" | "rollup";
+  firstSequence: number;
+  lastSequence: number;
   title: string;
 }
 

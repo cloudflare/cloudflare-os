@@ -367,7 +367,7 @@ describe("activity-titles", () => {
     // Usage-limited deployment atomically reserves passive naming calls before dispatch (including
     // failed/empty calls) and stops once capped while still serving cached hits.
     storage.chatActivityTitles.put({ chatId: 1, kind: "phase", firstSequence: 1, lastSequence: 1, title: "Cached 1" });
-    storage.chatActivityNamingBudget.put({ chatId: 1, used: 15 });
+    storage.chatActivityNamingBudget.put({ chatId: 1, used: 31 });
     const limitedEnv = { ...env, ENABLE_CLOUDFLARE_LIMITS: "true" } as Cloudflare.Env;
     const { spy: limitedSpy } = spyFetch(() => makeSseResponse("not json"));
     // 16th call reserves the final slot even though the reply is unparseable.
@@ -377,7 +377,7 @@ describe("activity-titles", () => {
       [{ kind: "rollup", firstSequence: 1, lastSequence: 2 }],
     )).toEqual({});
     expect(limitedSpy).toHaveBeenCalledTimes(1);
-    expect(storage.chatActivityNamingBudget.get(1)?.used).toBe(16);
+    expect(storage.chatActivityNamingBudget.get(1)?.used).toBe(32);
     // Subsequent uncached calls short-circuit before calling getCallerQuickModel; cached hits still return.
     const getQuickSpy = vi.fn<ActivityTitleContext["getCallerQuickModel"]>(async () => ({
       config: QUICK_CONFIG,
@@ -497,7 +497,7 @@ describe("activity-titles", () => {
     expect(prompts[0]).toContain("file-0.ts");
     expect(prompts[0]).toContain("file-119.ts");
   });
-  it("defers uncached generation while active and returns cached hits on missing/failing quick model", async () => {
+  it("names closed phases and ephemeral live spans mid-turn while deferring still-open phases, and returns cached hits on failing quick model", async () => {
     const storage = makeOverseerStorage(makeMockStorage());
     const { nextSequence } = seedChat(storage, 1, AGENT);
     storage.chatActivityTitles.put({
@@ -507,22 +507,57 @@ describe("activity-titles", () => {
       lastSequence: 1,
       title: "Already cached title",
     });
-    const { spy } = spyFetch(() => makeSseResponse("{}"));
+    const { spy, prompts } = spyFetch(() =>
+      makeSseResponse(JSON.stringify({ "l:1:2": "Building webhook retry fix" })),
+    );
 
+    // While active: cached p:1:1 returns immediately, open r:1:2 is deferred, and live l:1:2 runs
+    // ephemerally without persisting to chatActivityTitles.
     const activeRes = await nameChatActivitySpans(
       makeCtx(storage, { nextSequence, active: true }),
       1,
       [
         { kind: "phase", firstSequence: 1, lastSequence: 1 },
         { kind: "rollup", firstSequence: 1, lastSequence: 2 },
+        { kind: "live", firstSequence: 1, lastSequence: 2 },
       ],
     );
-    expect(activeRes).toEqual({ "p:1:1": "Already cached title" });
-    expect(spy).not.toHaveBeenCalled();
+    expect(activeRes).toEqual({
+      "p:1:1": "Already cached title",
+      "l:1:2": "Building webhook retry fix",
+    });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(prompts[0]).toContain("Key: l:1:2 (live)");
+    expect(prompts[0]).not.toContain("Key: r:1:2");
+    expect([...storage.chatActivityTitles.list()]).toHaveLength(1);
 
+    // A closed earlier phase (seq 1 followed by agent text at seq 2) IS named & persisted mid-turn!
+    const [cachedRow] = [...storage.chatActivityTitles.list()];
+    storage.chatActivityTitles.deleteRecord(cachedRow!);
+    spy.mockImplementationOnce(() =>
+      makeSseResponse(JSON.stringify({ "p:1:1": "Fixed webhook retry logic" })),
+    );
+    const midTurnClosed = await nameChatActivitySpans(
+      makeCtx(storage, { nextSequence, active: true }),
+      1,
+      [{ kind: "phase", firstSequence: 1, lastSequence: 1 }],
+    );
+    expect(midTurnClosed).toEqual({ "p:1:1": "Fixed webhook retry logic" });
+    expect([...storage.chatActivityTitles.list()].map((r) => r.title)).toEqual(["Fixed webhook retry logic"]);
+
+    // Once idle: "live" spans are ignored and quick-model lookup failures still return cached hits.
     const meta = storage.chatMeta.get(1)!;
     delete meta.activeAgent;
     storage.chatMeta.put(meta);
+    spy.mockClear();
+
+    const idleLive = await nameChatActivitySpans(
+      makeCtx(storage, { nextSequence, active: false }),
+      1,
+      [{ kind: "live", firstSequence: 1, lastSequence: 2 }],
+    );
+    expect(idleLive).toEqual({});
+    expect(spy).not.toHaveBeenCalled();
 
     const lookupFailRes = await nameChatActivitySpans(
       makeCtx(storage, {
@@ -535,11 +570,11 @@ describe("activity-titles", () => {
         { kind: "rollup", firstSequence: 1, lastSequence: 2 },
       ],
     );
-    expect(lookupFailRes).toEqual({ "p:1:1": "Already cached title" });
+    expect(lookupFailRes).toEqual({ "p:1:1": "Fixed webhook retry logic" });
     expect(spy).not.toHaveBeenCalled();
   });
 
-  it("drops writes when chat is deleted or becomes active during inference, and handles provider/JSON errors", async () => {
+  it("drops writes when chat is deleted or an open span becomes active during inference, and handles provider/JSON errors", async () => {
     const storage = makeOverseerStorage(makeMockStorage());
     const { nextSequence } = seedChat(storage, 1);
 
@@ -560,10 +595,10 @@ describe("activity-titles", () => {
       const m = storage.chatMeta.get(2)!;
       m.activeAgent = AGENT;
       storage.chatMeta.put(m);
-      return makeSseResponse(JSON.stringify({ "p:1:1": "Stale while active" }));
+      return makeSseResponse(JSON.stringify({ "r:1:2": "Stale while active" }));
     });
     expect(await nameChatActivitySpans(makeCtx(storage, { nextSequence }), 2, [
-      { kind: "phase", firstSequence: 1, lastSequence: 1 },
+      { kind: "rollup", firstSequence: 1, lastSequence: 2 },
     ])).toEqual({});
     expect([...storage.chatActivityTitles.list()]).toEqual([]);
 

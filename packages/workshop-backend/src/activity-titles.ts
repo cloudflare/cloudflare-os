@@ -28,7 +28,7 @@ const MAX_ASK_CHARS = 200;
 const MAX_SPAN_DIGEST_CHARS = 400;
 const MAX_ASK_LOOKBACK = 40;
 const MAX_SCAN_WINDOW_ROWS = 40;
-const MAX_LIMITED_NAMING_CALLS_PER_CHAT = 16;
+const MAX_LIMITED_NAMING_CALLS_PER_CHAT = 32;
 const MAX_OUTPUT_TOKENS = 1024;
 const QUICK_MODEL_TIMEOUT_MS = 15_000;
 
@@ -55,7 +55,8 @@ const PROMPT_PREAMBLE = [
   "Return ONLY a JSON object mapping each exact key string to a title.",
   "Rules:",
   "- Phase keys (p:...): 2 to 6 words, past tense, naming what was accomplished or found, never tool names or file counts.",
-  "- Rollup keys (r:...): 3 to 7 words summarizing the whole turn.",
+  "- Rollup keys (r:...): 3 to 7 words, past tense, summarizing the whole turn.",
+  "- Live keys (l:...): 2 to 6 words, present participle (-ing), naming what the agent is currently building or checking right now (e.g. \"Building 2048 game grid\"), never tool names or file counts.",
   "- Plain text only, no quotes, no \"Phase:\" prefix, no trailing period. Never include secrets or credentials.",
 ].join("\n");
 
@@ -198,7 +199,7 @@ function findPrecedingAsk(storage: OverseerStorage, chatId: number, beforeSeq: n
   return undefined;
 }
 
-function extractMsgEntries(storage: OverseerStorage, msg: StoredChatMessage, kind: "phase" | "rollup"): {
+function extractMsgEntries(storage: OverseerStorage, msg: StoredChatMessage, kind: ChatActivitySpan["kind"]): {
   entries: string[];
   hasWork: boolean;
 } {
@@ -346,9 +347,42 @@ function extractStatusCode(err: unknown): number | undefined {
   return undefined;
 }
 
+// True when a later committed message in `chatId` already closed the work stretch ending at
+// `lastSequence` (agent prose reply, next user message, callback, revert, slash command, or
+// non-agent action), so naming and persisting the phase while the turn continues is race-free.
+function isSpanClosed(
+  storage: OverseerStorage,
+  chatId: number,
+  lastSequence: number,
+  nextSequence: number,
+): boolean {
+  if (lastSequence + 1 >= nextSequence) return false;
+  for (const msg of storage.chats.list({
+    prefix: chatKeyPrefix(chatId),
+    start: chatKey(chatId, lastSequence + 1),
+    end: chatKey(chatId, nextSequence),
+    limit: 16,
+  })) {
+    if (msg.type === "message") {
+      if (msg.author.type === "user") return true;
+      if (msg.author.type === "agent" && msg.message.trim().length > 0) return true;
+      continue;
+    }
+    if (msg.type === "changes" || msg.type === "useGadget") continue;
+    if (msg.type === "action") {
+      const record = storage.actions.get(msg.actionId);
+      if (record && record.type === "observation" && record.caller.from === "agent") continue;
+      return true;
+    }
+    return true;
+  }
+  return false;
+}
+
 /**
- * Resolves persisted quick-model titles for `rawSpans` in `chatId`, lazily generating missing
- * titles in one batched quick-model call while the chat is idle.
+ * Resolves quick-model titles for `rawSpans` in `chatId`. Persisted `"phase"` and `"rollup"` spans
+ * are served from storage or generated once closed (even mid-turn when followed by a closing
+ * message); `"live"` spans are generated ephemerally while the chat is active without persisting.
  */
 export async function nameChatActivitySpans(
   ctx: ActivityTitleContext,
@@ -381,18 +415,23 @@ export async function nameChatActivitySpans(
     if (seen.has(key)) continue;
     seen.add(key);
 
+    if (span.kind === "live") {
+      // Ephemeral live status titles only run while the chat is active and are never persisted.
+      if (ctx.active) missing.push({ key, span });
+      continue;
+    }
+
     const existing = ctx.storage.chatActivityTitles.get(
       chatKey(chatId, span.firstSequence, span.kind === "rollup" ? 1 : 0),
     );
     if (existing && existing.lastSequence === span.lastSequence) {
       resolved[key] = existing.title;
-    } else {
+    } else if (!ctx.active || isSpanClosed(ctx.storage, chatId, span.lastSequence, ctx.nextSequence)) {
       missing.push({ key, span });
     }
   }
 
-  // Only generate titles while the chat is idle so live phases never freeze prematurely.
-  if (missing.length === 0 || ctx.active) return resolved;
+  if (missing.length === 0) return resolved;
   if (
     isCloudflareLimitsEnabled(ctx.env) &&
     (ctx.storage.chatActivityNamingBudget.get(chatId)?.used ?? 0) >= MAX_LIMITED_NAMING_CALLS_PER_CHAT
@@ -435,6 +474,10 @@ export async function nameChatActivitySpans(
     // concurrent viewers coalesce onto titles just written by an earlier request.
     const stillMissing: { key: string; span: ChatActivitySpan }[] = [];
     for (const item of missing) {
+      if (item.span.kind === "live") {
+        stillMissing.push(item);
+        continue;
+      }
       const existing = ctx.storage.chatActivityTitles.get(
         chatKey(chatId, item.span.firstSequence, item.span.kind === "rollup" ? 1 : 0),
       );
@@ -461,7 +504,20 @@ export async function nameChatActivitySpans(
     if (eligible.size === 0) return resolved;
 
     const preMeta = ctx.storage.chatMeta.get(chatId);
-    if (!preMeta || preMeta.activeAgent !== undefined) return resolved;
+    if (!preMeta) return resolved;
+    const activeNow = preMeta.activeAgent !== undefined;
+    for (const [key, span] of eligible) {
+      if (span.kind === "live" && !activeNow) {
+        eligible.delete(key);
+      } else if (
+        span.kind !== "live" &&
+        activeNow &&
+        !isSpanClosed(ctx.storage, chatId, span.lastSequence, ctx.nextSequence)
+      ) {
+        eligible.delete(key);
+      }
+    }
+    if (eligible.size === 0) return resolved;
 
     // Reserve one call atomically before inference on usage-limited deployments so failed/empty
     // replies still count toward the chat's passive naming allowance.
@@ -500,14 +556,22 @@ export async function nameChatActivitySpans(
       return resolved;
     }
 
-    // Re-verify chat existence and idle state after inference.
+    // Re-verify chat existence and span eligibility after inference.
     if (ctx.isDeleted()) return resolved;
     const postMeta = ctx.storage.chatMeta.get(chatId);
-    if (!postMeta || postMeta.activeAgent !== undefined) return resolved;
+    if (!postMeta) return resolved;
+    const activeAfter = postMeta.activeAgent !== undefined;
 
     for (const [key, title] of parsed) {
       const span = eligible.get(key);
       if (!span) continue;
+      if (span.kind === "live") {
+        resolved[key] = title;
+        continue;
+      }
+      if (activeAfter && !isSpanClosed(ctx.storage, chatId, span.lastSequence, ctx.nextSequence)) {
+        continue;
+      }
       if (canPersistShared) {
         const { kind, firstSequence, lastSequence } = span;
         ctx.storage.chatActivityTitles.put({ chatId, kind, firstSequence, lastSequence, title });
@@ -517,5 +581,6 @@ export async function nameChatActivitySpans(
     return resolved;
   };
 
-  return canPersistShared ? withChatNamingLock(ctx.storage, chatId, runNaming) : runNaming();
+  const needsSharedLock = canPersistShared && missing.some((item) => item.span.kind !== "live");
+  return needsSharedLock ? withChatNamingLock(ctx.storage, chatId, runNaming) : runNaming();
 }
