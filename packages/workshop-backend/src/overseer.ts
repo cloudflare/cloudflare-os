@@ -80,7 +80,7 @@ import {
   getGatewayModels,
   type AiGatewayLogRoute,
 } from "./ai-gateway";
-import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME } from "./agent";
+import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, substituteCapsules, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME } from "./agent";
 import { WorktreeSessionImpl } from "./worktree-session";
 import { GitImpl } from "./git-binding";
 import type { WorktreeGitPullHints, WorktreeReplicator } from "@gadgets/workshop-shared/worktree-replica";
@@ -10495,8 +10495,9 @@ class OverseerImpl implements AgentHooks {
     }
 
     if (userMeta.quickModel) {
-      let titleMessage = prepared.message?.trim() || prepared.slashCommand?.args.trim() ||
-        prepared.skillName || (prepared.slashCommand ? "Slash command" : "") ||
+      let titleMessage = substituteCapsules(prepared.message ?? "", capsules).trim() ||
+        prepared.slashCommand?.args.trim() || prepared.skillName ||
+        (prepared.slashCommand ? "Slash command" : "") ||
         `[user attached ${canonicalAttachments?.length ?? 0} attachment(s)]`;
       this.generateThreadTitle(chatId, titleMessage, userMeta.quickModel, userMeta.profile);
     }
@@ -12638,7 +12639,7 @@ class OverseerImpl implements AgentHooks {
 
       for (let msg of this.storage.chats.list({prefix: chatKeyPrefix(chatId)})) {
         if (msg.type === "message") {
-          parts.push(`[${msg.author.type}]: ${msg.message}`);
+          parts.push(`[${msg.author.type}]: ${substituteCapsules(msg.message, msg.capsules)}`);
         }
       }
 
