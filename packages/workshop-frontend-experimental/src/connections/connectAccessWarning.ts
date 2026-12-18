@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { RpcTarget, type RpcStub } from 'capnweb'
 import {
   ACCESS_CONFIRMATION_ERROR_CODES,
@@ -65,13 +65,20 @@ export const useWorkspaceConnectWarning = ({ workspaceId, enabled, ownerOnly, re
   const viewerId = user?.id
   const [notice, setNotice] = useState<ConnectNotice>()
   const [recheck, setRecheck] = useState(0)
+  const lastCandidateRef = useRef<string | undefined>(undefined)
 
   const accountId = resource?.accountId
   const resourceUrl = resource?.resourceUrl
   const active = enabled && (Boolean(ownerOnly) || (accountId !== undefined && resourceUrl !== undefined))
+  const candidateKey = active ? `${workspaceId ?? ''}|${accountId ?? ''}|${resourceUrl ?? ''}|${gadgetId ?? ''}|${Boolean(ownerOnly)}` : undefined
 
   useEffect(() => {
-    setNotice(undefined)
+    // Clear immediately when switching candidates or deactivating, but keep the current banner
+    // mounted during a same-candidate focus recheck so the UI doesn't flicker or drop focus.
+    if (lastCandidateRef.current !== candidateKey) {
+      lastCandidateRef.current = candidateKey
+      setNotice(undefined)
+    }
     if (!active || !workspaceId || !viewerId || reconnecting) return
     let current = true
     const options: PreflightConnectOptions = accountId !== undefined && resourceUrl !== undefined
@@ -82,7 +89,7 @@ export const useWorkspaceConnectWarning = ({ workspaceId, enabled, ownerOnly, re
       () => { if (current) setNotice(undefined) },
     )
     return () => { current = false }
-  }, [api, viewerId, reconnecting, workspaceId, active, accountId, resourceUrl, gadgetId, serviceName, resourceKind, recheck])
+  }, [api, viewerId, reconnecting, workspaceId, active, candidateKey, accountId, resourceUrl, gadgetId, serviceName, resourceKind, recheck])
 
   // Re-check when returning to the tab while a shareable warning is shown (e.g. after sharing in Google).
   const hasShareAction = Boolean(active && notice?.action)

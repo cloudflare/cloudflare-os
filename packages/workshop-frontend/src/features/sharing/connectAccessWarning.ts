@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { RpcStub } from 'capnweb'
 import type { Overseer, PreflightConnectOptions } from '@gadgets/workshop-shared/api'
 import {
@@ -25,13 +25,20 @@ export const useOverseerConnectWarning = ({ overseer, viewerId, enabled, ownerOn
 }): ConnectNotice | undefined => {
   const [notice, setNotice] = useState<ConnectNotice>()
   const [recheck, setRecheck] = useState(0)
+  const lastCandidateRef = useRef<string | undefined>(undefined)
 
   const accountId = resource?.accountId
   const resourceUrl = resource?.resourceUrl
   const active = enabled && (Boolean(ownerOnly) || (accountId !== undefined && resourceUrl !== undefined))
+  const candidateKey = active ? `${accountId ?? ''}|${resourceUrl ?? ''}|${gadgetId ?? ''}|${Boolean(ownerOnly)}` : undefined
 
   useEffect(() => {
-    setNotice(undefined)
+    // Clear immediately when switching candidates or deactivating, but keep the current banner
+    // mounted during a same-candidate focus recheck so the UI doesn't flicker or drop focus.
+    if (lastCandidateRef.current !== candidateKey) {
+      lastCandidateRef.current = candidateKey
+      setNotice(undefined)
+    }
     if (!active || !overseer || !viewerId) return
     let current = true
     const options: PreflightConnectOptions = accountId !== undefined && resourceUrl !== undefined
@@ -45,7 +52,7 @@ export const useOverseerConnectWarning = ({ overseer, viewerId, enabled, ownerOn
       () => { if (current) setNotice(undefined) },
     )
     return () => { current = false }
-  }, [overseer, viewerId, active, accountId, resourceUrl, gadgetId, serviceName, resourceKind, recheck])
+  }, [overseer, viewerId, active, candidateKey, accountId, resourceUrl, gadgetId, serviceName, resourceKind, recheck])
 
   // Re-check when returning to the tab while a shareable warning is shown (e.g. after sharing in Google).
   const hasShareAction = Boolean(active && notice?.action)
