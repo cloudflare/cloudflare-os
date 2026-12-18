@@ -93,10 +93,10 @@ const SidebarProjectRow = ({ project, expanded, onToggle, open, now }: {
               now={now}
             />
           ))}
-          {project.runs && project.runs.count > 0 && (
+          {project.runs && (project.runs.count > 0 || project.runs.agents.length > 0) && (
             <SidebarRunsRow runs={project.runs} selectedRun={selectedRun} now={now} />
           )}
-          {project.gadgets.length === 0 && project.chats.length === 0 && !project.runs?.count && (
+          {project.gadgets.length === 0 && project.chats.length === 0 && !project.runs?.count && !project.runs?.agents.length && (
             <p className="flex h-7 items-center pl-[30px] text-[12px] text-kumo-inactive">No chats yet</p>
           )}
         </>

@@ -24,7 +24,9 @@ export type SidebarData = {
  * Reports the open workspace's chats, runs included, as its page lists them, or `null` once the
  * page leaves that workspace.
  */
-export type ReportOpenProject = (workspaceId: string, chats: readonly AiChatMetadata[] | null) => void
+export type ReportOpenProject = (
+  workspaceId: string, chats: readonly AiChatMetadata[] | null, agents?: OpenProject['agents'],
+) => void
 
 const SidebarDataContext = createContext<SidebarData | null>(null)
 // Apart from the data, so the workspace page reporting into it doesn't re-render on every change.
@@ -71,12 +73,12 @@ export const SidebarDataProvider = ({ children }: { children: ReactNode }) => {
   const [knownRuns, setKnownRuns] = useState<KnownRuns>(readKnownRuns)
   const knownRunsRef = useRef(knownRuns)
 
-  const report = useCallback<ReportOpenProject>((workspaceId, chats) => {
+  const report = useCallback<ReportOpenProject>((workspaceId, chats, agents) => {
     if (!chats) {
       setOpenProject((previous) => previous?.workspaceId === workspaceId ? undefined : previous)
       return
     }
-    const project = { workspaceId, chats }
+    const project = { workspaceId, chats, agents }
     setOpenProject(project)
     const known = rememberRuns(knownRunsRef.current, project)
     if (known !== knownRunsRef.current) {

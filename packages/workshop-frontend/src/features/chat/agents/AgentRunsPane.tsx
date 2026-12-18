@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { CaretLeft } from '@phosphor-icons/react'
 import type { RpcStub } from 'capnweb'
 import type { ActionLogEntry, AiChatMetadata, Overseer } from '@gadgets/workshop-shared/api'
@@ -65,7 +65,7 @@ const RunRow = ({ run, now, activityLine, review, selected, workspaceId, oversee
  */
 export const AgentRunsPane = ({
   agent, now, workspaceId, overseer, pendingForRun, restricted, selectedChatId, onOpenRun, onBack,
-  activityLineOf,
+  activityLineOf, details,
 }: {
   agent: AgentSummary
   now: Date
@@ -80,6 +80,8 @@ export const AgentRunsPane = ({
   /** Leaves the pane; only rendered when there is nowhere else for the list to go. */
   onBack?: () => void
   activityLineOf: (chatId: number) => string | undefined
+  /** What the agent is, drawn above its runs: its model and bindings. */
+  details?: ReactNode
 }) => {
   const [processing, setProcessing] = useState<Set<number>>(new Set())
   const { resolveAction, creationAccountModal } = useResolveAction(overseer, setProcessing)
@@ -92,7 +94,7 @@ export const AgentRunsPane = ({
           <button
             type="button"
             onClick={onBack}
-            aria-label="Back to agents"
+            aria-label="Back to background agents"
             className="-ml-1.5 flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-kumo-inactive transition-colors hover:bg-kumo-tint/60 hover:text-kumo-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring"
           >
             <CaretLeft size={13} weight="bold" />
@@ -111,6 +113,7 @@ export const AgentRunsPane = ({
       </div>
 
       <div className="flex-1 overflow-y-auto p-3">
+        {details}
         {waiting.length > 0 && (
           <section className="mb-4 flex flex-col gap-2">
             <h3 className="m-0 px-1 text-[11px] font-medium uppercase tracking-[0.08em] text-kumo-inactive">

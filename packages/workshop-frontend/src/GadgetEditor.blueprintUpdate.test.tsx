@@ -208,6 +208,14 @@ vi.mock('./components/WorkshopControls', () => ({
 
 vi.mock('./components/format/FormatVisuals', () => ({ FormatGlyph: () => null }))
 vi.mock('./components/GadgetPresence', () => ({ GadgetPresence: () => null }))
+vi.mock('./components/usePresence', () => ({ usePresence: () => [] }))
+// The details rail's own reads, which these tests do not look at.
+vi.mock('./features/details-rail/useAgentSpawners', () => ({ useAgentSpawners: () => [] }))
+vi.mock('./features/details-rail/useProjectSharing', () => ({
+  useProjectSharing: () => ({ collaborators: null, links: null }),
+}))
+vi.mock('./features/details-rail/useGatekeepers', () => ({ useGatekeepers: () => null }))
+vi.mock('./features/details-rail/useBlueprintUpdates', () => ({ useBlueprintUpdates: () => new Set() }))
 vi.mock('./Activity', () => ({ default: () => null }))
 vi.mock('./ActivityNotifications', () => ({ default: () => null }))
 vi.mock('./BlueprintModal', () => ({ default: () => null }))

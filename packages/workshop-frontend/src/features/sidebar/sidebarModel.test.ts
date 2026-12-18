@@ -221,6 +221,20 @@ describe('buildSidebarModel', () => {
     expect(model.projects[0].runs?.count).toBe(1)
   })
 
+  it('lists the open project\'s background agents that have not run yet', () => {
+    const model = buildSidebarModel(inputs({
+      workspaces: [workspace('a', { pinned: true })],
+      openProject: {
+        workspaceId: 'a',
+        chats: [meta(1), meta(2, { spawnerId: 9, spawnerName: 'Triage' })],
+        agents: [{ id: 9, name: 'Triage' }, { id: 12, name: 'Nightly' }],
+      },
+    }))
+    expect(model.pinned[0].runs?.agents.map((agent) => [agent.name, agent.runs.length]))
+      .toEqual([['Triage', 1], ['Nightly', 0]])
+    expect(model.pinned[0].runs?.count).toBe(1)
+  })
+
   it('ignores the open project\'s chats once the user can only use it', () => {
     const model = buildSidebarModel(inputs({
       workspaces: [workspace('a', { owner: ANA, role: 'use' })],

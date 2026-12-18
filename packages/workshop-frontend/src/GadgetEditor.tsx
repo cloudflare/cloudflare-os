@@ -13,6 +13,7 @@ import {
   X,
   ArrowLineLeft,
   ArrowLineRight,
+  Robot,
 } from '@phosphor-icons/react'
 import { RpcStub, RpcTarget } from 'capnweb'
 import { useAuthenticatedApi } from './AuthContext'
@@ -33,6 +34,7 @@ import {
   WorkpiecesSubscriber,
   NotificationMute,
   AiChatMetadata,
+  BoundHookInfo,
   SNAPSHOT_SHARING_ERROR_CODES,
   getSnapshotSharingErrorCode,
 } from '@gadgets/workshop-shared/api'
@@ -108,11 +110,20 @@ import ConsoleTab, { type ConsoleEntry } from './features/workspace/ConsoleTab'
 import CommitsTab from './features/workspace/CommitsTab'
 import DetailsRail, { RAIL_TOGGLE_ATTRIBUTE } from './features/details-rail/DetailsRail'
 import { useDetailsRailOpen } from './features/details-rail/detailsRailPrefs'
+import ProjectCard from './features/details-rail/ProjectCard'
+import BranchCard from './features/details-rail/BranchCard'
 import GadgetsCard from './features/details-rail/GadgetsCard'
+import GatekeepersCard from './features/details-rail/GatekeepersCard'
 import WorktreesCard from './features/details-rail/WorktreesCard'
 import ActionsCard from './features/details-rail/ActionsCard'
+import HooksCard from './features/details-rail/HooksCard'
+import BackgroundAgentsCard from './features/details-rail/BackgroundAgentsCard'
+import ContextCard from './features/details-rail/ContextCard'
+import { useAgentSpawners } from './features/details-rail/useAgentSpawners'
+import BackgroundAgentPane from './features/workspace/BackgroundAgentPane'
+import { usePresence } from './components/usePresence'
 
-const NO_GADGETS: ReadonlySet<WorkpieceId> = new Set()
+const NO_HOOKS: readonly BoundHookInfo[] = []
 
 // ─── console log subscriber ───────────────────────────────────────────────────
 
@@ -231,6 +242,8 @@ const ACTIVITY_TABS: PaneView<ActivityView>[] = [
 
 // The pane's tab for the action log (or a gatekeeper's preview, shown in its place).
 const ACTIONS_TAB = 'actions'
+// The pane's tab for a background agent: its configuration and runs.
+const AGENT_TAB = 'agent'
 
 // The console keeps the last lines only; nothing is stored server-side to page back to.
 const CONSOLE_HISTORY_LIMIT = 2000
@@ -310,6 +323,9 @@ export default function GadgetEditor() {
   // subscribeToWorkpieces(). `workpiecesReady` flips once the initial listing has arrived.
   const [workpieces, setWorkpieces] = useState<Map<WorkpieceId, WorkpieceSummary>>(new Map())
   const [workpiecesReady, setWorkpiecesReady] = useState(false)
+  // Counts the subscription's deliveries: the backend re-sends a gadget when a binding of it or
+  // of a background agent it binds changes, which the summary itself may not show.
+  const [workpiecesVersion, setWorkpiecesVersion] = useState(0)
   // The workspace the per-workspace state was last reset for.
   const [resetWorkspaceId, setResetWorkspaceId] = useState(id)
   const knownWorkpieceIdsRef = useRef<Set<WorkpieceId> | null>(null)
@@ -383,6 +399,10 @@ export default function GadgetEditor() {
   const [activityView, setActivityView] = useState<ActivityView>('history')
   // Whether the action log has a tab in the pane, shown or not.
   const [actionsTabOpen, setActionsTabOpen] = useState(false)
+  // The background agent with a tab in the pane, shown or not. The log and the agent share the
+  // pane's non-workpiece mode (`activity`); `otherTab` says which of the two is in front.
+  const [agentTab, setAgentTab] = useState<WorkpieceId | null>(null)
+  const [otherTab, setOtherTab] = useState<'actions' | 'agent'>('actions')
   // The workpieces with a tab in the pane, in the order opened. The active one is the URL's `w`
   // (see selectWorkpiece), so only the others are kept here, per workspace.
   const [openTabs, setOpenTabs] = useState<readonly WorkpieceId[]>([])
@@ -394,6 +414,11 @@ export default function GadgetEditor() {
   const detailsRail = useDetailsRailOpen()
   // Over an open pane the rail is an overlay, closed until asked for.
   const [railOverlayOpen, setRailOverlayOpen] = useState(false)
+  // Asks the rail's Branch card to expand and scroll into view (the branch chip); reset while the
+  // rail is closed, so opening it otherwise leaves the cards as they were.
+  const [branchReveal, setBranchReveal] = useState(0)
+  // Bumped as the share dialog closes, so the Project card reads who has access again.
+  const [sharingVersion, setSharingVersion] = useState(0)
   // A connection preview shows in the Activity pane's place and shares its open and close handling.
   const [connectionPreview, setConnectionPreview] = useState<ConnectionPreview | null>(null)
   // How many resources were created from an open preview: its pane is opened anew on each.
@@ -683,19 +708,43 @@ export default function GadgetEditor() {
     hookStatesRef.current.set(record.id, `${record.hookId}:${record.enabled}`)
     setHookSignature([...hookStatesRef.current.values()].join())
   })
-  const [hookedGadgetIds, setHookedGadgetIds] = useState<ReadonlySet<WorkpieceId>>(NO_GADGETS)
+  // Bumped by the rail's hook switches, so the list is read again once a change has gone through.
+  const [hooksVersion, setHooksVersion] = useState(0)
+  const [hooks, setHooks] = useState<readonly BoundHookInfo[]>(NO_HOOKS)
   useEffect(() => {
     if (!overseer || metadata === null || isUseOnly) return
     let cancelled = false
     overseer.stub.listHooks()
-      .then(hooks => {
-        if (!cancelled) setHookedGadgetIds(new Set(hooks.filter(h => h.enabled).map(h => h.gadgetId)))
+      .then(listed => {
+        if (!cancelled) setHooks(listed)
       })
       .catch(err => reportIssue('gadget-hook-indicators.load', err))
-    // Clear on teardown so a workspace switch never shows the previous workspace's indicators.
-    return () => { cancelled = true; setHookedGadgetIds(NO_GADGETS) }
-  }, [overseer, hookSignature, metadata !== null, isUseOnly])
+    return () => { cancelled = true }
+  }, [overseer, hookSignature, hooksVersion, metadata !== null, isUseOnly])
+  // Cleared on leaving the workspace, so another one's hooks are never shown.
+  useEffect(() => () => setHooks(NO_HOOKS), [overseer])
+  const hookedGadgetIds = useMemo(
+    () => new Set(hooks.filter(h => h.enabled).map(h => h.gadgetId)), [hooks])
   const pendingActionCount = pendingActions.length
+  const waitingByGadget = useMemo(() => {
+    const counts = new Map<WorkpieceId, number>()
+    for (const entry of pendingActions) {
+      if (entry.gadgetId !== undefined) counts.set(entry.gadgetId, (counts.get(entry.gadgetId) ?? 0) + 1)
+    }
+    return counts
+  }, [pendingActions])
+  // A use-only session's GadgetUseView subscribes for itself.
+  const presence = usePresence(isUseOnly ? null : overseerStub)
+  // What the bindings of the visible gadgets (and so the rail's gatekeepers and background agents)
+  // may have changed with: the gadgets and their commits, the chat's proposed changes, its runs.
+  const bindingsVersion = [
+    workpiecesVersion,
+    selectedChatProposedWorkpieces.join(),
+    chatList?.filter(chat => chat.spawnerId !== undefined).length ?? 0,
+  ].join('|')
+  const spawners = useAgentSpawners({
+    overseer: overseerStub, chatId: workingChatId, version: bindingsVersion, enabled: metadata !== null && !isUseOnly,
+  })
 
   // Use-only shells stay visible during gadget admission so the picker can switch away. Builders
   // wait for the first selected-gadget stub before rendering the editor.
@@ -747,8 +796,12 @@ export default function GadgetEditor() {
     setTabbedWorkpiece(selectedWorkpieceId)
     if (!openTabs.includes(selectedWorkpieceId)) setOpenTabs([...openTabs, selectedWorkpieceId])
   }
-  if (showingActivity && !actionsTabOpen) setActionsTabOpen(true)
-  const panePreview = showingActivity ? connectionPreview : null
+  if (showingActivity && otherTab === 'agent' && agentTab === null) setOtherTab('actions')
+  const showingAgent = showingActivity && otherTab === 'agent' && agentTab !== null
+  // The action log (or a gatekeeper preview in its place) is in front.
+  const showingLog = showingActivity && !showingAgent
+  if (showingLog && !actionsTabOpen) setActionsTabOpen(true)
+  const panePreview = showingLog ? connectionPreview : null
 
   // Show the selected chat's draft only when it proposes changes to the *selected* gadget: a
   // chat that touched some other gadget would otherwise run this one as a needlessly separate
@@ -905,7 +958,7 @@ export default function GadgetEditor() {
       id: connectionPreview.gatekeeperId,
       title: connectionPreview.connectionTitle ?? connectionPreview.title,
     } : undefined,
-    pane: !paneOpen ? null : showingActivity ? 'workpiece' : 'activity',
+    pane: !paneOpen ? null : showingLog ? 'workpiece' : 'activity',
     singlePane: false,
     picks: true,
     // The item, named as the preview is: by the item's name, or by its connection's once a sent
@@ -919,13 +972,23 @@ export default function GadgetEditor() {
 
   const openActivity = useCallback((initialView: ActivityView) => {
     setActionsTabOpen(true)
+    setOtherTab('actions')
     setActivityView(initialView)
     setConnectionPreview(null)
     setWorkspaceView({ mode: 'activity', appId: selectedWorkpieceIdRef.current ?? undefined })
   }, [])
   // The log's tab, picked again: whatever it last showed, a preview included.
-  const showActivityTab = () =>
+  const showActivityTab = () => {
+    setOtherTab('actions')
     setWorkspaceView({ mode: 'activity', appId: selectedWorkpieceIdRef.current ?? undefined })
+  }
+  // A background agent's configuration and runs, in the pane's agent tab.
+  const openAgent = (spawnerId: WorkpieceId) => {
+    setAgentTab(spawnerId)
+    setOtherTab('agent')
+    setRailOverlayOpen(false)
+    setWorkspaceView({ mode: 'activity', appId: selectedWorkpieceIdRef.current ?? undefined })
+  }
 
   const openConnectionPreview = useCallback((preview: ConnectionPreview) => {
     openActivity(activityView)
@@ -949,7 +1012,7 @@ export default function GadgetEditor() {
     if (workspaceId !== id) return
     offersPreview.deleted(gatekeeperId)
     if (connectionPreview?.gatekeeperId !== gatekeeperId) return
-    if (showingActivity) closeActivityTab()
+    if (showingLog) closeActivityTab()
     setConnectionPreview(null)
   }
   const dismissConnectionPreview = useAutoOpenConnectionPreview(overseerStub, id, openConnectionPreview,
@@ -959,16 +1022,18 @@ export default function GadgetEditor() {
     }, workingChatId)
 
   // A preview that is closed while its connection has changes waiting can be opened again.
-  const shownPreview = showingActivity && connectionPreview ? previewKey(connectionPreview) : undefined
+  const shownPreview = showingLog && connectionPreview ? previewKey(connectionPreview) : undefined
   const pendingPreviews = usePendingConnectionPreviews(overseerStub, offersPreview, workingChatId)
   const closedPreviews = pendingPreviews.filter(preview => previewKey(preview) !== shownPreview)
 
-  // The workpieces with a tab, in order, then the log's.
+  // The workpieces with a tab, in order, then the log's, then a background agent's.
   const paneTabKeys: string[] = [
     ...openTabs.filter(tab => visibleWorkpieces.some(w => w.id === tab)).map(String),
     ...actionsTabOpen ? [ACTIONS_TAB] : [],
+    ...agentTab !== null ? [AGENT_TAB] : [],
   ]
   const activePaneTab = !paneOpen ? null
+    : showingAgent ? AGENT_TAB
     : showingActivity ? ACTIONS_TAB
     : selectedWorkpieceId !== null ? String(selectedWorkpieceId) : null
 
@@ -982,9 +1047,10 @@ export default function GadgetEditor() {
   // Closes the pane and forgets its tabs; for a gadget shown without a chat, or a new chat's
   // composer opened beside one, leaves the gadget for the project's page.
   const closePane = () => {
-    if (connectionPreview && showingActivity) dismissConnectionPreview(connectionPreview)
+    if (connectionPreview && showingLog) dismissConnectionPreview(connectionPreview)
     setConnectionPreview(null)
     setActionsTabOpen(false)
+    setAgentTab(null)
     setOpenTabs([])
     setChatHidden(false)
     setWorkspaceVisibility('closed')
@@ -997,11 +1063,24 @@ export default function GadgetEditor() {
   // Closes the log's tab (and the preview it shows), going to a workpiece's tab if one is open.
   const closeActivityTab = () => {
     // Only a preview being shown is closed: one left behind for an app is not dismissed with it.
-    if (connectionPreview && showingActivity) dismissConnectionPreview(connectionPreview)
+    if (connectionPreview && showingLog) dismissConnectionPreview(connectionPreview)
     setConnectionPreview(null)
     setActionsTabOpen(false)
-    if (!showingActivity) return
+    if (!showingLog) return
     const remaining = paneTabKeys.filter(key => key !== ACTIONS_TAB)
+    if (remaining.length === 0) {
+      closePane()
+      return
+    }
+    const selected = selectedWorkpieceIdRef.current
+    selectPaneTab(selected !== null && remaining.includes(String(selected)) ? String(selected) : remaining[remaining.length - 1])
+  }
+
+  // Closes the background agent's tab, going to another tab if one is open.
+  const closeAgentTab = () => {
+    setAgentTab(null)
+    if (!showingAgent) return
+    const remaining = paneTabKeys.filter(key => key !== AGENT_TAB)
     if (remaining.length === 0) {
       closePane()
       return
@@ -1130,6 +1209,7 @@ export default function GadgetEditor() {
     selectedWorkpieceIdRef.current = null
     setConnectionPreview(null)
     setActionsTabOpen(false)
+    setAgentTab(null)
     setOpenTabs([])
     setTabbedWorkpiece(null)
     setChatHidden(false)
@@ -1189,7 +1269,6 @@ export default function GadgetEditor() {
   const looseEntry = sidebarModel.chats.find(entry => entry.workspace.id === id)
   const projectTitle = projectEntry?.title
   const handleChatListChange = useCallback((chats: readonly AiChatMetadata[]) => {
-    if (id) reportOpenProject(id, chats)
     if (id) setChatListOf({ workspaceId: id, chats })
     const spawnedByChatId = new Map(chats.map(chat => [chat.id, !!chat.spawnerName] as const))
     spawnedByChatIdRef.current = spawnedByChatId
@@ -1197,7 +1276,14 @@ export default function GadgetEditor() {
       .toSorted().join())
     chatTokens.update(new Map(chats.flatMap(chat =>
       chat.chatToken === undefined ? [] : [[chat.chatToken, chat.id] as const])))
-  }, [chatTokens, reportOpenProject, id])
+  }, [chatTokens, id])
+  // The sidebar lists the open project's chats, its runs and its background agents, those with no
+  // run yet included.
+  useEffect(() => {
+    if (id && chatList) {
+      reportOpenProject(id, chatList, spawners.map(spawner => ({ id: spawner.id, name: spawner.config.displayName })))
+    }
+  }, [id, chatList, spawners, reportOpenProject])
   const isSpawnedChat = (chatId: number) => spawnedByChatIdRef.current?.get(chatId) === true
   // Forgotten on leaving the workspace, before the next one's ChatInterface reports its own.
   useEffect(() => () => {
@@ -1372,9 +1458,13 @@ export default function GadgetEditor() {
     let sub: RpcStub<{}> | null = null
     let cancelled = false
     const subscriber = new WorkpiecesSubscriberImpl(
-      update => setWorkpieces(update),
+      update => {
+        setWorkpieces(update)
+        setWorkpiecesVersion(version => version + 1)
+      },
       initial => {
         setWorkpieces(initial)
+        setWorkpiecesVersion(version => version + 1)
         setWorkpiecesReady(true)
       },
     )
@@ -1574,6 +1664,10 @@ export default function GadgetEditor() {
       showActivityTab()
       return
     }
+    if (key === AGENT_TAB) {
+      if (agentTab !== null) openAgent(agentTab)
+      return
+    }
     const workpieceId = Number(key)
     openWorkpiece(workpieceId, workpieces.get(workpieceId)?.type === 'worktree' ? 'code' : chosenTab)
   }
@@ -1582,6 +1676,10 @@ export default function GadgetEditor() {
   const closePaneTab = (key: string) => {
     if (key === ACTIONS_TAB) {
       closeActivityTab()
+      return
+    }
+    if (key === AGENT_TAB) {
+      closeAgentTab()
       return
     }
     const workpieceId = Number(key)
@@ -1596,6 +1694,8 @@ export default function GadgetEditor() {
 
   // The workspace shown, for an answer that comes after it may have changed.
   const workspaceRef = useRef(id)
+  // How many gatekeepers have been opened from the rail, for an answer that comes after a later one was.
+  const gatekeeperOpens = useRef(0)
   workspaceRef.current = id
   // How many focus chips have been opened, for an answer that comes after a later one was.
   const focusOpens = useRef(0)
@@ -1899,6 +1999,11 @@ export default function GadgetEditor() {
 
   // ── the title bar ─────────────────────────────────────────────────────────────
   const shownChat = chatMetadataOf(shownChatId)
+  const shownBranch = shownChat && branchStateOf(
+    shownChat,
+    chatChanges?.chatId === shownChatId ? chatChanges.codeBase : shownChat.codeBase,
+    workpieces,
+  )
   const workspaceEntry = projectEntry ?? looseEntry
   // A crumb's key names what it renames, so a field left open across a navigation closes rather
   // than renaming whatever is shown next.
@@ -1940,6 +2045,11 @@ export default function GadgetEditor() {
     else detailsRail.onOpenChange(true)
   }
   const railShown = paneOpen ? railOverlayOpen : railDocked
+  if (!railShown && branchReveal !== 0) setBranchReveal(0)
+  const openBranchDetails = () => {
+    setBranchReveal(n => n + 1)
+    openDetails()
+  }
 
   // A new chat beside the gadget on screen, which its composer offers as the message's focus.
   const openChatBeside = () => {
@@ -1964,14 +2074,10 @@ export default function GadgetEditor() {
           })}
         />
       )}
-      branchChip={shownChat && (
+      branchChip={shownBranch && (
         <BranchChip
-          state={branchStateOf(
-            shownChat,
-            chatChanges?.chatId === shownChatId ? chatChanges.codeBase : shownChat.codeBase,
-            workpieces,
-          )}
-          onOpen={openDetails}
+          state={shownBranch}
+          onOpen={openBranchDetails}
         />
       )}
       trailing={(
@@ -1985,7 +2091,7 @@ export default function GadgetEditor() {
             restricted={metadata.containsRestrictedData === true}
           />
           <GadgetPresence
-            overseer={overseer.stub}
+            participants={presence}
             authenticatedApi={authenticatedApi}
             currentUserId={userInfo?.id ?? null}
           />
@@ -2038,15 +2144,78 @@ export default function GadgetEditor() {
 
   // ── the details rail ──────────────────────────────────────────────────────────
   const paneWorkpieceId = paneShowsWorkpiece ? selectedWorkpieceId : null
+  const gadgetTitleOf = (gadgetId: WorkpieceId) => workpieces.get(gadgetId)?.title
+  const waitingRunIds = new Set(pendingActions.flatMap(entry => entry.chatId === undefined ? [] : [entry.chatId]))
   const railContent = (
     <>
+      <ProjectCard
+        overseer={overseer.stub}
+        sharingVersion={sharingVersion}
+        kind={looseEntry !== undefined ? 'chat' : 'project'}
+        ownerName={metadata.owner?.name}
+        role={metadata.role ?? 'build'}
+        // Nobody until whoami() answers, so the user is never shown as someone else.
+        others={userInfo ? presence.filter(p => p.user.id !== userInfo.id) : []}
+        authenticatedApi={authenticatedApi}
+        restricted={metadata.containsRestrictedData === true}
+        ownerInvitesOnly={metadata.ownerInvitesOnly === true}
+        storageBytes={metadata.storageBytes}
+        totalCost={metadata.totalCost}
+        pinned={workspaceEntry ? workspaceEntry.workspace.pinned === true : undefined}
+        onTogglePin={togglePin}
+        onOpenSharing={() => openShareModal(null)}
+      />
+      {shownChat && shownBranch && (
+        <BranchCard
+          chat={shownChat}
+          state={shownBranch}
+          workpieces={workpieces}
+          visibleIds={new Set(visibleWorkpieces.map(w => w.id))}
+          spawners={spawners}
+          currentId={paneWorkpieceId}
+          revealSignal={branchReveal}
+          onOpenCode={handleOpenWorkpieceCode}
+          onOpenWorkpiece={handleSelectWorkpiece}
+          onOpenAgent={openAgent}
+          onOpenActions={() => {
+            setRailOverlayOpen(false)
+            openActivity('review')
+          }}
+        />
+      )}
       <GadgetsCard
+        publicApi={publicApi}
         gadgets={visibleGadgets}
         currentId={paneWorkpieceId}
         agentEditingId={streamingActiveFile?.workpieceId ?? null}
         hookedGadgetIds={hookedGadgetIds}
+        waitingByGadget={waitingByGadget}
         onOpen={handleSelectWorkpiece}
+        onOpenCode={handleOpenWorkpieceCode}
         onDelete={requestGadgetDeletion}
+      />
+      <GatekeepersCard
+        overseer={overseer.stub}
+        authenticatedApi={authenticatedApi}
+        gadgets={visibleGadgets}
+        chatId={workingChatId}
+        isWorkpiece={workpieceId => workpieces.has(workpieceId)}
+        version={bindingsVersion}
+        currentId={panePreview?.gatekeeperId ?? null}
+        onOpen={gatekeeper => {
+          setRailOverlayOpen(false)
+          // A gatekeeper with no UI of its own (a model, say) opens where it is bound instead.
+          const boundIn = gatekeeper.bindings[0]?.gadgetId
+          // The answer stands only for the workspace asked about, and for the latest row picked.
+          const opened = ++gatekeeperOpens.current
+          const askedInChat = workingChatId
+          offersPreview(overseer.stub, { gatekeeperId: gatekeeper.id }).then(offer => {
+            if (workspaceRef.current !== id || gatekeeperOpens.current !== opened ||
+                workingChatIdRef.current !== askedInChat) return
+            if (offer) pickConnectionPreview({ gatekeeperId: gatekeeper.id, title: gatekeeper.title, iconUrl: offer.iconUrl })
+            else if (boundIn !== undefined) openWorkpiece(boundIn, 'connections')
+          }, () => toasts.add({ title: 'That gatekeeper is no longer available', variant: 'info' }))
+        }}
       />
       <WorktreesCard
         worktrees={visibleWorktrees}
@@ -2055,20 +2224,42 @@ export default function GadgetEditor() {
         onOpen={handleSelectWorkpiece}
       />
       <ActionsCard
-        pending={pendingActionCount}
-        current={showingActivity && !panePreview}
-        onOpenLog={() => {
+        waiting={pendingActions}
+        staged={metadata.stagedActions ?? 0}
+        currentView={showingLog && !panePreview ? activityView : null}
+        gadgetTitleOf={gadgetTitleOf}
+        onOpen={view => {
           setRailOverlayOpen(false)
-          openActivity(pendingActionCount > 0 ? 'review' : 'history')
+          openActivity(view)
         }}
       />
+      <HooksCard
+        overseer={overseer.stub}
+        hooks={hooks}
+        gadgetTitleOf={gadgetTitleOf}
+        onOpenGadget={handleSelectWorkpiece}
+        onChanged={() => setHooksVersion(version => version + 1)}
+      />
+      <BackgroundAgentsCard
+        spawners={spawners}
+        chats={chatList ?? []}
+        waitingRunIds={waitingRunIds}
+        gadgetTitleOf={gadgetTitleOf}
+        currentId={showingAgent ? agentTab : null}
+        onOpen={openAgent}
+      />
+      {shownChat && <ContextCard chat={shownChat} />}
     </>
   )
+  const shownAgent = agentTab !== null ? spawners.find(spawner => spawner.id === agentTab) : undefined
 
   // ── the workpiece pane ────────────────────────────────────────────────────────
   const paneTabs: PaneTab[] = paneTabKeys.map(key => {
+    if (key === AGENT_TAB) {
+      return { key, title: shownAgent?.config.displayName ?? 'Background agent', icon: <Robot size={13} /> }
+    }
     if (key === ACTIONS_TAB) {
-      return panePreview || (!showingActivity && connectionPreview)
+      return panePreview || (!showingLog && connectionPreview)
         ? { key, title: (panePreview ?? connectionPreview)!.title, icon: <FileText size={13} /> }
         : { key, title: 'Actions', icon: <ListChecks size={13} /> }
     }
@@ -2146,7 +2337,7 @@ export default function GadgetEditor() {
           </TitleBarButton>
         ),
       }}
-      views={showingActivity ? (panePreview ? [] : ACTIVITY_TABS.map(tab =>
+      views={showingAgent ? [] : showingActivity ? (panePreview ? [] : ACTIVITY_TABS.map(tab =>
         tab.value === 'review' ? { ...tab, count: pendingActionCount } : tab))
         : rightTabs(selectedWorkpieceSummary)}
       activeView={showingActivity ? activityView : activeTab}
@@ -2170,7 +2361,28 @@ export default function GadgetEditor() {
           restricted={metadata.containsRestrictedData === true}
         />
       )}
-      {showingActivity && !panePreview && (
+      {showingAgent && (shownAgent ? (
+        <BackgroundAgentPane
+          key={shownAgent.id}
+          spawner={shownAgent}
+          chats={chatList ?? []}
+          pending={pendingActions}
+          overseer={overseer.stub}
+          workspaceId={id}
+          restricted={metadata.containsRestrictedData === true}
+          selectedChatId={shownChatId}
+          gadgetTitleOf={gadgetTitleOf}
+          onOpenRun={chatId => {
+            setChatHidden(false)
+            navigateToChat(chatId)
+          }}
+        />
+      ) : (
+        <div className="flex h-full items-center justify-center text-[13px] text-kumo-subtle">
+          This background agent is gone.
+        </div>
+      ))}
+      {showingLog && !panePreview && (
         <Activity
           overseer={overseer.stub}
           restricted={metadata.containsRestrictedData === true}
@@ -2371,7 +2583,10 @@ export default function GadgetEditor() {
         <ShareModal
           key={`${metadata.id}:${sharedGadgetId ?? 'workspace'}`}
           open={shareModalOpen}
-          onClose={() => setShareModalOpen(false)}
+          onClose={() => {
+            setShareModalOpen(false)
+            setSharingVersion(version => version + 1)
+          }}
           overseer={overseer.stub}
           metadata={metadata}
           target={sharedGadget

@@ -13,6 +13,7 @@ import GadgetUI, { type GadgetUIFocus } from './GadgetUI'
 import { WorkshopButton } from './components/WorkshopControls'
 import UserMenu from './components/UserMenu'
 import { GadgetPresence } from './components/GadgetPresence'
+import { usePresence } from './components/usePresence'
 import { ExpiredGatekeepersButton } from './components/ExpiredAccountsProvider'
 import GadgetExportMenu from './GadgetExportMenu'
 import { GadgetSnapshotStatus } from './GadgetSnapshotStatus'
@@ -74,6 +75,7 @@ export default function GadgetUseView({
   authenticatedApi,
   currentUserId,
 }: Props) {
+  const participants = usePresence(overseer)
   return (
     <div className="relative flex h-full flex-col overflow-hidden bg-kumo-base">
       {/* ═══ TOP BAR ════════════════════════════════════════════════════════════ */}
@@ -120,7 +122,7 @@ export default function GadgetUseView({
           />
           <span className="hidden md:inline-flex">
             <GadgetPresence
-              overseer={overseer}
+              participants={participants}
               authenticatedApi={authenticatedApi}
               currentUserId={currentUserId}
             />

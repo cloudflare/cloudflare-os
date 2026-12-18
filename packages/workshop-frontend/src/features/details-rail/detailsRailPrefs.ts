@@ -30,24 +30,31 @@ export const useDetailsRailOpen = () => {
   return { open, onOpenChange }
 }
 
-const readCollapsed = (): ReadonlySet<string> => {
+// Each card the user collapsed or expanded, by id: true for collapsed. Earlier builds stored an
+// array of the collapsed ids, which reads the same.
+const readCollapsed = (): Record<string, boolean> => {
   try {
-    const stored: unknown = JSON.parse(read(COLLAPSED_KEY) ?? '[]')
-    return new Set(Array.isArray(stored) ? stored.filter(id => typeof id === 'string') : [])
+    const stored: unknown = JSON.parse(read(COLLAPSED_KEY) ?? '{}')
+    if (Array.isArray(stored)) {
+      return Object.fromEntries(stored.filter(id => typeof id === 'string').map(id => [id, true]))
+    }
+    if (typeof stored !== 'object' || stored === null) return {}
+    return Object.fromEntries(Object.entries(stored).filter(([, value]) => typeof value === 'boolean'))
   } catch {
-    return new Set()
+    return {}
   }
 }
 
-/** Whether the card `id` is collapsed, remembered per browser across workspaces. */
-export const useRailCardCollapsed = (id: string) => {
-  const [collapsed, setCollapsed] = useState(() => readCollapsed().has(id))
-  const onToggle = () => {
-    const next = new Set(readCollapsed())
-    if (collapsed) next.delete(id)
-    else next.add(id)
-    write(COLLAPSED_KEY, JSON.stringify([...next]))
-    setCollapsed(!collapsed)
+/**
+ * Whether the card `id` is collapsed, remembered per browser across workspaces once the user has
+ * chosen; until then, `defaultCollapsed`.
+ */
+export const useRailCardCollapsed = (id: string, defaultCollapsed: boolean) => {
+  const [collapsed, setCollapsed] = useState(() => readCollapsed()[id] ?? defaultCollapsed)
+  const onCollapsedChange = (next: boolean) => {
+    if (next === collapsed) return
+    write(COLLAPSED_KEY, JSON.stringify({ ...readCollapsed(), [id]: next }))
+    setCollapsed(next)
   }
-  return { collapsed, onToggle }
+  return { collapsed, onCollapsedChange }
 }

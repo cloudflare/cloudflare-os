@@ -106,6 +106,11 @@ export type SidebarModel = {
 export type OpenProject = {
   workspaceId: string
   chats: readonly AiChatMetadata[]
+  /**
+   * Its background agents (`listAgentSpawners()`), once listed: those with no run yet are shown
+   * too, which the chats alone can't tell.
+   */
+  agents?: readonly { id: WorkpieceId; name: string }[]
 }
 
 /** Every chat id known to be a run, by workspace (see `rememberRuns()`). */
@@ -214,6 +219,7 @@ const chatFromMetadata = (
 const buildRuns = (
   workspaceId: string, runs: readonly AiChatMetadata[], heads: ReadonlyMap<number, UnreadThread>,
   readStates: ReadonlyMap<number, ChatReadState>, currentUserId: string | undefined,
+  spawners: OpenProject['agents'] = [],
 ): SidebarRuns => {
   // Runs from before chats recorded their spawner's id carry only its name; they join the agent
   // whose newest run goes by that name, as the workspace's own agent list does.
@@ -243,6 +249,10 @@ const buildRuns = (
       agent.attention = true
       attentionCount++
     }
+  }
+  for (const spawner of spawners) {
+    const key = `spawner:${spawner.id}`
+    if (!agents.has(key)) agents.set(key, { key, spawnerId: spawner.id, name: spawner.name, runs: [], attention: false })
   }
   const list = [...agents.values()]
   return { agents: list, count: runs.length, attention: attentionCount > 0 }
@@ -299,7 +309,7 @@ export const buildSidebarModel = (inputs: SidebarInputs): SidebarModel => {
         .map((state) => [state.chatId, state]))
       projectChats = open.chats.filter((chat) => !isAgentRun(chat)).map((chat) =>
         chatFromMetadata(workspace.id, chat, heads.get(chat.id), readStates.get(chat.id), currentUserId))
-      runs = buildRuns(workspace.id, open.chats.filter(isAgentRun), heads, readStates, currentUserId)
+      runs = buildRuns(workspace.id, open.chats.filter(isAgentRun), heads, readStates, currentUserId, open.agents)
     } else {
       projectChats = chatHeads.map((head) => chatFromHead(head, workspace.lastActive, currentUserId))
     }
