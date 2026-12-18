@@ -934,8 +934,8 @@ A workspace is listed only to whoever is in it (`joinedWorkspaces`, in `workspac
 server lists one an app of was shared with the viewer to use (`role === 'use'`) from the time they
 open it, but they were not let into it, so the sidebar, this page and search leave it out, and the
 app is in their Library. Its address shows, in the page's place beside the sidebar, that it is not
-theirs (`SharedAppPane`), with the way to the app, or a menu of them, else the Library, reading
-nothing of the workspace.
+theirs (`SharedAppPane`), with the way to the app, or a menu of them, else the Library, and Ask to
+join (see the sharing paragraphs under Lists), reading nothing of the workspace.
 
 `/workspaces` (the sidebar's folder button) lists every workspace in the order chosen — by when they
 were last active by default, grouped by when (`groupByTime`), starting in the tile grid view
@@ -2182,9 +2182,26 @@ whole-workspace open made there, such as muting one of its chats from the sideba
 through where it asks nothing, and is refused as not asked where it would ask. Its Copy link is
 its own address, with `?at=` where the user is in it. A link that can't be opened says why, with
 Try again, which opens it afresh, as access may be given meanwhile: `useGadgetLink` gives the one
-failure with its description, for a session that lists no gadget, a link that finds nothing
-(`workspaceNotFound`), or else the error's own message. Switching to the classic design from it
-stays on the same page, `?at=` and all (`classicRoute`).
+failure with its description, for a link that finds nothing (`workspaceNotFound`), or else the
+error's own message, and marks it `refused` for a session that lists no gadget or a workspace
+that refuses the viewer, which offers to ask for access instead (below). Switching to the classic
+design from it stays on the same page, `?at=` and all (`classicRoute`).
+
+Whoever is refused may ask for access to what they opened, once, with a message if they like
+(`AuthenticatedApi.requestAccess(id, message?)`, by the id the address has; `docs/sharing.md`,
+"Access requests"). `workspaces/AskForAccess` reads their pending request as it is shown
+(`getMyAccessRequest`) and draws `blocks/AccessRequestNotice`: Ask for access, then that they
+asked, with what they wrote, Edit message and Try again. It stands in for the gadget on a link
+page, in an app's pane where its workspace refuses them (`GadgetConnection`'s `refused`), and on
+`WorkspaceUrlIdPage`; `SharedAppPane` offers whoever uses only some of a workspace's apps to Ask
+to join it beside opening them. Nothing tells them of an answer: approved, they get in the next
+time they open it; denied, the request is simply gone, and they may ask again. Above the people,
+the sharing dialog and the Members tab list the requests for what they share
+(`SharingSession`'s `requests`, read with the people and again after every change to them, as an
+invitation ends a request), each with when, what they hold already and what they wrote
+(`blocks/AccessRequestList`, from `workspaces/AccessRequests`): whoever may share approves one as
+their own invitation (`approve`, a gadget to use or, as views are allowed, only to view) or denies
+it (`deny`); anyone else who builds sees them only.
 
 A workspace's pages name it in their address by its url id (`/workspace/<urlId>/…`,
 `WorkspaceMetadata.urlId`, which it tells only whoever builds in it), not its

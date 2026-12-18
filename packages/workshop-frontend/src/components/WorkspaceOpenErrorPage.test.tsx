@@ -7,6 +7,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES } from '@gadgets/workshop-shared/api'
 import WorkspaceOpenErrorPage, {
   classifyWorkspaceOpenFailure,
+  type WorkspaceAccessRequester,
   type WorkspaceOpenFailureKind,
 } from './WorkspaceOpenErrorPage'
 
@@ -19,10 +20,24 @@ afterAll(() => {
 })
 
 vi.mock('./WorkshopControls', () => ({
-  WorkshopButton: ({ children, onClick }: { children: ReactNode; onClick?: () => void }) => (
-    <button type="button" onClick={onClick}>{children}</button>
+  WorkshopButton: ({ children, onClick, type = 'button', disabled }: {
+    children: ReactNode
+    onClick?: () => void
+    type?: 'button' | 'submit'
+    disabled?: boolean
+  }) => (
+    <button type={type} disabled={disabled} onClick={onClick}>{children}</button>
+  ),
+  WorkshopInputArea: ({ label, value, onValueChange }: { label: string; value: string; onValueChange: (value: string) => void }) => (
+    <textarea aria-label={label} value={value} onChange={event => onValueChange(event.target.value)} />
   ),
 }))
+
+const buttonTexts = (rendered: HTMLElement) => [...rendered.querySelectorAll('button')].map(button => button.textContent)
+const press = (rendered: HTMLElement, label: string) => act(async () => {
+  [...rendered.querySelectorAll('button')].find(button => button.textContent === label)!
+    .dispatchEvent(new MouseEvent('click', { bubbles: true }))
+})
 
 describe('WorkspaceOpenErrorPage', () => {
   let root: Root | undefined
@@ -35,7 +50,7 @@ describe('WorkspaceOpenErrorPage', () => {
     container = undefined
   })
 
-  async function render(kind: WorkspaceOpenFailureKind) {
+  async function render(kind: WorkspaceOpenFailureKind, accessRequest?: WorkspaceAccessRequester) {
     const onRetry = vi.fn<() => void>()
     const onGoToWorkspaces = vi.fn<() => void>()
     container = document.createElement('div')
@@ -46,10 +61,45 @@ describe('WorkspaceOpenErrorPage', () => {
         kind={kind}
         onRetry={onRetry}
         onGoToWorkspaces={onGoToWorkspaces}
+        accessRequest={accessRequest}
       />,
     ))
     return { container, onGoToWorkspaces, onRetry }
   }
+
+  it('lets a refused visitor request access with a message, then says it is pending', async () => {
+    const send = vi.fn<WorkspaceAccessRequester['send']>(async message => ({ message, requested: new Date(0) }))
+    const { container: rendered } = await render('access-denied', { subject: 'gadget', load: async () => null, send })
+
+    expect(rendered.querySelector('h1')?.textContent).toBe("You don't have access to this gadget")
+    expect(buttonTexts(rendered)).toEqual(['Go to workspaces', 'Request access', 'Try again'])
+    await press(rendered, 'Request access')
+    const field = rendered.querySelector('textarea')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, '  Can I help?  ')
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await press(rendered, 'Send request')
+
+    expect(send).toHaveBeenCalledExactlyOnceWith('Can I help?')
+    expect(rendered.querySelector('h1')?.textContent).toBe('Access requested')
+    expect(rendered.querySelector('blockquote')?.textContent).toBe('Can I help?')
+    expect(buttonTexts(rendered)).toEqual(['Go to workspaces', 'Edit message', 'Try again'])
+  })
+
+  it('shows a pending request as it opens, and edits its message in place', async () => {
+    const { container: rendered } = await render('access-denied', {
+      subject: 'workspace',
+      load: async () => ({ message: 'Hi', requested: new Date(0) }),
+      send: async () => ({ requested: new Date(0) }),
+    })
+    await act(async () => { await Promise.resolve() })
+
+    expect(rendered.querySelector('h1')?.textContent).toBe('Access requested')
+    await press(rendered, 'Edit message')
+    expect(rendered.querySelector('textarea')?.value).toBe('Hi')
+    expect(buttonTexts(rendered)).toEqual(['Cancel', 'Save message'])
+  })
 
   it('explains how to recover when access is denied without exposing workspace metadata', async () => {
     const { container: renderedContainer, onGoToWorkspaces, onRetry } = await render('access-denied')

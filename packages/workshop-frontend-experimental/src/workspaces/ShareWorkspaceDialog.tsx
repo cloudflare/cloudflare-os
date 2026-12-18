@@ -21,6 +21,7 @@ import { useDeleteChat } from '@/chat/useDeleteChat'
 import { describeModelProblem, useDefaultModel } from '@/chat/useDefaultModel'
 import { ShareWarning } from './ShareWarning'
 import type { SharingSession } from './SharingSession'
+import { AccessRequests } from './AccessRequests'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useServerConfig } from '@/rpc/serverConfig'
@@ -506,7 +507,16 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
                   Couldn’t verify their access to {unverified.count} protected {unverified.count === 1 ? 'resource' : 'resources'}
                 </ShareNote>
               )}
-              {/* Someone who can only use it is not told who else can. */}
+              {/* Someone who can only use it is not told who else can, nor who asked. */}
+              {ready.requests && (
+                <AccessRequests
+                  requests={ready.requests}
+                  session={session}
+                  target={target}
+                  canDecide={standing.canShare}
+                  choices={offered}
+                />
+              )}
               {ready.metadata.role !== 'use' && (
                 <ListGroup label="Who has access">
                   <MemberListItem name={standing.owner.name} role="Owner" you={standing.isOwner} />
