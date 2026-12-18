@@ -788,6 +788,11 @@ describe("a workspace that is deleted", () => {
     expect(ws.impl.storage.gatekeepers.get(7)).toBeUndefined();
     expect(ended).toHaveBeenCalledWith("gatekeeper:7");
     expect(ws.impl.ownerId).toBe(userIdOf(BOB.id));
+    // Until the restart that follows, no connection is published: the sessions opened under the
+    // previous owner are still live.
+    await expect(ws.impl.addGatekeeperRecord({}, { type: "admin" }))
+        .rejects.toThrow("has just changed owner and is restarting");
+    expect([...ws.impl.storage.gatekeepers.list()]).toStrictEqual([]);
   }));
 
   it("frees the workspace to change hands once its deletion has ended", () => withWorkspace(async ws => {
