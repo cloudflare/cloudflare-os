@@ -91,7 +91,8 @@ export const AssistantPresence = ({ working, exiting, status, collapseWhenIdle, 
 
   return (
     <div className="relative flex flex-col text-base/5 text-kumo-subtle">
-      <span role="status" className="sr-only">{words}</span>
+      {/* Only while working: the settled words stay on the hidden row, and would be read out as current. */}
+      <span role="status" className="sr-only">{working ? words : undefined}</span>
       <div
         inert={!working}
         data-collapsed={collapsed || undefined}
