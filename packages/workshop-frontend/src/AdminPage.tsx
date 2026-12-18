@@ -587,6 +587,7 @@ export default function AdminPage() {
           filter={auditFilter}
           onFilterChange={(filter) => void navigate({ to: '/admin', search: { tab: 'audit', ...filter }, replace: true })}
           onRequestDecided={(approved) => setTransferOutcomes((held) => transferDecided(held, approved))}
+          decisionsSettled={transferOutcomes.settled}
         />
       )}
 

@@ -60,6 +60,12 @@ const findWorkspace = async (admin: RpcStub<AdminApi>, id: string): Promise<Admi
   return undefined
 }
 
+// Whether `stored`, an owner id as a request keeps it, is `id`, as the directory lists it: a
+// request keeps an id over MAX_ADMIN_AUDIT_ARG_LENGTH as its start, an ellipsis and a digest.
+const sameOwner = (stored: string, id: string) => stored === id ||
+  (id.length > MAX_ADMIN_AUDIT_ARG_LENGTH && stored.includes('…#') &&
+    id.startsWith(stored.slice(0, stored.lastIndexOf('…#'))))
+
 type RequestsUnderWay = {
   waiting?: AdminContentRequest
   held?: AdminContentRequest
@@ -234,7 +240,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
   // than the one it was taken from: the guard on its row goes for good, so that a later transfer
   // back to that owner is not mistaken for the directory lagging.
   const retireMoved = (rows: AdminWorkspaceRecord[]) => onOutcomesChange((held) => {
-    const caughtUp = rows.filter((row) => held.moved[row.id] && held.moved[row.id].from !== row.owner.id)
+    const caughtUp = rows.filter((row) => held.moved[row.id] && !sameOwner(held.moved[row.id].from, row.owner.id))
     if (caughtUp.length === 0) return held
     const moved = { ...held.moved }
     for (const row of caughtUp) delete moved[row.id]
@@ -351,7 +357,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
   // A workspace the server confirmed as transferred, which the directory has yet to list under
   // its new owner: the row says so rather than offer it again from an owner it has left.
   const movedTo = (workspace: AdminWorkspaceRecord) =>
-    moved[workspace.id]?.from === workspace.owner.id ? moved[workspace.id].to : undefined
+    moved[workspace.id] && sameOwner(moved[workspace.id].from, workspace.owner.id) ? moved[workspace.id].to : undefined
   // A workspace with a request waiting can't be put in a transfer; one held for a new owner can.
   const blocked = (workspace: AdminWorkspaceRecord) => !requestsReady || !listed || inFlight > 0 ||
     requestsOf(workspace, requests).waiting !== undefined || movedTo(workspace) !== undefined
@@ -723,9 +729,10 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
       {asking !== null && (
         <TransferOwnershipDialog
           workspaces={asking}
-          heldFor={Object.fromEntries(asking.flatMap((workspace) => {
-            const recipient = requestsOf(workspace, requests).held?.transfer?.newOwner
-            return recipient === undefined ? [] : [[workspace.id, recipient]]
+          heldFor={Object.fromEntries(asking.flatMap((workspace): [string, string | null][] => {
+            const { held, unconfirmed } = requestsOf(workspace, requests)
+            const recipient = held?.transfer?.newOwner
+            return recipient !== undefined ? [[workspace.id, recipient]] : unconfirmed ? [[workspace.id, null]] : []
           }))}
           unconfirmed={!requestsReady || !listed}
           superAdmin={superAdmin}

@@ -30,6 +30,9 @@ type AdminAuditPanelProps = {
   /** Called once a decision on a request settles, with the request as an approval left it: the
    * admin page's other tabs show requests too. */
   onRequestDecided: (approved?: AdminContentRequest) => void
+  /** How many decisions on requests have settled anywhere on the admin page: the log and the
+   * statistics load again with each, as one made in another tab may settle while this one shows. */
+  decisionsSettled: number
 }
 
 const CARD = 'bg-kumo-elevated border border-kumo-line rounded-xl p-6'
@@ -184,10 +187,11 @@ const accessRank = (level: AdminWorkspaceAccess) => ADMIN_WORKSPACE_ACCESS_LEVEL
  * itself, filtered and a page at a time, and the settings that bound admin access to workspaces and
  * users' accounts, and the log's retention.
  */
-export const AdminAuditPanel = ({ admin, userId, settings, onSettingsChanged, filter, onFilterChange, onRequestDecided }: AdminAuditPanelProps) => {
+export const AdminAuditPanel = ({ admin, userId, settings, onSettingsChanged, filter, onFilterChange, onRequestDecided, decisionsSettled }: AdminAuditPanelProps) => {
   const toasts = useKumoToastManager()
-  // Each load is one value of this; a new one supersedes those before it.
-  const [loads, setLoads] = useState(0)
+  // Each load is one value of `loads`; a new one supersedes those before it.
+  const [reloads, setLoads] = useState(0)
+  const loads = reloads + decisionsSettled
   const [statsAnswer, setStatsAnswer] = useState<StatsAnswer | null>(null)
   const [savingAccess, setSavingAccess] = useState(false)
   const activityHeading = useId()

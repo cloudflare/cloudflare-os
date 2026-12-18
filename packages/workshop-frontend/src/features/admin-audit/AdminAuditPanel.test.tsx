@@ -296,10 +296,13 @@ describe('AdminAuditPanel', () => {
     const onRequestDecided = vi.fn<(approved?: AdminContentRequest) => void>()
     let filter = initialFilter
     let reported = settings
+    // How many decisions have settled anywhere on the admin page.
+    let settled = 0
     const draw = () => root.render(
       <AdminAuditPanel
         admin={admin as unknown as RpcStub<AdminApi>}
         onRequestDecided={onRequestDecided}
+        decisionsSettled={settled}
         userId={userId ?? undefined}
         settings={reported}
         onSettingsChanged={onSettingsChanged}
@@ -316,7 +319,12 @@ describe('AdminAuditPanel', () => {
       draw()
     })
     await show(settings)
-    return { ...admin, onSettingsChanged, onFilterChange, onRequestDecided, show }
+    // A decision made in another of the admin page's tabs settles.
+    const settle = () => act(async () => {
+      settled++
+      draw()
+    })
+    return { ...admin, onSettingsChanged, onFilterChange, onRequestDecided, show, settle }
   }
 
   const hasButton = (name: string) =>
@@ -1602,6 +1610,15 @@ describe('AdminAuditPanel', () => {
       expect(addToast).toHaveBeenCalledWith(expect.objectContaining({
         title: 'Approved: Quarterly report', description: 'new-owner@example.test now owns it.',
       }))
+    })
+
+    it('loads the log again when a decision made in another tab settles', async () => {
+      const { listAdminAudit, getAdminAuditStats, settle } = await render()
+      const listed = listAdminAudit.mock.calls.length
+      const counted = getAdminAuditStats.mock.calls.length
+      await settle()
+      expect(listAdminAudit.mock.calls.length).toBe(listed + 1)
+      expect(getAdminAuditStats.mock.calls.length).toBe(counted + 1)
     })
 
     it('offers a super admin Approve on their own request too', async () => {

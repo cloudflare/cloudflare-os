@@ -18,7 +18,7 @@ vi.mock('@cloudflare/kumo', async (importOriginal) => ({
 }))
 
 import { useState } from 'react'
-import { AdminWorkspacesPanel, NO_TRANSFER_OUTCOMES } from './AdminWorkspacesPanel'
+import { AdminWorkspacesPanel, NO_TRANSFER_OUTCOMES, transferDecided } from './AdminWorkspacesPanel'
 
 // The panel as the admin page holds it: with what it remembers of its transfers kept above it.
 const Held = (props: Omit<Parameters<typeof AdminWorkspacesPanel>[0], 'outcomes' | 'onOutcomesChange'>) => {
@@ -763,6 +763,47 @@ describe('AdminWorkspacesPanel', () => {
     await click(button('Transfer Launch tracker'))
     expect(document.body.querySelector('[role="dialog"]')?.textContent)
       .toContain('scheduled tasks and other automations that ran through either have to be created again')
+  })
+
+  it('warns that a transfer may be replaced where the last approval was not confirmed', async () => {
+    await render(fakeAdmin([LAUNCH], [transferRequest({
+      state: 'failed', error: 'The workspace gave no answer.',
+      transfer: { newOwner: 'erin@example.test', keepPreviousOwner: true },
+    })]))
+    await click(button('Transfer Launch tracker'))
+
+    const dialog = document.body.querySelector('[role="dialog"]')?.textContent
+    expect(dialog).toContain('This replaces any transfer still waiting for a new owner to open it')
+    expect(dialog).not.toContain('erin@example.test')
+  })
+
+  it('says, before a transfer is asked for, how it changes admins’ access to the content', async () => {
+    await render(fakeAdmin([LAUNCH]))
+    await click(button('Transfer Launch tracker'))
+    expect(document.body.querySelector('[role="dialog"]')?.textContent)
+      .toContain('the previous owner’s account-wide grant stops covering it and the new owner’s covers it')
+  })
+
+  it('holds a workspace an approval elsewhere gave away, though its owner’s id is kept only in part', async () => {
+    const longId = `${'o'.repeat(300)}@example.test`
+    const kept = `${longId.slice(0, 234)}…#0123456789abcdef0123`
+    const owned = workspace('ws-long', 'Long owner', { owner: { id: longId, name: 'Long' } })
+    const admin = fakeAdmin([owned])
+    const Page = () => {
+      const [outcomes, setOutcomes] = useState(() => transferDecided(NO_TRANSFER_OUTCOMES, transferRequest({
+        workspaceId: owned.id, workspaceOwner: kept, state: 'approved',
+        transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true, completed: true },
+      })))
+      return <AdminWorkspacesPanel admin={admin as unknown as RpcStub<AdminApi>} userId="bob@example.test" superAdmin
+        outcomes={outcomes} onOutcomesChange={setOutcomes} />
+    }
+    await act(async () => root.render(<Page />))
+
+    // The directory still lists it under the owner it left, whose id the request kept in part.
+    expect(container.textContent).toContain('Transferred to alice@example.test')
+    await click(button('Refresh'))
+    expect(container.textContent).toContain('Transferred to alice@example.test')
+    expect(buttons('Transfer Long owner')).toEqual([])
   })
 
   it('lets any admin deny a pending transfer', async () => {

@@ -25,8 +25,8 @@ export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, supe
    * failed: nothing is asked for until it is, since `heldFor` may be missing someone. */
   unconfirmed: boolean
   /** By workspace id, who an approved transfer already waits for, which this one's approval
-   * replaces. */
-  heldFor: Record<string, string>
+   * replaces; null where the last approval was not confirmed, so one may wait for someone. */
+  heldFor: Record<string, string | null>
   /** Whether the signed-in admin is a super admin, whose transfer needs nobody else. */
   superAdmin: boolean | undefined
   onCancel: () => void
@@ -101,8 +101,10 @@ export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, supe
                 <span className="block font-mono text-xs text-kumo-subtle break-all">{workspace.id}</span>
                 {heldFor[workspace.id] !== undefined && (
                   <span className="block text-sm text-kumo-warning break-words">
-                    {atOnce ? 'This replaces' : 'Once approved, this replaces'} the transfer waiting
-                    for {heldFor[workspace.id]} to open it.
+                    {atOnce ? 'This replaces' : 'Once approved, this replaces'}{' '}
+                    {heldFor[workspace.id] === null
+                      ? 'any transfer still waiting for a new owner to open it: the last approval was not confirmed.'
+                      : `the transfer waiting for ${heldFor[workspace.id]} to open it.`}
                   </span>
                 )}
               </li>
@@ -166,6 +168,11 @@ export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, supe
                 once they open it and confirm their accounts. It is not in their list until then,
                 so send them its link. If they don&rsquo;t within{' '}
                 {ADMIN_TRANSFER_LIFETIME_SECONDS / 3600} hours, it stays where it is.
+              </li>
+              <li>
+                Admins&rsquo; access to its content follows its owner: the workspace&rsquo;s own
+                grant ends, the previous owner&rsquo;s account-wide grant stops covering it and the
+                new owner&rsquo;s covers it, and a grant an approval gave stays until it runs out.
               </li>
               <li>Everyone&rsquo;s open sessions reconnect, and members see who the new owner is.</li>
             </ul>
