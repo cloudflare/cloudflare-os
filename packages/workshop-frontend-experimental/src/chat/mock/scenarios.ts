@@ -555,6 +555,31 @@ const worktree: Scenario = {
   script: [],
 }
 
+const JOKES_BASE = 'b000000000000000000000000000000000000053'
+const jokesCheckout = call(
+  'createWorktree',
+  { title: 'Jokes', bindingName: 'JOKES', commitId: JOKES_BASE },
+  { output: { worktreeId: 53, baseCommit: JOKES_BASE } },
+)
+
+const worktreePending: Scenario = {
+  id: 'worktree-pending',
+  title: 'Jokes, not kept yet',
+  description:
+    'The agent made a new worktree and wrote a Markdown file in it, which waits to be kept. Its card ' +
+    'opens the worktree beside the chat, showing the file as the chat has it.',
+  history: history([
+    user('Make a markdown file in a worktree with a joke.'),
+    agent({ toolCalls: [jokesCheckout] }),
+    changes({ author: AGENT, change: { 53: [['joke.md', { set: '# A joke\n\n**Why don’t scientists trust atoms?** Because they make up everything.\n' }]] } }),
+    agent({ text: 'I made a Markdown file with a joke in it, in the Jokes worktree.' }),
+  ]),
+  worktrees: {
+    53: { title: 'Jokes', files: {}, changed: [], commits: [] },
+  },
+  script: [],
+}
+
 const errors: Scenario = {
   id: 'errors',
   title: 'Flaky model',
@@ -1423,6 +1448,7 @@ export const SCENARIOS: Scenario[] = [
   resourceCards,
   gadgetAsks,
   worktree,
+  worktreePending,
   errors,
   outOfCredits,
   storageFull,

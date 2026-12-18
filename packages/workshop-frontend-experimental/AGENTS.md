@@ -2577,8 +2577,11 @@ A worktree (a repository an agent checked out, `WorktreeSummary`) is shown as it
 (`WorktreeView` over `CodeBrowser`, read by `aside/useWorktree`): as kept (`pinBase`), opening on
 everything its agent changed since it was made (`baseCommit` to `pinBase`) where there is any,
 which leads its history, then its agent's commits (`getCommitLog` from `headCommit`, back to
-`baseCommit`). The `worktree` scenario plays one, and the `output` scenario's gadget has a history
-of its code to view.
+`baseCommit`). Where its chat has changes to it not kept yet (`useChatCode`, keyed by its id as a
+gadget's are), it opens to its code as the chat has it (`useChatGadgetCode` over `pinBase`), saying
+it is only in this chat until it's kept, not to "It has no files yet". The `worktree` scenario plays
+one, `worktree-pending` one whose file waits to be kept, and the `output` scenario's gadget has a
+history of its code to view.
 
 A file is shown as what it is (`aside/filePreview.ts`, tested; `FileView` draws each kind): an
 image, audio, video, Markdown, and text or code as written. A PDF is drawn page by page with

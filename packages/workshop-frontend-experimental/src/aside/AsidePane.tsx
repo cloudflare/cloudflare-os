@@ -17,8 +17,12 @@ import { useEscapeBack } from '@/hooks/useEscapeBack'
 import { usePointerNearTop } from '@/hooks/usePointerNearTop'
 import { useAccessQuestion, useAskAccessAgain } from '@/connections/ObserverAccessProvider'
 import type { CodeLines } from '@/components/CodeEditor'
+import { useChatCode } from '@/chat/useChatSession'
+import { ONLY_IN_CHAT } from '@/gadgets/ChatGadgetCodeView'
+import { chatCodeCommits } from '@/gadgets/chatCodeFiles'
 import { historyEntry } from '@/gadgets/codeHistory'
 import { GadgetCodeView } from '@/gadgets/GadgetCodeView'
+import { useChatGadgetCode } from '@/gadgets/useChatGadgetCode'
 import { GadgetSettingsPane } from '@/gadgets/GadgetSettingsPane'
 import { useGadgetExports } from '@/gadgets/useGadgetExports'
 import { DEFAULT_GADGET_SETTINGS_TAB, type GadgetSettingsTab } from '@/gadgets/GadgetSettingsView'
@@ -533,9 +537,23 @@ const gadgetBody = ({ title, ui, frame, question, onReload, onAskAccess }: Omit<
 
 const SIZE = new Intl.NumberFormat('en', { notation: 'compact', style: 'unit', unit: 'byte', unitDisplay: 'narrow' })
 
-// A worktree's code, and what its agent did to it.
+// A worktree's code, and what its agent did to it: as its chat has it where that has changes to it
+// not kept yet, as a gadget's code is shown beside its chat, else as kept.
 const WorktreeContent = ({ worktree }: { worktree: AsideOutput }) => {
-  const { changes, code, show, comparing, compare } = useWorktree(worktree)
+  const { workspaceId, workpieceId, chatId } = worktree
+  const { code: chatCode } = useChatCode(chatId === undefined ? undefined : { workspaceId, chatId })
+  const own = chatCode.status === 'ready' ? chatCode.gadgets.get(workpieceId) : undefined
+  const pending = own !== undefined && own.files.size > 0
+  const { pinBase, asked, changes, code, show, comparing, compare } = useWorktree(worktree, { pending })
+  const inChat = useChatGadgetCode({
+    workspaceId,
+    code: own,
+    commits: chatCodeCommits(own, pinBase),
+    known: pinBase !== undefined,
+    asked,
+    active: pending && comparing === undefined,
+  })
+  const shown = pending && comparing === undefined ? inChat : code
   return (
     <WorktreeView
       changes={changes.status === 'ready'
@@ -544,12 +562,13 @@ const WorktreeContent = ({ worktree }: { worktree: AsideOutput }) => {
       comparing={comparing}
       onCompare={compare}
       since={SINCE_MADE}
-      files={code.files}
-      shown={code.shown}
+      files={shown.files}
+      shown={shown.shown}
       onShow={show}
-      file={code.file}
-      before={code.before}
-      onRetry={code.retry}
+      file={shown.file}
+      before={shown.before}
+      onRetry={shown.retry}
+      note={pending ? ONLY_IN_CHAT : undefined}
     />
   )
 }

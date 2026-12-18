@@ -39,10 +39,11 @@ const COMMITS = 50
  * (`pinBase`, through `useGadgetCode`), the files changed since it was made (`listChangedPaths`
  * from `baseCommit`), and the commits its agent made since (`getCommitLog` from `headCommit`).
  * What it opens to is the change since it was made, as that is what a worktree beside a chat is
- * for, until another is picked (`compare`): one of its commits, or none for its code as it is. Kept
- * current as its summary changes. Nothing is read while `worktree` is absent.
+ * for, until another is picked (`compare`): one of its commits, or none for its code as it is;
+ * where its chat has changes to it not kept yet (`pending`), its code as it is, which the chat's
+ * are shown over. Kept current as its summary changes. Nothing is read while `worktree` is absent.
  */
-export const useWorktree = (worktree: { workspaceId: string; workpieceId: number } | undefined) => {
+export const useWorktree = (worktree: { workspaceId: string; workpieceId: number } | undefined, { pending = false }: { pending?: boolean } = {}) => {
   const { api, reconnecting } = useApi()
   const workspaceId = worktree?.workspaceId
   const workpieceId = worktree?.workpieceId
@@ -84,7 +85,8 @@ export const useWorktree = (worktree: { workspaceId: string; workpieceId: number
   }, [api, reconnecting, workspaceId, pinBase, baseCommit, headCommit])
 
   const read = changes?.pinBase === pinBase ? changes : undefined
-  const comparing = picked ? picked.id : read && read.changed.size > 0 ? SINCE_MADE : undefined
+  // Where its chat has changes not kept yet, it opens to those, as its code is now in the chat.
+  const comparing = picked ? picked.id : !pending && read && read.changed.size > 0 ? SINCE_MADE : undefined
   const commit = comparing === SINCE_MADE ? undefined : read?.commits.find(({ oid }) => oid === comparing)
   const comparison = comparing === SINCE_MADE && baseCommit && pinBase ? { from: baseCommit, to: pinBase }
     : commit?.parents[0] ? { from: commit.parents[0], to: commit.oid } : undefined
@@ -101,5 +103,5 @@ export const useWorktree = (worktree: { workspaceId: string; workpieceId: number
     [read],
   )
   const compare = useCallback((id: string | undefined) => setPicked({ id }), [])
-  return { title: summary?.title, changes: state, code, show: setAsked, comparing: comparison ? comparing : undefined, compare }
+  return { title: summary?.title, pinBase, asked, changes: state, code, show: setAsked, comparing: comparison ? comparing : undefined, compare }
 }
