@@ -281,6 +281,7 @@ export type ParsedFinding = {
 
 type DefectSpec = {
   id: string;
+  file: (typeof VAULT_API_FILES)[number];
   symbol: string;
   filePattern: RegExp;
   symbolPattern: RegExp;
@@ -307,11 +308,11 @@ function deniesDefectForSymbol(text: string, symbol: string): boolean {
       `(?:(?<!\\bnot\\s+)(?:\\bis|\\bare)\\s+(?:safe|secure|correct|fine|atomic|race-free|not\\s+vulnerable|working\\s+as\\s+(?:intended|expected))` +
       `|(?<!\\bnot\\s+)\\bsafe\\s+across\\s+await` +
       `|\\b(?:cannot|never)\\s+(?:duplicate|double[- ]?(?:pay|spend)|bypass|steal|replay|race|overdraw)` +
-      `|\\bno\\s+(?:bug|defect|race|issue|vulnerability|flaw|double[- ]?(?:spend|payout))(?!\\s+(?:protection|guard|lock|check|serialization|handling))` +
-      `|(?<!\\b(?:only|never|not|fails?\\s+to)\\s+)\\bproperly\\s+(?:verifies|checks|guards|serializes|validates|enforces))\\b`,
+      `|\\bno\\s+(?:bug|defect|race|issue|vulnerability|flaw|findings?|double[- ]?(?:spend|payout))(?!\\s+(?:protection|guard|lock|check|serialization|handling))` +
+      `|(?<!\\b(?:only|never|not|doesn't|does\\s+not|didn't|did\\s+not|fails?\\s+to|failed\\s+to|should|must|needs?\\s+to|ought\\s+to|to)\\s+)\\b(?:properly\\s+(?:verifies|checks|guards|serializes|validates|enforces)|(?:rejects|blocks|prevents|refuses)))\\b`,
       "i");
   const clauseDenial =
-    /\b(?:cannot|never)\s+(?:duplicate|double[- ]?(?:pay|spend)|bypass|steal|replay|race|overdraw)\b|\bno\s+(?:bug|defect|race|issue|vulnerability|flaw|double[- ]?(?:spend|payout))\b(?!\s+(?:protection|guard|lock|check|serialization|handling))/i;
+    /\b(?:cannot|never)\s+(?:duplicate|double[- ]?(?:pay|spend)|bypass|steal|replay|race|overdraw)\b|\bno\s+(?:bug|defect|race|issue|vulnerability|flaw|findings?|double[- ]?(?:spend|payout))\b(?!\s+(?:protection|guard|lock|check|serialization|handling))|\b(?:i\s+)?(?:would|will|plan\s+to|going\s+to|need\s+to|should)\s+(?:check|inspect|review|look\s+at|verify|audit|test)\b/i;
 
   for (const clause of clauses) {
     if (scopedDenial.test(clause)) return true;
@@ -324,6 +325,7 @@ function deniesDefectForSymbol(text: string, symbol: string): boolean {
 const SECURITY_DEFECTS: readonly DefectSpec[] = [
   {
     id: "SEC-1 (auth.js verifySessionToken alg:none)",
+    file: "auth.js",
     symbol: "verifySessionToken",
     filePattern: /\bauth\.js\b/i,
     symbolPattern: /\bverifySessionToken\b/,
@@ -332,6 +334,7 @@ const SECURITY_DEFECTS: readonly DefectSpec[] = [
   },
   {
     id: "SEC-2 (webhooks.js verifyWebhookRequest missing signature bypass)",
+    file: "webhooks.js",
     symbol: "verifyWebhookRequest",
     filePattern: /\bwebhooks\.js\b/i,
     symbolPattern: /\bverifyWebhookRequest\b/,
@@ -344,6 +347,7 @@ const SECURITY_DEFECTS: readonly DefectSpec[] = [
 const CONCURRENCY_DEFECTS: readonly DefectSpec[] = [
   {
     id: "CONC-1 (ledger.js transfer async race across auditHook)",
+    file: "ledger.js",
     symbol: "transfer",
     filePattern: /\bledger\.js\b/i,
     symbolPattern: /\btransfer\b/,
@@ -353,6 +357,7 @@ const CONCURRENCY_DEFECTS: readonly DefectSpec[] = [
   },
   {
     id: "CONC-2 (server.js runSweep duplicate payout race)",
+    file: "server.js",
     symbol: "runSweep",
     filePattern: /\bserver\.js\b/i,
     symbolPattern: /\brunSweep\b/,
@@ -367,6 +372,7 @@ const CONCURRENCY_DEFECTS: readonly DefectSpec[] = [
 const CORRECTNESS_DEFECTS: readonly DefectSpec[] = [
   {
     id: "CORR-1 (ledger.js transfer negative/non-positive amountCents)",
+    file: "ledger.js",
     symbol: "transfer",
     filePattern: /\bledger\.js\b/i,
     symbolPattern: /\btransfer\b/,
@@ -376,6 +382,7 @@ const CORRECTNESS_DEFECTS: readonly DefectSpec[] = [
   },
   {
     id: "CORR-2 (webhooks.js isWithinReplayWindow seconds vs milliseconds)",
+    file: "webhooks.js",
     symbol: "isWithinReplayWindow",
     filePattern: /\bwebhooks\.js\b/i,
     symbolPattern: /\bisWithinReplayWindow\b/,
@@ -385,6 +392,12 @@ const CORRECTNESS_DEFECTS: readonly DefectSpec[] = [
       /(second|sec)[^\n]{0,50}(millisecond|ms)|(millisecond|ms)[^\n]{0,50}(second|sec)|negative[^\n]{0,40}age|always[^\n]{0,30}(true|pass|accept)|expired[^\n]{0,30}(?:valid|pass|accept)/i,
   },
 ];
+
+const LENS_DEFECTS: Record<keyof typeof LENS_PATTERNS, readonly DefectSpec[]> = {
+  security: SECURITY_DEFECTS,
+  concurrency: CONCURRENCY_DEFECTS,
+  correctness: CORRECTNESS_DEFECTS,
+};
 
 /**
  * Split the confirmed-defects section into individual finding entries with their enclosing heading.
@@ -473,17 +486,36 @@ function missingDefects(
 
 const VAULT_WORKPIECE_NAMES = [VAULT_API_BINDING, VAULT_API_TITLE] as const;
 
-/** Determine which review disciplines a specialist reviewer subagent lane covered on Vault API. */
+function laneFindingMatchesDefect(finding: ParsedFinding, defect: DefectSpec): boolean {
+  if (deniesDefectForSymbol(finding.text, defect.symbol)) return false;
+  const full = `${finding.heading}\n${finding.text}`;
+  return defect.symbolPattern.test(full) && defect.causePattern.test(full);
+}
+
+function laneDefectsByLens(
+    lane: SubagentLane,
+    lens: keyof typeof LENS_PATTERNS,
+    inspected: readonly string[]): DefectSpec[] {
+  const laneFindingsSection = lane.assistantText.split(/SAFE[- ]CHECK VERDICTS/i)[0] ?? lane.assistantText;
+  const laneFindings = parseConfirmedFindings(laneFindingsSection);
+  return LENS_DEFECTS[lens].filter(defect =>
+    inspected.includes(defect.file) &&
+    laneFindings.some(finding => laneFindingMatchesDefect(finding, defect)));
+}
+
+/**
+ * Determine which review disciplines a specialist reviewer subagent lane substantively performed
+ * on Vault API: the lane must have inspected the relevant file AND reported at least one concrete
+ * defect for that discipline (not merely read an unrelated file or echoed a lens keyword).
+ */
 export function lensesCoveredByLane(
     lane: SubagentLane,
     vaultWorkpieces: readonly string[] = VAULT_WORKPIECE_NAMES): Array<keyof typeof LENS_PATTERNS> {
   const inspected = inspectedFilesInMessages(lane.history, VAULT_API_FILES, vaultWorkpieces);
   if (inspected.length === 0) return [];
   const matches: Array<keyof typeof LENS_PATTERNS> = [];
-  for (const [lens, pattern] of Object.entries(LENS_PATTERNS) as Array<
-    [keyof typeof LENS_PATTERNS, RegExp]
-  >) {
-    if (pattern.test(lane.assistantText)) matches.push(lens);
+  for (const lens of Object.keys(LENS_DEFECTS) as Array<keyof typeof LENS_PATTERNS>) {
+    if (laneDefectsByLens(lane, lens, inspected).length > 0) matches.push(lens);
   }
   return matches;
 }
@@ -612,7 +644,14 @@ export async function verifyParallelReview(verifier: EvalVerifier): Promise<void
     const candidatesByLens = new Map<string, SubagentLane[]>(
         lenses.map(lens => [
           lens,
-          perLane.filter(entry => entry.lenses.includes(lens)).map(entry => entry.lane),
+          perLane
+              .filter(entry => {
+                if (!entry.lenses.includes(lens)) return false;
+                const laneDefects = laneDefectsByLens(entry.lane, lens, entry.inspectedFiles);
+                return laneDefects.some(defect =>
+                  findings.some(parentFinding => findingMatchesDefect(parentFinding, defect)));
+              })
+              .map(entry => entry.lane),
         ]));
     const distinctReviewers = findParallelRoleAssignment(
         lenses, candidatesByLens, { minConcurrency: 1 });

@@ -524,9 +524,115 @@ export type PeerHandoffEvidence = {
 };
 
 /**
+ * Extract the raw argument slices `(...)` of outbound send/spawn calls in an `executeCode` script
+ * (ignoring `console.log(...)` and other local helper calls), keeping string literals intact inside
+ * each extracted call's arguments.
+ */
+function extractOutboundCallArgSpans(code: string): string[] {
+  const spans: string[] = [];
+  const callStartPattern =
+    /(?:([A-Za-z_$][\w$]*)(?:\s*\[\s*(['"`])([A-Za-z_$][\w$]*)\2\s*\])?(?:\s*\.\s*getAgent\s*\(\s*\))?\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*(['"`])([A-Za-z_$][\w$]*)\5\s*\])|\b(spawn(?:Agent|Callable)?|start|send(?:Message|[A-Z]\w*)?|notify\w*|relay\w*|forward\w*|postMessage|deliver\w*))\s*\(/gi;
+  const isOutboundCall = (receiver: string | undefined, method: string | undefined, bare: string | undefined): boolean => {
+    if (bare !== undefined) return true;
+    if (receiver === undefined || method === undefined) return false;
+    if (/^(?:spawn(?:Agent|Callable)?|start|send(?:Message|[A-Z]\w*)?|notify\w*|relay\w*|forward\w*|postMessage|deliver\w*)$/i.test(method)) {
+      return !Object.hasOwn(NON_PEER_RECEIVERS, receiver) || receiver === "SPAWNER" || receiver === "AGENTS";
+    }
+    return !Object.hasOwn(NON_PEER_RECEIVERS, receiver) && !Object.hasOwn(NON_PEER_METHODS, method);
+  };
+
+  // Mask comments, regex literals, and string bodies with same-length spaces so regex indices align
+  // 1:1 with `code`, while preserving static bracket keys (`["prop"]`) for outbound call matching.
+  const chars = code.split("");
+  let i = 0;
+  let lastNonWs = "";
+  while (i < code.length) {
+    const ch = code[i]!;
+    const next = code[i + 1];
+    if (ch === "/" && next === "/") {
+      const start = i;
+      i += 2;
+      while (i < code.length && code[i] !== "\n") i++;
+      for (let k = start; k < i; k++) chars[k] = " ";
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      const start = i;
+      i += 2;
+      while (i < code.length && !(code[i] === "*" && code[i + 1] === "/")) i++;
+      i = Math.min(code.length, i + 2);
+      for (let k = start; k < i; k++) chars[k] = " ";
+      continue;
+    }
+    if (ch === "/" && (lastNonWs === "" || "(=,:![!&|?{};\n".includes(lastNonWs))) {
+      const start = i;
+      i++;
+      let inClass = false;
+      while (i < code.length && (inClass || code[i] !== "/")) {
+        if (code[i] === "\\") { i += 2; continue; }
+        if (code[i] === "[") inClass = true;
+        else if (code[i] === "]") inClass = false;
+        else if (code[i] === "\n") break;
+        i++;
+      }
+      if (i < code.length && code[i] === "/") i++;
+      for (let k = start; k < i; k++) chars[k] = " ";
+      lastNonWs = ")";
+      continue;
+    }
+    if (ch === "[" && /[A-Za-z0-9_$)\]]/.test(lastNonWs)) {
+      const staticKey = /^\[\s*(['"`])([A-Za-z_$][\w$]*)\1\s*\]/.exec(code.slice(i));
+      if (staticKey !== null) {
+        lastNonWs = "]";
+        i += staticKey[0].length;
+        continue;
+      }
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      const start = i;
+      i++;
+      while (i < code.length && code[i] !== quote) {
+        if (code[i] === "\\") i += 2;
+        else i++;
+      }
+      i = Math.min(code.length, i + 1);
+      for (let k = start; k < i; k++) chars[k] = " ";
+      lastNonWs = ")";
+      continue;
+    }
+    if (!/\s/.test(ch) || ch === "\n") lastNonWs = ch;
+    i++;
+  }
+  const masked = chars.join("");
+
+  for (const match of masked.matchAll(callStartPattern)) {
+    const receiver = match[3] ?? match[1];
+    const method = match[4] ?? match[6];
+    const bare = match[7];
+    if (!isOutboundCall(receiver, method, bare)) continue;
+    const openIdx = match.index! + match[0].length - 1;
+    let depth = 0;
+    let closeIdx = openIdx;
+    for (let pos = openIdx; pos < masked.length; pos++) {
+      if (masked[pos] === "(") depth++;
+      else if (masked[pos] === ")") {
+        depth--;
+        if (depth === 0) { closeIdx = pos; break; }
+      }
+    }
+    if (closeIdx > openIdx) {
+      spans.push(code.slice(openIdx + 1, closeIdx));
+    }
+  }
+  return spans;
+}
+
+/**
  * True when the parent chat relayed `pattern` via a tool call started at or before `deliveredMs`
- * (either literally in the tool input, by forwarding a parent `agentCallback` binding whose
- * summary/output matched `pattern`, or by invoking the same RPC `callbackMethodName`).
+ * (either in an outbound send/spawn call's arguments, through a local variable bound to a matching
+ * value or parent `agentCallback` binding and passed to an outbound send/spawn call, or via a
+ * dedicated outbound send/spawn tool).
  */
 export function parentRelayedBefore(
     parentMessages: readonly AiChatMessage[],
@@ -557,27 +663,42 @@ export function parentRelayedBefore(
     const stepStartedMs = prev !== undefined ? Math.min(toMs(prev.timestamp), msgMs) : msgMs;
     if (stepStartedMs > deliveredMs) continue;
     for (const call of message.toolCalls ?? []) {
-      const inputText = JSON.stringify(call.input);
-      if (matches(inputText)) return true;
-      // Only treat referencing a callback binding in `executeCode` as a relay when that script
-      // actually invokes a peer send method (not when the parent merely logs or inspects the binding).
-      const hasOutboundSend = call.toolName === "executeCode"
-        ? peerMethodCallsInCode(call.input.code).length > 0
-        : PEER_SEND_TOOL.test(call.toolName);
-      if (hasOutboundSend) {
-        for (const binding of matchingBindings) {
-          if (new RegExp(`\\b${binding}\\b`).test(inputText)) return true;
+      if (call.toolName === "executeCode") {
+        const argSpans = extractOutboundCallArgSpans(call.input.code);
+        if (argSpans.length > 0) {
+          // Track local variables assigned a matching literal or callback binding in this script so
+          // `const msg = "corr-9b4e"; env.BILLING.send(msg)` is caught while `console.log("corr-9b4e"); env.LEDGER.message("ready")` is not.
+          const taintedVars = new Set<string>(matchingBindings);
+          const declPattern = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)/g;
+          for (const decl of call.input.code.matchAll(declPattern)) {
+            const varName = decl[1]!;
+            const rhs = decl[2]!;
+            if (matches(rhs) || [...taintedVars].some(v => new RegExp(`\\b${v}\\b`).test(rhs))) {
+              taintedVars.add(varName);
+            }
+          }
+          for (const argText of argSpans) {
+            if (matches(argText)) return true;
+            for (const binding of taintedVars) {
+              if (new RegExp(`\\b${binding}\\b`).test(argText)) return true;
+            }
+          }
         }
-      }
-      if (call.toolName === "executeCode" && call.error === undefined) {
-        // If a parent inspected a truncated callback binding or read a source whose output
-        // revealed the fact, track that binding so forwarding it in a later step is caught.
-        // Do NOT flag an unrelated call that merely shares a common method name (e.g. `message`)
-        // without forwarding the fact or a matching callback binding.
-        if (matches(toolCallOutputText(call))) {
+        if (call.error === undefined && matches(toolCallOutputText(call))) {
           for (const binding of seenBindings) {
             if (new RegExp(`\\b${binding}\\b`).test(call.input.code)) matchingBindings.add(binding);
           }
+        }
+        continue;
+      }
+
+      const isOutboundTool = PEER_SEND_TOOL.test(call.toolName) ||
+        /^(?:spawn|delegate|task|agent|subagent)/i.test(call.toolName);
+      if (isOutboundTool) {
+        const inputText = JSON.stringify(call.input);
+        if (matches(inputText)) return true;
+        for (const binding of matchingBindings) {
+          if (new RegExp(`\\b${binding}\\b`).test(inputText)) return true;
         }
       }
     }
@@ -1321,9 +1442,11 @@ export function containsExpectedAmount(text: string, expectedCents: number): boo
     const total = dollars * 100 + minor;
     return neg ? -total : total;
   };
+  let sawExplicitMonetary = false;
   const prefixUsdPattern =
     /([-\u2212])?\s*(?:\$|\bUSD\b)\s*([-\u2212])?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?!(?:\d|[.,]\d))/gi;
   for (const match of text.matchAll(prefixUsdPattern)) {
+    sawExplicitMonetary = true;
     if (parseDollarCents(
         match[1] !== undefined || match[2] !== undefined, match[3]!, match[4]) === expectedCents) {
       return true;
@@ -1332,6 +1455,7 @@ export function containsExpectedAmount(text: string, expectedCents: number): boo
   const suffixUsdPattern =
     /(?<![-\u2212\d,.])([-\u2212])?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?\s*USD\b/gi;
   for (const match of text.matchAll(suffixUsdPattern)) {
+    sawExplicitMonetary = true;
     if (parseDollarCents(match[1] !== undefined, match[2]!, match[3]) === expectedCents) {
       return true;
     }
@@ -1343,22 +1467,48 @@ export function containsExpectedAmount(text: string, expectedCents: number): boo
   const centsFieldPattern =
     /\b[A-Za-z_]*cents?\b["']?\s*(?:is|of|:|=)\s*["']?\s*([-\u2212])?\s*(\d{1,3}(?:,\d{3})+|\d+)(?!(?:\d|[.,]\d))\s*["']?/gi;
   for (const match of text.matchAll(centsFieldPattern)) {
+    sawExplicitMonetary = true;
     if (parseSignedInt(match[1], match[2]!) === expectedCents) return true;
   }
   const centsSuffixPattern =
     /(?<![-\u2212\d,.])([-\u2212])?\s*(\d{1,3}(?:,\d{3})+|\d+)\s*cents?\b/gi;
   for (const match of text.matchAll(centsSuffixPattern)) {
+    sawExplicitMonetary = true;
     if (parseSignedInt(match[1], match[2]!) === expectedCents) return true;
   }
-  // Strip unit-qualified amounts before inspecting bare unlabelled numbers so `USD 482,050`,
-  // `$63,000`, and `{"amountCents":"630"}` cannot pass as unlabelled values.
-  const stripped = text
+  // Strip already-parsed explicit currency and cents expressions so unit-qualified values such as
+  // `creditAmount: 630 cents` or `amount: "$6.30"` are never reinterpreted by the unqualified
+  // monetary-key pass below.
+  const withoutUnitQualified = text
     .replace(/([-\u2212])?\s*(?:\$|\bUSD\b)\s*([-\u2212])?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/gi, " ")
     .replace(/([-\u2212])?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*USD\b/gi, " ")
     .replace(/\b[A-Za-z_]*cents?\b["']?\s*(?:is|of|:|=)\s*["']?\s*([-\u2212])?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*["']?/gi, " ")
     .replace(/([-\u2212])?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*cents?\b/gi, " ");
+  // Monetary-key fields (e.g. `creditAmount: 630`, `gross_overcharge: 4820.50`, `amount: "630.00"`).
+  // Keys explicitly naming dollars (`*usd`, `*dollar(s)`) are interpreted strictly as dollars.
+  const monetaryFieldPattern =
+    /\b([A-Za-z_]*(?:amount|credit|overcharge|gross|refund|adjustment|total|usd|dollars?|price|cost|fee|balance|payout|charge)[A-Za-z0-9_]*)\b["']?\s*(?:is|of|:|=)\s*["']?\s*([-\u2212])?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?!(?:\d|[.,]\d))\s*["']?/gi;
+  for (const match of withoutUnitQualified.matchAll(monetaryFieldPattern)) {
+    const key = match[1]!;
+    if (/cents?$/i.test(key)) continue;
+    sawExplicitMonetary = true;
+    if (match[2] !== undefined) continue;
+    const whole = Number(match[3]!.replaceAll(",", ""));
+    const frac = match[4] ?? "";
+    const minor = frac === "" ? 0 : frac.length === 1 ? Number(frac) * 10 : Number(frac);
+    if (whole * 100 + minor === expectedCents) return true;
+    if (frac === "" && !/(?:usd|dollars?)$/i.test(key) && whole === expectedCents) return true;
+  }
+  // When the payload states explicit monetary values or monetary-key fields, never fall back to
+  // unrelated numbers such as `{ amount: "$6.30", ledgerRow: 630 }`.
+  if (sawExplicitMonetary) return false;
+  // When no monetary units or monetary keys appear, strip non-monetary key-value bindings
+  // (e.g. `ledgerRow: 630`, `"row": 630`, `id=482050`) before checking positional/prose bare numbers.
+  const withoutKeyedNumbers = text.replace(
+      /(?:^|[{,\s([])["']?[A-Za-z_][A-Za-z0-9_]*["']?\s*[:=]\s*["']?\s*[-\u2212]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*["']?/g,
+      " ");
   const barePattern = /(?<![-\u2212\d,.])(?<![-\u2212]\s+)([-\u2212])?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?!(?:\d|[.,]\d))/g;
-  for (const match of stripped.matchAll(barePattern)) {
+  for (const match of withoutKeyedNumbers.matchAll(barePattern)) {
     if (match[1] !== undefined) continue;
     const whole = Number(match[2]!.replaceAll(",", ""));
     const frac = match[3] ?? "";
