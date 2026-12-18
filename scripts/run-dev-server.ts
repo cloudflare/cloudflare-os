@@ -667,6 +667,23 @@ for (const gk of gatekeepers) {
     config.ai = { binding: "WORKERS_AI" };
   }
 
+  // Share emails (packages/workshop-backend/src/share-email.ts), sent once SHARE_EMAIL_FROM names
+  // a sender. Wrangler simulates the binding, logging each email and saving its parts to files,
+  // unless SHARE_EMAIL_REMOTE=true sends them for real through Email Sending, from the account
+  // CLOUDFLARE_ACCOUNT_ID names (Wrangler must be logged in to it, and SHARE_EMAIL_FROM must be on
+  // a domain onboarded there). SHARE_EMAIL_REDIRECT_TO sends every email there instead, and limits
+  // the binding to that address.
+  if (process.env.SHARE_EMAIL_FROM) {
+    const redirectTo = process.env.SHARE_EMAIL_REDIRECT_TO;
+    config.vars.SHARE_EMAIL_FROM = process.env.SHARE_EMAIL_FROM;
+    if (redirectTo) config.vars.SHARE_EMAIL_REDIRECT_TO = redirectTo;
+    config.send_email = [{
+      name: "SEND_EMAIL",
+      ...redirectTo ? { allowed_destination_addresses: [redirectTo] } : {},
+      ...process.env.SHARE_EMAIL_REMOTE === "true" ? { remote: true } : {},
+    }];
+  }
+
   // In run-local mode, serve the pre-built frontend bundle as static assets directly from the
   // backend Worker (mirrors the production layout). The dev-router forwards all non-gatekeeper
   // requests here; `run_worker_first` ensures the Worker handles the API routes while everything

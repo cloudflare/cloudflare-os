@@ -65,8 +65,8 @@ function useAccess(gadgetIds: WorkpieceId[], viewOnly: WorkpieceId[] = []): Coll
   return viewOnly.length > 0 ? {role: "use", gadgetIds, viewOnly} : {role: "use", gadgetIds};
 }
 
-// Whether `a` grants everything `b` does. A live grant of a gadget covers a view of it.
-function accessCovers(a: CollaboratorAccess, b: CollaboratorAccess): boolean {
+/** Whether `a` grants everything `b` does. A live grant of a gadget covers a view of it. */
+export function accessCovers(a: CollaboratorAccess, b: CollaboratorAccess): boolean {
   if (a.role === "build") return true;
   if (b.role === "build") return false;
   return b.gadgetIds.every(id => accessIncludesGadget(a, id) &&

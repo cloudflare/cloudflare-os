@@ -51,9 +51,11 @@ afterEach(async () => {
 
 it("subscribes no one while a reconnect has yet to confirm who is signed in", async () => {
   let alice = { id: "alice" };
-  await render({ authenticatedApi: {}, currentUser: alice, isCurrentUserConfirmed: true });
+  // A deployment that sends no share emails, so the browser's is the one switch.
+  let api = { getShareEmailsEnabled: async () => null };
+  await render({ authenticatedApi: api, currentUser: alice, isCurrentUserConfirmed: true });
   // Another tab signed in as someone else, and this tab reconnected with that session.
-  await render({ authenticatedApi: {}, currentUser: alice, isCurrentUserConfirmed: false });
+  await render({ authenticatedApi: api, currentUser: alice, isCurrentUserConfirmed: false });
 
   await act(async () => container.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
 

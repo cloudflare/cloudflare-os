@@ -91,6 +91,15 @@ declare global {
       // profile page offers no browser notifications, and native push is unaffected.
       NOTIFICATION_WEB_PUSH_PUBLIC_KEY?: string;
 
+      // Share emails: someone a workspace or gadget is shared with is emailed about it (see
+      // share-email.ts). Sent only with all three of SEND_EMAIL, SHARE_EMAIL_FROM and
+      // PUBLIC_BASE_URL, which the email links into. The binding is not in cloudflare.config.ts:
+      // it needs a domain onboarded to Email Sending, so a deployment adds it (and `pnpm
+      // dev-server` does when SHARE_EMAIL_FROM is set; see scripts/run-dev-server.ts).
+      SEND_EMAIL?: SendEmail;
+      SHARE_EMAIL_FROM?: string;          // sender address, on the onboarded domain
+      SHARE_EMAIL_REDIRECT_TO?: string;   // testing: every share email goes here instead
+
       // Optional product analytics stream. Deployments can bind this to a
       // structured Cloudflare Pipelines stream; local/dev configs omit it and analytics no-op.
       PRODUCT_ANALYTICS?: import("cloudflare:pipelines").Pipeline<ProductAnalyticsRecord>;
