@@ -264,7 +264,7 @@ export const MessageBubble = ({ role, children, media, view, bleed, joins, copyT
         className="group/message flex w-full flex-col items-start [container-type:inline-size]"
       >
         {showTraceHeader && (
-          <div data-shown-already={thought?.shownAlready || streamedAlready || undefined} className="pt-1">
+          <div data-shown-already={thought?.shownAlready || streamedAlready || undefined} className="max-w-full pt-1">
             <TraceToggle
               label={thought!.toggle!.label}
               open={thought!.open}

@@ -148,7 +148,7 @@ export const LiveTurn = ({
     >
       {showTraceToggle
         ? (
-          <div className="pt-1">
+          <div className="max-w-full pt-1">
             <TraceToggle
               label={traceSummary(beforeSteps)}
               open={beforePanelOpen}
