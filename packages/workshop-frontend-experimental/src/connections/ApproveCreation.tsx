@@ -71,11 +71,13 @@ export const useApproveCreation = (workspaceId: string) => {
     // One queued before stable type ids names its kind by its pattern alone.
     const resourceTypeId = spec.resourceTypeId ?? spec.typeUrlPattern
     const known = latest.current
-    // What is offered rather than what is listed, which leaves out one the deployment adds for everyone.
+    // What is offered rather than what is listed, which leaves out one the deployment adds for
+    // everyone; else, for one no longer offered, what an account of it still says of it.
     const service = known.status === 'ready' ? known.services.find(({ id }) => id === vendorId) : undefined
-    if (known.status !== 'ready' || !service) throw new Error('This service isn’t offered here anymore.')
-    const vendor = service.description
-    const kind = creationKindOf(service.supportedResources, resourceTypeId)
+    const held = known.status === 'ready' ? known.connections.find((each) => each.kind === 'account' && each.vendorId === vendorId) : undefined
+    const vendor = service?.description ?? held?.vendor
+    if (known.status !== 'ready' || !vendor) throw new Error('This service isn’t offered here anymore.')
+    const kind = creationKindOf(service?.supportedResources ?? held?.resources ?? [], resourceTypeId)
     const accounts = known.connections.flatMap((each) => (each.kind === 'account' ? [each.account] : []))
     // Where it goes is the user's to choose, in a form of the service's, so that is always asked.
     // Otherwise one added as it is has nothing to ask: it is made in its one account.
